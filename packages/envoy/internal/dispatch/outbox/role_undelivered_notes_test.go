@@ -17,9 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {
@@ -304,7 +303,7 @@ func TestAProjectDocumentsEventReachesNoRole(t *testing.T) {
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnAnswerOnAProjectDocumentNamingARoleNoSessionHoldsEndsInItsRecordAlone(t *testing.T) {
-	logs := &storetest.LockedLog{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	ctx := context.Background()
 	rig := newRoleRig(t)

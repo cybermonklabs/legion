@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // A cache none of whose reads could complete - each one's read of the newest record of its keys
@@ -143,7 +144,7 @@ func TestHealthzIsDegradedOnceTheKnownSessionStoresReadsCannotCompleteForTheBoun
 	}
 
 	stream := "KV_" + bus.KnownSessionBucket
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream)
 	admin := bustest.Fixture(testnats.Connect(t, uri))
 	js, err := admin.JetStream()

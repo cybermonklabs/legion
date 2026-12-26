@@ -16,8 +16,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -74,7 +76,7 @@ type readRig struct {
 	pool       *store.Pool
 	w          *workflowRuntime
 	runner     *outbox
-	logs       *syncBuffer
+	logs       *logtest.Buffer
 	reads      atomic.Int32
 	requests   pathReads
 	refuseREST atomic.Bool
@@ -88,7 +90,7 @@ type pullAnswer struct {
 
 func newReadRig(t *testing.T, seed func(*testing.T, *store.Pool), answer func(read int32) pullAnswer) *readRig {
 	t.Helper()
-	rig := &readRig{pool: isolatedOutboxPool(t), logs: &syncBuffer{}}
+	rig := &readRig{pool: isolatedOutboxPool(t), logs: &logtest.Buffer{}}
 	seed(t, rig.pool)
 	api := githubtest.Server(t, githubtest.Spec{Record: func(r *http.Request) { rig.requests.add(r.URL.Path) }, Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

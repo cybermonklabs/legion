@@ -13,9 +13,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 type listener struct {
@@ -60,7 +60,7 @@ func (l *listener) writes() []written {
 	return append([]written(nil), l.written...)
 }
 
-type logged struct{ testlog.Buffer }
+type logged struct{ logtest.Buffer }
 
 func (l *logged) lines(containing ...string) []string {
 	var found []string

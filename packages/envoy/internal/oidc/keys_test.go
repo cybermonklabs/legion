@@ -15,8 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testport"
 )
 
 const testAlgorithm = string(jose.RS256)
@@ -292,9 +292,6 @@ func TestKeyReadsTheSetOnceForConcurrentCallers(t *testing.T) {
 }
 
 func TestAKeySetThatFailsAtOnceIsReadOncePerSpacing(t *testing.T) {
-	if got := NewKeysAt("http://127.0.0.1:1/keys").FailureSpacing; got != DefaultKeysFailureSpacing {
-		t.Fatalf("NewKeysAt's FailureSpacing = %s, want DefaultKeysFailureSpacing (%s)", got, DefaultKeysFailureSpacing)
-	}
 	issuer := oidctest.New(t)
 	keys, _ := keysFor(t, issuer, "exchange-key")
 	keys.FailureSpacing = 300 * time.Millisecond

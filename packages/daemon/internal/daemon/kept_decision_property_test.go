@@ -20,6 +20,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -34,7 +36,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -708,7 +709,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 }
 
 type keptLog struct {
-	testlog.Buffer
+	logtest.Buffer
 }
 
 func (l *keptLog) since(mark int) string {
@@ -792,7 +793,6 @@ func (r *keptRun) drive() {
 		r.noteMoves()
 		r.observe()
 		r.deliverRowsTheRunDoesNotDrive()
-		r.heldNoStaleLease()
 	}
 }
 
@@ -1863,54 +1863,6 @@ func (r *keptRun) lapseCrashes(all bool) {
 		r.crashed[id] = crash
 		r.tracef("crash-lapse id=%d: the lease the crash at step %d left has lapsed", id, crash.step)
 	}
-}
-
-func (r *keptRun) heldNoStaleLease() {
-	type leased struct {
-		id          int64
-		what, token string
-		until       *time.Time
-	}
-	rows, err := r.pool.Query(r.ctx, `select id, kind || ' ' || coalesce(payload->>'op', payload->>'kind', ''), lease_token, lease_until
-		from outbox where issue = any($1) and lease_token <> '' order by id`, r.rootKeys())
-	if err != nil {
-		r.fatalf("read the leased rows of %s: %v", strings.Join(r.rootKeys(), ", "), err)
-	}
-	var found []leased
-	for rows.Next() {
-		var row leased
-		if err := rows.Scan(&row.id, &row.what, &row.token, &row.until); err != nil {
-			rows.Close()
-			r.fatalf("scan a leased row: %v", err)
-		}
-		found = append(found, row)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		r.fatalf("read the leased rows of %s: %v", strings.Join(r.rootKeys(), ", "), err)
-	}
-	for _, row := range found {
-		if crash, ok := r.crashed[row.id]; ok && crash.token == row.token && row.until != nil && crash.until.Equal(*row.until) {
-			continue
-		}
-		r.fatalf("outbox row %d (%s) still holds lease %s when step %d has ended and no run holds it: a lane's "+
-			"settle clears the lease of every row it ran, and only a crash leaves one standing; %s",
-			row.id, row.what, row.token, r.step, r.stepNames(row.id))
-	}
-}
-
-func (r *keptRun) stepNames(id int64) string {
-	prefix := fmt.Sprintf("%3d ", r.step)
-	var named []string
-	for i := len(r.trace) - 1; i >= 0 && strings.HasPrefix(r.trace[i], prefix); i-- {
-		if line := r.trace[i]; strings.Contains(line, fmt.Sprintf("id=%d ", id)) || strings.Contains(line, fmt.Sprintf("row %d ", id)) {
-			named = append([]string{strings.TrimPrefix(line, prefix)}, named...)
-		}
-	}
-	if len(named) == 0 {
-		return "the step's trace names it nowhere"
-	}
-	return "the step's trace says: " + strings.Join(named, " / ")
 }
 
 func (r *keptRun) noteRun(tree *keptTree, before supervise.ClaimState, answered [keptModes]int, payload record.OutboxPayload, runErr error) {

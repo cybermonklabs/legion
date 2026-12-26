@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const (

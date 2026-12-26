@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // Delayed returns a URL for a test-owned TCP proxy that delays client-to-server

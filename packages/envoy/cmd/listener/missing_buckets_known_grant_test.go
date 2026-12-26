@@ -16,17 +16,18 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // If this test fails because it is brittle, delete it.
 func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testing.T) {
 	// Not parallel: it sets NATS_NKEY_SEED for the whole process (t.Setenv).
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, grantBeforeKnownSessions()...)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	start := time.Now()
@@ -56,7 +57,7 @@ func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testin
 		t.Fatalf("read the monitor connection's id: %v", err)
 	}
 	refused := func() int { return refusedKnownReads(grant, cid) }
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
 	copied := listenerCopiedBuckets(false)
 	missing := &missingBuckets{}
@@ -163,7 +164,7 @@ func TestAStartIsNotHeldByASlowKnownSessionRead(t *testing.T) {
 	missing := &missingBuckets{}
 	done := make(chan error, 1)
 	go func() {
-		done <- awaitCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{}), js, listenerCopiedBuckets(false), missing)
+		done <- awaitCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &logtest.Buffer{}), js, listenerCopiedBuckets(false), missing)
 	}()
 	within := 3*slowRead + 2*bucketWaitInterval
 	select {
@@ -187,8 +188,8 @@ func TestAStartIsNotHeldByASlowKnownSessionRead(t *testing.T) {
 
 func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testing.T) {
 	t.Parallel()
-	seed, user := testnats.User(t)
-	_, admin := testnats.User(t)
+	seed, user := testnkeys.User(t)
+	_, admin := testnkeys.User(t)
 	before := grantBeforeKnownSessions()
 	config := func(grant []string) string {
 		quoted := make([]string, len(grant))
@@ -204,7 +205,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	start := time.Now()
 	fake := clocktest.New(start)
 	keeps := clocktest.New(start)
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
 	client, err := bus.ConnectOwningStream([]string{server.URL()},
 		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReplicas(3),
@@ -403,11 +404,11 @@ func TestAStartWaitsThroughARequiredBucketGrantBackoff(t *testing.T) {
 	t.Parallel()
 	const bucket = bus.SessionBucket
 	const subject = "$JS.API.STREAM.INFO.KV_" + bucket
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, ">")
 	start := time.Now()
 	fake := clocktest.New(start)
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
 	client, err := bus.Connect([]string{grant.URL}, bus.WithEnvironment(testnats.SeedOnly(seed)),
 		bus.WithLogger(logger.Slog()), bus.WithReconnectErrClock(fake.Now))

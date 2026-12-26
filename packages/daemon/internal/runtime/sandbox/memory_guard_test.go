@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -368,7 +370,7 @@ func nextMemoryKillCall(t *testing.T, calls <-chan memoryKillCall) memoryKillCal
 
 func TestMemoryGuardServeLauncherHandsAKillToTheReceiverWithTheSessionsOwnIssueRoleAndPod(t *testing.T) {
 	t.Parallel()
-	var logs lockedLog
+	var logs logtest.Buffer
 	killed, calls := recordedMemoryKills()
 	launchers := newLaunchers(testLeakCheck, nil, nil, killed, nil, nil, slogTo(&logs))
 	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
@@ -409,7 +411,7 @@ func TestMemoryGuardServeLauncherHandsAKillToTheReceiverWithTheSessionsOwnIssueR
 
 func TestMemoryGuardServeLauncherHandsAControllerKillToTheControllerReceiverWithTheSessionsOwnTokenAndPod(t *testing.T) {
 	t.Parallel()
-	var logs lockedLog
+	var logs logtest.Buffer
 	issueKilled, issueCalls := recordedMemoryKills()
 	controllerKilled, controllerCalls := recordedControllerMemoryKills()
 	launchers := newLaunchers(testLeakCheck, nil, nil, issueKilled, controllerKilled, nil, slogTo(&logs))
@@ -442,7 +444,7 @@ func TestMemoryGuardServeLauncherHandsAControllerKillToTheControllerReceiverWith
 
 func TestKernelKillServeLauncherHandsTheReceiverTheReportWithItsCause(t *testing.T) {
 	t.Parallel()
-	var logs lockedLog
+	var logs logtest.Buffer
 	killed, calls := recordedMemoryKills()
 	launchers := newLaunchers(testLeakCheck, nil, nil, killed, nil, nil, slogTo(&logs))
 	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
@@ -491,7 +493,7 @@ func TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake(t *testing.T) {
 			"the daemon sets one in internal/daemon/kubernetes.go's sandboxRuntime (opts.ControllerMemoryGuardKilled)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logs lockedLog
+			var logs logtest.Buffer
 			var issueKilled runtime.MemoryGuardKilled
 			var controllerKilled runtime.ControllerMemoryGuardKilled
 			var issueCalls <-chan memoryKillCall

@@ -18,8 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/testport"
 )
 
 const readyPace = time.Second

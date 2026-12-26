@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
 )
 
 var credentialMarkers = []string{"demouser7q", "demopass9z-not-a-secret", "demoquery4k", "demofrag8w"}

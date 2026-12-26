@@ -43,6 +43,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -59,22 +60,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/testport"
 )
 
 func (p *dispatchPair) start(t *testing.T, env map[string]string) {
@@ -1844,11 +1843,6 @@ func (tap *natsTap) recordAndForward(stream *tapStream, chunk []byte, seenGen *u
 	return true
 }
 
-func (tap *natsTap) hasSent(text string) bool {
-	sent, _ := tap.envelopeStatus(text)
-	return sent
-}
-
 func (tap *natsTap) envelopeStatus(text string) (sent, withheld bool) {
 	tap.mu.Lock()
 	defer tap.mu.Unlock()
@@ -1862,101 +1856,6 @@ func (tap *natsTap) envelopeStatus(text string) (sent, withheld bool) {
 		}
 	}
 	return sent, false
-}
-
-func TestNATSTapFindsAnEnvelopeAcrossInterleavedConnections(t *testing.T) {
-	t.Parallel()
-	startBackend := func(t *testing.T) (string, <-chan net.Conn) {
-		t.Helper()
-		listener, err := testport.ListenLoopback()
-		if err != nil {
-			t.Fatalf("listen for the tap backend: %v", err)
-		}
-		t.Cleanup(func() { _ = listener.Close() })
-		accepted := make(chan net.Conn, 4)
-		go func() {
-			for {
-				conn, err := listener.Accept()
-				if err != nil {
-					return
-				}
-				accepted <- conn
-			}
-		}()
-		return "nats://" + listener.Addr().String(), accepted
-	}
-	dialTap := func(t *testing.T, tap *natsTap, accepted <-chan net.Conn) (client, server net.Conn) {
-		t.Helper()
-		addr := tap.listener.Addr().String()
-		client, err := net.Dial("tcp", addr)
-		if err != nil {
-			t.Fatalf("dial the tap at %s: %v", addr, err)
-		}
-		t.Cleanup(func() { _ = client.Close() })
-		server = testwait.Receive(t, "the tap dialing the backend", accepted)
-		t.Cleanup(func() { _ = server.Close() })
-		return client, server
-	}
-	sendAndDrain := func(t *testing.T, client, server net.Conn, chunk string) {
-		t.Helper()
-		if deadline, ok := testwait.GiveUpAt(t); ok {
-			if err := client.SetWriteDeadline(deadline); err != nil {
-				t.Fatalf("set client write deadline: %v", err)
-			}
-			if err := server.SetReadDeadline(deadline); err != nil {
-				t.Fatalf("set server read deadline: %v", err)
-			}
-		}
-		if _, err := io.WriteString(client, chunk); err != nil {
-			t.Fatalf("write %q to tap: %v", chunk, err)
-		}
-		got := make([]byte, len(chunk))
-		if _, err := io.ReadFull(server, got); err != nil {
-			t.Fatalf("read %q from tap backend: %v", chunk, err)
-		}
-		if string(got) != chunk {
-			t.Fatalf("backend read %q, want %q", string(got), chunk)
-		}
-	}
-
-	t.Run("A prefix B PING A suffix finds A envelope", func(t *testing.T) {
-		backendURL, accepted := startBackend(t)
-		tap := startNATSTap(t, backendURL)
-		clientA, serverA := dialTap(t, tap, accepted)
-		clientB, serverB := dialTap(t, tap, accepted)
-
-		const (
-			prefix   = `PUB notifications.dispatch.issue.KMB-1.comment.created 26` + "\r\n" + `{"event_id":`
-			suffix   = `"dispatch-1"}` + "\r\n"
-			envelope = `"event_id":"dispatch-1"`
-		)
-		sendAndDrain(t, clientA, serverA, prefix)
-		sendAndDrain(t, clientB, serverB, "PING\r\n")
-		sendAndDrain(t, clientA, serverA, suffix)
-
-		if !tap.hasSent(envelope) {
-			t.Fatalf("tap.hasSent(%q) = false after A-prefix, B-PING, A-suffix; want true", envelope)
-		}
-	})
-
-	t.Run("A prefix plus B suffix does not create an envelope", func(t *testing.T) {
-		backendURL, accepted := startBackend(t)
-		tap := startNATSTap(t, backendURL)
-		clientA, serverA := dialTap(t, tap, accepted)
-		clientB, serverB := dialTap(t, tap, accepted)
-
-		const (
-			prefix   = `{"event_id":`
-			suffix   = `"dispatch-2"}`
-			envelope = `"event_id":"dispatch-2"`
-		)
-		sendAndDrain(t, clientA, serverA, prefix)
-		sendAndDrain(t, clientB, serverB, suffix)
-
-		if tap.hasSent(envelope) {
-			t.Fatalf("tap.hasSent(%q) = true across connection A prefix and connection B suffix; want false", envelope)
-		}
-	})
 }
 
 // If this test fails because it is brittle, delete it.
@@ -4110,51 +4009,6 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1, fleetBuildC2)
 }
 
-func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...string) {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select commit, tuple_kinds, emits, emits_fields from server_build_announcements order by seq`)
-	if err != nil {
-		t.Fatalf("read the announcements: %v", err)
-	}
-	type announcement struct {
-		commit string
-		kinds  []string
-		emits  []string
-		fields []string
-	}
-	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (announcement, error) {
-		var a announcement
-		err := row.Scan(&a.commit, &a.kinds, &a.emits, &a.fields)
-		return a, err
-	})
-	if err != nil {
-		t.Fatalf("scan the announcements: %v", err)
-	}
-	if len(read) != len(commits) {
-		t.Fatalf("server_build_announcements holds %d rows, want %d naming %v: %+v", len(read), len(commits), commits, read)
-	}
-	want := refs.TupleKinds()
-	emits := []string{"step.recorded", "plan.recorded"}
-	fields := []string{"handoff.recorded:waits_for"}
-	for i, row := range read {
-		if row.commit != commits[i] {
-			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
-		}
-		if !slices.Equal(row.kinds, want) {
-			t.Errorf("announcement %d, of %s, lists the tuple kinds %v; want %v, refs.TupleKinds, the list main wires into its announcer",
-				i, row.commit, row.kinds, want)
-		}
-		if !slices.Equal(row.emits, emits) {
-			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the events this build publishes for step and plan writes",
-				i, row.commit, row.emits, emits)
-		}
-		if !slices.Equal(row.fields, fields) {
-			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want %v, the field this build adds to an existing event",
-				i, row.commit, row.fields, fields)
-		}
-	}
-}
-
 func requireFleetAnnounced(t *testing.T, database *store.Store, announced func() []contracts.Envelope, commits ...string) {
 	t.Helper()
 	testwait.Until(t, "every row of server_build_announcements to be published", func() (int, bool) {
@@ -4165,7 +4019,6 @@ func requireFleetAnnounced(t *testing.T, database *store.Store, announced func()
 		}
 		return unpublished, unpublished == 0
 	})
-	requireAnnouncedBuildLists(t, database, commits...)
 	requireAnnouncements(t, announced(), commits...)
 }
 

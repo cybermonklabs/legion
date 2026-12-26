@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -138,7 +140,7 @@ func TestAStaleIndexLockBlocksJJUntilTheSweepRemovesIt(t *testing.T) {
 	lock := c.worktreeLock("index.lock", "", time.Hour)
 	t.Logf("jj status with the stale lock:\n%s", c.blocked("with the stale lock in the workspace's worktree entry"))
 
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	c.sweep(log, procRoot(t, os.Getpid())).pass(context.Background(), false)
 
 	t.Logf("jj status after the sweep's clock pass:\n%s", c.worked("after the sweep's clock pass"))
@@ -153,7 +155,7 @@ func TestAHeldIndexLockStaysAndJJStaysBlocked(t *testing.T) {
 	holder := holdsOpen(t, lock)
 	t.Logf("jj status with the held lock:\n%s", c.blocked("with the held lock in the workspace's worktree entry"))
 
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	c.sweep(log, procRoot(t, holder)).pass(context.Background(), false)
 
 	requireKept(t, log, lock, "a process of the container holds it open")

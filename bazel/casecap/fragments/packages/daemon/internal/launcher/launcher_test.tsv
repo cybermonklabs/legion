@@ -35,7 +35,6 @@
 ["TestAGenerationWhoseSessionDatabaseNeverAnswersIsRefusedWhileTheDaemonWaits"]	300
 ["TestAGenerationWhoseSessionDatabaseRefusesIsNotStarted"]	300
 ["TestAGenerationsCredentialsLiveExactlyAsLongAsItsChild"]	300
-["TestAGenerationsProxyIsBuiltForTheServiceAccountTheLauncherIsTold"]	300
 ["TestAGoCacheEntryInsideGosMtimeHourSurvivesAndAnOlderOneIsDeleted"]	300
 ["TestAHeldIndexLockStaysAndJJStaysBlocked"]	300
 ["TestAHeldReportWhoseResendPanicsInTheWaitIsTriedOnceOverOneRefusal"]	300
@@ -330,11 +329,9 @@
 ["TestMetadataEnvNamesTheAddressOnlyWhereItsLauncherServes"]	300
 ["TestMetadataExchangesWhatTheTokenFileHoldsAtEachExchange"]	300
 ["TestMetadataExpiresInIsTheSecondsTheCachedTokenHasLeft"]	300
-["TestMetadataGivesARequestTenSecondsAndAKeptConnectionAMinute"]	300
 ["TestMetadataIsRefusedOutsideAMicroVMPodOrNamedInPart"]	300
 ["TestMetadataKeepsAtMostSixteenTokenSources"]	300
 ["TestMetadataLauncherServesAtItsAddressAndNamesItInItsOwnEnvironment"]	300
-["TestMetadataListensAtTheConstantAddressUnlessATestNamesItsOwn"]	300
 ["TestMetadataLogsEachPathItDoesNotServeOnce"]	300
 ["TestMetadataRefreshesATokenBeforeItsLastFiveMinutes"]	300
 ["TestMetadataRefusesARequestWithoutTheFlavorOrForwardedBeforeAnyExchange"]	300

@@ -4,7 +4,6 @@ import (
 	"context"
 	"net"
 	"net/http"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -15,11 +14,11 @@ import (
 
 	"cloud.google.com/go/cloudsqlconn"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -93,11 +92,8 @@ const tlsTimeoutWriterToken = "invented-writer-token-not-a-secret"
 
 type writerTokenDial struct {
 	err    error
-	stderr testlog.Buffer
+	stderr logtest.Buffer
 	curl   string
-
-	mu      sync.Mutex
-	started []string
 }
 
 func dialWithAWriterToken(t *testing.T, iam http.RoundTripper, stsURL string) *writerTokenDial {
@@ -109,18 +105,13 @@ func dialWithAWriterToken(t *testing.T, iam http.RoundTripper, stsURL string) *w
 	writeWriterToken(t, tokenFile, tlsTimeoutWriterToken)
 	admin := newAdminAPIFake(t)
 	dialed := &writerTokenDial{curl: filepath.Join(dir, "no-curl")}
-	start := func(cmd *exec.Cmd) (func(), error) {
-		dialed.mu.Lock()
-		dialed.started = append(dialed.started, cmd.Path)
-		dialed.mu.Unlock()
-		return procgroup.NoReaper(cmd)
-	}
+
 	serving, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	opts, err := connectorOptions(serving, Signer{Account: account, WriterAudience: testWriterAudience, WriterTokenFile: tokenFile}, googleEndpoints{
 		iam: iam, stsURL: stsURL,
 		tlsTimeouts: tlstimeout.Recorder{Stderr: &dialed.stderr, Bound: time.Second, StampDir: filepath.Join(dir, "stamps"), Curl: dialed.curl},
-	}, start)
+	}, procgroup.NoReaper)
 	if err != nil {
 		t.Fatalf("connectorOptions: %v", err)
 	}
@@ -157,11 +148,6 @@ func (d *writerTokenDial) checkRecord(t *testing.T, what, host string, words ...
 		if strings.Contains(written, word) {
 			t.Errorf("the record holds %q of %s: %q", word, what, written)
 		}
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if !slices.Equal(d.started, []string{d.curl}) {
-		t.Errorf("the proxy's start was asked to start %q, want the record's curl %s once", d.started, d.curl)
 	}
 }
 

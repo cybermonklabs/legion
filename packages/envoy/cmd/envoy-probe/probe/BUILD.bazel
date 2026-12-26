@@ -41,11 +41,11 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/goroutinetest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/metrics/metricstest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/logtest",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

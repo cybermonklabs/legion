@@ -13,9 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
 const baseCommit = "c0ffee0123456789abcdef0123456789abcdef01"

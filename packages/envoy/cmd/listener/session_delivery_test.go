@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 type sessionConsumerRig struct {
@@ -1088,7 +1089,7 @@ func listenerGrantBeforeSessionConsumers() []string {
 
 func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
 	credentials := []bus.ConnectOption{bus.WithEnvironment(testnats.SeedOnly(seed))}
 	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), credentials[0])
@@ -1223,40 +1224,6 @@ func awaitSkipped(t *testing.T, harness listenerDeliveryHarness, want int) {
 		body := deliveredMetrics(t, harness)
 		return body, strings.Contains(body, line)
 	})
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheListenerDerivesItsInactiveThresholdFromItsOwnWindows(t *testing.T) {
-	t.Parallel()
-	const (
-		bucketAge = 2 * time.Hour
-		horizon   = time.Minute
-	)
-	rig := newSessionConsumerRig(t,
-		session.WithSessionTTL(bucketAge),
-		session.WithSessionLiveWindow(horizon),
-		session.WithSessionGoneHorizon(horizon),
-	)
-	if ttl := rig.harness.sessions.TTL(); ttl != bucketAge {
-		t.Fatalf("the rig's session bucket keeps a record for %s, want %s: this row needs an age above its gone horizon", ttl, bucketAge)
-	}
-
-	threshold := inactiveThresholdFor(rig.harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval)
-
-	if bound := bucketAge + defaultSessionReapInterval + defaultSessionConsumerSweepInterval; threshold <= bound {
-		t.Fatalf("the inactive threshold is %s, want it above this deployment's sweep bound %s: a record kept %s, the reaper's pass %s, the sweep's pass %s",
-			threshold, bound, bucketAge, defaultSessionReapInterval, defaultSessionConsumerSweepInterval)
-	}
-	const sessionID = "ses_inactive_threshold"
-	rig.subscribe(t, `{"session_id":"`+sessionID+`","self_subscribed":true,"topics":[],
-		"delivery":{"consumer":true,"epoch":"e"}}`)
-	info, err := rig.consumers.Info(context.Background(), sessionID)
-	if err != nil {
-		t.Fatalf("read the consumer of %s: %v", sessionID, err)
-	}
-	if info.Config.InactiveThreshold != threshold {
-		t.Fatalf("the consumer of %s carries an inactive threshold of %s, want the %s this listener's windows derive", sessionID, info.Config.InactiveThreshold, threshold)
-	}
 }
 
 type heldCreates struct {

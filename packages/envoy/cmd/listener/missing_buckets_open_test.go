@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -33,7 +33,7 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 	if _, err := js.CreateKeyValue(&config); err != nil {
 		t.Fatalf("create the session bucket: %v", err)
 	}
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
 	missing := &missingBuckets{}
 	wait := func() error {

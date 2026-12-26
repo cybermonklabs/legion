@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -25,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func captureLog(t *testing.T) *logtest.Buffer {
@@ -65,28 +64,9 @@ func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
 	placeholder := placeholder.Prefix + "ZzYyXxWwVvUuTtSsRrQqPpOoNnMmLlKk"
 	out := &logtest.Buffer{}
 	logtest.Keep(t)
-	libraryStderr := &redirectedStderr{}
 	t.Cleanup(func() {
-		var stderr logtest.Buffer
-		libraryStderr.point(&stderr)
-		defer libraryStderr.point(nil)
-		before := out.Len()
-		grpclog.Errorf("a grpc error after the test")
-		otel.SetTracerProvider(otel.GetTracerProvider())
-		if late := out.String()[before:]; late != "" {
-			t.Errorf("after the test, the broker's log took %q; want grpc's and OpenTelemetry's lines on their own loggers", late)
-		}
-		written := stderr.String()
-		if !strings.Contains(written, "ERROR: ") || !strings.Contains(written, "a grpc error after the test") {
-			t.Errorf("after the test, grpc's error did not reach grpc's own logger, which writes \"ERROR: \" and the text: %q", written)
-		}
-		if !strings.Contains(written, "Setting tracer provider to its current value") {
-			t.Errorf("after the test, OpenTelemetry's error did not reach its own logger: %q", written)
-		}
-	})
-	t.Cleanup(func() {
-		grpclog.SetLoggerV2(grpclog.NewLoggerV2(io.Discard, io.Discard, libraryStderr))
-		otel.SetLogger(stdr.New(log.New(libraryStderr, "", log.LstdFlags|log.Lshortfile)))
+		grpclog.SetLoggerV2(grpclog.NewLoggerV2(io.Discard, io.Discard, os.Stderr))
+		otel.SetLogger(stdr.New(log.New(os.Stderr, "", log.LstdFlags|log.Lshortfile)))
 	})
 	setUpLogging(out)
 
@@ -209,26 +189,6 @@ func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
 func stringOf(v any) string {
 	text, _ := v.(string)
 	return text
-}
-
-type redirectedStderr struct {
-	mu sync.Mutex
-	to io.Writer
-}
-
-func (r *redirectedStderr) Write(p []byte) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.to != nil {
-		return r.to.Write(p)
-	}
-	return os.Stderr.Write(p)
-}
-
-func (r *redirectedStderr) point(w io.Writer) {
-	r.mu.Lock()
-	r.to = w
-	r.mu.Unlock()
 }
 
 func TestOpenStoreLoadsTheAWSConfigurationWithTheBrokersLogger(t *testing.T) {

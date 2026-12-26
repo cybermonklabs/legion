@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
@@ -146,7 +147,7 @@ type releaseRig struct {
 	token       claim.Token
 	key         *ecdsa.PrivateKey
 	operatorAPI http.Handler
-	logs        *syncBuffer
+	logs        *logtest.Buffer
 	clock       *sleepClock
 }
 
@@ -189,7 +190,7 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 		t.Fatalf("newRegistrar with exchange_audience %q answered %v", secrets.ExchangeAudience, registrar)
 	}
 
-	logs, clock := &syncBuffer{}, &sleepClock{}
+	logs, clock := &logtest.Buffer{}, &sleepClock{}
 	rt, conns := fake.NewRuntime(), fake.NewConns()
 	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{

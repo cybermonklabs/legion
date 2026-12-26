@@ -13,6 +13,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -71,7 +73,7 @@ func (d *wakeDelivery) answers() (int, []time.Duration, []string) {
 	return d.acks, d.delays, d.others
 }
 
-func wakeSpec(logs *lockedBuffer) ConsumerSpec {
+func wakeSpec(logs *logtest.Buffer) ConsumerSpec {
 	return ConsumerSpec{Project: "INFRA", AckWait: time.Second, NakDelay: time.Second, HandlerLimit: time.Minute,
 		Logger: slog.New(slog.NewTextHandler(logs, nil)), ReadDispatchEvent: dispatchtest.NoStoredEventsReader(nil, "the wake durable's spec"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the wake durable's spec")}
@@ -109,7 +111,7 @@ func TestAWakeReportForAnotherProjectIsNoFact(t *testing.T) {
 			return Result{}, nil
 		})
 		delivery := &wakeDelivery{data: envelopeJSON(t, id, "envoy", payload)}
-		if !consumeWake(t, delivery, wakeSpec(&lockedBuffer{}), pool, handler) {
+		if !consumeWake(t, delivery, wakeSpec(&logtest.Buffer{}), pool, handler) {
 			t.Fatal("consumeMessage = false, want the report handled")
 		}
 		acks, delays, others := delivery.answers()

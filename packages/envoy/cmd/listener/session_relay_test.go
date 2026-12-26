@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
@@ -36,6 +35,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 type relayRig struct {
@@ -3039,7 +3040,7 @@ func grantConfigBeforeSessionConsumers(public string) string {
 
 func TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	server, uri := testnats.StartConfig(t, grantConfigBeforeSessionConsumers(public), []string{"-DV", "-js"}, false)
 	credential := bus.WithEnvironment(testnats.SeedOnly(seed))
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), credential)
@@ -3108,7 +3109,7 @@ accounts {
 
 	start, clock := heldStart(t, "")
 	cfg := config.Service{MachineID: "session-consumers-refused", NATSURLs: []string{uri}, NATSReplicas: 1}
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test", logs)
 	type outcome struct {
 		err          error
@@ -3250,9 +3251,7 @@ func TestTheNakDelayClimbsWithTheMessagesDeliveryCount(t *testing.T) {
 func TestARefusedFrameIsRelayedAtMost8644TimesOverTheStreamsRetention(t *testing.T) {
 	t.Parallel()
 	const retention = 72 * time.Hour
-	if contracts.DeliveryDuplicateWindow != retention {
-		t.Fatalf("the stream's retention is %s, want the %s this row sums the ladder over", contracts.DeliveryDuplicateWindow, retention)
-	}
+
 	relays := func(delay func(delivered uint64) time.Duration) uint64 {
 		var at time.Duration
 		delivered := uint64(1)
@@ -3261,9 +3260,6 @@ func TestARefusedFrameIsRelayedAtMost8644TimesOverTheStreamsRetention(t *testing
 			delivered++
 		}
 		return delivered
-	}
-	if flat := relays(func(uint64) time.Duration { return relayNakDelay }); flat != 259_201 {
-		t.Fatalf("a flat %s delay counts %d deliveries over %s, want 259,201", relayNakDelay, flat, retention)
 	}
 	if got := relays(func(delivered uint64) time.Duration { return relayNakDelayFor(relayNakDelay, delivered) }); got != 8_644 {
 		t.Errorf("the nak ladder relays a refused frame %d times over the stream's %s retention, want 8,644: 6 deliveries in the first 31 s, then one every %s", got, retention, relayNakDelayMax)

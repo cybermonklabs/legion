@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/nats"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestNatsHubRefusesAMissingProviderBeforeRegistering(t *testing.T) {
@@ -382,7 +382,7 @@ func TestNatsHubRefusesAMachineIdItsDurableCannotCarry(t *testing.T) {
 
 func TestNatsHubRefusesMachineIdsWhoseDurablesCollide(t *testing.T) {
 	t.Parallel()
-	_, key := testnats.User(t)
+	_, key := testnkeys.User(t)
 	for _, row := range []struct {
 		name, input, want string
 		edit              func(*gcp.NatsHubArgs)
@@ -436,8 +436,8 @@ func TestNatsHubRefusesMachineIdsWhoseDurablesCollide(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 	t.Parallel()
-	_, daemonKey := testnats.User(t)
-	_, readerKey := testnats.User(t)
+	_, daemonKey := testnkeys.User(t)
+	_, readerKey := testnkeys.User(t)
 	for _, row := range []struct {
 		kind string
 		user int
@@ -507,7 +507,7 @@ func TestNatsHubRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
 
 func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	inside := "example-" + seed
 	lower := strings.ToLower(seed)
 	digest := "@sha256:" + strings.Repeat("0", 64)
@@ -587,7 +587,7 @@ func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestNatsHubPassesOnCoresSeedRefusalOfUsers(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	lower := strings.ToLower(seed)
 	for _, row := range []struct {
 		name  string
@@ -641,7 +641,7 @@ func TestNatsHubPassesOnCoresSeedRefusalOfUsers(t *testing.T) {
 
 func TestNatsHubRefusesASeedInAnInputWhenItResolves(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range []struct {
 		name, input string
 		edit        func(*gcp.NatsHubArgs)
@@ -683,7 +683,7 @@ func TestNatsHubRefusesASeedInAnInputWhenItResolves(t *testing.T) {
 
 func TestNatsHubRefusesASeedInTheComponentName(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range []struct {
 		name string
 		hub  string

@@ -19,9 +19,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const bootReadsOwner = "cybermonklabs"

@@ -6,8 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testnkeys"
+
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
 func TestTheDaemonSeedResolvesByItsOwnNamesAlone(t *testing.T) {

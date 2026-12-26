@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type stalledRoleKV struct {
@@ -116,7 +117,7 @@ func TestARoleResolutionWhoseStoreCallDoesNotAnswerAnswersInsideTheBudget(t *tes
 				released: released,
 			})
 			withPublishRoute(t, state)
-			logs := &lockedBuffer{}
+			logs := &logtest.Buffer{}
 			request := postJSON("/v1/messages/publish", sendBody(map[string]any{
 				"topic":          topic,
 				"source":         "agent",

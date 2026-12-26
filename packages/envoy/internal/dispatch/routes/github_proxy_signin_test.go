@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type signInStub func(*http.Request) (string, error)
@@ -27,14 +27,14 @@ const signedInLogin = "inside@example.com"
 
 const gitHubProxyRead = "http://dispatch.test/api/github/rest/repos/acme/web/pulls/1"
 
-func captureDebugLog(t *testing.T) *logBuffer {
+func captureDebugLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	logged := &logBuffer{}
+	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return logged
 }
 
-func proxyReadLines(t *testing.T, logged *logBuffer, handler http.Handler, request *http.Request) (*httptest.ResponseRecorder, string, string) {
+func proxyReadLines(t *testing.T, logged *logtest.Buffer, handler http.Handler, request *http.Request) (*httptest.ResponseRecorder, string, string) {
 	t.Helper()
 	mark := logged.Len()
 	response := httptest.NewRecorder()

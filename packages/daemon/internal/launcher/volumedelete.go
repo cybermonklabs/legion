@@ -51,11 +51,6 @@ func trimDeleteLaunch(cover RoleCover, microVM bool) (argv, env []string, err er
 	return argv, nil, nil
 }
 
-func VolumeTrimDeleteArgv(cover RoleCover, microVM bool) ([]string, error) {
-	argv, _, err := trimDeleteLaunch(cover, microVM)
-	return argv, err
-}
-
 type containedRemover struct {
 	cmd      *exec.Cmd
 	guard    *pidGuard

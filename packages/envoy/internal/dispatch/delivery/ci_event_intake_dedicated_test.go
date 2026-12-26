@@ -20,11 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsOrReceipts(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	permissions := natsgrant.Dispatch("ci-intake")
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: permissions.Publish, Deny: permissions.PublishDeny},

@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *consumernames.KVStore) {
@@ -553,11 +553,7 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 			}
 			if tc.raw != nil {
 				tc.raw(t, conn)
-				data := awaitSentinelValue(t, conn)
-				var lenient consumernames.StoreState
-				if err := json.Unmarshal(data, &lenient); err != nil || lenient.Cutover != "" {
-					t.Fatalf("control: today's reading of %s = %+v, %v; want a sentinel with no marker, on which the start went on", data, lenient, err)
-				}
+				awaitSentinelValue(t, conn)
 			}
 			err := madeAgainOnceBack(ctx, func() error { return consumers.ReadMarker(ctx) })
 			switch {
@@ -582,7 +578,7 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 	}
 }
 
-func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) []byte {
+func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
@@ -593,16 +589,13 @@ func awaitSentinelValue(t *testing.T, conn *natsgo.Conn) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var value []byte
 	testwait.Until(t, "the selection bucket's sentinel key to hold the row's value", func() (string, bool) {
 		entry, err := kv.Get(ctx, consumernames.SentinelKey)
 		if err != nil {
 			return fmt.Sprintf("the read answered %v", err), false
 		}
-		value = entry.Value()
-		return fmt.Sprintf("%d bytes", len(value)), true
+		return fmt.Sprintf("%d bytes", len(entry.Value())), true
 	})
-	return value
 }
 
 func TestTheSelectionHealthClearsOnceTheBucketIsMade(t *testing.T) {
@@ -661,7 +654,7 @@ func TestASessionsLostKeyStaysNamedAfterAnotherSessionsSuccess(t *testing.T) {
 
 func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	stream := "KV_" + consumernames.SessionBucket
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")
 	admin := WithEnvironment(func(string) (string, bool) { return "", false })

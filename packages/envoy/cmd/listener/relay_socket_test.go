@@ -35,10 +35,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestARelaySocketForwardsAFrameAndPublishesItsReceipt(t *testing.T) {
@@ -336,7 +337,7 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	seeds := make(map[string]string)
 	var users []testnats.StaticUser
 	for _, name := range []string{sender, owner, replica} {
-		seed, public := testnats.User(t)
+		seed, public := testnkeys.User(t)
 		seeds[name] = seed
 		grant := grants[name]
 		users = append(users, testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})
@@ -374,7 +375,7 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	if err := tokens.open(testwait.Context(t), client.Connection(), 1); err != nil {
 		t.Fatalf("open the socket replica's broker verifier: %v", err)
 	}
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter(replica, logs)
 	sockets := newRelaySockets(client, tokens, logger)
 	fake := clocktest.New(time.Now())

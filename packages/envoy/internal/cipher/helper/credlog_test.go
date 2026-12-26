@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 var proofShaped = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|-----BEGIN`)
@@ -26,7 +27,7 @@ var proofShaped = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{16,}\.[
 // If this test fails because it is brittle, delete it.
 func TestTheHelperLogsEveryChangeOfTheLauncherCredential(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	f := newFakeBroker(t)
 	operator := operatorFile(t, "ada@example.com")
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operator, MachineFile: machineFilePath(t), HTTP: f.srv.Client(),

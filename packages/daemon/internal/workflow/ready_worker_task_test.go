@@ -13,13 +13,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -50,12 +51,12 @@ func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 	return token
 }
 
-func loggingEngine() (*Engine, *testlog.Buffer) {
-	logged := &testlog.Buffer{}
+func loggingEngine() (*Engine, *logtest.Buffer) {
+	logged := &logtest.Buffer{}
 	return testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil))), logged
 }
 
-func noTaskReasons(t *testing.T, logged *testlog.Buffer) []string {
+func noTaskReasons(t *testing.T, logged *logtest.Buffer) []string {
 	t.Helper()
 	reasons := []string{}
 	for line := range strings.SplitSeq(logged.String(), "\n") {

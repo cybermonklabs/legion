@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func publishTo(t *testing.T, client *bus.Client, subject string, item contracts.Envelope) {
@@ -63,7 +63,7 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 	t.Cleanup(cache.Stop)
 	attempts := dedupe.New[bus.MsgKey](5 * time.Minute)
 	t.Cleanup(attempts.Stop)
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("publish route log:\n%s", logs.String())

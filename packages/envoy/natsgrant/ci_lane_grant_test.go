@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -42,7 +43,7 @@ func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubsc
 	}
 	var granted []testnats.GrantedUser
 	for _, u := range users {
-		u.seed, u.public = testnats.User(t)
+		u.seed, u.public = testnkeys.User(t)
 		granted = append(granted, testnats.GrantedUser{Public: u.public, Grant: streamNamesServerGrant(u.grant)})
 	}
 	server := testnats.StartGranted(t, granted...)
@@ -169,7 +170,7 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 	seeds := make([]string, len(users))
 	var grants []testnats.GrantedUser
 	for i, user := range users {
-		seed, public := testnats.User(t)
+		seed, public := testnkeys.User(t)
 		seeds[i] = seed
 		grants = append(grants, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(user.grant)})
 	}
@@ -259,7 +260,7 @@ func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
 	seeds := make([]string, len(users))
 	grants := make([]testnats.GrantedUser, len(users))
 	for i, user := range users {
-		seed, public := testnats.User(t)
+		seed, public := testnkeys.User(t)
 		seeds[i] = seed
 		grants[i] = testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(user.grant)}
 	}
@@ -341,7 +342,7 @@ func TestTheWebhookListenersUsersCreateTheCIEventsStreamAndAreRefusedItsUpdate(t
 	}
 	var granted []testnats.GrantedUser
 	for _, u := range users {
-		u.seed, u.public = testnats.User(t)
+		u.seed, u.public = testnkeys.User(t)
 		granted = append(granted, testnats.GrantedUser{Public: u.public, Grant: streamNamesServerGrant(u.grant)})
 	}
 	server := testnats.StartGranted(t, granted...)

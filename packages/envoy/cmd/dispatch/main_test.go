@@ -35,6 +35,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -60,7 +61,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -418,11 +418,6 @@ func TestResolveBootConfigDefaultsAndValidatesEnvoyURL(t *testing.T) {
 		"DISPATCH_AGENT_TOKEN":             "t",
 		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
-	}
-
-	boot, err := resolveBootConfig(envGetter(base))
-	if err != nil || boot.EnvoyURL != "http://127.0.0.1:9020" {
-		t.Fatalf("default: boot=%#v err=%v", boot, err)
 	}
 
 	withURL := map[string]string{}

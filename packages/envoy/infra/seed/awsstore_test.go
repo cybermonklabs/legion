@@ -23,10 +23,10 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func publicKeyOfSeed(t *testing.T, seed string) string {
@@ -68,7 +68,7 @@ func TestAWSCheck(t *testing.T) {
 	t.Parallel()
 	deletedAt := time.Unix(1759190400, 500_000_000)
 	deletedOnTheSecond := time.Unix(1759190400, 0)
-	seedValue, _ := testnats.User(t)
+	seedValue, _ := testnkeys.User(t)
 	rows := []struct {
 		name  string
 		fake  func(*fakeAWS) *fakeAWS
@@ -167,7 +167,7 @@ func TestAWSOverlappingGenerateRunsLeaveTheFirstSeedServed(t *testing.T) {
 func TestAWSStoreAnswersFromTheCallItMakes(t *testing.T) {
 	t.Parallel()
 	deletedAt := time.Unix(1759190400, 0)
-	seedValue, _ := testnats.User(t)
+	seedValue, _ := testnkeys.User(t)
 	ctx := testwait.Context(t)
 	describe := func(s Store) (any, error) { return s.Describe(ctx, awsSecret) }
 	versions := func(s Store) (any, error) { return s.Versions(ctx, awsSecret) }
@@ -302,8 +302,8 @@ func TestAWSAnErrorQuotingTheRequestNeverPrintsIt(t *testing.T) {
 
 func TestAWSVerify(t *testing.T) {
 	t.Parallel()
-	seedValue, public := testnats.User(t)
-	_, another := testnats.User(t)
+	seedValue, public := testnkeys.User(t)
+	_, another := testnkeys.User(t)
 	t.Run("yes", func(t *testing.T) {
 		f := newFakeAWS(t).holding(seedValue)
 		serve(t, f)
@@ -351,7 +351,7 @@ func TestAWSExpectAccountRunsFirstAndAlone(t *testing.T) {
 		require.Equal(t, []string{"GetCallerIdentity", "DescribeSecret"}, f.recorded())
 	})
 	t.Run("another account", func(t *testing.T) {
-		_, public := testnats.User(t)
+		_, public := testnkeys.User(t)
 		for _, mode := range [][]string{{"check"}, {"generate"}, {"verify", "--public-key", public}} {
 			f := newFakeAWS(t)
 			f.account = "111111111111"
@@ -392,7 +392,7 @@ func TestAWSExpectAccountRunsFirstAndAlone(t *testing.T) {
 
 //nolint:paralleltest // The SDK reads credentials and profiles from the process environment.
 func TestAWSMissingCredentialsAreRefusedBeforeAnyCall(t *testing.T) {
-	_, public := testnats.User(t)
+	_, public := testnkeys.User(t)
 	for _, args := range [][]string{{"check"}, {"generate"}, {"verify", "--public-key", public}, {"check", "--expect-account", awsAccount}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			f := newFakeAWS(t)
@@ -430,7 +430,7 @@ func TestAWSMissingCredentialsAreRefusedBeforeAnyCall(t *testing.T) {
 
 func TestAWSTheSecretItselfMustBeInTheExpectedAccountAndRegion(t *testing.T) {
 	t.Parallel()
-	seedValue, public := testnats.User(t)
+	seedValue, public := testnkeys.User(t)
 	const otherAccount = "111111111111"
 	accountMiss := "refused: describe-secret " + awsSecret + " answered a secret of account " + otherAccount +
 		", but --expect-account is " + awsAccount + ": the Secrets Manager endpoint answers for another account\n"
@@ -536,7 +536,7 @@ func TestAWSNoRegionIsRefusedBeforeAnyCall(t *testing.T) {
 
 func TestAWSResolvedConfigurationAndEndpointsHoldNoSeed(t *testing.T) {
 	t.Parallel()
-	seedValue, _ := testnats.User(t)
+	seedValue, _ := testnkeys.User(t)
 	ctx := context.Background()
 	withSeed := aws.String("https://example.invalid/" + seedValue)
 	require.Equal(t, "the resolved AWS configuration's AppID", configSeed(aws.Config{AppID: seedValue}))
@@ -604,7 +604,7 @@ func percentEncoded(text string) string {
 
 //nolint:paralleltest // Each case sets the environment the SDK reads.
 func TestAWSASeedInTheAWSConfigurationIsRefusedBeforeAnyCall(t *testing.T) {
-	seedValue, _ := testnats.User(t)
+	seedValue, _ := testnkeys.User(t)
 	pemText := caBundle(t)
 	const notEchoed = ": an nkey seed, which is never AWS configuration (not echoed)"
 	profile := func(name, key string) string { return fmt.Sprintf("the shared config's profile %q: %s", name, key) }

@@ -13,9 +13,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 //nolint:paralleltest // legiontest.LegionState changes the process environment.

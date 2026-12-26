@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -393,7 +395,7 @@ func liveClaim(i int, token claim.Token, contract int) supervise.Claim {
 	}
 }
 
-func startWaveDaemon(t *testing.T, cfg config.Config, clock *waveClock, rt *waveRuntime, logged *syncBuffer, tune func(*overrides)) *daemon {
+func startWaveDaemon(t *testing.T, cfg config.Config, clock *waveClock, rt *waveRuntime, logged *logtest.Buffer, tune func(*overrides)) *daemon {
 	t.Helper()
 	o := fakeRuntime(rt, &built{})
 	o.clock = clock
@@ -587,7 +589,7 @@ func wakeLines(t *testing.T, logged string) []map[string]any {
 	return lines
 }
 
-func wakeLineOf(t *testing.T, logged *syncBuffer, token claim.Token) (map[string]any, bool) {
+func wakeLineOf(t *testing.T, logged *logtest.Buffer, token claim.Token) (map[string]any, bool) {
 	t.Helper()
 	for _, line := range wakeLines(t, logged.String()) {
 		if line["claim"] == string(token) {
@@ -597,7 +599,7 @@ func wakeLineOf(t *testing.T, logged *syncBuffer, token claim.Token) (map[string
 	return nil, false
 }
 
-func assertWakeLines(t *testing.T, logged *syncBuffer, kind string, moments []time.Time) {
+func assertWakeLines(t *testing.T, logged *logtest.Buffer, kind string, moments []time.Time) {
 	t.Helper()
 	lines := wakeLines(t, logged.String())
 	if len(lines) != len(moments) {
@@ -660,7 +662,7 @@ func TestABootWaveOfLaunchesGoesOutAtTheOperatorsPace(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
 	tokens := waveClaims(t, cfg, claim.RoleImplementer, func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
 
@@ -796,7 +798,7 @@ func TestWithNoPacingTheBootWaveGoesOutInOneTick(t *testing.T) {
 	cfg := waveConfig(t)
 	cfg.WorkerWakesPerMinute = 0
 	tokens := waveClaims(t, cfg, claim.RoleImplementer, func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
 
@@ -825,7 +827,7 @@ func TestADisplacedWaveOfLaunchesGoesOutAtTheOperatorsPace(t *testing.T) {
 	tokens := waveClaims(t, cfg, claim.RoleImplementer, func(i int, token claim.Token) supervise.Claim {
 		return liveClaim(i, token, api.DaemonAPIVersion())
 	})
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 
 	d := startWaveDaemon(t, cfg, clock, rt, logged, nil)
@@ -867,7 +869,7 @@ func TestWithNoPacingTheDisplacedWaveGoesOutInOneTick(t *testing.T) {
 	tokens := waveClaims(t, cfg, claim.RoleImplementer, func(i int, token claim.Token) supervise.Claim {
 		return liveClaim(i, token, api.DaemonAPIVersion())
 	})
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 
 	d := startWaveDaemon(t, cfg, clock, rt, logged, nil)
@@ -907,7 +909,7 @@ func TestTheControllersOwnWakeNeverWaits(t *testing.T) {
 	})
 	writePrompt(t, cfg, controller)
 
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
 	d := startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) {
@@ -968,7 +970,7 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 	cfg := waveConfig(t)
 	architects := waveClaims(t, cfg, claim.RoleArchitect, func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
 	workers := waveWorkers(t, cfg, 2)
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
 
@@ -1060,7 +1062,7 @@ func TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker(t *testing.T)
 	cfg := waveConfig(t)
 	architects := waveClaims(t, cfg, claim.RoleArchitect, func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
 	workers := waveWorkers(t, cfg, 2)
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
 
@@ -1119,7 +1121,7 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 		c.State = supervise.StateIdle
 		return c
 	})
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
 
@@ -1208,7 +1210,7 @@ func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testin
 		c.State = supervise.StateIdle
 		return c
 	})
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
 
@@ -1259,7 +1261,7 @@ func awaitGate(t *testing.T, d *daemon, count int) []api.WakeWaiting {
 	return waiting
 }
 
-func gateFullLines(t *testing.T, logged *syncBuffer) []map[string]any {
+func gateFullLines(t *testing.T, logged *logtest.Buffer) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
 	for line := range strings.Lines(logged.String()) {
@@ -1274,7 +1276,7 @@ func gateFullLines(t *testing.T, logged *syncBuffer) []map[string]any {
 	return lines
 }
 
-func bootRefusal(t *testing.T, logged *syncBuffer) map[string]any {
+func bootRefusal(t *testing.T, logged *logtest.Buffer) map[string]any {
 	t.Helper()
 	for _, line := range gateFullLines(t, logged) {
 		if line["trigger"] == "boot" {
@@ -1303,7 +1305,7 @@ func TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHo
 		return c
 	})
 	controller := staleController(t, cfg)
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 	release := rt.holdLaunches()
 
@@ -1377,7 +1379,7 @@ func TestAStaleClaimInATurnIsPostedWithNoCreditWhileTheIdleClaimsTakeTheRate(t *
 		c.State = supervise.StateIdle
 		return c
 	})
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 	release := rt.holdLaunches()
 
@@ -1433,7 +1435,7 @@ func TestARestartRaisesTheWakesStillWaitingAndEachHappensOnce(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
 	tokens := waveClaims(t, cfg, claim.RoleImplementer, func(i int, _ claim.Token) supervise.Claim { return unfinishedLaunch(t, i) })
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 
 	d := startWaveDaemon(t, cfg, clock, rt, logged, nil)
@@ -1452,7 +1454,7 @@ func TestARestartRaisesTheWakesStillWaitingAndEachHappensOnce(t *testing.T) {
 	d.stop()
 
 	rebindHeldPorts(t, &cfg)
-	restartClock, restartLog := newWaveClock(), &syncBuffer{}
+	restartClock, restartLog := newWaveClock(), &logtest.Buffer{}
 	restarted := newWaveRuntime(restartClock)
 	restartOrigin := restartClock.Now()
 	second := startWaveDaemon(t, cfg, restartClock, restarted, restartLog, nil)
@@ -1485,7 +1487,7 @@ func TestARestartRaisesTheRelaunchOfARecordedDeathInItsOwnWave(t *testing.T) {
 	dead := waveClaimsFrom(t, cfg, claim.RoleImplementer, waveSize+1, 1, func(i int, token claim.Token) supervise.Claim {
 		return liveClaim(i, token, api.DaemonAPIVersion())
 	})[0]
-	clock, logged := newWaveClock(), &syncBuffer{}
+	clock, logged := newWaveClock(), &logtest.Buffer{}
 	rt := newWaveRuntime(clock)
 
 	d := startWaveDaemon(t, cfg, clock, rt, logged, nil)
@@ -1508,7 +1510,7 @@ func TestARestartRaisesTheRelaunchOfARecordedDeathInItsOwnWave(t *testing.T) {
 	d.stop()
 
 	rebindHeldPorts(t, &cfg)
-	restartClock, restartLog := newWaveClock(), &syncBuffer{}
+	restartClock, restartLog := newWaveClock(), &logtest.Buffer{}
 	restarted := newWaveRuntime(restartClock)
 	restartOrigin := restartClock.Now()
 	second := startWaveDaemon(t, cfg, restartClock, restarted, restartLog, nil)
@@ -1584,7 +1586,7 @@ func waitingWakeOf(t *testing.T, tree *laneTree, role claim.Role) (*supervise.Ma
 
 func TestALaneRunsOnWhileTheClaimsWakeWaits(t *testing.T) {
 	t.Parallel()
-	var logged syncBuffer
+	var logged logtest.Buffer
 	tree := pacedLaneTree(t, slog.New(slog.NewJSONHandler(&logged, nil)))
 
 	reservedAt := tree.clock.Now()

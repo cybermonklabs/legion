@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func TestPullRequestOpenOrMergedReadsTheStateGitHubAnswers(t *testing.T) {

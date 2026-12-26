@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 type missingCheck struct{ id, name string }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnatsinprocess"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -37,7 +38,7 @@ func newReaderCloseRig(t *testing.T) readerCloseRig {
 	identifiedStream(t, js)
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec := freshSpec(t, &logtest.Buffer{}, js)
 	clock := clocktest.New(time.Now())
 	spec.Clock = clock
 	d, err := newDurableNames(js, pool, spec, &remadeFailures{})

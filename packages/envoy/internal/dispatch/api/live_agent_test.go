@@ -17,12 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const plannerSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
@@ -561,7 +560,7 @@ func TestARelayDropEndsTheSubscriptionAsDropped(t *testing.T) {
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAFrameThatIsNotJSONIsSkipped(t *testing.T) {
-	logs := &storetest.LockedLog{}
+	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	source := agentstream.NewMemory()
 	source.SetReplay(plannerSessionID, agentstream.Frame(`replay-secret not json`))

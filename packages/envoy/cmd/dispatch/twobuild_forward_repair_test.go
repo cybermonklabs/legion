@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const forwardRepairAccount = "system:serviceaccount:example-ns:example-dispatch"
@@ -121,7 +122,7 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 	t.Helper()
 	databaseURL := storetest.Empty(t)
 	keys := testnats.NewCalloutKeys(t)
-	provisionerSeed, provisionerKey := testnats.User(t)
+	provisionerSeed, provisionerKey := testnkeys.User(t)
 	provisioner := natsgrant.Listener("forward-repair-provisioner")
 	server, hub := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{
 		NKey: provisionerKey, Publish: provisioner.Publish, Subscribe: provisioner.Subscribe,

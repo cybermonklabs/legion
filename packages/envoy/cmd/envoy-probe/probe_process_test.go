@@ -30,10 +30,11 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 )
 
 var update = flag.Bool("update", false, "write testdata/served-series.txt from what the probe serves now")
@@ -441,8 +442,8 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 		return path
 	}
 	keys := testnats.NewCalloutKeys(t)
-	listenerSeed, listenerKey := testnats.User(t)
-	adminSeed, adminKey := testnats.User(t)
+	listenerSeed, listenerKey := testnkeys.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	grant := natsgrant.Listener(machine)
 	url := testnats.StartWithCallout(t, keys,
 		testnats.StaticUser{NKey: listenerKey, Publish: grant.Publish, Subscribe: grant.Subscribe},

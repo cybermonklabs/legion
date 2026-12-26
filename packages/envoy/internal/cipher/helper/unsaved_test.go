@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func fullDisk(b *Broker) (restore func()) {
@@ -41,7 +42,7 @@ func (f *fakeBroker) refreshCount() int { f.mu.Lock(); defer f.mu.Unlock(); retu
 
 func TestARefreshWhoseSaveFailsRemovesTheFileAndRetriesOnlyTheSave(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	f := newFakeBroker(t)
 	b := loggedInBrokerLogging(t, f, slog.New(slog.NewJSONHandler(&out, nil)))
 	original := b.cred.Load().refreshToken
@@ -133,7 +134,7 @@ func TestAHelperRestartedAfterAFailedSaveAsksNothing(t *testing.T) {
 
 func TestAFailedSaveOnAReadOnlyDiskSaysARestartWillBeAReuse(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	f := newFakeBroker(t)
 	b := loggedInBrokerLogging(t, f, slog.New(slog.NewJSONHandler(&out, nil)))
 	unwritable(t, b.MachineFile)

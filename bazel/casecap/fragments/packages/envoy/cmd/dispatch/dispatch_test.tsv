@@ -42,7 +42,6 @@
 ["TestAProcessStartedWhileNATSIsDownServesAndConnectsLater"]	120
 ["TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater"]	120
 ["TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly"]	120
-["TestAProcessThatExitsBeforeItIsHealthySaysWhy"]	120
 ["TestAProcessTheRegistryRefusesWritesNoKeywordVersion"]	120
 ["TestARateReadingKeepsTheResetOfACounterReadBeforeAnotherReadFails"]	120
 ["TestARateReadingOfAnInstallationTheSharedLimitHoldsCarriesTheCounterGitHubAnswered"]	120
@@ -268,7 +267,6 @@
 ["TestMountedPathsRefusesAnArgument"]	120
 ["TestNativeReceiptServerEmissionAndReaderSmoke"]	120
 ["TestNewEmbedderBuildsAzureFromEitherCredential"]	120
-["TestNewEmbedderBuildsBedrockWhenNothingNewIsSet"]	120
 ["TestNoGitHubAPIBaseThatBootsPutsACredentialInTheAppClientsError"]	120
 ["TestObservingARequestAddsNoAllocation"]	120
 ["TestOneSubjectSignedInOnTwoBrowsersKeepsBothPrincipals"]	120
@@ -364,7 +362,6 @@
 ["TestTheCIReconcilePassRunsInTheDispatchProcess"]	120
 ["TestTheCardsCallAsksReasoningOff"]	120
 ["TestTheCardsCallCarriesTheCacheMarks"]	120
-["TestTheCloseSettingIsOffUnlessOn"]	120
 ["TestTheCompactionSweepFoldsABackdatedLogWithNATSDisabled"]	120
 ["TestTheCoreCounterIsTheWorkflowsReadsOrTheListingsWithNoRepository"]	120
 ["TestTheCoverageRouteAnswersFoldBehindPastTheBound"]	120
@@ -391,7 +388,6 @@
 ["TestThePremortemMapFileIsRefusedNamingTheLine"]	120
 ["TestTheRateReadingLogsAnErrorLineOnEachAllSuspendedPass"]	120
 ["TestTheRateReadingSkipsASuspendedInstallationAndLogsItOnce"]	120
-["TestTheRateReadingSleepsOnItsClockUntilTheNextPass"]	120
 ["TestTheReadingLineCarriesTheAppJWTCountAndTheGraphQLPoints"]	120
 ["TestTheReadingWritesThePointBound"]	120
 ["TestTheReleaseBuildIsTheStampedCommitOrTheExecutablesHash"]	120

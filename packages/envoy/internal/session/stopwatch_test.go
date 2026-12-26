@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -72,5 +71,3 @@ func TestStopWatchIsFinal(t *testing.T) {
 		t.Fatalf("the registry reports a failed watcher after StopWatch: %v", err)
 	}
 }
-
-type lockedWriter = logtest.Buffer

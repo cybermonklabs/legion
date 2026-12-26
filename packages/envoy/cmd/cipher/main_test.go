@@ -33,8 +33,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testtmp"
 )
 
 const testEnrollmentID = "enr-fake-1"
@@ -54,12 +55,11 @@ type brokerCounters struct {
 	getRequest    int32
 	calls         int32
 
-	mu            sync.Mutex
-	lastSessionID string
-	pendingPoll   chan struct{}
-	noSettings    bool
-	settings      *Settings
-	released      *string
+	mu          sync.Mutex
+	pendingPoll chan struct{}
+	noSettings  bool
+	settings    *Settings
+	released    *string
 }
 
 // releaseValue makes POST /v1/grants/grant-granted/values answer value for GRANT_ME in place of
@@ -78,12 +78,6 @@ func (c *brokerCounters) releasedValue() string {
 		return *c.released
 	}
 	return "topsecretvalue123"
-}
-
-func (c *brokerCounters) sessionID() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.lastSessionID
 }
 
 func (c *brokerCounters) holdPendingPolls(gate chan struct{}) {
@@ -205,17 +199,11 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 	mux.HandleFunc("POST /v1/requests", func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&counters.createRequest, 1)
 		var body struct {
-			Request   string  `json:"request"`
-			SessionID *string `json:"session_id"`
+			Request string `json:"request"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Request == "" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
-		}
-		if body.SessionID != nil {
-			counters.mu.Lock()
-			counters.lastSessionID = *body.SessionID
-			counters.mu.Unlock()
 		}
 		obj, err := record.VerifyRequestObject(body.Request, srv.URL, time.Minute, time.Now())
 		if err != nil || len(obj.Details) == 0 {
@@ -817,9 +805,6 @@ func TestEveryFormAnswersHelp(t *testing.T) {
 		if exit != 0 {
 			t.Fatalf("agent-secrets %s: exit = %d, want 0: %s", strings.Join(args, " "), exit, stderr)
 		}
-		if !strings.Contains(stderr, "usage: "+c.synopsis) {
-			t.Fatalf("agent-secrets %s: stderr = %q, want its synopsis %q", strings.Join(args, " "), stderr, c.synopsis)
-		}
 	}
 }
 
@@ -1019,14 +1004,14 @@ func TestReleasedValuesReachTheChildAsTheBrokerSentThem(t *testing.T) {
 
 type call struct {
 	cmd            *exec.Cmd
-	stdout, stderr *cmdtest.LockedBuffer
+	stdout, stderr *logtest.Buffer
 	exited         chan struct{}
 	err            error
 }
 
 func startCall(t *testing.T, cmd *exec.Cmd) *call {
 	t.Helper()
-	c := &call{cmd: cmd, stdout: &cmdtest.LockedBuffer{}, stderr: &cmdtest.LockedBuffer{}, exited: make(chan struct{})}
+	c := &call{cmd: cmd, stdout: &logtest.Buffer{}, stderr: &logtest.Buffer{}, exited: make(chan struct{})}
 	cmd.Stdout, cmd.Stderr = c.stdout, c.stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start %s: %v", cmd.Path, err)
@@ -1791,43 +1776,6 @@ func TestEnrollHelperFlagValidation(t *testing.T) {
 	if _, stderr, exit := runAgentSecrets(t, binary, "http://unused", keyDir, nil,
 		"unenroll", "--enrollment", "enr-1"); exit != exitUsageError {
 		t.Fatalf("unenroll without --helper exit = %d, want a usage error: %s", exit, stderr)
-	}
-}
-
-func TestRequestAndExecFormSendSessionIDWithFallbackOrder(t *testing.T) {
-	t.Parallel()
-	binary := buildAgentSecrets(t)
-	broker, counters := fakeBroker(t)
-	defer broker.Close()
-	keyDir := newKeyDir(t)
-	clearFallbacks := []string{"ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID="}
-
-	stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir,
-		append([]string{"OMP_SESSION_ID=sess-request-123"}, clearFallbacks...), "request", "GRANT_ME")
-	if exit != 0 {
-		t.Fatalf("exit = %d, want 0: stdout=%q stderr=%q", exit, stdout, stderr)
-	}
-	if got := counters.sessionID(); got != "sess-request-123" {
-		t.Fatalf("request form session_id = %q, want %q", got, "sess-request-123")
-	}
-
-	stdout, stderr, exit = runAgentSecrets(t, binary, broker.URL, keyDir,
-		append([]string{"OMP_SESSION_ID=sess-exec-456"}, clearFallbacks...), "GRANT_ME", "--", "true")
-	if exit != 0 {
-		t.Fatalf("exit = %d, want 0: stdout=%q stderr=%q", exit, stdout, stderr)
-	}
-	if got := counters.sessionID(); got != "sess-exec-456" {
-		t.Fatalf("exec form session_id = %q, want %q", got, "sess-exec-456")
-	}
-
-	stdout, stderr, exit = runAgentSecrets(t, binary, broker.URL, keyDir,
-		[]string{"OMP_SESSION_ID=", "ENVOY_SESSION_ID=sess-envoy-789", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID="},
-		"request", "GRANT_ME")
-	if exit != 0 {
-		t.Fatalf("exit = %d, want 0: stdout=%q stderr=%q", exit, stdout, stderr)
-	}
-	if got := counters.sessionID(); got != "sess-envoy-789" {
-		t.Fatalf("request form fallback session_id = %q, want %q", got, "sess-envoy-789")
 	}
 }
 

@@ -25,8 +25,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testpg"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
@@ -1077,7 +1077,7 @@ func TestExecResolvesNamesUnderTheValuesResetGives(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.superuser && !superuser {
-				testdb.SkipOutsideCI(t, "%q needs the test database's login, %s, to be a superuser, which the server says it is not (rolsuper): Postgres lets only a superuser's session set session authorization", row.set, config.User)
+				testskip.SkipOutsideCI(t, "%q needs the test database's login, %s, to be a superuser, which the server says it is not (rolsuper): Postgres lets only a superuser's session set session authorization", row.set, config.User)
 			}
 			runnerConfig := config.Copy()
 			if row.user != "" {

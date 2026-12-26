@@ -30,7 +30,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -284,8 +284,6 @@ var podEnrollment = PodEnrollment{
 	PodUID:     "5f2c2d5e-8f9a-4a52-9f2f-0b4e1e3c9a11",
 	Thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs", PodToken: "eyJhbGciOiJSUzI1NiJ9.e30.sig", Session: "ses_implementer",
 }
-
-type lockedLog = testlog.Buffer
 
 const keySetAnswersFile = "../../../envoy/internal/cipher/api/testdata/unreadable-key-set-answers.json"
 
@@ -573,7 +571,7 @@ func TestAFailedLoginIsRetriedAfterItsWait(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	logged := &lockedLog{}
+	logged := &logtest.Buffer{}
 	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "token"), Log: slog.New(slog.NewTextHandler(logged, nil))}
 	if err := c.Start(ctx); err == nil {
 		t.Fatal("the first login succeeded, want the refusal")

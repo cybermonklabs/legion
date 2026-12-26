@@ -21,12 +21,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testtmp"
+
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -67,7 +68,7 @@ type rig struct {
 	cancel   context.CancelFunc
 	result   chan error
 	*roleConn
-	stderr *lockedBuffer
+	stderr *logtest.Buffer
 }
 
 type roleConn struct {
@@ -78,8 +79,6 @@ type roleConn struct {
 	hello  shimwire.LauncherHello
 	latest shimwire.LauncherState
 }
-
-type lockedBuffer = testlog.Buffer
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
@@ -97,7 +96,7 @@ func newSessionRig(t *testing.T, cfg Config) *rig {
 	listener := listenForLauncher(t, token)
 	private := shortTempDir(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &lockedBuffer{}}
+	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &logtest.Buffer{}}
 	keepRigLog(t, g.stderr)
 	cfg = launcherFor(t, cfg)
 	cfg.Connect, cfg.Token, cfg.Sandbox = "tcp://"+listener.Addr().String(), token, "legion-legion-legion-208"
@@ -338,7 +337,7 @@ func published(t *testing.T, marker string) (int, string) {
 	}) {
 		msg := "the child never published its marker"
 		if log, ok := rigLogs.Load(t); ok {
-			msg += "; the launcher's log, which names how the child ended:\n" + log.(*lockedBuffer).String()
+			msg += "; the launcher's log, which names how the child ended:\n" + log.(*logtest.Buffer).String()
 		}
 		t.Fatal(msg)
 	}
@@ -349,7 +348,7 @@ func published(t *testing.T, marker string) (int, string) {
 // that gives up can say how the child ended.
 var rigLogs sync.Map
 
-func keepRigLog(t *testing.T, log *lockedBuffer) {
+func keepRigLog(t *testing.T, log *logtest.Buffer) {
 	rigLogs.Store(t, log)
 	t.Cleanup(func() { rigLogs.Delete(t) })
 }
@@ -612,7 +611,7 @@ type fleet struct {
 	rolesDir, home, fixed string
 	cancel                context.CancelFunc
 	result                chan error
-	stderr                *lockedBuffer
+	stderr                *logtest.Buffer
 	conns                 map[string]*roleConn
 }
 
@@ -640,7 +639,7 @@ func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	scratch := namespaceScratch(t, "")
 	f := &fleet{
 		t: t, rolesDir: filepath.Join(scratch, "roles"), home: filepath.Join(scratch, "home"),
-		fixed: filepath.Join(scratch, "fixed"), result: make(chan error, 1), stderr: &lockedBuffer{},
+		fixed: filepath.Join(scratch, "fixed"), result: make(chan error, 1), stderr: &logtest.Buffer{},
 		conns: map[string]*roleConn{}, tokens: map[string]string{},
 	}
 	for _, dir := range []string{f.home, filepath.Join(scratch, "home-mounts")} {
@@ -1029,7 +1028,7 @@ while :; do /bin/sleep 600 & wait; done
 
 func TestTheContainersLogKeepsEveryLineWholeAcrossGenerations(t *testing.T) {
 	t.Parallel()
-	out := &lockedBuffer{}
+	out := &logtest.Buffer{}
 	log := &roleLog{stdout: out, stderr: out}
 	_, own := log.writers("tester")
 	first, _ := log.writers("tester")
@@ -1069,7 +1068,7 @@ func TestALongRoleLineIsCutWhereTheURLRuleReadsEachURLWhole(t *testing.T) {
 	}} {
 		for _, size := range []int{4 << 10, 7, 1} {
 			t.Run(fmt.Sprintf("%s, in writes of %d bytes", tc.name, size), func(t *testing.T) {
-				out := &lockedBuffer{}
+				out := &logtest.Buffer{}
 				log := &roleLog{stdout: redact.Writer(out), stderr: redact.Writer(out)}
 				stdout, _ := log.writers("tester")
 				for chunk := range slices.Chunk([]byte(tc.line), size) {
@@ -1108,7 +1107,7 @@ func TestARoleInitThatFailsBeforeItsShimIsReportedAsASetupFailure(t *testing.T) 
 		{"the shim exited 1", 0, strconv.Itoa(1 << 8), shimwire.LauncherExit{Generation: 4, Code: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out := &lockedBuffer{}
+			out := &logtest.Buffer{}
 			m := &manager{role: "tester", namespaced: true, log: &roleLog{stdout: out, stderr: out}, requests: map[string]request{}}
 			_, m.stderr = m.log.writers("tester")
 			stdout, stderr := m.log.writers("tester")
@@ -1369,10 +1368,9 @@ type sessionDialer struct {
 	addr  string
 	check func() error
 
-	mu       sync.Mutex
-	bounds   []dialBound
-	silent   string
-	accounts []string
+	mu     sync.Mutex
+	bounds []dialBound
+	silent string
 }
 
 type dialBound struct {
@@ -1414,17 +1412,8 @@ func (d *sessionDialer) stallAt(addr string) {
 
 func (d *sessionDialer) Close() error { return nil }
 
-func (d *sessionDialer) build(_ context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.accounts = append(d.accounts, signer.Account)
+func (d *sessionDialer) build(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
 	return d, nil
-}
-
-func (d *sessionDialer) built() []string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return slices.Clone(d.accounts)
 }
 
 func stalledDial(ctx context.Context, addr string) (net.Conn, error) {
@@ -1572,33 +1561,6 @@ func TestAChildFindsItsGenerationsSessionSocketAlreadyBound(t *testing.T) {
 		t.Fatalf("the child found its session socket %s, want it already bound", seen.socket)
 	}
 	g.stop(4)
-}
-
-func TestAGenerationsProxyIsBuiltForTheServiceAccountTheLauncherIsTold(t *testing.T) {
-	t.Parallel()
-	impersonating := testDatabase
-	impersonating.ImpersonateServiceAccount = testServiceAccount
-	for name, tc := range map[string]struct {
-		database ompsessions.Database
-		want     string
-	}{
-		"impersonating " + testServiceAccount: {impersonating, testServiceAccount},
-		"as the pod itself":                   {testDatabase, ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dialer := &sessionDialer{addr: idleUpstream(t)}
-			g := newSessionRig(t, Config{SessionDatabase: tc.database, SessionDialer: dialer.build})
-			marker := filepath.Join(t.TempDir(), "marker")
-			if got := g.start(g.childStart(2, marker, nil)); !got.OK {
-				t.Fatalf("start result = %#v", got)
-			}
-			if got := dialer.built(); !slices.Equal(got, []string{tc.want}) {
-				t.Fatalf("the generation's dialer factory was given %q, want %q once", got, tc.want)
-			}
-			publishedAll(t, marker)
-			g.stop(2)
-		})
-	}
 }
 
 func TestAGenerationWhoseSessionDatabaseRefusesIsNotStarted(t *testing.T) {

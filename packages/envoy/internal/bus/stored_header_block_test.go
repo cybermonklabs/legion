@@ -12,11 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestStoredHeaderBlockReadsTheRawBlock(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	_, uri := testnats.StartNkeyUsers(t, testnats.NkeyUser{Public: public})
 	client := serverClient(t, uri, WithEnvironment(testnats.SeedOnly(seed)))
 	const stream = "HEADER_BLOCKS"

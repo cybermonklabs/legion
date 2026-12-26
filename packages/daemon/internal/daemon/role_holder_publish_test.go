@@ -17,6 +17,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -308,7 +310,7 @@ func TestTheReadyOfAClaimOfAnotherProjectsIssueQueuesNoRolePublication(t *testin
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	var logs syncBuffer
+	var logs logtest.Buffer
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: gatePublishProject, log: jsonLogger(&logs)}
 	const theirs = "OTHERPROJECT-9"
 	if _, err := pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
@@ -541,7 +543,7 @@ func TestRoleHoldersExecutorRetriesARefusal(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	r := newRoleHoldersRig(t)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	r.runner.log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.seedClaim(issue, claim.RoleTester, "ses-1", supervise.StateWorking, time.Minute)
 	r.client.answers = []error{
@@ -619,7 +621,7 @@ func TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt(t *testing.
 	t.Parallel()
 	const issue = "LEGION-208"
 	r := newRoleHoldersRig(t)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	r.runner.log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.seedClaim(issue, claim.RoleTester, "ses-1", supervise.StateWorking, time.Minute)
 

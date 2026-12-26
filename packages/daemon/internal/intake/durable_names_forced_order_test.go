@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnatsinprocess"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -415,7 +416,7 @@ func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWri
 				t.Run(order.name, func(t *testing.T) {
 					if variant == -1 || variant == control {
 						t.Run("control: the fixed name made again", func(t *testing.T) {
-							got := collide(t, where, order, func(jetstream.JetStream) ConsumerSpec { return consumerSpec(&lockedBuffer{}) }, false)
+							got := collide(t, where, order, func(jetstream.JetStream) ConsumerSpec { return consumerSpec(&logtest.Buffer{}) }, false)
 							want := order.control
 							if where.replicas > 1 {
 								want = order.controlR3
@@ -438,7 +439,7 @@ func TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWri
 					}
 					if variant == -1 || variant == treatment {
 						t.Run("treatment: a fresh name made again", func(t *testing.T) {
-							got := collide(t, where, order, func(js jetstream.JetStream) ConsumerSpec { return freshSpec(t, &lockedBuffer{}, js) }, true)
+							got := collide(t, where, order, func(js jetstream.JetStream) ConsumerSpec { return freshSpec(t, &logtest.Buffer{}, js) }, true)
 							if got.boot != nil {
 								t.Fatalf("the third boot: %v, want the wake consumer made again", got.boot)
 							}
@@ -461,7 +462,7 @@ func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T)
 	stream, _ := identifiedStream(t, js)
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := freshSpec(t, logs, js)
 	wake := WakeConsumerName(spec.Project)
 	calls := watchConsumerCalls(t, js.Conn())

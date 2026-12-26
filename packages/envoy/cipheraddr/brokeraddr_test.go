@@ -14,8 +14,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 var markers = []string{"demouser7q", "demopass9z-not-a-secret", "demoquery4k", "demofrag8w"}

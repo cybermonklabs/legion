@@ -4,6 +4,15 @@ This package has no release of its own, so nothing renders its changelog entries
 each stays readable as the fragment file that holds it, under `.changes/unreleased/`.
 `CHANGELOG.md` is the history before that and stops where the fragments begin.
 
+## Browser imports
+
+Import Going's words, bounds and event types from `@legion/contracts/going`, not the root barrel, to avoid loading the barrel's unrelated schemas and command specifications.
+Other callers can still use the root exports.
+
+`@legion/contracts/dispatch-api-constants` exports `readAgentInterruptNoAnswerCause(payload)` for synchronous Stop error classification without loading the API schemas.
+It returns a known cause only when `code` is `AGENT_NO_ANSWER` and `error` is a string; empty strings and extra fields are accepted.
+The reader and `AgentInterruptNoAnswerCauseSchema` use the same cause tuple.
+
 ## Commands
 
 Run each from this directory.

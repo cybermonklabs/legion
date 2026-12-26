@@ -94,10 +94,10 @@ go_test(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipherclient",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/logtest",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )

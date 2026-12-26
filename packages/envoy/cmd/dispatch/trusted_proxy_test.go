@@ -10,11 +10,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const brokerOrigin = "http://dispatch.test"
@@ -119,14 +118,14 @@ func TestAConfiguredPeerIsReadSecondFromTheRight(t *testing.T) {
 }
 
 type trustedProxyRig struct {
-	logged  *cmdtest.LockedBuffer
+	logged  *logtest.Buffer
 	broker  *ciphertokentest.StubBroker
 	handler http.Handler
 }
 
 func trustedProxyRouter(t *testing.T, env map[string]string) *trustedProxyRig {
 	t.Helper()
-	rig := &trustedProxyRig{logged: &cmdtest.LockedBuffer{}, broker: ciphertokentest.NewStubBroker(t)}
+	rig := &trustedProxyRig{logged: &logtest.Buffer{}, broker: ciphertokentest.NewStubBroker(t)}
 	logtest.SetDefault(t, slog.NewJSONHandler(rig.logged, nil))
 	boot := resolveWith(t, env)
 	boot.AgentSecretsURL = rig.broker.Server.URL

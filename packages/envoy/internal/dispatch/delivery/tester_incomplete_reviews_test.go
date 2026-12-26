@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func TestTesterIncompleteReviewAnswersKeepNewSubjects(t *testing.T) {

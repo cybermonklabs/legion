@@ -13,7 +13,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/githubtest"
 )
 
 func TestHasCommitProvesAbsenceFromGitHubsNoCommitMessageAlone(t *testing.T) {

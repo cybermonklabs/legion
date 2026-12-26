@@ -12,8 +12,8 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func TestWorkflowPathReadsGitHubsPathAndPreservesErrors(t *testing.T) {

@@ -34,9 +34,9 @@ go_test(
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/testpg/testdb",
-        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/agentloop",
+        "//packages/envoy/testport",
         "@com_github_google_uuid//:uuid",
     ],
 )

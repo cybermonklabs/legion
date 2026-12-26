@@ -21,9 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -204,7 +204,7 @@ func (p *answeringTopics) WindowUntil(deadline func() time.Time) bus.Sender {
 }
 
 func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -399,7 +399,7 @@ func (backendPIDTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchE
 func TestAnOwnerSettledEarlyOnAReleasedOutcomeBlocksItsBatch(t *testing.T) {
 	const maxBatches = 3
 	ctx := context.Background()
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	database := storetest.Open(t)

@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/githubtest"
 )
 
 // The cancel App of these tests, its installation on acme/widgets, and the workflow its entry names.

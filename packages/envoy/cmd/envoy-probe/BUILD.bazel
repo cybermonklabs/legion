@@ -100,10 +100,11 @@ go_test(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/testnkeys",
+        "//packages/envoy/testport",
     ],
 )
 

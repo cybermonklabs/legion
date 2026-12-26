@@ -15,13 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestAListenerGrantReadsTheAssignedStreamNamesButASessionGrantIsRefused(t *testing.T) {
 	t.Parallel()
 
-	listenerSeed, listenerPublic := testnats.User(t)
-	sessionSeed, sessionPublic := testnats.User(t)
+	listenerSeed, listenerPublic := testnkeys.User(t)
+	sessionSeed, sessionPublic := testnkeys.User(t)
 	sessionGrant, err := natsgrant.Session("stream-names-session")
 	if err != nil {
 		t.Fatalf("build the session-only grant: %v", err)

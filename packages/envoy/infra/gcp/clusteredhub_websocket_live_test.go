@@ -43,9 +43,10 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 )
 
 func websocketConfig(t *testing.T, r *clusteredHubRender) map[string]any {
@@ -165,8 +166,8 @@ func websocketTLS(t *testing.T) (string, *tls.Config) {
 func TestClusteredNatsHubWebsocketIdleHandshakeBound(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	_, staticKey := testnats.User(t)
-	_, fallbackKey := testnats.User(t)
+	_, staticKey := testnkeys.User(t)
+	_, fallbackKey := testnkeys.User(t)
 	args := websocketArgs(t, keys, staticKey, fallbackKey)
 	r := renderClusteredHubArgs(t, liveHubKeys{}, args)
 	certDir, _ := websocketTLS(t)
@@ -192,8 +193,8 @@ func TestClusteredNatsHubWebsocketIdleHandshakeBound(t *testing.T) {
 func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	staticSeed, staticKey := testnats.User(t)
-	_, fallbackKey := testnats.User(t)
+	staticSeed, staticKey := testnkeys.User(t)
+	_, fallbackKey := testnkeys.User(t)
 	args := websocketArgs(t, keys, staticKey, fallbackKey)
 	r := renderClusteredHubArgs(t, liveHubKeys{}, args)
 	ws := websocketConfig(t, r)
@@ -484,8 +485,8 @@ func websocketTCPRoute(t *testing.T, initial string) (string, *atomic.Value) {
 func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	staticSeed, staticKey := testnats.User(t)
-	_, fallbackKey := testnats.User(t)
+	staticSeed, staticKey := testnkeys.User(t)
+	_, fallbackKey := testnkeys.User(t)
 	args := websocketArgs(t, keys, staticKey, fallbackKey)
 	r := renderClusteredHubArgs(t, liveHubKeys{}, args)
 	ws := websocketConfig(t, r)

@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const (
@@ -172,7 +172,7 @@ func TestDispatchEventStoreReadLoginIsAPair(t *testing.T) {
 
 func TestDispatchRefusesAnEventStoreValueDispatchWouldRefuse(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	lower := strings.ToLower(seed)
 	const (
 		notURL  = "eventStore.url must be an absolute http(s) URL, such as http://<name>.<namespace>.svc.cluster.local:8123, as Dispatch requires of DISPATCH_CLICKHOUSE_URL (not echoed)"
@@ -416,7 +416,7 @@ func TestConstructAcceptsAnUnknownEventStoreUnderPreview(t *testing.T) {
 
 func TestConstructRefusesASeedInTheEventStore(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	lower := strings.ToLower(seed)
 	url, user, password := property.New(eventStoreURL), property.New(eventStoreUser), property.New(eventStorePassword)
 	readUser, readPassword := property.New(eventStoreReadUser), property.New(eventStoreReadPassword)

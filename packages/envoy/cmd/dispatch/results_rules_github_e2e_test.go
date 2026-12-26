@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/githubtest"
 )
 
 var rulesInstallations = map[string]int64{

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func replyRefused(reply string) string { return fmt.Sprintf("Publish with Reply of %q", reply) }
@@ -34,8 +35,8 @@ func logged(t *testing.T, server *testnats.Server, what string) {
 }
 
 func TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI(t *testing.T) {
-	edgeSeed, edgeKey := testnats.User(t)
-	adminSeed, adminKey := testnats.User(t)
+	edgeSeed, edgeKey := testnkeys.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	edge := edge(t, "m", "PRIV")
 	server, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
@@ -115,9 +116,9 @@ func TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI(t *testing.T) {
 }
 
 func TestEdgeJetStreamGrants(t *testing.T) {
-	edgeSeed, edgeKey := testnats.User(t)
-	sharedSeed, sharedKey := testnats.User(t)
-	adminSeed, adminKey := testnats.User(t)
+	edgeSeed, edgeKey := testnkeys.User(t)
+	sharedSeed, sharedKey := testnkeys.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
@@ -252,10 +253,10 @@ func twoAccountsConfig(a, b []testnats.StaticUser) string {
 }
 
 func TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI(t *testing.T) {
-	edgeSeed, edgeKey := testnats.User(t)
-	sharedSeed, sharedKey := testnats.User(t)
-	adminSeed, adminKey := testnats.User(t)
-	otherSeed, otherKey := testnats.User(t)
+	edgeSeed, edgeKey := testnkeys.User(t)
+	sharedSeed, sharedKey := testnkeys.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
+	otherSeed, otherKey := testnkeys.User(t)
 	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
 	everything := []string{">"}
 	_, uri := testnats.StartConfig(t, twoAccountsConfig(

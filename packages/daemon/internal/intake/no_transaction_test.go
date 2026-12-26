@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -44,7 +46,7 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 	t.Cleanup(counted.Close)
 
 	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	t.Cleanup(func() {
 		if !t.Failed() {

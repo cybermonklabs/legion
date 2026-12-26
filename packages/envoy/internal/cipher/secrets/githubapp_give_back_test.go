@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestGiveBackRevokesEveryTokenOfAReleasedValue(t *testing.T) {

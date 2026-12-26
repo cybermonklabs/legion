@@ -11,12 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestAnEdgeRelaysReceiptIsStoredForAProjectItServesAlone(t *testing.T) {
 	t.Parallel()
-	edgeSeed, edgePublic := testnats.User(t)
-	sharedSeed, sharedPublic := testnats.User(t)
+	edgeSeed, edgePublic := testnkeys.User(t)
+	sharedSeed, sharedPublic := testnkeys.User(t)
 	edgeGrant, err := natsgrant.Edge("edge-receipt", []string{"PRIV"})
 	if err != nil {
 		t.Fatal(err)

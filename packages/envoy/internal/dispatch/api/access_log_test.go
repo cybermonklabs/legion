@@ -35,26 +35,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
-type logBuffer = logtest.Buffer
-
-func captureLog(t *testing.T) *logBuffer {
+func captureLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	logged := &logBuffer{}
+	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
 	return logged
 }
 
-func serverLog() (*logBuffer, *slog.Logger) {
-	logged := &logBuffer{}
+func serverLog() (*logtest.Buffer, *slog.Logger) {
+	logged := &logtest.Buffer{}
 	return logged, slog.New(slog.NewTextHandler(logged, nil))
 }
 
-func accessLines(t *testing.T, logged *logBuffer) []string {
+func accessLines(t *testing.T, logged *logtest.Buffer) []string {
 	t.Helper()
 	return accesslogtest.Lines(logged.String())
 }
@@ -147,7 +145,7 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 	}
 }
 
-func oneAccessLogLine(t *testing.T, logged *logBuffer, before int) string {
+func oneAccessLogLine(t *testing.T, logged *logtest.Buffer, before int) string {
 	t.Helper()
 	lines := accessLines(t, logged)[before:]
 	if len(lines) != 1 {
@@ -431,7 +429,7 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 
 var inboxFieldNames = []string{"inbox_dismissed", "inbox_state", "inbox_page", "inbox_gated", "inbox_quoted"}
 
-func requestLineSince(t *testing.T, logged *logBuffer, before int, method, route string) string {
+func requestLineSince(t *testing.T, logged *logtest.Buffer, before int, method, route string) string {
 	t.Helper()
 	lines := accessLines(t, logged)[before:]
 	if len(lines) != 1 {
@@ -1301,7 +1299,7 @@ func seedTestProject(t *testing.T, database *store.Store) {
 
 var searchKeyShape = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
-func sendSearch(t *testing.T, handler http.Handler, logged *logBuffer, path string, query url.Values, trees bool) (line, key string) {
+func sendSearch(t *testing.T, handler http.Handler, logged *logtest.Buffer, path string, query url.Values, trees bool) (line, key string) {
 	t.Helper()
 	before := len(accessLines(t, logged))
 	request := aliceSearch(context.Background(), path, query.Encode())

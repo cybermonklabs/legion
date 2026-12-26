@@ -19,10 +19,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -35,10 +36,10 @@ func openLog(t *testing.T, lease time.Duration) *PG {
 	return l
 }
 
-func openLogAt(t *testing.T, dsn string, lease time.Duration) (*PG, *testlog.Buffer) {
+func openLogAt(t *testing.T, dsn string, lease time.Duration) (*PG, *logtest.Buffer) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	lines := new(testlog.Buffer)
+	lines := new(logtest.Buffer)
 	l, err := Open(ctx, dsn, Config{Lease: lease, Log: slog.New(slog.NewTextHandler(lines, nil))})
 	if err != nil {
 		t.Fatal(err)

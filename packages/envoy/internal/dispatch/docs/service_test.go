@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 var testSigningKey = auth.SingleSigningKey("signing-key")
@@ -57,8 +58,8 @@ func testServiceDeps(database *store.Store) Deps {
 	}
 }
 
-func testLogger(level slog.Level) (*storetest.LockedLog, *slog.Logger) {
-	logs := &storetest.LockedLog{}
+func testLogger(level slog.Level) (*logtest.Buffer, *slog.Logger) {
+	logs := &logtest.Buffer{}
 	return logs, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: level}))
 }
 

@@ -21,7 +21,9 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -29,7 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -56,7 +57,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
 		stream := createDaemonNotificationStream(t, js)
 
-		first := connectDaemonGrant(t, uri, daemonSeed, &syncBuffer{})
+		first := connectDaemonGrant(t, uri, daemonSeed, &logtest.Buffer{})
 		for _, name := range []string{dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer} {
 			if _, err := stream.Consumer(t.Context(), name); err != nil {
 				t.Fatalf("the first daemon creates %s: %v", name, err)
@@ -64,7 +65,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		}
 		first.closeNATS()
 
-		logs := &syncBuffer{}
+		logs := &logtest.Buffer{}
 		restarted := connectDaemonGrant(t, uri, daemonSeed, logs)
 		conn := restarted.conn.Load()
 
@@ -144,7 +145,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		createDaemonNotificationStream(t, js)
 		admin.Close()
 
-		logs := &syncBuffer{}
+		logs := &logtest.Buffer{}
 		cfg := daemonGrantConfig(uri)
 		w := grantWorkflow(t, logs)
 		denied := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + dispatchGrantConsumer
@@ -179,7 +180,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		stream := createDaemonNotificationStream(t, js)
 		cfg := daemonGrantConfig(uri)
 		cfg.ConsumerNames = consumernames.ModeFresh
-		logs := &syncBuffer{}
+		logs := &logtest.Buffer{}
 
 		first := grantWorkflow(t, logs)
 		store := writeConvertedSentinel(t, first, cfg.Project)
@@ -255,7 +256,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		admin.Close()
 		cfg := daemonGrantConfig(uri)
 		cfg.ConsumerNames = consumernames.ModeFresh
-		logs := &syncBuffer{}
+		logs := &logtest.Buffer{}
 		w := grantWorkflow(t, logs)
 		writeConvertedSentinel(t, w, cfg.Project)
 		denied := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + dispatchGrantConsumer + "~"
@@ -288,7 +289,7 @@ func TestEveryConnectionOfAFreshDaemonDialsAsItsOwn(t *testing.T) {
 	cfg := daemonGrantConfig("nats://" + path.Addr)
 	cfg.ConsumerNames = consumernames.ModeFresh
 	cfg.Revision = "0123456789abcdef0123456789abcdef01234567"
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	w := grantWorkflow(t, logs)
 	var heardMu sync.Mutex
 	var heard []string
@@ -332,7 +333,7 @@ func TestEachFreshGenerationsConnectionIsWatchedForItsReconnect(t *testing.T) {
 	path := testnats.NewCutProxy(t, strings.TrimPrefix(uri, "nats://"))
 	cfg := daemonGrantConfig("nats://" + path.Addr)
 	cfg.ConsumerNames = consumernames.ModeFresh
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	w := grantWorkflow(t, logs)
 	w.reconnectPollInterval, w.reconnectWarnEvery = 50*time.Millisecond, 500*time.Millisecond
 	writeConvertedSentinel(t, w, cfg.Project)
@@ -353,7 +354,7 @@ func TestEachFreshGenerationsConnectionIsWatchedForItsReconnect(t *testing.T) {
 	})
 }
 
-func grantLogger(logs *syncBuffer) *slog.Logger {
+func grantLogger(logs *logtest.Buffer) *slog.Logger {
 	return slog.New(slog.NewTextHandler(logs, nil))
 }
 
@@ -365,7 +366,7 @@ func daemonGrantConfig(uri string) config.Config {
 	}
 }
 
-func grantWorkflow(t *testing.T, logs *syncBuffer) *workflowRuntime {
+func grantWorkflow(t *testing.T, logs *logtest.Buffer) *workflowRuntime {
 	t.Helper()
 	repos := newRepositories("CAPTURE", ghrepo.Renames{})
 	repos.fill(ghrepo.MustParse("sjawhar/legion"))
@@ -417,7 +418,7 @@ func writeConvertedSentinel(t *testing.T, w *workflowRuntime, project string) *p
 	return store
 }
 
-func connectDaemonGrant(t *testing.T, uri, seed string, logs *syncBuffer) *workflowRuntime {
+func connectDaemonGrant(t *testing.T, uri, seed string, logs *logtest.Buffer) *workflowRuntime {
 	t.Helper()
 	cfg := daemonGrantConfig(uri)
 	w := grantWorkflow(t, logs)
@@ -427,7 +428,7 @@ func connectDaemonGrant(t *testing.T, uri, seed string, logs *syncBuffer) *workf
 	return w
 }
 
-func connectRefused(t *testing.T, logs *syncBuffer, denied string, connect func(context.Context) error) (string, error) {
+func connectRefused(t *testing.T, logs *logtest.Buffer, denied string, connect func(context.Context) error) (string, error) {
 	t.Helper()
 	attempt, pass, cancel := testwait.StandInDeadline(testwait.Context(t))
 	var err error

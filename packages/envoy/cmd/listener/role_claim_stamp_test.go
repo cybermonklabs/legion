@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type claimStampRig struct {
@@ -51,7 +51,7 @@ func newClaimStampRig(t *testing.T, liveWindow time.Duration) *claimStampRig {
 	waitForSessions(t, sessions)
 	rig.deps = holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)}))
 	holdDeliveryBounds(rig.deps.delivery)
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("listener log:\n%s", logs.String())

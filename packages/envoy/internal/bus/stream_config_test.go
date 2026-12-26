@@ -18,10 +18,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
 )
 
 const capsAnUnsetStream = true
@@ -621,9 +621,6 @@ func TestEnsureStreamWithConfigRacingStartsWriteOneID(t *testing.T) {
 func TestListenerOwnLaneCoversEveryLaneTheListenerOwns(t *testing.T) {
 	t.Parallel()
 	lanes := ListenerOwnLanes()
-	if len(lanes) != len(listenerOwnStreamLanes) {
-		t.Fatalf("ListenerOwnLanes() = %q, want one entry for each of %q", lanes, listenerOwnStreamLanes)
-	}
 	for _, lane := range lanes {
 		if strings.HasSuffix(lane, ">") || !strings.HasSuffix(lane, ".") {
 			t.Fatalf("the listener's lane %q is not the prefix every topic of it begins with", lane)

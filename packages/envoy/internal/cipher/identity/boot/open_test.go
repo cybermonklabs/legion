@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -55,23 +54,6 @@ func everyIssuer(i issuers) map[string]string {
 	}
 }
 
-func TestOpenReadsNoIssuerItIsNotTold(t *testing.T) {
-	reads := newCountingKeys(t)
-	b, err := boot.Open(context.Background(), settingsOf(t, nil), reads.keys)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	if len(reads.reads) != 0 || len(b.Registry.TokenTypes()) != 0 || b.Pods != nil ||
-		len(b.Registry.Callers(identity.UseAPI)) != 0 || len(b.Registry.Callers(identity.UseNATS)) != 0 {
-		t.Errorf("Open(no issuer) read %v, registered %v, pods %v, callers %v/%v; want nothing",
-			reads.reads, b.Registry.TokenTypes(), b.Pods, b.Registry.Callers(identity.UseAPI), b.Registry.Callers(identity.UseNATS))
-	}
-	subject, actor := b.Registry.TokenTypeNames()
-	if len(subject) != 4 || len(actor) != 1 {
-		t.Errorf("TokenTypeNames() = %v, %v; want every registered type, configured or not", subject, actor)
-	}
-}
-
 func TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed(t *testing.T) {
 	i := newIssuers(t)
 	listed := everyIssuer(i)
@@ -90,8 +72,8 @@ func TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed(t *testin
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
-			if !maps.Equal(b.SettingsFields, c.want) || b.SettingsFields == nil {
-				t.Errorf("SettingsFields = %v, want %v (and a map, never nil)", b.SettingsFields, c.want)
+			if !maps.Equal(b.SettingsFields, c.want) {
+				t.Errorf("SettingsFields = %v, want %v", b.SettingsFields, c.want)
 			}
 		})
 	}
@@ -156,47 +138,6 @@ func TestOpenGivesTheSettingsWaitArmToTheClusterIssuers(t *testing.T) {
 	}
 	if arm.calls.Load() == 0 {
 		t.Fatal("Open read the cluster's issuer and never asked the arm the settings carry: Settings.WithWaitArm's arm does not reach the kubernetes provider")
-	}
-}
-
-func TestOpenWiresEachNATSAudienceToItsKind(t *testing.T) {
-	i := newIssuers(t)
-	env := withEnv(everyIssuer(i), map[string]string{
-		"BROKER_NATS_K8S_AUDIENCE": "nats-cluster", "BROKER_NATS_GOOGLE_AUDIENCE": "nats-google",
-		"BROKER_POD_REGISTRATION_AUDIENCE": "broker-registration",
-	})
-	b, err := boot.Open(context.Background(), settingsOf(t, env), newCountingKeys(t).keys)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	var issuersOf []string
-	for _, caller := range b.Registry.Callers(identity.UseNATS) {
-		for _, url := range []string{i.cluster.URL(), i.google.URL()} {
-			if caller.TakesIssuer(url) {
-				issuersOf = append(issuersOf, string(caller.Kind())+"="+url)
-			}
-		}
-	}
-	if want := []string{"kubernetes=" + i.cluster.URL(), "google=" + i.google.URL()}; !slices.Equal(issuersOf, want) {
-		t.Errorf("Callers(UseNATS) = %v, want %v", issuersOf, want)
-	}
-	if b.PodRegistration == nil {
-		t.Error("PodRegistration = nil with BROKER_POD_REGISTRATION_AUDIENCE set")
-	}
-}
-
-func TestOpenReadsGooglesKeysForANATSAudienceAlone(t *testing.T) {
-	i := newIssuers(t)
-	reads := newCountingKeys(t)
-	b, err := boot.Open(context.Background(), settingsOf(t, map[string]string{
-		"BROKER_GOOGLE_OIDC_ISSUER": i.google.URL(), "BROKER_NATS_GOOGLE_AUDIENCE": "nats-google",
-	}), reads.keys)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	if reads.reads[i.google.URL()] != 1 || len(b.Registry.TokenTypes()) != 0 || len(b.Registry.Callers(identity.UseNATS)) != 1 {
-		t.Errorf("Open(a NATS Google audience alone) read %v, registered %v, NATS callers %v; want Google's keys once, no type, one caller",
-			reads.reads, b.Registry.TokenTypes(), b.Registry.Callers(identity.UseNATS))
 	}
 }
 

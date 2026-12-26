@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const noCredentialMsg = "no machine credential; run: agent-secrets machine login, and have a human approve it"
@@ -46,7 +47,7 @@ func TestNoCredentialReasonNamesWhyTheHelperHoldsNone(t *testing.T) {
 	}
 }
 
-func waitForRecord(t *testing.T, out *syncBuffer, msg string) map[string]any {
+func waitForRecord(t *testing.T, out *logtest.Buffer, msg string) map[string]any {
 	t.Helper()
 	return testwait.Until(t, "the log line "+msg, func() (map[string]any, bool) {
 		records := logRecords(t, out)
@@ -59,7 +60,7 @@ func waitForRecord(t *testing.T, out *syncBuffer, msg string) map[string]any {
 
 func TestASessionKeyTheHelperCannotEnrollIsAnError(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	r := newLoggedRig(t, "", slog.New(slog.NewJSONHandler(&out, nil)))
 	if key := r.call(t, Request{Op: "enroll-session-key", RuntimeID: "box-1", Thumbprint: "tp-1"}); key.OK || key.Code != CodeEnrollFailed || key.Error != noCredentialMsg {
 		t.Fatalf("enroll-session-key with no credential: %+v; want %s naming %q", key, CodeEnrollFailed, noCredentialMsg)
@@ -75,7 +76,7 @@ func TestASessionKeyTheHelperCannotEnrollIsAnError(t *testing.T) {
 	}
 }
 
-func noErrors(t *testing.T, out *syncBuffer, dropMsg string) {
+func noErrors(t *testing.T, out *logtest.Buffer, dropMsg string) {
 	t.Helper()
 	for _, rec := range logRecords(t, out) {
 		if rec["level"] == "ERROR" && rec["msg"] != dropMsg {
@@ -86,7 +87,7 @@ func noErrors(t *testing.T, out *syncBuffer, dropMsg string) {
 
 func TestARefusalOfAReplacedCredentialIsAnOrdinaryRetry(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	r := newLoggedRig(t, "", slog.New(slog.NewJSONHandler(&out, nil)))
 	r.login(t)
 	b := r.srv.Broker
@@ -139,7 +140,7 @@ func (h *onDrop) Handle(ctx context.Context, rec slog.Record) error {
 
 func TestALoginBetweenARefusalAndItsLineIsAnOrdinaryRetry(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	hook := &onDrop{Handler: slog.NewJSONHandler(&out, nil)}
 	r := newLoggedRig(t, "", slog.New(hook))
 	r.login(t)

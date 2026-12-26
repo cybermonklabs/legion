@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/envoy/githubtest"
 )
 
 const (

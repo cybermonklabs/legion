@@ -23,11 +23,9 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
-
-type syncBuffer = logtest.Buffer
 
 type contractRig struct {
 	broker       *ciphertest.Rig
@@ -35,7 +33,7 @@ type contractRig struct {
 	sock         string
 	sessionsPath string
 	machineFile  string
-	logBuf       *syncBuffer
+	logBuf       *logtest.Buffer
 	cancel       context.CancelFunc
 	clock        *clocktest.Fake
 }
@@ -61,7 +59,7 @@ func newContractRigOn(t *testing.T, options ...ciphertest.Option) *contractRig {
 func startContractHelper(t *testing.T, broker *ciphertest.Rig, machineFile string, client *http.Client, tune ...func(*Server)) *contractRig {
 	t.Helper()
 	artifacts := t.TempDir()
-	logBuf := &syncBuffer{}
+	logBuf := &logtest.Buffer{}
 	sessionsPath := filepath.Join(artifacts, "sessions.json")
 	cr := &contractRig{broker: broker, sessionsPath: sessionsPath, machineFile: machineFile, logBuf: logBuf}
 	log := slog.New(slog.NewTextHandler(logBuf, nil))
@@ -172,7 +170,7 @@ func waitForIssued(t *testing.T, b *Broker) {
 	})
 }
 
-func awaitLogLine(t *testing.T, buf *syncBuffer, line, what string) {
+func awaitLogLine(t *testing.T, buf *logtest.Buffer, line, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
 		log := buf.String()

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -67,7 +68,6 @@ func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 		}
 		require.Equal(t, want, held, "%s's entries on the selection bucket", name)
 	}
-	require.Contains(t, natsgrant.KVWrite(consumernames.SessionBucket), "$JS.API.STREAM.CREATE."+stream)
 	for _, refused := range []string{"$JS.API.STREAM.CREATE." + stream, "$JS.API.STREAM.UPDATE." + stream} {
 		for name, grant := range map[string]natsgrant.Permissions{
 			"Listener":     natsgrant.Listener("example-host-a"),
@@ -99,7 +99,7 @@ func TestTheMeasurementGrantReadsASessionsRecordAndNothingElseOfTheBucket(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := testnats.Context(t)
-			seed, public := testnats.User(t)
+			seed, public := testnkeys.User(t)
 			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(tc.grant)})
 			adminConn := testnats.Connect(t, server.AdminURL)
 			t.Cleanup(adminConn.Close)

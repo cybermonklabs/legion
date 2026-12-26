@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func outboxRoleIssue(t *testing.T, database *dispatchstore.Store, key, role string) {
@@ -225,7 +226,7 @@ func TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder(t *t
 func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	t.Helper()
 	const role, holder = "legion-tt-controller", "ses_claim_wakes_feed"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := natsgrant.Dispatch("claim-wake-test")
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},

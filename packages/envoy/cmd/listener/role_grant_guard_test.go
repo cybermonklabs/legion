@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type grantGuardRig struct {
@@ -28,7 +28,7 @@ type grantGuardRig struct {
 	clock     *listenerClock
 	reads     *kvwatchtest.Waits
 	deps      *listenerDeps
-	logs      *cmdtest.LockedBuffer
+	logs      *logtest.Buffer
 	set       http.Handler
 	subscribe http.Handler
 }
@@ -58,7 +58,7 @@ func newGrantGuardRig(t *testing.T) *grantGuardRig {
 	}
 	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)}))
 	holdDeliveryBounds(deps.delivery)
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test", logs)
 	rig := &grantGuardRig{
 		client:    client,

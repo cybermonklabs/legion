@@ -20,14 +20,15 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/sjawhar/envoy/testnkeys"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -162,7 +163,7 @@ func TestTheDaemonPublishesItsRateEventsUnderItsOwnGrant(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chooseNATSConnection of the service token: %v", err)
 	}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	w := grantWorkflow(t, logs)
 	if err := w.connect(t.Context(), cfg, nc); err != nil {
 		t.Fatalf("connect the daemon through the auth service: %v\nthe auth service's log:\n%s", err, hub.ServiceLog())
@@ -319,7 +320,7 @@ func TestATokenCommandDaemonsStopReadsItsSetWithoutAFailedRead(t *testing.T) {
 	recordRateReleases(pool, quietLogger())(t.Context(), []appauth.Release{{AppID: "7", Installation: "42", Account: "acme", At: released}})
 	commanded := config.GitHubApp{AppID: "7", TokenCommand: "true"}
 	apps := config.GitHubApps{Implement: commanded, Review: commanded}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	events := newRateEvents(githubrate.NewCounter(), pool, apps, "ACME", nil, grantLogger(logs))
 	events.now = func() time.Time { return released.Add(time.Minute) }
 	ctx, cancel := context.WithCancel(t.Context())

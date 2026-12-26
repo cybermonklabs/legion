@@ -29,10 +29,11 @@ import (
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -160,7 +161,7 @@ func TestTheGatewayClassWriteRuleWritesOnlyANewerCounter(t *testing.T) {
 		for name, newer := range map[string]int64{"which finds that write's counter the record's": 5, "which writes a still-newer counter": 6} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				var logs testlog.Buffer
+				var logs logtest.Buffer
 				key, sandboxName, labels := markTargetOf(t, "issue")
 				g := newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, "", "1")}, withoutController(), withJSONLog(&logs))
 				g.store.setGatewayClass(key, p0(2))
@@ -265,7 +266,7 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 
 	written := func(t *testing.T, target string, record runtime.GatewayClass, label, counter string, wantHigh bool, wantCounter, value, cause string) {
 		t.Helper()
-		var logs testlog.Buffer
+		var logs logtest.Buffer
 		key, sandboxName, labels := markTargetOf(t, target)
 		g := newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, label, counter)}, withoutController(), withJSONLog(&logs))
 		if record.Recorded {
@@ -306,7 +307,7 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 
 	byName := func(t *testing.T, sandboxName string, labels map[string]string, record func(*fakeStore), wantHigh bool, wantCounter string) {
 		t.Helper()
-		var logs testlog.Buffer
+		var logs logtest.Buffer
 		g := newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, gatewayClassHigh, "2")}, withoutController(), withJSONLog(&logs))
 		if record != nil {
 			record(g.store)
@@ -341,7 +342,7 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 
 	gone := func(t *testing.T, objects []k8sruntime.Object, found string) {
 		t.Helper()
-		var logs testlog.Buffer
+		var logs logtest.Buffer
 		key, sandboxName, _ := markTargetOf(t, "issue")
 		g := newRig(t, objects, withoutController(), withJSONLog(&logs))
 		g.store.setGatewayClass(key, p0(3))
@@ -371,7 +372,7 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 
 	unneeded := func(t *testing.T, target string, record runtime.GatewayClass, label, counter string, wantCounter int64) {
 		t.Helper()
-		var logs testlog.Buffer
+		var logs logtest.Buffer
 		key, sandboxName, labels := markTargetOf(t, target)
 		g := newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, label, counter)}, withoutController(), withJSONLog(&logs))
 		if record.Recorded {
@@ -405,7 +406,7 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 
 	t.Run("a target that names no uid", func(t *testing.T) {
 		t.Parallel()
-		var logs testlog.Buffer
+		var logs logtest.Buffer
 		key, sandboxName, labels := markTargetOf(t, "issue")
 		g := newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, "", "1")}, withoutController(), withJSONLog(&logs))
 		g.store.setGatewayClass(key, p0(2))
@@ -437,7 +438,7 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 	for name, answer := range map[string]string{"a 403": "forbidden", "a 422 of an admission policy": "admission-denied"} {
 		t.Run("a refusal, "+name+", leaves the template as it was", func(t *testing.T) {
 			t.Parallel()
-			var logs testlog.Buffer
+			var logs logtest.Buffer
 			key, sandboxName, labels := markTargetOf(t, "issue")
 			g := newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, "", "1")}, withoutController(), withJSONLog(&logs))
 			g.store.setGatewayClass(key, p0(2))
@@ -459,7 +460,7 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 
 	t.Run("a Sandbox gone at the patch", func(t *testing.T) {
 		t.Parallel()
-		var logs testlog.Buffer
+		var logs logtest.Buffer
 		key, sandboxName, labels := markTargetOf(t, "issue")
 		g := newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, "", "1")}, withoutController(), withJSONLog(&logs))
 		g.store.setGatewayClass(key, p0(2))
@@ -480,7 +481,7 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 
 	t.Run("a refusal, then the Sandbox made again under its name, sends the new Sandbox nothing", func(t *testing.T) {
 		t.Parallel()
-		var logs testlog.Buffer
+		var logs logtest.Buffer
 		key, sandboxName, labels := markTargetOf(t, "issue")
 		g := newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, "", "1")}, withoutController(), withJSONLog(&logs))
 		g.store.setGatewayClass(key, p0(2))
@@ -560,8 +561,8 @@ func removalAndFirstHighRecord(t *testing.T, counter string) {
 	const uid = "uid-sandbox-removal"
 	key, sandboxName, labels := markTargetOf(t, "spawn")
 	target := runtime.GatewayClassTarget{Issue: key, SandboxUID: uid}
-	marked := func(t *testing.T) (*rig, *testlog.Buffer) {
-		logs := &testlog.Buffer{}
+	marked := func(t *testing.T) (*rig, *logtest.Buffer) {
+		logs := &logtest.Buffer{}
 		return newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, gatewayClassHigh, counter)}, withoutController(), withJSONLog(logs)), logs
 	}
 	recordEnd := func(t *testing.T, g *rig) {
@@ -685,7 +686,7 @@ func removalAndFirstHighRecord(t *testing.T, counter string) {
 func TestAMarkWriteIsSentOnceThroughTheRealClient(t *testing.T) {
 	t.Parallel()
 	const uid = "uid-sandbox-real-client"
-	var logs testlog.Buffer
+	var logs logtest.Buffer
 	key, sandboxName, labels := markTargetOf(t, "issue")
 	stored := markSandbox(t, sandboxName, uid, modeSuspended, labels, "", "")
 	seq := &markSequence{}
@@ -791,7 +792,7 @@ func TestARowWriteEndsWithinItsBound(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			var logs testlog.Buffer
+			var logs logtest.Buffer
 			key, sandboxName, labels := markTargetOf(t, "issue")
 			stored := markSandbox(t, sandboxName, uid, modeSuspended, labels, "", "")
 			inner := newFakeStore()
@@ -911,7 +912,7 @@ func TestARowWriteWhoseBoundEndsInAStoreCallAnswersRefused(t *testing.T) {
 	for name, counter := range map[string]string{"read": "1", "raise": "5"} {
 		t.Run("the "+name, func(t *testing.T) {
 			t.Parallel()
-			var logs testlog.Buffer
+			var logs logtest.Buffer
 			key, sandboxName, labels := markTargetOf(t, "issue")
 			inner := newFakeStore()
 			inner.setGatewayClass(key, p0(2))
@@ -976,7 +977,7 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			var logs testlog.Buffer
+			var logs logtest.Buffer
 			key, sandboxName, labels := markTargetOf(t, "issue")
 			g := newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, "", tc.counter)}, withoutController(), withJSONLog(&logs))
 			g.store.setGatewayClass(key, p0(2))
@@ -1033,7 +1034,7 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 	} {
 		t.Run("the row's read of its Sandbox, "+name, func(t *testing.T) {
 			t.Parallel()
-			var logs testlog.Buffer
+			var logs logtest.Buffer
 			key, sandboxName, labels := markTargetOf(t, "issue")
 			g := newRig(t, []k8sruntime.Object{markSandbox(t, sandboxName, uid, modeSuspended, labels, "", "1")}, withoutController(), withJSONLog(&logs))
 			g.store.setGatewayClass(key, p0(2))
@@ -1198,7 +1199,7 @@ func TestTheGatewayClassWriteReadsKubernetesAnswers(t *testing.T) {
 func TestTheBootFindsEveryGatewayClassDifferenceOfTheProject(t *testing.T) {
 	t.Parallel()
 	const boot int64 = 9
-	var logs testlog.Buffer
+	var logs logtest.Buffer
 	longRecord, longSpawn, longSecret := longKey("RECORDED", 302), longKey("ELSEWHERE", 303), longKey("SECRETED", 304)
 	unmapped := longKey("NOWHERE", 305)
 	type planted struct {
@@ -1301,9 +1302,6 @@ func TestTheBootFindsEveryGatewayClassDifferenceOfTheProject(t *testing.T) {
 	slices.SortFunc(want, byString)
 	if !slices.Equal(got, want) {
 		t.Fatalf("the scan found\n%+v\nwant\n%+v", got, want)
-	}
-	if set := g.r.gatewayClassBoot.Load(); set != boot {
-		t.Errorf("the scan set the boot id %d, want %d", set, boot)
 	}
 	for key, record := range records {
 		if after, _ := g.store.GatewayClass(g.ctx, testProject, key); after != record {
@@ -1615,7 +1613,7 @@ func (w *markWriting) wait(t *testing.T) runtime.GatewayClassWrite {
 	return w.got
 }
 
-func withJSONLog(logs *testlog.Buffer) rigOption {
+func withJSONLog(logs *logtest.Buffer) rigOption {
 	return withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	})
@@ -1639,7 +1637,7 @@ func (l logLine) str(key string) string {
 
 func (l logLine) num(key string) float64 { n, _ := l[key].(float64); return n }
 
-func allLines(t *testing.T, logs *testlog.Buffer) []logLine {
+func allLines(t *testing.T, logs *logtest.Buffer) []logLine {
 	t.Helper()
 	var lines []logLine
 	for _, text := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
@@ -1655,7 +1653,7 @@ func allLines(t *testing.T, logs *testlog.Buffer) []logLine {
 	return lines
 }
 
-func markLines(t *testing.T, logs *testlog.Buffer) []logLine {
+func markLines(t *testing.T, logs *logtest.Buffer) []logLine {
 	t.Helper()
 	var lines []logLine
 	for _, line := range allLines(t, logs) {

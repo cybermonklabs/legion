@@ -14,11 +14,12 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func seedFile(t *testing.T, contents string) string {
@@ -65,7 +66,7 @@ func TestAClientWithNoSeedConnectsToAServerWithoutAuthorization(t *testing.T) {
 
 func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyAuthorized(t, public)
 
 	t.Run("NATS_NKEY_SEED_FILE, which wins over NATS_NKEY_SEED", func(t *testing.T) {
@@ -96,7 +97,7 @@ func TestAClientWithItsSeedConnectsToAServerThatRequiresIt(t *testing.T) {
 
 func TestAClientWithNoSeedIsRefusedByAServerThatRequiresOne(t *testing.T) {
 	t.Parallel()
-	_, public := testnats.User(t)
+	_, public := testnkeys.User(t)
 	uri := testnats.StartNkeyAuthorized(t, public)
 	clock := clocktest.New(time.Now())
 	err := connectOnClock(t, clock, "the connect with no seed", func() error {
@@ -146,7 +147,7 @@ func (k keptConnections) Keep(_ context.Context, nc *nats.Conn) { k <- nc }
 // proxy setting is read, and a server that is not this machine's is still refused.
 func TestAGivenCredentialIsPresentedAndNoCredentialVariableIsRead(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	_, uri := testnats.StartNkeyAuthorizedServer(t, public)
 	user, err := nkeys.FromSeed([]byte(seed))
 	if err != nil {

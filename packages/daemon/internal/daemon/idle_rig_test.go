@@ -21,13 +21,16 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"k8s.io/client-go/util/flowcontrol"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testtmp"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -39,7 +42,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -72,7 +74,7 @@ type idleWakeRig struct {
 	listener     *idleRigListener
 	records      record.Store
 	project      string
-	logs         *syncBuffer
+	logs         *logtest.Buffer
 	built        *built
 	api          *daemon
 	options      idleRigOptions
@@ -213,7 +215,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	cfg.DispatchURL = board.url
 	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
 		kube: newIssueSandboxAPI(), kubeconfigs: map[*issueSandboxAPI]string{}, agents: newIdleRigAgents(t, pool),
-		listener: listener, records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, options: options,
+		listener: listener, records: record.NewStore(), project: project, logs: &logtest.Buffer{}, built: &built{}, options: options,
 		streamSocket: streamSocket, apiSocket: apiSocket}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
@@ -1107,12 +1109,12 @@ func (r *idleWakeRig) stopRole(issue idleRigIssue) {
 	}
 }
 
-func watchedLog() (*syncBuffer, *slog.Logger) {
-	logs := &syncBuffer{}
+func watchedLog() (*logtest.Buffer, *slog.Logger) {
+	logs := &logtest.Buffer{}
 	return logs, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 }
 
-func releaseLogLines(logs *syncBuffer, message string) []string {
+func releaseLogLines(logs *logtest.Buffer, message string) []string {
 	var found []string
 	for _, line := range strings.Split(logs.String(), "\n") {
 		if strings.Contains(line, `msg="`+message+`"`) {

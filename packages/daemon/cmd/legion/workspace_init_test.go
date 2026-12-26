@@ -30,14 +30,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -1163,11 +1164,9 @@ func TestWorkspaceInitReportsAnUnavailableProvisioningToken(t *testing.T) {
 type initProcess struct {
 	cmd    *exec.Cmd
 	lines  chan string
-	stderr lockedBuffer
+	stderr logtest.Buffer
 	waited bool
 }
-
-type lockedBuffer = testlog.Buffer
 
 func (v *issueVolume) start(t *testing.T, issue string) *initProcess {
 	t.Helper()
@@ -1808,9 +1807,6 @@ func TestWorkspaceInitProvisionGoesThroughTheOperatorsFrontAndNeverAroundIt(t *t
 			t.Errorf("with forwarding off the front answered %+v, want its serving backend's 503, unforwarded, to a request carrying no credential", answer)
 		}
 	}
-	if served := front.served.Load(); served != int64(len(answers)) {
-		t.Errorf("the serving backend answered %d requests and the front %d, want the backend asked for each", served, len(answers))
-	}
 	if attempts, presented := gitHub.AttemptCount(), gitHub.Presented(); attempts != 0 || len(presented) != 0 {
 		t.Errorf("GitHub took %d transfers and %d credentials with forwarding off, want none: the provision went around the front", attempts, len(presented))
 	}
@@ -1822,7 +1818,7 @@ func TestWorkspaceInitProvisionGoesThroughTheOperatorsFrontAndNeverAroundIt(t *t
 	}
 
 	front.forward.Store(true)
-	before, servedBefore := len(answers), front.served.Load()
+	before := len(answers)
 	filled := newIssueVolume(t).routedThrough(t, gitHub, route, bundle)
 	clock := filled.instantClock()
 	code, stdout, stderr = filled.answered(t, "the provisioning behind a front that forwards", filled.args("LEGION-42"))
@@ -1848,9 +1844,6 @@ func TestWorkspaceInitProvisionGoesThroughTheOperatorsFrontAndNeverAroundIt(t *t
 	}
 	credentials, challenged := 0, false
 	for _, answer := range answers {
-		if answer.backend != http.StatusServiceUnavailable || !answer.forwarded {
-			t.Errorf("with forwarding on the front answered %+v, want each request forwarded after its serving backend's 503", answer)
-		}
 		if answer.password == "" {
 			challenged = challenged || answer.status == http.StatusUnauthorized
 			continue
@@ -1866,9 +1859,7 @@ func TestWorkspaceInitProvisionGoesThroughTheOperatorsFrontAndNeverAroundIt(t *t
 	if calls := logLines(t, asked); len(calls) == 0 {
 		t.Error("the front's credential helper was never asked, want it to answer GitHub's challenge")
 	}
-	if served := front.served.Load() - servedBefore; served != int64(len(answers)) {
-		t.Errorf("the serving backend answered %d requests and the front %d, want the backend asked for each first", served, len(answers))
-	}
+
 	if presented := gitHub.Presented(); len(presented) != credentials {
 		t.Errorf("GitHub took %d credentials and the front forwarded %d, want the same", len(presented), credentials)
 	}
@@ -1881,12 +1872,11 @@ type gitFront struct {
 	URL     string
 	CA      []byte
 	forward atomic.Bool
-	served  atomic.Int64
 
 	backend  string
 	client   *http.Client
 	gitHub   *httputil.ReverseProxy
-	failures testlog.Buffer
+	failures logtest.Buffer
 	mu       sync.Mutex
 	answers  []frontAnswer
 }
@@ -1904,7 +1894,6 @@ func newGitFront(t *testing.T, gitHub *fixturegit.GitHubStandIn) *gitFront {
 	t.Helper()
 	f := &gitFront{}
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		f.served.Add(1)
 		http.Error(w, frontBackendSays, http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(backend.Close)

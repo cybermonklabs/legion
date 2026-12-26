@@ -28,14 +28,14 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -754,14 +754,6 @@ func ghRelaySendUnreadable(t *testing.T, chunked string) *ghRelays {
 	return relays
 }
 
-func TestTheRelayRecordsABodyThatFailsToReadAndSendsNothingUpstream(t *testing.T) {
-	t.Parallel()
-	relays := ghRelaySendUnreadable(t, "5\r\nhello\r\nzz\r\n")
-	if failures := ghRelayFailures(relays); len(failures) != 1 || !strings.Contains(failures[0], errGhRelayBodyUnread.Error()) {
-		t.Errorf("the relay recorded %q, want one failure holding %q", failures, errGhRelayBodyUnread.Error())
-	}
-}
-
 func TestTheRelayRecordsNoTrailerLineOfABodyThatFailsToRead(t *testing.T) {
 	t.Parallel()
 	ghRelayCheckNoTrailerLine(t, ghRelaySendUnreadable(t, "5\r\nhello\r\n0\r\nX-Canary "+ghroutetest.Canary+"\r\n\r\n"))
@@ -777,7 +769,7 @@ func ghRelayCheckNoTrailerLine(t *testing.T, relays *ghRelays) {
 		t.Errorf("the relay recorded %q, which quotes the trailer line gh sent (%q)", failures, ghroutetest.Canary)
 	}
 	relays.reportFailures()
-	if stderr := relays.stderr.(*testlog.Buffer).String(); strings.Contains(stderr, ghroutetest.Canary) {
+	if stderr := relays.stderr.(*logtest.Buffer).String(); strings.Contains(stderr, ghroutetest.Canary) {
 		t.Errorf("the relay wrote %q on stderr, which quotes the trailer line gh sent (%q)", stderr, ghroutetest.Canary)
 	}
 	if line := fmt.Sprint(ghReportLine(t, relays.call, true)); strings.Contains(line, ghroutetest.Canary) {

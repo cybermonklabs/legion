@@ -234,7 +234,6 @@ type testServerOptions struct {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
 	takeoverWindow               time.Duration
-	defineBound                  time.Duration
 	tracer                       pgx.QueryTracer
 	liveSocketAge                func() time.Duration
 	liveSocketClock              clock.Clock
@@ -482,9 +481,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		EnvoyURL:                 options.envoyURL,
 		EnvoyTimeout:             options.envoyTimeout,
 		SafeDeleteHooks:          safeDeleteHooks,
-		EnvoyAccountTokenFile:    testEnvoyAccountTokenFile(t, options.envoyURL),
-		ListenerTakeoverWindow:   cmp.Or(options.takeoverWindow, testTakeoverWindow),
-		DefineBound:              options.defineBound,
+
+		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
+		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
+
 		HorizonStallAfter:        horizontest.StallWarning,
 		HorizonWarnEvery:         horizontest.StallWarning,
 		OIDC:                     options.oidc,

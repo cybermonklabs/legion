@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestTheHelpersBrokerCallsFollowNoRedirect(t *testing.T) {
@@ -163,7 +164,7 @@ func TestAnEnrollRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 	}
 	enroll := func(t *testing.T, address string) refusal {
 		t.Helper()
-		var out syncBuffer
+		var out logtest.Buffer
 		log := slog.New(slog.NewJSONHandler(&out, nil))
 		s := &Server{
 			Registry: NewRegistry(filepath.Join(t.TempDir(), "sessions.json")),

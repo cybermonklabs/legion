@@ -17,6 +17,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -25,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -190,7 +192,7 @@ func (b *rankBoardRig) projectOn(server *scratchDispatch, letter string, cap int
 		t.Fatal(err)
 	}
 	r.cfg = cfg
-	r.logs, r.github = &syncBuffer{}, admissionIssuesGitHub(t)
+	r.logs, r.github = &logtest.Buffer{}, admissionIssuesGitHub(t)
 	r.architects, r.daemonLog = map[string]rigArchitect{}, b.daemonLog
 	r.useDatabase(blockersDatabase(t))
 	b.note("project %s: cap %d, its own daemon database", cfg.Project, cap)

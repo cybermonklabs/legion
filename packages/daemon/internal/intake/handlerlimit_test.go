@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const maxTimerWindow = 2_147_483 * time.Second
@@ -48,7 +50,7 @@ func TestTheIntakeHandlerLimitCoversTheReadsItsWindowBounds(t *testing.T) {
 	}
 
 	withWindow := func(ackWait, handlerLimit time.Duration) ConsumerSpec {
-		spec := consumerSpec(&lockedBuffer{})
+		spec := consumerSpec(&logtest.Buffer{})
 		spec.AckWait, spec.HandlerLimit = ackWait, handlerLimit
 		return spec
 	}
@@ -127,7 +129,7 @@ func TestAReviewFactsBoundedReadsFitTheDerivedLimit(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	spec.AckWait = 10 * time.Minute
 	limit, derived := HandlerLimitFor(spec.AckWait)
 	if want := 30 * time.Minute; limit != want || !derived {

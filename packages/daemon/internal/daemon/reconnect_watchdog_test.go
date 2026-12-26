@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type fakeConnStatus struct {
@@ -49,7 +51,7 @@ func (c *fakeConnStatus) set(connected bool, err error) {
 type watchdogRig struct {
 	t    *testing.T
 	conn *fakeConnStatus
-	logs *syncBuffer
+	logs *logtest.Buffer
 	stop context.CancelFunc
 	done chan struct{}
 }
@@ -57,7 +59,7 @@ type watchdogRig struct {
 func startWatchdog(t *testing.T, conn *fakeConnStatus) *watchdogRig {
 	t.Helper()
 	ctx, stop := context.WithCancel(t.Context())
-	r := &watchdogRig{t: t, conn: conn, logs: &syncBuffer{}, stop: stop, done: make(chan struct{})}
+	r := &watchdogRig{t: t, conn: conn, logs: &logtest.Buffer{}, stop: stop, done: make(chan struct{})}
 	w := &workflowRuntime{log: jsonLogger(r.logs)}
 	go func() {
 		w.reconnectWatchdogWith(ctx, conn, "legion-daemon CAPTURE")

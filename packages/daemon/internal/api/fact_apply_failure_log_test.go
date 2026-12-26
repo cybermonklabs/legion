@@ -10,14 +10,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 func TestAFactRouteWhoseApplyFailsLogsItsCause(t *testing.T) {
 	t.Parallel()
 	refusedByPostgres := errors.New(`ERROR: new row for relation "defects" violates check constraint "defects_carried_task_check" (SQLSTATE 23514)`)
-	var logged testlog.Buffer
+	var logged logtest.Buffer
 	testServer := &server{
 		log:      slog.New(slog.NewJSONHandler(&logged, nil)),
 		stopping: context.Background(),

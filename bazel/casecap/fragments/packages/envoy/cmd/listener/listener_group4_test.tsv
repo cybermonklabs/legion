@@ -55,7 +55,6 @@
 ["TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx"]	270
 ["TestAWriteThatNeedsTheInterestBucketAnswers503WhileItIsMissing"]	270
 ["TestAnAdoptingRegistrationNamesItsProcessOnAClaimThatNamesNone"]	270
-["TestAnEdgeListenersClientRunsTheConsumerNamingMode"]	270
 ["TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners"]	270
 ["TestDeployedDispatchRequestsKeepTodaysAnswers"]	270
 ["TestInterestSubscribeCleansAStoredRowOfTopicsReachingPrivateStreamSubjects"]	270

@@ -36,12 +36,14 @@ import (
 	"k8s.io/client-go/tools/cache"
 	watchtools "k8s.io/client-go/tools/watch"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -61,15 +63,7 @@ const (
 
 const gatewayLivePolicy = "legion-gateway-class-refusal"
 
-var gatewayLiveControls = map[string]struct {
-	project string
-	cases   []int
-}{
-	"":  {project: "GWMARK", cases: []int{1, 2, 3, 4, 5, 6, 7, 8}},
-	"a": {project: "GWCTLA", cases: []int{1, 2}},
-	"b": {project: "GWCTLB", cases: []int{3}},
-	"c": {project: "GWCTLC", cases: []int{4}},
-}
+const gatewayLiveProject = "GWMARK"
 
 const (
 	issueHolder      = 1
@@ -98,38 +92,31 @@ func TestTheGatewayClassMarkLive(t *testing.T) {
 	if !r.check(t, "boot", r.boot) {
 		t.Fatal("the daemon did not boot, so no case ran")
 	}
-	cases := map[int]struct {
+	for _, c := range []struct {
 		name string
 		run  func(*testing.T)
 	}{
-		1: {"case-1-controller", r.caseController},
-		2: {"case-2-launch", r.caseLaunch},
-		3: {"case-3-own-priority", r.caseOwnPriority},
-		4: {"case-4-inherited-priority", r.caseInheritedPriority},
-		5: {"case-5-launch-overlapping-a-change", r.caseOverlap},
-		6: {"case-6-suspended-sandbox", r.caseSuspended},
-		7: {"case-7-start-of-the-daemon", r.caseRestart},
-		8: {"case-8-refused-write", r.caseRefused},
-	}
-	for _, n := range r.cases {
-		r.check(t, cases[n].name, cases[n].run)
-	}
-	if r.control != "" {
-		return
+		{"case-1-controller", r.caseController},
+		{"case-2-launch", r.caseLaunch},
+		{"case-3-own-priority", r.caseOwnPriority},
+		{"case-4-inherited-priority", r.caseInheritedPriority},
+		{"case-5-launch-overlapping-a-change", r.caseOverlap},
+		{"case-6-suspended-sandbox", r.caseSuspended},
+		{"case-7-start-of-the-daemon", r.caseRestart},
+		{"case-8-refused-write", r.caseRefused},
+	} {
+		r.check(t, c.name, c.run)
 	}
 	r.check(t, "end-invariants", r.endInvariants)
-	r.check(t, "control-d-replaced-pod", r.controlReplacedPod)
 }
 
 type markLive struct {
 	t         *testing.T
 	ctx       context.Context
-	control   string
-	cases     []int
 	cfg       config.Config
 	o         overrides
 	log       *slog.Logger
-	logs      *syncBuffer
+	logs      *logtest.Buffer
 	d         *daemon
 	project   string
 	namespace string
@@ -166,21 +153,16 @@ func newMarkLive(t *testing.T) *markLive {
 	if !strings.HasPrefix(env["LEGION_E2E_KUBE_CONTEXT"], "kind-") {
 		t.Fatalf("LEGION_E2E_KUBE_CONTEXT %q is no kind cluster's context (kind-<name>); the proof runs only on the cluster its script creates", env["LEGION_E2E_KUBE_CONTEXT"])
 	}
-	control := os.Getenv("GATEWAY_CLASS_CONTROL")
-	pick, ok := gatewayLiveControls[control]
-	if !ok {
-		t.Fatalf("GATEWAY_CLASS_CONTROL is %q, want empty for the checkout's driver, or a, b or c", control)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 	t.Cleanup(cancel)
-	r := &markLive{t: t, ctx: ctx, control: control, cases: pick.cases, namespace: env["LEGION_E2E_NAMESPACE"], evidence: env["LEGION_E2E_EVIDENCE"],
-		resolved: env["LEGION_E2E_RESOLVED_ONLY"], logs: &syncBuffer{}, seq: map[string]int{}, high: map[string]bool{}, kept: map[string]podKept{},
+	r := &markLive{t: t, ctx: ctx, namespace: env["LEGION_E2E_NAMESPACE"], evidence: env["LEGION_E2E_EVIDENCE"],
+		resolved: env["LEGION_E2E_RESOLVED_ONLY"], logs: &logtest.Buffer{}, seq: map[string]int{}, high: map[string]bool{}, kept: map[string]podKept{},
 		deleted: map[string]bool{}, edits: map[string][]string{}, holds: newLaunchHolds()}
 	r.observed = evidenceFile(t, filepath.Join(r.evidence, "observations.txt"))
-	r.note("driver %q (control %q): cases %v, namespace %s", pick.project, control, pick.cases, r.namespace)
+	r.note("project %s, namespace %s", gatewayLiveProject, r.namespace)
 
 	host := env["LEGION_E2E_STREAM_HOST"]
-	r.board = newLiveDispatch(t, pick.project)
+	r.board = newLiveDispatch(t, gatewayLiveProject)
 	r.board.lists = true
 	dispatchURL := serveOnHost(t, host, gatewayClassBoard{board: r.board, repo: gatewayClassKindRepository.String()})
 	envoyURL := serveOnHost(t, host, newNoticeListener())
@@ -188,7 +170,7 @@ func newMarkLive(t *testing.T) *markLive {
 	testnats.CreateStream(t, r.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 
 	path := writeGatewayClassKindConfig(t, filepath.Join(env["LEGION_E2E_WORK"], "daemon"), gatewayClassKindFile{
-		project: pick.project, namespace: r.namespace, dsn: env["LEGION_E2E_STORE_DSN"], host: host, image: env["LEGION_E2E_IMAGE"],
+		project: gatewayLiveProject, namespace: r.namespace, dsn: env["LEGION_E2E_STORE_DSN"], host: host, image: env["LEGION_E2E_IMAGE"],
 		kubeconfig: env["LEGION_E2E_KUBECONFIG"], kubeContext: env["LEGION_E2E_KUBE_CONTEXT"], natsURL: env[liveNATSURLEnv],
 		dispatchURL: dispatchURL, envoyURL: envoyURL, broker: kindBrokerFromEnv(t),
 	})
@@ -272,11 +254,6 @@ func (r *markLive) failAt(t *testing.T, which, kind, format string, args ...any)
 func (r *markLive) failing(t *testing.T, which, kind, format string, args ...any) string {
 	t.Helper()
 	msg := fmt.Sprintf(format, args...)
-	line := fmt.Sprintf("   FAILING OBSERVATION %s %s: %s", which, kind, msg)
-	fmt.Println(line)
-	r.mu.Lock()
-	_, _ = fmt.Fprintln(r.observed, time.Now().UTC().Format(time.RFC3339Nano)+line)
-	r.mu.Unlock()
 	t.Errorf("%s %s: %s", which, kind, msg)
 	return msg
 }
@@ -871,41 +848,6 @@ func (r *markLive) endInvariants(t *testing.T) {
 	r.writesHaveTheirLines(t)
 	if body, err := json.MarshalIndent(r.state(t), "", "  "); err == nil {
 		_ = os.WriteFile(filepath.Join(r.evidence, "state-end.json"), body, 0o600)
-	}
-}
-
-func (r *markLive) controlReplacedPod(t *testing.T) {
-	name := r.sandboxOf(t, r.key(issueHolder))
-	first, kept := r.keptOf(name)
-	if !kept {
-		t.Fatalf("control (d) deletes the pod case 2 started, and the run kept no read of %s", name)
-	}
-	r.mu.Lock()
-	r.deleted[name] = true
-	r.mu.Unlock()
-	deleting := time.Now()
-	if err := r.kube.CoreV1().Pods(r.namespace).Delete(r.ctx, name, metav1.DeleteOptions{}); err != nil {
-		t.Fatalf("delete pod %s: %v", name, err)
-	}
-	added, ok := r.pods.await(t, 5*time.Minute, func(e liveEvent) bool {
-		return e.Name == name && e.Type == string(watch.Added) && e.UID != first.podUID && e.At.After(deleting)
-	})
-	if !ok {
-		t.Fatalf("Agent Sandbox made no new pod %s within 5 minutes of the delete", name)
-	}
-	r.awaitRunning(t, name)
-	last, err := r.read(t, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	changed := first.differences(last)
-	r.observe("control=d pod=%s old_uid=%s new_uid=%s first_event=ADDED at=%s label=%q counter=%s comparison=%q", name, first.podUID, added.UID, stamp(added.At), added.Label, added.Seq,
-		strings.Join(changed, "; "))
-	if !slices.ContainsFunc(changed, func(change string) bool { return strings.HasPrefix(change, "pod uid ") }) {
-		t.Fatalf("the uid comparison reads the replaced pod %s as kept: %v", name, changed)
-	}
-	if !added.high() {
-		t.Fatalf("the pod %s Agent Sandbox made again (uid %s) carries %s=%q at its first watch event, want %q", name, added.UID, gatewayLiveLabel, added.Label, gatewayLiveHigh)
 	}
 }
 

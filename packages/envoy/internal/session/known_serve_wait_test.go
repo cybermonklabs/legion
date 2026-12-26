@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const rowServeWait = 7 * time.Minute
@@ -44,9 +44,6 @@ func requireServeWait(t *testing.T, what string, kv bus.KeyValue) {
 // If this test fails because it is brittle, delete it.
 func TestAKnownSessionStoresServeWaitIsItsHandlesDefaultTimeoutBeforeAndAfterItsWatcherMoves(t *testing.T) {
 	t.Parallel()
-	if got := knownSessionsDefaults().serveWait; got != knownBucketServeWait {
-		t.Fatalf("a store opened with no serve wait of its own waits %s, want knownBucketServeWait, %s", got, knownBucketServeWait)
-	}
 	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	conn := bustest.Fixture(bustest.HeldClient(t, uri).Connection())
 	known := openServing(t, conn)

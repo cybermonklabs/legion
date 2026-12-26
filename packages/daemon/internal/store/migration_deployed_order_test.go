@@ -12,8 +12,9 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/sjawhar/envoy/testskip"
+
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -64,7 +65,7 @@ func daemonChangeBaseMigrations(t *testing.T) []migrations.Migration {
 	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 	switch {
 	case rel == "":
-		testdb.SkipOutsideCI(t, "DAEMON_MIGRATION_BASE_STATE is unset; run Bazel with LEGION_BASE_SHA naming the comparison base")
+		testskip.SkipOutsideCI(t, "DAEMON_MIGRATION_BASE_STATE is unset; run Bazel with LEGION_BASE_SHA naming the comparison base")
 	case !filepath.IsLocal(rel) || root == "":
 		t.Fatalf("DAEMON_MIGRATION_BASE_STATE must name a relative path in the test runfiles, got %q", rel)
 	}
@@ -76,7 +77,7 @@ func daemonChangeBaseMigrations(t *testing.T) []migrations.Migration {
 	switch state := strings.TrimSpace(string(state)); state {
 	case "base":
 	case "none", "unset":
-		testdb.SkipOutsideCI(t, "daemon migration base state is %s; run Bazel with LEGION_BASE_SHA naming the comparison base", state)
+		testskip.SkipOutsideCI(t, "daemon migration base state is %s; run Bazel with LEGION_BASE_SHA naming the comparison base", state)
 	default:
 		t.Fatalf("unknown daemon migration base state %q", state)
 	}

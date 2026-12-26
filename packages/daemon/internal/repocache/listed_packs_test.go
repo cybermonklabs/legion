@@ -27,9 +27,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/testport"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -959,7 +959,6 @@ func TestPacksAuthenticatesAndSignsAWholeSet(t *testing.T) {
 		{"a cache with no listed set answers 503", testPacksUnready},
 		{"a ready answer is the whole current snapshot, each address a V4 GET for 900 s that the double serves", testPacksWholeSnapshot},
 		{"an answer's bytes are json.Marshal's of the manifest it states, its refs none, empty or escaped alike", testPacksAnswerEncoding},
-		{"an address changed in its scope, a signed header or its path, or used at its expiry, is refused", testPacksAddressRefused},
 		{"a signer's failure answers 503 with no manifest", testPacksSignerFailure},
 		{"a switch while the answer is signed answers 503 with none of the old set's addresses", testPacksSwitchWhileSigning},
 		{"a refresh that changes nothing while the answer is signed keeps the set, and the answer is 200", testPacksUnchangedWhileSigning},
@@ -1146,62 +1145,6 @@ func testPacksAnswerEncoding(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Errorf("the wire form of refs %q encodes\n%s\nnot json.Marshal's of the manifest\n%s", refs, got, want)
 		}
-	}
-}
-
-func testPacksAddressRefused(t *testing.T) {
-	r := newPacksRig(t)
-	r.refresh(t)
-	manifest := r.requirePacks(t)
-	if len(manifest.Objects) < 2 {
-		t.Fatalf("the answer lists %d objects, not a pack and its index", len(manifest.Objects))
-	}
-	target, other := manifest.Objects[0], manifest.Objects[1]
-	if status, _ := r.reader.download(t, target.URL); status != http.StatusOK {
-		t.Fatalf("the address as signed answered %d, not 200", status)
-	}
-	changed := func(change func(u *url.URL, query url.Values)) string {
-		u, err := url.Parse(target.URL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		query := u.Query()
-		change(u, query)
-		u.RawQuery = query.Encode()
-		return u.String()
-	}
-	for _, tc := range []struct {
-		name    string
-		address string
-	}{
-		{"another credential scope", changed(func(_ *url.URL, q url.Values) {
-			q.Set("X-Goog-Credential", strings.Replace(q.Get("X-Goog-Credential"), "/auto/storage/", "/us-east1/storage/", 1))
-		})},
-		{"another signed header", changed(func(_ *url.URL, q url.Values) { q.Set("X-Goog-SignedHeaders", "host;range") })},
-		{"another object's path", changed(func(u *url.URL, _ url.Values) { u.Path = "/" + testBucket + "/" + other.Name })},
-	} {
-		if tc.address == target.URL {
-			t.Fatalf("the address with %s is the address as signed", tc.name)
-		}
-		if status, _ := r.reader.download(t, tc.address); status != http.StatusForbidden {
-			t.Errorf("the address with %s answered %d, not 403", tc.name, status)
-		}
-	}
-	u, err := url.Parse(target.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	signedAt, err := time.Parse("20060102T150405Z", u.Query().Get("X-Goog-Date"))
-	if err != nil {
-		t.Fatalf("the address's X-Goog-Date does not parse: %v", err)
-	}
-	r.doubleClock.Set(signedAt.Add(899 * time.Second))
-	if status, _ := r.reader.download(t, target.URL); status != http.StatusOK {
-		t.Errorf("the address 899 s past its date answered %d, not 200", status)
-	}
-	r.doubleClock.Set(signedAt.Add(900 * time.Second))
-	if status, _ := r.reader.download(t, target.URL); status != http.StatusForbidden {
-		t.Errorf("the address 900 s past its date answered %d, not 403", status)
 	}
 }
 

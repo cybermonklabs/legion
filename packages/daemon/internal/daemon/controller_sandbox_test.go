@@ -24,6 +24,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testtmp"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -39,7 +42,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -195,7 +197,7 @@ type controllerSandboxRig struct {
 	pods                    *controllerSandboxPods
 	legion                  string
 	agent                   []string
-	logs                    *syncBuffer
+	logs                    *logtest.Buffer
 	d                       *daemon
 	apiSocket, streamSocket *os.File
 }
@@ -231,7 +233,7 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 	token := claim.ControllerToken(project)
 	tools := testtmp.Dir(t, "die-18446744073709551615")
 	r := &controllerSandboxRig{t: t, cfg: cfg, token: token, name: sandbox.SandboxName(token), project: project,
-		kube: kube, legion: controllerSandboxLegionTool(t, tools), agent: idleRigAgentTool(t, tools), logs: &syncBuffer{},
+		kube: kube, legion: controllerSandboxLegionTool(t, tools), agent: idleRigAgentTool(t, tools), logs: &logtest.Buffer{},
 		apiSocket: apiSocket, streamSocket: streamSocket}
 	r.pods = newControllerSandboxPods(t, kube, tools, cfg.DaemonURL, pool, k.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {

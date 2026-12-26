@@ -13,9 +13,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func knownBucketGrant() []string {
@@ -52,7 +53,7 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 		t.Fatalf("the open while NATS reconnects failed with %v, want bus.ErrReconnecting", err)
 	}
 
-	logs := &lockedWriter{}
+	logs := &logtest.Buffer{}
 	known, err := OpenKnownSessions(t.Context(), client.Conn,
 		WithKnownSessionReplicas(1),
 		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
@@ -69,7 +70,7 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
 	if err != nil {
@@ -77,7 +78,7 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	}
 	bustest.Fixture(conn)
 	t.Cleanup(conn.Close)
-	logs := &lockedWriter{}
+	logs := &logtest.Buffer{}
 	logged := logs.String
 
 	started := time.Now()
@@ -126,7 +127,7 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 
 	grant.Grant(t, knownBucketGrant()...)
 
-	testwait.Until(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", func() (*lockedWriter, bool) {
+	testwait.Until(t, "the store to open its bucket by an attempt of its own once the grant arrived, with no restart", func() (*logtest.Buffer, bool) {
 		return logs, known.Opened()
 	})
 	logtest.AwaitLogged(t, logs, "the store's line that it opened its bucket once the grant arrived", "the known-session bucket is open")
@@ -156,7 +157,7 @@ func openKnownFillingStore(t *testing.T, uri, seed string) *KnownSessions {
 
 func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
 	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
 	if err != nil {

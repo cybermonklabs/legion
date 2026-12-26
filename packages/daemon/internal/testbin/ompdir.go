@@ -3,7 +3,7 @@ package testbin
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/envoy/testtmp"
 )
 
 func OMPDirForChild(t testing.TB) string {

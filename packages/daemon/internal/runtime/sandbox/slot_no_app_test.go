@@ -13,6 +13,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -89,7 +91,7 @@ func TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn(t *tes
 	first, second := "first", "second"
 	tokens := generationTokens{refusingOwnerTokens: refusingOwnerTokens{refuse: new(atomic.Bool)}}
 	tokens.lease.Store(&first)
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil,
 		withOptions(func(o *Options) { o.Log = slog.New(slog.NewTextHandler(logs, nil)) }),
 		withProjectTokens(&tokens))
@@ -186,7 +188,7 @@ func TestALauncherOfADroppedRoleCanReconnectAndStop(t *testing.T) {
 	}
 	p.defines.Store(false)
 	g.store.plan(testTree, nil)
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	restarted := secondRuntime(t, g, func(o *Options) {
 		*o = g.opts
 		o.Log = slog.New(slog.NewTextHandler(logs, nil))
@@ -373,7 +375,7 @@ func TestTheRefreshPassesOverADroppedRolesClaimAndRefreshesAPlanAgentsClaim(t *t
 
 	p.defines.Store(false)
 	g.store.plan(testTree, map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer})
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	restarted := secondRuntime(t, g, func(o *Options) {
 		*o = g.opts
 		o.Log = slog.New(slog.NewTextHandler(logs, nil))

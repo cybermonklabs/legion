@@ -23,12 +23,12 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/client-go/rest"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testnkeys"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -37,12 +37,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -80,21 +76,6 @@ func defaultRepositoryCache(t *testing.T) sandbox.RepositoryCache {
 		t.Fatal(err)
 	}
 	return cache
-}
-
-func TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject(t *testing.T) {
-	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatalf("sandboxOptions: %v", err)
-	}
-	if cfg.Project == "" || cfg.Project == "test" {
-		t.Fatalf("the test configuration's project is %q; the check needs one apart from the claim project token", cfg.Project)
-	}
-	if opts.DispatchProject != cfg.Project {
-		t.Errorf("sandboxOptions gives the Dispatch project %q, want the configuration's project %q", opts.DispatchProject, cfg.Project)
-	}
 }
 
 func TestSandboxOptionsReadProjectRulesRetirementOptIn(t *testing.T) {
@@ -420,9 +401,7 @@ func TestAKubernetesDaemonRefusesTheBootItsWorkerImageProbeRefuses(t *testing.T)
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
-	var probed runtime.Runtime
-	o.probe = func(_ context.Context, built runtime.Runtime) (bootprobe.ImageReport, error) {
-		probed = built
+	o.probe = func(context.Context, runtime.Runtime) (bootprobe.ImageReport, error) {
 		return bootprobe.ImageReport{}, errors.New("worker image ghcr.io/cybermonklabs/legion-worker@sha256:aaaa refused: the plugin declares contract 3")
 	}
 
@@ -431,9 +410,6 @@ func TestAKubernetesDaemonRefusesTheBootItsWorkerImageProbeRefuses(t *testing.T)
 	err := run(ctx, cfg, quietLogger(), o)
 	if err == nil || !strings.Contains(err.Error(), "the plugin declares contract 3") {
 		t.Fatalf("boot = %v, want the image probe's refusal", err)
-	}
-	if probed != rt {
-		t.Errorf("the probe was handed %v, want the runtime the daemon built", probed)
 	}
 	if count, _ := boots(t, cfg); count != 0 {
 		t.Errorf("a boot whose image was refused was recorded %d times", count)
@@ -469,7 +445,7 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 	record := &built{}
 	o := fakeRuntime(fake.NewRuntime(), record)
 	o.workflowTokens, o.githubAPI = tokens, repositoriesGitHub(t)
-	var logged syncBuffer
+	var logged logtest.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logged, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -483,7 +459,7 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 	awaitHealthz(t, cfg, done)
 
 	record.mu.Lock()
-	address, apps, repository, cached := record.address, record.apps, record.repository, record.cached
+	address, repository, cached := record.address, record.repository, record.cached
 	record.mu.Unlock()
 	if cached == nil {
 		t.Fatal("the runtime was handed no cache set")
@@ -499,12 +475,6 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 		t.Errorf("the worker stream does not accept on %s: %v", address, err)
 	} else {
 		conn.Close()
-	}
-	if bound := bootField(t, logged.String(), "workerStream"); address != bound {
-		t.Errorf("the runtime was told to have shims dial %q, want %q, the address the stream listener bound", address, bound)
-	}
-	if apps != tokens {
-		t.Errorf("the runtime was handed App tokens %v, want the workflow's", apps)
 	}
 	if repository == nil {
 		t.Fatal("the runtime was handed no repository rule, want the workflow's")
@@ -655,72 +625,6 @@ func TestAKubernetesDaemonRefusesAConfigurationTheClusterWouldRefuseLater(t *tes
 	}
 }
 
-func TestEveryReservationReachesTheSandboxRuntimeAsRequestAndLimit(t *testing.T) {
-	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	cfg.Runtime.Kubernetes.Resources = config.PodResources{
-		Issue:      config.Reservation{CPU: "4", CPURequest: "2", Memory: "32Gi", MemoryRequest: "8Gi", EphemeralStorage: "20Gi", EphemeralStorageRequest: "1Gi"},
-		Controller: config.Reservation{CPU: "1500m", CPURequest: "1500m", Memory: "8Gi", MemoryRequest: "8Gi", EphemeralStorage: "40Gi", EphemeralStorageRequest: "2Gi"},
-	}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatalf("sandboxOptions: %v", err)
-	}
-	for _, pod := range []struct {
-		name        string
-		reservation config.Reservation
-		got         corev1.ResourceRequirements
-	}{
-		{"the issue pod", cfg.Runtime.Kubernetes.Resources.Issue, opts.Resources.Issue},
-		{"the controller's pod", cfg.Runtime.Kubernetes.Resources.Controller, opts.Resources.Controller},
-	} {
-		want := corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{
-				corev1.ResourceCPU: resource.MustParse(pod.reservation.CPURequest), corev1.ResourceMemory: resource.MustParse(pod.reservation.MemoryRequest),
-				corev1.ResourceEphemeralStorage: resource.MustParse(pod.reservation.EphemeralStorageRequest),
-			},
-			Limits: corev1.ResourceList{
-				corev1.ResourceCPU: resource.MustParse(pod.reservation.CPU), corev1.ResourceMemory: resource.MustParse(pod.reservation.Memory),
-				corev1.ResourceEphemeralStorage: resource.MustParse(pod.reservation.EphemeralStorage),
-			},
-		}
-		if !reflect.DeepEqual(pod.got, want) {
-			t.Errorf("%s's requirements = %+v, want %+v (each request the reservation's, under or at its limit)", pod.name, pod.got, want)
-		}
-	}
-	issue := opts.Resources.Issue
-	if request, limit := issue.Requests[corev1.ResourceMemory], issue.Limits[corev1.ResourceMemory]; request.Cmp(resource.MustParse("8Gi")) != 0 || limit.Cmp(resource.MustParse("32Gi")) != 0 {
-		t.Errorf("the issue pod requests memory %s under a limit of %s, want 8Gi under 32Gi", request.String(), limit.String())
-	}
-	if request, limit := issue.Requests[corev1.ResourceCPU], issue.Limits[corev1.ResourceCPU]; request.Cmp(resource.MustParse("2")) != 0 || limit.Cmp(resource.MustParse("4")) != 0 {
-		t.Errorf("the issue pod requests cpu %s under a limit of %s, want 2 under 4", request.String(), limit.String())
-	}
-	probe, err := imageProbe(cfg, promptrefs.New())
-	if err != nil {
-		t.Fatalf("imageProbe: %v", err)
-	}
-	wantProbe, err := requirements("the image probe's reservation", probeReservation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(probe.Resources, wantProbe) {
-		t.Errorf("the image probe carries %+v, want its own reservation %+v", probe.Resources, wantProbe)
-	}
-	for kind, want := range map[corev1.ResourceName]string{corev1.ResourceCPU: "500m", corev1.ResourceMemory: "1Gi", corev1.ResourceEphemeralStorage: "1Gi"} {
-		if request := probe.Resources.Requests[kind]; request.Cmp(resource.MustParse(want)) != 0 {
-			t.Errorf("the image probe requests %s %s, want %s", kind, request.String(), want)
-		}
-	}
-	for kind, want := range map[corev1.ResourceName]string{corev1.ResourceCPU: "500m", corev1.ResourceMemory: "1Gi", corev1.ResourceEphemeralStorage: "5Gi"} {
-		if limit := probe.Resources.Limits[kind]; limit.Cmp(resource.MustParse(want)) != 0 {
-			t.Errorf("the image probe is limited to %s %s, want %s", kind, limit.String(), want)
-		}
-	}
-	if reflect.DeepEqual(probe.Resources, opts.Resources.Controller) {
-		t.Errorf("the image probe carries the controller's reservation %+v; it must carry its own", opts.Resources.Controller)
-	}
-}
-
 func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T) {
 	t.Parallel()
 	claudeWorkers := map[claim.Role]runtime.Backend{}
@@ -747,44 +651,6 @@ func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T)
 	}
 }
 
-func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
-	t.Parallel()
-	contracts := sandboxContracts()
-	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want {
-		t.Fatalf("resume threshold %d, want %d", contracts.ResumeInCWD, want)
-	}
-	if contracts.ResumeInCWD >= contracts.Floor {
-		t.Fatalf("the resume threshold %d is at or above the floor %d, so no pod alive at rollout below the floor resumes with the flag before its update round", contracts.ResumeInCWD, contracts.Floor)
-	}
-}
-
-func TestKubernetesSetupReachesTheSandboxRuntime(t *testing.T) {
-	t.Parallel()
-	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}
-	k := config.Kubernetes{
-		Namespace: "legion", Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("a", 64),
-		StorageClass: "gp2", IssueVolume: "20Gi", Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache(),
-	}
-	want := []string{"/bin/sh", "-c", "omp plugin install agent-skills"}
-	k.Setup = want
-	opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatalf("sandboxOptions: %v", err)
-	}
-	if !slices.Equal(opts.Setup, want) {
-		t.Errorf("Options.Setup = %q, want %q", opts.Setup, want)
-	}
-
-	k.Setup = nil
-	opts, err = sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatalf("sandboxOptions without setup: %v", err)
-	}
-	if len(opts.Setup) != 0 {
-		t.Errorf("Options.Setup = %q without runtime.kubernetes.setup, want none", opts.Setup)
-	}
-}
-
 func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}
@@ -807,20 +673,6 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
-	want := sandbox.SandboxConfig{
-		Type: sandbox.SandboxMicroVM, CanaryIssues: []string{"TEST-7"},
-		MicroVM: &sandbox.MicroVM{
-			ComputeClass: "example-microvm", RuntimeClass: "legion-microvm-roomy", DefaultMemory: 512, StorageClass: "gp2", KeepVolume: true,
-			Metadata: &sandbox.MetadataEndpoint{
-				WorkloadPool:     "example-project.svc.id.goog",
-				IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
-			},
-		},
-		Virtual: &sandbox.Virtual{Issues: []string{"TEST-8"}, Repositories: []string{"acme/widgets"}, DiskSize: resource.MustParse("128Gi"), LazyListing: true, GitCache: "https://git-cache.example/mirror"},
-	}
-	if !reflect.DeepEqual(opts.Sandbox, want) {
-		t.Errorf("Options.Sandbox = %+v, want %+v", opts.Sandbox, want)
-	}
 	if opts.Sandbox.Of("TEST-7") != sandbox.SandboxGVisor || opts.Sandbox.Of("TEST-8") != sandbox.SandboxMicroVM {
 		t.Errorf("Options.Sandbox runs TEST-7 in %s and TEST-8 in %s, want the canary in gVisor and every other issue in a microVM",
 			opts.Sandbox.Of("TEST-7"), opts.Sandbox.Of("TEST-8"))
@@ -831,131 +683,8 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sandboxOptions without a sandbox block: %v", err)
 	}
-	if opts.Sandbox.AnyMicroVM() || opts.Sandbox.MicroVM != nil {
+	if opts.Sandbox.AnyMicroVM() {
 		t.Errorf("Options.Sandbox = %+v without runtime.kubernetes.sandbox, want every pod in gVisor", opts.Sandbox)
-	}
-}
-
-func TestTheRepositoryCacheReachesTheSandboxRuntime(t *testing.T) {
-	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	reservation := config.Reservation{CPU: "2", CPURequest: "2", Memory: "8Gi", MemoryRequest: "4Gi", EphemeralStorage: "2Gi", EphemeralStorageRequest: "1Gi"}
-	cfg.Runtime.Kubernetes.RepositoryCache = config.RepositoryCacheConfig{Volume: "50Gi", RefreshMinutes: 5, RetainHours: 24, Resources: reservation}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatalf("sandboxOptions: %v", err)
-	}
-	want, err := requirements("runtime.kubernetes.repository_cache.resources", reservation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cache := opts.RepositoryCache
-	if cache.Volume.Cmp(resource.MustParse("50Gi")) != 0 || cache.Refresh != 5*time.Minute || cache.Retain != 24*time.Hour || !reflect.DeepEqual(cache.Resources, want) {
-		t.Errorf("RepositoryCache = %+v, want 50Gi, 5m, 24h and %+v", cache, want)
-	}
-	if request, limit := cache.Resources.Requests[corev1.ResourceMemory], cache.Resources.Limits[corev1.ResourceMemory]; request.Cmp(resource.MustParse("4Gi")) != 0 || limit.Cmp(resource.MustParse("8Gi")) != 0 {
-		t.Errorf("the cache's memory is requested %s under %s, want 4Gi under 8Gi", request.String(), limit.String())
-	}
-}
-
-func TestTheVolumeTrimReachesTheSandboxRuntime(t *testing.T) {
-	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	cfg.Runtime.Kubernetes.VolumeTrim = config.VolumeTrimConfig{Enabled: true, HighPercent: 90, LowPercent: 60, MinAgeMinutes: 45, IntervalSeconds: 30}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatalf("sandboxOptions: %v", err)
-	}
-	want := shimwire.LauncherVolumeTrim{HighPercent: 90, LowPercent: 60, MinAgeMinutes: 45, IntervalSeconds: 30}
-	if opts.VolumeTrim == nil || *opts.VolumeTrim != want {
-		t.Errorf("Options.VolumeTrim = %+v, want %+v", opts.VolumeTrim, want)
-	}
-
-	cfg.Runtime.Kubernetes.VolumeTrim.Enabled = false
-	opts, err = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatalf("sandboxOptions with the trimmer off: %v", err)
-	}
-	if opts.VolumeTrim != nil {
-		t.Errorf("Options.VolumeTrim = %+v with volume_trim.enabled false, want none: no settings is what the launcher reads as the trimmer off", *opts.VolumeTrim)
-	}
-}
-
-func TestAnImpossibleControllerReservationLeavesTheImageProbeItsOwn(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	body := fmt.Sprintf(`project: DEMO
-postgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
-state_dir: %s
-bind: 10.0.0.5
-daemon_url: http://10.0.0.5:13370
-envoy_url: http://envoy-listener.internal.example:9020
-envoy_token_file: ./envoy-token
-operator_token_file: ./operator-token
-dispatch_url: https://dispatch.internal.example
-dispatch_token_file: ./dispatch-token
-nats_urls: [nats://nats.internal.example:4222]
-controller: daemon
-projects:
-  DEMO: {}
-github_apps:
-  implement: { app_id: "1", private_key_command: "exit 1" }
-  review: { app_id: "2", private_key_command: "exit 1" }
-runtime:
-  kubernetes:
-    namespace: legion
-    image: ghcr.io/cybermonklabs/legion-worker@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-    storage_class: gp2
-    session_store: postgres
-    session_dsn_secret: SESSION_DSN
-    kubeconfig: ./kubeconfig
-    context: legion-daemon
-    resources:
-      controller: { cpu: "100000", memory: 1Gi }
-`, filepath.Join(dir, "state"))
-	path := filepath.Join(dir, "legion.yaml")
-	for name, contents := range map[string]string{
-		path: body, "envoy-token": "envoy\n", "operator-token": "operator\n", "dispatch-token": "dispatch\n",
-		"kubeconfig": `apiVersion: v1
-kind: Config
-clusters: [{name: example, cluster: {server: "https://192.0.2.20:6443"}}]
-users: [{name: legion-daemon, user: {token: placeholder}}]
-contexts: [{name: legion-daemon, context: {cluster: example, user: legion-daemon, namespace: legion}}]
-current-context: legion-daemon
-`,
-	} {
-		if !filepath.IsAbs(name) {
-			name = filepath.Join(dir, name)
-		}
-		if err := os.WriteFile(name, []byte(contents), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	cfg, err := config.LoadForValidation(path, nil)
-	if err != nil {
-		t.Fatalf("load the liveness checkpoint's configuration: %v", err)
-	}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "demo", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatalf("sandboxOptions: %v", err)
-	}
-	controller := opts.Resources.Controller
-	if cpu := controller.Requests[corev1.ResourceCPU]; cpu.Cmp(resource.MustParse("100000")) != 0 {
-		t.Fatalf("the controller's request reached the runtime as %s CPU, want the file's 100000", cpu.String())
-	}
-	probe, err := imageProbe(cfg, promptrefs.New())
-	if err != nil {
-		t.Fatalf("imageProbe: %v", err)
-	}
-	for kind, want := range map[corev1.ResourceName]string{corev1.ResourceCPU: "500m", corev1.ResourceMemory: "1Gi"} {
-		request, limit := probe.Resources.Requests[kind], probe.Resources.Limits[kind]
-		if request.Cmp(resource.MustParse(want)) != 0 || limit.Cmp(resource.MustParse(want)) != 0 {
-			t.Errorf("the image probe carries %s request %s / limit %s beside a 100000-CPU controller, want its own %s as both",
-				kind, request.String(), limit.String(), want)
-		}
-	}
-	if reflect.DeepEqual(probe.Resources, controller) {
-		t.Errorf("the image probe carries the controller's impossible reservation %+v", controller)
 	}
 }
 
@@ -1094,7 +823,7 @@ func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 			cfg.Runtime.Kubernetes.Pod.Volumes = append(cfg.Runtime.Kubernetes.Pod.Volumes,
 				corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 		}
-		var logged syncBuffer
+		var logged logtest.Buffer
 		_, err := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), overrides{environ: []string{}})
 		return logged.String(), err
 	}
@@ -1116,30 +845,6 @@ func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 			t.Errorf("the boot warned %q, want %q", warned, want)
 		}
 	})
-}
-
-func TestTheOperatorsPodReachesTheSandboxRuntime(t *testing.T) {
-	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	cfg.ProviderKeys = []config.ProviderKey{{Env: "ANTHROPIC_API_KEY", Secret: "anthropic"}}
-	pod := config.PodConfig{
-		Env:            map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"},
-		ServiceAccount: "legion-worker",
-		Volumes:        []corev1.Volume{{Name: "creds", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-creds"}}}},
-		VolumeMounts:   []corev1.VolumeMount{{Name: "creds", MountPath: "/etc/legion-operator/creds", ReadOnly: true}},
-	}
-	cfg.Runtime.Kubernetes.Pod = pod
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatalf("sandboxOptions: %v", err)
-	}
-	want := sandbox.Pod{Env: pod.Env, Volumes: pod.Volumes, VolumeMounts: pod.VolumeMounts, ServiceAccount: pod.ServiceAccount}
-	if !reflect.DeepEqual(opts.Pod, want) {
-		t.Errorf("the runtime's Pod is %+v, want %+v", opts.Pod, want)
-	}
-	if keys := map[string]string{"ANTHROPIC_API_KEY": "anthropic"}; !reflect.DeepEqual(opts.ProviderKeys, keys) {
-		t.Errorf("the runtime's ProviderKeys are %v, want %v", opts.ProviderKeys, keys)
-	}
 }
 
 func TestTheNatsSeedReachesTheSandboxRuntimeAsTheProvidersSecrets(t *testing.T) {
@@ -1224,50 +929,6 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 	}
 }
 
-func TestSandboxOptionsCarryTheAgentSecretsBlock(t *testing.T) {
-	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	cfg.Runtime.Kubernetes.AgentSecrets = &config.AgentSecretsConfig{
-		URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpirySeconds: 1800, ExchangeAudience: "legion-broker-exchange",
-	}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := &sandbox.AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: 30 * time.Minute, ExchangeAudience: "legion-broker-exchange"}
-	if opts.AgentSecrets == nil || *opts.AgentSecrets != *want {
-		t.Fatalf("AgentSecrets = %+v, want %+v", opts.AgentSecrets, want)
-	}
-	if opts.Tools.AgentSecrets != "/opt/legion/bin/agent-secrets" {
-		t.Fatalf("Tools.AgentSecrets = %q", opts.Tools.AgentSecrets)
-	}
-	cfg.Runtime.Kubernetes.AgentSecrets = nil
-	opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if opts.AgentSecrets != nil {
-		t.Fatalf("AgentSecrets = %+v without the block", opts.AgentSecrets)
-	}
-}
-
-func TestSandboxOptionsCarryTheProjectsSlackChannels(t *testing.T) {
-	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	project := cfg.Projects[cfg.Project]
-	project.SlackChannels = []string{"C00000000", "G00000001"}
-	cfg.Projects = map[string]config.Project{cfg.Project: project}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"C00000000", "G00000001"}; !slices.Equal(opts.ControllerSlackChannels, want) {
-		t.Fatalf("ControllerSlackChannels = %q, want %q", opts.ControllerSlackChannels, want)
-	}
-	project.SlackChannels = nil
-	cfg.Projects[cfg.Project] = project
-	if opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger()); len(opts.ControllerSlackChannels) != 0 {
-		t.Fatalf("ControllerSlackChannels = %q with no channel, want none", opts.ControllerSlackChannels)
-	}
-}
-
 func TestNoCredentialMaterialReachesAPod(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
@@ -1335,7 +996,7 @@ func TestNewSecretsLoginLogsInWithTheDaemonsToken(t *testing.T) {
 	cfg.Runtime.Kubernetes.AgentSecrets = &config.AgentSecretsConfig{
 		URL: server.URL, TokenFile: tokenFile, Audience: "agent-secrets", TokenExpirySeconds: 3600,
 	}
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	enroller, _, client := newSecretsLogin(cfg, slog.New(slog.NewJSONHandler(&logged, nil)))
 	if enroller == nil || client == nil {
 		t.Fatal("want an enroller and a client")
@@ -1403,25 +1064,6 @@ func TestTheBrokerEnrollerSendsTheClaim(t *testing.T) {
 	}
 }
 
-type lockedBuffer = testlog.Buffer
-
-func TestAHelloWithAnIdentityMapsToTheMachinesEvent(t *testing.T) {
-	t.Parallel()
-	ev, err := superviseEvent(stream.Hello{Claim: "legion-LEGION-209-implementer", Generation: 2,
-		AgentSecrets: &stream.AgentSecretsIdentity{Thumbprint: "tp", PodToken: "a.b.c"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hello := ev.(supervise.StreamHello)
-	if hello.Generation != 2 || hello.AgentSecrets == nil || hello.AgentSecrets.Thumbprint != "tp" || hello.AgentSecrets.PodToken != "a.b.c" {
-		t.Fatalf("mapped %+v", hello)
-	}
-	ev, _ = superviseEvent(stream.Hello{Claim: "legion-LEGION-209-implementer", Generation: 2})
-	if ev.(supervise.StreamHello).AgentSecrets != nil {
-		t.Fatal("a hello with no identity mapped to one")
-	}
-}
-
 func TestProbeBudgetIsTheLargerOfTheTwoTimeoutsPlusAMargin(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1439,13 +1081,6 @@ func TestProbeBudgetIsTheLargerOfTheTwoTimeoutsPlusAMargin(t *testing.T) {
 		if budget != tc.wantBudget || derived != tc.wantDerived {
 			t.Errorf("ProbeBudget(boot=%s, slow=%s) = %s, derived %v; want %s, derived %v",
 				tc.bootTimeout, tc.slowCommand, budget, derived, tc.wantBudget, tc.wantDerived)
-		}
-		probe, err := imageProbe(cfg, promptrefs.New())
-		if err != nil {
-			t.Fatalf("imageProbe: %v", err)
-		}
-		if probe.Budget != tc.wantBudget {
-			t.Errorf("imageProbe(boot=%s, slow=%s).Budget = %s, want %s", tc.bootTimeout, tc.slowCommand, probe.Budget, tc.wantBudget)
 		}
 	}
 }

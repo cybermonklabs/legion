@@ -14,12 +14,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func refusedPublish(payload string) contracts.Envelope {
@@ -83,7 +83,7 @@ func TestARefusalExceptionCarriesThePayloadOnlyWhileItFitsItsBound(t *testing.T)
 func TestARefusalExceptionDoesNotWaitForTheBus(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		logs := &cmdtest.LockedBuffer{}
+		logs := &logtest.Buffer{}
 		conn, err := natsgo.Connect(natsgo.DefaultURL,
 			natsgo.InProcessServer(unavailableRefusalBus{}),
 			natsgo.RetryOnFailedConnect(true))
@@ -146,7 +146,7 @@ func requireNoRouteException(t *testing.T, conn *natsgo.Conn, probe *natsgo.Subs
 
 func TestARefusalExceptionIsRaisedOnlyForASharedNoHolderReason(t *testing.T) {
 	t.Parallel()
-	clientLogs := &cmdtest.LockedBuffer{}
+	clientLogs := &logtest.Buffer{}
 	client := setupPublishTestClient(t, bus.WithLogger(logging.NewWithWriter("test", clientLogs).Slog()))
 	client.Close()
 	testwait.Until(t, "the closed client's recovery to be cancelled", func() (string, bool) {
@@ -154,7 +154,7 @@ func TestARefusalExceptionIsRaisedOnlyForASharedNoHolderReason(t *testing.T) {
 		return lines, strings.Contains(lines, `"msg":"envoy nats recovery cancelled"`)
 	})
 	testwait.Bubble(t, func(t testing.TB) {
-		logs := &cmdtest.LockedBuffer{}
+		logs := &logtest.Buffer{}
 		logger := logging.NewWithWriter("test", logs)
 		item := refusedPublish("{}")
 		item.Topic = contracts.RoleTopicPrefix + "unknown-refusal"

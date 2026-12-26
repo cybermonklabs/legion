@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -16,7 +18,7 @@ func TestARedeliveredGitHubDeliveryIsAppliedOnceByItsDedupeKey(t *testing.T) {
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	spec.AckWait = testwait.Remaining(t)
 	spec.ReviewPermission = func(context.Context, PullRequestReview) (bool, error) { return true, nil }

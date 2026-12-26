@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // consumerNamesFile holds the answers of nats-server v2.15.1 to the page requests of the
@@ -286,7 +287,7 @@ func TestTheMigrationListsEveryPageOfNamesAndAFailedPageFailsTheStart(t *testing
 
 	t.Run("a denied page", func(t *testing.T) {
 		t.Parallel()
-		seed, public := testnats.User(t)
+		seed, public := testnkeys.User(t)
 		client := namesClient(t, testnats.StartNkeyDenied(t, public, StreamConsumerNamesSubject), WithEnvironment(testnats.SeedOnly(seed)))
 		js, err := legacyStart(ctx, consumerNamesOn(client, client.Connection()))
 		if !errors.Is(err, ErrPublishDenied) || !strings.Contains(err.Error(), StreamConsumerNamesSubject) {

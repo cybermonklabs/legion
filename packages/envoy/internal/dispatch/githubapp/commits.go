@@ -100,7 +100,7 @@ var ErrCompareNotFound = errors.New("GitHub cannot compare the pair")
 // every page carries status.
 //
 // GitHub's 422 whose errors name the Comparison `not_available` ("Sorry, this diff is taking too
-// long to generate", internal/githubtest/testdata/compare-not-available.json) means the branch
+// long to generate", githubtest/testdata/compare-not-available.json) means the branch
 // does not contain sha too, and answers false with no error, as "ahead" does. The compare is
 // three-dot: GitHub builds its diff from the merge base of branch and sha to sha. Where branch
 // contains sha, that merge base is sha itself, so the diff is empty, and an empty diff is never

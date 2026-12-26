@@ -14,6 +14,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
+
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const CalloutAuthTimeout = 2
@@ -224,7 +226,7 @@ func (l FileStoreLimit) StartClusterWithCallout(t testing.TB, n int, keys Callou
 
 func (l FileStoreLimit) startClusterWithCallout(t testing.TB, parent string, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
 	t.Helper()
-	readySeed, readyKey := User(t)
+	readySeed, readyKey := testnkeys.User(t)
 	ready := StaticUser{NKey: readyKey, Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"}}
 	cluster := l.startCluster(t, parent, n, CalloutAuthorization(keys, append(slices.Clone(static), ready)...))
 	cluster.readySeed = readySeed

@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  Keep backward moves available to recorded dependent tester-only and reviewer-only
+  tasks. New or changed tasks still require their implementation preparation, and
+  invalid step ordering remains refused.
+time: 2026-12-26T11:50:20Z

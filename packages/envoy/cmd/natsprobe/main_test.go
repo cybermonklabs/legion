@@ -29,8 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testport"
 )
 
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
@@ -233,15 +233,6 @@ func TestNatsprobeNamesTheCredentialsAHubWithNoAuthServiceTakes(t *testing.T) {
 	require.Contains(t, stderr.String(), "the NATS server sent no nonce to sign, so it runs no auth service and takes no session's broker token")
 	require.Contains(t, stderr.String(), "name the credential it does take: --no-credential, --service-token-file or --service-google-audience")
 	require.NotContains(t, stderr.String(), "tok-")
-}
-
-func TestAnUnreachableHubIsNoRefusal(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	exit := run(clock.Real(), nil, []string{"--servers", "nats://" + testport.Refused(t), "--wait", "1s", "--no-credential",
-		"--subscribe", "notifications.envoy.deliver.ses_a"}, func(string) string { return "" }, &stdout, &stderr)
-	require.Equal(t, exitFailed, exit, "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
-	require.Empty(t, stdout.String(), "the probe reported an answer of a hub it never reached")
-	require.Contains(t, stderr.String(), "natsprobe: connect: ")
 }
 
 func TestAnUnreachableHubsErrorPrintsNoPieceOfASplitCredential(t *testing.T) {

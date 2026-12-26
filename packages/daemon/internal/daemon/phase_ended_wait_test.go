@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -16,11 +18,11 @@ import (
 
 const phaseEndedUndeliveredLine = "outbox phase-ended message finished undelivered: no live session holds the role"
 
-func unheldTesterRunner(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPublisher, string, *syncBuffer) {
+func unheldTesterRunner(t *testing.T) (*outbox, *supervisor, *store.Pool, *holderPublisher, string, *logtest.Buffer) {
 	t.Helper()
 	publisher := &holderPublisher{}
 	runner, sup, pool := hookRunner(t, publisher)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	runner.log = slog.New(slog.NewJSONHandler(logs, nil))
 	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
 	publisher.setAbsent(topic)
@@ -34,7 +36,7 @@ func phaseEndedRowMadeAt(t *testing.T, runner *outbox, pool *store.Pool, made ti
 	enqueueOutbox(t, pool, runner.records, row)
 }
 
-func endedLines(logs *syncBuffer) []string {
+func endedLines(logs *logtest.Buffer) []string {
 	var ended []string
 	for _, line := range strings.Split(logs.String(), "\n") {
 		if strings.Contains(line, phaseEndedUndeliveredLine) {

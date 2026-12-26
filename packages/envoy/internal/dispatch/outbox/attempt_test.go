@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type countingPublisher struct {
@@ -121,7 +122,7 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 		t.Fatalf("make the record write fail: %v", err)
 	}
 	publisher := &countingPublisher{}
-	var logs lockedBuffer
+	var logs logtest.Buffer
 	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker,
 		Listen: database.Pool.Listener, Logger: slog.New(slog.NewTextHandler(&logs, nil))}))
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
@@ -179,7 +180,7 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	event := seedRoutedCommentReply(t, database, broker)
-	var logs lockedBuffer
+	var logs logtest.Buffer
 	deps := Deps{Store: database, Logger: slog.New(slog.NewTextHandler(&logs, nil))}
 	former := holding(t, deps).instance
 	current := holding(t, deps).instance

@@ -23,6 +23,7 @@ import (
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -41,7 +42,7 @@ type isolationStatic struct {
 
 func staticIdentity(t *testing.T, name, inbox string, grant natsgrant.Permissions) isolationStatic {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	return isolationStatic{name: name, seed: seed, inbox: inbox,
 		user: testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe}}
 }

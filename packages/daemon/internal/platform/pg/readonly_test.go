@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/poolguard"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 func TestAReadOnlyTransactionTakesNoIdAndNoGateLock(t *testing.T) {
@@ -74,7 +74,7 @@ func TestAWriteTransactionThatSendsNoWriteStatementIsCountedAndLoggedOnce(t *tes
 	t.Parallel()
 	ctx := InClass(poolguard.WithTransactionTracking(context.Background()), ClassOutbox)
 	dsn := leaderDatabase(t, "legion_pg_wrote_nothing")
-	var log testlog.Buffer
+	var log logtest.Buffer
 	trips := &roundTrips{}
 	pool, err := Open(ctx, dsn, WithLog(slog.New(slog.NewTextHandler(&log, nil))), WithTracer(trips))
 	if err != nil {

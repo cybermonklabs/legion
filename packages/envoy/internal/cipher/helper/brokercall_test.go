@@ -20,8 +20,9 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
 )
 
 const settleCause = "the request may have reached the broker, but the helper did not get its result ("
@@ -116,7 +117,7 @@ func (s *heldSignIns) SignedIn() (string, string, error) { return "", "", nil }
 
 func TestAnOpHeldOnALockAnswersUnknownAtTheBoundAndSendsNothingAfter(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	r := newLoggedRigOn(t, "", slog.New(slog.NewTextHandler(&out, nil)))
 	r.login(t)
 	release, open := testGate(t)

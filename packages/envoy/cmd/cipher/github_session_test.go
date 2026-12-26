@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testtmp"
+	"github.com/sjawhar/envoy/testtmp"
 )
 
 func TestGitHubSessionRequiresAPrivateRuntimeDirectory(t *testing.T) {

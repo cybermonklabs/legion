@@ -799,13 +799,6 @@ func countDocumentRender(markdown string) {
 	}
 }
 
-// RoomCapsForTest is the service's room and connection caps (reserveRoom, reserveConnection).
-// cmd/dispatch's settings test reads it to see DISPATCH_MAX_LIVE_ROOMS and
-// DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
-func (s *Service) RoomCapsForTest() (rooms, connections int) {
-	return s.roomCap, s.connectionCap
-}
-
 var (
 	// ErrSocketPausePoint refuses a pause at a point a document socket's token step has no seam for.
 	ErrSocketPausePoint = errors.New("unknown socket pause point")

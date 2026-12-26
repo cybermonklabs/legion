@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
+	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -33,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -974,7 +975,7 @@ func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
 			if err := execfile.Write(filepath.Join(shims, "gh"), []byte("#!/bin/bash\nexec knives gh -- \"$@\"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			fixtureenv.Unset(t, "LEGION_GH_PATH")
+			publicfixtureenv.Unset(t, "LEGION_GH_PATH")
 			t.Setenv("PATH", shims+string(os.PathListSeparator)+os.Getenv("PATH"))
 			leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 		},
@@ -1301,7 +1302,7 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 //nolint:paralleltest // legiontest.LegionState and fixtureenv.Unset change the process environment.
 func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 	legiontest.LegionState(t)
-	fixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
+	publicfixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	const broker = "dispatch_token_broker: true\n"
 	const transition = broker + "dispatch_token_transition_file: ./transition-token\n"

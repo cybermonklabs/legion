@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -125,7 +127,7 @@ type claimReleaseRig struct {
 	runner *outbox
 	client *claimReleaseDispatch
 	clock  *heldClock
-	logs   *syncBuffer
+	logs   *logtest.Buffer
 	row    int64
 }
 
@@ -133,7 +135,7 @@ func newClaimReleaseRig(t *testing.T, shown dispatch.Issue, forbidden bool, answ
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	client := &claimReleaseDispatch{outboxDispatch: &outboxDispatch{}, t: t, shown: shown, forbidden: forbidden, answer: answer}
 	rig := &claimReleaseRig{t: t, pool: pool, client: client, clock: microClock(), logs: logs}
 	rig.runner = &outbox{pool: pool, dispatchProject: "LEGION", project: "LEGION", records: records, dispatch: client,
@@ -229,7 +231,7 @@ func (r *claimReleaseRig) run() {
 
 func (r *claimReleaseRig) left() int { return outboxRowsOf(r.t, r.pool, claimIssue) }
 
-func executorLoggedOnce(t *testing.T, logs *syncBuffer, text string) map[string]any {
+func executorLoggedOnce(t *testing.T, logs *logtest.Buffer, text string) map[string]any {
 	t.Helper()
 	var named map[string]any
 	for _, line := range []string{claimUnreadLine, claimUnattributedLine, claimGaveUpLine, claimRefusedLine} {

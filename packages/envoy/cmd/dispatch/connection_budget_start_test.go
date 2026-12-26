@@ -12,11 +12,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // The pair DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES as the boot reads it, with
@@ -285,7 +284,7 @@ func connectionBudgetReachesTheBoot(t *testing.T, name string) {
 		"DISPATCH_CONNECTION_BUDGET":    " " + strconv.Itoa(budget) + " ",
 		"DISPATCH_CONNECTION_PROCESSES": " " + strconv.Itoa(processes) + " ",
 	}
-	var logged cmdtest.LockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	boot := resolveWith(t, values)
 	if want := (connectionBudget{Budget: budget, Processes: processes}); boot.ConnectionBudget != want {

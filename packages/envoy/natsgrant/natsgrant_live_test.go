@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func grantedConnection(t *testing.T, uri, seed string, options ...natsgo.Option) (*natsgo.Conn, <-chan error) {
@@ -69,9 +70,9 @@ func nextMsg(t *testing.T, sub *natsgo.Subscription, what string) *natsgo.Msg {
 }
 
 func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
-	edgeSeed, edgeKey := testnats.User(t)
-	sharedSeed, sharedKey := testnats.User(t)
-	readerSeed, readerKey := testnats.User(t)
+	edgeSeed, edgeKey := testnkeys.User(t)
+	sharedSeed, sharedKey := testnkeys.User(t)
+	readerSeed, readerKey := testnkeys.User(t)
 	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
@@ -166,8 +167,8 @@ func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
 }
 
 func TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts(t *testing.T) {
-	aSeed, aKey := testnats.User(t)
-	bSeed, bKey := testnats.User(t)
+	aSeed, aKey := testnkeys.User(t)
+	bSeed, bKey := testnkeys.User(t)
 	a, b := edge(t, "edge-a", "PRIV"), edge(t, "edge-b", "PRIV")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: aKey, Publish: a.Publish, Subscribe: a.Subscribe},
@@ -210,9 +211,9 @@ func TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts(t *t
 func TestTheEdgeCannotPublishADispatchEvent(t *testing.T) {
 	const subject = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 	const marker = "notifications.agent.marker"
-	edgeSeed, edgeKey := testnats.User(t)
-	listenerSeed, listenerKey := testnats.User(t)
-	readerSeed, readerKey := testnats.User(t)
+	edgeSeed, edgeKey := testnkeys.User(t)
+	listenerSeed, listenerKey := testnkeys.User(t)
+	readerSeed, readerKey := testnkeys.User(t)
 	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("example-hub")
 	server, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
@@ -315,9 +316,9 @@ func publishOutcome(t *testing.T, uri, seed string, reader *natsgo.Subscription,
 }
 
 func TestTheEdgeGrantPublishesOnlyItsOwnLanes(t *testing.T) {
-	edgeSeed, edgeKey := testnats.User(t)
-	listenerSeed, listenerKey := testnats.User(t)
-	readerSeed, readerKey := testnats.User(t)
+	edgeSeed, edgeKey := testnkeys.User(t)
+	listenerSeed, listenerKey := testnkeys.User(t)
+	readerSeed, readerKey := testnkeys.User(t)
 	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},

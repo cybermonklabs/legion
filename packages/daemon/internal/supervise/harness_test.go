@@ -13,11 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -846,7 +847,7 @@ func (s *testSpecs) last(t *testing.T) Claim {
 }
 
 type logBuffer struct {
-	testlog.Buffer
+	logtest.Buffer
 }
 
 func (b *logBuffer) lines(fragments ...string) []string {

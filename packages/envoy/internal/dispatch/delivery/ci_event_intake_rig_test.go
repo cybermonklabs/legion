@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const ciRigDurable = ciIntakeDurable
@@ -46,7 +47,7 @@ type ciRig struct {
 	pool     *store.Pool
 	options  ciRigOptions
 	tuning   *ciIntakeTuning
-	logs     *lockedBuffer
+	logs     *logtest.Buffer
 	metrics  *metrics.Registry
 	registry *cievents.Registry
 	fetches  atomic.Int64
@@ -61,7 +62,7 @@ func newCIRig(t *testing.T, registry *cievents.Registry, options ciRigOptions) *
 func newCIRigOn(t *testing.T, url string, registry *cievents.Registry, options ciRigOptions) *ciRig {
 	t.Helper()
 	r := &ciRig{t: t, url: url, pool: storetest.Open(t).Pool, options: options, registry: registry,
-		metrics: metrics.New(), logs: &lockedBuffer{}}
+		metrics: metrics.New(), logs: &logtest.Buffer{}}
 	r.admin = testnats.Connect(r.t, r.url)
 	js, err := r.admin.JetStream()
 	if err != nil {

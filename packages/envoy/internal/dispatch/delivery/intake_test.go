@@ -24,9 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -247,7 +247,7 @@ func streamLastSeq(t *testing.T, client *bus.Client) uint64 {
 
 func captureIntakeLogs(t *testing.T) func() []map[string]any {
 	t.Helper()
-	var buffer lockedBuffer
+	var buffer logtest.Buffer
 	tuningFor(t).log = slog.New(slog.NewJSONHandler(&buffer, nil))
 	return func() []map[string]any { return loggedRecords(&buffer) }
 }
@@ -258,7 +258,7 @@ func captureTestLogs(t *testing.T) (logs func() []map[string]any, logger *slog.L
 	return logs, tuningFor(t).log
 }
 
-func loggedRecords(buffer *lockedBuffer) []map[string]any {
+func loggedRecords(buffer *logtest.Buffer) []map[string]any {
 	var records []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(buffer.String()), "\n") {
 		var record map[string]any
@@ -268,8 +268,6 @@ func loggedRecords(buffer *lockedBuffer) []map[string]any {
 	}
 	return records
 }
-
-type lockedBuffer = logtest.Buffer
 
 func pathBaseForTest(workflowPath string) string {
 	if i := strings.LastIndex(workflowPath, "/"); i >= 0 {

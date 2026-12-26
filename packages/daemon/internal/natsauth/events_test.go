@@ -10,13 +10,13 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 func signalled(asyncErr, disconnected, reconnected, closed chan<- struct{}) nats.Option {
@@ -51,9 +51,7 @@ func notify(ch chan<- struct{}) {
 	}
 }
 
-type lockedBuffer = testlog.Buffer
-
-func wait(t *testing.T, ch <-chan struct{}, what string, out *lockedBuffer) {
+func wait(t *testing.T, ch <-chan struct{}, what string, out *logtest.Buffer) {
 	t.Helper()
 	select {
 	case <-ch:
@@ -69,7 +67,7 @@ func TestAPermissionTheServerRefusesIsLoggedAtError(t *testing.T) {
 		Public:      public,
 		Permissions: `{ subscribe: { deny: ["` + denied + `"] }, publish: { deny: ["` + deniedPublish + `"] } }`,
 	})
-	var out lockedBuffer
+	var out logtest.Buffer
 	refused := make(chan struct{}, 2)
 	conn, err := natsauth.Connect([]string{url}, seed, t.Name(), nats.Timeout(5*time.Second),
 		natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil))),
@@ -140,7 +138,7 @@ func fakeServerAnswering(t *testing.T, answer string) string {
 }
 
 func TestAFatalServerErrorIsNamedFromTheConnection(t *testing.T) {
-	var out lockedBuffer
+	var out logtest.Buffer
 	closed := make(chan struct{}, 1)
 	conn, err := natsauth.Connect([]string{fakeServer(t, "-ERR 'Maximum Control Line Exceeded'\r\n")}, "", t.Name(), nats.Timeout(5*time.Second),
 		natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil))),
@@ -180,7 +178,7 @@ func TestAServersUnreadableBytesPrintNoneOfThem(t *testing.T) {
 		{"a -ERR nats.go names no refusal for", "-ERR 'Unknown Refusal " + secret + "'\r\n", false},
 	} {
 		t.Run(tc.name+", the connection closed", func(t *testing.T) {
-			var out lockedBuffer
+			var out logtest.Buffer
 			closed := make(chan struct{}, 1)
 			conn, err := natsauth.Connect([]string{fakeServer(t, tc.bytes)}, "", t.Name(), nats.Timeout(5*time.Second), nats.NoReconnect(),
 				natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil))),
@@ -200,7 +198,7 @@ func TestAServersUnreadableBytesPrintNoneOfThem(t *testing.T) {
 			continue
 		}
 		t.Run(tc.name+", the connection lost", func(t *testing.T) {
-			var out lockedBuffer
+			var out logtest.Buffer
 			lost := make(chan struct{}, 1)
 			conn, err := natsauth.Connect([]string{fakeServer(t, tc.bytes)}, "", t.Name(), nats.Timeout(time.Second),
 				nats.ReconnectWait(10*time.Millisecond), nats.MaxReconnects(1),
@@ -218,7 +216,7 @@ func TestAServersUnreadableBytesPrintNoneOfThem(t *testing.T) {
 		})
 	}
 	t.Run("control: a valid PING after the handshake", func(t *testing.T) {
-		var out lockedBuffer
+		var out logtest.Buffer
 		closed := make(chan struct{}, 1)
 		conn, err := natsauth.Connect([]string{fakeServer(t, "PING\r\n")}, "", t.Name(), nats.Timeout(5*time.Second), nats.NoReconnect(),
 			natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil))),
@@ -250,7 +248,7 @@ func TestAServersUnreadableBytesPrintNoneOfThem(t *testing.T) {
 }
 
 func TestTheDaemonsOwnCloseAfterARefusalLogsNoClose(t *testing.T) {
-	var out lockedBuffer
+	var out logtest.Buffer
 	refused, closed := make(chan struct{}, 1), make(chan struct{}, 1)
 	conn, err := natsauth.Connect([]string{fakeServer(t, "-ERR 'Permissions Violation for Subscription to \"legion.denied\"'\r\n")}, "", t.Name(), nats.Timeout(5*time.Second),
 		natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil))),
@@ -278,7 +276,7 @@ func TestTheDaemonsOwnCloseAfterARefusalLogsNoClose(t *testing.T) {
 
 func TestAConnectionLostWithoutReconnectLogsOneClose(t *testing.T) {
 	proxy := testnats.NewCutProxy(t, strings.TrimPrefix(testnats.URL(t), "nats://"))
-	var out lockedBuffer
+	var out logtest.Buffer
 	closed := make(chan struct{}, 1)
 	conn, err := natsauth.Connect([]string{"nats://" + proxy.Addr}, "", t.Name(), nats.Timeout(5*time.Second), nats.NoReconnect(),
 		natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil))),
@@ -307,7 +305,7 @@ func TestAnAsynchronousErrorPrintsItsClass(t *testing.T) {
 		{"control: the slow consumer's error", nats.ErrSlowConsumer, nats.ErrSlowConsumer.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var out lockedBuffer
+			var out logtest.Buffer
 			var o nats.Options
 			if err := natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil)))(&o); err != nil {
 				t.Fatalf("LogEvents: %v", err)
@@ -326,7 +324,7 @@ func TestAnAsynchronousErrorPrintsItsClass(t *testing.T) {
 }
 
 func TestAnAsynchronousErrorIsLoggedWithItsSubscriptionSubject(t *testing.T) {
-	var out lockedBuffer
+	var out logtest.Buffer
 	asyncErr := make(chan struct{}, 1)
 	conn, err := natsauth.Connect([]string{testnats.URL(t)}, "", t.Name(), nats.Timeout(5*time.Second),
 		natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil))),
@@ -361,7 +359,7 @@ func TestAnAsynchronousErrorIsLoggedWithItsSubscriptionSubject(t *testing.T) {
 func TestADisconnectAndItsReconnectAreLogged(t *testing.T) {
 	upstream := strings.TrimPrefix(testnats.URL(t), "nats://")
 	proxy := testnats.NewCutProxy(t, upstream)
-	var out lockedBuffer
+	var out logtest.Buffer
 	disconnected, reconnected := make(chan struct{}, 1), make(chan struct{}, 1)
 	conn, err := natsauth.Connect([]string{"nats://" + proxy.Addr}, "", t.Name(), nats.Timeout(5*time.Second),
 		nats.ReconnectWait(10*time.Millisecond), nats.ReconnectJitter(0, 0),

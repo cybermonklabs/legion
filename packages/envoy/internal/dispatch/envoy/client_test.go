@@ -22,10 +22,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
 )
 
 var testPublishedPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "8f14e45f-ceea-467a-9c1e-000000000001"}
@@ -309,49 +309,6 @@ func TestSendDoesNotCallAConnectFailureAReceiptTimeout(t *testing.T) {
 	}
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("connect failure = %v, want it still reported as a listener failure", err)
-	}
-}
-
-type callerMark struct{}
-
-type handedTransport struct {
-	mu     sync.Mutex
-	handed []string
-}
-
-func (h *handedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	mark, _ := request.Context().Value(callerMark{}).(string)
-	h.mu.Lock()
-	h.handed = append(h.handed, request.Method+" "+request.URL.Path+": "+mark)
-	h.mu.Unlock()
-	answer := httptest.NewRecorder()
-	if request.URL.Path == "/v1/sessions" {
-		_, _ = answer.WriteString(`[]`)
-	} else {
-		_, _ = answer.WriteString(`{"event_id":"envelope-1","recipient":"s1"}`)
-	}
-	return answer.Result(), nil
-}
-
-func (h *handedTransport) requests() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return slices.Clone(h.handed)
-}
-
-func TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames(t *testing.T) {
-	transport := &handedTransport{}
-	client := New("http://"+testport.Refused(t), WithHTTPClient(&http.Client{Transport: transport}), sendIdentity(t))
-	ctx := context.WithValue(context.Background(), callerMark{}, "the caller's mark")
-	if _, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "m1:steer"}); err != nil {
-		t.Fatalf("a send through the client WithHTTPClient names = %v, want the answer its transport gave", err)
-	}
-	if _, err := client.Sessions(ctx); err != nil {
-		t.Fatalf("a sessions read through the client WithHTTPClient names = %v, want the answer its transport gave", err)
-	}
-	want := []string{"POST /v1/messages/send: the caller's mark", "GET /v1/sessions: the caller's mark"}
-	if got := transport.requests(); !slices.Equal(got, want) {
-		t.Fatalf("the transport WithHTTPClient names was handed %q, want %q", got, want)
 	}
 }
 

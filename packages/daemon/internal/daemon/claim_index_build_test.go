@@ -17,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -319,7 +321,7 @@ func (r *claimBuildRig) row(d *daemon, row int, builder int32, valid bool, grant
 	r.t.Logf("state-table row %d: /readyz 200; daemon stop, second-connection insert and ready-to-working committed; StepAgentClaims matches 0aa49c56; claims_architect valid=%v", row, valid)
 }
 
-func (r *claimBuildRig) ready(d *daemon, began time.Time, logged *syncBuffer) bool {
+func (r *claimBuildRig) ready(d *daemon, began time.Time, logged *logtest.Buffer) bool {
 	r.t.Helper()
 	if r.measured {
 		defer r.stages(began, logged)
@@ -355,7 +357,7 @@ func (r *claimBuildRig) ready(d *daemon, began time.Time, logged *syncBuffer) bo
 	return false
 }
 
-func (r *claimBuildRig) stages(began time.Time, logged *syncBuffer) {
+func (r *claimBuildRig) stages(began time.Time, logged *logtest.Buffer) {
 	r.t.Helper()
 	at := map[string]time.Duration{}
 	var names []string
@@ -393,7 +395,7 @@ func (r *claimBuildRig) stages(began time.Time, logged *syncBuffer) {
 		strings.Join(stamps, ", "), span("intake", "admission: pass"), span("admission: pass", "api"))
 }
 
-func (r *claimBuildRig) duration(logged *syncBuffer) {
+func (r *claimBuildRig) duration(logged *logtest.Buffer) {
 	r.t.Helper()
 	line := testwait.Until(r.t, "the builder's INFO end line", func() (map[string]any, bool) {
 		for _, message := range []string{claimIndexBuildEnded, claimIndexBuildRetried, claimIndexBuildRefused} {
@@ -421,7 +423,7 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	t.Parallel()
 	r := newClaimBuildRig(t)
 	holding, holder := r.hold(false)
-	logged := &syncBuffer{}
+	logged := &logtest.Buffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the daemon's log:\n%s", logged.String())
@@ -509,7 +511,7 @@ func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newClaimBuildRig(t)
 			holding, holder := r.hold(true)
-			logged := &syncBuffer{}
+			logged := &logtest.Buffer{}
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.workflowTokens = &workflowTokenRecorder{}
 			o.claimIndexRetry = func(int) time.Duration { return 24 * time.Hour }
@@ -542,7 +544,7 @@ func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 				t.Fatal(err)
 			}
 			rebindHeldPorts(t, &r.cfg)
-			logged = &syncBuffer{}
+			logged = &logtest.Buffer{}
 			began = time.Now()
 			d = startDaemonLogging(t, r.cfg, o, slog.New(slog.NewJSONHandler(logged, nil)))
 			if !r.ready(d, began, logged) {

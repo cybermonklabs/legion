@@ -24,7 +24,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/going/agentwire/agentwire_test.tsv",
     embed = [":agentwire"],
     deps = [
-        "//packages/envoy/internal/testtmp",
+        "//packages/envoy/testtmp",
         "@org_uber_go_goleak//:goleak",
     ],
 )

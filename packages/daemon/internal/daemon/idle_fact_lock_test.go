@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -87,8 +89,8 @@ func endsUnderTheFactLock(t *testing.T, pool *store.Pool, pass func()) {
 	}
 }
 
-func debugLogged(w *workflowRuntime) *syncBuffer {
-	logs := &syncBuffer{}
+func debugLogged(w *workflowRuntime) *logtest.Buffer {
+	logs := &logtest.Buffer{}
 	w.log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return logs
 }

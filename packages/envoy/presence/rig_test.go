@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 var inbox = []string{natsgo.InboxPrefix + ">"}
@@ -43,7 +44,7 @@ type rig struct {
 
 func startRig(t *testing.T, users ...testnats.StaticUser) *rig {
 	t.Helper()
-	_, adminKey := testnats.User(t)
+	_, adminKey := testnkeys.User(t)
 	admin := testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}}
 	authorization := strings.TrimPrefix(testnats.GrantedUsersConfig(append([]testnats.StaticUser{admin}, users...)...), "jetstream {}\n")
 	cluster := testnats.StartClusterConfig(t, 3, authorization+fmt.Sprintf("no_auth_user: %q\n", adminKey))
@@ -129,8 +130,8 @@ type standIn struct {
 
 func startStandIn(t *testing.T) *standIn {
 	t.Helper()
-	_, apiKey := testnats.User(t)
-	clientSeed, clientKey := testnats.User(t)
+	_, apiKey := testnkeys.User(t)
+	clientSeed, clientKey := testnkeys.User(t)
 	daemon := append(slices.Clone(natsgrant.KVRead(native.PresenceBucket)), "$KV."+native.PresenceBucket+".>")
 	authorization := strings.TrimPrefix(testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: apiKey, Publish: []string{">"}, Subscribe: []string{">"}},

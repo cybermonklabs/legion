@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func seedUncountedIssue(t *testing.T, database *store.Store, number int, markdown string) string {
@@ -300,7 +301,7 @@ func reconcileInTheBackground(t *testing.T, service *Service) <-chan bool {
 	return returned
 }
 
-func taskProgressService(t *testing.T, database *store.Store) (*Service, *storetest.LockedLog) {
+func taskProgressService(t *testing.T, database *store.Store) (*Service, *logtest.Buffer) {
 	t.Helper()
 	logs, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})

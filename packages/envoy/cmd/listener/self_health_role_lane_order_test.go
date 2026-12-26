@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault in newRoleLaneHealthRig).
@@ -59,7 +60,7 @@ func TestARefusedRoleLaneDoesNotTurnFaultsTheRebuildRepairsIntoARestart(t *testi
 		{name: "no rebuild repairs the durable", repairs: false, wantStopped: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			logs := &lockedBuffer{}
+			logs := &logtest.Buffer{}
 			var probes atomic.Int64
 			var stopped atomic.Bool
 			lost := false

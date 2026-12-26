@@ -21,20 +21,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const closedByClientLine = `level=DEBUG msg="dispatch: request closed by its client"`
 
-func captureDebugLog(t *testing.T) *logBuffer {
+func captureDebugLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	logged := &logBuffer{}
+	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return logged
 }
 
-func handlerErrorLines(logged *logBuffer) (closed, failures []string) {
+func handlerErrorLines(logged *logtest.Buffer) (closed, failures []string) {
 	for _, line := range strings.Split(logged.String(), "\n") {
 		switch {
 		case strings.Contains(line, closedByClientLine):
@@ -47,7 +47,7 @@ func handlerErrorLines(logged *logBuffer) (closed, failures []string) {
 	return closed, failures
 }
 
-func errorLines(logged *logBuffer) []string {
+func errorLines(logged *logtest.Buffer) []string {
 	return errorLinesIn(logged.String())
 }
 
@@ -61,7 +61,7 @@ func errorLinesIn(logged string) []string {
 	return lines
 }
 
-func routeLines(t *testing.T, logged *logBuffer, method, route string) []string {
+func routeLines(t *testing.T, logged *logtest.Buffer, method, route string) []string {
 	t.Helper()
 	var lines []string
 	for _, line := range accessLines(t, logged) {
@@ -72,7 +72,7 @@ func routeLines(t *testing.T, logged *logBuffer, method, route string) []string 
 	return lines
 }
 
-func oneRouteLine(t *testing.T, logged *logBuffer, method, route string) string {
+func oneRouteLine(t *testing.T, logged *logtest.Buffer, method, route string) string {
 	t.Helper()
 	named := routeLines(t, logged, method, route)
 	if len(named) != 1 {

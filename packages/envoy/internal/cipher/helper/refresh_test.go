@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func keptLogin(t *testing.T, f *fakeBroker) (path string, kept *MachineFile) {
@@ -80,7 +81,7 @@ func TestALoginIsKeptOnDiskAndAStartResumesIt(t *testing.T) {
 
 func TestARefusedRefreshDropsTheLoginAndItsFile(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	f := newFakeBroker(t)
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
 		Clock: clocktest.New(time.Now()), Log: slog.New(slog.NewJSONHandler(&out, nil))}
@@ -254,7 +255,7 @@ func TestARefreshTheBrokerRefusedOtherwiseBacksOff(t *testing.T) {
 
 func TestARefreshMovesTheExpiryAndSilencesTheOldWatch(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	f := newFakeBroker(t)
 	f.mu.Lock()
 	f.loginLifetime = 3 * time.Hour
@@ -325,7 +326,7 @@ func heldRefresh(t *testing.T, f *fakeBroker, b *Broker) (release func() error) 
 
 func TestAnExpiryDuringARefreshNeverUndoesIt(t *testing.T) {
 	t.Parallel()
-	var out syncBuffer
+	var out logtest.Buffer
 	f := newFakeBroker(t)
 	b := &Broker{URL: cipheraddr.New(f.srv.URL), OperatorFile: operatorFile(t, "ada@example.com"), MachineFile: machineFilePath(t), HTTP: f.srv.Client(),
 		Clock: clocktest.New(time.Now()), Log: slog.New(slog.NewJSONHandler(&out, nil))}

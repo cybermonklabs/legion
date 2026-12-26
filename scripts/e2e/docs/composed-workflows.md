@@ -15,9 +15,6 @@ Run this proof in CI or a build Job, not in an issue pod:
 bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control remove-issue --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control drop-client-issue --evidence-dir DIR
-bash scripts/e2e/composed-workflows.sh \
-  --capture-writer 4803fa099a4d9cf439f8814daa4d8f76bdf4ff65 \
-  --forms ordinary-child,held-parent --evidence-dir DIR
 ```
 
 Run it from the checkout you want to test and set `COMPOSED_WORKFLOWS_EVIDENCE_DIR` to keep the transcript.
@@ -60,7 +57,7 @@ The previous Dispatch build and its CLI then refuse the new stored document with
 The handler fixture producer separately exercises the manifests at 16, at 17 and at the version that creates `issue`, with real document services.
 
 `producer-manifest.json` records production and harness revisions, the command, and the shared test harness's path and hash (`harness_file`, `harness_file_sha256`).
-It records these for both reader and capture runs.
+It records these for both reader and capture runs; a writer capture's also records the hash of the harness as it was built in the producer's tree (`harness_file_overlay_sha256`).
 It also records the previous readers with their overlay's path, hash and build command.
 The evidence holds sanitized HTTP envelopes, version blocks, CLI output, actual process logs and each case's completion record.
 Pinned captures include consistent-snapshot daemon and Dispatch database dumps and their SHA-256 records as full runtime evidence.
@@ -79,7 +76,12 @@ Keep `producer-manifest.json` and `producer-archive.sha256` beside each set.
 Preserve the run's bytes.
 Biome excludes this directory.
 Keep logs, dumps and installed source archives out of the repository.
-The `4803fa09` capture overlays one `_test.go` harness and accepts `ordinary-child` and `held-parent` only.
+The shared harness, `composed_workflows_capture_test.go`, takes its fake GitHub from `packages/envoy/githubtest`; in an earlier tree that has no such package, the overlay imports it from the daemon's `internal/githubtest` instead, and stops if the rewrite leaves the `publicgithubtest` name or finds no `internal/githubtest` import.
+The holds writer overlay reads the destination tree's `Store.PutClaim` declaration.
+For an `error`-only result, it changes only `if _, err := p.st.PutClaim(ctx, c); err != nil {` to `if err := p.st.PutClaim(ctx, c); err != nil {`; a `(bool, error)` result leaves the copied writer byte-identical.
+An unknown or ambiguous declaration, or a required rewrite that does not match exactly one call, stops the run.
+Each copy's SHA-256 follows the checkout's: under the role's name in `obsolete-holds-overlays.sha256`, and under the producer's commit in `writer-overlay.sha256`.
+The holds writer's source and copied-file hashes share that record.
 Capture overlays never change a producer's production or generated source.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
 The `.go.in` source compiles only there: that release's `PlanDocument` client predates the checkout's `dispatchtest.Contract` constructor.

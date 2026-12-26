@@ -29,7 +29,6 @@
 ["TestForwardMergesKeepsCustomContextCausesPrivateBeforeARequest"]	300
 ["TestForwardMergesKeepsTheAnswersOfEveryRequestThatCompleted"]	300
 ["TestGitArgvGuardsEveryOutsideValue"]	300
-["TestMaintainAfterPlacesOnePass"]	300
 ["TestMaintenanceKeepsTheRefsOfTheLatestFetches"]	300
 ["TestMaintenancePassMovesPackRemnantsAside"]	300
 ["TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks"]	300

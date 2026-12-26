@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func recordedHolds(t *testing.T, file string) (boxes map[string]string, signIns []string) {

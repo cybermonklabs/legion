@@ -18,14 +18,15 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	read := natsgrant.KVRead(native.PresenceBucket)
 	infoOnly := slices.DeleteFunc(slices.Clone(read), func(entry string) bool { return strings.Contains(entry, ".STREAM.MSG.GET.") })
-	readerSeed, readerKey := testnats.User(t)
-	stopperSeed, stopperKey := testnats.User(t)
-	infoOnlySeed, infoOnlyKey := testnats.User(t)
+	readerSeed, readerKey := testnkeys.User(t)
+	stopperSeed, stopperKey := testnkeys.User(t)
+	infoOnlySeed, infoOnlyKey := testnkeys.User(t)
 	r := startRig(t,
 		testnats.StaticUser{NKey: readerKey, Publish: read, Subscribe: inbox},
 		testnats.StaticUser{NKey: stopperKey, Publish: append(slices.Clone(read), "$KV."+native.PresenceBucket+".>"), Subscribe: inbox},

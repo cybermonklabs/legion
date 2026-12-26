@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 var printedRenewCommand = regexp.MustCompile(`keep this lease alive with: (.*)`)
@@ -89,7 +90,7 @@ func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 	renew := exec.Command("/bin/sh", "-c", command)
 	renew.Env = environment()
 	renew.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var renewErr syncWriter
+	var renewErr logtest.Buffer
 	renew.Stderr = &renewErr
 	if err := renew.Start(); err != nil {
 		t.Fatalf("run the printed command: %v", err)

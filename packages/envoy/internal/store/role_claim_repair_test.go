@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 var repairBase = time.Date(2026, 11, 13, 15, 0, 0, 0, time.UTC)
@@ -33,7 +34,7 @@ type repairRig struct {
 	waits     *kvwatchtest.Waits
 	roles     natsgo.KeyValue
 	interests natsgo.KeyValue
-	logs      *lockedBuffer
+	logs      *logtest.Buffer
 }
 
 func newRepairRig(t *testing.T, seed func(roles natsgo.KeyValue)) *repairRig {

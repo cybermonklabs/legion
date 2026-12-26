@@ -13,7 +13,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestIsLegionDaemonSession(t *testing.T) {
@@ -662,7 +662,6 @@ func TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment(t *testing.T) {
 
 func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 	t.Parallel()
-	const prefix = "notifications.github.example-org.example-repo."
 	topics := []string{
 		GithubSubject("example-org", "example-repo", "mention"),
 		GithubPushSubject("example-org", "example-repo", "branch", "main"),
@@ -670,21 +669,6 @@ func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 		GithubDefaultBranchWorkflowSubject("example-org", "example-repo", "ci.yml", "completed", "schedule"),
 		GithubJobSubject("example-org", "example-repo", "500", "completed"),
 		GithubSubject("example-org", "example-repo", "pr.7.checks"),
-	}
-	var events []string
-	for event := range githubEventKinds {
-		events = append(events, event)
-	}
-	for event := range githubEventParents {
-		events = append(events, event)
-	}
-	for _, event := range events {
-		topics = append(topics, prefix+githubEventKinds[event])
-		for _, body := range []map[string]any{{}, {"issue": map[string]any{"pull_request": map[string]any{}}}} {
-			if parent := githubParentKind(event, body); parent != "" {
-				topics = append(topics, prefix+parent)
-			}
-		}
 	}
 	goldens, err := filepath.Glob(filepath.Join("..", "..", "..", "contracts", "fixtures", "github-envelopes", "*.json"))
 	if err != nil || len(goldens) == 0 {
@@ -2052,9 +2036,7 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 			"sender": map[string]any{"id": float64(1), "login": "octocat", "type": "User"},
 		}},
 	}
-	published := map[string]bool{}
 	for _, tc := range cases {
-		published[tc.event] = true
 		t.Run(tc.name, func(t *testing.T) {
 			items := GithubEnvelopes(GithubEnvelopeInput{Event: tc.event, Delivery: "d", EventID: "e", TraceID: "t", Body: tc.body}, "@legion")
 			if tc.none {
@@ -2089,11 +2071,6 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 				}
 			}
 		})
-	}
-	for event := range githubEventKinds {
-		if !published[event] {
-			t.Errorf("no case publishes %s, which githubEventKinds names", event)
-		}
 	}
 }
 

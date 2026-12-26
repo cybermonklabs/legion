@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // A signal a round already served earns no second round. Each turn holds the loop under a pause
@@ -103,7 +104,7 @@ func TestTheTaskProgressWorkerHooksAreOffWithoutTheTestHooks(t *testing.T) {
 	awaitCounted(t, database, woken, 1, 2, 1)
 }
 
-func hookedTaskProgressService(t *testing.T, database *store.Store, deps Deps) (*Service, *storetest.LockedLog) {
+func hookedTaskProgressService(t *testing.T, database *store.Store, deps Deps) (*Service, *logtest.Buffer) {
 	t.Helper()
 	worker := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["application_name"] = workerApplication

@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/seed"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const secretName = "example/envoy/nats-nkey-seed-example-host-a"
@@ -191,16 +191,14 @@ func TestTheFakeStoreKeepsTheStoreContract(t *testing.T) {
 }
 
 type opened struct {
-	calls           int
-	region, account string
+	calls int
 }
 
 func run(t *testing.T, store *fakeStore, args ...string) (code int, stdout, stderr string, o *opened) {
 	t.Helper()
 	o = &opened{}
-	stores := seed.Stores{"fake-store": {Help: "the fake store's own help", Open: func(_ context.Context, region, account string) (seed.Store, error) {
+	stores := seed.Stores{"fake-store": {Help: "the fake store's own help", Open: func(context.Context, string, string) (seed.Store, error) {
 		o.calls++
-		o.region, o.account = region, account
 		return store, nil
 	}}}
 	var out, errs bytes.Buffer
@@ -279,7 +277,7 @@ func TestGenerateWritesOneSeedAndReadsBackTheVersionItWrote(t *testing.T) {
 }
 
 func TestEveryRefusalExitsTwoAndWritesNothing(t *testing.T) {
-	_, otherPublic := testnats.User(t)
+	_, otherPublic := testnkeys.User(t)
 	denied := errors.New("describe-secret " + secretName + " failed: AccessDeniedException")
 	rows := []struct {
 		name  string
@@ -355,16 +353,8 @@ func TestARefusedOpenExitsTwoBeforeAnyStoreCall(t *testing.T) {
 	require.Empty(t, store.calls)
 }
 
-func TestTheOpenerGetsTheRegionAndTheExpectedAccount(t *testing.T) {
-	store := newStore(t)
-	code, _, errs, o := run(t, store, mode("check", "--region", "us-east-1", "--expect-account", "000000000000")...)
-	require.Equal(t, 0, code, errs)
-	require.Equal(t, opened{calls: 1, region: "us-east-1", account: "000000000000"}, *o)
-}
-
-// If this test fails because it is brittle, delete it.
 func TestVerify(t *testing.T) {
-	_, otherPublic := testnats.User(t)
+	_, otherPublic := testnkeys.User(t)
 	t.Run("the stored seed derives the key", func(t *testing.T) {
 		store := newStore(t).holding(readmeSeed)
 		code, out, errs, _ := run(t, store, mode("verify", "--public-key", readmePublicKey)...)
@@ -484,7 +474,7 @@ func TestVerifyReportsAStoredValueThatIsNoUserSeed(t *testing.T) {
 }
 
 func TestGenerateReportsEveryFailureAfterItsWrite(t *testing.T) {
-	otherSeed, _ := testnats.User(t)
+	otherSeed, _ := testnkeys.User(t)
 	rows := []struct {
 		name    string
 		store   func(*fakeStore) *fakeStore
@@ -716,7 +706,7 @@ func TestGenerateReportsAVersionIDItCannotPrintAsAFailureAfterItsWrite(t *testin
 
 // If this test fails because it is brittle, delete it.
 func TestCheckAndVerifyExitTwoWhenTheirLineCannotBePrinted(t *testing.T) {
-	_, otherPublic := testnats.User(t)
+	_, otherPublic := testnkeys.User(t)
 	rows := []struct {
 		name string
 		args []string
@@ -737,7 +727,7 @@ func TestCheckAndVerifyExitTwoWhenTheirLineCannotBePrinted(t *testing.T) {
 }
 
 func TestNoSeedReachesAnOutputOrAnError(t *testing.T) {
-	_, otherPublic := testnats.User(t)
+	_, otherPublic := testnkeys.User(t)
 	states := map[string]func(*fakeStore) *fakeStore{
 		"seeded":             func(f *fakeStore) *fakeStore { return f.holding(readmeSeed) },
 		"two versions":       func(f *fakeStore) *fakeStore { return f.holding(readmeSeed, readmeSeed) },

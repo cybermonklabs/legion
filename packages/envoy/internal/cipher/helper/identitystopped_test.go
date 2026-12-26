@@ -17,13 +17,14 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type stoppedLoopRig struct {
 	broker   *enrolBroker
 	helper   *Broker
 	served   *rig
-	out      *syncBuffer
+	out      *logtest.Buffer
 	expiry   *expiryWatch
 	waits    *tradeWaits
 	trades   func() int
@@ -80,7 +81,7 @@ func newStoppedLoopRig(t *testing.T, first *stopAnswer) *stoppedLoopRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.out = &syncBuffer{}
+	r.out = &logtest.Buffer{}
 	r.helper = &Broker{
 		URL: cipheraddr.New(r.broker.srv.URL), Identity: machine, HTTP: r.broker.srv.Client(),
 		OperatorFile: filepath.Join(t.TempDir(), "no-operator-here"),

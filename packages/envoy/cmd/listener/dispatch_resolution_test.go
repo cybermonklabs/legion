@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
@@ -37,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
@@ -290,7 +290,7 @@ type dispatchRig struct {
 	cold         *listenerDeps
 	dispatch     http.Handler
 	database     *dispatchstore.Store
-	deliveryLog  *cmdtest.LockedBuffer
+	deliveryLog  *logtest.Buffer
 	clock        *clocktest.Fake
 	sessionClock *clocktest.Fake
 }
@@ -349,9 +349,9 @@ func listenerRigLogger(t *testing.T, name string) *logging.Logger {
 	return logger
 }
 
-func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.LockedBuffer) {
+func listenerRigLog(t *testing.T, name string) (*logging.Logger, *logtest.Buffer) {
 	t.Helper()
-	lines := &cmdtest.LockedBuffer{}
+	lines := &logtest.Buffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s log:\n%s", name, lines.String())
@@ -360,7 +360,7 @@ func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.Locked
 	return logging.NewWithWriter("test", lines), lines
 }
 
-func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *cmdtest.LockedBuffer {
+func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *logtest.Buffer {
 	t.Helper()
 	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
 	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)

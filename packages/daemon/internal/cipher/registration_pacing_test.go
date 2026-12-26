@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const (
@@ -29,7 +30,7 @@ type registrationFixture struct {
 	broker *registrationBroker
 	client *Client
 	timers *manualTimers
-	log    *lockedLog
+	log    *logtest.Buffer
 	r      PodSessionRenewal
 }
 
@@ -38,7 +39,7 @@ func newRegistrationFixture(t *testing.T) *registrationFixture {
 	broker, server := newRegistrationBroker(t, "pod-paced")
 	timers := &manualTimers{clock: clocktest.New(outageStart)}
 	broker.now = timers.now
-	log := &lockedLog{}
+	log := &logtest.Buffer{}
 	return &registrationFixture{
 		broker: broker, timers: timers, log: log,
 		client: &Client{
@@ -60,7 +61,7 @@ func (f *registrationFixture) keep(t *testing.T, ctx context.Context) (func(), e
 	return stop, err
 }
 
-func registrationRecords(t *testing.T, log *lockedLog) []map[string]any {
+func registrationRecords(t *testing.T, log *logtest.Buffer) []map[string]any {
 	t.Helper()
 	var records []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(log.String()), "\n") {
@@ -92,7 +93,7 @@ type registrationLine struct {
 	at      string
 }
 
-func assertRegistrationLines(t *testing.T, log *lockedLog, want []registrationLine) {
+func assertRegistrationLines(t *testing.T, log *logtest.Buffer, want []registrationLine) {
 	t.Helper()
 	records := registrationRecords(t, log)
 	if len(records) != len(want) {

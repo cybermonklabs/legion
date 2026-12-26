@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const (
@@ -30,9 +31,9 @@ var taskBucketConfig = jetstream.KeyValueConfig{
 
 func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	t.Parallel()
-	writerSeed, writerKey := testnats.User(t)
-	listenerSeed, listenerKey := testnats.User(t)
-	sessionSeed, sessionKey := testnats.User(t)
+	writerSeed, writerKey := testnkeys.User(t)
+	listenerSeed, listenerKey := testnkeys.User(t)
+	sessionSeed, sessionKey := testnkeys.User(t)
 	writerGrant := core.Permissions{
 		Publish:   core.Rules{Allow: append([]string{"$JS.API.INFO"}, natsgrant.KVWrite(legiontasks.Bucket)...)},
 		Subscribe: core.Rules{Allow: []string{natsgo.InboxPrefix + ">"}},

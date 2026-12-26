@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -42,7 +43,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -1595,7 +1595,7 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 			t.Run(kind.name+", "+answer.name, func(t *testing.T) {
 				listener := newListenerStandIn(t, answer.status, answer.body)
 				runner, id, topic := kind.queue(t, listener)
-				logs := &syncBuffer{}
+				logs := &logtest.Buffer{}
 				runner.log = jsonLogger(logs)
 				queued, ok := outboxRowOf(t, runner.pool, id)
 				if !ok || queued.Kind != kind.kind {
@@ -3373,7 +3373,7 @@ func TestTheControllersTerminalStatesNeverReachTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	handler := &outboxFactHandler{}
-	logged := &testlog.Buffer{}
+	logged := &logtest.Buffer{}
 	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: slog.New(slog.NewJSONHandler(logged, nil))}
 	controller := supervise.Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 2}
 	for _, state := range []supervise.ClaimState{supervise.StateReady, supervise.StateFailed} {
@@ -4427,7 +4427,7 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 	refusal := &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CLOSED", Message: "issue is closed"}
 	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-2", Status: "in_progress"}, postErr: refusal, statusErr: refusal}
 	publisher := &holderPublisher{}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	runner := &outbox{
 		project: "legion", dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)),
 		pool: pool, records: records, dispatch: client, notices: publisher, supervisor: sup,
@@ -4632,7 +4632,7 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 				Message: "no route for PUT /api/v1/issues/LEGION-2/steps/1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b"}
 			client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-2", Status: "in_progress"}, recordErr: noStepRoute}
 			tc.meets(client, noRoute)
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			runner := &outbox{
 				project: "legion", dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)),
 				pool: pool, records: records, dispatch: client, notices: &holderPublisher{}, supervisor: sup,

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // The hub lets the user of the listener that receives GitHub's webhook create its repairs durable
@@ -25,8 +26,8 @@ import (
 func TestTheWebhookListenerPullsItsRepairsDurable(t *testing.T) {
 	t.Parallel()
 	const durable = bus.ListenerCIRepairsDurable
-	webhookSeed, webhookPublic := testnats.User(t)
-	plainSeed, plainPublic := testnats.User(t)
+	webhookSeed, webhookPublic := testnkeys.User(t)
+	plainSeed, plainPublic := testnkeys.User(t)
 	server := testnats.StartGranted(t,
 		testnats.GrantedUser{Public: webhookPublic, Grant: streamNamesServerGrant(natsgrant.WebhookListener("example-hub"))},
 		testnats.GrantedUser{Public: plainPublic, Grant: streamNamesServerGrant(natsgrant.Host("example-host-a"))},

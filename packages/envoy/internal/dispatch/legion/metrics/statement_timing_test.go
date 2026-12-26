@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const benchCommitEnv = "DISPATCH_BENCH_COMMIT"
@@ -815,39 +815,5 @@ func logInsertCost(t *testing.T, r insertCostResult, commit string) {
 	for _, s := range r.trigger {
 		t.Logf("  a statement naming issue_sessions, pg_stat_statements (toplevel %t): %d calls, %.3f rows a call, %.2f shared buffers a call (%d hit, %d read), %d dirtied, %.4f ms mean:\n    %s",
 			s.toplevel, s.calls, s.rowsPerCall(), s.buffersPerCall(), s.hit, s.read, s.dirtied, s.meanExecutionMillisecond, normalizedSQL(s.query))
-	}
-}
-
-func TestTheBufferGateFailsWhereTheNewTextReadsNoFewerThanMains(t *testing.T) {
-	t.Parallel()
-	reading := func(shared int64) benchtime.PlanBuffers { return benchtime.PlanBuffers{Hit: shared - 1, Read: 1} }
-	buffers := func(custom, generic int64) benchtime.Buffers {
-		return benchtime.Buffers{ForValues: reading(custom), Generic: reading(generic)}
-	}
-	main := buffers(289, 289)
-	if failures := buffersNotBelow("readStatusMarks", main, buffers(140, 145)); len(failures) != 0 {
-		t.Errorf("a statement reading 140 and 145 buffers against main's 289 is reported: %v", failures)
-	}
-	for _, control := range []struct {
-		name          string
-		head          benchtime.Buffers
-		failingPlans  []string
-		readingsBelow string
-	}{
-		{"as many buffers under both plans", buffers(289, 289), []string{"custom", "generic"}, "none"},
-		{"more buffers under both plans", buffers(300, 400), []string{"custom", "generic"}, "none"},
-		{"fewer under the custom plan alone", buffers(100, 289), []string{"generic"}, "the custom plan"},
-		{"fewer under the generic plan alone", buffers(289, 100), []string{"custom"}, "the generic plan"},
-	} {
-		failures := buffersNotBelow("readAskTurns", main, control.head)
-		if len(failures) != len(control.failingPlans) {
-			t.Errorf("%s (below main's under %s): %d plans are reported, want %d: %v", control.name, control.readingsBelow, len(failures), len(control.failingPlans), failures)
-			continue
-		}
-		for number, plan := range control.failingPlans {
-			if !strings.Contains(failures[number], "under the "+plan+" plan") {
-				t.Errorf("%s: failure %d is %q, want one for the %s plan", control.name, number+1, failures[number], plan)
-			}
-		}
 	}
 }

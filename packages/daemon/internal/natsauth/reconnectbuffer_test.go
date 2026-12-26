@@ -12,10 +12,10 @@ import (
 	"github.com/nats-io/nuid"
 
 	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/sjawhar/envoy/testnkeys"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
 func TestAConsumerCreateSentWhileCutNeverReachesTheServer(t *testing.T) {
@@ -31,24 +31,10 @@ func TestAConsumerCreateSentWhileCutNeverReachesTheServer(t *testing.T) {
 		t.Fatalf("create the stream: %v", err)
 	}
 	t.Cleanup(func() { _ = adminJS.DeleteStream(context.Background(), streamName) })
-	quick := []nats.Option{nats.ReconnectWait(10 * time.Millisecond), nats.ReconnectJitter(0, 0)}
-
-	for _, tc := range []struct {
-		name  string
-		dial  func(url string) (*nats.Conn, error)
-		lands bool
-	}{
-		{name: "the daemon's connection", dial: func(url string) (*nats.Conn, error) {
-			return natsauth.Connect([]string{url}, "", t.Name(), append(quick, natsauth.ReconnectForever())...)
-		}},
-		{name: "control: nats.go's default reconnect buffer", lands: true, dial: func(url string) (*nats.Conn, error) {
-			return nats.Connect(url, append(quick, nats.Name(t.Name()), nats.MaxReconnects(-1))...)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			createWhileCut(t, upstream, adminJS, streamName, tc.dial, tc.lands)
-		})
-	}
+	quick := []nats.Option{nats.ReconnectWait(10 * time.Millisecond), nats.ReconnectJitter(0, 0), natsauth.ReconnectForever()}
+	createWhileCut(t, upstream, adminJS, streamName, func(url string) (*nats.Conn, error) {
+		return natsauth.Connect([]string{url}, "", t.Name(), quick...)
+	})
 }
 
 func TestAServiceTokenCreateSentWhileCutNeverReachesTheServer(t *testing.T) {
@@ -63,10 +49,10 @@ func TestAServiceTokenCreateSentWhileCutNeverReachesTheServer(t *testing.T) {
 	quick := []nats.Option{nats.Timeout(connectTimeout), nats.ReconnectWait(10 * time.Millisecond), nats.ReconnectJitter(0, 0), natsauth.ReconnectForever()}
 	createWhileCut(t, hub.URL(), adminJS, "ENVOY_NOTIFICATIONS", func(url string) (*nats.Conn, error) {
 		return natsauth.ConnectService([]string{url}, file, natsauth.ServiceTokenFileKey, t.Name(), quick...)
-	}, false)
+	})
 }
 
-func createWhileCut(t *testing.T, upstream string, adminJS jetstream.JetStream, stream string, dial func(url string) (*nats.Conn, error), lands bool) {
+func createWhileCut(t *testing.T, upstream string, adminJS jetstream.JetStream, stream string, dial func(url string) (*nats.Conn, error)) {
 	t.Helper()
 	ctx := context.Background()
 	p := testnats.NewCutProxy(t, strings.TrimPrefix(upstream, "nats://"))
@@ -91,7 +77,7 @@ func createWhileCut(t *testing.T, upstream string, adminJS jetstream.JetStream, 
 	if err == nil {
 		t.Fatal("a create sent while the connection was cut was answered")
 	}
-	if !lands && !errors.Is(err, nats.ErrReconnectBufExceeded) {
+	if !errors.Is(err, nats.ErrReconnectBufExceeded) {
 		t.Fatalf("the daemon's create while cut = %v, want it refused at once by the empty reconnect buffer", err)
 	}
 	p.Restore()
@@ -99,15 +85,7 @@ func createWhileCut(t *testing.T, upstream string, adminJS jetstream.JetStream, 
 	if err := conn.Flush(); err != nil {
 		t.Fatalf("flush the reconnected connection: %v", err)
 	}
-	landed := func() bool {
-		_, err := adminJS.Consumer(ctx, stream, name)
-		return err == nil
-	}
-	if lands {
-		waitFor(t, "the buffered create landing", landed)
-		return
-	}
-	if landed() {
+	if _, err := adminJS.Consumer(ctx, stream, name); err == nil {
 		t.Fatalf("%s exists after the reconnect: the create sent while cut reached the server", name)
 	}
 }

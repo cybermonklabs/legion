@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestHealthzReportsARecreatedDurableUnhealthy(t *testing.T) {
@@ -211,7 +212,7 @@ func TestABoundDurableNeverFailsItsProbe(t *testing.T) {
 	client := setupTestNATS(t)
 	get := setupUnboundDurableFixture(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	monitor := startUnboundDurableMonitor(t, client, consumer, logging.NewWithWriter("test", logs), nil)
 
 	testwait.Until(t, fmt.Sprintf("the monitor to probe the bound durable %d times", boundProbes), func() (int64, bool) {

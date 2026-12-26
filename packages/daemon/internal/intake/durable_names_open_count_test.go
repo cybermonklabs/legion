@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestAnEndedOpenLeavesAReaderFreeToClose(t *testing.T) {
@@ -15,7 +16,7 @@ func TestAnEndedOpenLeavesAReaderFreeToClose(t *testing.T) {
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, _, _ := freshJetStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec := freshSpec(t, &logtest.Buffer{}, js)
 	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
 	if err != nil {
 		t.Fatalf("the daemon's creator: %v", err)

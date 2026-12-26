@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -299,7 +301,7 @@ func TestAStopReadBeforeAnAnswerTheLauncherCannotWriteEndsItsGeneration(t *testi
 	token := ownToken("launcher-token")
 	end := listenForLauncher(t, token)
 	managers, err := newManagers(Config{Connect: "tcp://" + end.Addr().String(), Token: token, Sandbox: "legion-legion-legion-208",
-		Role: "tester", PodUID: "pod-1", PrivateDir: shortTempDir(t), Stderr: &lockedBuffer{}, StopGrace: time.Second}, &pidGuard{})
+		Role: "tester", PodUID: "pod-1", PrivateDir: shortTempDir(t), Stderr: &logtest.Buffer{}, StopGrace: time.Second}, &pidGuard{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +342,7 @@ func TestAStopTheReaderDecodedAsServeReturnsEndsItsGeneration(t *testing.T) {
 	token := ownToken("launcher-token")
 	end := listenForLauncher(t, token)
 	managers, err := newManagers(Config{Connect: "tcp://" + end.Addr().String(), Token: token, Sandbox: "legion-legion-legion-208",
-		Role: "tester", PodUID: "pod-1", PrivateDir: shortTempDir(t), Stderr: &lockedBuffer{}, StopGrace: time.Second}, &pidGuard{})
+		Role: "tester", PodUID: "pod-1", PrivateDir: shortTempDir(t), Stderr: &logtest.Buffer{}, StopGrace: time.Second}, &pidGuard{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,7 +392,7 @@ func TestAStopTheLauncherRefusesEndsNoStartsWait(t *testing.T) {
 	token := ownToken("launcher-token")
 	end := listenForLauncher(t, token)
 	managers, err := newManagers(Config{Connect: "tcp://" + end.Addr().String(), Token: token, Sandbox: "legion-legion-legion-208",
-		Role: "tester", PodUID: "pod-1", PrivateDir: shortTempDir(t), Stderr: &lockedBuffer{}, StopGrace: time.Second}, &pidGuard{})
+		Role: "tester", PodUID: "pod-1", PrivateDir: shortTempDir(t), Stderr: &logtest.Buffer{}, StopGrace: time.Second}, &pidGuard{})
 	if err != nil {
 		t.Fatal(err)
 	}

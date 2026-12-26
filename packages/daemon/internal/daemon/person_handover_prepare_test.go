@@ -14,6 +14,8 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -331,11 +333,11 @@ const leftOutLine = "workflow: the listing leaves out of admission an issue whos
 
 const notRecovered = "workflow: the issues of the repositories to recover were not recovered from Dispatch's listing"
 
-func leftOutBoard(t *testing.T, leftOutLog []json.RawMessage, readErr error) (*workflowRuntime, *syncBuffer) {
+func leftOutBoard(t *testing.T, leftOutLog []json.RawMessage, readErr error) (*workflowRuntime, *logtest.Buffer) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	consumers := bootClaimConsumers(t, pool)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	records := record.NewStore()
 	client := &eventLogDispatch{logs: map[string][]json.RawMessage{
@@ -360,7 +362,7 @@ func leftOutBoard(t *testing.T, leftOutLog []json.RawMessage, readErr error) (*w
 	}, logs
 }
 
-func appliedWithout(t *testing.T, w *workflowRuntime, logs *syncBuffer) map[string]any {
+func appliedWithout(t *testing.T, w *workflowRuntime, logs *logtest.Buffer) map[string]any {
 	t.Helper()
 	var payload []byte
 	if err := w.pool.QueryRow(context.Background(), "select payload from outbox where issue = $1 and kind = $2",
@@ -396,7 +398,7 @@ func appliedWithout(t *testing.T, w *workflowRuntime, logs *syncBuffer) map[stri
 	return lines[0]
 }
 
-func appliedNothing(t *testing.T, w *workflowRuntime, logs *syncBuffer) {
+func appliedNothing(t *testing.T, w *workflowRuntime, logs *logtest.Buffer) {
 	t.Helper()
 	for _, key := range []string{labelledRoot, leftOutRoot, listedTodo} {
 		if got := readIssue(t, w.pool, key); got != nil {
@@ -493,7 +495,7 @@ func TestBootReconcileFailsTheListingOnARefusedEventLogRead(t *testing.T) {
 
 func TestARepositoryRecoveryLeavesOutAnUnreadableEventLogAndFailsOnARefusal(t *testing.T) {
 	t.Parallel()
-	pass := func(t *testing.T, log []json.RawMessage, readErr error) (*workflowRuntime, *syncBuffer, []map[string]any) {
+	pass := func(t *testing.T, log []json.RawMessage, readErr error) (*workflowRuntime, *logtest.Buffer, []map[string]any) {
 		t.Helper()
 		w, logs := leftOutBoard(t, log, readErr)
 		w.recovering = map[string]bool{"acme/widgets": true}
@@ -531,7 +533,7 @@ const heldTodo = "CAPTURE-762"
 var heldWrite = record.OwnWriteAsker{Issue: heldTodo, ReadingSeq: 7, Status: "todo", Requester: claim.RoleController,
 	Operation: "legion:set_status:" + heldTodo + ":unsettled"}
 
-func heldBoard(t *testing.T, heldLog []json.RawMessage, readErr error) (*workflowRuntime, *syncBuffer) {
+func heldBoard(t *testing.T, heldLog []json.RawMessage, readErr error) (*workflowRuntime, *logtest.Buffer) {
 	t.Helper()
 	w, logs := leftOutBoard(t, labelledBy(leftOutRoot, "user"), nil)
 	client := w.dispatch.(*eventLogDispatch)
@@ -586,7 +588,7 @@ var heldLogs = []heldLog{
 		outcome: heldFailed},
 }
 
-func heldApplied(t *testing.T, w *workflowRuntime, logs *syncBuffer, tc heldLog) {
+func heldApplied(t *testing.T, w *workflowRuntime, logs *logtest.Buffer, tc heldLog) {
 	t.Helper()
 	held := []string{ownWriteRowText(heldWrite.ReadingSeq, heldWrite.Status, heldWrite.Requester, "")}
 	rows := ownWriteRowsIn(t, w.pool, heldTodo)

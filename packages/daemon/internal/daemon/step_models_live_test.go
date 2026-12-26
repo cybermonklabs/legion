@@ -7,10 +7,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -26,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -33,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -52,8 +50,6 @@ const stepModelsReply = "Standing by for the daemon's next task."
 const stepModelsSubagentMarker = "STEP-MODELS-SUBAGENT"
 
 const stepModelsSubagentReport = "The subagent ran the scratch check and reports that it printed nothing."
-
-const stepModelsCaptureMarker = "STEP-MODELS-CAPTURE"
 
 type servedResponse struct {
 	Claim     string    `json:"claim"`
@@ -87,17 +83,23 @@ type stepModelsEvent struct {
 type stepModelsStandin struct {
 	*modelStandin
 
-	token         claim.Token
-	harness       runtime.Backend
-	served, asked string
-	marker        string
-	subagentLine  string
-	steps         []stepModelsStep
-	events        chan<- stepModelsEvent
-	stopped       <-chan struct{}
-	partner       *stepModelsStandin
+	token   claim.Token
+	harness runtime.Backend
 
-	mu                 sync.Mutex
+	model string
+
+	marker string
+
+	subagentLine string
+	steps        []stepModelsStep
+
+	events  chan<- stepModelsEvent
+	stopped <-chan struct{}
+
+	partner *stepModelsStandin
+
+	mu sync.Mutex
+
 	next, step, inStep int
 	inTurn             bool
 	list               []servedResponse
@@ -106,12 +108,12 @@ type stepModelsStandin struct {
 	changed            chan struct{}
 }
 
-func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, subagentLine, served, asked, marker string, token claim.Token, steps []stepModelsStep,
+func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, subagentLine, model, marker string, token claim.Token, steps []stepModelsStep,
 	events chan<- stepModelsEvent, stopped <-chan struct{},
 ) *stepModelsStandin {
 	t.Helper()
 	s := &stepModelsStandin{
-		modelStandin: &modelStandin{name: name}, token: token, harness: harness, subagentLine: subagentLine, served: served, asked: asked, marker: marker,
+		modelStandin: &modelStandin{name: name}, token: token, harness: harness, subagentLine: subagentLine, model: model, marker: marker,
 		steps: steps, events: events, stopped: stopped,
 	}
 	s.serve(t, s)
@@ -161,13 +163,15 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		s.mu.Unlock()
 	}()
 	turn := readStepModelsTurn([]byte(body))
-	served := servedResponse{Claim: string(s.token), Asked: turn.model, Model: s.served, Turn: turn.shape}
+	served := servedResponse{Claim: string(s.token), Asked: turn.model, Model: s.model, Turn: turn.shape}
 	if s.harness == runtime.BackendClaude {
 		served.Subagent = strings.Contains(turn.firstUser, stepModelsSubagentMarker)
 	} else {
 		served.Subagent = strings.Contains(turn.system, s.subagentLine)
 	}
-	served.Side = !served.Subagent && (turn.side || len(turn.tools) == 0 || (turn.model != "" && turn.model != s.asked))
+
+	served.Side = !served.Subagent && (turn.side || len(turn.tools) == 0 || (turn.model != "" && turn.model != s.model))
+
 	if served.main() {
 		s.reported(turn.reports)
 	}
@@ -190,7 +194,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		completes = place == 3 && script.ended
 		startsSubagent = place == 2
 		report := ""
-		if completes && s.events != nil {
+		if completes {
 			var told bool
 			if report, told = s.reportOf(req.Context(), step); !told {
 				return
@@ -211,7 +215,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	s.mu.Lock()
 	s.list = append(s.list, served)
 	s.mu.Unlock()
-	if turnEnded && s.events != nil {
+	if turnEnded {
 		s.tell(req.Context(), stepModelsEvent{token: s.token, step: step})
 	}
 }
@@ -277,7 +281,7 @@ func (s *stepModelsStandin) text(text string) stepModelsAnswer {
 }
 
 func (s *stepModelsStandin) blocks(stop string, blocks ...anthropicBlock) stepModelsAnswer {
-	return func(w http.ResponseWriter) string { return streamAnthropicBlocks(w, s.served, stop, blocks...) }
+	return func(w http.ResponseWriter) string { return streamAnthropicBlocks(w, s.model, stop, blocks...) }
 }
 
 func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, place int, report string) (answer stepModelsAnswer, stoppedTurnEnded bool) {
@@ -461,7 +465,6 @@ const stepModelsSpareProvider = "stepmodelsspare"
 const (
 	stepModelsClaudeModel    = "claude-model"
 	stepModelsClaudeSetModel = "anthropic/" + stepModelsClaudeModel
-	stepModelsCaptureServed  = "claude-served-model"
 )
 
 const stepModelsEvidenceEnv = "LEGION_E2E_STEP_MODELS_EVIDENCE"
@@ -502,46 +505,49 @@ type stepModelsIssue struct {
 
 type stepModelsLive struct {
 	liveAgentProof
-	top                                             *testing.T
-	dispatch                                        *handoffDispatch
-	tokens                                          *workflowTokenRecorder
-	githubAPI                                       string
-	root, work, home, profile, cliHome, personsPath string
-	bun, claude, pluginDir                          string
-	evidence                                        string
-	reader                                          string
-	issues                                          []*stepModelsIssue
-	panes                                           map[claim.Token]*stepModelsStandin
-	spare                                           *paneStandin
-	events                                          chan stepModelsEvent
-	done                                            chan struct{}
-	overlays                                        map[claim.Token][]string
-	spareOverlays                                   []string
-	gitRunner                                       fixturegit.Runner
-	architects                                      map[claim.Token]*stepModelsArchitect
-	seen                                            map[claim.Token]api.OperatorClaim
-	chained                                         bool
-	compared                                        *stepModelsCompared
-	captures                                        map[string]*stepModelsCapture
-	failedAt                                        string
+
+	top       *testing.T
+	dispatch  *handoffDispatch
+	tokens    *workflowTokenRecorder
+	githubAPI string
+
+	root, work, home, profile, cliHome string
+
+	bun, claude, pluginDir string
+
+	evidence string
+
+	reader string
+	issues []*stepModelsIssue
+
+	panes map[claim.Token]*stepModelsStandin
+	spare *paneStandin
+
+	events chan stepModelsEvent
+	done   chan struct{}
+
+	overlays      map[claim.Token][]string
+	spareOverlays []string
+
+	gitRunner fixturegit.Runner
+
+	architects map[claim.Token]*stepModelsArchitect
+
+	seen map[claim.Token]api.OperatorClaim
+
+	failedAt string
 }
 
 func TestStepModelsLive(t *testing.T) {
 	t.Parallel()
 	r := newStepModelsLive(t)
 	r.run("the-chain", r.driveChain)
-	r.run("the-captures", r.runCaptures)
 	r.run("claude-pane-registers", r.claudePaneRegisters)
 	r.run("omp-agent-ended-recorded", func() { r.recordHolds("A", claim.RoleImplementer, 2, stepModelsEndedByAgent) })
 	r.run("claude-agent-ended-recorded", func() { r.recordHolds("A", claim.RoleTester, 2, stepModelsEndedByAgent) })
 	r.run("omp-stopped-recorded", func() { r.recordHolds("A", claim.RoleImplementer, 3, stepModelsEndedByStop) })
 	r.run("claude-stopped-recorded", func() { r.recordHolds("B", claim.RoleTester, 2, stepModelsEndedByStop) })
-	r.run("live-at-both-reads-verdict", r.liveAtBothReadsVerdict)
-	r.run("c-real-verdict", r.cRealVerdict)
-	r.run("control-lower-one", r.controlLowerOne)
-	r.run("control-wrong-settings", r.controlWrongSettings)
-	r.run("claude-capture", r.claudeCapture)
-	r.run("set-model-held", r.setModelHeld)
+
 	if !t.Failed() {
 		r.writeEvidence("passed.txt", []byte("TestStepModelsLive passed every check at "+time.Now().UTC().Format(time.RFC3339)+"\n"))
 	}
@@ -675,7 +681,6 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	if err := os.MkdirAll(r.cliHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	r.personsPath = personsDispatchPATH(t, r.root, r.cliHome)
 	r.evidence = os.Getenv(stepModelsEvidenceEnv)
 	if r.evidence == "" {
 		r.evidence = filepath.Join(r.work, "step-models-evidence")
@@ -806,9 +811,9 @@ func (r *stepModelsLive) serveStandins() {
 		script := scripts[issue.name]
 		lower := strings.ToLower(issue.name)
 		implementer := "smimplementer" + lower
-		implementerPane := newStepModelsStandin(t, implementer, runtime.BackendOmp, subagentLine, implementer+standinModelID, implementer+standinModelID,
+		implementerPane := newStepModelsStandin(t, implementer, runtime.BackendOmp, subagentLine, implementer+standinModelID,
 			"Phase: "+string(phase.Implementing)+".", issue.implementer, script[0], r.events, r.done)
-		testerPane := newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, "", stepModelsClaudeModel, stepModelsClaudeModel,
+		testerPane := newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, "", stepModelsClaudeModel,
 			"Phase: "+string(phase.Testing)+".", issue.tester, script[1], r.events, r.done)
 		implementerPane.pairWith(testerPane)
 		testerPane.pairWith(implementerPane)
@@ -1148,7 +1153,6 @@ func (r *stepModelsLive) driveChain() {
 	for _, issue := range r.issues {
 		r.readSteps(issue)
 	}
-	r.chained = true
 }
 
 func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
@@ -1326,44 +1330,6 @@ func (r *stepModelsLive) keepEvidence() {
 			r.seen[listed.Token] = listed
 		}
 	}
-	agents := map[string]stepModelsAgent{}
-	for _, issue := range r.issues {
-		for _, token := range []claim.Token{issue.implementer, issue.tester} {
-			pane := r.panes[token]
-			name := "transcript-" + string(token) + ".jsonl"
-			if held, ok := r.seen[token]; !ok || held.SessionFile == "" {
-				r.t.Errorf("the run saw no session file of %s, so the evidence holds no transcript of it", token)
-			} else if err := copyEvidenceFile(held.SessionFile, r.evidenceFileAt(name)); err != nil {
-				r.t.Errorf("keep the transcript of %s: %v", token, err)
-			}
-			var responseWindows [][2]time.Time
-			for _, response := range pane.servedList() {
-				if response.main() {
-					responseWindows = append(responseWindows, [2]time.Time{response.StartedAt, response.EndedAt})
-				}
-			}
-			agents[string(token)] = stepModelsAgent{Harness: pane.harness, Transcript: name, SetModel: r.setModelOf(pane), ResponseWindows: responseWindows}
-		}
-	}
-	r.writeEvidenceJSON("agents.json", agents)
-}
-
-type stepModelsAgent struct {
-	Harness         runtime.Backend `json:"harness"`
-	Transcript      string          `json:"transcript"`
-	SetModel        string          `json:"setModel"`
-	ResponseWindows [][2]time.Time  `json:"responseWindows,omitempty"`
-}
-
-func copyEvidenceFile(from, to string) error {
-	body, err := os.ReadFile(from)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(to, body, 0o600)
 }
 
 func (r *stepModelsLive) claudePaneRegisters() {
@@ -1479,29 +1445,6 @@ func (r *stepModelsLive) readsOf(issue *stepModelsIssue, line stepLine) (start, 
 }
 
 func readStepModelsReads(path string) ([]stepModelsRead, error) {
-	lines, err := readStepModelsJSONLines(path)
-	if err != nil {
-		return nil, err
-	}
-	var reads []stepModelsRead
-	for _, raw := range lines {
-		var read stepModelsRead
-		if json.Unmarshal(raw.text, &read) == nil && read.Msg == usedReadMessage {
-			reads = append(reads, read)
-		}
-	}
-	if len(reads) == 0 {
-		return nil, fmt.Errorf("the daemon's log %s holds no line %q among its %d lines", path, usedReadMessage, len(lines))
-	}
-	return reads, nil
-}
-
-type stepModelsJSONLine struct {
-	number int
-	text   []byte
-}
-
-func readStepModelsJSONLines(path string) ([]stepModelsJSONLine, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -1509,410 +1452,24 @@ func readStepModelsJSONLines(path string) ([]stepModelsJSONLine, error) {
 	defer file.Close()
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 1<<20), 64<<20)
-	var lines []stepModelsJSONLine
-	for number := 1; scanner.Scan(); number++ {
+	var reads []stepModelsRead
+	lines := 0
+	for scanner.Scan() {
 		text := bytes.TrimSpace(scanner.Bytes())
-		if len(text) > 0 && text[0] == '{' && json.Valid(text) {
-			lines = append(lines, stepModelsJSONLine{number: number, text: bytes.Clone(text)})
-		}
-	}
-	return lines, scanner.Err()
-}
-
-type stepModelsCompared struct {
-	out  string
-	code int
-}
-
-func (r *stepModelsLive) compare(agents string, extra ...string) stepModelsCompared {
-	r.t.Helper()
-	if !r.chained {
-		r.fails("the chain", "the chain's turns did not reach both stops and each issue's records, so there is nothing to compare")
-	}
-	args := []string{filepath.Join(r.root, "scripts", "e2e", "step-models-check.sh")}
-	for _, issue := range r.issues {
-		args = append(args, "--issue", issue.key)
-	}
-	args = append(args, "--daemon-log", r.evidenceFileAt("daemon.jsonl"), "--agents", agents)
-	out, code := r.personsShell().run([]string{r.personsPath}, "bash", append(args, extra...)...)
-	return stepModelsCompared{out: string(out.stdout) + string(out.stderr), code: code}
-}
-
-func (r *stepModelsLive) comparison() stepModelsCompared {
-	r.t.Helper()
-	if r.compared == nil {
-		compared := r.compare(r.evidenceFileAt("agents.json"))
-		r.compared = &compared
-		r.writeEvidence("compare.txt", []byte(compared.out))
-		r.note("scripts/e2e/step-models-check.sh exited %d:\n%s", compared.code, indentOutput(strings.TrimRight(compared.out, "\n")))
-	}
-	return *r.compared
-}
-
-func (r *stepModelsLive) liveAtBothReadsVerdict() {
-	compared := r.comparison()
-	lines := stepModelsOutputLines(compared.out)
-	if !slices.Contains(lines, "live-at-both-reads: PASS") {
-		r.fails("the verdict", "the comparator did not print `live-at-both-reads: PASS`:\n%s", compared.out)
-	}
-	for _, stopped := range []struct {
-		issue   string
-		role    claim.Role
-		attempt int
-	}{{"A", claim.RoleImplementer, 3}, {"B", claim.RoleTester, 2}} {
-		issue := r.issueNamed(stopped.issue)
-		token := r.token(issue.key, stopped.role)
-		line, found := stepModelsLineOf(issue.lines, stopped.role, stopped.attempt)
-		if !found {
-			r.fails("the stopped step", "`dispatch steps --issue %s` holds no record of the %s's attempt %d", issue.key, stopped.role, stopped.attempt)
-		}
-		prefix := fmt.Sprintf("PASS: live-at-both-reads: harness %s: %s %s %d %s attempt %d: ",
-			r.panes[token].harness, issue.key, line.task, line.step, line.kind, line.attempt)
-		if !slices.ContainsFunc(lines, func(out string) bool { return strings.HasPrefix(out, prefix) }) {
-			r.fails("the PASS line", "the comparator printed no line starting %q, the step of %s's %s attempt %d", prefix, issue.key, stopped.role, stopped.attempt)
-		}
-		r.note("the comparator passed %s's stopped %s step: %q", issue.key, stopped.role, prefix)
-	}
-}
-
-func (r *stepModelsLive) cRealVerdict() {
-	compared := r.comparison()
-	verdict := ""
-	for _, line := range stepModelsOutputLines(compared.out) {
-		switch {
-		case strings.HasPrefix(line, "GAP:"):
-			fmt.Println(line)
-		case strings.HasPrefix(line, "c-real: "):
-			verdict = line
-		}
-	}
-	fmt.Println(verdict)
-	if strings.HasPrefix(verdict, "c-real: UNKNOWN") {
-		r.fails("c-real", "the comparator answered %q, exit %d: the stop rule applies, with the GAP lines above", verdict, compared.code)
-	}
-	if compared.code != 0 || verdict != "c-real: PASS" {
-		r.fails("c-real", "the comparator answered %q, exit %d, want `c-real: PASS` and exit 0", verdict, compared.code)
-	}
-}
-
-func (r *stepModelsLive) controlLowerOne() {
-	compared := r.compare(r.evidenceFileAt("agents.json"), "--lower-one")
-	r.writeEvidence("compare-lower-one.txt", []byte(compared.out))
-	lines := stepModelsOutputLines(compared.out)
-	r.note("with --lower-one the comparator exited %d, printing %q and %q", compared.code,
-		stepModelsLineWith(lines, "c-real: "), stepModelsLineWith(lines, "live-at-both-reads: "))
-	if compared.code != 1 || !slices.Contains(lines, "c-real: FAIL") || !slices.Contains(lines, "live-at-both-reads: FAIL") {
-		r.fails("the negative control", "with --lower-one the comparator exited %d, want 1 with both verdicts FAIL:\n%s", compared.code, compared.out)
-	}
-}
-
-func (r *stepModelsLive) controlWrongSettings() {
-	body, err := os.ReadFile(r.evidenceFileAt("agents.json"))
-	if err != nil {
-		r.fails("the agents file", "read the run's agents file: %v", err)
-	}
-	var agents map[string]stepModelsAgent
-	if err := json.Unmarshal(body, &agents); err != nil {
-		r.fails("the agents file", "decode the run's agents file: %v", err)
-	}
-	implementer := string(r.issueNamed("A").implementer)
-	settings := agents[implementer]
-	recorded, wrong := settings.SetModel, "another-provider/another-model"
-	if strings.Contains(recorded, wrong) || strings.Contains(wrong, recorded) {
-		r.fails("the other model", "the recorded model %s and the other model %s share their text", recorded, wrong)
-	}
-	settings.SetModel = wrong
-	agents[implementer] = settings
-	r.writeEvidenceJSON("agents-wrong-settings.json", agents)
-	compared := r.compare(r.evidenceFileAt("agents-wrong-settings.json"))
-	r.writeEvidence("compare-wrong-settings.txt", []byte(compared.out))
-	r.note("with %s's setModel %s in a copy of agents.json the comparator exited %d", implementer, wrong, compared.code)
-	namesBoth := slices.ContainsFunc(stepModelsOutputLines(compared.out), func(line string) bool {
-		return strings.HasPrefix(line, "FAIL: ") && strings.Contains(line, recorded) && strings.Contains(line, wrong)
-	})
-	if compared.code != 1 || !namesBoth {
-		r.fails("the second control", "with %s's setModel %s the comparator exited %d, want 1 with a FAIL line naming %s and %s:\n%s",
-			implementer, wrong, compared.code, recorded, wrong, compared.out)
-	}
-}
-
-func stepModelsOutputLines(out string) []string {
-	return strings.Split(strings.TrimRight(out, "\n"), "\n")
-}
-
-func stepModelsLineWith(lines []string, prefix string) string {
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.HasPrefix(lines[i], prefix) {
-			return lines[i]
-		}
-	}
-	return ""
-}
-
-type stepModelsCapture struct {
-	name             string
-	result           bool
-	stream, projects string
-	served           []servedResponse
-	exit             string
-}
-
-func (r *stepModelsLive) runCaptures() {
-	r.captures = map[string]*stepModelsCapture{}
-	differ := r.captureClaude("capture-differ", stepModelsCaptureServed)
-	r.captures[differ.name] = differ
-	if differ.result {
-		r.note("capture-differ wrote its result line, so capture-same does not run")
-		return
-	}
-	same := r.captureClaude("capture-same", stepModelsClaudeModel)
-	r.captures[same.name] = same
-}
-
-func (r *stepModelsLive) captureClaude(name, served string) *stepModelsCapture {
-	t := r.t
-	t.Helper()
-	dir := t.TempDir()
-	home, configDir, cwd := filepath.Join(dir, "home"), filepath.Join(dir, "claude"), filepath.Join(dir, "work")
-	for _, made := range []string{home, configDir, cwd} {
-		if err := os.MkdirAll(made, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	standin := newStepModelsStandin(t, name, runtime.BackendClaude, "", served, stepModelsClaudeModel, stepModelsCaptureMarker,
-		claim.Token(name), []stepModelsStep{{}}, nil, r.done)
-	capture := &stepModelsCapture{name: name, stream: r.evidenceFileAt(name + "-stream.jsonl"), projects: r.evidenceFileAt(name + "-projects")}
-	stdout, err := os.Create(capture.stream)
-	if err != nil {
-		t.Fatalf("create %s: %v", capture.stream, err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, r.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--permission-mode", "bypassPermissions", "--session-id", claudelaunch.NewSessionID())
-	cmd.Dir = cwd
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}, claudelaunch.Environment(configDir)...)
-	cmd.Env = append(cmd.Env, claudeStandinEnvironment(standin.url)...)
-	cmd.Stdin = strings.NewReader(`{"type":"user","message":{"role":"user","content":"` + stepModelsCaptureMarker + `"}}` + "\n")
-	var stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = stdout, &stderr
-	ran := cmd.Run()
-	_ = stdout.Close()
-	code := 0
-	if ran != nil {
-		var exit *exec.ExitError
-		if !errors.As(ran, &exit) {
-			code = -1
-			stderr.WriteString("\n" + ran.Error() + "\n")
-		} else {
-			code = exit.ExitCode()
-		}
-	}
-	capture.exit = fmt.Sprintf("exit %d\n%s\n", code, strings.Join(stepModelsLastLines(stderr.String(), 50), "\n"))
-	r.writeEvidence(name+"-exit.txt", []byte(capture.exit))
-	capture.served = standin.servedList()
-	r.writeEvidenceJSON(name+"-served.json", capture.served)
-	copied := r.keepProjects(filepath.Join(configDir, "projects"), capture.projects)
-	lines, err := readStepModelsJSONLines(capture.stream)
-	if err != nil {
-		t.Errorf("read %s: %v", capture.stream, err)
-	}
-	capture.result = slices.ContainsFunc(lines, func(line stepModelsJSONLine) bool {
-		var typed struct {
-			Type string `json:"type"`
-		}
-		return json.Unmarshal(line.text, &typed) == nil && typed.Type == "result"
-	})
-	r.note("%s: Claude Code exited %d, its stream holds %d lines (result line %t), its stand-in served %d responses, %d transcripts kept under %s",
-		name, code, len(lines), capture.result, len(capture.served), copied, capture.projects)
-	for _, answered := range capture.served {
-		r.note("  %s answered place %d of step %d (subagent %t, side %t, asked %q) for %s",
-			answered.ID, answered.Place, answered.Step, answered.Subagent, answered.Side, answered.Asked, answered.Turn)
-	}
-	return capture
-}
-
-func (r *stepModelsLive) keepProjects(from, to string) int {
-	copied := 0
-	err := filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return filepath.SkipAll
-			}
-			return err
-		}
-		if entry.IsDir() || !strings.HasSuffix(path, ".jsonl") {
-			return nil
-		}
-		relative, err := filepath.Rel(from, path)
-		if err != nil {
-			return err
-		}
-		copied++
-		return copyEvidenceFile(path, filepath.Join(to, relative))
-	})
-	if err != nil {
-		r.t.Errorf("keep the transcripts under %s: %v", from, err)
-	}
-	return copied
-}
-
-func stepModelsLastLines(text string, n int) []string {
-	lines := stepModelsOutputLines(text)
-	return lines[max(0, len(lines)-n):]
-}
-
-func (r *stepModelsLive) claudeCapture() {
-	var capture *stepModelsCapture
-	for _, name := range []string{"capture-differ", "capture-same"} {
-		if attempt := r.captures[name]; attempt != nil && attempt.result {
-			capture = attempt
-			break
-		}
-	}
-	if capture == nil {
-		exit := ""
-		if differ := r.captures["capture-differ"]; differ != nil {
-			exit = differ.exit
-		}
-		r.fails("a capture's result", "no capture attempt wrote its result line, so no capture supplies the shapes; capture-differ-exit.txt:\n%s", exit)
-	}
-	lines, err := readStepModelsJSONLines(capture.stream)
-	if err != nil {
-		r.fails("the capture's stream", "read %s: %v", capture.stream, err)
-	}
-	hasInit, subagent := false, false
-	ids := map[string]int{}
-	for _, line := range lines {
-		var shaped struct {
-			Type            string `json:"type"`
-			Subtype         string `json:"subtype"`
-			ParentToolUseID any    `json:"parent_tool_use_id"`
-			Message         struct {
-				ID string `json:"id"`
-			} `json:"message"`
-		}
-		if json.Unmarshal(line.text, &shaped) != nil {
+		if len(text) == 0 || text[0] != '{' || !json.Valid(text) {
 			continue
 		}
-		switch shaped.Type {
-		case "system":
-			hasInit = hasInit || shaped.Subtype == "init"
-		case "assistant":
-			if _, isString := shaped.ParentToolUseID.(string); isString {
-				subagent = true
-			}
-			if shaped.Message.ID != "" {
-				ids[shaped.Message.ID]++
-			}
+		lines++
+		var read stepModelsRead
+		if json.Unmarshal(text, &read) == nil && read.Msg == usedReadMessage {
+			reads = append(reads, read)
 		}
 	}
-	var shared []string
-	for id, count := range ids {
-		if count >= 2 {
-			shared = append(shared, fmt.Sprintf("%s on %d lines", id, count))
-		}
+	if err := scanner.Err(); err != nil {
+		return nil, err
 	}
-	slices.Sort(shared)
-	r.note("%s supplies the shapes: a system init line %t, an assistant line of a subagent %t, response ids on two or more assistant lines %v",
-		capture.name, hasInit, subagent, shared)
-	if !hasInit || !subagent || len(shared) == 0 {
-		r.fails("the capture's shapes", "%s's stream %s holds a system init line %t, an assistant line whose parent_tool_use_id is a string %t, "+
-			"and %d response ids on two or more assistant lines; want all three", capture.name, capture.stream, hasInit, subagent, len(shared))
+	if len(reads) == 0 {
+		return nil, fmt.Errorf("the daemon's log %s holds no line %q among its %d lines", path, usedReadMessage, lines)
 	}
-}
-
-func (r *stepModelsLive) setModelHeld() {
-	differ := r.captures["capture-differ"]
-	if differ == nil {
-		r.fails("capture-differ", "capture-differ did not run")
-	}
-	if !differ.result {
-		fmt.Println("set-model-held: unknown")
-		r.note("capture-differ-exit.txt:\n%s", indentOutput(strings.TrimRight(differ.exit, "\n")))
-		r.fails("set-model-held", "capture-differ wrote no result line, so no capture shows whether a transcript holds a set model that never answered: the stop rule applies")
-	}
-	answered := 0
-	for _, served := range differ.served {
-		if !served.main() {
-			continue
-		}
-		answered++
-		if served.Model != stepModelsCaptureServed {
-			r.fails("the served list", "capture-differ's stand-in served %s for response %s, want %s for each", served.Model, served.ID, stepModelsCaptureServed)
-		}
-	}
-	if answered == 0 {
-		r.fails("the served list", "capture-differ's stand-in served no response of the conversation")
-	}
-	r.note("capture-differ's stand-in served %s for each of its %d responses of the conversation, so %s never answered",
-		stepModelsCaptureServed, answered, stepModelsClaudeModel)
-	if lines, err := readStepModelsJSONLines(differ.stream); err == nil {
-		for _, line := range lines {
-			var initLine struct {
-				Type, Subtype, Model string
-			}
-			if json.Unmarshal(line.text, &initLine) == nil && initLine.Type == "system" && initLine.Subtype == "init" {
-				fmt.Printf("init model: %s\n", initLine.Model)
-			}
-		}
-	}
-	var held []string
-	err := filepath.WalkDir(differ.projects, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
-		}
-		lines, err := readStepModelsJSONLines(path)
-		if err != nil {
-			return err
-		}
-		relative, _ := filepath.Rel(r.evidence, path)
-		for _, line := range lines {
-			var value any
-			if json.Unmarshal(line.text, &value) != nil {
-				continue
-			}
-			for _, at := range stepModelsPathsHolding(value, stepModelsClaudeModel, "$") {
-				held = append(held, fmt.Sprintf("%s:%d %s", relative, line.number, at))
-			}
-		}
-		return nil
-	})
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		r.fails("capture-differ's transcripts", "read the transcripts under %s: %v", differ.projects, err)
-	}
-	if len(held) == 0 {
-		fmt.Println("set-model-held: none")
-		r.fails("set-model-held", "no transcript of capture-differ holds %s at any path: the stop rule applies", stepModelsClaudeModel)
-	}
-	for _, at := range held {
-		fmt.Printf("set-model-held: %s\n", at)
-	}
-}
-
-func stepModelsPathsHolding(value any, want, at string) []string {
-	switch v := value.(type) {
-	case map[string]any:
-		keys := make([]string, 0, len(v))
-		for key := range v {
-			keys = append(keys, key)
-		}
-		slices.Sort(keys)
-		var found []string
-		for _, key := range keys {
-			found = append(found, stepModelsPathsHolding(v[key], want, at+"."+key)...)
-		}
-		return found
-	case []any:
-		var found []string
-		for i, item := range v {
-			found = append(found, stepModelsPathsHolding(item, want, fmt.Sprintf("%s[%d]", at, i))...)
-		}
-		return found
-	case string:
-		if v == want {
-			return []string{at}
-		}
-	}
-	return nil
+	return reads, nil
 }

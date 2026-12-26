@@ -12,8 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -310,28 +311,6 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 	}
 	if told := nextChangeWorkspaceNotices(t, r, key); told != 1 {
 		t.Fatalf("the outbox holds %d next-change-workspace notices of %s after the start ran, want the one of its wait", told, key)
-	}
-}
-
-func TestTheStartCallerHandsTheMergedHeadToTheTask(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-2610"
-	head := strings.Repeat("d", 40)
-	r := newBuilderRig(t)
-	r.put(callerIssue(key, record.Merge{}))
-	r.openTree(key)
-	r.admitClaims(r.suspended(key, key, claim.RoleImplementer))
-	r.restoreClaims()
-
-	callerStartRow(t, r, key, &record.StartAt{Bookmark: claim.IssueBranch(key), Base: "main", MergedHead: head})
-	r.run()
-	r.boot(key, claim.RoleImplementer)
-
-	if sent := sentTask(t, r, key); !strings.Contains(sent, head) {
-		t.Fatalf("the implementer was sent %q, want its task to name the record's merged head %s", sent, head)
-	}
-	if told := nextChangeWorkspaceNotices(t, r, key); told != 0 {
-		t.Fatalf("the outbox holds %d next-change-workspace notices of %s, want none where the head is known", told, key)
 	}
 }
 

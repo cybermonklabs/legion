@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -135,7 +137,7 @@ func TestAHelloWhoseClaimReadFailsOnceIsAcceptedOnTheRedialWithNoRefusal(t *test
 	close(sup.restored)
 	store := &flakyClaimStore{claim: supervise.Claim{Token: token, Generation: 1}}
 
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	listener, err := stream.Listen(ctx, "unix://"+filepath.Join(shortTempDir(t), "worker-stream.sock"),
@@ -480,7 +482,7 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 		supervise.StateWorking, supervise.StateIdle} {
 		t.Run(string(state), func(t *testing.T) {
 			store := &outboxClaimStore{}
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			enroller := &recordingEnroller{}
 			sup := newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), slog.New(slog.NewTextHandler(logs, nil)))
 			rt := fake.NewRuntime()

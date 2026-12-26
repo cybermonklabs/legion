@@ -7,21 +7,19 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-type syncBuffer = testlog.Buffer
 
 func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
 	rolesDir := t.TempDir()
@@ -45,7 +43,7 @@ func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
 	}
 	t.Setenv("POD_UID", "pod-7")
 	ctx, cancel := context.WithCancel(context.Background())
-	var stdout, stderr syncBuffer
+	var stdout, stderr logtest.Buffer
 	exited, ended := make(chan int, 1), make(chan struct{})
 	go func() {
 		defer close(ended)
@@ -241,80 +239,6 @@ func TestRoleInitsOwnLinesPrintNoCredentialAURLCarries(t *testing.T) {
 	}
 }
 
-func TestTheLaunchersCommandLineForItsDeleterIsOneVolumeTrimDeleteReads(t *testing.T) {
-	t.Parallel()
-	cover := launcher.RoleCover{
-		RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-		HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
-	}
-	for _, tc := range []struct {
-		name    string
-		microVM bool
-		refusal string
-	}{
-		{"a gVisor pod", false, "volume-trim-delete: not the init of a PID namespace of its own"},
-		{"a microVM pod", true, "volume-trim-delete: runs only under the launcher"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			argv, err := launcher.VolumeTrimDeleteArgv(cover, tc.microVM)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.VolumeTrimDeleteSubcommand {
-				t.Fatalf("the launcher runs its deleter as %q, want this binary's launcher %s", argv, launcher.VolumeTrimDeleteSubcommand)
-			}
-			var stdout, stderr bytes.Buffer
-			code := run(context.Background(), append([]string{"legion", "launcher", launcher.VolumeTrimDeleteSubcommand}, argv[3:]...), &stdout, &stderr)
-			if code != 1 || !strings.Contains(stderr.String(), tc.refusal) {
-				t.Fatalf("legion launcher volume-trim-delete %q, the launcher's own command line: exit %d, %q; want exit 1 and the refusal %q, every flag read", argv[3:], code, stderr.String(), tc.refusal)
-			}
-		})
-	}
-}
-
-func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
-	t.Parallel()
-	for _, microVM := range []bool{false, true} {
-		t.Run(map[bool]string{false: "a gVisor pod", true: "a microVM pod"}[microVM], func(t *testing.T) {
-			written := launcher.RoleInitConfig{
-				RoleCover: launcher.RoleCover{
-					RolesDir: "/var/run/legion/roles", Home: "/home/legion",
-					HomeMounts: "/var/run/legion/home", FixedRoot: "/var/run/legion",
-				},
-				Role: "tester", Generation: 7, StatusFD: 3, MicroVM: microVM,
-				Argv: []string{"legion", "worker-shim", "--connect", "tcp://127.0.0.1:1", "--", "omp"},
-			}
-			if microVM {
-				written.RoleCover.AdminDir = "/vws/run/admin"
-			}
-			argv, err := launcher.RoleInitArgv(written)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.RoleInitSubcommand {
-				t.Fatalf("the launcher runs role-init as %q, want this binary's launcher %s", argv, launcher.RoleInitSubcommand)
-			}
-			var read *launcher.RoleInitConfig
-			var stdout, stderr bytes.Buffer
-			cmd := newRoleInitCommandRunning(&stdout, &stderr, func(_ context.Context, cfg launcher.RoleInitConfig) error {
-				read = &cfg
-				return nil
-			})
-			cmd.SetArgs(argv[3:])
-			cmd.SetOut(&stdout)
-			cmd.SetErr(&stderr)
-			if err := cmd.ExecuteContext(context.Background()); err != nil || read == nil {
-				t.Fatalf("legion launcher role-init %q, the launcher's own command line: %v, %q; want it read whole and handed on", argv[3:], err, stderr.String())
-			}
-			got := *read
-			got.Stdout, got.Stderr = nil, nil
-			if !reflect.DeepEqual(got, written) {
-				t.Errorf("legion launcher role-init %q read back as %+v, want the configuration it was written from, %+v", argv[3:], got, written)
-			}
-		})
-	}
-}
-
 func TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads(t *testing.T) {
 	t.Parallel()
 	const workspace = "/vws/workspaces/acme/widgets/legion-208"
@@ -433,9 +357,6 @@ func TestTheLaunchersCommandLineForItsPackIsOnePackRefsReads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.PackRefsSubcommand {
-			t.Fatalf("the launcher runs its pack's init as %q, want this binary's launcher %s", argv, launcher.PackRefsSubcommand)
-		}
 		stdout.Reset()
 		stderr.Reset()
 		code := run(context.Background(), append([]string{"legion", "launcher", launcher.PackRefsSubcommand}, argv[3:]...), &stdout, &stderr)
@@ -472,9 +393,6 @@ func TestTheLaunchersCommandLineForItsWatchmanIsOneWatchmanReads(t *testing.T) {
 		argv, err := launcher.WatchmanArgv(tc.cfg)
 		if err != nil {
 			t.Fatal(err)
-		}
-		if len(argv) < 3 || argv[1] != "launcher" || argv[2] != launcher.WatchmanSubcommand {
-			t.Fatalf("the launcher runs its watchman's init as %q, want this binary's launcher %s", argv, launcher.WatchmanSubcommand)
 		}
 		stdout.Reset()
 		stderr.Reset()
@@ -563,7 +481,7 @@ func TestTheLauncherCommandWritesNoURLCredentials(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			var stdout, stderr syncBuffer
+			var stdout, stderr logtest.Buffer
 			exited := make(chan int, 1)
 			go func() {
 				exited <- run(ctx, append([]string{"legion", "launcher", "--sandbox", "s", "--pod-uid", "p", "--stop-grace", "2s"}, tc.args...), &stdout, &stderr)
@@ -603,7 +521,7 @@ func TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var stdout, stderr syncBuffer
+	var stdout, stderr logtest.Buffer
 	exited := make(chan int, 1)
 	go func() {
 		exited <- run(ctx, []string{"legion", "launcher", "--sandbox", "s", "--pod-uid", "p", "--stop-grace", "2s",

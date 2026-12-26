@@ -4,7 +4,6 @@ go_library(
     name = "githubtest",
     srcs = [
         "ghshim.go",
-        "githubtest.go",
         "gitrepo.go",
         "lost.go",
         "world.go",
@@ -14,7 +13,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
-        "//packages/daemon/internal/testwait",
+        "//packages/envoy/githubtest",
         "//packages/envoy/programfile",
     ],
 )

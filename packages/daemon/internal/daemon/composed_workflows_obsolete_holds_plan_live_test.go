@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -157,7 +159,7 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 
 const splitLogged = 5 * time.Second
 
-func assertKeptObsoleteHoldsEntry(t *testing.T, pool *store.Pool, logs *syncBuffer, f obsoleteHoldsFixture) obsoleteHoldsEntry {
+func assertKeptObsoleteHoldsEntry(t *testing.T, pool *store.Pool, logs *logtest.Buffer, f obsoleteHoldsFixture) obsoleteHoldsEntry {
 	t.Helper()
 	now := readObsoleteHoldsEntry(t, pool, f.Issue, f.Task)
 	if lost := lostObsoleteHoldsEntry(t, pool, logs, f, now); lost != "" {
@@ -166,7 +168,7 @@ func assertKeptObsoleteHoldsEntry(t *testing.T, pool *store.Pool, logs *syncBuff
 	return now
 }
 
-func lostObsoleteHoldsEntry(t *testing.T, pool *store.Pool, logs *syncBuffer, f obsoleteHoldsFixture, now obsoleteHoldsEntry) string {
+func lostObsoleteHoldsEntry(t *testing.T, pool *store.Pool, logs *logtest.Buffer, f obsoleteHoldsFixture, now obsoleteHoldsEntry) string {
 	t.Helper()
 	at := now
 	at.Starts = f.Entry.Starts

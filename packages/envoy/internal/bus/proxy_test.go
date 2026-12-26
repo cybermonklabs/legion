@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testport"
 )
 
 type relayProxy struct {
@@ -21,7 +21,6 @@ type relayProxy struct {
 	delay     atomic.Int64
 	refuse    atomic.Bool
 	held      chan struct{}
-	reported  atomic.Int64
 	opened    chan struct{}
 	open      func()
 	done      chan struct{}
@@ -123,7 +122,6 @@ func (p *relayProxy) relay(client net.Conn) {
 }
 
 func (p *relayProxy) report() {
-	p.reported.Add(1)
 	select {
 	case p.held <- struct{}{}:
 	default:
@@ -186,26 +184,4 @@ func (p *relayProxy) close() {
 	_ = p.listener.Close()
 	close(p.done)
 	p.drop()
-}
-
-const relayGreeting = "INFO {}\r\n"
-
-func greetingServer(t *testing.T) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", net.JoinHostPort(testport.LoopbackIP().String(), "0"))
-	if err != nil {
-		t.Fatalf("greeting server listen: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			_, _ = io.WriteString(conn, relayGreeting)
-			_ = conn.Close()
-		}
-	}()
-	return listener.Addr().String()
 }

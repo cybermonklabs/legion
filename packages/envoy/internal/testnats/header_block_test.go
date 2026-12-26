@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 type storedBlock struct {
@@ -23,7 +24,7 @@ func (s storedBlock) String() string {
 }
 
 func TestPublishHeaderBlockStoresTheBlock(t *testing.T) {
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	_, uri := testnats.StartNkeyUsers(t, testnats.NkeyUser{Public: public})
 	conn := testnats.Connect(t, uri, testnats.SeedOption(t, seed))
 	t.Cleanup(conn.Close)

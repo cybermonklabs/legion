@@ -12,11 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 const (
@@ -55,7 +56,7 @@ func (h *failingLaunchHandler) generations() []uint64 {
 	return out
 }
 
-func launchUnappliedRig(t *testing.T, fails string, latest uint64, issues ...string) (*workflowRuntime, *failingLaunchHandler, *testlog.Buffer, []supervise.Claim) {
+func launchUnappliedRig(t *testing.T, fails string, latest uint64, issues ...string) (*workflowRuntime, *failingLaunchHandler, *logtest.Buffer, []supervise.Claim) {
 	t.Helper()
 	s := newSeeding(t)
 	s.openTrees("legion", issues...)
@@ -75,7 +76,7 @@ func launchUnappliedRig(t *testing.T, fails string, latest uint64, issues ...str
 		}
 		claims = append(claims, c)
 	}
-	logged := &testlog.Buffer{}
+	logged := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logged, nil))
 	alerts, err := alertline.NewRoute(t.Context(), log, "LEGION", "")
 	if err != nil {

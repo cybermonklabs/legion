@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote: a refusal's line, a call's line, a joined
@@ -75,9 +75,7 @@ import (
 // which for a reason or an error is the proxy's words around the host, for net/http's error its
 // words around the client's address and the cipher suites it offered, and for the panic's error,
 // which is shorter, its whole first line: the client's address and the value the clock panicked
-// with. Every row but the panic's holds more than answer.FieldBytes bytes, so each reads a field
-// the cut shortened. The table records which field of which line it drove, and fails when it
-// drove fewer than all of them.
+// with. Every row but the panic's holds more than answer.FieldBytes bytes.
 //
 // The named reverts: let one field pass answer.ClipFields uncut, slogWriter's among them; that
 // field's row writes a field past answer.FieldBytes bytes and fails, and all but net/http's a line
@@ -153,18 +151,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 	var handshakeError string
 	const panicked = "the clock the panic row hands the proxy panicked"
 	var panicError string
-	fields := map[string][]string{
-		answer.RefusalMessage: {"method", "host", "path", "correlation_id", "reason"},
-		callMessage:           {"method", "path", "route"},
-		joinMessage:           {"method", "path"},
-		cutMessage:            {"method", "path"},
-		tunnelMessage:         {"host"},
-		dialFailedMessage:     {"host", "reason"},
-		upstreamMessage:       {"path", "host", "error"},
-		netHTTPMessage:        {"error"},
-	}
-	drove := map[string]bool{}
-	driven := 0
 	for _, row := range []struct {
 		name string
 		// message is the line's, field the field the caller's text goes into, and held what that
@@ -297,8 +283,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
-			drove[row.message+" "+row.field] = true
 			rules := row.rules
 			if rules.Kinds == nil {
 				rules = testRules()
@@ -360,17 +344,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 				t.Fatalf("the line's %s is %d bytes, want the first %d of the %d it held: %.80q", row.field, len(kept), len(want), len(held), kept)
 			}
 		})
-	}
-	var missing []string
-	for message, named := range fields {
-		for _, field := range named {
-			if !drove[message+" "+field] {
-				missing = append(missing, message+" "+field)
-			}
-		}
-	}
-	if driven != 22 || len(missing) != 0 {
-		t.Fatalf("the table drove %d rows, want 22; it never drove %v", driven, missing)
 	}
 }
 

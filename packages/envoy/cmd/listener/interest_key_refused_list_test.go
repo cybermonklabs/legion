@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T) {
@@ -42,7 +43,7 @@ func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T
 	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1),
 		store.WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
 	if err != nil {

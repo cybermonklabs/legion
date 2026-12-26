@@ -14,6 +14,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -160,7 +162,7 @@ func settlementEnvelope(t *testing.T, id string, payload map[string]any) []byte 
 	return envelopeJSON(t, id, "github", string(text))
 }
 
-func dropConsumer(t *testing.T, logs *lockedBuffer) (context.Context, ConsumerSpec, *issueNames, *RecentKeys[string]) {
+func dropConsumer(t *testing.T, logs *logtest.Buffer) (context.Context, ConsumerSpec, *issueNames, *RecentKeys[string]) {
 	t.Helper()
 	spec := consumerSpec(logs)
 	spec.AckWait = testwait.Remaining(t)
@@ -181,7 +183,7 @@ func consumeDropped(ctx context.Context, message jetstream.Msg, spec ConsumerSpe
 
 func requireDroppedAck(t *testing.T, subject string, body []byte, deliveries int) {
 	t.Helper()
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	ctx, spec, names, refused := dropConsumer(t, logs)
 	var acks atomic.Int64
 	message := deliveredMessage{unexpectedMessage: unexpectedMessage{t: t}, subject: subject, data: body, acks: &acks}
@@ -195,7 +197,7 @@ func requireDroppedAck(t *testing.T, subject string, body []byte, deliveries int
 func TestAConsumedSettlementOfAnUnrecordedPullRequestIsKeptOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	ctx, spec, names, dropped := dropConsumer(t, logs)
 	settlement := func(generation int) map[string]any {
 		payload := settlementPayload([]record.AttemptRun{{Name: "build", ID: 1}}, nil, nil)

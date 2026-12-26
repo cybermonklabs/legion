@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 var registryClockStart = time.Date(2026, time.November, 22, 9, 0, 0, 0, time.UTC)
@@ -96,7 +97,7 @@ func TestTheMarkerCollectorWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 		interests := newHeldStopBucket(t, bus.InterestBucket)
 		defer interests.end()
 		timers := clocktest.New(registryClockStart)
-		logs := &lockedBuffer{}
+		logs := &logtest.Buffer{}
 		registry := &Registry{
 			log:    slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 			now:    timers.Now,
@@ -127,7 +128,7 @@ func TestTheRoleClaimReaperWaitsForItsScansHeldStopBeforeItEnds(t *testing.T) {
 		roles := newHeldStopBucket(t, bus.RoleClaimBucket)
 		defer roles.end()
 		timers := clocktest.New(registryClockStart)
-		logs := &lockedBuffer{}
+		logs := &logtest.Buffer{}
 		registry := &Registry{
 			roleKV: roles.kv,
 			log:    slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),

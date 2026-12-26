@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testpool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -285,7 +286,7 @@ type owedWriteRig struct {
 	store  *switchStore
 	real   supervise.Store
 	tokens map[claim.Role]claim.Token
-	logs   *syncBuffer
+	logs   *logtest.Buffer
 	write  time.Duration
 	extend func(*supervise.Deps)
 }
@@ -328,7 +329,7 @@ func (r *owedWriteRig) boot() {
 	if _, err := r.st.HoldRecordedSessions(r.ctx, owedProject, "LEGION", time.Now().UTC()); err != nil {
 		r.t.Fatalf("hold the recorded session names: %v", err)
 	}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	switcher := &switchStore{target: r.real}
 	sup := newSupervisor(r.ctx, r.st, owedProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{

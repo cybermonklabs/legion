@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func listedCopy(projects ...string) *privateProjects {
@@ -693,8 +694,8 @@ func TestASendHeldToThePrivateRuleIsRetriedWhileTheTargetsLegionEntryCannotBeRea
 			return newLegionAgentRegistry(store)
 		}},
 		{"the registry's read is refused", func(t *testing.T, _ *privateRig) *legionAgentRegistry {
-			adminSeed, adminPublic := testnats.User(t)
-			readerSeed, readerPublic := testnats.User(t)
+			adminSeed, adminPublic := testnkeys.User(t)
+			readerSeed, readerPublic := testnkeys.User(t)
 			_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 				testnats.StaticUser{NKey: adminPublic, Publish: []string{">"}, Subscribe: []string{">"}},
 				testnats.StaticUser{NKey: readerPublic, Publish: []string{"$JS.API.INFO", "$JS.API.STREAM.INFO.KV_" + bus.LegionAgentBucket}, Subscribe: []string{"_INBOX.>"}},
@@ -781,7 +782,7 @@ func privateProjectsRequests(trace string, cid uint64) int {
 
 func TestAStaticUsersCopyAsksTheServerNothing(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	server := testnats.StartNkeyGranted(t, public, ">")
 	client, err := bus.Connect([]string{server.URL}, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
@@ -817,7 +818,7 @@ func TestARefusedReadOfThePrivateProjectsIsAskedAgainOnlyAfterAMinute(t *testing
 	if privateProjectsRefusalBackoff != time.Minute {
 		t.Fatalf("privateProjectsRefusalBackoff = %s, want a minute", privateProjectsRefusalBackoff)
 	}
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	server := testnats.StartNkeyGranted(t, public, "_INBOX.>")
 	client, err := bus.Connect([]string{server.URL}, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {

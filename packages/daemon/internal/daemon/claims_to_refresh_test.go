@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -256,7 +258,7 @@ func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
 	o.pluginRelaunchable = &no
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)

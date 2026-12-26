@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -35,7 +37,7 @@ type busRig struct {
 	liveProof
 	rt     *fake.Runtime
 	built  *built
-	logs   *syncBuffer
+	logs   *logtest.Buffer
 	nextID int64
 }
 
@@ -45,7 +47,7 @@ func newBusRig(t *testing.T) *busRig {
 	proof.board.parkedListing = true
 	rt := fake.NewRuntime()
 	rt.InPod = true
-	return &busRig{liveProof: proof, rt: rt, built: &built{}, logs: &syncBuffer{}, nextID: 7000}
+	return &busRig{liveProof: proof, rt: rt, built: &built{}, logs: &logtest.Buffer{}, nextID: 7000}
 }
 
 func (r *busRig) key(n int) string {

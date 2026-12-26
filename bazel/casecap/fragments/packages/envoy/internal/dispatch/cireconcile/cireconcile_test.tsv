@@ -49,7 +49,6 @@
 ["TestAPassStampsAHeadItsWebhooksRecordedWithNoGitHubRead"]	300
 ["TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit"]	300
 ["TestAPassWhoseCallerIsAlreadyCancelledStillRecordsTheCancellation"]	300
-["TestAPassWithNoReaderListsNoCIResultsRun"]	300
 ["TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode"]	300
 ["TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp"]	300
 ["TestAProcessReadsAHeadWhoseFinishedMarkedRecordHidesANewerRunningRunInItsFirstPass"]	300

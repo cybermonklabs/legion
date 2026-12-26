@@ -19,7 +19,6 @@
 ["TestPushStepPeelsATagToItsCommit"]	300
 ["TestPushStepReadsAFailedPrepareAsIncomplete"]	300
 ["TestPushStepReadsAnEndedCheckAsAFail"]	300
-["TestPushStepRecorderRecordsExecs"]	300
 ["TestPushStepRefusesAFailingCommit"]	300
 ["TestPushStepRefusesEachFailingCommitOfAPush"]	300
 ["TestPushStepRefusesForANativeFailureRecordAKillLeft"]	300

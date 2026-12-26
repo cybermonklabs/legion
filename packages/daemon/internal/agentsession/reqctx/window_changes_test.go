@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/testport"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 func windowChangesScript(t *testing.T) []event.Event {

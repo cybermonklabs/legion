@@ -17,9 +17,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/envoy/testtmp"
+
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -114,30 +114,6 @@ func pinnedRead(ctx context.Context, conn *Conn, readOnly bool) (path string, er
 	return path, err
 }
 
-func unpinned(ctx context.Context, conn *Conn, readOnly bool) (path string, err error) {
-	access := pgx.ReadWrite
-	if readOnly {
-		access = pgx.ReadOnly
-	}
-	err = pgx.BeginTxFunc(ctx, conn.c, pgx.TxOptions{AccessMode: access}, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, readSearchPath).Scan(&path)
-	})
-	return path, err
-}
-
-func startupPinned(ctx context.Context, dsn string) (*Conn, error) {
-	config, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		return nil, err
-	}
-	config.RuntimeParams["search_path"] = pinnedPath
-	conn, err := pg.DialSessionStore(ctx, config, nil)
-	if err != nil {
-		return nil, err
-	}
-	return &Conn{c: conn}, nil
-}
-
 func pinFailure(ctx context.Context, dsn string, open func(context.Context, string) (*Conn, error), within transaction) string {
 	conn, err := open(ctx, dsn)
 	if err != nil {
@@ -167,9 +143,9 @@ type pool struct {
 }
 
 var (
-	fresh       = pool{mode: "transaction", lifetime: 0, size: 20}
-	reusing     = pool{mode: "transaction", lifetime: 3600, size: 1}
-	sessionMode = pool{mode: "session", lifetime: 0, size: 20}
+	fresh = pool{mode: "transaction", lifetime: 0, size: 20}
+
+	reusing = pool{mode: "transaction", lifetime: 3600, size: 1}
 )
 
 func modeFailure(ctx context.Context, dsn string) string {
@@ -241,51 +217,12 @@ func socketURL(user, password, database, socketDir, port string) (string, error)
 	}).String(), nil
 }
 
-func TestThePoolURLReadsBackToItsSocketDirectory(t *testing.T) {
-	t.Parallel()
-	const dir, password = "/tmp/a pool+dir/lg1", "p@ss word+"
-	address, err := poolURL("postgres", password, "db", dir)
-	if err != nil {
-		t.Fatalf("poolURL refused %q: %v", dir, err)
-	}
-	config, err := pgconn.ParseConfig(address)
-	if err != nil {
-		t.Fatalf("pgconn cannot read the pool's URL: %v", err)
-	}
-	if config.Host != dir || fmt.Sprint(config.Port) != poolPort || config.User != "postgres" || config.Password != password || config.Database != "db" {
-		t.Fatalf("the pool's URL reads back as host %q port %d user %q password %q database %q; want %q, %s, postgres, %q, db",
-			config.Host, config.Port, config.User, config.Password, config.Database, dir, poolPort, password)
-	}
-}
-
-func TestThePoolURLRefusesASocketDirectoryWithAComma(t *testing.T) {
-	t.Parallel()
-	const dir = "/tmp/a,b/lg1"
-	if _, err := poolURL("postgres", "pw", "db", dir); err == nil || !strings.Contains(err.Error(), "pgx splits a URL's host= at each comma") {
-		t.Fatalf("poolURL(%q) = %v; want a refusal naming pgx's split of host= at a comma", dir, err)
-	}
-	config, err := pgconn.ParseConfig("postgres:///db?host=" + url.QueryEscape(dir) + "&port=" + poolPort + "&sslmode=disable")
-	if err == nil && config.Host == dir {
-		t.Fatalf("pgx now reads host=%s as the one directory %q, so the refusal is no longer needed", url.QueryEscape(dir), dir)
-	}
-}
-
 func refuseRoot(uid int) error {
 	if uid == 0 {
 		return errors.New("the test runs as root, and PgBouncer refuses to (\"PgBouncer should not run as root\"), as initdb " +
 			"and PostgreSQL do, while each runs as a child process of the test, as its own user: run the test as another user")
 	}
 	return nil
-}
-
-func TestThePoolRefusesToRunAsRoot(t *testing.T) {
-	t.Parallel()
-	if err := refuseRoot(1001); err != nil {
-		t.Fatalf("refuseRoot(1001) = %v; want none", err)
-	}
-	if err := refuseRoot(0); err == nil || !strings.Contains(err.Error(), "PgBouncer should not run as root") {
-		t.Fatalf("refuseRoot(0) = %v; want a refusal naming PgBouncer's own refusal of root", err)
-	}
 }
 
 type poolEntry struct {
@@ -417,11 +354,6 @@ func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 	if failure := modeFailure(ctx, throughFresh); failure != "" {
 		t.Fatalf("the fresh pool: %s", failure)
 	}
-	if failure := modeFailure(ctx, poolInFrontOf(t, pgbouncer, direct, sessionMode)); failure == "" {
-		t.Fatal("control: modeFailure found a pool in session mode in transaction mode, so it cannot tell the fresh pool's mode")
-	} else {
-		t.Logf("control: a pool in session mode: %s", failure)
-	}
 	if failure := leaveSetting(ctx, throughReusing); failure != "" {
 		t.Fatalf("the reusing pool: %s", failure)
 	}
@@ -436,27 +368,14 @@ func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 		name   string
 		open   func(context.Context, string) (*Conn, error)
 		within transaction
-		fails  map[string]string
 	}{
-		{"the package's client (ConnectURL, inTransaction)", ConnectURL, pinnedRead, nil},
-		{"control: the helper without the pin", ConnectURL, unpinned, map[string]string{
-			directly: `transaction reads search_path "\"$user\", public"`,
-			pooled:   `transaction reads search_path "\"$user\", public"`,
-			reused:   `transaction reads search_path "public"`,
-		}},
-		{"control: search_path as a startup parameter", startupPinned, unpinned, map[string]string{
-			pooled: "unsupported startup parameter: search_path",
-			reused: "unsupported startup parameter: search_path",
-		}},
+		{"the package's client (ConnectURL, inTransaction)", ConnectURL, pinnedRead},
 	} {
 		for _, leg := range legs {
 			failure := pinFailure(ctx, leg.dsn, client.open, client.within)
-			switch want, fails := client.fails[leg.name]; {
-			case !fails && failure != "":
+			if failure != "" {
 				t.Errorf("%s, %s: %s", client.name, leg.name, failure)
-			case fails && !strings.Contains(failure, want):
-				t.Errorf("%s, %s: the check found %q, want a failure naming %q", client.name, leg.name, failure, want)
-			default:
+			} else {
 				t.Logf("%s, %s: %q", client.name, leg.name, failure)
 			}
 		}

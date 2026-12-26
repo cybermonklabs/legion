@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -19,7 +21,7 @@ func TestAPaneActBoundsWhatItHandsAPlainLogger(t *testing.T) {
 
 	t.Run("the act's log lines", func(t *testing.T) {
 		t.Parallel()
-		var logs syncBuffer
+		var logs logtest.Buffer
 		plain := jsonLogger(&logs)
 		written := paneuser.LinesRelayed + over
 
@@ -49,7 +51,7 @@ func TestAPaneActBoundsWhatItHandsAPlainLogger(t *testing.T) {
 
 	t.Run("the fix-up's clones and entries", func(t *testing.T) {
 		t.Parallel()
-		var logs syncBuffer
+		var logs logtest.Buffer
 		plain := jsonLogger(&logs)
 		root := workspace.CloneRoot(t.TempDir())
 		long := strings.Repeat("x", paneuser.LineKept)

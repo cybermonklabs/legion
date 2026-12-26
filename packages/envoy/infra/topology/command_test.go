@@ -25,10 +25,11 @@ import (
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -70,8 +71,8 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 		IssuerSeed:  keys.IssuerSeed + "\n",
 		XKeySeed:    keys.XKeySeed + "\n",
 	}).WriteSeeds(keysDir))
-	adminSeed, adminKey := testnats.User(t)
-	seed, public := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
+	seed, public := testnkeys.User(t)
 	grant := natsgrant.Topology()
 	startCluster := testnats.LargeFileStoreLimit.StartClusterWithCallout
 	if runtime.GOOS == "linux" {
@@ -567,7 +568,7 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 			require.Contains(t, stderr.String(), text)
 		}
 	}
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, args := range [][]string{{seed}, {"apply", "--" + seed}, {"check", "--admit-wait", seed}, {"apply", seed}} {
 		var stdout, stderr bytes.Buffer
 		require.Equal(t, 2, command.Command(context.Background(), args, &stdout, &stderr))

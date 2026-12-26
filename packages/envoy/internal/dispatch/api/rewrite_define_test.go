@@ -36,9 +36,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const (
@@ -278,7 +278,6 @@ type rewriteRigOptions struct {
 	timeout     time.Duration
 	rules       []modeltest.Rule
 	served      string
-	defineBound time.Duration
 	logger      *slog.Logger
 	buildCommit string
 	kind        agentloop.Kind
@@ -318,7 +317,7 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle, relay: true,
-		defineBound: options.defineBound, logger: options.logger, buildCommit: options.buildCommit,
+		logger: options.logger, buildCommit: options.buildCommit,
 		testHooks: options.testHooks,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
@@ -587,7 +586,7 @@ func (rig *rewriteRig) runRow(id string) rewriteRun {
 	return row
 }
 
-func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]string {
+func awaitRunRecord(t *testing.T, logged *logtest.Buffer, run string) map[string]string {
 	t.Helper()
 	return testwait.Until(t, "the model aid run record "+run, func() (map[string]string, bool) {
 		found := runRecordOf(t, logged, run)
@@ -595,7 +594,7 @@ func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]stri
 	})
 }
 
-func runRecordOf(t *testing.T, logged *logBuffer, run string) map[string]string {
+func runRecordOf(t *testing.T, logged *logtest.Buffer, run string) map[string]string {
 	t.Helper()
 	for _, record := range runRecords(t, logged, "") {
 		if record["run"] == run {
@@ -2728,25 +2727,22 @@ func TestAKeyedDefineWhoseInsertFailsNeverCallsTheModel(t *testing.T) {
 // clock, while the database still holds the write: the keyed request answers 500 once the clock
 // reaches the bound, far short of the keyed layer's own (contracts.IdempotencyRunLimit, ten
 // minutes), and the definition and its Define use never commit, once the hold has ended too. The
-// bound is DefineBound, or the shorter one a test process sets (Deps.DefineBound,
-// DISPATCH_TEST_DEFINE_BOUND), and the Define is armed at the one in force. The server runs on a
-// fake clock the test moves to the bound. A trigger on definitions makes each insert wait for an
-// advisory lock the test holds and nothing else takes, so the backend that waits behind the
-// test's lock is the Define's insert, and the test lets it go only after the answer.
+// server runs on a fake clock the test moves to the bound. A trigger on definitions makes each
+// insert wait for an advisory lock the test holds and nothing else takes, so the backend that
+// waits behind the test's lock is the Define's insert, and the test lets it go only after the
+// answer.
 func TestADefinitionHandlerBoundsDatabaseWait(t *testing.T) {
 	t.Parallel()
 	for _, limit := range []struct {
 		name string
-		set  time.Duration
 		want time.Duration
 	}{
 		{name: "its own bound", want: DefineBound},
-		{name: "a test process's shorter bound", set: 10 * time.Second, want: 10 * time.Second},
 	} {
 		t.Run(limit.name, func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(fakeClockEpoch)
-			rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: fake, defineBound: limit.set})
+			rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: fake})
 			askID := rig.ask(rewriteQuestion + " The store holds it.")
 			ctx := context.Background()
 			if _, err := rig.database.Pool.Exec(ctx, `
@@ -3308,7 +3304,7 @@ func TestADefineUseIsRecordedOnItsDay(t *testing.T) {
 
 var runRecordPattern = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*"|\S*)`)
 
-func runRecords(t *testing.T, logged *logBuffer, aid string) []map[string]string {
+func runRecords(t *testing.T, logged *logtest.Buffer, aid string) []map[string]string {
 	t.Helper()
 	var records []map[string]string
 	for line := range strings.Lines(logged.String()) {

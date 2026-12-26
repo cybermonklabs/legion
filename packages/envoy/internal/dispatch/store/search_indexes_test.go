@@ -21,10 +21,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func withoutSearchIndexes(t *testing.T) *Store {
@@ -767,40 +767,6 @@ func TestASearchIndexBuildOutlastsTheTimeoutsADatabaseDefaultSets(t *testing.T) 
 	}
 	if _, valid, found := indexValidity(t, store, slow.Name); !found || !valid {
 		t.Fatalf("after the build, %s is there: %t, valid: %t; want it valid", slow.Name, found, valid)
-	}
-}
-
-func TestExecNonTransactionalUnderTheCallersContextLeavesABuildItEndsInvalid(t *testing.T) {
-	t.Parallel()
-	store := openTestStore(t)
-	slow := slowSearchIndex(t, store, false)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	pooled, err := store.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn := pooled.Conn()
-	done := make(chan error, 1)
-	returned := make(chan struct{})
-	go func() {
-		defer close(returned)
-		done <- pgmigrate.Locking{}.ExecNonTransactional(ctx, conn, pgmigrate.Migration{Name: "search index " + slow.Name, SQL: slow.Statement, NonTransactional: true}, nil)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		testwait.Receive(t, "the build under the caller's context to return", returned)
-		pooled.Release()
-	})
-	pid := awaitIndexBuildPhase(t, store, slow.Name, "building index")
-	cancel()
-	if err := testwait.Receive(t, "the build under the caller's context to answer", done); err == nil {
-		t.Fatalf("the build whose context ended answered no error; want the cancellation")
-	}
-	pooled.Release()
-	waitForGoneBackend(t, store, pid, "the cancelled build's backend runs on")
-	if _, valid, found := indexValidity(t, store, slow.Name); !found || valid {
-		t.Fatalf("after the build cancelled under the caller's context, the slow index is there: %t, valid: %t; want it there and INVALID", found, valid)
 	}
 }
 

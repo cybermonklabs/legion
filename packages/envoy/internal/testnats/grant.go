@@ -11,16 +11,10 @@ import (
 
 const MachinePlaceholder = "__MACHINE_ID__"
 
-const (
-	ListenerGrantFixture = "listener-permissions.json"
-	HostGrantFixture     = "host-permissions.json"
-)
+const ListenerGrantFixture = "listener-permissions.json"
 
 //go:embed testdata/listener-permissions.json
 var listenerGrantFixture []byte
-
-//go:embed testdata/host-permissions.json
-var hostGrantFixture []byte
 
 type Grant struct {
 	Publish   GrantRules `json:"publish"`
@@ -35,11 +29,6 @@ type GrantRules struct {
 func ListenerGrant(t testing.TB, machineID string) Grant {
 	t.Helper()
 	return fixtureGrant(t, ListenerGrantFixture, listenerGrantFixture, machineID)
-}
-
-func HostGrant(t testing.TB, machineID string) Grant {
-	t.Helper()
-	return fixtureGrant(t, HostGrantFixture, hostGrantFixture, machineID)
 }
 
 func fixtureGrant(t testing.TB, name string, data []byte, machineID string) Grant {

@@ -10,17 +10,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTheBucketDownloadClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	t.Parallel()
-	var stderr testlog.Buffer
+	var stderr logtest.Buffer
 	dir := t.TempDir()
 	curl := filepath.Join(dir, "no-curl")
 	var (

@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -46,7 +46,7 @@ func (p *deadlinePassingOnTopic) PublishAsync(item contracts.Envelope) <-chan er
 
 func TestAFallbackPassRecordsACopyWhoseAnswerOutlastedTheHoldsDeadline(t *testing.T) {
 	const sessionTopic = "notifications.agent.s1"
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	ctx := poolguard.WithTransactionTracking(context.Background())
@@ -99,7 +99,7 @@ func TestAFallbackPassWhoseHoldAnotherProcessTookRecordsNothing(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged lockedBuffer
+			var logged logtest.Buffer
 			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 			ctx := poolguard.WithTransactionTracking(context.Background())
@@ -138,7 +138,7 @@ func TestAFallbackPassWhoseHoldAnotherProcessTookRecordsNothing(t *testing.T) {
 
 func TestAFallbackPassWhoseHoldAnotherProcessTookBeforeItsClaimRecordsNothing(t *testing.T) {
 	const sessionTopic = "notifications.agent.s1"
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	ctx := poolguard.WithTransactionTracking(context.Background())
@@ -177,7 +177,7 @@ func (resumedPastTheDeadline) Deadline() time.Time { return passedDeadline }
 
 func TestAFallbackPassResumedPastItsHoldsDeadlineClaimsNothing(t *testing.T) {
 	const sessionTopic = "notifications.agent.s1"
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	ctx := poolguard.WithTransactionTracking(context.Background())
@@ -222,7 +222,7 @@ func TestAFallbackPassResumedPastItsHoldsDeadlineClaimsNothing(t *testing.T) {
 
 func TestAFallbackPassWhoseHoldLapsedBeforeItsClaimRecordsNothingBesideItsNextHolder(t *testing.T) {
 	const sessionTopic = "notifications.agent.s1"
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	ctx := poolguard.WithTransactionTracking(context.Background())

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const (
@@ -469,7 +470,7 @@ func TestARacedKeyedWakeStoresTheWinningEnvelopeOnTheProjectSubject(t *testing.T
 	first.client, first.clock = held, attemptClock
 	second.client = setupPublishTestClient(t)
 	second.now = func() time.Time { return at.Add(time.Second) }
-	secondLogs := &lockedBuffer{}
+	secondLogs := &logtest.Buffer{}
 	second.logger = logging.NewWithWriter("second-listener", secondLogs)
 	waiting := []keptLaneWait{{lane: keptLane{role: role}, from: 1}}
 
@@ -622,7 +623,7 @@ func TestTheListenerReadyReportStaysOnTheSharedSubjectAcrossARestart(t *testing.
 	for start := 1; start <= 2; start++ {
 		client := setupPublishTestClient(t)
 		ctx, stop := context.WithCancel(t.Context())
-		logs := &lockedBuffer{}
+		logs := &logtest.Buffer{}
 		startListenerReadyReports(ctx, client, logging.NewWithWriter("test", logs), time.Hour)
 		testwait.Until(t, fmt.Sprintf("start %d's listener_ready report to complete", start), func() (string, bool) {
 			shown := logs.String()

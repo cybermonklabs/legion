@@ -18,11 +18,12 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/sjawhar/envoy/testnkeys"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -84,7 +85,7 @@ func daemonGrantTokenFile(t *testing.T) string {
 	return path
 }
 
-func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project string) string {
+func daemonGrantRefusals(logs *logtest.Buffer, hub *testnatscallout.Hub, project string) string {
 	earlierDelete := func(line string) bool {
 		return slices.ContainsFunc(previousConsumerNames(project), func(name string) bool {
 			return strings.Contains(line, consumerDeleteSubject(name))
@@ -138,7 +139,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		t.Fatalf("create the notification stream as the hub's admin: %v", err)
 	}
 	file := daemonGrantTokenFile(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	pool := migratedPool(t)
 	refusals := func() string { return daemonGrantRefusals(logs, hub, spec.Project) }

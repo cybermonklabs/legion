@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
@@ -16,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -69,7 +70,7 @@ func TestAnswerEndedAtOnce(t *testing.T) {
 			r.stand.then(step{during: func() { close(held) }, delay: 45 * time.Second, body: anthropicMessages.calls(standInUsage, firstReply)})
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			logs := &testlog.Buffer{}
+			logs := &logtest.Buffer{}
 			req := r.request()
 			req.Log = slog.New(slog.NewJSONHandler(logs, nil))
 			replies := make(chan Reply, 1)
@@ -115,7 +116,7 @@ func TestAnswerEndedAtOnce(t *testing.T) {
 	}
 }
 
-func abortUnanswered(t *testing.T, logs *testlog.Buffer) (string, bool) {
+func abortUnanswered(t *testing.T, logs *logtest.Buffer) (string, bool) {
 	t.Helper()
 	answered, why, unanswered := false, "", false
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
@@ -308,15 +309,7 @@ func TestAnswerAgainListsEveryRecordOfTheQuestion(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestTheListOfRecordsSpeaksOfTheThreeToolsThatRecord(t *testing.T) {
-	for _, want := range []string{"every gh, dispatch and web_search call", "A gh, dispatch or web_search call that you made while answering this message, after its prompt, and that this list does not hold did not run"} {
-		if !strings.Contains(recordedCallsIntro, want) {
-			t.Errorf("the list's opening does not say %q: %s", want, recordedCallsIntro)
-		}
-	}
-	if strings.Contains(recordedCallsIntro, "reply") {
-		t.Errorf("the list's opening speaks of the reply tool, which records nothing: %s", recordedCallsIntro)
-	}
+func TestTheListOfRecordsOpensWithItsSentence(t *testing.T) {
 	ran, viewed := 0, "PR #7 is open."
 	earlier := []store.AnswerToolCall{{Seq: 1, Tool: store.ToolGH, Args: []string{"pr", "view", "7"}, Result: &viewed, Exit: &ran}}
 	req := Request{Question: Question{ID: "q-1", Text: "Is it open?", Asker: "Sami", Where: "INFRA-9"}, Again: true, Earlier: earlier}

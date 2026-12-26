@@ -106,10 +106,6 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--admin-dir <dir>] [--microvm] --status-fd <n> -- <shim argv…>"
 
 func newRoleInitCommand(stdout, stderr io.Writer) *cobra.Command {
-	return newRoleInitCommandRunning(stdout, stderr, launcher.RoleInit)
-}
-
-func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.Context, launcher.RoleInitConfig) error) *cobra.Command {
 	own := redact.Writer(stderr)
 	cmd := &cobra.Command{
 		Use:    strings.TrimPrefix(roleInitUsage, "usage: legion launcher "),
@@ -135,7 +131,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 			fmt.Fprintln(own, roleInitUsage)
 			return launcher.RoleInitSetupFailedExit
 		}
-		if err := roleInit(ctx, launcher.RoleInitConfig{
+		if err := launcher.RoleInit(ctx, launcher.RoleInitConfig{
 			RoleCover: cover(), Role: *role, Generation: *generation, StatusFD: *statusFD,
 			Argv: argv, MicroVM: *microVM, Stdout: stdout, Stderr: stderr,
 		}); err != nil {

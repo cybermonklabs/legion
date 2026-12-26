@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/envoy/githubtest"
 )
 
 var (

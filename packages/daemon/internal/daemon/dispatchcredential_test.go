@@ -21,13 +21,13 @@ import (
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -204,7 +204,7 @@ func TestAPermanentBrokerRefusalRefusesTheBoot(t *testing.T) {
 			return mintsTheDaemonsToken(n)
 		})
 		dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
-		var logged testlog.Buffer
+		var logged logtest.Buffer
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		transport, err := settledDispatch(ctx, brokerConfig(dispatchServer.URL), getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewTextHandler(&logged, nil)))
@@ -449,7 +449,7 @@ func TestTheBootLogNamesTheDispatchCredential(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var logged testlog.Buffer
+			var logged logtest.Buffer
 			if _, err := settledDispatch(t.Context(), tc.cfg, getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewJSONHandler(&logged, nil))); err != nil {
 				t.Fatalf("dispatchCredential: %v", err)
 			}

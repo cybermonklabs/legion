@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -25,7 +27,7 @@ func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
 	runningArchitect(t, pool, records, sup, root)
 	clock := &waveClock{now: wakeOrigin}
 	pacing := testCatchUpPacing(t, pool, wakepace.New(testWakeRate, testWakeBurst, nil), clock)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	pacing.log, pacing.retry = slog.New(slog.NewJSONHandler(logs, nil)), testWriteRetry
 	var wokenMu sync.Mutex
 	var woken []string

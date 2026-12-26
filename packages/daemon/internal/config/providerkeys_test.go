@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 const stubSecrets = `#!/bin/sh
@@ -455,7 +455,7 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 				stateDir := filepath.Join(t.TempDir(), "state")
 				providerDir := ProviderEnvDir(stateDir)
 				second := tc.entry(t, run.env, environ, providerDir)
-				var logged testlog.Buffer
+				var logged logtest.Buffer
 				_, err := MaterializeProviderKeys([]ProviderKey{{Env: "FILE_ENV", File: keyFile}, second}, stateDir, environ, paneuser.Modes{}, slog.New(slog.NewTextHandler(&logged, nil)))
 
 				shown := strings.NewReplacer("{entry}", run.entry, "{name}", run.name)

@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -82,8 +82,6 @@ func (p *refusingPublisher) snapshot() (map[string]int, []string) {
 	return attempts, topicsOf(p.items)
 }
 
-type lockedBuffer = logtest.Buffer
-
 type refusedRow struct {
 	destinations []string
 	refused      map[string]string
@@ -112,7 +110,7 @@ func readRefusedRow(t *testing.T, database *store.Store, eventID int64) refusedR
 	return row
 }
 
-func loggedLines(logged *lockedBuffer, level, msg string, attrs ...string) int {
+func loggedLines(logged *logtest.Buffer, level, msg string, attrs ...string) int {
 	count := 0
 	for _, line := range strings.Split(logged.String(), "\n") {
 		if !strings.Contains(line, "level="+level) || !strings.Contains(line, fmt.Sprintf("msg=%q", msg)) {
@@ -151,7 +149,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 	}
 
 	t.Run("a destination refused twice is recorded refused and the event is finished", func(t *testing.T) {
-		var logged lockedBuffer
+		var logged logtest.Buffer
 		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		database := storetest.Open(t)
 		broker := events.NewBroker()
@@ -253,7 +251,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 	})
 
 	t.Run("a full stream is retried", func(t *testing.T) {
-		var logged lockedBuffer
+		var logged logtest.Buffer
 		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		database := storetest.Open(t)
 		broker := events.NewBroker()
@@ -296,7 +294,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 
 	t.Run("a refused fallback copy is settled unpublished and not claimed again", func(t *testing.T) {
 		const sessionTopic = "notifications.agent.s1"
-		var logged lockedBuffer
+		var logged logtest.Buffer
 		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		ctx := poolguard.WithTransactionTracking(context.Background())
 		database := storetest.Open(t)
@@ -386,7 +384,7 @@ func (p *standInRecorder) sent(eventID, topic string) (contracts.Envelope, []con
 
 func TestAStandInIsAlwaysMade(t *testing.T) {
 	topics := []string{"notifications.dispatch.issue.T-1.issue.updated", "notifications.dispatch.issue.TT.T-1.issue.updated"}
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	database := storetest.Open(t)
 	broker := events.NewBroker()

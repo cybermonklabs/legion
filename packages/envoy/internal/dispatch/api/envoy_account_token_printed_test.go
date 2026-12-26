@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestAPastedAccountTokenPrintsInNeitherTheAnswerNorTheLog(t *testing.T) {

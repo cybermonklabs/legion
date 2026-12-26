@@ -14,9 +14,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -146,7 +146,7 @@ func rowOf(route string, r *http.Request) (string, string) {
 	return "", route + " " + r.URL.Path
 }
 
-func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
+func TestAResultsReadAsksAColdGrantOnce(t *testing.T) {
 	t.Parallel()
 	fixture := newKeyedFixture(t, true)
 	fixture.coldGrant(t)

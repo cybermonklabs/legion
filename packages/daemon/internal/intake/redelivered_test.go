@@ -31,20 +31,21 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -89,7 +90,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	testbuild.ProvisionFixtureBuckets(t, natsURL)
 	listener := startListener(t, binaries.listener, natsURL)
 
-	logs := &warnings{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	repository := ghrepo.MustParse(redeliveredRepo)
 	records := record.NewStore()
@@ -305,10 +306,8 @@ func builtEnvoyBinaries(t *testing.T) envoyBinaries {
 
 type listenerProcess struct {
 	port   int
-	output *processOutput
+	output *logtest.Buffer
 }
-
-type processOutput = testlog.Buffer
 
 func (l *listenerProcess) line(t *testing.T, text string) string {
 	t.Helper()
@@ -345,7 +344,7 @@ func startListener(t *testing.T, binary, natsURL string) *listenerProcess {
 		"ENVOY_REVIEWER_APP_ID=1",
 	}
 	cmd.ExtraFiles = []*os.File{socket}
-	output := &processOutput{}
+	output := &logtest.Buffer{}
 	cmd.Stdout, cmd.Stderr = output, output
 	err = cmd.Start()
 	_ = socket.Close()

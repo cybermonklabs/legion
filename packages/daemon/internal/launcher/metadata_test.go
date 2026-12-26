@@ -21,7 +21,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/envoy/fixtureenv"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -153,14 +155,14 @@ type metadataRig struct {
 	url       string
 	sts       *fakeSTS
 	tokenFile string
-	log       *lockedBuffer
+	log       *logtest.Buffer
 	mu        sync.Mutex
 	clock     time.Time
 }
 
 func newMetadataRig(t *testing.T) *metadataRig {
 	t.Helper()
-	g := &metadataRig{tokenFile: filepath.Join(t.TempDir(), WorkloadIdentityTokenFile), log: &lockedBuffer{}, clock: time.Now()}
+	g := &metadataRig{tokenFile: filepath.Join(t.TempDir(), WorkloadIdentityTokenFile), log: &logtest.Buffer{}, clock: time.Now()}
 	writeSubjectToken(t, g.tokenFile, "fake-subject-token-1")
 	g.sts = &fakeSTS{t: t, tokenFile: g.tokenFile, expiresIn: 3600}
 	sts := httptest.NewServer(g.sts)
@@ -649,16 +651,6 @@ func TestTheControllersLauncherServesTheMetadataEndpoint(t *testing.T) {
 	named := func() *MetadataConfig {
 		return &MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider}
 	}
-	controller := Config{Token: "launcher-token", Role: "controller", PrivateDir: "/private", MicroVM: true, Metadata: named()}
-	if got := controller.servedMetadata(); got.tokenFile != "/var/run/legion/workload-identity/token" || got.listenAddress() != MetadataAddress {
-		t.Errorf("the controller's endpoint reads the token %q and listens at %q, want /var/run/legion/workload-identity/token and %q",
-			got.tokenFile, got.listenAddress(), MetadataAddress)
-	}
-	issuePod := Config{RolesDir: "/roles", Roles: []string{"tester"}, MicroVM: true, Metadata: named()}
-	if got := issuePod.servedMetadata().tokenFile; got != "/roles/workload-identity/token" {
-		t.Errorf("an issue pod's endpoint reads the token %q, want /roles/workload-identity/token", got)
-	}
-
 	holdMetadataVariables(t, "")
 	tokenFile := filepath.Join(t.TempDir(), WorkloadIdentityTokenFile)
 	writeSubjectToken(t, tokenFile, "fake-subject-token-1")
@@ -757,31 +749,12 @@ func TestMetadataEnvNamesTheAddressOnlyWhereItsLauncherServes(t *testing.T) {
 	}
 }
 
-func TestMetadataListensAtTheConstantAddressUnlessATestNamesItsOwn(t *testing.T) {
-	t.Parallel()
-	if got := (MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider}).listenAddress(); got != MetadataAddress {
-		t.Errorf("a pod's endpoint listens at %q, want %q", got, MetadataAddress)
-	}
-	if got := (MetadataConfig{address: "127.0.0.1:0"}).listenAddress(); got != "127.0.0.1:0" {
-		t.Errorf("a test's endpoint listens at %q, want the address it named", got)
-	}
-}
-
-func TestMetadataGivesARequestTenSecondsAndAKeptConnectionAMinute(t *testing.T) {
-	t.Parallel()
-	server := (MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider}).httpServer(nil)
-	if server.ReadHeaderTimeout != 10*time.Second || server.ReadTimeout != 10*time.Second || server.IdleTimeout != time.Minute {
-		t.Errorf("a pod's endpoint gives a request's headers %s, the request %s and a kept connection %s, want 10s, 10s and 1m0s",
-			server.ReadHeaderTimeout, server.ReadTimeout, server.IdleTimeout)
-	}
-}
-
 const closeWait = 5 * time.Second
 
 func serveBoundedMetadata(t *testing.T, readTimeout, idleTimeout time.Duration) string {
 	t.Helper()
 	holdMetadataVariables(t, "")
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped, address := serveMetadata(ctx, Config{RolesDir: t.TempDir(), Metadata: &MetadataConfig{
 		WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider,

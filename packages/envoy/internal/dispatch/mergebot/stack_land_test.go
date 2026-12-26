@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 type stackWrites struct {
@@ -225,14 +225,6 @@ func TestMergeBotStackLandsSquashed(t *testing.T) {
 	landStack(t, r, g)
 	if method := oneBody(t, h)["merge_method"]; method != "squash" || !landed(t, r) {
 		t.Fatalf("merge_method %v; staging=%+v failure=%q", method, r.first(t), landingFailure(t, r))
-	}
-}
-
-func TestMergeBotStackLandsPinnedToTheTopLayersTestedHead(t *testing.T) {
-	r, g, h := newStackLandRig(t)
-	landStack(t, r, g)
-	if sha := oneBody(t, h)["sha"]; sha != "head-3" || !landed(t, r) {
-		t.Fatalf("sha %v, want head-3; staging=%+v failure=%q", sha, r.first(t), landingFailure(t, r))
 	}
 }
 

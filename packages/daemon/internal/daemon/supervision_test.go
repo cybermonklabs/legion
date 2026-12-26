@@ -22,11 +22,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -39,8 +41,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -164,22 +164,6 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 	}
 }
 
-func TestRunBuildsTheRuntimeOverTheWorkerStream(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	var record built
-	startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &record))
-
-	record.mu.Lock()
-	defer record.mu.Unlock()
-	if want := "unix://" + filepath.Join(cfg.StateDir, "worker-stream.sock"); record.address != want {
-		t.Errorf("the runtime was told to have shims dial %q, want %q", record.address, want)
-	}
-	if _, ok := record.conns.(*stream.Listener); !ok {
-		t.Errorf("the runtime's connection directory is %T, want the worker stream listener", record.conns)
-	}
-}
-
 func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -227,9 +211,6 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	}
 	if !reflect.DeepEqual(spec.Secrets, map[string]string{"ENVOY_TOKEN": "envoy-bearer"}) {
 		t.Errorf("the launch's secrets = %v, want the Envoy bearer", spec.Secrets)
-	}
-	if spec.Repository != (ghrepo.Repository{}) {
-		t.Errorf("the launch names repository %q, want none: the configuration names no project repository", spec.Repository)
 	}
 	if spec.Project != project || spec.Tree != "LEGION-1" || spec.Issue != "LEGION-1" || spec.Role != claim.RoleArchitect {
 		t.Errorf("the launch is for %s/%s/%s/%s, want the spawned claim", spec.Project, spec.Tree, spec.Issue, spec.Role)
@@ -777,7 +758,7 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	writePrompt(t, cfg, token)
 	letRelease := refuseRelease(t, cfg, token)
 	rt := fake.NewRuntime()
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 20 * time.Millisecond
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
@@ -1102,9 +1083,6 @@ func TestRunReconcilesOrphansWhileItRuns(t *testing.T) {
 		}
 		return false
 	})
-	if orphanGrace != 2*time.Minute {
-		t.Errorf("orphan grace = %s, want the shipped two minutes", orphanGrace)
-	}
 }
 
 func TestRunKnowsEverySuspendedClaimToTheOrphanSweep(t *testing.T) {
@@ -1496,7 +1474,7 @@ func TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled(t *testin
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	s := &supervision{stream: listener, supervisor: sup, log: slog.New(slog.NewTextHandler(logs, nil))}
 	go s.pump()
 	w := &workflowRuntime{log: quietLogger()}

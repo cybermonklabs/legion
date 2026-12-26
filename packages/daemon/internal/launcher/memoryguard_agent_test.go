@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -266,7 +267,7 @@ const (
 	agentReviewerCommand
 )
 
-func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]*roleConn, *lockedBuffer) {
+func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]*roleConn, *logtest.Buffer) {
 	t.Helper()
 	exe := launcherExe(t)
 	launcher := os.Getpid()
@@ -285,7 +286,7 @@ func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]
 	rig := useGuardPod(t, pod, nil)
 	cfg, tokens := issueRolesConfig(t, false, "tester", "reviewer")
 	listener := listenForLauncher(t, tokens...)
-	stderr := &lockedBuffer{}
+	stderr := &logtest.Buffer{}
 	cfg.Connect, cfg.PodUID, cfg.Stdout, cfg.Stderr, cfg.StopGrace = "tcp://"+listener.Addr().String(), "pod-1", stderr, stderr, 2*time.Second
 	cfg = launcherFor(t, cfg)
 	pids := &pidGuard{}

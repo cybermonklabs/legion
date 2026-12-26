@@ -12,6 +12,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -29,7 +31,7 @@ const notRecordedReason = "not in the pod's record"
 
 const leavesOutMessage = "sandbox runtime: the pod this launch keeps cannot be shown to hold these settings overlays, so its role starts without them until the pod is replaced"
 
-func leftOutLines(logs *lockedLog) []string {
+func leftOutLines(logs *logtest.Buffer) []string {
 	return linesHolding(logs.String(), leavesOutMessage)
 }
 
@@ -183,7 +185,7 @@ func TestAKeptPodsRoleIsToldNoEntryThePodLacks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t, nil, withOptions(directory(builtEntry)))
 			loc := g.spawn(workerSpec(t))
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			r2 := restartedOver(t, g, loc, func(o *Options) {
 				directory(builtEntry, tc.added)(o)
 				o.Log = slogTo(logs)
@@ -502,7 +504,7 @@ func TestALaunchLogsEachEntryItLeavesOutOnce(t *testing.T) {
 		o.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {testerOverlay}}
 		o.ExperimentVariants = declared[:2]
 	}
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withOptions(built))
 	spec := workerSpec(t)
 	spec.Variants = []runtime.Variant{declared[0]}

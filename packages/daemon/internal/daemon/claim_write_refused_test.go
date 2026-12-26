@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -245,7 +247,7 @@ func TestARealConstraintRefusalOfAnEndLeavesTheClaimAndItsProcessAsStored(t *tes
 		t.Fatalf("record the claim's enrollment: %v", err)
 	}
 
-	workflowLog := &syncBuffer{}
+	workflowLog := &logtest.Buffer{}
 	w := refusalWorkflow(rig.pool, slog.New(slog.NewJSONHandler(workflowLog, nil)))
 	broker := &recordingEnroller{}
 	clock := &heldClock{}

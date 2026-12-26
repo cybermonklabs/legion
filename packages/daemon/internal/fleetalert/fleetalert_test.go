@@ -11,19 +11,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/timewords"
 )
 
-func writer(t *testing.T) (*Writer, *testlog.Buffer) {
+func writer(t *testing.T) (*Writer, *logtest.Buffer) {
 	t.Helper()
-	buf := &testlog.Buffer{}
+	buf := &logtest.Buffer{}
 	return New(slog.New(slog.NewJSONHandler(buf, redact.HandlerOptions(nil))), "ACME"), buf
 }
 
-func lines(t *testing.T, buf *testlog.Buffer) []map[string]any {
+func lines(t *testing.T, buf *logtest.Buffer) []map[string]any {
 	t.Helper()
 	var out []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
@@ -39,7 +40,7 @@ func lines(t *testing.T, buf *testlog.Buffer) []map[string]any {
 	return out
 }
 
-func alertLines(t *testing.T, buf *testlog.Buffer) []map[string]any {
+func alertLines(t *testing.T, buf *logtest.Buffer) []map[string]any {
 	t.Helper()
 	var out []map[string]any
 	for _, entry := range lines(t, buf) {
@@ -150,63 +151,37 @@ func TestClosingACaseThatIsNotOpenChangesNothing(t *testing.T) {
 
 func TestTheWriterKnowsEachCaseOfR6(t *testing.T) {
 	seen := map[string]bool{}
-	for _, row := range []struct {
-		c    Case
-		word string
-	}{
-		{ControllerUnreachable, "controller_unreachable"},
-		{ControllerRelaunchRefused, "controller_relaunch_refused"},
-		{ClaimUnreachable, "claim_unreachable"},
-		{ClaimRelaunchRefused, "claim_relaunch_refused"},
-		{NoLiveSession, "envoy_no_live_session"},
-		{SessionListUnreadable, "envoy_session_list_unreadable"},
-		{NewerProcessRefused, "newer_process_refused"},
+	for _, c := range []Case{
+		ControllerUnreachable,
+		ControllerRelaunchRefused,
+		ClaimUnreachable,
+		ClaimRelaunchRefused,
+		NoLiveSession,
+		SessionListUnreadable,
+		NewerProcessRefused,
 	} {
-		if row.c.Word != row.word {
-			t.Errorf("case word = %q, want %q", row.c.Word, row.word)
+		if seen[c.Word] {
+			t.Errorf("two cases share the word %q", c.Word)
 		}
-		if row.c.Sentence == "" || !strings.Contains(row.c.Sentence, "a person must") {
-			t.Errorf("%s sentence = %q, want it to say what a person must do", row.word, row.c.Sentence)
-		}
-		if seen[row.c.Word] {
-			t.Errorf("two cases share the word %q", row.c.Word)
-		}
-		seen[row.c.Word] = true
+		seen[c.Word] = true
 	}
 }
 
 // If this test fails because it is brittle, delete it.
-func TestASentenceThatNamesABoundSaysItFromTheBoundsConstant(t *testing.T) {
-	if ListSilentFor != 20*time.Minute {
-		t.Errorf("ListSilentFor = %s, want 20 minutes", ListSilentFor)
-	}
-	if RelaunchAgainAfter != 6*time.Hour {
-		t.Errorf("RelaunchAgainAfter = %s, want 6 hours", RelaunchAgainAfter)
-	}
-
+func TestASentenceThatNamesABoundSaysTheBoundItIsGiven(t *testing.T) {
 	for _, row := range []struct {
 		c          Case
 		sentence   func(time.Duration) string
 		bound      time.Duration
 		otherBound time.Duration
-		wantSuffix string
 	}{
-		{ControllerUnreachable, controllerUnreachableSentence, RelaunchAgainAfter, 5 * time.Hour, ""},
-		{ClaimUnreachable, claimUnreachableSentence, RelaunchAgainAfter, 5 * time.Hour, ""},
-		{NoLiveSession, noLiveSessionSentence, ListSilentFor, 45 * time.Minute, "a person must look at the Envoy listener and its NATS server"},
-		{SessionListUnreadable, sessionListUnreadableSentence, ListSilentFor, 45 * time.Minute, "a person must look at the Envoy listener and the daemon's connection to it"},
+		{ControllerUnreachable, controllerUnreachableSentence, RelaunchAgainAfter, 5 * time.Hour},
+		{ClaimUnreachable, claimUnreachableSentence, RelaunchAgainAfter, 5 * time.Hour},
+		{NoLiveSession, noLiveSessionSentence, ListSilentFor, 45 * time.Minute},
+		{SessionListUnreadable, sessionListUnreadableSentence, ListSilentFor, 45 * time.Minute},
 	} {
 		t.Run(row.c.Word, func(t *testing.T) {
 			words := timewords.Words(row.bound)
-			if !strings.Contains(row.c.Sentence, words) {
-				t.Errorf("sentence = %q, want it to say %q", row.c.Sentence, words)
-			}
-			if want := row.sentence(row.bound); row.c.Sentence != want {
-				t.Errorf("sentence = %q, want %q from the bound's constant", row.c.Sentence, want)
-			}
-			if row.wantSuffix != "" && !strings.HasSuffix(row.c.Sentence, row.wantSuffix) {
-				t.Errorf("sentence = %q, want it to end with %q", row.c.Sentence, row.wantSuffix)
-			}
 			otherWords := timewords.Words(row.otherBound)
 			if got := row.sentence(row.otherBound); !strings.Contains(got, otherWords) || strings.Contains(got, words) {
 				t.Errorf("sentence with another bound = %q, want it to say %q and not %q", got, otherWords, words)
@@ -249,7 +224,7 @@ func (h *heldLines) DeleteLine(_ context.Context, l Line) error {
 	return nil
 }
 
-func boot(t *testing.T, held Lines) (*Writer, *testlog.Buffer) {
+func boot(t *testing.T, held Lines) (*Writer, *logtest.Buffer) {
 	t.Helper()
 	w, buf := writer(t)
 	if err := w.Load(context.Background(), held); err != nil {

@@ -10,8 +10,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -75,7 +76,7 @@ func lastHolding(sent []string, part string) int {
 func TestTheBootTakesTheEpochAfterTheHoldAndTheMigrations(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	order := &sentStatements{}
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.storeTracer = order
@@ -99,7 +100,7 @@ func TestTheBootTakesTheEpochAfterTheHoldAndTheMigrations(t *testing.T) {
 func TestADeposedDaemonExitsAndWritesNothingMore(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	exits := make(chan int, 4)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.exitProcess = func(code int, _ string) { exits <- code }

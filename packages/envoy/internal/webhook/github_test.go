@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -405,7 +406,7 @@ func TestGitHubHandler(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAPublishRefusedAsTooLargeIsNotLoggedAsAFailure(t *testing.T) {
-	var logged capturedLog
+	var logged logtest.Buffer
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(0)
@@ -437,7 +438,7 @@ func TestAPublishRefusedAsTooLargeIsNotLoggedAsAFailure(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
-	var logged capturedLog
+	var logged logtest.Buffer
 	previous, flags := log.Writer(), log.Flags()
 	log.SetOutput(&logged)
 	log.SetFlags(log.LstdFlags)

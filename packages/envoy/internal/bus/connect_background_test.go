@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func stoppedNATS(t *testing.T) (*testnats.Server, string) {
@@ -221,8 +222,8 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 //nolint:paralleltest // it changes something the whole process shares: it calls t.Setenv (the two seed variables, in unsetNkeyEnvironment).
 func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 	unsetNkeyEnvironment(t)
-	_, allowed := testnats.User(t)
-	refused, _ := testnats.User(t)
+	_, allowed := testnkeys.User(t)
+	refused, _ := testnkeys.User(t)
 	uri := testnats.StartNkeyAuthorized(t, allowed)
 	logs := captureBusLogs()
 	const refusal = "envoy nats authorization refused"

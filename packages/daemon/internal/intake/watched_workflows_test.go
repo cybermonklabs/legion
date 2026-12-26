@@ -23,6 +23,7 @@ import (
 	"google.golang.org/api/option"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -135,7 +136,7 @@ func TestAFailedRunOfAWatchedWorkflowIsOneAlertAndNoFact(t *testing.T) {
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
-	var logs lockedBuffer
+	var logs logtest.Buffer
 	spec := consumerSpec(&logs)
 	spec.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	topic := &alertTopic{}
@@ -223,7 +224,7 @@ func TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
-	var logs lockedBuffer
+	var logs logtest.Buffer
 	spec := consumerSpec(&logs)
 	spec.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	topic := &alertTopic{refuse: 2}
@@ -252,7 +253,7 @@ func TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp(t *testing.
 	pool := migratedPool(t)
 	registerCaptureController(t, pool)
 	js, stream := testJetStream(t)
-	var logs lockedBuffer
+	var logs logtest.Buffer
 	spec := consumerSpec(&logs)
 	spec.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	spec.GiveUpDeliveries, spec.GiveUpAfter = 1, time.Nanosecond
@@ -286,7 +287,7 @@ func TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp(t *testing.
 func TestTheGitHubConsumerFiltersAWatchedSubjectOnlyWhereItHearsNoOtherSubjectOfItsRepository(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	spec.WatchedWorkflows = []config.WatchedWorkflow{
 		{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule", "workflow_dispatch"}},
 		{Repository: ghrepo.MustParse("acme/x.y"), File: "a.yml", Events: []string{"schedule"}},
@@ -605,7 +606,7 @@ func TestAWatchedWorkflowsFailedRunsAreOneAlertUntilItSucceeds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
-	var logs lockedBuffer
+	var logs logtest.Buffer
 	spec := consumerSpec(&logs)
 	spec.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	topic := &alertTopic{}

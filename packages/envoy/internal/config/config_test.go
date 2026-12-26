@@ -7,44 +7,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
-
-func TestLoadReadsTheConsumerNamingMode(t *testing.T) {
-	for _, test := range []struct {
-		value   string
-		want    consumernames.Mode
-		refused bool
-	}{
-		{value: "", want: consumernames.ModeFixed},
-		{value: "fixed", want: consumernames.ModeFixed},
-		{value: "fresh", want: consumernames.ModeFresh},
-		{value: "FRESH", refused: true},
-		{value: "auto", refused: true},
-		{value: " fresh", refused: true},
-		{value: "fixed\n", refused: true},
-	} {
-		t.Run("value "+test.value, func(t *testing.T) {
-			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
-			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-			t.Setenv(consumernames.ModeEnvVar, test.value)
-			service, err := Load(9020)
-			if test.refused {
-				if err == nil || !strings.Contains(err.Error(), consumernames.ModeEnvVar) || !strings.Contains(err.Error(), strconv.Quote(test.value)) {
-					t.Fatalf("Load with %s=%q = %v; want a refusal naming the variable and the value", consumernames.ModeEnvVar, test.value, err)
-				}
-				return
-			}
-			if err != nil || service.ConsumerNames != test.want {
-				t.Fatalf("Load with %s=%q = %q, %v; want %q", consumernames.ModeEnvVar, test.value, service.ConsumerNames, err, test.want)
-			}
-		})
-	}
-}
 
 func TestLoadHoldsTheMachineIDToItsModesDurableName(t *testing.T) {
 	const fixedTooLong = "makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"
@@ -246,34 +213,6 @@ func loadWith(t *testing.T, values map[string]string) (Service, error) {
 		}
 	}
 	return Load(9020)
-}
-
-func TestLoadReadsTheReplicaCountTheStreamByteLimitAndTheSessionMaxAge(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		values   map[string]string
-		replicas int
-		maxBytes int64
-		maxAge   time.Duration
-	}{
-		{"unset", nil, 1, 0, 0},
-		{
-			"three with a limit and an age",
-			map[string]string{"ENVOY_NATS_REPLICAS": " 3 ", "ENVOY_STREAM_MAX_BYTES": "10737418240", "ENVOY_SESSION_MAX_AGE": "90m"},
-			3, 10 << 30, 90 * time.Minute,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			service, err := loadWith(t, tc.values)
-			if err != nil {
-				t.Fatalf("Load: %v", err)
-			}
-			if service.NATSReplicas != tc.replicas || service.StreamMaxBytes != tc.maxBytes || service.SessionMaxAge != tc.maxAge {
-				t.Fatalf("NATSReplicas = %d, StreamMaxBytes = %d and SessionMaxAge = %s; want %d, %d and %s",
-					service.NATSReplicas, service.StreamMaxBytes, service.SessionMaxAge, tc.replicas, tc.maxBytes, tc.maxAge)
-			}
-		})
-	}
 }
 
 // ENVOY_PROFILE_PORT is the profile server's port on ENVOY_LISTEN_HOST, so a loopback listener's

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testgo"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestMain(m *testing.M) { os.Exit(pulumitest.Main(m)) }
@@ -46,6 +48,52 @@ func containerName(t *testing.T) string {
 	_, err := rand.Read(b)
 	require.NoError(t, err)
 	return "envoy-listener-live-" + hex.EncodeToString(b)
+}
+
+type healthResult struct {
+	code    int
+	status  string
+	errText string
+	err     error
+}
+
+func healthAnswer(url string) healthResult {
+	client := http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		return healthResult{err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body listenerwire.Health
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return healthResult{code: resp.StatusCode, err: err}
+	}
+	return healthResult{code: resp.StatusCode, status: body.Status, errText: body.Error}
+}
+
+type healthVerdict int
+
+const (
+	verdictWait healthVerdict = iota
+
+	verdictRefused
+
+	verdictHealthy
+)
+
+const natsCredentialRefused = "nats credential refused: "
+
+func refusalVerdict(r healthResult) healthVerdict {
+	switch {
+	case r.err != nil:
+		return verdictWait
+	case r.status == listenerwire.HealthHealthy:
+		return verdictHealthy
+	case r.code == http.StatusServiceUnavailable && r.status == listenerwire.HealthUnhealthy &&
+		strings.HasPrefix(r.errText, natsCredentialRefused):
+		return verdictRefused
+	}
+	return verdictWait
 }
 
 func healthLogger(t *testing.T, port int) func(healthResult) {
@@ -240,7 +288,7 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 func TestLiveSeedReachesNATS(t *testing.T) {
 	t.Parallel()
 	image := pulumitest.HeldPortImage(t)
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, public)
 	bustest.ProvisionURL(t, natsURL, 1, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	ports := []int{holdListenerPort(t), holdListenerPort(t)}

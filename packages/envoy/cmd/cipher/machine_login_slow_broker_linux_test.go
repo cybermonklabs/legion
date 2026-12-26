@@ -15,8 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
@@ -54,7 +54,7 @@ func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 	start := time.Now()
 	calls := clocktest.New(start)
 	h := serveLoginHelper(t, broker.URL, "ada@example.com", deviceInterval, nil, func(srv *helper.Server) { srv.Clock = calls })
-	var stdout, stderr cmdtest.LockedBuffer
+	var stdout, stderr logtest.Buffer
 	var exit int
 	var done chan struct{}
 	t.Cleanup(func() {

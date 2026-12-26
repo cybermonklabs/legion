@@ -286,13 +286,12 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
-        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "//packages/envoy/logtest",
+        "//packages/envoy/testport",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
@@ -342,7 +341,7 @@ go_test(
     ],
     embed = [":loadtest_lib"],
     deps = [
-        "//packages/envoy/internal/logtest",
+        "//packages/envoy/logtest",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],
 )
@@ -500,6 +499,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/testskip",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

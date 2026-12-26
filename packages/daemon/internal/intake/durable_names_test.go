@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natsversion"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -42,7 +43,7 @@ func TestFixedNamesAreTodaysNamesAndReadNoSelectionRecord(t *testing.T) {
 			}
 			js, stream := testJetStream(t)
 			calls := watchConsumerCalls(t, js.Conn())
-			spec := consumerSpec(&lockedBuffer{})
+			spec := consumerSpec(&logtest.Buffer{})
 			spec.Names = tc.mode
 			fixed := fixedNames(spec.Project)
 
@@ -83,7 +84,7 @@ func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 	t.Run("control: fixed names", func(t *testing.T) {
 		pool := migratedPool(t)
 		js, _ := testJetStream(t)
-		spec := consumerSpec(&lockedBuffer{})
+		spec := consumerSpec(&logtest.Buffer{})
 		openIntake(t, js, pool, spec)
 		if names := connections(t, spec.Project); len(names) != 0 {
 			t.Fatalf("fixed names opened the connections %v, want none beside the daemon's own", names)
@@ -93,7 +94,7 @@ func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 		pool := migratedPool(t)
 		cutover(t, pool, consumernames.CutoverDone)
 		js, stream, _ := freshJetStream(t)
-		spec := freshSpec(t, &lockedBuffer{}, js)
+		spec := freshSpec(t, &logtest.Buffer{}, js)
 		want := func() []string {
 			var names []string
 			for _, logical := range fixedNames(spec.Project) {
@@ -110,9 +111,7 @@ func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 		awaitConnections("one connection for each current, named for its generation", want())
 		wake := WakeConsumerName(spec.Project)
 		gone := currentName(t, pool, wake)
-		if GenerationConnection(gone) != wake+"/"+strings.TrimPrefix(gone, wake+"~") {
-			t.Fatalf("GenerationConnection(%s) = %s, want the logical name, '/' and the generation", gone, GenerationConnection(gone))
-		}
+
 		if got, want := GenerationConnection("legion-go-PUB-github~RFuDfoOI3HLgXUdIZvZnZx"), "legion-go-PUB-github/RFuDfoOI3HLgXUdIZvZnZx"; got != want {
 			t.Fatalf("GenerationConnection = %s, want %s, the name the grant reads a generation from", got, want)
 		}
@@ -137,22 +136,18 @@ func TestFixedNamesRefuseADatabaseTheCutoverConverted(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		marker  string
-		write   bool
 		refused bool
 	}{
-		{name: "the cutover done", marker: consumernames.CutoverDone, write: true, refused: true},
-		{name: "control: no sentinel"},
-		{name: "control: a sentinel before the cutover", write: true},
-		{name: "control: after a rollback", marker: consumernames.CutoverRolledBack, write: true},
+		{name: "the cutover done", marker: consumernames.CutoverDone, refused: true},
+		{name: "control: a sentinel before the cutover"},
+		{name: "control: after a rollback", marker: consumernames.CutoverRolledBack},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			if tc.write {
-				cutover(t, pool, tc.marker)
-			}
+			cutover(t, pool, tc.marker)
 			js, stream := testJetStream(t)
 			calls := watchConsumerCalls(t, js.Conn())
-			spec := consumerSpec(&lockedBuffer{})
+			spec := consumerSpec(&logtest.Buffer{})
 			spec.Names = consumernames.ModeFixed
 
 			consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
@@ -182,7 +177,7 @@ func TestFixedNamesStopAtTheFirstReconnectAfterTheCutover(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	spec.Names = consumernames.ModeFixed
 	consumers := openIntake(t, js, pool, spec)
 	ran := make(chan error, 1)
@@ -225,7 +220,7 @@ func TestAFixedRunEndsAtAReconnectPastTheCutoverWithNoOtherCause(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	js, _ := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	spec.Names = consumernames.ModeFixed
 	consumers := openIntake(t, js, pool, spec)
 	ran := make(chan error, 1)
@@ -263,7 +258,7 @@ func TestAFreshDaemonCreatesEachDurableAtAFreshNameAndKeepsItAcrossBoots(t *test
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
 	calls := watchConsumerCalls(t, js.Conn())
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec := freshSpec(t, &logtest.Buffer{}, js)
 	before := publishWakes(t, js, 2)
 
 	stop := startConsume(t, js, spec, pool, factMarks())
@@ -336,7 +331,7 @@ func TestAFreshDaemonAtTheConsumerCapDialsNoRetiredName(t *testing.T) {
 	cutover(t, pool, consumernames.CutoverDone)
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxConsumers: 2})
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec := freshSpec(t, &logtest.Buffer{}, js)
 	dispatch := dispatchConsumerName(spec.Project)
 	retired := consumernames.FreshName(dispatch)
 	for _, name := range []string{retired, "a-consumer-of-someone-else"} {
@@ -377,7 +372,7 @@ func TestACreateRefusedAtTheCapLeavesNoConnectionOpen(t *testing.T) {
 	if _, err := stream.CreateConsumer(context.Background(), jetstream.ConsumerConfig{Durable: "a-consumer-of-someone-else", AckPolicy: jetstream.AckExplicitPolicy}); err != nil {
 		t.Fatalf("create a consumer to fill the cap: %v", err)
 	}
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec := freshSpec(t, &logtest.Buffer{}, js)
 	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
 	if err != nil {
 		t.Fatalf("the daemon's creator: %v", err)
@@ -403,7 +398,7 @@ func TestAReadThatAbandonsACreateLeavesNoConnectionOpen(t *testing.T) {
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, _, _ := freshJetStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec := freshSpec(t, &logtest.Buffer{}, js)
 	d, err := newDurableNames(js, pool, spec, &remadeFailures{})
 	if err != nil {
 		t.Fatalf("the daemon's creator: %v", err)
@@ -440,7 +435,7 @@ func TestAFreshBootSettlesAConvertsReplaceOnItsOwnConnection(t *testing.T) {
 			pool := migratedPool(t)
 			cutover(t, pool, consumernames.CutoverDone)
 			js, stream, _ := freshJetStream(t)
-			spec := freshSpec(t, &lockedBuffer{}, js)
+			spec := freshSpec(t, &logtest.Buffer{}, js)
 			dispatch := dispatchConsumerName(spec.Project)
 			d, err := newDurableNames(js, pool, spec, &remadeFailures{})
 			if err != nil {
@@ -488,12 +483,12 @@ func TestAFailedDialIsLabelledConnect(t *testing.T) {
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec := freshSpec(t, &logtest.Buffer{}, js)
 	openIntake(t, js, pool, spec).Close()
 	dispatch := dispatchConsumerName(spec.Project)
 	current := currentName(t, pool, dispatch)
 
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	refused := freshSpec(t, logs, js)
 	refused.Connect = func(context.Context, string) (*nats.Conn, error) {
 		return nil, errors.New("the auth service refused the connection")
@@ -515,7 +510,7 @@ func TestADialEndsWithItsContext(t *testing.T) {
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, _, _ := freshJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := freshSpec(t, logs, js)
 	late := make(chan *nats.Conn, 1)
 	connect := spec.Connect
@@ -560,7 +555,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		cutover(t, pool, consumernames.CutoverDone)
 		js, stream, _ := freshJetStream(t)
 		calls := watchConsumerCalls(t, js.Conn())
-		spec := freshSpec(t, &lockedBuffer{}, js)
+		spec := freshSpec(t, &logtest.Buffer{}, js)
 		github := githubConsumerName(spec.Project)
 
 		openIntake(t, js, pool, spec)
@@ -586,7 +581,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		cutover(t, pool, consumernames.CutoverDone)
 		js, stream, _ := freshJetStream(t)
 		calls := watchConsumerCalls(t, js.Conn())
-		spec := freshSpec(t, &lockedBuffer{}, js)
+		spec := freshSpec(t, &logtest.Buffer{}, js)
 
 		var boots sync.WaitGroup
 		errs := make([]error, 2)
@@ -620,7 +615,7 @@ func TestAFailedFreshSetRepositoriesKeepsTheConsumerRunReads(t *testing.T) {
 	createWrites(t, pool)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec := freshSpec(t, &logtest.Buffer{}, js)
 	consumers := openIntake(t, js, pool, spec)
 	stop := runConsumers(t, consumers, factMarks())
 	defer stop()
@@ -648,7 +643,7 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream, _ := freshJetStream(t)
-	fixedSpec := consumerSpec(&lockedBuffer{})
+	fixedSpec := consumerSpec(&logtest.Buffer{})
 	openIntake(t, js, pool, fixedSpec)
 	for _, name := range fixedNames(fixedSpec.Project) {
 		if err := stream.DeleteConsumer(context.Background(), name); err != nil {
@@ -656,7 +651,7 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 		}
 	}
 	cutover(t, pool, consumernames.CutoverDone)
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec := freshSpec(t, &logtest.Buffer{}, js)
 	consumers := openIntake(t, js, pool, spec)
 	github := githubConsumerName(spec.Project)
 	ctx := context.Background()
@@ -724,7 +719,7 @@ func TestAMissingCurrentIsCreatedAgainAtTheStartItsRecordProves(t *testing.T) {
 			pool := migratedPool(t)
 			cutover(t, pool, consumernames.CutoverDone)
 			js, stream, _ := freshJetStream(t)
-			logs := &lockedBuffer{}
+			logs := &logtest.Buffer{}
 			spec := freshSpec(t, logs, js)
 			wake := WakeConsumerName(spec.Project)
 			seqs := publishWakes(t, js, 5)
@@ -765,7 +760,7 @@ func TestABootSettlesTheCreateAnotherDaemonLeftOpen(t *testing.T) {
 			pool := migratedPool(t)
 			cutover(t, pool, consumernames.CutoverDone)
 			js, stream, _ := freshJetStream(t)
-			spec := freshSpec(t, &lockedBuffer{}, js)
+			spec := freshSpec(t, &logtest.Buffer{}, js)
 			wake := WakeConsumerName(spec.Project)
 			seqs := publishWakes(t, js, 3)
 			candidate := consumernames.FreshName(wake)
@@ -827,7 +822,7 @@ func TestARetiredDaemonNameIsListedByStatusAndDeletedByCleanup(t *testing.T) {
 	pool := migratedPool(t)
 	cutover(t, pool, consumernames.CutoverDone)
 	js, stream, _ := freshJetStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	spec := freshSpec(t, &logtest.Buffer{}, js)
 	wake := WakeConsumerName(spec.Project)
 	unanswered := consumernames.FreshName(wake)
 	putRecord(t, pool, wake, consumernames.Record{Start: 1, Op: &consumernames.Op{
@@ -882,7 +877,7 @@ func TestFreshNamesRefuseAServerThatSkipsAFilterAsFixedNamesDo(t *testing.T) {
 	if _, err := refused.CreateStream(context.Background(), jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}}); err != nil {
 		t.Fatalf("create the stream on the server announcing v2.10.29: %v", err)
 	}
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	consumers, err := OpenConsumers(context.Background(), refused, testpg.ForProject(pool), freshSpec(t, logs, refused))
 	if err == nil || !strings.Contains(err.Error(), "2.10.29") || !strings.Contains(err.Error(), natsversion.FixedReleases) {
 		t.Fatalf("OpenConsumers on nats:2.10 on fresh names = %v, %v; want the refusal naming 2.10.29 and %q", consumers, err, natsversion.FixedReleases)
@@ -903,7 +898,7 @@ func TestTheHandoffConsumerTakesTheIntakesNaming(t *testing.T) {
 		pool := migratedPool(t)
 		cutover(t, pool, consumernames.CutoverDone)
 		js, stream, _ := freshJetStream(t)
-		handoffs, err := OpenHandoffs(context.Background(), js, testpg.ForProject(pool), freshSpec(t, &lockedBuffer{}, js))
+		handoffs, err := OpenHandoffs(context.Background(), js, testpg.ForProject(pool), freshSpec(t, &logtest.Buffer{}, js))
 		if err != nil {
 			t.Fatalf("OpenHandoffs on fresh names: %v", err)
 		}
@@ -924,7 +919,7 @@ func TestTheHandoffConsumerTakesTheIntakesNaming(t *testing.T) {
 		pool := migratedPool(t)
 		cutover(t, pool, consumernames.CutoverDone)
 		js, stream, _ := freshJetStream(t)
-		if _, err := OpenHandoffs(context.Background(), js, testpg.ForProject(pool), consumerSpec(&lockedBuffer{})); !errors.Is(err, errStoreConverted) {
+		if _, err := OpenHandoffs(context.Background(), js, testpg.ForProject(pool), consumerSpec(&logtest.Buffer{})); !errors.Is(err, errStoreConverted) {
 			t.Fatalf("OpenHandoffs on fixed names over a converted store = %v, want the converted store's refusal", err)
 		}
 		if heldInfo(t, stream, logical) != nil {

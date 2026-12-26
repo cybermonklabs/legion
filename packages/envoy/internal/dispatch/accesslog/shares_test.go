@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 var testMinute = time.Date(2026, time.December, 2, 10, 0, 0, 0, time.UTC)
@@ -28,7 +29,7 @@ type ledgerRig struct {
 	shares   *Shares
 	registry *metrics.Registry
 	clock    *clocktest.Fake
-	logged   *lockedBuffer
+	logged   *logtest.Buffer
 	stop     func()
 }
 
@@ -60,7 +61,7 @@ func (rig *ledgerRig) reach(t *testing.T, at time.Time) {
 	rig.clock.AwaitArmedAt(t, "the share loop's next minute boundary, armed once its report is out", at.Truncate(time.Minute).Add(time.Minute))
 }
 
-func spend(t *testing.T, logged *lockedBuffer, shares *Shares, kind, id string, spent time.Duration) string {
+func spend(t *testing.T, logged *logtest.Buffer, shares *Shares, kind, id string, spent time.Duration) string {
 	t.Helper()
 	before := len(accesslogtest.Lines(logged.String()))
 	Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
@@ -85,7 +86,7 @@ func TestTheShareLinesReaderMatchesTheShareMessage(t *testing.T) {
 	}
 }
 
-func requireShareLines(t *testing.T, logged *lockedBuffer, want ...string) {
+func requireShareLines(t *testing.T, logged *logtest.Buffer, want ...string) {
 	t.Helper()
 	got := accesslogtest.ShareLines(logged.String())
 	matches := len(got) == len(want)

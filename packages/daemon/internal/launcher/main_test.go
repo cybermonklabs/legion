@@ -22,14 +22,7 @@ var helperChildVariables = []string{
 	roleInitEnv, roleProbeEnv, peerPlanEnv, peerStandInEnv, shardHelperEnv,
 }
 
-var mainHelpers = map[string]func(){mainHelperProbeEnv: mainHelperProbe}
-
-const (
-	mainHelperProbeEnv  = "LEGION_LAUNCHER_TEST_MAIN_HELPER_PROBE"
-	mainHelperProbeLine = "the main helper probe ran\n"
-)
-
-func mainHelperProbe() { fmt.Print(mainHelperProbeLine) }
+var mainHelpers = map[string]func(){}
 
 var guardKeep []string
 

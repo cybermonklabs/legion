@@ -11,8 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -20,7 +19,7 @@ import (
 //nolint:paralleltest // it sets the process's default logger (logtest.SetDefault), which is what it tests.
 func TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine(t *testing.T) {
 	ctx := context.Background()
-	setDefault := func(t *testing.T) *storetest.LockedLog {
+	setDefault := func(t *testing.T) *logtest.Buffer {
 		logs, logger := testLogger(slog.LevelWarn)
 		logtest.SetDefault(t, logger.Handler())
 		return logs

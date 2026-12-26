@@ -17,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -397,7 +399,7 @@ type dequeueRig struct {
 	github    *dequeueGitHub
 	listener  *dequeueListener
 	rt        *fake.Runtime
-	logs      *syncBuffer
+	logs      *logtest.Buffer
 	engine    *workflow.Engine
 	issues    []dequeueIssue
 	d         *daemon
@@ -443,7 +445,7 @@ func newDequeueRig(t *testing.T) *dequeueRig {
 		t.Fatal(err)
 	}
 	rig := &dequeueRig{approvals: approvals, cfg: cfg, project: project, pool: pool, records: record.NewStore(), js: workflowJetStream(t, natsURL),
-		github: newDequeueGitHub(t), rt: fake.NewRuntime(), logs: &syncBuffer{}, engine: startedAgainEngine(cfg)}
+		github: newDequeueGitHub(t), rt: fake.NewRuntime(), logs: &logtest.Buffer{}, engine: startedAgainEngine(cfg)}
 	rig.listener = newDequeueListener(t, &rig.cfg)
 	rig.rt.InPod = true
 	rig.o = fakeRuntime(rig.rt, &built{})

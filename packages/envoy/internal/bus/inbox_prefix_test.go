@@ -12,13 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const testInboxPrefix = "_INBOX_bus_test"
 
 func TestAClientWithAnInboxPrefixTakesItsRepliesUnderIt(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, testInboxPrefix+".>"), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	ask := func(ctx context.Context, client *bus.Client) error {

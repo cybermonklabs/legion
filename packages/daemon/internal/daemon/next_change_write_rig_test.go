@@ -15,9 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 type doneByChecksProxy struct {

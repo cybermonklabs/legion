@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -93,7 +94,7 @@ func TestATestDatabaseLogIsKeptAndOneThatCannotBeMadeOnlyLogs(t *testing.T) {
 	program, calls := stubTestPG(t)
 	serve := func(rolesDir string) string {
 		t.Helper()
-		log := &lockedBuffer{}
+		log := &logtest.Buffer{}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := serveTestPG(ctx, Config{RolesDir: rolesDir, TestPostgres: true, testPG: testPGConfig{program: program, interval: time.Hour}},
 			&roleLog{stdout: log, stderr: log}, &pidGuard{})
@@ -137,7 +138,7 @@ func TestATestDatabaseThatCannotStartOnlyLogs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(filepath.Dir(calls), "exit"), []byte("1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := serveTestPG(ctx, Config{RolesDir: t.TempDir(), TestPostgres: true, testPG: testPGConfig{program: program, interval: time.Hour}},
 		&roleLog{stdout: log, stderr: log}, &pidGuard{})

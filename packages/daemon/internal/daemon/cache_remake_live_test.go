@@ -20,11 +20,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -134,7 +135,7 @@ func TestAnIssuePodStartsAfterItsCacheIsMadeAgainLive(t *testing.T) {
 	})
 
 	var restarted time.Time
-	var phase2Log testlog.Buffer
+	var phase2Log logtest.Buffer
 	var readings cacheRemakeSecretReadings
 	observe := func() {
 		t.Helper()

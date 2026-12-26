@@ -15,12 +15,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 	read := natsgrant.KVRead(native.PresenceBucket)
-	daemonSeed, daemonKey := testnats.User(t)
-	readOnlySeed, readOnlyKey := testnats.User(t)
+	daemonSeed, daemonKey := testnkeys.User(t)
+	readOnlySeed, readOnlyKey := testnkeys.User(t)
 	r := startRig(t,
 		testnats.StaticUser{NKey: daemonKey, Publish: append(slices.Clone(read), "$KV."+native.PresenceBucket+".>"), Subscribe: inbox},
 		testnats.StaticUser{NKey: readOnlyKey, Publish: read, Subscribe: inbox},

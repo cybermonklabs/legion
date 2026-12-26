@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/shapetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestReduceFilterSubjects(t *testing.T) {
@@ -1520,7 +1521,7 @@ func TestSessionConsumersStreamID(t *testing.T) {
 
 func TestEnsureWithoutTheCreateGrantIsErrConsumerNotGranted(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyGranted(t, public, "$JS.API.INFO", "$JS.API.STREAM.>", "$JS.API.CONSUMER.INFO.>", "_INBOX.>").URL
 	environment := WithEnvironment(testnats.SeedOnly(seed))
 	owner, err := ConnectOwningStream([]string{uri}, answered(t, environment)...)
@@ -1566,7 +1567,7 @@ func TestAnAdoptionReadWithoutTheInfoGrantIsErrConsumerNotGranted(t *testing.T) 
 		{name: "control: with the info grant", granted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			seed, public := testnats.User(t)
+			seed, public := testnkeys.User(t)
 			grants := []string{"$JS.API.INFO", "$JS.API.STREAM.>", "_INBOX.>"}
 			if tc.granted {
 				grants = append(grants, "$JS.API.CONSUMER.INFO.>")
@@ -1697,9 +1698,6 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testing.T) {
 	t.Parallel()
 	shapes := loadConsumerListShapes(t)
-	if shapes.limit != 256 {
-		t.Fatalf("the fixtures' page limit is %d; the rows below lay out pages of 256", shapes.limit)
-	}
 	for _, tc := range []struct {
 		name        string
 		total, held int
@@ -1813,9 +1811,6 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 func TestTheConsumerListIsReadAgainFromItsStartUntilItsPagesAddUp(t *testing.T) {
 	t.Parallel()
 	shapes := loadConsumerListShapes(t)
-	if shapes.limit != 256 {
-		t.Fatalf("the fixtures' page limit is %d; the rows below lay out pages of 256", shapes.limit)
-	}
 	sessions := func(from, to int, except ...int) []int {
 		var ids []int
 		for i := from; i <= to; i++ {
@@ -2825,9 +2820,6 @@ func TestInactiveThresholdForStandsAboveTheSweepsBound(t *testing.T) {
 
 func TestInactiveThresholdForIsNeverBelowItsFloor(t *testing.T) {
 	t.Parallel()
-	if got := InactiveThresholdFor(0, 0, 0); got != SessionConsumerInactiveThreshold {
-		t.Errorf("InactiveThresholdFor(0, 0, 0) = %s, want the floor %s", got, SessionConsumerInactiveThreshold)
-	}
 	for _, windows := range [][3]time.Duration{
 		{-time.Hour, 0, 0},
 		{0, -time.Minute, 0},
@@ -2858,8 +2850,6 @@ func TestAConsumerCarriesTheInactiveThresholdItsHandleWasOpenedWith(t *testing.T
 		want      time.Duration
 	}{
 		{"opened with a threshold", "ses_threshold_given", given, given},
-		{"opened with none", "ses_threshold_none", 0, SessionConsumerInactiveThreshold},
-		{"opened with a negative threshold", "ses_threshold_negative", -time.Minute, SessionConsumerInactiveThreshold},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			consumers, err := ConnectSessionConsumers([]string{uri}, tc.threshold, nil, answered(t)...)

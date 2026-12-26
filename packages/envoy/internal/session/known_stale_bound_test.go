@@ -13,12 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
 	client := bustest.Client(t, grant.URL, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReconnectErrClock(clock.Now))
 	conn := bustest.Fixture(client.Connection())

@@ -13,13 +13,15 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
 func lookup(values map[string]string) func(string) (string, bool) {
@@ -96,7 +98,7 @@ func TestTheWorkflowConnectsAsTheDaemonSeedOverThePaneSeed(t *testing.T) {
 		cfg := workflowConfig(t, url)
 		cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, paneSeed+"\n")
 		cfg.NatsDaemonNkeySeedFile = testnkeys.SeedFile(t, daemonSeed+"\n")
-		var out syncBuffer
+		var out logtest.Buffer
 		tokens, _ := appTokens(t, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) { installed(w) })
 		if err := bootsOn(t, cfg, tokens, calls, 60*time.Second, slog.New(slog.NewTextHandler(&out, nil))); err != nil {
 			t.Fatalf("boot with both seeds = %v, want the daemon serving", err)
@@ -115,7 +117,7 @@ func TestTheWorkflowConnectsAsTheDaemonSeedOverThePaneSeed(t *testing.T) {
 	t.Run("with the pane seed alone", func(t *testing.T) {
 		cfg := workflowConfig(t, url)
 		cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, paneSeed+"\n")
-		var out syncBuffer
+		var out logtest.Buffer
 		tokens, _ := appTokens(t, func(w http.ResponseWriter, _ *http.Request, _ string, _ int) { installed(w) })
 		err := bootsOn(t, cfg, tokens, calls, 60*time.Second, slog.New(slog.NewTextHandler(&out, nil)))
 		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "authorization violation") {

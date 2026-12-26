@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -18,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func releaseLogRow(t *testing.T, sup *supervisor, attempts int) *syncBuffer {
+func releaseLogRow(t *testing.T, sup *supervisor, attempts int) *logtest.Buffer {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -31,7 +33,7 @@ func releaseLogRow(t *testing.T, sup *supervisor, attempts int) *syncBuffer {
 		Role: claim.RoleImplementer, State: supervise.StateQueued}); err != nil {
 		t.Fatalf("create the implementer's claim: %v", err)
 	}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	now := time.Now().UTC()
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion",
 		stateDir: t.TempDir(), now: func() time.Time { return now },

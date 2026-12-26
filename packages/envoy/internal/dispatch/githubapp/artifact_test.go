@@ -14,9 +14,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const artifactPath = "/repos/acme/web/actions/artifacts/7/zip"

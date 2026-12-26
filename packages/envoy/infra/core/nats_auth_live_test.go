@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 type liveUsers struct {
@@ -20,9 +21,9 @@ type liveUsers struct {
 
 func newLiveUsers(t *testing.T, fallback bool) liveUsers {
 	t.Helper()
-	listenerSeed, listener := testnats.User(t)
-	daemonSeed, daemon := testnats.User(t)
-	_, fallbackKey := testnats.User(t)
+	listenerSeed, listener := testnkeys.User(t)
+	daemonSeed, daemon := testnkeys.User(t)
+	_, fallbackKey := testnkeys.User(t)
 	a := core.Authorization{Users: []core.User{
 		{
 			Name:      "example-listener",
@@ -132,8 +133,8 @@ func TestRenderedAuthorizationOnRealServers(t *testing.T) {
 
 func TestSubscribeDenyOnRealServers(t *testing.T) {
 	t.Parallel()
-	subscriberSeed, subscriber := testnats.User(t)
-	publisherSeed, publisher := testnats.User(t)
+	subscriberSeed, subscriber := testnkeys.User(t)
+	publisherSeed, publisher := testnkeys.User(t)
 	authorization := func(deny ...string) core.Authorization {
 		return core.Authorization{Users: []core.User{
 			{

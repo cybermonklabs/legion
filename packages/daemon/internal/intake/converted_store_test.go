@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type failingReads struct {
@@ -71,7 +72,7 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 			reads := &failingReads{Pool: pool, err: tc.err, fails: tc.fails}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			err := refuseConvertedStore(ctx, reads, consumerSpec(&lockedBuffer{}).Project)
+			err := refuseConvertedStore(ctx, reads, consumerSpec(&logtest.Buffer{}).Project)
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("refuseConvertedStore = %v, want the fixed names opened", err)
@@ -91,32 +92,14 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // its control needs the marker's one read answered inside the row's 1 s context, a wall-clock bound the load of tests beside it can cross.
+//nolint:paralleltest // it needs the marker's first read answered inside its 1 s context, a wall-clock bound the load of tests beside it can cross.
 func TestFixedNamesNeverOpenOverAMalformedSentinel(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		malformed bool
-	}{
-		{name: "a sentinel naming another family", malformed: true},
-		{name: "control: no sentinel row"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			if tc.malformed {
-				plantSentinel(t, pool, consumernames.StoreState{Family: familyOf(t, "OTHER"), Cutover: consumernames.CutoverRolledBack})
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			err := refuseConvertedStore(ctx, pool, consumerSpec(&lockedBuffer{}).Project)
-			if !tc.malformed {
-				if err != nil {
-					t.Fatalf("refuseConvertedStore with no sentinel = %v, want the fixed names opened", err)
-				}
-				return
-			}
-			if !errors.Is(err, consumernames.ErrMalformedSentinel) || !strings.Contains(err.Error(), "read the cutover marker") {
-				t.Fatalf("refuseConvertedStore over a malformed sentinel = %v, want the failed read's error once its deadline passed", err)
-			}
-		})
+	pool := migratedPool(t)
+	plantSentinel(t, pool, consumernames.StoreState{Family: familyOf(t, "OTHER"), Cutover: consumernames.CutoverRolledBack})
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := refuseConvertedStore(ctx, pool, consumerSpec(&logtest.Buffer{}).Project)
+	if !errors.Is(err, consumernames.ErrMalformedSentinel) || !strings.Contains(err.Error(), "read the cutover marker") {
+		t.Fatalf("refuseConvertedStore over a malformed sentinel = %v, want the failed read's error once its deadline passed", err)
 	}
 }

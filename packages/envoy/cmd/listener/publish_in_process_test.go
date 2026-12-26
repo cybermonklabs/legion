@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -27,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type sendHoldKey struct{}
@@ -61,7 +61,7 @@ type inProcessRig struct {
 	watch   *natsgo.Conn
 	harness listenerDeliveryHarness
 	d       *listenerDeps
-	logs    *cmdtest.LockedBuffer
+	logs    *logtest.Buffer
 	logger  *logging.Logger
 }
 
@@ -88,7 +88,7 @@ func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 	harness := newListenerDeliveryHarness(t)
 	delivery := harness.config
 	delivery.forwardRole = startRoleForward(client, clock.Real())
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("route log:\n%s", logs.String())
@@ -674,7 +674,7 @@ func TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce(t 
 		{"past the server's max payload", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			logs := &cmdtest.LockedBuffer{}
+			logs := &logtest.Buffer{}
 			cfg := *rig.d.delivery
 			cfg.client = rig.d.client
 			cfg.logger = logging.NewWithWriter("test", logs)

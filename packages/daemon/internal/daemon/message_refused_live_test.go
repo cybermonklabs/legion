@@ -20,6 +20,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -54,7 +56,7 @@ func TestTheListenersRefusalEndsEveryKindThatPublishesToARoleLive(t *testing.T) 
 	r.cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	p.publishes = &rigPublishes{next: http.DefaultTransport}
 	r.front.proxy.Transport = p.publishes
-	p.levels = &syncBuffer{}
+	p.levels = &logtest.Buffer{}
 	r.daemon = newRecordingLog(slog.New(slog.NewMultiHandler(r.daemon.inner, slog.NewJSONHandler(p.levels, nil))))
 	r.boot()
 	r.step("the-merger-the-architect-and-the-controller-hold-their-roles", p.rolesHeld)
@@ -70,7 +72,7 @@ type refusalProof struct {
 	key                           string
 	merger, architect, controller claim.Token
 	publishes                     *rigPublishes
-	levels                        *syncBuffer
+	levels                        *logtest.Buffer
 
 	mu  sync.Mutex
 	sup *supervisor

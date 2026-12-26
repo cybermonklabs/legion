@@ -9,8 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/poolguard"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 const refusalBound = 10 * time.Second
@@ -105,7 +105,7 @@ func served(t *testing.T, pool *Pool, caller context.Context, who string) {
 	}
 }
 
-func refusalsLogged(t *testing.T, logged *testlog.Buffer, want int) {
+func refusalsLogged(t *testing.T, logged *logtest.Buffer, want int) {
 	t.Helper()
 	lines := refusals(logged.String())
 	if len(lines) != want {

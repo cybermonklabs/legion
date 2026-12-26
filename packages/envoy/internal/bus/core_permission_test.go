@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const (
@@ -25,7 +26,7 @@ const (
 
 func grantedClient(t *testing.T) (*bus.Client, *natsgo.Conn) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyGranted(t, public, grantedRole, "_INBOX.>").URL
 	t.Setenv("NATS_NKEY_SEED", seed)
 	client, err := bus.Connect([]string{uri}, bustest.Answered(t)...)
@@ -81,7 +82,7 @@ func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 
 func jetStreamGrantedClient(t *testing.T, allow ...string) *bus.Client {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyGranted(t, public, append([]string{"$JS.API.>", "_INBOX.>"}, allow...)...).URL
 	t.Setenv("NATS_NKEY_SEED", seed)
 	client, err := bus.ConnectOwningStream([]string{uri}, bustest.Answered(t)...)
@@ -172,7 +173,7 @@ func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T
 		queue   = "refusal-test"
 		topic   = "notifications.team.refusal-test"
 	)
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	granted := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granted, []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
@@ -239,7 +240,7 @@ func TestCoreSubOKIsFalseOnceAReloadRevokesTheSubscription(t *testing.T) {
 		subject = "notifications.>"
 		queue   = "revocation-test"
 	)
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	granted := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granted, []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
@@ -289,7 +290,7 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 		queue   = "resend-test"
 		topic   = "notifications.team.resend-test"
 	)
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	granted := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granted, []string{"-DV", "-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
@@ -370,7 +371,7 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 
 func revokedCoreClient(t *testing.T, subject, queue string) (*bus.Client, *testnats.Server, string, func(from int) int) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	granted := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granted, []string{"-DV", "-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)

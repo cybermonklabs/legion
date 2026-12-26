@@ -11,8 +11,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func cutMarker(n int) string { return " … (cut from " + strconv.Itoa(n) + " bytes)" }

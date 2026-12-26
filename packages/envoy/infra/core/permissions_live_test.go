@@ -30,6 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestMain(m *testing.M) {
@@ -331,7 +333,7 @@ func startSplitServer(t *testing.T) (string, *releaseServer, string) {
 
 func startSplitGrantServer(t *testing.T, grant core.Permissions) (string, *releaseServer, string) {
 	t.Helper()
-	_, sessionKey := testnats.User(t)
+	_, sessionKey := testnkeys.User(t)
 	session := core.SessionPermissions()
 	return startGrantServer(t, grant, core.User{Name: "example-sessions", NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe})
 }
@@ -343,7 +345,7 @@ func buildEnvoyCommand(t *testing.T, name string) string {
 
 func startGrantServer(t *testing.T, grant core.Permissions, extra ...core.User) (string, *releaseServer, string) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	operatorSeed, operator := liveOperator(t)
 	auth := core.Authorization{Users: append([]core.User{
 		{Name: liveMachineID, NKey: public, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
@@ -363,7 +365,7 @@ func startGrantServer(t *testing.T, grant core.Permissions, extra ...core.User) 
 
 func startHostGrantServer(t *testing.T, listener string, grant core.Permissions) (string, *releaseServer, string) {
 	t.Helper()
-	hubSeed, hubPublic := testnats.User(t)
+	hubSeed, hubPublic := testnkeys.User(t)
 	hub := core.ListenerPermissions(liveHubMachineID)
 	seed, server, uri := startGrantServer(t, grant, core.User{Name: liveHubMachineID, NKey: hubPublic, Publish: &hub.Publish, Subscribe: &hub.Subscribe, HasSeed: true})
 	held := cmdtest.HoldPort(t)
@@ -376,7 +378,7 @@ func startHostGrantServer(t *testing.T, listener string, grant core.Permissions)
 
 func liveOperator(t *testing.T) (string, core.User) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	everything := core.Rules{Allow: []string{">"}}
 	return seed, core.User{Name: "example-operator", NKey: public, Publish: &everything, Subscribe: &everything, HasSeed: true}
 }
@@ -432,7 +434,7 @@ type healthReading struct {
 	status int
 	body   string
 	err    error
-	output *cmdtest.LockedBuffer
+	output *logtest.Buffer
 }
 
 func (r healthReading) String() string {
@@ -457,7 +459,7 @@ func requireHealthy(t *testing.T, process *cmdtest.Process, port int, healthy fu
 func requireFailedExitNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*cmdtest.LockedBuffer, bool) {
+	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*logtest.Buffer, bool) {
 		select {
 		case <-process.Exited:
 			return process.Output, true

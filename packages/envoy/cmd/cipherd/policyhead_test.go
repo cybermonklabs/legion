@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testport"
 )
 
 var identityMemberNames = []string{"configuration_digest", "descriptor_version", "identity_version", "profile_file_digest",

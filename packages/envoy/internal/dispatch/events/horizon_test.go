@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestHorizonProvesAnObservationOnlyFromALaterSnapshot(t *testing.T) {
@@ -319,7 +320,7 @@ func TestHorizonStallWarningNamesTheHolderAndNeverFailsSafe(t *testing.T) {
 	for i := range 4 {
 		db.script = append(db.script, scriptedObservation{newest: 5, writer: 10, xid: uint64(20 + i)})
 	}
-	logged := &storetest.LockedLog{}
+	logged := &logtest.Buffer{}
 	fake := clocktest.New(horizonTestStart)
 	horizon := NewHorizon(db)
 	horizon.clock = fake
@@ -377,7 +378,7 @@ func TestHorizonRunsOneStallDiagnosisAtATime(t *testing.T) {
 	for i := range observations {
 		db.script = append(db.script, scriptedObservation{newest: 5, writer: 10, xid: uint64(20 + i)})
 	}
-	logged := &storetest.LockedLog{}
+	logged := &logtest.Buffer{}
 	fake := clocktest.New(horizonTestStart)
 	horizon := NewHorizon(db)
 	horizon.clock = fake
@@ -471,7 +472,7 @@ func TestHorizonLogsAFailedObservationAtMostOnceEveryWarnEvery(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("horizon pool: dial refused")
 	db, _, entered, release := heldScriptedHorizonDB(scriptedObservation{err: refused})
-	logged := &storetest.LockedLog{}
+	logged := &logtest.Buffer{}
 	fake := clocktest.New(horizonTestStart)
 	horizon := NewHorizon(db)
 	horizon.clock = fake
@@ -1766,7 +1767,7 @@ func TestHorizonACallerThatPassesOverAnObservationLogsItsLag(t *testing.T) {
 			horizon := NewHorizon(db)
 			fake := clocktest.New(horizonTestStart)
 			horizon.clock = fake
-			logged := &storetest.LockedLog{}
+			logged := &logtest.Buffer{}
 			horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
 			for i := range tc.before {
 				if _, err := horizon.Safe(ctx); err != nil {
@@ -1837,7 +1838,7 @@ type passOverRig struct {
 	fake    *clocktest.Fake
 	first   *horizonFlight
 	answers chan observeAnswer
-	logged  *storetest.LockedLog
+	logged  *logtest.Buffer
 	batches *atomic.Int32
 }
 
@@ -1847,7 +1848,7 @@ func startPassOver(ctx context.Context, t *testing.T, holds map[int32]observatio
 	horizon := NewHorizon(db)
 	fake := clocktest.New(horizonTestStart)
 	horizon.clock = fake
-	logged := &storetest.LockedLog{}
+	logged := &logtest.Buffer{}
 	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
 	parked := make(chan struct{})
 	var parks atomic.Int32
@@ -2027,7 +2028,7 @@ func TestHorizonStallWarningNamesTheOpenEventWriter(t *testing.T) {
 		t.Fatalf("name the holder: %v", err)
 	}
 	insertHorizonEvent(ctx, t, holder)
-	logged := &storetest.LockedLog{}
+	logged := &logtest.Buffer{}
 	horizon := NewHorizon(database.Pool)
 	horizon.stallAfter = 0
 	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
@@ -2043,7 +2044,7 @@ func TestHorizonStallWarningNamesTheOpenEventWriter(t *testing.T) {
 	t.Log(strings.TrimSpace(warning))
 }
 
-func waitForStallWarnings(t *testing.T, logged *storetest.LockedLog, want int) int {
+func waitForStallWarnings(t *testing.T, logged *logtest.Buffer, want int) int {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("%d stall warnings in the log", want), func() (int, bool) {
 		got := strings.Count(logged.String(), StallWarning)
@@ -2491,7 +2492,7 @@ func TestHorizonACallerThatStartsAnObservationReturnsOnlyAfterItsPersistWrite(t 
 	t.Cleanup(release)
 	horizon := NewHorizon(db)
 	horizon.PersistProven()
-	logged := &storetest.LockedLog{}
+	logged := &logtest.Buffer{}
 	horizon.logger = slog.New(slog.NewTextHandler(logged, nil))
 	horizon.afterObservationStarted = release
 

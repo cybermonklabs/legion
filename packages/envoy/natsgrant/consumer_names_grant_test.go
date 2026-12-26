@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // migrationNamesRead is bus.StreamConsumerNamesSubject written out, so a change to the constant
@@ -55,7 +56,7 @@ func TestTheMigrationNamesGrantIsLimitedToItsOwningServices(t *testing.T) {
 	var granted []testnats.GrantedUser
 	for _, list := range [][]user{allowed, refused} {
 		for i := range list {
-			seed, public := testnats.User(t)
+			seed, public := testnkeys.User(t)
 			list[i].seed = seed
 			granted = append(granted, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(list[i].grant)})
 		}
@@ -143,7 +144,7 @@ func requireNoViolation(t *testing.T, conn *natsgo.Conn, errs <-chan error, who 
 // it logs it, so the test waits for the log line before it counts them.
 func TestAStartUnderTheDispatchGrantListsTheNamesAndReturnsTheRefusalOfAnotherServicesConsumer(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(natsgrant.Dispatch("example-dispatch"))})
 	admin := testnats.Connect(t, server.AdminURL)
 	js, err := jetstream.New(admin)

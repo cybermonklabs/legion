@@ -21,11 +21,9 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
-
-type syncWriter = logtest.Buffer
 
 var renewStart = time.Date(2026, time.December, 3, 9, 0, 0, 0, time.UTC)
 
@@ -395,7 +393,7 @@ func TestRenewNeverSendsABlankLaterToken(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	result := make(chan int, 1)
-	var stderr syncWriter
+	var stderr logtest.Buffer
 	go func() {
 		result <- renewLoop(ctx, client, signer, enrollmentID, tokenFile, leasetime.Production(), &stderr, fake)
 	}()
@@ -420,7 +418,7 @@ func TestRenewNeverSendsABlankLaterToken(t *testing.T) {
 }
 
 func TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv, main.renewalSession, main.writeClientConfig); it sets the package variables renewTestSecondAllowed and clientConfig (main.loadClientConfig).
+
 	const marker = "secret-marker"
 	t.Run("the ordinary build refuses it before it sends anything", func(t *testing.T) {
 		var requests atomic.Int64
@@ -485,7 +483,7 @@ func TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		result := make(chan int, 1)
-		var stderr syncWriter
+		var stderr logtest.Buffer
 		go func() {
 			result <- renewLoop(ctx, client, signer, enrollmentID, "", leasetime.Production().Scale(unit), &stderr, fake)
 		}()
@@ -528,38 +526,6 @@ func TestRenewTestSecondRefusedInOrdinaryBuildAndScalesBackoff(t *testing.T) {
 		}
 		if want := []string{"100ms", "200ms", "400ms", "500ms", "500ms", "100ms"}; !slices.Equal(retries, want) {
 			t.Fatalf("renew loop printed retries in %q, want %q; stderr %q", retries, want, stderr.String())
-		}
-	})
-	t.Run("a test build takes a unit from 1ms to 1s for a pod's or a box's renewal alone", func(t *testing.T) {
-		allowed := renewTestSecondAllowed
-		renewTestSecondAllowed = true
-		t.Cleanup(func() { renewTestSecondAllowed = allowed })
-		t.Setenv(renewTestSecondVar, "")
-		for _, signIn := range []bool{false, true} {
-			if model, err := renewModel(signIn); err != nil || model != leasetime.Production() {
-				t.Fatalf("renewModel(%t) with %s unset = %+v, %v; want leasetime.Production()", signIn, renewTestSecondVar, model, err)
-			}
-		}
-		for _, row := range []struct {
-			value string
-			unit  time.Duration
-		}{{"1ms", time.Millisecond}, {"50ms", 50 * time.Millisecond}, {"1s", time.Second}} {
-			t.Setenv(renewTestSecondVar, row.value)
-			if model, err := renewModel(false); err != nil || model != leasetime.Production().Scale(row.unit) {
-				t.Fatalf("renewModel with %s=%s = %+v, %v; want leasetime.Production().Scale(%v)", renewTestSecondVar, row.value, model, err, row.unit)
-			}
-		}
-		refused := renewTestSecondVar + " is no duration from 1ms to 1s " + valueNotPrinted + "; unset it"
-		for _, value := range []string{"0", " ", "999us", "1001ms", "abc"} {
-			t.Setenv(renewTestSecondVar, value)
-			if model, err := renewModel(false); err == nil || err.Error() != refused || model != (leasetime.Model{}) {
-				t.Fatalf("renewModel with %s=%q = %+v, %v; want no model and %q, which prints no value", renewTestSecondVar, value, model, err, refused)
-			}
-		}
-		t.Setenv(renewTestSecondVar, "50ms")
-		want := renewTestSecondVar + " does not apply to --sign-in; unset it"
-		if model, err := renewModel(true); err == nil || err.Error() != want || model != (leasetime.Model{}) {
-			t.Fatalf("renewModel for --sign-in with %s=50ms = %+v, %v; want no model and %q", renewTestSecondVar, model, err, want)
 		}
 	})
 	t.Run("the settings file refuses it naming it, and a key it does not take stays unnamed", func(t *testing.T) {

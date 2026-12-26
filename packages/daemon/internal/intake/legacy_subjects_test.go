@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -86,7 +87,7 @@ func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) 
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	clock := clocktest.New(time.Date(2026, 11, 16, 3, 0, 0, 0, time.UTC))
 	spec.Clock = clock
@@ -145,7 +146,7 @@ func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactGateOrBarrier(t *testing.T
 	createWrites(t, raw)
 	pool := testpg.ForProject(raw).(*store.Pool)
 	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	spec.AckWait = testwait.Remaining(t)
 	var mu sync.Mutex
@@ -221,7 +222,7 @@ func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactGateOrBarrier(t *testing.T
 	}
 }
 
-func requireLogLine(t *testing.T, logs *lockedBuffer, terms ...string) {
+func requireLogLine(t *testing.T, logs *logtest.Buffer, terms ...string) {
 	t.Helper()
 	if logLine(logs.String(), terms...) == "" {
 		t.Fatalf("no log line holds %q:\n%s", terms, logs)

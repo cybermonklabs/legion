@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -15,7 +17,7 @@ func TestAFailingGitHubFactHoldsUpNoFactStoredAfterIt(t *testing.T) {
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, _ := testJetStream(t)
-	spec := boundSpec(&lockedBuffer{}, 1000, time.Hour)
+	spec := boundSpec(&logtest.Buffer{}, 1000, time.Hour)
 	spec.NakDelay, spec.NakDelayCap = time.Hour, time.Hour
 	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
 	spec.AckWait = testwait.Remaining(t)

@@ -27,8 +27,9 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 )
 
 const Image = "docker.io/library/nats:2.15.4@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d"
@@ -1143,7 +1144,7 @@ func publishGrantConfig(user string, allow []string) string {
 
 func StartNkeyDenied(t testing.TB, user string, deny ...string) string {
 	t.Helper()
-	_, admin := User(t)
+	_, admin := testnkeys.User(t)
 	quoted := make([]string, len(deny))
 	for index, subject := range deny {
 		quoted[index] = fmt.Sprintf("%q", subject)

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func startReplica(t *testing.T, urls []string, withoutInterest func(string) []string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) {
@@ -181,7 +182,7 @@ type operatorRig struct {
 func newOperatorRig(t *testing.T, read func(context.Context) (natshold.Reading, bool, error), sessions ...*session) *operatorRig {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
 	cluster := startCalloutCluster(t, keys, adminKey)
 	signer := newHoldSigner(t)
 	hold := &holdStub{}

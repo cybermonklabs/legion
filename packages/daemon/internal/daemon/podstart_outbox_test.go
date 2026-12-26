@@ -6,13 +6,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -23,8 +24,8 @@ const cutShortLine = "supervise: launch cut short while it waited for its issue 
 
 const waitsAtGateLine = "supervise: the launch waits for its issue pod's start"
 
-func podGated(sup *supervisor) *testlog.Buffer {
-	logs := &testlog.Buffer{}
+func podGated(sup *supervisor) *logtest.Buffer {
+	logs := &logtest.Buffer{}
 	sup.deps.PodStarts = supervise.NewPodStarts(sup.deps.Clock)
 	sup.deps.Log = slog.New(slog.NewJSONHandler(logs, nil))
 	return logs
@@ -65,7 +66,7 @@ func loadingPair(t *testing.T, sup *supervisor, waiting supervise.ClaimState) po
 	return p
 }
 
-func parkedBehindALoad(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *testlog.Buffer) podPair {
+func parkedBehindALoad(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *logtest.Buffer) podPair {
 	t.Helper()
 	p := loadingPair(t, sup, supervise.StateQueued)
 	resumed := make(chan error, 1)
@@ -87,7 +88,7 @@ func parkedBehindALoad(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *te
 	return p
 }
 
-func (p podPair) testerLines(t *testing.T, logs *testlog.Buffer, msg string) int {
+func (p podPair) testerLines(t *testing.T, logs *logtest.Buffer, msg string) int {
 	t.Helper()
 	n := 0
 	for _, line := range loggedMessages(t, logs.String(), msg) {
@@ -98,7 +99,7 @@ func (p podPair) testerLines(t *testing.T, logs *testlog.Buffer, msg string) int
 	return n
 }
 
-func (p podPair) wantStopped(t *testing.T, rt *fake.Runtime, logs *testlog.Buffer, state supervise.ClaimState) {
+func (p podPair) wantStopped(t *testing.T, rt *fake.Runtime, logs *logtest.Buffer, state supervise.ClaimState) {
 	t.Helper()
 	p.wantNeverStarted(t, rt, state)
 	if cut := p.testerLines(t, logs, cutShortLine); cut != 1 {
@@ -140,7 +141,7 @@ type podStopRig struct {
 	sup    *supervisor
 	runner *outbox
 	rt     *fake.Runtime
-	logs   *testlog.Buffer
+	logs   *logtest.Buffer
 }
 
 func newPodStopRig(t *testing.T, issue record.Issue, tree bool) *podStopRig {

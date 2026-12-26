@@ -12,9 +12,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/logtest"
 )
 
-func freshSpec(t testing.TB, logs *lockedBuffer, js jetstream.JetStream) ConsumerSpec {
+func freshSpec(t testing.TB, logs *logtest.Buffer, js jetstream.JetStream) ConsumerSpec {
 	spec := consumerSpec(logs)
 	spec.Logger = slog.New(slog.NewJSONHandler(logs, nil))
 	spec.Names = consumernames.ModeFresh

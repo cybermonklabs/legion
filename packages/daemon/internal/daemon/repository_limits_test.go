@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,11 +20,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -95,7 +98,7 @@ func secondaryLimit(w http.ResponseWriter) {
 	_, _ = io.WriteString(w, `{"message":"You have exceeded a secondary rate limit."}`)
 }
 
-func limitedRig(t *testing.T, github *limitedGitHub, logs *syncBuffer) func(*workflowRuntime) {
+func limitedRig(t *testing.T, github *limitedGitHub, logs *logtest.Buffer) func(*workflowRuntime) {
 	t.Helper()
 	return func(w *workflowRuntime) {
 		w.defaultBranches = newDefaultBranches(roleTokens{}, w.repositories, github.url, defaultBranchTTL, time.Now)
@@ -153,7 +156,7 @@ func TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterT
 	}
 	var reset atomic.Int64
 	github := newLimitedGitHub(t, limitedBoth, spendsOnce("zeta/tools", time.Minute, &reset))
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	var armed atomic.Pointer[time.Time]
 	tick := make(chan time.Time, 1)
 	w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, logs), func(w *workflowRuntime) {
@@ -266,7 +269,7 @@ func TestARepositoryGitHubStillRateLimitsIsServedOnItsHeldBranchUntilGitHubAnswe
 		secondaryLimit(w)
 		return true
 	})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, logs))
 	if !recordsOn(w, "zeta/tools") || !recordsOn(w, "acme/widgets") {
 		t.Fatalf("recorded on zeta/tools %v, acme/widgets %v; want both", recordsOn(w, "zeta/tools"), recordsOn(w, "acme/widgets"))
@@ -310,7 +313,7 @@ func TestAReadAfterARateLimitThatGetsNoAnswerLeavesTheRepositoryServed(t *testin
 		_ = conn.Close()
 		return true
 	})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, logs))
 	failed := "the read of a default branch held through GitHub's rate limit failed after the limit"
 	testwait.Eventually(t, "the read after the limit failing, logged", func() bool {
@@ -334,7 +337,7 @@ func TestABootReadsARateLimitNamedOnlyByItsMessageAsARateLimit(t *testing.T) {
 		_, _ = io.WriteString(w, `{"message":"API rate limit exceeded for installation ID 7. If you reach out to GitHub Support for help, please include the request ID 0000:0000:0000000:0000000:00000000.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api","status":"403"}`)
 		return true
 	})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, logs))
 
 	held := loggedLines(t, logs.String(), heldLine)
@@ -365,9 +368,13 @@ func TestADefaultBranchRead404Or500IsKeptAsTheRepositorysReadError(t *testing.T)
 				_, _ = io.WriteString(w, `{"message":"no such repository"}`)
 				return true
 			})
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, logs))
-			want := fmt.Sprintf("GitHub answered GET /repos/zeta/tools with %d", status)
+			base, err := url.Parse(github.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("GitHub answered GET %s/repos/zeta/tools with %d", base.Path, status)
 			if entry := w.repositories.entryOf("zeta/tools"); !strings.Contains(entry.readError, "the name and default branch of zeta/tools could not be read") || !strings.Contains(entry.readError, want) {
 				t.Fatalf("zeta/tools' read error = %q, want GitHub's answer, %q", entry.readError, want)
 			}
@@ -460,7 +467,7 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 				tc.refuse(w)
 				return true
 			})
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			var published [][]ghrepo.Repository
 			w := &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"}, repositories: newRepositories("LEGION", ghrepo.Renames{}),
 				dispatch:        &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-7", ResolvedRepo: "zeta/tools"}, {Key: "LEGION-9", ResolvedRepo: "acme/widgets"}}},
@@ -630,7 +637,7 @@ func TestABootWithARecordedDefaultBranchComesUpAtOnceThroughARateLimit(t *testin
 	recordBeforeBoot(t, cfg, doneOn(recorded, cfg.Project, "acme/widgets", "main"))
 	var reset atomic.Int64
 	github := newLimitedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@main"}, spendsOnce("acme/widgets", 30*time.Second, &reset))
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	if err := bootsOrExitsOn(t, cfg, &workflowTokenRecorder{}, github.url, 60*time.Second, slog.New(slog.NewJSONHandler(logs, nil)), nil); err != nil {
 		t.Fatalf("boot = %v, want it to come up on the recorded default branch", err)
 	}
@@ -658,7 +665,7 @@ func TestAHeldDefaultBranchAnswersAReadAfterTheHoldsReset(t *testing.T) {
 		secondaryLimit(w)
 		return true
 	})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, logs))
 	reads := github.readsOf("acme/widgets")
 	if len(reads) == 0 || !recordsOn(w, "acme/widgets") {
@@ -688,7 +695,7 @@ func TestABootThroughASpentRateLimitComesUp(t *testing.T) {
 	recordBeforeBoot(t, cfg, doneOn(recorded, cfg.Project, "acme/widgets", "main"))
 	var reset atomic.Int64
 	github := newLimitedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@main"}, spendsOnce("acme/widgets", 3*time.Second, &reset))
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	if err := bootsOrExitsOn(t, cfg, &workflowTokenRecorder{}, github.url, 60*time.Second, slog.New(slog.NewJSONHandler(logs, nil)), nil); err != nil {
 		t.Fatalf("boot = %v, want it to come up through GitHub's rate limit", err)
 	}

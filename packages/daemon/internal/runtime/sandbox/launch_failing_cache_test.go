@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -341,7 +342,7 @@ func TestAStopOfAClaimWhoseLaunchWaitsOnAProvisioningPodActsAtOnce(t *testing.T)
 	fc := clocktest.New(rigNow)
 	g.r.clock = fc
 	spec := workerSpec(t)
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	machine, _, _ := loggedSandboxMachine(t, g, spec, supervise.Claim{
 		Token: spec.Claim, Project: spec.Project, Tree: spec.Tree, Issue: spec.Issue, Role: spec.Role, State: supervise.StateQueued,
 	}, logs)
@@ -470,7 +471,7 @@ func TestALaunchReplacesAPodStillInWorkspaceInitForAnotherRepository(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			g := newRig(t, nil, withOptions(func(o *Options) {
 				o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 				if tc.renamed {

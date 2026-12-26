@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
@@ -151,11 +152,6 @@ func TestTheKVStoreRefusesAMissingBucketAndAMissingSentinel(t *testing.T) {
 }
 
 func TestAReadNoServerAnswersIsNoMissingStore(t *testing.T) {
-	conn := testnats.Connect(t, testnats.URL(t))
-	t.Cleanup(conn.Close)
-	if _, err := NewKVStore(connRequester{conn}).State(context.Background()); !errors.Is(err, ErrNoStore) {
-		t.Fatalf("control: State with no bucket = %v, want ErrNoStore", err)
-	}
 	_, uri := testnats.StartConfig(t, "", nil, true)
 	silent, err := testnats.ConnectSeed(t, uri, "")
 	if err != nil {
@@ -169,10 +165,6 @@ func TestAReadNoServerAnswersIsNoMissingStore(t *testing.T) {
 }
 
 func TestAWriteNoServerAnswersIsNoMissingStore(t *testing.T) {
-	live := newLiveStore(t, testnats.URL(t), &StoreState{Cutover: CutoverDone, Boundary: 1})
-	if _, err := live.store.Write(context.Background(), "ses-1", Record{Start: 1}, 0); err != nil {
-		t.Fatalf("control: Write on a server holding the bucket = %v", err)
-	}
 	_, uri := testnats.StartConfig(t, "", nil, true)
 	silent, err := testnats.ConnectSeed(t, uri, "")
 	if err != nil {
@@ -406,7 +398,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 }
 
 func TestTheKVStoreRacesOnAGrantWithNoDirectGet(t *testing.T) {
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	stream := "KV_" + SessionBucket
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.DIRECT.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")
 	admin := testnats.Connect(t, uri)

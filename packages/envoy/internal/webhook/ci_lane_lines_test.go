@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type answeringLane struct {
@@ -37,6 +38,19 @@ func countedAsARefusedPublish(line string) bool {
 		return false
 	}
 	return (words[2] == "github" || words[2] == "slack") && words[3] == "publish" && strings.HasPrefix(words[4], "refused")
+}
+
+type capturedLog struct {
+	logtest.Buffer
+	from int
+}
+
+func (l *capturedLog) Reset() {
+	l.from = l.Len()
+}
+
+func (l *capturedLog) String() string {
+	return l.Buffer.String()[l.from:]
 }
 
 func captureDatedLog(t *testing.T) *capturedLog {

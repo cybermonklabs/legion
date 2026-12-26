@@ -216,6 +216,7 @@ func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) 
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), unknownHole); err != nil {
 		t.Fatal(err)
 	}
+	backdateTimelineChanges(t, store)
 	settleTimeline(t, store)
 	stored := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_timeline", 1)
 	live := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_intervals", 1)

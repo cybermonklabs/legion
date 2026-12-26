@@ -8,11 +8,11 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 var (
@@ -246,7 +246,7 @@ func TestAGapCarriedByATooLargeNoticeCountsOneGapNotice(t *testing.T) {
 // on a forgotten token that closes the one open receipt, shows the relay read the notice's done.
 func TestALateDoneToAForgottenTooLargeNoticeCountsNothingMore(t *testing.T) {
 	t.Parallel()
-	var lines *cmdtest.LockedBuffer
+	var lines *logtest.Buffer
 	rig := newTooLargeOutcomeRig(t, "ses_too_large_outcome_forgotten", func(counted *outcomeRig) { _, lines = withRelayLog(t, counted) })
 	met := rig.counted.met
 	notice := rig.notice(t)

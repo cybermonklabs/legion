@@ -22,7 +22,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/steprecord"
+	"github.com/sjawhar/envoy/testport"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -36,8 +38,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -561,7 +561,7 @@ func servedVersion(t *testing.T, name string, status int, artifactID string) (di
 
 func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 	t.Parallel()
-	var logs testlog.Buffer
+	var logs logtest.Buffer
 	h, facts, statuses := planHarness(t, func(opts *Options) {
 		opts.Log = slog.New(slog.NewJSONHandler(&logs, redact.HandlerOptions(nil)))
 	})

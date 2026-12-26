@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 func TestCommitTriggerExtractsTheFirstCompleteMarker(t *testing.T) {
@@ -15,7 +16,7 @@ func TestCommitTriggerExtractsTheFirstCompleteMarker(t *testing.T) {
 		if os.Getenv("TEST_SRCDIR") != "" {
 			t.Fatal("the marker trigger target requires its PostgreSQL service")
 		}
-		testdb.SkipOutsideCI(t, "LEGION_TEST_PG_DSN must name a PostgreSQL test server")
+		testskip.SkipOutsideCI(t, "LEGION_TEST_PG_DSN must name a PostgreSQL test server")
 	}
 	ctx := t.Context()
 	dsn := testdb.DatabaseOn(t, server, "", "loadtest_marker")

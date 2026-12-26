@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 type clusteredRefusal struct {
@@ -455,7 +455,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 
 func TestClusteredNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range clusteredSeedRows() {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()

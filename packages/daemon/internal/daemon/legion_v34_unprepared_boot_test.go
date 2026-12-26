@@ -19,9 +19,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -244,7 +246,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		}
 		return n
 	}
-	thirdLogs, thirdAt := &syncBuffer{}, time.Now()
+	thirdLogs, thirdAt := &logtest.Buffer{}, time.Now()
 	third := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(thirdLogs, nil)))
 	booted(3)
 	testwait.Eventually(t, "the architect to receive the notice of the added implementer", func() bool { return received() == 1 })
@@ -254,7 +256,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	if launched := launchesOf(rt, implementer); len(launched) != 1 || launched[0].Spec.Role != claim.RoleImplementer || launched[0].Spec.Issue != key {
 		t.Fatalf("the third boot launched %s %d times (%+v), want once, as the implementer of %s", implementer, len(launched), launched, key)
 	}
-	fourthLogs, fourthAt := &syncBuffer{}, time.Now()
+	fourthLogs, fourthAt := &logtest.Buffer{}, time.Now()
 	fourth := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(fourthLogs, nil)))
 	booted(4)
 	startsSettled(t, pool, key, fourthLogs, fourthAt, "fourth")
@@ -277,7 +279,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	}
 }
 
-func startsSettled(t *testing.T, pool *store.Pool, key string, logs *syncBuffer, since time.Time, boot string) {
+func startsSettled(t *testing.T, pool *store.Pool, key string, logs *logtest.Buffer, since time.Time, boot string) {
 	t.Helper()
 	var last string
 	if !testwait.Holds(2*time.Minute, 50*time.Millisecond, func() bool {
@@ -975,7 +977,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot:"+cfg.Project+":%")) == boot
 		})
 	}
-	firstLogs, firstAt := &syncBuffer{}, time.Now()
+	firstLogs, firstAt := &logtest.Buffer{}, time.Now()
 	first := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(firstLogs, nil)))
 	booted(1)
 	if c.prepared {

@@ -23,18 +23,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const roleTopic = "notifications.role.reviewer"
 
 func grantedNATS(t *testing.T, allow ...string) (*bus.Client, *natsgo.Conn, *testnats.NkeyGrant) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, allow...)
 	urls := []string{grant.URL}
 	environment := testnats.SeedOnly(seed)
@@ -84,7 +85,7 @@ var holderSubject = contracts.LegacyAgentSubject(roleHolder)
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "notifications.role.>", "_INBOX.>", "$JS.API.>")
@@ -261,7 +262,7 @@ func TestRunForwardsAGrantedRoleRoute(t *testing.T) {
 }
 
 func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	client, subscriber, _ := grantedNATS(t, "notifications.role.>", "_INBOX.>", "$JS.API.>")
@@ -335,7 +336,7 @@ func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
 }
 
 func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	client, _, _ := grantedNATS(t, "notifications.role.>", "_INBOX.>", "$JS.API.>")
@@ -425,7 +426,7 @@ func (w passingWindow) PublishAsync(item contracts.Envelope) <-chan error {
 }
 
 func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
 	client, _, _ := grantedNATS(t, "notifications.role.>", "_INBOX.>", "$JS.API.>")

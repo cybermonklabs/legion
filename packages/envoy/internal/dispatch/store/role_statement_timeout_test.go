@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 const roleStatementTimeoutVersion = 20261224031500
@@ -273,7 +274,7 @@ func TestTheRoleDefaultMigrationAppliesAsTheRoleItself(t *testing.T) {
 	if _, err := s.Pool.Exec(ctx, "create role "+role+" login nosuperuser nocreaterole password '"+password+"'"); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "42501" {
-			testdb.SkipOutsideCI(t, "the test server's login cannot create the role the migration runs as (it needs CREATEROLE or superuser): %v", err)
+			testskip.SkipOutsideCI(t, "the test server's login cannot create the role the migration runs as (it needs CREATEROLE or superuser): %v", err)
 		}
 		t.Fatalf("create the role the migration runs as: %v", err)
 	}

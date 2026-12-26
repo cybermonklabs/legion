@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -69,7 +71,7 @@ func TestComposedWorkflowsObsoleteHoldsKeptEntry(t *testing.T) {
 		again = "Continue another change than the stored entry's."
 	}
 	start(record.RunEntry{Entry: 1, Task: again})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	if control != "kept-entry-no-split-log" {
 		jsonLogger(logs).Info("workflow: a relaunch on another role profile ends its agent's run and starts the step again",
 			"issue", key, "task", f.Entry.Task, "kind", f.Entry.Kind, "place", f.Entry.Place, "agent", token,

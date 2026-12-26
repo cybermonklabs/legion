@@ -27,8 +27,8 @@ import (
 
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testport"
 )
 
 type stagedServer struct {

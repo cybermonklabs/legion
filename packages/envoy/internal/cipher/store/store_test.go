@@ -7,13 +7,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 func testServerURL(t testing.TB) string {
 	t.Helper()
 	url := os.Getenv("BROKER_TEST_DATABASE_URL")
 	if url == "" {
-		testdb.SkipOutsideCI(t, "BROKER_TEST_DATABASE_URL must be set to run Postgres store tests")
+		testskip.SkipOutsideCI(t, "BROKER_TEST_DATABASE_URL must be set to run Postgres store tests")
 	}
 	return url
 }

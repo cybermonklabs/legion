@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 type reconnectErrClock struct {
@@ -40,7 +41,7 @@ func (c *reconnectErrClock) Reads() int {
 //
 //nolint:paralleltest // its quiet check reads every goroutine of the process (callbackLinesWritten).
 func TestAFailedReconnectAttemptLogsOneWarnAMinute(t *testing.T) {
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	srv, _ := testnats.StartNkeyAuthorizedServer(t, public)
 	gate := testnats.StartGate(t, srv)
 	uri := gate.URL()

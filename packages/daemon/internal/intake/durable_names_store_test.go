@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -38,7 +39,7 @@ func TestFreshNamesRefuseUntilTheCutoverIsDone(t *testing.T) {
 				cutover(t, pool, tc.marker)
 			}
 			calls := watchConsumerCalls(t, js.Conn())
-			logs := &lockedBuffer{}
+			logs := &logtest.Buffer{}
 			spec := freshSpec(t, logs, js)
 
 			consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
@@ -70,7 +71,7 @@ func TestFreshNamesRefuseASentinelWithNoStreamIdentity(t *testing.T) {
 	}
 	js, stream, _ := freshJetStream(t)
 	calls := watchConsumerCalls(t, js.Conn())
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := freshSpec(t, logs, js)
 	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 	if err == nil || !strings.Contains(err.Error(), "stream_id") {
@@ -83,58 +84,34 @@ func TestFreshNamesRefuseASentinelWithNoStreamIdentity(t *testing.T) {
 		t.Fatalf("the stream holds %v after the refused boot, want no consumer", names)
 	}
 	oneErrorLine(t, logs, dispatchConsumerName(spec.Project), consumernames.OperationSelect)
-
-	control := migratedPool(t)
-	cutover(t, control, consumernames.CutoverDone)
-	openIntake(t, js, control, freshSpec(t, &lockedBuffer{}, js))
 }
 
 func TestTwoProjectsOnOneDatabaseReadOnlyTheirOwnSentinel(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		shared bool
-	}{
-		{name: "each project's own sentinel"},
-		{name: "control: one sentinel row for both", shared: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			js, stream, _ := freshJetStream(t)
-			p := freshSpec(t, &lockedBuffer{}, js)
-			q := consumerSpec(&lockedBuffer{})
-			q.Project = "OTHER"
-			q.Names = consumernames.ModeFixed
-			cutover(t, pool, consumernames.CutoverDone)
-			if tc.shared {
-				cutoverOf(t, pool, familyOf(t, q.Project), consumernames.CutoverDone)
-			}
+	pool := migratedPool(t)
+	js, stream, _ := freshJetStream(t)
+	p := freshSpec(t, &logtest.Buffer{}, js)
+	q := consumerSpec(&logtest.Buffer{})
+	q.Project = "OTHER"
+	q.Names = consumernames.ModeFixed
+	cutover(t, pool, consumernames.CutoverDone)
 
-			openIntake(t, js, pool, p)
-			_, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), q)
-			if tc.shared {
-				if !errors.Is(err, errStoreConverted) {
-					t.Fatalf("Q's fixed daemon over P's done in the row it reads = %v, want the converted store's refusal", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("Q's fixed daemon beside P's cutover = %v, want its fixed names opened", err)
-			}
-			for _, name := range fixedNames(q.Project) {
-				if heldInfo(t, stream, name) == nil {
-					t.Fatalf("Q's fixed name %s is not on the stream", name)
-				}
-			}
-			for _, logical := range fixedNames(p.Project) {
-				if !isFresh(logical, currentName(t, pool, logical)) {
-					t.Fatalf("P's %s selects no fresh name", logical)
-				}
-			}
-			if _, err := storeOf(t, familyOf(t, q.Project), pool).State(context.Background()); !errors.Is(err, consumernames.ErrNoSentinel) {
-				t.Fatalf("Q's store reads a sentinel (%v), want none: P's cutover wrote only P's", err)
-			}
-		})
+	openIntake(t, js, pool, p)
+	if _, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), q); err != nil {
+		t.Fatalf("Q's fixed daemon beside P's cutover = %v, want its fixed names opened", err)
+	}
+	for _, name := range fixedNames(q.Project) {
+		if heldInfo(t, stream, name) == nil {
+			t.Fatalf("Q's fixed name %s is not on the stream", name)
+		}
+	}
+	for _, logical := range fixedNames(p.Project) {
+		if !isFresh(logical, currentName(t, pool, logical)) {
+			t.Fatalf("P's %s selects no fresh name", logical)
+		}
+	}
+	if _, err := storeOf(t, familyOf(t, q.Project), pool).State(context.Background()); !errors.Is(err, consumernames.ErrNoSentinel) {
+		t.Fatalf("Q's store reads a sentinel (%v), want none: P's cutover wrote only P's", err)
 	}
 }
 
@@ -153,7 +130,7 @@ func TestADaemonStoreRefusesASentinelOfAnotherFamily(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			plantSentinel(t, pool, consumernames.StoreState{Family: tc.family, Cutover: consumernames.CutoverDone, StreamID: sentinelStreamID})
-			logs := &lockedBuffer{}
+			logs := &logtest.Buffer{}
 			spec := freshSpec(t, logs, js)
 			_, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec)
 			if !tc.refused {

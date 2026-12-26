@@ -13,8 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 type seedEnvRun struct {
@@ -59,7 +59,7 @@ func seedEnv(t *testing.T, f *fakeGCP) seedEnvRun {
 
 func TestListenerSeedEnvWritesTheSeedAsOneVariableReadableByRootAlone(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) { fakeAnswer(w, accessResponse(seed)) })
 	run := seedEnv(t, f)
 
@@ -79,7 +79,7 @@ func TestListenerSeedEnvWritesTheSeedAsOneVariableReadableByRootAlone(t *testing
 
 func TestListenerSeedEnvRefusesASeedOfMoreThanOneLine(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	f := newFakeGCP(t, func(w http.ResponseWriter, _ int32) {
 		fakeAnswer(w, accessResponse(seed+"\nENVOY_API_TOKEN=x"))
 	})

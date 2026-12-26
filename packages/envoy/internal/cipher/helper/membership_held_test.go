@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const heldPerson = "ada@example.com"
@@ -128,7 +129,7 @@ func TestMembershipHeldHelperKeepsItsLogin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out syncBuffer
+		var out logtest.Buffer
 		b := &Broker{
 			URL: cipheraddr.New(f.srv.URL), Identity: machine, HTTP: f.srv.Client(),
 			OperatorFile: filepath.Join(t.TempDir(), "no-operator-here"),

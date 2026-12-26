@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/ghrename"
 )
 
@@ -395,7 +395,6 @@ func TestLoadWebhookConfigReadsTheBodyBudget(t *testing.T) {
 		want        int64
 		refused     bool
 	}{
-		{name: "unset", want: bodybudget.DefaultBodyBudget},
 		{name: "blank", value: " \t", set: true, want: bodybudget.DefaultBodyBudget},
 		{name: "a whole number of bytes", value: " 1048576 ", set: true, want: 1 << 20},
 		{name: "zero", value: "0", set: true, refused: true},

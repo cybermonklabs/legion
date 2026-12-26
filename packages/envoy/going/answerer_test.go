@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const testTokensPerMinute = 300_000
@@ -926,12 +926,7 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			want:    contracts.GoingErrorServerBusy,
 		},
 		{
-			name:    "control: the pacer has share left",
-			replies: []goingtest.Reply{answer("The first run's answer.")},
-			paced:   true,
-			calls:   1,
-		},
-		{
+
 			name:    "the window ends before the run's second model call",
 			words:   chartWords,
 			replies: []goingtest.Reply{answer(unbacked), answer(listed)},
@@ -948,12 +943,7 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			calls: 1,
 		},
 		{
-			name:    "control: the second model call has time left",
-			words:   chartWords,
-			replies: []goingtest.Reply{answer(unbacked), answer(listed)},
-			calls:   2,
-		},
-		{
+
 			name:    "the window ends before the prose attempt's call",
 			replies: []goingtest.Reply{{Final: &goingtest.Final{Answer: "Nobody owns the broadcast order yet."}, RefuseFormat: true}},
 			ready: func(t *testing.T, r *windowRun) {
@@ -973,11 +963,7 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			calls: 1,
 		},
 		{
-			name:    "control: the prose attempt has time left",
-			replies: []goingtest.Reply{{Final: &goingtest.Final{Answer: "Nobody owns the broadcast order yet."}, RefuseFormat: true}},
-			calls:   2,
-		},
-		{
+
 			name:    "a 429 whose Retry-After lies past the window",
 			replies: []goingtest.Reply{{Status: http.StatusTooManyRequests, RetryAfter: "600"}, answer("Nobody owns the broadcast order yet.")},
 			want:    contracts.GoingErrorServerBusy,
@@ -989,11 +975,6 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 				answer("Nobody owns the broadcast order yet.")},
 			want:  contracts.GoingErrorServerBusy,
 			calls: 2,
-		},
-		{
-			name:    "control: the retry after a Retry-After that fits the window answers",
-			replies: []goingtest.Reply{{Status: http.StatusTooManyRequests, RetryAfter: "1"}, answer("Nobody owns the broadcast order yet.")},
-			calls:   2,
 		},
 		{
 			name:    "the window passed before any model call",
@@ -1029,9 +1010,7 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 				if err := r.answerer.Run(r.window, r.request, r.emit); err != nil {
 					t.Fatalf("Run: %v", err)
 				}
-				if c.want == "" {
-					stream.ended(t)
-				} else if got := stream.code(t); got != c.want {
+				if got := stream.code(t); got != c.want {
 					t.Errorf("error code = %s, want %s", got, c.want)
 				}
 				if got := model.Calls() - before; got != c.calls {

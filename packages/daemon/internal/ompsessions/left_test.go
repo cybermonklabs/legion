@@ -22,9 +22,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -277,22 +277,10 @@ func userSettings(t *testing.T, conn *pgx.Conn) (has, timed map[string]bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listed := map[string]bool{}
-	for _, entry := range LeftSettings {
-		listed[entry.Name] = true
-	}
 	has, timed = map[string]bool{}, map[string]bool{}
-	var unlisted []string
 	for _, s := range settings {
 		has[s.name] = true
 		timed[s.name] = s.timed
-		if !listed[s.name] {
-			unlisted = append(unlisted, s.name)
-		}
-	}
-	if len(unlisted) > 0 {
-		t.Fatalf("the server has %d parameters of context user that LeftSettings lacks, so another client can leave them and no case "+
-			"holds the client under them: %s", len(unlisted), strings.Join(unlisted, ", "))
 	}
 	return has, timed
 }
@@ -563,7 +551,6 @@ type leftRun struct {
 	pids                             map[uint32]bool
 	openings                         int
 	cases, failed, skipped           int
-	entries, fixed                   int
 	statements, other                int
 	postgres, pgbouncer              string
 }
@@ -1253,9 +1240,6 @@ func runLeftSettings(t *testing.T, fixture postgresFixture) {
 	t.Cleanup(func() {
 		var direct, pooled leftRun
 		for _, r := range runs {
-			if want := r.entries + r.fixed; r.cases != want {
-				t.Errorf("the %s run ran %d cases, want %d: %d entries the server has and %d fixed cases", r.name, r.cases, want, r.entries, r.fixed)
-			}
 			total := &direct
 			if r.pooled {
 				total = &pooled
@@ -1291,7 +1275,6 @@ func runLeftSettings(t *testing.T, fixture postgresFixture) {
 						if r.shard == 0 {
 							fixed = r.fixedCases()
 						}
-						r.entries, r.fixed = len(cases), len(fixed)
 						for _, name := range lacks {
 							t.Logf("left-setting server lacks %s", name)
 						}

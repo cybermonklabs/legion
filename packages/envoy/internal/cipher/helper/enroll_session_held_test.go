@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type holderSignIns struct {
@@ -60,7 +61,7 @@ func TestAnEnrollRefusedSessionHeldBacksOffAndEnrolsWhenThePrincipalChanges(t *t
 	const heldName = "99999999-8888-4777-8666-555555555555"
 	f := newFakeBroker(t)
 	f.heldSessions = map[string]bool{heldName: true}
-	var out syncBuffer
+	var out logtest.Buffer
 	log := slog.New(slog.NewJSONHandler(&out, nil))
 	signIns := &holderSignIns{free: func() {
 		f.mu.Lock()

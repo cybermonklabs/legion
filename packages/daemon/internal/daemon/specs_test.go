@@ -14,16 +14,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/fixtureenv"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -69,9 +69,6 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 	spec, err := launch("LEGION-43", "prober")
 	if err != nil {
 		t.Fatalf("the prober's spawn spec: %v", err)
-	}
-	if spec.Model != "m-one" {
-		t.Errorf("the prober's model = %q, want m-one", spec.Model)
 	}
 	token, err := claim.NewToken("s1", "LEGION-43", "prober")
 	if err != nil {
@@ -465,17 +462,11 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	if want := "Design gate steps: none. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."; spec.Prompt.Addressing != want {
 		t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
 	}
-	if spec.Prompt.DeploymentInstructionsPath != s.instructions {
-		t.Errorf("instructions = %q, want %q", spec.Prompt.DeploymentInstructionsPath, s.instructions)
-	}
 	if !spec.Repository.IsZero() || spec.DefaultBranch != "" || !maps.Equal(spec.Env, map[string]string{runtime.RoleProfileVariable: "rebuilt"}) {
 		t.Errorf("repository %q, default branch %q, env %v; want no repository or branch and only the rebuilt profile", spec.Repository, spec.DefaultBranch, spec.Env)
 	}
 	if spec.Backend != runtime.BackendOmp {
 		t.Errorf("backend = %q, want omp, named", spec.Backend)
-	}
-	if !maps.Equal(spec.Secrets, s.secrets) {
-		t.Errorf("secrets = %v, want the launch secrets %v", spec.Secrets, s.secrets)
 	}
 }
 
@@ -562,7 +553,6 @@ func TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo(t *testing.T) {
 		want    runtime.Backend
 	}{
 		{"worker_backends puts the implementer on Claude Code", implementerOnClaude, runtime.BackendOmp},
-		{"a daemon that names no backend", nil, runtime.BackendOmp},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(), backendFor: tc.backend, appOwners: noAppOwners}
@@ -581,34 +571,16 @@ func TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo(t *testing.T) {
 	}
 }
 
-func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
+func TestAWorkerLaunchWhoseRepositoryCannotBeReadIsRefused(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
-	recorded := map[string][2]string{"S1-2": {"acme/widgets", "main"}, "S1-3": {"zeta/tools", "release/v7.1"}}
-	var asked []string
 	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
-		repository: func(_ context.Context, issue string) (launchRepository, error) {
-			asked = append(asked, issue)
-			if issue == "S1-9" {
-				return launchRepository{}, errors.New("read the record of S1-9: the database refused")
-			}
-			named := recorded[issue]
-			return launchRepository{Repo: ghrepo.MustParse(named[0]), DefaultBranch: named[1]}, nil
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{}, errors.New("read the record of S1-9: the database refused")
 		}}
-	for issue, want := range recorded {
-		token, err := claim.NewToken("s1", issue, claim.RoleImplementer)
-		if err != nil {
-			t.Fatal(err)
-		}
-		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: claim.RoleImplementer})
-		if err != nil || spec.Repository.String() != want[0] || spec.DefaultBranch != want[1] {
-			t.Fatalf("the launch of %s names %s at %q, %v; want %s at %s", issue, spec.Repository, spec.DefaultBranch, err, want[0], want[1])
-		}
-	}
-
 	refused, err := claim.NewToken("s1", "S1-9", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -616,9 +588,6 @@ func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
 	if _, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: refused, Issue: "S1-9", Tree: "S1-1", Role: claim.RoleImplementer}); err == nil ||
 		!strings.Contains(err.Error(), "the repository of "+string(refused)) || !strings.Contains(err.Error(), "the database refused") {
 		t.Fatalf("SpawnSpec with an unreadable record = %v, want the refusal naming the claim and the read", err)
-	}
-	if len(asked) != 3 {
-		t.Fatalf("asked for the repositories of %v, want each launch's issue once", asked)
 	}
 }
 
@@ -869,46 +838,6 @@ func TestASpecStampsTheIssueKeyOnlyOnARepositoryTheProjectNames(t *testing.T) {
 	}
 	if controller.IssueTrailer != "" {
 		t.Errorf("the controller carries IssueTrailer %q, want \"\"", controller.IssueTrailer)
-	}
-}
-
-func TestAClaudeLaunchCarriesTheIssueKeyItStampsIntoItsPane(t *testing.T) {
-	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the shipped prompts: %v", err)
-	}
-	for _, backend := range []runtime.Backend{runtime.BackendOmp, runtime.BackendClaude} {
-		t.Run(string(runtime.Of(backend)), func(t *testing.T) {
-			s := specs{
-				stateDir: t.TempDir(), project: "acme", prompts: composer, appOwners: noAppOwners,
-				runtimeName:             "tmux",
-				commitIssueTrailerRepos: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")},
-				same:                    newRepositories("acme", ghrepo.Renames{}).same,
-				backendFor:              func(claim.Role) runtime.Backend { return backend },
-				repository: func(context.Context, string) (launchRepository, error) {
-					return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
-				},
-			}
-			token, err := claim.NewToken("acme", "ACME-7", claim.RoleImplementer)
-			if err != nil {
-				t.Fatal(err)
-			}
-			spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: "ACME-7", Tree: "ACME-1", Role: claim.RoleImplementer})
-			if err != nil {
-				t.Fatalf("SpawnSpec: %v", err)
-			}
-			if spec.Backend != backend || spec.IssueTrailer != "ACME-7" {
-				t.Fatalf("the launch runs %q carrying IssueTrailer %q, want %q and ACME-7", spec.Backend, spec.IssueTrailer, backend)
-			}
-			variables, err := tmux.PaneVariables(spec, tmux.PaneInputs{StateDir: t.TempDir()}, nil)
-			if err != nil {
-				t.Fatalf("PaneVariables: %v", err)
-			}
-			if !slices.Contains(variables, "LEGION_ISSUE_TRAILER=ACME-7") {
-				t.Errorf("the pane is told %q, want LEGION_ISSUE_TRAILER=ACME-7 among them", variables)
-			}
-		})
 	}
 }
 

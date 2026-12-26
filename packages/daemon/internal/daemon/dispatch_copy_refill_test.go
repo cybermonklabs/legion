@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -45,7 +47,7 @@ func TestTheFirstBootRefillsTheCopyFromAListingOnce(t *testing.T) {
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 	want := map[string]copyRow{
 		first:     {status: "backlog", parent: project + "-NEW", blockers: []string{}, parentSeq: 5, seq: 5},
@@ -74,7 +76,7 @@ func TestTheFirstBootRefillsTheCopyFromAListingOnce(t *testing.T) {
 	d.stop()
 	rebindHeldPorts(t, &cfg)
 	listing.Store(&[]map[string]any{listedBacklog(third, "", 6)})
-	again := &syncBuffer{}
+	again := &logtest.Buffer{}
 	startDaemonLogging(t, cfg, o, jsonLogger(again))
 	if got := copyRows(t, pool); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the copy after the second boot = %+v, want %+v: a boot whose mark is stamped removes nothing", got, want)

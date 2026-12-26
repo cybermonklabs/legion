@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func settleDocumentVersion(database *store.Store, documents docs.API, artifactID string, actor model.Actor) (docs.VersionResult, error) {
@@ -471,7 +471,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 	})
 
 	t.Run("the removal closes the document's room", func(t *testing.T) {
-		roomClock, logs := clocktest.New(time.Now()), &storetest.LockedLog{}
+		roomClock, logs := clocktest.New(time.Now()), &logtest.Buffer{}
 		roomHandler, roomDatabase, deps := newTestServer(t, testServerOptions{
 			documentClock: roomClock, documentLogger: slog.New(slog.NewTextHandler(logs, nil)),
 		})
@@ -508,7 +508,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 	})
 
 	t.Run("a settlement queued behind the removal finds the document gone and says nothing", func(t *testing.T) {
-		logs := &storetest.LockedLog{}
+		logs := &logtest.Buffer{}
 		queueHandler, queueDatabase, queueDeps := newTestServer(t, testServerOptions{
 			settle: pastTheRun, documentLogger: slog.New(slog.NewTextHandler(logs, nil)),
 		})

@@ -15,10 +15,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -27,7 +28,7 @@ func openActorLog(t *testing.T, operators []string) *PG {
 	t.Helper()
 	l, err := Open(testwait.Context(t), testdb.Database(t, "legion_sessionlog"), Config{
 		Operators: operators,
-		Log:       slog.New(slog.NewTextHandler(new(testlog.Buffer), nil)),
+		Log:       slog.New(slog.NewTextHandler(new(logtest.Buffer), nil)),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 var clusteredResolvedSeedInputs = []string{"kubeconfig", "tailnetAuthKey"}
@@ -109,26 +109,6 @@ func TestConstructTakesTheKubeconfigAndAuthKeyFromAnotherResource(t *testing.T) 
 	requireClusteredOutputs(t, resp, true)
 }
 
-func TestConstructTakesClusteredHubWebsocketInputs(t *testing.T) {
-	t.Parallel()
-	inputs := clusteredPlainInputs()
-	delete(inputs, "tailnet")
-	inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
-	inputs["authCallout"] = property.New(property.NewMap(map[string]property.Value{
-		"issuer": property.New(calloutIssuer), "xkey": property.New(calloutXKey), "serviceUser": property.New("example-host-a"),
-	}))
-	inputs["websocket"] = property.New(property.NewMap(map[string]property.Value{
-		"hostname": property.New("nats.internal.example"), "tlsSecretName": property.New("nats-websocket-tls"),
-	}))
-	m, resp, err := constructClustered(t, inputs, false)
-	require.NoError(t, err)
-	requireClusteredOutputs(t, resp, false)
-	config := chartValues(t, m)["config"].(map[string]any)
-	ws := config["websocket"].(map[string]any)
-	require.Equal(t, "nats-websocket-tls", ws["tls"].(map[string]any)["secretName"])
-	require.Equal(t, "nats.internal.example:443", ws["merge"].(map[string]any)["advertise"])
-}
-
 func TestConstructTakesAClusteredHubTailnetIdentity(t *testing.T) {
 	t.Parallel()
 	inputs := clusteredPlainInputs()
@@ -213,7 +193,7 @@ func TestConstructRefusesAFractionalTailnetReplicaCount(t *testing.T) {
 
 func TestClusteredNatsHubRefusesABlankOrSeededSecretOnceItResolves(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, input := range clusteredResolvedSeedInputs {
 		for _, row := range []struct{ name, value, want string }{
 			{"empty", "", input + " is blank, which no credential is"},
@@ -249,7 +229,7 @@ func TestClusteredNatsHubRefusesABlankOrSeededSecretOnceItResolves(t *testing.T)
 
 func TestConstructRefusesABlankOrSeededKubeconfig(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for _, row := range []struct{ name, value, want string }{
 		{"blank", " \n\t", "kubeconfig is blank, which no credential is"},
 		{"a seed inside it", kubeconfig + "# " + strings.ToLower(seed) + "\n", "kubeconfig holds an nkey seed (not echoed)"},

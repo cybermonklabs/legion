@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func readBindingFixture(t *testing.T) map[string]capturedReply {
@@ -182,7 +183,7 @@ func TestTheDurableJudgmentUsesTheReplyTimestamp(t *testing.T) {
 // would still be waiting when the shared wait gives up, which fails the row naming the read.
 func TestATimestampedDurableReadTheGrantRefusesEndsAtOnce(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyGranted(t, public, "$JS.API.INFO", "$JS.API.STREAM.>", "_INBOX.>").URL
 	client, err := Connect([]string{uri}, answered(t, WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {

@@ -10,11 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func deniedIntakeServer(t *testing.T, deny ...string) (uri string, admin *bus.Client, seed string) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri = testnats.StartNkeyDenied(t, public, deny...)
 	urls := []string{uri}
 	adminEnv := testnats.SeedOnly("")

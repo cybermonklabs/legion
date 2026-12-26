@@ -53,11 +53,12 @@ go_test(
     deadline = 60,  # keep
     embed = [":seed"],
     deps = [
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/infra/core",
-        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testnkeys",
+        "//packages/envoy/testport",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2//aws/transport/http",
         "@com_github_aws_aws_sdk_go_v2_credentials//:credentials",

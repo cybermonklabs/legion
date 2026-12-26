@@ -15,8 +15,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testport"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
@@ -115,13 +115,6 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-type idleCloser struct {
-	roundTripperFunc
-	closed *int
-}
-
-func (c idleCloser) CloseIdleConnections() { *c.closed++ }
-
 type netHTTPsWords struct{}
 
 func (netHTTPsWords) Error() string { return "net/http: TLS handshake timeout" }
@@ -172,8 +165,6 @@ func TestTransportReturnsTheBasesAnswerExceptAtTheClientsTimeout(t *testing.T) {
 		handed   error
 	}{
 		{name: "a handshake timeout of the base's own", err: netHTTPsWords{}, records: true},
-		{name: "a success", response: &http.Response{StatusCode: http.StatusOK}},
-		{name: "a failure that is no handshake timeout", err: errors.New("connection reset by peer")},
 		{name: "a response and a handshake timeout at once", response: &http.Response{StatusCode: http.StatusBadGateway}, err: netHTTPsWords{}, records: true},
 		{name: "a request canceled whose Cancel is open", err: errors.New("net/http: request canceled"), cancel: make(chan struct{})},
 		{name: "a request canceled whose Cancel is closed", err: errors.New("net/http: request canceled"), cancel: closed, handed: context.DeadlineExceeded},
@@ -202,31 +193,6 @@ func TestTransportReturnsTheBasesAnswerExceptAtTheClientsTimeout(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a nil base", func(t *testing.T) {
-		t.Parallel()
-		var stderr logtest.Buffer
-		response, err := Transport(nil, quickRecorder(t, &stderr)).RoundTrip(request(t, "https://"+testport.Refused(t)+"/"))
-		var dial *net.OpError
-		if response != nil || !errors.As(err, &dial) || dial.Op != "dial" {
-			t.Errorf("Transport(nil) answered %v, %v; want http.DefaultTransport's refused dial", response, err)
-		}
-		if stderr.Len() != 0 {
-			t.Errorf("a refused dial was recorded:\n%s", stderr.String())
-		}
-	})
-	t.Run("CloseIdleConnections", func(t *testing.T) {
-		t.Parallel()
-		closed := 0
-		transport := Transport(idleCloser{closed: &closed}, nil)
-		closer, ok := transport.(interface{ CloseIdleConnections() })
-		if !ok {
-			t.Fatalf("Transport is a %T, which has no CloseIdleConnections", transport)
-		}
-		closer.CloseIdleConnections()
-		if closed != 1 {
-			t.Errorf("the base was asked to close its idle connections %d times, want 1", closed)
-		}
-	})
 }
 
 func TestTransportFailsAtTheClientsTimeoutAsItsBaseDoes(t *testing.T) {

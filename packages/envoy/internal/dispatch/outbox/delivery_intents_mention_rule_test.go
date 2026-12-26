@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent: a session whose mention's intent
@@ -240,7 +240,7 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 // Not parallel: it swaps the default logger (logtest.SetDefault).
 func TestACopyWaitingForItsMentionsIntentBlocksItsEventAndCountsNoFailure(t *testing.T) {
 	const session = "s-d4-wait"
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	listener := newStandInListener(t, map[string]string{session: answersOutage}, nil)
 	rig := newRelayRig(t, listener)

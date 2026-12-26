@@ -9,12 +9,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 var rootsMerge = record.Merge{Number: waitRootNumber, Head: headOne, SHA: waitRootMerge, Base: "main", Repo: waitRepo, MergedAt: waitMergedAt}
@@ -74,13 +75,13 @@ func (r *waitRig) snapshotIs(key string, want record.Merge, why string) {
 	}
 }
 
-func (r *waitRig) logTo() *testlog.Buffer {
-	logged := &testlog.Buffer{}
+func (r *waitRig) logTo() *logtest.Buffer {
+	logged := &logtest.Buffer{}
 	r.engine.log = slog.New(slog.NewTextHandler(logged, nil))
 	return logged
 }
 
-func logsAbout(logged *testlog.Buffer, level, issue, key, value string) bool {
+func logsAbout(logged *logtest.Buffer, level, issue, key, value string) bool {
 	return loggedLine(logged.String(), "level="+level, "issue="+issue+" ", key+"="+strconv.Quote(value)) != ""
 }
 

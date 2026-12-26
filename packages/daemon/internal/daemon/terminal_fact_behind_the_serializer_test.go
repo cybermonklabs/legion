@@ -10,12 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -24,7 +24,7 @@ func TestALiveTerminalFactQueuedPastTheBootBudgetIsApplied(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	handler := &deadlineReadingFactHandler{}
-	logged := &testlog.Buffer{}
+	logged := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logged, nil))
 	alerts, err := alertline.NewRoute(context.Background(), log, "LEGION", "")
 	if err != nil {

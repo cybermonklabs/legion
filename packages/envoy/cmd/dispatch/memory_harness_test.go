@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const memoryTestToken = "memory-test-token"
@@ -111,7 +112,7 @@ var collectedLine = regexp.MustCompile(`memory test: collection (\d+) found (\d+
 type memoryServer struct {
 	command       *exec.Cmd
 	base          string
-	output        *cmdtest.LockedBuffer
+	output        *logtest.Buffer
 	exited        <-chan struct{}
 	waitCtx       context.Context
 	idle          int64

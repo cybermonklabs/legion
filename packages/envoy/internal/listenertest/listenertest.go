@@ -13,8 +13,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testport"
 )
 
 // ObservationTag is the build tag of the listener's observation build: a listener built with it

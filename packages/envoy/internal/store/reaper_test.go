@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func storeRoleClaim(t *testing.T, kv natsgo.KeyValue, role string, claim RoleClaim) {
@@ -286,7 +287,7 @@ func TestARestoredClaimItsHolderHandedBackTakesNoRestartGrace(t *testing.T) {
 	assertRoleHolder(t, reg, unmarked, "")
 }
 
-func logLine(t *testing.T, logs *lockedBuffer, msg string) string {
+func logLine(t *testing.T, logs *logtest.Buffer, msg string) string {
 	t.Helper()
 	for _, line := range strings.Split(logs.String(), "\n") {
 		if strings.Contains(line, `msg="`+msg+`"`) {
@@ -297,7 +298,7 @@ func logLine(t *testing.T, logs *lockedBuffer, msg string) string {
 	return ""
 }
 
-func logLines(logs *lockedBuffer, msg string) int {
+func logLines(logs *logtest.Buffer, msg string) int {
 	count := 0
 	for _, line := range strings.Split(logs.String(), "\n") {
 		if strings.Contains(line, `msg="`+msg+`"`) {

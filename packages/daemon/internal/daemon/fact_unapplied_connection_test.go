@@ -15,11 +15,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 const refusedDialDSN = "postgres://legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=2"
@@ -66,9 +67,9 @@ func (h refusingHandler) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (i
 	return intake.Result{}, nil
 }
 
-func connectionRuntime(t *testing.T, pool *store.Pool, handler intake.Handler, life time.Duration) (*workflowRuntime, *testlog.Buffer) {
+func connectionRuntime(t *testing.T, pool *store.Pool, handler intake.Handler, life time.Duration) (*workflowRuntime, *logtest.Buffer) {
 	t.Helper()
-	logged := &testlog.Buffer{}
+	logged := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logged, nil))
 	alerts, err := alertline.NewRoute(t.Context(), log, "LEGION", "")
 	if err != nil {

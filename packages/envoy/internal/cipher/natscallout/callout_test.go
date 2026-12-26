@@ -27,11 +27,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) *Service {
@@ -147,7 +148,7 @@ func connectSessionWithin(t *testing.T, url string, s *session, errs chan<- erro
 
 func publisher(t *testing.T) (testnats.StaticUser, string) {
 	t.Helper()
-	seed, key := testnats.User(t)
+	seed, key := testnkeys.User(t)
 	return testnats.StaticUser{NKey: key, Publish: []string{"notifications.>"}, Subscribe: []string{"_INBOX.>"}}, seed
 }
 
@@ -189,7 +190,7 @@ type wireRequest struct {
 
 func newAuthWire(t *testing.T, keys testnats.CalloutKeys) *authWire {
 	t.Helper()
-	seed, key := testnats.User(t)
+	seed, key := testnkeys.User(t)
 	xkey, err := nkeys.FromSeed([]byte(keys.XKeySeed))
 	require.NoError(t, err)
 	return &authWire{

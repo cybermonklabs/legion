@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -113,7 +114,7 @@ func (w lockWaiter) stillWaits(ctx context.Context, pool *store.Pool) (bool, err
 	return waits, err
 }
 
-func awaitWaiter(t *testing.T, pool *store.Pool, done <-chan error, logs *syncBuffer, what, like string, locks ...*testLock) lockWaiter {
+func awaitWaiter(t *testing.T, pool *store.Pool, done <-chan error, logs *logtest.Buffer, what, like string, locks ...*testLock) lockWaiter {
 	t.Helper()
 	ctx := testwait.Context(t)
 	tick := time.NewTicker(lockPoll)
@@ -141,7 +142,7 @@ type letGoWrite struct {
 	committed time.Time
 }
 
-func holdEachWrite(t *testing.T, pool *store.Pool, done <-chan error, logs *syncBuffer, clock *clocktest.Fake, bound, hold time.Duration, locks ...*testLock) []letGoWrite {
+func holdEachWrite(t *testing.T, pool *store.Pool, done <-chan error, logs *logtest.Buffer, clock *clocktest.Fake, bound, hold time.Duration, locks ...*testLock) []letGoWrite {
 	t.Helper()
 	ctx := testwait.Context(t)
 	pending := slices.Clone(locks)
@@ -182,7 +183,7 @@ func requireBeganAfterLetGo(t *testing.T, first, second letGoWrite) {
 	}
 }
 
-func awaitStarted(t *testing.T, done <-chan error, logs *syncBuffer) {
+func awaitStarted(t *testing.T, done <-chan error, logs *logtest.Buffer) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	tick := time.NewTicker(testwait.Poll)

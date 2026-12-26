@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -22,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -76,7 +77,7 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 		}
 		return heldListen(network, address)
 	}
-	var logs testlog.Buffer
+	var logs logtest.Buffer
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logs, nil)))
 
 	addresses := loggedMessages(t, logs.String(), "github quota metrics listening")
@@ -181,7 +182,7 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 func TestGitHubQuotaMetricsDoesNotListenUnlessConfigured(t *testing.T) {
 	github := rateStandInFor(t, quotaFixtureInstallations())
 	cfg, o, _ := quotaWorkflowFixture(t, github)
-	var logs testlog.Buffer
+	var logs logtest.Buffer
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logs, nil)))
 	if status, _ := d.request(http.MethodGet, "/metrics", nil, true); status != http.StatusNotFound {
 		t.Errorf("metrics on daemon API without quota config = %d, want 404", status)

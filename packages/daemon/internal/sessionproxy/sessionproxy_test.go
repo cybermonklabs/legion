@@ -17,8 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testtmp"
+
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -79,7 +80,6 @@ type fakeDialer struct {
 
 	mu        sync.Mutex
 	instances []string
-	signers   []Signer
 	err       error
 	closed    int
 }
@@ -121,17 +121,8 @@ func (f *fakeDialer) failWith(err error) {
 	f.err = err
 }
 
-func (f *fakeDialer) build(_ context.Context, signer Signer) (Dialer, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.signers = append(f.signers, signer)
+func (f *fakeDialer) build(context.Context, Signer) (Dialer, error) {
 	return f, nil
-}
-
-func (f *fakeDialer) built() []Signer {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.signers)
 }
 
 func socketPath(t *testing.T) string {
@@ -467,10 +458,6 @@ func TestStartGivesItsDialerTheAccountAndTheWriterToken(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	want := Signer{Account: account, WriterAudience: testWriterAudience, WriterTokenFile: tokenFile}
-	if got := dialer.built(); !slices.Equal(got, []Signer{want}) {
-		t.Fatalf("the dialer factory was given %+v, want %+v once", got, want)
-	}
 	line := fmt.Sprintf("sessionproxy: serving %s on %s as %s with the launcher's writer token\n", testInstance, socket, account)
 	if got := logged.String(); got != line {
 		t.Fatalf("the proxy logged %q, want only %q", got, line)

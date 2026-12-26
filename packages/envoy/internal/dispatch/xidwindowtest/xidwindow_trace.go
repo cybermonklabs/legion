@@ -69,15 +69,13 @@ func startXidTrace() (*xidTrace, error) {
 		xidMappedBeforeTrace.Store(nil)
 		return nil, err
 	}
-	if x.baseTime, x.baseMono, err = xidTieClocks(xidMonotonic, xidTraceNow); err != nil {
+	if x.baseTime, x.baseMono, err = xidTieClocks(xidMonotonic, time.Now); err != nil {
 		x.stop()
 		return nil, err
 	}
 	x.warm()
 	return x, nil
 }
-
-var xidTraceNow = time.Now
 
 func xidMonotonic() (int64, error) {
 	var mono unix.Timespec

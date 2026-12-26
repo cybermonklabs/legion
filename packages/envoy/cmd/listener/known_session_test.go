@@ -15,11 +15,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 type knownRig struct {
@@ -304,9 +305,9 @@ const deniedBucketOpenWait = 50 * time.Millisecond
 
 func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing.T) {
 	t.Parallel()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
-	connectionLog := &cmdtest.LockedBuffer{}
+	connectionLog := &logtest.Buffer{}
 	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)),
 		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithLogger(slog.New(slog.NewJSONHandler(connectionLog, nil))))
@@ -315,7 +316,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	}
 	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
-	storeLog := &cmdtest.LockedBuffer{}
+	storeLog := &logtest.Buffer{}
 	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(1),
 		session.WithKnownSessionLogger(slog.New(slog.NewJSONHandler(storeLog, nil))),
 		session.WithKnownSessionOpenWait(deniedBucketOpenWait))

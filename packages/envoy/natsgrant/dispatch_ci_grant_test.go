@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestDispatchsUserPublishesTheRepairSubjectAndPullsItsDurable(t *testing.T) {
@@ -26,8 +27,8 @@ func TestDispatchsUserPublishesTheRepairSubjectAndPullsItsDurable(t *testing.T) 
 	dispatchGrant := natsgrant.Dispatch("example-dispatch")
 	deniedGrant := natsgrant.Dispatch("example-dispatch")
 	deniedGrant.PublishDeny = append(slices.Clone(deniedGrant.PublishDeny), contracts.GithubTopicPrefix+">")
-	dispatchSeed, dispatchPublic := testnats.User(t)
-	deniedSeed, deniedPublic := testnats.User(t)
+	dispatchSeed, dispatchPublic := testnkeys.User(t)
+	deniedSeed, deniedPublic := testnkeys.User(t)
 	server := testnats.StartGranted(t,
 		testnats.GrantedUser{Public: dispatchPublic, Grant: streamNamesServerGrant(dispatchGrant)},
 		testnats.GrantedUser{Public: deniedPublic, Grant: streamNamesServerGrant(deniedGrant)},

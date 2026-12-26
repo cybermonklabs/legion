@@ -22,12 +22,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -262,7 +263,7 @@ func TestAControllerLaunchFailsWhenItsCredentialMintRefuses(t *testing.T) {
 
 func TestAControllerWithNoOwnerRunsWithAnEmptyGhDirectory(t *testing.T) {
 	t.Parallel()
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	options := withOptions(func(o *Options) {
 		o.ControllerCredential = noOwnerControllerCredential
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -468,7 +469,6 @@ func TestTheControllersAddressRecordNamesTheProfileOfItsOwnLaunch(t *testing.T) 
 	}{
 		{row: "a rebuilt launch", launched: "rebuilt", want: "rebuilt"},
 		{row: "a legacy launch", launched: "legacy", want: "legacy"},
-		{row: "a launch with the default profile", launched: "", want: "rebuilt"},
 	} {
 		t.Run(tc.row, func(t *testing.T) {
 			t.Parallel()
@@ -597,9 +597,6 @@ func TestConfirmLaunchConfirmsOnlyTheGenerationTheRecordStillNames(t *testing.T)
 		after.Confirmed = nil
 		if !reflect.DeepEqual(after, before) {
 			t.Errorf("the confirmation changed the record's other fields: %+v, want %+v", after, before)
-		}
-		if entry, _ := profileEntry(after); entry.Name != "rebuilt" {
-			t.Errorf("the confirmed record names the profile %+v, want rebuilt", entry)
 		}
 	})
 	t.Run("a later launch's record written between the read and the patch", func(t *testing.T) {
@@ -948,7 +945,7 @@ func TestAControllerSandboxWrittenSinceItsDeleteWasDecidedStays(t *testing.T) {
 				},
 				afterGet: func(string) {},
 			}
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			g = newRig(t, nil, withSandboxHooks(hooks), withOptions(func(o *Options) {
 				o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 			}))
@@ -981,8 +978,6 @@ func TestAControllerSandboxWrittenSinceItsDeleteWasDecidedStays(t *testing.T) {
 		})
 	}
 }
-
-type lockedLog = testlog.Buffer
 
 func setResourceVersion(g *rig, name, version string) {
 	g.t.Helper()

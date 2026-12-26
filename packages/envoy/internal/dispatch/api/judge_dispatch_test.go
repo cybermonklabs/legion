@@ -33,10 +33,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const (
@@ -198,7 +198,7 @@ func TestTheJudgeReadsPublicDispatchWithAccessAccountsListed(t *testing.T) {
 func assertPrivateAssigneeFallsBack(t *testing.T, broker *contractRig, dispatch *judge.Dispatch, issue string) {
 	t.Helper()
 	broker.requestMachine.Assignees = dispatch
-	log := &storetest.LockedLog{}
+	log := &logtest.Buffer{}
 	broker.requestMachine.Log = slog.New(slog.NewTextHandler(log, nil))
 
 	key := contractSigningKey(t)

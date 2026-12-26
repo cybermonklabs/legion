@@ -11,8 +11,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func wantNamedNotPrinted(t *testing.T, what, text string, named []string, secrets ...string) {

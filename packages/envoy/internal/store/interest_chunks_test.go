@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func rawInterests(t *testing.T, conn *natsgo.Conn) natsgo.KeyValue {
@@ -461,7 +462,7 @@ func TestAnInterestChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) {
 	ctx := testwait.Context(t)
 	conn := kvchunktest.SmallPayloadNATS(t)
 	clock := &manualClock{at: registryClockStart}
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	reg, err := openOnScanClock(t, ctx, conn, WithReplicas(1), WithClock(clock.Now), WithLogger(log))
 	if err != nil {

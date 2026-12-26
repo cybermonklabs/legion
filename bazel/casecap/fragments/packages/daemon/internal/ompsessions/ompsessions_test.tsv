@@ -39,9 +39,6 @@
 ["TestTheOpeningStopsALeftTransactionTimeoutThroughAPool"]	300
 ["TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand"]	300
 ["TestTheOpeningsSetEachEntryTheListMarksAndNoOther"]	300
-["TestThePoolRefusesToRunAsRoot"]	300
-["TestThePoolURLReadsBackToItsSocketDirectory"]	300
-["TestThePoolURLRefusesASocketDirectoryWithAComma"]	300
 ["TestTitlesLimitsTheHeadToBytesAcrossParts"]	300
 ["TestTitlesListsTheColumnOrTheContentsTitle"]	300
 ["TestTitlesReadsTheHeaderOfAnOhMyPiWrittenRow"]	300

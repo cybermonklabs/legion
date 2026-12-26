@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const finishedLegionRole = "legion-infra-infra-205-reviewer"
@@ -58,7 +58,7 @@ func TestAPublishToAFinishedLegionRoleIsHandedToItsDaemonAndNotKept(t *testing.T
 	t.Parallel()
 	d, client := keptRoleDeps(t)
 	withFinishedHandoff(t, d)
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	d.delivery.logger = logging.NewWithWriter("test", logs)
 	counts := metrics.New()
 	d.delivery.messagesDelivered = counts.NewCounter("test_messages_delivered", "test")

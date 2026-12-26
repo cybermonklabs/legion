@@ -16,6 +16,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -105,7 +107,7 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	progress := watchProgressSignals(t, js)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	feed := newDispatchFeed()
 	spec.ReadDispatchEvent = feed.read
@@ -290,7 +292,7 @@ func TestTheProgressSignalStopsWhenItsHandlerEnds(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		counted := &countedProgress{Msg: message, blocks: make(chan struct{})}
-		stop := keepInProgress(context.Background(), counted, progressEvery, slog.New(slog.NewTextHandler(&lockedBuffer{}, nil)))
+		stop := keepInProgress(context.Background(), counted, progressEvery, slog.New(slog.NewTextHandler(&logtest.Buffer{}, nil)))
 		free := sync.OnceFunc(func() { close(counted.blocks) })
 		defer stop()
 		defer free()
@@ -363,7 +365,7 @@ func watchProgressSignals(t *testing.T, js jetstream.JetStream) func(from, until
 const nakFailure = "retryable intake processing failure"
 
 type heldNak struct {
-	buffer lockedBuffer
+	buffer logtest.Buffer
 	hold   time.Duration
 
 	mu    sync.Mutex
@@ -412,7 +414,7 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 	js, stream := testJetStream(t)
 	progress := watchProgressSignals(t, js)
 
-	spec := consumerSpec(&lockedBuffer{})
+	spec := consumerSpec(&logtest.Buffer{})
 	feed := newDispatchFeed()
 	spec.ReadDispatchEvent = feed.read
 	spec.AckWait, spec.NakDelay = 2*time.Second, 50*time.Millisecond
@@ -472,7 +474,7 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	pool := migratedPool(t)
 	js, _ := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	feed := newDispatchFeed()
 	spec.ReadDispatchEvent = feed.read

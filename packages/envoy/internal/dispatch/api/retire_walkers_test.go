@@ -11,8 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -83,7 +83,7 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 	}
 }
 
-func loggedSince(logs *storetest.LockedLog, from int, substring string) string {
+func loggedSince(logs *logtest.Buffer, from int, substring string) string {
 	var said strings.Builder
 	for line := range strings.Lines(logs.String()[from:]) {
 		if strings.Contains(line, substring) {

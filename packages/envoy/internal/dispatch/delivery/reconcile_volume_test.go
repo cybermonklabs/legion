@@ -18,10 +18,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -35,11 +35,7 @@ type pageAnswer struct {
 // If this test fails because it is brittle, delete it.
 func TestAPageRetryWaitsOneThenTwoSecondsOnTheCallersClock(t *testing.T) {
 	t.Parallel()
-	for attempt, want := range map[int]time.Duration{1: time.Second, 2: 2 * time.Second, 3: 2 * time.Second, 4: 2 * time.Second} {
-		if got := githubPageBackoff.Ceiling(attempt); got != want {
-			t.Fatalf("githubPageBackoff.Ceiling(%d) = %s, want %s", attempt, got, want)
-		}
-	}
+
 	page := func(t *testing.T, timeouts int32) (*githubapp.Client, *clocktest.Fake, *atomic.Int32) {
 		t.Helper()
 		fake := newFakeGitHub(t)

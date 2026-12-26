@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -24,9 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
-	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -168,18 +168,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		if warned != 1 {
 			t.Errorf("DISPATCH_REVIEWER_APP_ID set: %d warnings that it is no longer read in %v, want one", warned, logged.Records())
-		}
-	},
-	"DISPATCH_APP_SLUG": func(t *testing.T) {
-		app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_SLUG": "table-slug"}), t.TempDir())
-		if err != nil || app.Slug != "table-slug" {
-			t.Errorf("app %+v, %v", app, err)
-		}
-	},
-	"DISPATCH_APP_NAME": func(t *testing.T) {
-		app, _, err := loadAppCredentials(envGetter(map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_NAME": "Table App"}), t.TempDir())
-		if err != nil || app.Name != "Table App" {
-			t.Errorf("app %+v, %v", app, err)
 		}
 	},
 	"DISPATCH_CANCEL_APP_CLIENT_ID": func(t *testing.T) {

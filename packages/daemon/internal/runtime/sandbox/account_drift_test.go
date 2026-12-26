@@ -8,6 +8,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -100,7 +102,7 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherServiceAccount(t *test
 	issue, controller := g.spawn(spec), g.spawn(controllerSpec(t))
 	child := g.spawn(childSpec(t))
 	g.update(g.pod(child.Sandbox.Name), onAccount(otherAccount))
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	r2 := secondRuntime(t, g, func(o *Options) {
 		o.Pod.ServiceAccount = otherAccount
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -184,7 +186,7 @@ func TestTheBootReconciliationHoldsTheControllersPodToTheControllersOwnServiceAc
 			issue, controller := g.spawn(workerSpec(t)), g.spawn(controllerSpec(t))
 			g.update(g.pod(issue.Sandbox.Name), onAccount(otherAccount))
 			g.update(g.pod(controller.Sandbox.Name), onAccount(tc.runs))
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			r2 := secondRuntime(t, g, func(o *Options) {
 				withControllerAccount(o)
 				o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -216,7 +218,7 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherLeakCheckManifest(t *t
 	g := newRig(t, nil)
 	loc := g.spawn(workerSpec(t))
 	moved := leakguard.Setting{Repository: testLeakCheck.Repository, ManifestSHA256: strings.Repeat("7c", 32)}
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	r2 := secondRuntime(t, g, func(o *Options) {
 		o.LeakCheckSetting = moved
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -252,7 +254,7 @@ func TestTheBootReconciliationWarnsOfTheLeakCheckOfAPodWhoseLabelsNameNoKind(t *
 		t.Fatal(err)
 	}
 	moved := leakguard.Setting{Repository: testLeakCheck.Repository, ManifestSHA256: strings.Repeat("7c", 32)}
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	r2 := secondRuntime(t, g, func(o *Options) {
 		o.Pod.ServiceAccount = otherAccount
 		o.LeakCheckSetting = moved

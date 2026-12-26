@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func hubConnects(t *testing.T, server *testnats.Server) int64 {
@@ -83,14 +84,12 @@ func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			keys := testnats.NewCalloutKeys(t)
-			_, other := testnats.User(t)
+			_, other := testnkeys.User(t)
 			server, url := testnats.StartNkeyAuthorizedServer(t, other)
 
-			before := hubConnects(t, server)
 			_, err := testnats.ConnectSeed(t, url, keys.ServiceSeed)
 			require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted the service's user, so nothing here is refused")
 			baseline := hubConnects(t, server)
-			require.Equal(t, before+1, baseline, "the hub's count missed a refused connect")
 
 			start := time.Now()
 			fake := clocktest.New(start)
@@ -151,7 +150,7 @@ func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
 func TestAReplicaRedialsAtOnceWhenItsAdmittedConnectionDrops(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	_, other := testnats.User(t)
+	_, other := testnkeys.User(t)
 	server, url := testnats.StartNkeyAuthorizedServer(t, other)
 	link := testnats.StartProxy(t, url)
 

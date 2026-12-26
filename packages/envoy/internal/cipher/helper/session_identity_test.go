@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const testSessionID = "11111111-2222-4333-8444-555555555555"
@@ -738,7 +739,7 @@ func revokesInFlight(s *Server) int {
 
 func TestAKeptRecordIsRetriedWithOneQuietTryASweep(t *testing.T) {
 	t.Parallel()
-	var logs syncBuffer
+	var logs logtest.Buffer
 	r, fake, state := expiredDormantRig(t, slog.New(slog.NewTextHandler(&logs, nil)))
 	refuseEveryRevoke(r)
 	ctx, cancel := context.WithCancel(context.Background())

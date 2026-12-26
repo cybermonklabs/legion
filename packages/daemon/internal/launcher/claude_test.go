@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -483,7 +484,7 @@ type keeperRig struct {
 	t          *testing.T
 	k          *claudeKeeper
 	conn       *ompsessions.Conn
-	log        *lockedBuffer
+	log        *logtest.Buffer
 	transcript string
 	record     string
 	fault      rowFault
@@ -498,7 +499,7 @@ func newKeeperRig(t *testing.T, dsnFile string) *keeperRig {
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	configDir := t.TempDir()
-	c := &keeperRig{t: t, conn: conn, log: &lockedBuffer{},
+	c := &keeperRig{t: t, conn: conn, log: &logtest.Buffer{},
 		transcript: filepath.Join(configDir, "projects", "-legion-workspaces-legion-220", claudeSession+".jsonl"),
 		record:     filepath.Join(configDir, "legion-phase-stall-"+claudeSession+".json")}
 	env := []string{"CLAUDE_CONFIG_DIR=" + configDir, claudelaunch.SessionVariable + "=" + claudeSession,

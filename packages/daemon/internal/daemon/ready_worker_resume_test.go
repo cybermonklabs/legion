@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -40,7 +42,7 @@ type readyWorkerRig struct {
 	token   claim.Token
 	issue   record.Issue
 	engine  *workflow.Engine
-	logs    *syncBuffer
+	logs    *logtest.Buffer
 }
 
 func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
@@ -85,7 +87,7 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	sup.deps.Store = st
 	sup.deps.ClaimActivity = st.ClaimActivity
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories}, jsonLogger(logs), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).claimDurableState)
 	rig := &readyWorkerRig{t: t, pool: pool, st: st, sup: sup, rt: rt, issue: issue, engine: engine, logs: logs,

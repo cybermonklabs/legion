@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -37,7 +39,7 @@ var (
 
 type p0StartLive struct {
 	liveProof
-	logs                                                       *syncBuffer
+	logs                                                       *logtest.Buffer
 	roots                                                      []string
 	startedAt                                                  time.Time
 	ordinary, explicit, inherited, third, fourth, fifth, sixth string
@@ -59,7 +61,7 @@ func newP0StartLive(t *testing.T) *p0StartLive {
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.AdmissionCap = p0StartCap
 	proof.cfg.AdmissionP0Bound = new(p0StartBound)
-	r := &p0StartLive{liveProof: proof, logs: &syncBuffer{}}
+	r := &p0StartLive{liveProof: proof, logs: &logtest.Buffer{}}
 	r.board.place(p0StartAncestor, "in_progress", "", false)
 	r.board.prioritize(p0StartAncestor, p0StartOwnP0)
 	rt := fake.NewRuntime()

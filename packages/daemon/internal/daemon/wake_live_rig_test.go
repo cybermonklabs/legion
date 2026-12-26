@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -67,7 +69,7 @@ type pacingTurn struct {
 
 type pacingLive struct {
 	liveProof
-	logs   *syncBuffer
+	logs   *logtest.Buffer
 	clock  *waveClock
 	rt     *waveRuntime
 	o      overrides
@@ -96,7 +98,7 @@ func newPacingLive(t *testing.T, start time.Time) *pacingLive {
 	proof.cfg.AdmissionCap = 200
 	proof.board.lists = true
 	clock := &waveClock{now: start.UTC().Truncate(time.Millisecond)}
-	r := &pacingLive{liveProof: proof, logs: &syncBuffer{}, clock: clock, rt: newWaveRuntime(clock), origin: clock.Now(),
+	r := &pacingLive{liveProof: proof, logs: &logtest.Buffer{}, clock: clock, rt: newWaveRuntime(clock), origin: clock.Now(),
 		wakes: map[pacingKey]*pacingWake{}}
 	r.rt.fake().InPod = true
 	r.o = fakeRuntime(r.rt, &built{})

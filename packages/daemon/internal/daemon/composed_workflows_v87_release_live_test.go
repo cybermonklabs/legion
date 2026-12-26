@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -166,7 +167,7 @@ exit 97
 	}
 
 	before := v87ClaimProcesses(t, db.pausedDaemon, db.project)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	start := exec.Command(legion, "start", "--config", configFile)
 	start.Dir, start.Env, start.ExtraFiles = home, env, []*os.File{socket}
 	start.Stdout, start.Stderr = logs, logs

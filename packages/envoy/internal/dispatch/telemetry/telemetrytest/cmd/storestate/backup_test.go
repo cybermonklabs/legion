@@ -177,7 +177,7 @@ func TestAProcessThatExitsBeforePingReturnsAnError(t *testing.T) {
 	called := errors.New("ran work after an unready server")
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(os.DevNull, nil, log, "http://127.0.0.1:0", func() error { return called })
+		done <- serve(os.DevNull, nil, log, "http://127.0.0.1:0", func(<-chan error) error { return called })
 	}()
 	if err := testwait.Receive(t, "the exited fixture server to return", done); err == nil || errors.Is(err, called) {
 		t.Fatalf("starting an exited process returned %v", err)

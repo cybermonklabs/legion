@@ -12,13 +12,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 var privateNameRulesNamers = []string{"private_name_rules_file", leakguard.RulesFileVar}
@@ -83,7 +84,7 @@ func TestBootRefusesAPrivateNameRuleFileItCannotUse(t *testing.T) {
 				}
 				cfg.PrivateNameRulesNamedBy = named
 				want := strings.NewReplacer("{named}", named, "{file}", cfg.PrivateNameRulesFile).Replace(tc.want)
-				var logged testlog.Buffer
+				var logged logtest.Buffer
 				o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 
 				err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
@@ -152,7 +153,7 @@ func TestRunLogsThePrivateNameRulesLineAtBoot(t *testing.T) {
 			}
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.listen = nil
-			var logged testlog.Buffer
+			var logged logtest.Buffer
 
 			if err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o)); err == nil {
 				t.Fatal("run returned no error although another listener held its port")

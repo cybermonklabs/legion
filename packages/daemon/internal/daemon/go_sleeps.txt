@@ -58,7 +58,7 @@ owner_steps_live_test.go 1 convertible INFRA-7828: unsettled CI decision pass: S
 owner_steps_live_test.go 1 pending
 parent_waits_live_test.go 2 pending
 plan_roles_live_test.go 1 pending
-pod_wait_rig_test.go 2 pending
+pod_wait_rig_test.go 1 pending
 production_check_look_id_live_test.go 6 pending
 project_release_gate_test.go 1 convertible INFRA-7828: the relaunch's held orphan sweep: the test sleeps 100 ms, twenty 5 ms orphan sweeps, to see the relaunch call no ReconcileOrphans while the release holds; check that the runtime's ReconcileOrphans calls stay empty over the same span with testwait.Holds.
 project_release_test.go 1 convertible INFRA-7828: a third finish write: after the second write the test sleeps ten release retries, past the doubled wait a further try would come at, to see no third; check that finishWrites() stays at 2 over the same span with testwait.Holds.
@@ -67,7 +67,7 @@ reconnect_watchdog_test.go 2 convertible INFRA-7828: 4 waits: TestReconnectWatch
 registration_stop_test.go 2 convertible INFRA-7828: 2 waits: TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken (until): The loop waits for a readable fact (the pump's CompareAndSwap of waitingOnStep just before machine.Handle), and it runs off the test goroutine, so it needs Holds, which never touches t, rather than Until.; TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken (receive): Machine.stopRegistration (supervise/secrets.go:423) calls m.registration.stop(), the Registrar's func, inside the RequestSuspend decision under the machine lock, so entering that func is exactly the ""stopping decision holds the lock"" fact the `hold` sleep stands in for.
 review_permission_test.go 2 convertible INFRA-7828: 2 waits: TestAReviewersPermissionIsReadOncePerWindow (until): noWriteAccess/keepNoWriteAccess (review_permission.go) compare time.Now() with w.permissions[key] with no clock seam, and the Postgres pool rules out synctest, so the window's end is a fact the test can read.; TestAReviewersPermissionIsReadOncePerWindow (until): rateLimitLeft is time.Until(w.limitedUntil), set by holdRateLimit from Retry-After: 1, real clock with no seam (Postgres is outside), so the test waits on that reading instead of a fixed 1100 ms.
 rig_smoke_live_test.go 1 pending
-role_holders_real_sessions_live_test.go 18 pending
+role_holders_real_sessions_live_test.go 15 pending
 role_profile_live_test.go 10 pending
 round_read_full_checkout_live_test.go 1 convertible INFRA-7828: two sweeps of the restarted daemon: the live test sleeps two fullCheckoutSweep periods to see no adoption, refused adoption or relaunch of the pod in the daemon's log; check that the log holds none of those lines over the same span with testwait.Holds.
 session_conflicts_test.go 2 convertible INFRA-7828: 2 waits: TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt (until): The loop waits for a readable fact (a boot statement blocked on holderPID), not for a server timeout, and it runs off the test goroutine while startDaemon blocks, so it needs Holds with the test's own failure text.; TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt (until): This loop runs only after heldClock.fire has fired a deadline (the failing case) and waits for a readable fact, the fake runtime's Resume call, so the failure names it; it is off the test goroutine.

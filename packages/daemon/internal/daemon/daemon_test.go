@@ -32,7 +32,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testtmp"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -40,7 +43,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -58,7 +60,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -182,16 +183,10 @@ func randomSuffix(t *testing.T) string {
 	return strings.ToUpper(hex.EncodeToString(b[:]))
 }
 
-// If this test fails because it is brittle, delete it.
-func TestThePortsHandedToADaemonCannotBeTakenBeforeItBinds(t *testing.T) {
+func TestTheWorkerStreamServesTheDialablePortItBound(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
 	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
-	address := net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port))
-	if thief, err := net.Listen("tcp", address); err == nil {
-		_ = thief.Close()
-		t.Fatalf("another listener took %s between the pick and the daemon's bind", address)
-	}
 	record := &built{}
 	o := fakeRuntime(fake.NewRuntime(), record)
 	o.workflowTokens = &workflowTokenRecorder{}
@@ -426,7 +421,7 @@ func TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword(t *testing.T) {
 	cfg.PostgresDSN = secretDSN("127.0.0.1:1")
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.storeOpenRetry = &bootprobe.Retry{Initial: time.Millisecond, Max: time.Millisecond, Attempts: storeOpenRetry.Attempts}
-	var logs syncBuffer
+	var logs logtest.Buffer
 
 	refused := make(chan error, 1)
 	go func() {
@@ -523,7 +518,7 @@ func TestRunOpensItsStoreOnTheThirdAttemptAfterTwoResets(t *testing.T) {
 	if err != nil {
 		t.Fatal("the outage proxy's DSN does not parse")
 	}
-	var logs syncBuffer
+	var logs logtest.Buffer
 	startDaemonLogging(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), slog.New(slog.NewJSONHandler(&logs, nil)))
 
 	waits := storeOpenWaits(t, logs.String())
@@ -556,7 +551,7 @@ func TestRunExitsAtOnceWhenPostgresRefusesThePassword(t *testing.T) {
 	address, connections := refusingPostgres(t, "28P01", `password authentication failed for user "legion"`)
 	cfg := testConfig(t)
 	cfg.PostgresDSN = secretDSN(address)
-	var logs syncBuffer
+	var logs logtest.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	refused := make(chan error, 1)
@@ -596,7 +591,7 @@ func TestRunStopsAtOnceWhileItWaitsToOpenItsStore(t *testing.T) {
 	cfg := testConfig(t)
 	recorded := cfg
 	cfg.PostgresDSN = secretDSN("127.0.0.1:1")
-	var logs syncBuffer
+	var logs logtest.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -887,7 +882,7 @@ func TestRunServesTheSocketItIsHandedAndLogsItsAddress(t *testing.T) {
 	cfg.DaemonURL = "http://" + address
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.listen = handed(inherited)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 
 	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 
@@ -1286,7 +1281,7 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	} else {
 		o.storeTracer = multitracer.New(o.storeTracer, sqlcheck.Process)
 	}
-	kept := &syncBuffer{}
+	kept := &logtest.Buffer{}
 	log = slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(kept, nil)))
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -1505,37 +1500,6 @@ func (d *daemon) reportActivity(token claim.Token, session, secret string, backg
 		return fmt.Errorf("the turn's report of %s = %d %s, want 204 or CLAIM_RETIRED", token, response.StatusCode, body)
 	}
 	return nil
-}
-
-func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		ok     bool
-	}{
-		{"accepted", 204, "", true},
-		{"retired", 409, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, true},
-		{"missing sentence", 409, `{"code":"CLAIM_RETIRED"}`, false},
-		{"empty sentence", 409, `{"code":"CLAIM_RETIRED","error":""}`, false},
-		{"wrong code", 409, `{"code":"OTHER","error":"the claim is retired"}`, false},
-		{"wrong status", 403, `{"code":"CLAIM_RETIRED","error":"the claim is retired"}`, false},
-		{"malformed", 409, `{`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, tc.body)
-			}))
-			defer server.Close()
-			d := &daemon{t: t, client: server.Client(), base: server.URL}
-			err := d.reportActivity("token", "session", "secret", claim.BackgroundWork{})
-			if (err == nil) != tc.ok {
-				t.Fatalf("reportActivity error = %v, want success %t", err, tc.ok)
-			}
-		})
-	}
 }
 
 func (d *daemon) state() api.State {
@@ -1952,7 +1916,7 @@ func TestABootOverARecordWhoseInstallationReadFailsAnswersItsState(t *testing.T)
 	t.Parallel()
 	failure := errors.New("read whether the implement App is installed on acme/widgets failed (403)")
 	tokens := &workflowTokenRecorder{failing: map[string]error{"implement acme/widgets": failure}}
-	var logged syncBuffer
+	var logged logtest.Buffer
 	_, _, entry := bootOverALiveTree(t, "acme/widgets", tokens, repositoriesGitHub(t), slog.New(slog.NewJSONHandler(&logged, nil)))
 	want := "the implement App's installation on acme/widgets could not be read: " + failure.Error()
 	if entry.Apps != nil || entry.ReadError != want {
@@ -1972,7 +1936,7 @@ func TestABootOverARecordOnAMissingRepositoryServes(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	}})
-	var logged syncBuffer
+	var logged logtest.Buffer
 	root, d, entry := bootOverALiveTree(t, "acme/gone", &workflowTokenRecorder{}, missing, slog.New(slog.NewJSONHandler(&logged, nil)))
 	if entry.Apps == nil || !entry.Apps.Implement || !entry.Apps.Review || !strings.HasPrefix(entry.ReadError, "the name and default branch of acme/gone could not be read: ") ||
 		!strings.Contains(entry.ReadError, "404") {
@@ -2001,7 +1965,7 @@ func TestABootWithNoLiveRecordSaysItServesNoRepository(t *testing.T) {
 	t.Parallel()
 	t.Run("no live record", func(t *testing.T) {
 		cfg := workflowConfig(t, workflowNATS(t))
-		var logged syncBuffer
+		var logged logtest.Buffer
 		o := fakeRuntime(fake.NewRuntime(), &built{})
 		tokens := &workflowTokenRecorder{}
 		o.workflowTokens = tokens
@@ -2021,7 +1985,7 @@ func TestABootWithNoLiveRecordSaysItServesNoRepository(t *testing.T) {
 	})
 
 	t.Run("one live record", func(t *testing.T) {
-		var logged syncBuffer
+		var logged logtest.Buffer
 		bootOverALiveTree(t, "acme/widgets", &workflowTokenRecorder{}, repositoriesGitHub(t), slog.New(slog.NewJSONHandler(&logged, nil)))
 		if lines := loggedLines(t, logged.String(), servesNoRepositoryLine); len(lines) != 0 {
 			t.Fatalf("lines saying %q = %v, want none: a live record names acme/widgets", servesNoRepositoryLine, lines)

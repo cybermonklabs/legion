@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/logtest"
 )
 
 var readShapeField = regexp.MustCompile(` read_shape=("(?:[^"\\]|\\.)*"|[^ ]*)`)
@@ -27,7 +29,7 @@ func readShapeOf(t *testing.T, line string) (string, bool) {
 	return shape, true
 }
 
-func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
+func lastAccessLine(t *testing.T, logged *logtest.Buffer, route string) string {
 	t.Helper()
 	lines := accessLines(t, logged)
 	if len(lines) == 0 {

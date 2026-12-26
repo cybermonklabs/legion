@@ -19,8 +19,9 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -902,7 +903,7 @@ func TestTheCreateOfASandboxCarriesTheMarkOfItsRead(t *testing.T) {
 
 type markLaunch struct {
 	g     *rig
-	logs  *testlog.Buffer
+	logs  *logtest.Buffer
 	store *markReadStore
 	spec  runtime.SpawnSpec
 	name  string
@@ -918,7 +919,7 @@ type markLaunch struct {
 func newMarkLaunch(t *testing.T, spec runtime.SpawnSpec, objects []k8sruntime.Object, options ...rigOption) *markLaunch {
 	t.Helper()
 	l := &markLaunch{
-		logs: &testlog.Buffer{}, spec: spec, name: SandboxName(spec.Claim),
+		logs: &logtest.Buffer{}, spec: spec, name: SandboxName(spec.Claim),
 		afterTemplate: &launchHold{}, beforeRunning: &launchHold{}, refused: &refusedMarks{},
 	}
 	inner := newFakeStore()

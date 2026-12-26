@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 var callerShareStartMinute = time.Date(2026, time.December, 2, 10, 0, 0, 0, time.UTC)
@@ -111,7 +112,7 @@ func counterMilliseconds(t *testing.T, registry *metrics.Registry, kind string) 
 	return 0
 }
 
-func serveAndReadDBms(t *testing.T, handler http.Handler, logged *logBuffer, request *http.Request, wantStatus int) int64 {
+func serveAndReadDBms(t *testing.T, handler http.Handler, logged *logtest.Buffer, request *http.Request, wantStatus int) int64 {
 	t.Helper()
 	before := len(accessLines(t, logged))
 	response := httptest.NewRecorder()
@@ -162,7 +163,7 @@ func seedShareProject(t *testing.T, handler http.Handler) string {
 func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused(t *testing.T) {
 	type singleRig struct {
 		handler    http.Handler
-		logged     *logBuffer
+		logged     *logtest.Buffer
 		fake       *clocktest.Fake
 		registry   *metrics.Registry
 		kind       string

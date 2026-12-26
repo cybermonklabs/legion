@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -820,7 +822,7 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 		unreadFailed = "outbox pending-basis seed finishes after its failed read: no step waits on it now"
 	)
 	ctx := context.Background()
-	seedRig := func(t *testing.T, logs *syncBuffer) (*basisSeedRig, *countedBasisDispatch) {
+	seedRig := func(t *testing.T, logs *logtest.Buffer) (*basisSeedRig, *countedBasisDispatch) {
 		t.Helper()
 		rig := newBasisSeedRig(t)
 		rig.client.approvals[basisSeedDoc] = dispatch.Approval{State: "awaiting", LatestVersion: 4, AskID: "ask-100", WaitingOn: "human"}
@@ -835,7 +837,7 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 			t.Fatalf("run the outbox: %v", err)
 		}
 	}
-	named := func(t *testing.T, logs *syncBuffer, msg string) []map[string]any {
+	named := func(t *testing.T, logs *logtest.Buffer, msg string) []map[string]any {
 		t.Helper()
 		return slices.DeleteFunc(loggedMessages(t, logs.String(), msg), func(line map[string]any) bool {
 			return line["issue"] != basisSeedRoot || line["ask"] != "ask-100"
@@ -854,7 +856,7 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 		{name: "a seed of a registration the wait was replaced since", pending: true, seed: replaced},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logs syncBuffer
+			var logs logtest.Buffer
 			rig, client := seedRig(t, &logs)
 			if tc.pending {
 				rig.pendingOnBasis(basisSeedRoot, basisSeedRootDoc)
@@ -880,7 +882,7 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 	}
 
 	t.Run("the root left under a release that ended no wait", func(t *testing.T) {
-		var logs syncBuffer
+		var logs logtest.Buffer
 		rig, client := seedRig(t, &logs)
 		rig.pendingOnBasis(basisSeedRoot, basisSeedRootDoc)
 		putOutboxIssue(t, rig.pool, rig.records, record.Issue{Key: basisSeedRoot, Tree: basisSeedRoot, Project: "LEGION", Title: "root", Phase: phase.Done,
@@ -899,7 +901,7 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 	})
 
 	t.Run("the root leaves while the runner holds the seed", func(t *testing.T) {
-		var logs syncBuffer
+		var logs logtest.Buffer
 		rig, client := seedRig(t, &logs)
 		rig.pendingOnBasis(basisSeedRoot, basisSeedRootDoc)
 		client.failing, client.failure = basisSeedDoc, &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
@@ -957,7 +959,7 @@ func TestALeftoverGateSeedEndsAtAFailureADayAfterItsQueueing(t *testing.T) {
 			client.failing, client.failure = basisSeedRootDoc, failure
 			clock := microClock()
 			t0 := clock.Now()
-			var logs syncBuffer
+			var logs logtest.Buffer
 			rig.runner.dispatch, rig.runner.now, rig.runner.clock, rig.runner.log = client, clock.Now, clock, jsonLogger(&logs)
 			enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, basisSeedRoot, record.GateSeed{ArtifactID: basisSeedRootDoc, Step: record.DesignStepSpec,
 				Version: 4, Generation: 1}, t0))

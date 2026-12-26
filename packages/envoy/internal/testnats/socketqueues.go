@@ -5,14 +5,14 @@ package testnats
 import (
 	"fmt"
 	"net"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testport"
+	"github.com/sjawhar/envoy/testskip"
 )
 
 const noSocketQueues = "this kernel reports no socket queues in /proc/net/tcp, so a stalled write cannot be proven"
@@ -26,10 +26,7 @@ func RequireSocketQueues(t *testing.T) {
 	if socketQueues.reported {
 		return
 	}
-	if os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal(noSocketQueues)
-	}
-	t.Skip(noSocketQueues)
+	testskip.SkipOutsideCI(t, "%s", noSocketQueues)
 }
 
 var socketQueues struct {

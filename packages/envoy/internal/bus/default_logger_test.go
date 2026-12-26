@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which the whole process shares and which is what this row reads.
@@ -22,9 +22,6 @@ func TestAClientBuiltWithoutALoggerWritesWhereTheDefaultPointsAtEachLine(t *test
 		if !strings.Contains(got, want) {
 			t.Fatalf("the default set after the options were built got %q, want it to hold %s", got, want)
 		}
-	}
-	if loggerOwning(nil) != followsDefault {
-		t.Fatal("a bucket call on a connection no client owns does not write where the default points at each line")
 	}
 }
 

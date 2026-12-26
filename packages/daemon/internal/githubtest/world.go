@@ -21,6 +21,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	publicgithubtest "github.com/sjawhar/envoy/githubtest"
 )
 
 type App struct {
@@ -312,7 +314,7 @@ func (w *World) handler(via string) http.Handler {
 			w.mu.Lock()
 			w.requests = append(w.requests, record)
 			w.mu.Unlock()
-			Unexpected(w.t, rw, r)
+			publicgithubtest.Unexpected(w.t, rw, r)
 			return
 		}
 		record.Status = reply.status

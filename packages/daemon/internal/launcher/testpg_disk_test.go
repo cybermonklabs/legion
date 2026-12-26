@@ -19,9 +19,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testskip"
+	"github.com/sjawhar/envoy/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -42,7 +44,7 @@ type pgDiskRig struct {
 	superuser string
 	bin       string
 	link      string
-	log       *lockedBuffer
+	log       *logtest.Buffer
 }
 
 func newPGDiskRig(t *testing.T) *pgDiskRig {
@@ -68,7 +70,7 @@ func newPGDiskRigOn(t *testing.T, port int) *pgDiskRig {
 		superuser: strings.TrimSpace(string(superuser)),
 		bin:       pgDiskServerBin(t),
 		link:      link,
-		log:       &lockedBuffer{},
+		log:       &logtest.Buffer{},
 	}
 	r.dir = testPGDir(r.cfg.RolesDir)
 	r.dsn = r.databaseDSN("legion_test")
@@ -112,12 +114,12 @@ fi
 		}
 	}
 	if len(missing) > 0 {
-		skipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
+		testskip.SkipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
 	}
 	check := exec.Command(script, "check")
 	check.Env = mergeEnv(os.Environ(), env)
 	if out, err := check.CombinedOutput(); err != nil {
-		skipOutsideCI(t, "TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector and pg_textsearch: %s check: %v: %s",
+		testskip.SkipOutsideCI(t, "TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector and pg_textsearch: %s check: %v: %s",
 			testPGProgram, err, strings.Join(strings.Fields(string(out)), " "))
 	}
 	return env
@@ -331,7 +333,7 @@ func TestPGDiskAResetWhoseListIsCutByItsTimeLimitStillResetsAndSaysTheListFailed
 	if err != nil {
 		t.Fatal(err)
 	}
-	holderLog := &lockedBuffer{}
+	holderLog := &logtest.Buffer{}
 	holder.Stderr = holderLog
 	release := pgDiskHolder(t, holder)
 	defer release()
@@ -582,7 +584,7 @@ func requireUserNamespaces(t *testing.T) {
 		}
 	})
 	if userNamespaces.refusal != "" {
-		skipOutsideCI(t, "TestPGDisk's process of another mount namespace needs unprivileged user namespaces, which every CI test leg allows (setup-bazel's sysctl step): %s",
+		testskip.SkipOutsideCI(t, "TestPGDisk's process of another mount namespace needs unprivileged user namespaces, which every CI test leg allows (setup-bazel's sysctl step): %s",
 			userNamespaces.refusal)
 	}
 }
@@ -603,7 +605,7 @@ func (r *pgDiskRig) foreignHolder(t *testing.T) (pid int, release func()) {
 		t.Fatal(err)
 	}
 	holder := exec.Command("unshare", "-Urm", "sh", "-c", `mount -t tmpfs tmpfs "$1" && cd "$1" && exec sleep 600`, "_", data)
-	holderLog := &lockedBuffer{}
+	holderLog := &logtest.Buffer{}
 	holder.Stdout, holder.Stderr = holderLog, holderLog
 	release = pgDiskHolder(t, holder)
 	proc := fmt.Sprintf("/proc/%d", holder.Process.Pid)
@@ -835,7 +837,7 @@ func TestPGDiskTheLoopChecksTheDiskAtOnceAndAtEveryTick(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(aside, "base"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := serveTestPG(ctx, Config{RolesDir: rolesDir, TestPostgres: true, TestPostgresDisk: true, testPG: testPGConfig{
 		program: program, interval: 20 * time.Millisecond, space: pgDiskSpace(1 << 30),
@@ -864,7 +866,7 @@ func TestPGDiskACheckThatCannotReadTheDiskLogsAndEnsures(t *testing.T) {
 	if err := makeTestPGLog(rolesDir); err != nil {
 		t.Fatal(err)
 	}
-	log := &lockedBuffer{}
+	log := &logtest.Buffer{}
 	unread := func(string) (uint64, uint64, error) { return 0, 0, syscall.EIO }
 	checkTestPGDisk(context.Background(), Config{RolesDir: rolesDir, TestPostgres: true, TestPostgresDisk: true, testPG: testPGConfig{program: program, space: unread}},
 		&roleLog{stdout: log, stderr: log}, &pidGuard{})

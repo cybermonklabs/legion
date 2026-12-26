@@ -23,6 +23,9 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testskip"
+
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -130,7 +133,7 @@ func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
 	initProcess.Env = append(os.Environ(), memoryGuardRoleEnv+"="+part)
 	initProcess.ExtraFiles = []*os.File{readyWrite, statusWrite}
 	initProcess.SysProcAttr = attr
-	output := &lockedBuffer{}
+	output := &logtest.Buffer{}
 	initProcess.Stdout, initProcess.Stderr = output, output
 	if err := initProcess.Start(); err != nil {
 		t.Fatalf("start the role-init: %v", err)
@@ -186,7 +189,7 @@ func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
 	var read, launcherRead, strayRead *memoryguard.Process
 	var classes map[int]memoryguard.Class
 	kills := make(chan memoryguard.Kill, 1)
-	lines := &lockedBuffer{}
+	lines := &logtest.Buffer{}
 	guard := memoryguard.New(memoryguard.Config{
 		Proc: proc, Cgroup: cgroup, Clock: newGuardClock(),
 		Classify: func(table *memoryguard.Table) map[int]memoryguard.Class {
@@ -542,7 +545,7 @@ func requireHourLine(t *testing.T, line string, start time.Time, high uint64, hi
 	}
 }
 
-func endedLine(log *lockedBuffer, pid int) string {
+func endedLine(log *logtest.Buffer, pid int) string {
 	prefix := fmt.Sprintf("launcher: memory guard: ended pid=%d ", pid)
 	for _, line := range strings.Split(log.String(), "\n") {
 		if strings.HasPrefix(line, prefix) {
@@ -567,7 +570,7 @@ func argumentParts(args []string) []string {
 	return parts
 }
 
-func controllerHelperPids(t *testing.T, dir string, log *lockedBuffer) map[string]int {
+func controllerHelperPids(t *testing.T, dir string, log *logtest.Buffer) map[string]int {
 	t.Helper()
 	var body []byte
 	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
@@ -729,7 +732,7 @@ func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
 	}
 	start := oomScoreAdj(t, "self")
 	if start >= 1000 {
-		skipOutsideCI(t, "the stage's own oom_score_adj is %d, so no raise to 1000 can be told from the score a process starts with", start)
+		testskip.SkipOutsideCI(t, "the stage's own oom_score_adj is %d, so no raise to 1000 can be told from the score a process starts with", start)
 	}
 
 	pod := newGuardPod(t)
@@ -737,7 +740,7 @@ func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
 	classifier := newPodClassifier(t.TempDir(), []*manager{g.m}, &pidGuard{})
 	classifier.exe = g.exe
 	clock := newGuardClock()
-	lines := &lockedBuffer{}
+	lines := &logtest.Buffer{}
 	guest := memoryguard.NewGuest(memoryguard.GuestConfig{
 		Proc: "/proc", Cgroup: pod.cgroup, Classify: classifier.classify, Clock: clock,
 		Logf: func(format string, args ...any) { fmt.Fprintf(lines, format+"\n", args...) },

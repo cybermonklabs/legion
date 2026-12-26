@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -17,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
@@ -138,9 +139,9 @@ func recordTree(t *testing.T, cfg config.Config, key string) {
 		Status: "in_progress", Rank: "A"})
 }
 
-func startLogging(t *testing.T, cfg config.Config, rt *composingRuntime) (*daemon, *testlog.Buffer) {
+func startLogging(t *testing.T, cfg config.Config, rt *composingRuntime) (*daemon, *logtest.Buffer) {
 	t.Helper()
-	logs := &testlog.Buffer{}
+	logs := &logtest.Buffer{}
 	return startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil))), logs
 }
 

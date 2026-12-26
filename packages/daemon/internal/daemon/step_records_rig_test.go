@@ -23,6 +23,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	publicgithubtest "github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -59,7 +61,7 @@ type stepRecordsRig struct {
 	held             atomic.Pointer[heldAnswer]
 	waited           bool
 	logTo            io.Writer
-	logs             *syncBuffer
+	logs             *logtest.Buffer
 	readClock        *switchClock
 	readHook         atomic.Pointer[func(agents []claim.Token, reads workflow.FactReads)]
 	signOffHook      atomic.Pointer[func(ctx context.Context, issue string)]
@@ -270,7 +272,7 @@ func (r *stepRecordsRig) seedArchitect() {
 func (r *stepRecordsRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
-		r.logs, r.readClock = &syncBuffer{}, newSwitchClock(supervise.RealClock{})
+		r.logs, r.readClock = &logtest.Buffer{}, newSwitchClock(supervise.RealClock{})
 	}
 	r.rt, r.built = fake.NewRuntime(), &built{}
 	r.rt.InPod = true
@@ -1812,7 +1814,7 @@ var stepRecordsPullUpdated = time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
 func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	t.Helper()
 	g := &stepRecordsGitHub{t: t}
-	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+	g.url = publicgithubtest.Server(t, publicgithubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if g.reviews.serve(w, r) {
 			return
 		}

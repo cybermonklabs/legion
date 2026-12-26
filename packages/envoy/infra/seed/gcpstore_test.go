@@ -30,16 +30,16 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/fixtureenv"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestGCPCheck(t *testing.T) {
 	t.Parallel()
 	expires := time.Unix(1759190400, 500_000_000)
-	seedValue, _ := testnats.User(t)
+	seedValue, _ := testnkeys.User(t)
 	metadataOnly := []string{"GetSecret", "GetSecretVersion"}
 	rows := []struct {
 		name  string
@@ -114,7 +114,7 @@ func TestGCPPutRefusesWhenItCannotReadVersionOne(t *testing.T) {
 
 func TestGCPOverlappingGenerateRunsLeaveTheFirstSeedServed(t *testing.T) {
 	t.Parallel()
-	seedA, keyA := testnats.User(t)
+	seedA, keyA := testnkeys.User(t)
 	f := newFakeGCP(t)
 	f.landing = &gcpVersion{value: seedA, state: enabled}
 	f.landsAfter = "AccessSecretVersion 1"
@@ -136,7 +136,7 @@ func TestGCPOverlappingGenerateRunsLeaveTheFirstSeedServed(t *testing.T) {
 
 func TestGCPGenerateRefusesBeforeWriting(t *testing.T) {
 	t.Parallel()
-	seedValue, _ := testnats.User(t)
+	seedValue, _ := testnkeys.User(t)
 	rows := []struct {
 		name  string
 		fake  func(*fakeGCP) *fakeGCP
@@ -219,7 +219,7 @@ func TestGCPGenerateRefusesBeforeWriting(t *testing.T) {
 
 func TestGCPGenerateAfterItsWrite(t *testing.T) {
 	t.Parallel()
-	theirs, _ := testnats.User(t)
+	theirs, _ := testnkeys.User(t)
 	rows := []struct {
 		name string
 		fake func(*fakeGCP) *fakeGCP
@@ -290,7 +290,7 @@ func TestGCPGenerateCallsAFailedWriteUnknownNotRefused(t *testing.T) {
 
 func TestGCPOverlappingGenerateRunsWhoseReadsBothPrecedeBothAdds(t *testing.T) {
 	t.Parallel()
-	seedA, keyA := testnats.User(t)
+	seedA, keyA := testnkeys.User(t)
 	f := newFakeGCP(t)
 	f.earlyWriter = &gcpVersion{value: seedA, state: enabled}
 	serveGCP(t, f)
@@ -384,8 +384,8 @@ func TestGCPAnErrorQuotingTheRequestNeverPrintsIt(t *testing.T) {
 
 func TestGCPVerify(t *testing.T) {
 	t.Parallel()
-	seedValue, public := testnats.User(t)
-	_, another := testnats.User(t)
+	seedValue, public := testnkeys.User(t)
+	_, another := testnkeys.User(t)
 	t.Run("yes", func(t *testing.T) {
 		f := newFakeGCP(t).with(seedValue, enabled)
 		serveGCP(t, f)
@@ -447,7 +447,7 @@ func TestGCPVerify(t *testing.T) {
 
 func TestGCPRefusesTheAWSFlagsBeforeAnyCall(t *testing.T) {
 	t.Parallel()
-	_, public := testnats.User(t)
+	_, public := testnkeys.User(t)
 	for _, flag := range [][]string{{"--expect-account", "000000000000"}, {"--region", "us-central1"}} {
 		for _, mode := range [][]string{{"check"}, {"generate"}, {"verify", "--public-key", public}} {
 			t.Run(flag[0]+"/"+mode[0], func(t *testing.T) {
@@ -465,7 +465,7 @@ func TestGCPRefusesTheAWSFlagsBeforeAnyCall(t *testing.T) {
 
 func TestGCPRefusesANameThatIsNoGlobalSecret(t *testing.T) {
 	t.Parallel()
-	_, public := testnats.User(t)
+	_, public := testnkeys.User(t)
 	names := []string{
 		gcpSecretID,
 		gcpSecret + "/versions/1",
@@ -490,7 +490,7 @@ func TestGCPRefusesANameThatIsNoGlobalSecret(t *testing.T) {
 
 //nolint:paralleltest // The no-credentials case calls t.Setenv for the SDK's default credential lookup.
 func TestGCPRefusesAMalformedNameBeforeOpeningTheStore(t *testing.T) {
-	pasted, _ := testnats.User(t)
+	pasted, _ := testnkeys.User(t)
 	checkRefusal := func(t *testing.T, f *fakeGCP, store StoreType, flags ...string) {
 		t.Helper()
 		code, out, errs := runGCPWithStore(t, f, store, pasted, append([]string{"check"}, flags...)...)
@@ -576,7 +576,7 @@ func TestGCPRefusesASeedInItsConfiguration(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			seedValue, _ := testnats.User(t)
+			seedValue, _ := testnkeys.User(t)
 			f := newFakeGCP(t)
 			serveGCP(t, f)
 			f.env[row.variable] = row.value(seedValue)
@@ -777,8 +777,8 @@ func TestGCPClientLogsNothing(t *testing.T) {
 
 func TestGCPNoSeedReachesAnOutput(t *testing.T) {
 	t.Parallel()
-	stored, public := testnats.User(t)
-	pasted, otherPublic := testnats.User(t)
+	stored, public := testnkeys.User(t)
+	pasted, otherPublic := testnkeys.User(t)
 	states := map[string]func(*fakeGCP) *fakeGCP{
 		"enabled":      func(f *fakeGCP) *fakeGCP { return f.with(stored, enabled) },
 		"disabled":     func(f *fakeGCP) *fakeGCP { return f.with(stored, disabled) },

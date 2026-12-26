@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type parentReads struct {
@@ -192,7 +193,7 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 		"acme/renamed#8":       renamed,
 	})
 
-	var buffer lockedBuffer
+	var buffer logtest.Buffer
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 	count, err := reconcile.moveParentPullRequests(ctx)
@@ -305,7 +306,7 @@ func TestAMergedUpstreamPullRequestIsReadOnTheTimerAndCloses(t *testing.T) {
 	movedPull["updated_at"] = "2026-12-14T02:16:04Z"
 	servePulls(t, fake, reads, map[string]map[string]any{parentRepo + "#22415": mergedPull, parentRepo + "#19126": movedPull})
 
-	var buffer lockedBuffer
+	var buffer logtest.Buffer
 	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 	passBefore := time.Now().Truncate(time.Microsecond)
@@ -426,7 +427,7 @@ func TestAMoveThatFindsItsRowReplacedCountsNoMove(t *testing.T) {
 		}
 		mustEncode(t, w, parentPullJSON(15, "the work", "legion/work", fmt.Sprintf("%040x", 15), "open"))
 	})
-	var buffer lockedBuffer
+	var buffer logtest.Buffer
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 
@@ -466,7 +467,7 @@ func TestAFailedMoveDoesNotFailTheReconcilePass(t *testing.T) {
 	servePulls(t, fake, &parentReads{}, map[string]map[string]any{
 		parentRepo + "#95": parentPullJSON(95, "the work", "legion/work", fmt.Sprintf("%040x", 95), "open"),
 	})
-	var buffer lockedBuffer
+	var buffer logtest.Buffer
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 
@@ -767,7 +768,7 @@ func TestAMoveThatFailsLeavesTheNextRowToMove(t *testing.T) {
 		parentRepo + "#16": parentPullJSON(16, "the work", "legion/work", fmt.Sprintf("%040x", 16), "open"),
 		parentRepo + "#17": parentPullJSON(17, "the work", "legion/work", fmt.Sprintf("%040x", 17), "open"),
 	})
-	var buffer lockedBuffer
+	var buffer logtest.Buffer
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 
@@ -801,7 +802,7 @@ func TestTheMoveLeavesARowOfASiblingFork(t *testing.T) {
 	pull["base"].(map[string]any)["repo"] = map[string]any{"full_name": sibling}
 	reads := &parentReads{}
 	servePulls(t, fake, reads, map[string]map[string]any{sibling + "#14": pull})
-	var buffer lockedBuffer
+	var buffer logtest.Buffer
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 

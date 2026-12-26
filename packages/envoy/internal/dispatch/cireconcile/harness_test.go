@@ -32,11 +32,11 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -82,13 +82,13 @@ type harness struct {
 	bus            *bus.Client
 	listener       *cistore.Store
 	webhook        http.HandlerFunc
-	logs           *syncBuffer
+	logs           *logtest.Buffer
 	reconciler     *Reconciler
 	verdict        string
 	issues         int
 	verify         bool
 	mergeWindowApp string
-	loopLogs       *syncBuffer
+	loopLogs       *logtest.Buffer
 	defaults       int
 	bound          *clocktest.Fake
 	ciClock        *clocktest.Fake
@@ -147,7 +147,7 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 	}
 	t.Cleanup(client.Close)
 
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	limits := ratelimit.New(database.Pool)
 	github := newFakeGitHub(t)
 	ciClock := clocktest.New(harnessStart)
@@ -245,7 +245,7 @@ func (h *harness) startListener(options ...cistore.Option) {
 	}
 	loop, endLoop := context.WithCancel(h.ctx)
 	h.t.Cleanup(endLoop)
-	h.loopLogs = &syncBuffer{}
+	h.loopLogs = &logtest.Buffer{}
 	cistore.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
 		metrics.New().NewGauge("held", ""), logging.NewWithWriter("loop", h.loopLogs))
 	h.listener = listener
@@ -306,7 +306,7 @@ func (h *harness) replica() *Reconciler {
 		Limits:       limits,
 		Open:         h.openWriter(h.ciClock.Now),
 		VerdictAppID: h.verdict,
-		Logger:       slog.New(slog.NewJSONHandler(&syncBuffer{}, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Logger:       slog.New(slog.NewJSONHandler(&logtest.Buffer{}, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Pace:         0,
 		now:          h.ciClock.Now,
 	}
@@ -706,5 +706,3 @@ func number(t *testing.T, line map[string]any, field string) int {
 	}
 	return int(value)
 }
-
-type syncBuffer = logtest.Buffer

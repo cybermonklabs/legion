@@ -18,6 +18,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
@@ -297,7 +299,7 @@ type leftRig struct {
 	clock     *leftClock
 	dispatch  *leftDispatch
 	api       http.Handler
-	logs      *syncBuffer
+	logs      *logtest.Buffer
 	seq       int64
 	tick      int
 	ran       map[string]int64
@@ -327,7 +329,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	sup.deps.RootHears = w.rootHears
 	sup.deps.RootTask = w.rootTask
 	sup.OnDurableState(w.claimDurableState)
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	client := newLeftDispatch(t)
 	r := &leftRig{t: t, ctx: ctx, pool: pool, records: records, st: st, engine: engine, admission: admission, sup: sup, rt: rt,
 		specs: specs, clock: clock, dispatch: client, logs: logs, seq: 10,

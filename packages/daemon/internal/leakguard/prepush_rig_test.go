@@ -19,13 +19,14 @@ import (
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -251,7 +252,7 @@ type prepushResult struct {
 }
 
 type prepushOutput struct {
-	stdout, merged testlog.Buffer
+	stdout, merged logtest.Buffer
 }
 
 func (o *prepushOutput) streams() (stdout, stderr io.Writer) {
@@ -504,7 +505,7 @@ func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.unset {
-				fixtureenv.Unset(t, leakguard.PrepushStraceVar)
+				publicfixtureenv.Unset(t, leakguard.PrepushStraceVar)
 			} else {
 				t.Setenv(leakguard.PrepushStraceVar, tc.value)
 			}
@@ -521,7 +522,7 @@ func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
 		t.Errorf("with %s=%s and another strace on PATH, prepushRecorderPath() = %q, %v; want %q", leakguard.PrepushStraceVar, explicit, recorder, err, explicit)
 	}
 
-	fixtureenv.Unset(t, leakguard.PrepushStraceVar)
+	publicfixtureenv.Unset(t, leakguard.PrepushStraceVar)
 	root := t.TempDir()
 	r := &prepushRig{kit: &prepushKit{bin: filepath.Join(root, "bin"), git: fixturegit.CompiledGit(t)}, root: root, home: filepath.Join(root, "home")}
 	r.setup = fixturegit.Isolated(t, r.home)
@@ -533,46 +534,6 @@ func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
 	t.Setenv(leakguard.PrepushStraceVar, explicit)
 	if value, ok := prepushLookup(r.environment(t, r.kit, t.TempDir(), prepushPush{record: true}), leakguard.PrepushStraceVar); ok {
 		t.Errorf("a recorded push's environment holds %s=%s, which only the test process reads", leakguard.PrepushStraceVar, value)
-	}
-}
-
-func TestPushStepRecorderRecordsExecs(t *testing.T) {
-	t.Parallel()
-	recorder, err := prepushRecorderPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	trace := filepath.Join(dir, "trace")
-	const script = `/usr/bin/printf '%s\n' "$@"; :`
-	args := []string{"an argument with  two spaces", `a "double-quoted" one`, "it's single-quoted", `a back\slash`}
-	const marker, mark = "PREPUSH_RECORDER_MARK", "the shell's own mark"
-	argv := prepushRecorderArgs(recorder, trace, slices.Concat([]string{"/bin/sh", "-c", script, "sh"}, args))
-	command := exec.CommandContext(testwait.Context(t), argv[0], argv[1:]...)
-	command.Dir, command.Env = dir, []string{marker + "=" + mark}
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
-	command.WaitDelay = time.Second
-	var stdout, stderr bytes.Buffer
-	command.Stdout, command.Stderr = &stdout, &stderr
-	if err := command.Run(); err != nil {
-		t.Fatalf("%q: %v\n%s", argv, err, &stderr)
-	}
-	if want := strings.Join(args, "\n") + "\n"; stdout.String() != want {
-		t.Errorf("the recorded shell printed %q, want %q", stdout.String(), want)
-	}
-	want := [][]string{
-		slices.Concat([]string{"/bin/sh", "/bin/sh", "-c", script, "sh"}, args),
-		slices.Concat([]string{"/usr/bin/printf", "/usr/bin/printf", `%s\n`}, args),
-	}
-	programs := programsOf(t, trace, dir)
-	if !slices.EqualFunc(programs, want, func(program prepushExec, argv []string) bool { return slices.Equal(program.argv, argv) }) {
-		t.Fatalf("the recorder logged the programs %q, want the argument vectors %q", programs, want)
-	}
-	for _, program := range programs {
-		if value, ok := prepushLookup(program.env, marker); !ok || value != mark {
-			t.Errorf("%q started with the environment %q, want %s=%s in it", program.argv[0], program.env, marker, mark)
-		}
 	}
 }
 

@@ -13,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -76,7 +78,7 @@ func (m whoMaker) line(version int) string {
 	return fmt.Sprintf("v%d %s %s", version, m.actor.Name(), kind)
 }
 
-func whoLines(t *testing.T, logs *syncBuffer) []string {
+func whoLines(t *testing.T, logs *logtest.Buffer) []string {
 	t.Helper()
 	var lines []string
 	for _, line := range loggedMessages(t, logs.String(), intake.NotAPersonsApprovalLine) {
@@ -117,7 +119,7 @@ func whoGate(t *testing.T, pool *store.Pool, records record.Store, key string) s
 
 type whoSite struct {
 	name    string
-	run     func(t *testing.T, maker whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string)
+	run     func(t *testing.T, maker whoMaker, logs *logtest.Buffer, log *slog.Logger) (string, []string)
 	want    func(maker whoMaker) string
 	version int
 }
@@ -134,7 +136,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 	}
 	sites := []whoSite{
 		{name: "the live approval of a gated root's spec", version: 2, want: opensFor("open", "closed"),
-			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
+			run: func(t *testing.T, m whoMaker, logs *logtest.Buffer, log *slog.Logger) (string, []string) {
 				pool, records, engine := whoStore(t, log, whoRoot, whoDoc)
 				if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-9", m.fact(whoRoot, whoDoc, 2), engine); err != nil {
 					t.Fatalf("apply the approval: %v", err)
@@ -142,7 +144,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				return whoGate(t, pool, records, whoRoot), whoLines(t, logs)
 			}},
 		{name: "the gate seed's read", version: 2, want: opensFor("open", "closed"),
-			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
+			run: func(t *testing.T, m whoMaker, logs *logtest.Buffer, log *slog.Logger) (string, []string) {
 				pool, records, engine := whoStore(t, log, whoRoot, whoDoc)
 				client := &basisDispatch{approvals: map[string]dispatch.Approval{whoDoc: m.approval(2, 2)}, owners: map[string]string{whoDoc: whoRoot},
 					issues: map[string]dispatch.Issue{whoRoot: {Key: whoRoot, Status: "in_progress", Labels: []string{dispatch.LegionLabel}, HandedOver: true, LastSeq: 8}}}
@@ -160,7 +162,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				}
 				return "queued=false listings=0"
 			},
-			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
+			run: func(t *testing.T, m whoMaker, logs *logtest.Buffer, log *slog.Logger) (string, []string) {
 				pool, records, engine := whoStore(t, log, "", "")
 				client := &eventLogDispatch{}
 				client.issues = map[string]dispatch.Issue{whoParked: {Key: whoParked, Status: "backlog", Title: whoParked, Rank: "A", HandedOver: true,
@@ -183,12 +185,12 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				return fmt.Sprintf("queued=%t listings=%d", pending, client.parkedReads["LEGION"]), whoLines(t, logs)
 			}},
 		{name: "the pending-basis seed's read of the ancestor's approval", version: 2, want: opensFor("open", "pending"),
-			run: func(t *testing.T, m whoMaker, _ *syncBuffer, _ *slog.Logger) (string, []string) {
+			run: func(t *testing.T, m whoMaker, _ *logtest.Buffer, _ *slog.Logger) (string, []string) {
 				outcome := opensFor("open", "pending")(m)
 				return outcome, runBasisSeedRow(t, basisSeedRow{waits: 2, approval: m.approval(2, 2), outcome: outcome, reads: -1})
 			}},
 		{name: "the re-parent seed's read of the new parent's approval", version: 7, want: opensFor("R1's path", "today's words"),
-			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
+			run: func(t *testing.T, m whoMaker, logs *logtest.Buffer, log *slog.Logger) (string, []string) {
 				pool, records, engine := whoStore(t, log, "", "")
 				client := &reparentDispatch{versions: map[string][]dispatch.DocumentBlock{reparentDoc + "@7": reparentRequirement}}
 				client.issue = dispatch.Issue{Key: reparentParent, Status: "in_progress", Labels: []string{"legion"}, PrimaryArtifactID: reparentDoc}
@@ -213,7 +215,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				return "today's words", whoLines(t, logs)
 			}},
 		{name: "the pending-basis seed's reviews read of a person's carry", version: 5, want: opensFor("open", "open"),
-			run: func(t *testing.T, m whoMaker, _ *syncBuffer, _ *slog.Logger) (string, []string) {
+			run: func(t *testing.T, m whoMaker, _ *logtest.Buffer, _ *slog.Logger) (string, []string) {
 				carry6of4 := seedReview(6, "approved", basisSeedPerson, "person", 4, basisAt(9))
 				maker := dispatch.Review{Version: 5, State: "approved", Actor: m.actor, At: basisAt(7), Kind: m.kind, CarriesVersion: m.carries, CarryKnown: true}
 				if maker.Actor.Kind == "user" && maker.Actor.ID != "" {
@@ -234,7 +236,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				}
 				return "read again"
 			},
-			run: func(t *testing.T, m whoMaker, _ *syncBuffer, _ *slog.Logger) (string, []string) {
+			run: func(t *testing.T, m whoMaker, _ *logtest.Buffer, _ *slog.Logger) (string, []string) {
 				carry6of4 := seedReview(6, "approved", basisSeedPerson, "person", 4, basisAt(9))
 				head := carry6of4
 				head.Actor, head.Kind = m.actor, m.kind
@@ -254,7 +256,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				return outcome, lines
 			}},
 		{name: "the design news's baseline", version: 4, want: opensFor("took 4", "took 3"),
-			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
+			run: func(t *testing.T, m whoMaker, logs *logtest.Buffer, log *slog.Logger) (string, []string) {
 				rig := newNewsReconcileRig(t)
 				rig.runner.log = log
 				rig.member(reconcileRoot, "", phase.Reviewing)
@@ -285,7 +287,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 			for _, maker := range whoMakers() {
 				t.Run(maker.name, func(t *testing.T) {
 					t.Parallel()
-					logs := &syncBuffer{}
+					logs := &logtest.Buffer{}
 					got, lines := site.run(t, maker, logs, slog.New(slog.NewJSONHandler(logs, nil)))
 					if want := site.want(maker); got != want {
 						t.Fatalf("%s for %s = %s, want %s; lines %q", site.name, maker.name, got, want, lines)

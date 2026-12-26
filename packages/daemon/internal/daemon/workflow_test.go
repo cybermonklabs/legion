@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testnkeys"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -24,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
-	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
 func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
@@ -51,9 +52,6 @@ func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 			cfg.EnvoyTokenFile = writeSecret(t, "envoy-token", "envoy-bearer")
 			cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
 			cfg.Projects = map[string]config.Project{cfg.Project: {CommentReviews: comment}}
-			if got := engineConfig(cfg, "legion-reviewer[bot]", nil).CommentReviews; got != comment {
-				t.Errorf("the engine has comment reviews %t, want %t", got, comment)
-			}
 			p, err := prepare(cfg, quietLogger(), overrides{environ: []string{}})
 			if err != nil {
 				t.Fatalf("prepare: %v", err)

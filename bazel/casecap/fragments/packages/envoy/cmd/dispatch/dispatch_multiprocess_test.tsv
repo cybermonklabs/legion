@@ -51,7 +51,6 @@
 ["TestEachSessionTakesEachEventOnceAndInOrderAcrossTwoProcesses"]	300
 ["TestEveryProcessOfAPairReportsALostStream"]	300
 ["TestFiveReadersPlacingCursorsAtOnceAreAllSeenOnTheOtherProcess"]	300
-["TestNATSTapFindsAnEnvelopeAcrossInterleavedConnections"]	300
 ["TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsKilled"]	300
 ["TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased"]	300
 ["TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy"]	300

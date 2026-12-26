@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubtest"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
 func TestListInstallationsReadsEveryPageAndKeepsASuspendedInstallation(t *testing.T) {

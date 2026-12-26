@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -65,7 +66,7 @@ func TestAMoveWhoseRunIsOverArmsNoRetry(t *testing.T) {
 			}
 			known, err := OpenKnownSessions(t.Context(), client.Conn,
 				WithKnownSessionReplicas(1),
-				WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
+				WithKnownSessionLogger(slog.New(slog.NewTextHandler(&logtest.Buffer{}, nil))),
 				withKnownSessionRetry(time.Hour, time.Hour))
 			if err != nil {
 				t.Fatalf("open the known-session store: %v", err)

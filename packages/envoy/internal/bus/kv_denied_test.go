@@ -12,12 +12,13 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestADeniedBucketLookupIsNotSentAgain(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_denied_lookup"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public,
 		accountInfoSubject(), createSubject(bucket), "$JS.API.STREAM.UPDATE.KV_"+bucket, "_INBOX.>")
 	fake := clocktest.New(time.Now())
@@ -49,7 +50,7 @@ func grantedClient(t *testing.T, fake *clocktest.Fake, allow ...string) (*nats.C
 
 func grantedClientWith(t *testing.T, fake *clocktest.Fake, options []ConnectOption, allow ...string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, append([]string{"_INBOX.>"}, allow...)...)
 	client, err := Connect([]string{grant.URL}, answered(t, append([]ConnectOption{WithClock(fake), WithEnvironment(testnats.SeedOnly(seed))}, options...)...)...)
 	if err != nil {
@@ -178,7 +179,7 @@ func TestACreateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 func TestAConsumerCreateAndDeleteTheGrantRefusesEndAtOnceNamingTheRefusal(t *testing.T) {
 	t.Parallel()
 	const stream, consumer = "ENVOY_DENIED_CONSUMERS", "denied"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", jsAPI("CONSUMER.INFO", stream, consumer))
 	client, err := Connect([]string{grant.URL}, answered(t, WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
@@ -262,7 +263,7 @@ func TestAKeyReadWriteAndWatchTheGrantRefusesNameTheRefusal(t *testing.T) {
 	const bucket = "envoy_denied_write"
 	stream := "KV_" + bucket
 	config := &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage}
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", accountInfoSubject(), openSubject(bucket), createSubject(bucket))
 	user := WithEnvironment(testnats.SeedOnly(seed))
 	creatorClock := clocktest.New(time.Now())
@@ -395,7 +396,7 @@ func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			seed, public := testnats.User(t)
+			seed, public := testnkeys.User(t)
 			grant := testnats.StartNkeyGranted(t, public, append([]string{"_INBOX.>"}, row.allow...)...)
 			options := answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithClock(clocktest.New(time.Now())))
 			started := runCall(func() (*Client, error) { return ConnectOwningStream([]string{grant.URL}, options...) })
@@ -417,7 +418,7 @@ func TestAStreamEnsureTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_denied_open"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, accountInfoSubject(), "_INBOX.>")
 	client, err := Connect([]string{grant.URL}, WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
@@ -451,7 +452,7 @@ func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
 func TestAKeyListTheGrantRefusesEndsNamingTheRefusal(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_denied_key_list"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", accountInfoSubject(), openSubject(bucket), createSubject(bucket))
 	client, err := Connect([]string{grant.URL}, WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
@@ -486,7 +487,7 @@ func TestARefusalOfAnotherSubjectDoesNotAnswerAnUnansweredLookup(t *testing.T) {
 	const bucket = "envoy_denied_other_subject"
 	deleteSubject := "$JS.API.STREAM.DELETE.KV_" + bucket
 	lookup := "KV_" + bucket + " STREAM.INFO"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, openSubject(bucket), createSubject(bucket),
 		accountInfoSubject(), "$JS.API.STREAM.UPDATE.KV_"+bucket, "_INBOX.>")
 	start := time.Now()

@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testport"
 )
 
 func TestOpenPrintsNoPartOfTheDatabasePassword(t *testing.T) {

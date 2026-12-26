@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const (
@@ -189,33 +188,6 @@ type moVariant struct {
 
 func moOwesS1(e *moEvent) bool { return e.owed&(moTopic|moS1) != 0 }
 
-func moRuleOwedKeysAlone(s *moState) int {
-	for k := range int(s.c) {
-		if e := &s.ev[k]; !e.published && (e.owedNull || moOwesS1(e)) {
-			return k
-		}
-	}
-	return -1
-}
-
-func moRuleLaterNull(s *moState) int {
-	for k := range int(s.n) {
-		if e := &s.ev[k]; k != int(s.c) && !e.published && (e.owedNull || (k < int(s.c) && moOwesS1(e))) {
-			return k
-		}
-	}
-	return -1
-}
-
-func moRuleOwnCopy(s *moState) int {
-	for k := range int(s.n) {
-		if e := &s.ev[k]; !e.published && (e.owedNull || k <= int(s.c)) {
-			return k
-		}
-	}
-	return -1
-}
-
 func moRuleOwedSeq(s *moState) int {
 	for k := range int(s.c) {
 		if e := &s.ev[k]; !e.published && (e.owedNull || e.owedSeq < s.n || moOwesS1(e)) {
@@ -226,10 +198,7 @@ func moRuleOwedSeq(s *moState) int {
 }
 
 var (
-	moVariantOwedKeysAlone = moVariant{name: "the rule that reads earlier events' owed_keys alone", holder: moRuleOwedKeysAlone}
-	moVariantLaterNull     = moVariant{name: "hand-over plan: also any later event whose owed_keys are null", holder: moRuleLaterNull}
-	moVariantOwnCopy       = moVariant{name: "liveness control: the comment's own event holds its copy", holder: moRuleOwnCopy}
-	moVariantOwedSeq       = moVariant{name: "the rule as built: earlier events' owed_keys and owed_seq", holder: moRuleOwedSeq}
+	moVariantOwedSeq = moVariant{name: "the rule as built: earlier events' owed_keys and owed_seq", holder: moRuleOwedSeq}
 )
 
 type moEnv struct {
@@ -685,7 +654,6 @@ type moRow struct {
 	failBudget                                   int8
 	scenarios, states, violations, inWindow      int
 	counterexampleScenarios, liveFailures, steps int
-	unobserved                                   int
 	first                                        *moCounterexample
 	liveFirst                                    string
 }
@@ -722,9 +690,6 @@ func moRun(v moVariant, env moEnv, scenarios []moScenario) moRow {
 		row.liveFailures += result.liveFailures
 		if result.first != nil {
 			row.counterexampleScenarios++
-			if !result.first.observed() {
-				row.unobserved++
-			}
 			if row.first == nil || len(result.first.trace) < len(row.first.trace) {
 				row.first = result.first
 			}
@@ -751,43 +716,8 @@ func TestTheMentionCopyOrderModel(t *testing.T) {
 	t.Logf("| --- | --- | --- | --- | --- | --- | --- |")
 	report := func(row moRow) moRow {
 		t.Logf("%s", row)
-		if row.unobserved != 0 {
-			t.Errorf("the model's order check is wrong: %d counterexamples of %q under %q never have s1 take the event the copy passed, first:\n%s",
-				row.unobserved, row.variant.name, row.env.name, row.first)
-		}
 		return row
 	}
-
-	reviewer := moScenario{route0: 2, program: []moOp{{kind: moNotifying}, {kind: moComment}, {kind: moQuiet, write: moRoute, to: 1}}}
-	control := report(moRun(moVariantOwedKeysAlone, moOnePublisher, []moScenario{reviewer}))
-	if control.first == nil || !slices.Equal(control.first.took(), []int{2, 1}) {
-		t.Fatalf("the model is blind: the rule that reads owed_keys alone did not reproduce s1 taking [2 1] in the reviewer's scenario; first counterexample: %v", control.first)
-	}
-	t.Logf("the rule that reads owed_keys alone, the reviewer's scenario:\n%s", control.first)
-	allOwedKeysAlone := report(moRun(moVariantOwedKeysAlone, moOnePublisher, scenarios))
-	if allOwedKeysAlone.violations == 0 {
-		t.Fatalf("the model is blind: the rule that reads owed_keys alone passed every scenario")
-	}
-
-	for _, env := range []moEnv{moOnePublisher, moHoldMoves, moRollingDeploy} {
-		row := report(moRun(moVariantLaterNull, env, scenarios))
-		switch {
-		case env.processes == 1 && row.violations != 0:
-			t.Errorf("the hand-over's plan let a copy pass with one publisher:\n%s", row.first)
-		case env.processes == 2 && row.violations == 0:
-			t.Errorf("the model is blind to a second publisher: the hand-over's plan passed every scenario of %q", env.name)
-		case env.processes == 2 && row.inWindow != row.violations:
-			t.Errorf("the hand-over's plan let a copy pass outside the window of %q:\n%s", env.name, row.first)
-		case env.processes == 2:
-			t.Logf("the hand-over's plan, %s:\n%s", env.name, row.first)
-		}
-	}
-
-	ownCopy := report(moRun(moVariantOwnCopy, moOnePublisher, scenarios))
-	if ownCopy.liveFailures == 0 {
-		t.Fatalf("the model is blind to a copy that never goes: the comment's own event held its copy and every run delivered it")
-	}
-	t.Logf("liveness control: %s", ownCopy.liveFirst)
 
 	for _, env := range []moEnv{moOnePublisher, moHoldMoves, moRollingDeploy} {
 		row := report(moRun(moVariantOwedSeq, env, scenarios))

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type clientClosingFileStore struct {
@@ -42,7 +43,7 @@ func (s *clientClosingFileStore) closed(ctx context.Context) error {
 	return errors.New("the store call's context did not end with its client's")
 }
 
-func requireClosedByClient(t *testing.T, logged *logBuffer, response *httptest.ResponseRecorder, method, route string) {
+func requireClosedByClient(t *testing.T, logged *logtest.Buffer, response *httptest.ResponseRecorder, method, route string) {
 	t.Helper()
 	lines := routeLines(t, logged, method, route)
 	if len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf(" status=%d ", accesslog.StatusClientClosed)) {

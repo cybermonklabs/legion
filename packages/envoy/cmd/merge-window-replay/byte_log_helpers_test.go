@@ -1,6 +1,6 @@
 package main
 
-import "github.com/sjawhar/envoy/internal/logtest"
+import "github.com/sjawhar/envoy/logtest"
 
 type byteLog struct {
 	logtest.Buffer

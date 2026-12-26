@@ -15,11 +15,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -41,7 +42,7 @@ func token(t *testing.T, issue string, role claim.Role) claim.Token {
 	return tok
 }
 
-type logs struct{ testlog.Buffer }
+type logs struct{ logtest.Buffer }
 
 func (l *logs) lines(fragments ...string) []string {
 	var found []string

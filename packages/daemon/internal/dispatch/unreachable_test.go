@@ -14,8 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
 func TestUnreachableClassifiesEachErrorShape(t *testing.T) {

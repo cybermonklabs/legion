@@ -171,18 +171,6 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 	return reading
 }
 
-func (p forcedPlan) explainPlanted(t *testing.T, statement speedStatement) forcedPlanReading {
-	t.Helper()
-	connection, err := p.store.Pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("take the forced plan's connection: %v", err)
-	}
-	defer connection.Release()
-	reading := forcedPlanReading{mode: p.mode}
-	analysed(t, connection, statement, &reading)
-	return reading
-}
-
 func analysed(t *testing.T, connection *pgxpool.Conn, statement speedStatement, reading *forcedPlanReading) {
 	t.Helper()
 	ctx := context.Background()

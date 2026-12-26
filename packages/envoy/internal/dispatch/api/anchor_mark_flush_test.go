@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestAMarkAnchoredCommentAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
@@ -26,7 +27,7 @@ func TestAMarkAnchoredCommentAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
 		{name: "on a closed issue", closed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			logs := &storetest.LockedLog{}
+			logs := &logtest.Buffer{}
 			logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 			documentService, handler, database, _ := browserDocumentServerLoggingTo(t, logger)
 			runDocumentRoomSync(t, database, documentService)

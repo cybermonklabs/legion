@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const watchRefusalBucket = "envoy_watch_refusal"
@@ -58,7 +59,7 @@ func (h *heldWatch) WatchFiltered(ctx context.Context, keys []string, opts ...je
 func startHeldWatch(t *testing.T, deny string, watch func(context.Context, KeyValue) (*KeyWatcher, error)) (*Client, *heldWatch, <-chan watchAnswer, <-chan error) {
 	t.Helper()
 	reads := make(chan error, 4)
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny)
 	client, err := Connect([]string{uri}, answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithSignalledRecordRead(func(found error) { reads <- found }))...)
 	if err != nil {

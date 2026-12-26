@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubtest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -20,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const (
@@ -61,7 +62,7 @@ type repairRig struct {
 	step         *cievents.RepairStep
 	publisher    *lanerepair.Publisher
 	clock        *repairClock
-	stepLogs     *lockedBuffer
+	stepLogs     *logtest.Buffer
 	mu           sync.Mutex
 	answers      map[string]gitHubAnswer
 	noInstall    bool
@@ -83,7 +84,7 @@ func (rig *repairRig) readStatuses() []statusRead {
 func newRepairRigWithOptions(t *testing.T, options ciRigOptions) *repairRig {
 	t.Helper()
 	rig := &repairRig{ciRig: newCIRig(t, cievents.Default(), options), answers: map[string]gitHubAnswer{},
-		stepLogs: &lockedBuffer{}, clock: &repairClock{now: time.Now().UTC()}}
+		stepLogs: &logtest.Buffer{}, clock: &repairClock{now: time.Now().UTC()}}
 	rig.standIn()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {

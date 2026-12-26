@@ -11,8 +11,10 @@ import type { DatadogRum } from "@datadog/browser-rum-slim";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
+import { withAnswerCard } from "./answer-card-option";
 import {
   baseUrl,
+  createAsk,
   createBroadcast,
   createComment,
   createIssue,
@@ -34,6 +36,7 @@ import { codeSamples } from "./code-samples";
 import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { setModelRules } from "./fake-model-helpers";
 import { controlRow } from "./filters";
 import {
   binaryB,
@@ -45,6 +48,7 @@ import {
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
+import { modKey } from "./keyboard-palette";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
@@ -126,6 +130,7 @@ const session: FakeSession = {
 
 const shown = {
   agentReply: "The release notes are read.",
+  answer: "The release is waiting on the canary.",
   child: "Split the rollout",
   comment: "The rollout waits on the canary.",
   document: "The handbook explains the rollout.",
@@ -152,13 +157,14 @@ interface Seeded {
   readonly agentArtifact: string;
   readonly broadcast: string;
   readonly document: string;
+  readonly inheritedAsk: string;
   readonly issue: string;
   readonly issueArtifact: string;
   readonly issueFile: string;
   readonly priority: string;
 }
 
-async function seedEveryRoute(): Promise<Seeded> {
+async function seedEveryRoute(dist: Dist): Promise<Seeded> {
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
   await seedFakeGithub({
@@ -172,10 +178,19 @@ async function seedEveryRoute(): Promise<Seeded> {
   expect((await syncArchitectureSource("CORE", "acme/architecture")).last_error).toBeNull();
   const issue = await createIssue({
     project: "CORE",
+    priority: 1,
     spec: `# Rollout\n\n${shown.spec}`,
     title: shown.issue,
   });
-  await createIssue({ parent: issue.key, project: "CORE", title: shown.child });
+  const child = await createIssue({ parent: issue.key, project: "CORE", title: shown.child });
+  const inheritedAsk = await createAsk(
+    child.key,
+    {
+      options: [{ label: "Proceed" }, { label: "Wait" }],
+      question: "Can the rollout proceed?",
+    },
+    messageAuthor
+  );
   await createComment(issue.key, { body: shown.comment });
   await createMessage(
     issue.key,
@@ -249,10 +264,77 @@ async function seedEveryRoute(): Promise<Seeded> {
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliverySettings();
+  if (hasChunk(dist, "DeliveryPage")) {
+    const actor = `'{"kind":"system","id":"e2e-seed"}'`;
+    const runSha = (runId: number) => "a" + runId.toString(16).padStart(39, "0");
+    await sql(
+      `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`,
+      `INSERT INTO issues (key, project_key, number, title, status, priority, created_by, rank)
+       VALUES ('ACME-1', 'ACME', 1, 'Ship the widgets', 'todo', 0, ${actor}, 'U')`,
+      `INSERT INTO delivery_pull_requests (
+         repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
+       ) VALUES
+         ('acme/widgets', 1, 'feat: a shipped widget', 'https://github.com/acme/widgets/pull/1', 'octocat',
+          '2024-06-01T00:00:00Z', '2024-06-01T01:00:00Z', 12, 3, false, 'ACME-1', ARRAY[]::text[], false),
+         ('acme/widgets', 2, 'fix: a waiting widget', 'https://github.com/acme/widgets/pull/2', 'octocat',
+          '2024-06-01T02:00:00Z', '2024-06-01T03:00:00Z', 4, 1, true, null, ARRAY[]::text[], false)`,
+      `INSERT INTO delivery_runs (
+         repo, run_id, kind, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event
+       ) VALUES
+         ('acme/widgets', 500, 'deploy', '${runSha(500)}', '2024-06-01T01:00:00Z',
+          '2024-06-01T01:30:00Z', '2024-06-01T01:30:00Z', '2024-06-01T01:40:00Z', 'success', 'https://github.com/acme/widgets/actions/runs/500', 'main', 'push'),
+         ('acme/widgets', 501, 'deploy', '${runSha(501)}', '2024-06-01T03:00:00Z',
+          '2024-06-01T12:00:00Z', '2024-06-01T12:00:00Z', '2024-06-01T12:20:00Z', 'failure', 'https://github.com/acme/widgets/actions/runs/501', 'main', 'push')`,
+      `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion) VALUES
+         ('acme/widgets', 500, 'build', '2024-06-01T01:30:00Z', '2024-06-01T01:32:00Z', 'success'),
+         ('acme/widgets', 500, 'widgets-release / widgets-release', '2024-06-01T01:32:00Z', '2024-06-01T01:40:00Z', 'success'),
+         ('acme/widgets', 501, 'build', '2024-06-01T12:00:00Z', '2024-06-01T12:05:00Z', 'success'),
+         ('acme/widgets', 501, 'integration tests', '2024-06-01T12:05:00Z', '2024-06-01T12:20:00Z', 'failure'),
+         ('acme/widgets', 501, 'widgets-release / widgets-release', null, null, 'skipped')`,
+      `INSERT INTO deploys (repo, program, commit_sha, deployed_at, source, recorded_at, recorded_by, fanned_out_at)
+       VALUES ('acme/widgets', 'widgets', '${"ea".padStart(40, "0")}', '2024-05-31T01:00:00Z', 'route',
+         '2024-05-31T01:00:00Z', ${actor}, '2024-05-31T01:00:00Z')`,
+      `INSERT INTO deploys (repo, program, commit_sha, deployed_at, source, run_id, url, recorded_by, run_completed_at, fanned_out_at)
+       SELECT lower(s.deploy_repo), 'delivery', r.head_sha,
+         job.completed_at, 'delivery_run', r.run_id, r.url,
+         ${actor}, job.completed_at, job.completed_at
+       FROM delivery_runs r
+       CROSS JOIN delivery_settings s
+       CROSS JOIN LATERAL (
+         SELECT j.completed_at FROM delivery_run_jobs j
+         WHERE j.repo = r.repo AND j.run_id = r.run_id AND j.name = ANY (s.production_job_names)
+           AND j.conclusion = 'success' AND j.completed_at IS NOT NULL
+           AND (s.production_apply_step_name IS NULL OR j.apply_step IS DISTINCT FROM s.production_apply_step_name
+             OR j.apply_step_conclusion = 'success')
+         ORDER BY j.completed_at, j.name LIMIT 1
+       ) job
+       WHERE r.repo = s.deploy_repo AND r.kind = 'deploy' AND r.head_branch = 'main'
+       ON CONFLICT DO NOTHING`,
+      `WITH attributed AS (
+         INSERT INTO pull_request_deploys (repo, number, merge_sha, deploy_id)
+         SELECT lower(pr.repo), pr.number, coalesce(nullif(pr.merge_commit_sha, ''), lpad(to_hex(pr.number), 40, '0')), holder.id
+         FROM delivery_pull_requests pr
+         CROSS JOIN delivery_settings s
+         CROSS JOIN LATERAL (
+           SELECT d.id FROM deploys d
+           JOIN delivery_runs r ON r.repo = s.deploy_repo AND r.run_id = d.run_id
+           WHERE d.source = 'delivery_run' AND coalesce(r.created_at, r.started_at) > pr.merged_at
+           ORDER BY d.deployed_at, d.run_id LIMIT 1
+         ) holder
+         WHERE pr.repo = s.deploy_repo AND pr.merged_at IS NOT NULL
+         ON CONFLICT DO NOTHING
+         RETURNING repo, number
+       )
+       SELECT delivery_change_log('pull_request', NULL::text, pr.repo, pr.number::text, pr.merged_at, pr.merged_at)
+       FROM attributed a
+       JOIN delivery_pull_requests pr ON lower(pr.repo) = a.repo AND pr.number = a.number`
+    );
+  }
   return {
     agentArtifact,
     broadcast: broadcast.id,
     document: document.artifact.slug,
+    inheritedAsk: inheritedAsk.id,
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
@@ -266,6 +348,7 @@ interface Visit {
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
   readonly press?: (page: Page) => Locator;
+  readonly after?: (page: Page) => Promise<void>;
   readonly outline?: true;
 }
 
@@ -285,6 +368,8 @@ async function pressFor(page: Page, visit: Visit): Promise<void> {
   if (visit.press !== undefined) await visit.press(page).click();
 }
 
+const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
+
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
 
 function highlightsCode(dist: Dist): boolean {
@@ -297,6 +382,28 @@ const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
 
 const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
+function hasChunk(dist: Dist, name: string): boolean {
+  return [...dist.files.keys()].some(
+    (path) => path.startsWith(`/assets/${name}-`) && path.endsWith(".js")
+  );
+}
+
+async function visitInboxOverlays(page: Page, seed: Seeded, dist: Dist): Promise<void> {
+  if (hasChunk(dist, "TooltipPopup")) {
+    const priority = page.locator(`[data-inbox-row="${seed.inheritedAsk}"] [data-inbox-priority]`);
+    const words = `P1, from ${seed.issue}`;
+    await expect(priority).toHaveAccessibleName(words);
+    await priority.hover();
+    await expect(page.getByRole("tooltip").filter({ hasText: words })).toBeVisible();
+  }
+  if (hasChunk(dist, "GoingCard")) {
+    await page.keyboard.press(`${await modKey(page)}+k`);
+    const search = page.getByRole("dialog", { name: "Search" });
+    await search.getByRole("combobox", { name: "Search" }).fill("rollout canary");
+    await expect(search.getByTestId("going-answer-text")).toHaveText(shown.answer);
+  }
+}
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
@@ -304,8 +411,14 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
+  const deliveryPage = hasChunk(dist, "DeliveryPage");
   return [
-    { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
+    {
+      after: (page) => visitInboxOverlays(page, seed, dist),
+      route: "/",
+      shows: (page) => [heading(page, "Inbox")],
+      url: "/",
+    },
     {
       loads: ["compose"],
       press: (page) => controlRow(page).getByRole("button", { exact: true, name: "New message" }),
@@ -596,11 +709,17 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     {
+      after: async (page) => {
+        if (deliveryPage) {
+          await page.getByRole("button", { exact: true, name: "List" }).click();
+          await expect(page.locator("tbody tr[data-pr-row]")).toHaveCount(2);
+        }
+      },
       route: "/delivery",
       shows: (page) => [
         page.getByTestId("delivery-chart").locator("canvas").first().or(heading(page, "Inbox")),
       ],
-      url: "/delivery",
+      url: deliveryPage ? `/delivery?${deliveryWindow}` : "/delivery",
     },
     {
       route: "*",
@@ -731,11 +850,23 @@ async function walk(
   assetProcess: DispatchProcess
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(), dist);
+  const planned = walkOf(await seedEveryRoute(dist), dist);
+  const hasAnswerCard = hasChunk(dist, "GoingCard");
+  if (hasAnswerCard) {
+    expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
+    expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
+    await setModelRules([
+      {
+        model: "stand-in-command-bar",
+        reply: { text: JSON.stringify({ answer: shown.answer, block: { kind: "none" } }) },
+      },
+    ]);
+  }
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
+  if (hasAnswerCard) await withAnswerCard(context, "alice");
   await signIn(context, "alice");
   const offOriginRum = new Set<string>();
   await context.route(
@@ -821,6 +952,7 @@ async function walk(
           if (visit.route === "/" && startsRum(pageProcess)) {
             await expectInboxRum(page, rumReplies, pageProcess);
           }
+          await visit.after?.(page);
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
@@ -1008,7 +1140,7 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute(), from.dist);
+  const planned = walkOf(await seedEveryRoute(from.dist), from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);

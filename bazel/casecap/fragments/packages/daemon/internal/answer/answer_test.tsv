@@ -75,4 +75,3 @@
 ["TestParseFallbackChainsRefusesInvalidObjects"]	300
 ["TestTheJudgesCallsCountSinceTheAnswerStarted"]	300
 ["TestTheLeafIsTheSessionsNewestEntry"]	300
-["TestTheListOfRecordsSpeaksOfTheThreeToolsThatRecord"]	300

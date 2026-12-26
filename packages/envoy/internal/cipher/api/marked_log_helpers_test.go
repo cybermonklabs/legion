@@ -1,6 +1,6 @@
 package api_test
 
-import "github.com/sjawhar/envoy/internal/logtest"
+import "github.com/sjawhar/envoy/logtest"
 
 type markedLog struct {
 	logtest.Buffer

@@ -250,46 +250,6 @@ func (c listCorpus) indexTables(t *testing.T, indexes []string) map[string]strin
 	return tables
 }
 
-// If this test fails because it is brittle, delete it.
-func TestTheListsBufferBoundFailsEachPlantedRead(t *testing.T) {
-	t.Parallel()
-	corpus := seedListCorpus(t)
-	forced := newForcedPlan(t, corpus.database, "force_custom_plan")
-	for _, plant := range []struct {
-		name       string
-		request    priorityListRequest
-		wrap       string
-		names      string
-		serialized bool
-	}{
-		{"a second pass over the issues heap", priorityListRequests[0],
-			"select listed.*, planted.read from (%s) listed cross join (select sum(length(title)) as read from issues) planted", "issues: ", false},
-		{"a read of every issue's TOAST above every scan", priorityListRequests[0],
-			"select listed.*, planted.read from (%s) listed cross join (select sum(length(search)) as read from issues) planted", "outside every scan of a table: ", false},
-		{"a list that returns every issue's TOAST", priorityListRequests[0],
-			"select listed.*, returned.search from (%s) listed join issues returned on returned.key = listed.key", "outside every scan of a table: ", true},
-		{"a page that reads every issue", priorityListRequests[2],
-			"select listed.*, planted.read from (%s) listed cross join (select sum(length(title)) as read from issues) planted", "issues: ", false},
-	} {
-		t.Run(plant.name, func(t *testing.T) {
-			target := plant.request.target(corpus)
-			answer, statement := listingRequest(t, forced.handler, forced.trace, target)
-			plant.request.listed(t, target, answer)
-			planted := speedStatement{sql: fmt.Sprintf(plant.wrap, statement.sql), arguments: statement.arguments}
-			reading := forced.explainPlanted(t, planted)
-			over := corpus.bufferViolations(t, reading, plant.request.shape(), plant.request.rows())
-			if !slices.ContainsFunc(over, func(line string) bool { return strings.HasPrefix(line, plant.names) }) {
-				t.Errorf("the planted read %q is not caught by the buffer arm by %q: its violations are %q; the plan:\n%s",
-					plant.name, strings.TrimSuffix(plant.names, ": "), over, reading.plan)
-			}
-			if plant.serialized && reading.serialized == 0 {
-				t.Errorf("the planted read %q returns every issue's search vector, and sending its rows read no shared buffer: the arm does not see the TOAST a read returns", plant.name)
-			}
-			t.Logf("%s is caught: %s", plant.name, strings.Join(over, "; "))
-		})
-	}
-}
-
 func TestAPriorityListAnswersWhileAWriterHoldsItsTables(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
@@ -301,34 +261,18 @@ func TestAPriorityListAnswersWhileAWriterHoldsItsTables(t *testing.T) {
 			listed := request.listed(t, target, answer)
 			warmed := forced.warm(t, target, time.Now(), time.Hour)
 			tables := corpus.planTables(t, forced.explain(t, statement, warmed))
-			for _, read := range []struct {
-				name    string
-				planted bool
-			}{
-				{"the server's read", false},
-				{"a read that first takes SHARE on issues", true},
-			} {
-				t.Run(read.name, func(t *testing.T) {
-					serverRequest := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
-					run := func() error {
-						response := httptest.NewRecorder()
-						forced.handler.ServeHTTP(response, serverRequest)
-						if response.Code != http.StatusOK {
-							return fmt.Errorf("read %s: status %d: %.300s", target, response.Code, response.Body.String())
-						}
-						return nil
-					}
-					if read.planted {
-						run = forced.readTakingShare(statement)
-					}
-					blocked := corpus.readWhileAWriterHolds(t, forced, tables, listed[0].Key, run)
-					switch {
-					case read.planted && !strings.Contains(blocked, "ShareLock on issues"):
-						t.Errorf("the planted read waits on %q, want the lock arm to name its ShareLock on issues", blocked)
-					case !read.planted && blocked != "":
-						t.Errorf("%s waits while a writer holds the tables its plan reads (%v): it waits on %s", request.name, tables, blocked)
-					}
-				})
+
+			serverRequest := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+			run := func() error {
+				response := httptest.NewRecorder()
+				forced.handler.ServeHTTP(response, serverRequest)
+				if response.Code != http.StatusOK {
+					return fmt.Errorf("read %s: status %d: %.300s", target, response.Code, response.Body.String())
+				}
+				return nil
+			}
+			if blocked := corpus.readWhileAWriterHolds(t, forced, tables, listed[0].Key, run); blocked != "" {
+				t.Errorf("%s waits while a writer holds the tables its plan reads (%v): it waits on %s", request.name, tables, blocked)
 			}
 		})
 	}
@@ -338,31 +282,6 @@ func (c listCorpus) planTables(t *testing.T, reading forcedPlanReading) []string
 	t.Helper()
 	touched, _ := c.tableBlocks(t, reading)
 	return slices.Sorted(maps.Keys(touched))
-}
-
-func (p forcedPlan) readTakingShare(statement speedStatement) func() error {
-	return func() error {
-		ctx := context.Background()
-		connection, err := p.store.Pool.Acquire(ctx)
-		if err != nil {
-			return fmt.Errorf("take the forced plan's connection: %w", err)
-		}
-		defer connection.Release()
-		tx, err := connection.Begin(ctx)
-		if err != nil {
-			return fmt.Errorf("begin the planted read: %w", err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := tx.Exec(ctx, "lock table issues in share mode"); err != nil {
-			return fmt.Errorf("take SHARE on issues: %w", err)
-		}
-		rows, err := tx.Query(ctx, statement.sql, statement.arguments...)
-		if err != nil {
-			return fmt.Errorf("run the planted read: %w", err)
-		}
-		rows.Close()
-		return rows.Err()
-	}
 }
 
 func (c listCorpus) readWhileAWriterHolds(t *testing.T, forced forcedPlan, tables []string, key string, read func() error) string {

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -123,12 +125,12 @@ func wantWork(t *testing.T, rig *ownerRig, want int, when string) {
 	}
 }
 
-func count(logs *syncBuffer, phrase string) int {
+func count(logs *logtest.Buffer, phrase string) int {
 	return strings.Count(logs.String(), phrase)
 }
 
-func debugLog() (*syncBuffer, *slog.Logger) {
-	logs := &syncBuffer{}
+func debugLog() (*logtest.Buffer, *slog.Logger) {
+	logs := &logtest.Buffer{}
 	return logs, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
@@ -229,7 +231,7 @@ func bootHoldsOwner(t *testing.T) *ownerRig {
 type faultedIdle struct {
 	*idleRig
 	fault *testdb.CommitFault
-	logs  *syncBuffer
+	logs  *logtest.Buffer
 	runs  int
 }
 

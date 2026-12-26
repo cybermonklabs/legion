@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/envoy/testport"
+
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -33,9 +33,11 @@ type Options struct {
 
 type Listener struct {
 	baseURL string
-	output  *testlog.Buffer
-	cmd     *exec.Cmd
-	exited  chan struct{}
+
+	outputPath string
+	cmd        *exec.Cmd
+
+	exited chan struct{}
 
 	tokenFileOnce sync.Once
 	tokenFile     string
@@ -59,7 +61,13 @@ func (l *Listener) TokenFile(t testing.TB) string {
 	return l.tokenFile
 }
 
-func (l *Listener) Output() string { return l.output.String() }
+func (l *Listener) Output() string {
+	output, err := os.ReadFile(l.outputPath)
+	if err != nil {
+		return fmt.Sprintf("(the listener's output could not be read: %v)", err)
+	}
+	return string(output)
+}
 
 func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	t.Helper()
@@ -95,32 +103,39 @@ func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	}
 
 	listener := &Listener{
-		baseURL: "http://" + net.JoinHostPort(host, port),
-		output:  &testlog.Buffer{},
+		baseURL:    "http://" + net.JoinHostPort(host, port),
+		outputPath: filepath.Join(t.TempDir(), "listener.log"),
 	}
-	if err := listener.spawn(binary, environment, held.(*net.TCPListener)); err != nil {
+	output, err := os.Create(listener.outputPath)
+	if err != nil {
+		_ = held.Close()
+		t.Fatalf("create the listener's output file: %v", err)
+	}
+	if err := listener.spawn(binary, environment, held.(*net.TCPListener), output); err != nil {
 		t.Fatalf("start the listener: %v", err)
 	}
 	t.Cleanup(func() { listener.Stop(t) })
 
 	if err := listener.waitHealthy(); err != nil {
-		t.Fatalf("%v\nlistener output:\n%s", err, listener.output.String())
+		t.Fatalf("%v\nlistener output:\n%s", err, listener.Output())
 	}
 	return listener
 }
 
-func (l *Listener) spawn(binary string, environment []string, held *net.TCPListener) error {
+func (l *Listener) spawn(binary string, environment []string, held *net.TCPListener, output *os.File) error {
 	socket, err := held.File()
 	_ = held.Close()
 	if err != nil {
+		_ = output.Close()
 		return fmt.Errorf("take the held socket's descriptor: %w", err)
 	}
 	cmd := exec.Command(binary)
 	cmd.Env = environment
 	cmd.ExtraFiles = []*os.File{socket}
-	cmd.Stdout, cmd.Stderr = l.output, l.output
+	cmd.Stdout, cmd.Stderr = output, output
 	err = cmd.Start()
 	_ = socket.Close()
+	_ = output.Close()
 	if err != nil {
 		return err
 	}
@@ -145,7 +160,7 @@ func (l *Listener) Stop(t testing.TB) {
 	case <-time.After(stopTimeout):
 		_ = l.cmd.Process.Kill()
 		<-l.exited
-		t.Errorf("the listener did not stop within %s of SIGINT:\n%s", stopTimeout, l.output.String())
+		t.Errorf("the listener did not stop within %s of SIGINT:\n%s", stopTimeout, l.Output())
 	}
 }
 

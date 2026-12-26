@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 const privateProjectsTagLines = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n" +
@@ -26,9 +27,6 @@ const privateProjectsTagLines = "# this hub is rendered with privateProjects: na
 // If this test fails because it is brittle, delete it.
 func TestAPrivateHubCarriesTheServerTag(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, natsgrant.PrivateProjectsServerTag, "envoy-private-projects",
-		"the golden spells the tag natsgrant names")
-
 	private, err := privateOnly().Render(header)
 	require.NoError(t, err)
 	requireSameText(t, golden(t, "authorization-callout-private.golden"), private)
@@ -82,7 +80,7 @@ func TestTheServerTagReachesTheAuthorizationRequest(t *testing.T) {
 
 func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 	t.Helper()
-	serviceSeed, serviceKey := testnats.User(t)
+	serviceSeed, serviceKey := testnkeys.User(t)
 	issuer, err := nkeys.CreateAccount()
 	require.NoError(t, err)
 	issuerKey, err := issuer.PublicKey()

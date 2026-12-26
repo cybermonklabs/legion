@@ -18,6 +18,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -372,7 +374,7 @@ type fenceRig struct {
 	api          *issueSandboxAPI
 	engine       *workflow.Engine
 	admission    *admit.Admission
-	logs         *syncBuffer
+	logs         *logtest.Buffer
 	root         record.Issue
 	rootSandbox  string
 	architect    supervise.Claim
@@ -427,7 +429,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	api := newIssueSandboxAPI(sandboxes...)
 	server := httptest.NewServer(api)
 	t.Cleanup(func() { cancel(); server.Close() })
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	runtimeCtx, stopRuntime := context.WithCancel(ctx)
 	t.Cleanup(stopRuntime)

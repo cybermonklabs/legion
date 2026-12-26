@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -27,7 +28,7 @@ var memoryKillPodKinds = []struct {
 }
 
 type heldMemoryKillLossLog struct {
-	lockedLog
+	logtest.Buffer
 	writing chan struct{}
 	release chan struct{}
 	once    sync.Once
@@ -40,7 +41,7 @@ func (l *heldMemoryKillLossLog) Write(p []byte) (int, error) {
 			<-l.release
 		})
 	}
-	return l.lockedLog.Write(p)
+	return l.Buffer.Write(p)
 }
 
 func retryKillReceivers(receive func(context.Context, memoryKillCall) error) (runtime.MemoryGuardKilled, runtime.ControllerMemoryGuardKilled) {
@@ -51,9 +52,9 @@ func retryKillReceivers(receive func(context.Context, memoryKillCall) error) (ru
 		}
 }
 
-func retryKillLaunchers(t *testing.T, receive func(context.Context, memoryKillCall) error) (*launchers, *clocktest.Fake, *lockedLog) {
+func retryKillLaunchers(t *testing.T, receive func(context.Context, memoryKillCall) error) (*launchers, *clocktest.Fake, *logtest.Buffer) {
 	t.Helper()
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	killed, controllerKilled := retryKillReceivers(receive)
 	launchers := newLaunchers(testLeakCheck, nil, nil, killed, controllerKilled, nil, slogTo(logs))
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -63,7 +64,7 @@ func retryKillLaunchers(t *testing.T, receive func(context.Context, memoryKillCa
 	return launchers, fc, logs
 }
 
-func awaitKillFailure(t *testing.T, logs *lockedLog, attempt int) {
+func awaitKillFailure(t *testing.T, logs *logtest.Buffer, attempt int) {
 	t.Helper()
 	testwait.Eventually(t, fmt.Sprintf("kill attempt %d to be logged", attempt), func() bool {
 		return strings.Contains(logs.String(), fmt.Sprintf("attempt=%d ", attempt))
@@ -103,7 +104,7 @@ func requireNoKillCall(t *testing.T, calls <-chan memoryKillCall) {
 	}
 }
 
-func requireLostKills(t *testing.T, logs *lockedLog, issue string, token claim.Token, pod string, attempts []int, reports ...shimwire.LauncherMemoryKill) {
+func requireLostKills(t *testing.T, logs *logtest.Buffer, issue string, token claim.Token, pod string, attempts []int, reports ...shimwire.LauncherMemoryKill) {
 	t.Helper()
 	if len(attempts) != len(reports) {
 		t.Fatalf("loss assertion has %d attempt counts for %d reports", len(attempts), len(reports))
@@ -312,7 +313,7 @@ func checkQueuedMemoryKillArrivalAge(t *testing.T) {
 func TestMemoryGuardADaemonStopWhileAReportWaitsLogsItLostOnceAndTriesNoMore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range memoryKillPodKinds {
-		var logs lockedLog
+		var logs logtest.Buffer
 		calls := make(chan memoryKillCall, 1)
 		cancelled := make(chan error, 1)
 		killed, controllerKilled := retryKillReceivers(func(ctx context.Context, call memoryKillCall) error {
@@ -430,7 +431,7 @@ func TestMemoryGuardADaemonStopWhileAReportWaitsLogsItLostOnceAndTriesNoMore(t *
 				default:
 					t.Fatal("the shutdown wait did not return after the receiver and loss warnings finished")
 				}
-				requireLostKills(t, &logs.lockedLog, tc.issue, tc.token, "shutdown-pod", []int{1, 0, 0}, first, second, third)
+				requireLostKills(t, &logs.Buffer, tc.issue, tc.token, "shutdown-pod", []int{1, 0, 0}, first, second, third)
 				time.Sleep(2 * memoryKillLifetime)
 				requireNoKillCall(t, calls)
 				session.close()

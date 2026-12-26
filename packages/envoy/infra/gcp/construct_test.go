@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 var upstream = resource.URN("urn:pulumi:s::p::example:index:Network::upstream")
@@ -123,7 +123,7 @@ func TestConstructTakesAnUnknownAuthKeyAndNetworkUnderPreview(t *testing.T) {
 
 func TestConstructRefusesASeedAsTheTailnetAuthKey(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	for name, value := range map[string]string{
 		"a seed":                  seed,
 		"a lowercase seed":        strings.ToLower(seed),

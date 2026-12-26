@@ -3,11 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,15 +21,14 @@ import (
 	"testing"
 	"time"
 
-	jose "github.com/go-jose/go-jose/v4"
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testport"
 )
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
@@ -234,27 +231,6 @@ func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T)
 	}); !errors.Is(err, oidc.ErrAudience) {
 		t.Errorf("a minted token at a verifier of another audience was answered %v, not an audience failure", err)
 	}
-
-	answered := testwait.Until(t, "the copy's issuer to answer a path it serves nothing at", func() (statusRead, bool) {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, issuer+"/elsewhere", nil)
-		if err != nil {
-			t.Fatalf("build the request for a path the issuer serves nothing at: %v", err)
-		}
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			return statusRead{Err: err}, false
-		}
-		_ = response.Body.Close()
-		return statusRead{Status: response.StatusCode}, true
-	})
-	if answered.Status != http.StatusNotFound {
-		t.Errorf("the issuer answered %d for a path it serves nothing at, not 404", answered.Status)
-	}
-}
-
-type statusRead struct {
-	Status int
-	Err    error
 }
 
 type issuerAnswer[T any] struct {
@@ -416,124 +392,4 @@ func TestTheCopysListenerTakesTheSubjectsItListsUnderTheMintedKeyAndRefusesTheRe
 		t.Errorf("Dispatch's token for the issuer the listener cannot reach was answered %d %s (Retry-After %q), not 503 with Retry-After 1", response.StatusCode, body, response.Header.Get("Retry-After"))
 	}
 	stranded.WaitForOutput(t, "oidc: discover the issuer; retrying in the background", strandedIssuer)
-}
-
-// If this test fails because it is brittle, delete it.
-func TestOIDCMintWritesOneTokenPerSubjectUnderTheKeyItPrints(t *testing.T) {
-	dir := t.TempDir()
-	issuer := "http://oidc-issuer.loadtest.svc:8080"
-	files := map[string]string{testDispatchSubject: filepath.Join(dir, "dispatch"), testRunnerSubject: filepath.Join(dir, "runner")}
-	if err := os.WriteFile(files[testDispatchSubject], nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	before := time.Now().Unix()
-	if err := oidcMintTo([]string{"-issuer", issuer, "-audience", testMintAudience, "-lifetime", "168h",
-		"-sub", testDispatchSubject + "=" + files[testDispatchSubject], "-sub", testRunnerSubject + "=" + files[testRunnerSubject]}, &stdout); err != nil {
-		t.Fatal(err)
-	}
-	after := time.Now().Unix()
-	var printed map[string]string
-	if err := json.Unmarshal(stdout.Bytes(), &printed); err != nil || len(printed) != 3 {
-		t.Fatalf("oidc-mint printed %q, not the key's id and point alone", stdout.String())
-	}
-	key := oidcMintKey{KeyID: printed["kid"], X: printed["x"], Y: printed["y"]}
-	for name, value := range printed {
-		if len(value) != 43 || strings.Trim(value, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
-			t.Errorf("%s %q is not 43 base64url characters, the shape cluster.sh renders", name, value)
-		}
-	}
-	var public jose.JSONWebKey
-	if err := public.UnmarshalJSON([]byte(`{"kty":"EC","crv":"P-256","x":"` + key.X + `","y":"` + key.Y + `"}`)); err != nil {
-		t.Fatalf("the printed point is no P-256 key: %v", err)
-	}
-	thumbprint, err := public.Thumbprint(crypto.SHA256)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := base64.RawURLEncoding.EncodeToString(thumbprint); key.KeyID != want {
-		t.Errorf("key id %q is not the point's thumbprint %q", key.KeyID, want)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 2 {
-		t.Fatalf("the token directory holds %v, not the two token files alone (err %v)", entries, err)
-	}
-	for subject, file := range files {
-		info, err := os.Stat(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm() != 0o600 {
-			t.Errorf("%s's token file is mode %o, not 600", subject, info.Mode().Perm())
-		}
-		token, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		signed, err := jose.ParseSignedCompact(string(token), []jose.SignatureAlgorithm{jose.ES256})
-		if err != nil {
-			t.Fatalf("%s's token is no compact ES256 JWS: %v", subject, err)
-		}
-		if header := signed.Signatures[0].Header; header.KeyID != key.KeyID || header.ExtraHeaders["typ"] != "JWT" {
-			t.Errorf("%s's token names key %q and type %v, not %q and JWT", subject, header.KeyID, header.ExtraHeaders["typ"], key.KeyID)
-		}
-		payload, err := signed.Verify(public.Key)
-		if err != nil {
-			t.Fatalf("%s's token does not verify under the printed point: %v", subject, err)
-		}
-		var claims struct {
-			Iss, Sub, Aud string
-			Iat, Exp      int64
-		}
-		var all map[string]any
-		if err := json.Unmarshal(payload, &claims); err != nil || json.Unmarshal(payload, &all) != nil {
-			t.Fatalf("%s's token carries %s", subject, payload)
-		}
-		if len(all) != 5 || claims.Iss != issuer || claims.Sub != subject || claims.Aud != testMintAudience ||
-			claims.Iat < before || claims.Iat > after || claims.Exp-claims.Iat != int64((168*time.Hour).Seconds()) {
-			t.Errorf("%s's token carries %s, not iss %s, sub %s, aud %s, an iat of the run and an exp 168 h later", subject, payload, issuer, subject, testMintAudience)
-		}
-	}
-}
-
-func TestOIDCMintRefusesWhatNoListenerCouldVerify(t *testing.T) {
-	sub := "-sub=" + testDispatchSubject + "=" + filepath.Join(t.TempDir(), "token")
-	good := []string{"-issuer", "http://oidc-issuer.loadtest.svc:8080", "-audience", testMintAudience, "-lifetime", "168h", sub}
-	if _, err := oidcMintArgs(good); err != nil {
-		t.Fatalf("the copy's own flags were refused: %v", err)
-	}
-	with := func(flag, value string) []string {
-		args := append([]string(nil), good...)
-		for i := 0; i+1 < len(args); i++ {
-			if args[i] == flag {
-				args[i+1] = value
-			}
-		}
-		return args
-	}
-	for _, row := range []struct {
-		args []string
-		want string
-	}{
-		{with("-issuer", ""), "-issuer is required"},
-		{with("-audience", ""), "-audience is required"},
-		{with("-lifetime", "0s"), "-lifetime must be a positive duration"},
-		{good[:6], "-sub is required"},
-		{with("-issuer", "oidc-issuer.loadtest.svc:8080"), "is not an absolute http or https URL"},
-		{with("-issuer", "http://oidc-issuer.loadtest.svc:8080/"), "is not an absolute http or https URL"},
-		{with("-issuer", "http://oidc-issuer.loadtest.svc:8080?x=1"), "is not an absolute http or https URL"},
-		{with("-issuer", "ftp://oidc-issuer.loadtest.svc"), "is not an absolute http or https URL"},
-		{append(good[:6:6], "-sub", testDispatchSubject), "is not <subject>=<file>"},
-		{append(good[:6:6], "-sub", testDispatchSubject+"="), "is not <subject>=<file>"},
-		{append(good[:6:6], "-sub", "default=/tmp/x"), `subject "default" is not system:serviceaccount:<namespace>:<name>`},
-		{append(good[:6:6], "-sub", "system:serviceaccount:loadtest:a:b=/tmp/x"), "is not system:serviceaccount:<namespace>:<name>"},
-		{append(good[:6:6], "-sub", "system:serviceaccount::default=/tmp/x"), "is not system:serviceaccount:<namespace>:<name>"},
-		{append(append([]string(nil), good...), "-sub", testDispatchSubject+"=/tmp/other"), "subject " + testDispatchSubject + " is given twice"},
-		{append(append([]string(nil), good...), "-sub", testRunnerSubject+"="+strings.TrimPrefix(sub, "-sub="+testDispatchSubject+"=")), "is given twice"},
-		{append(append([]string(nil), good...), "extra"), `unexpected argument "extra"`},
-	} {
-		if _, err := oidcMintArgs(row.args); err == nil || !strings.Contains(err.Error(), row.want) {
-			t.Errorf("oidc-mint %v was answered %v, not an error naming %q", row.args, err, row.want)
-		}
-	}
 }

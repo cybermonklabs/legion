@@ -24,6 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -778,7 +780,7 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 	frames := slicedLeakCheck(t, leakCheckPin, body)
 	installs, build := t.TempDir(), t.TempDir()
 	rolesDir := testerRolesDir(t)
-	reaperLog := &lockedBuffer{}
+	reaperLog := &logtest.Buffer{}
 	guard := &pidGuard{}
 	managers, err := newManagers(launcherFor(t, Config{RolesDir: rolesDir, Roles: []string{"tester"}, Stdout: reaperLog, Stderr: reaperLog}), guard)
 	if err != nil {

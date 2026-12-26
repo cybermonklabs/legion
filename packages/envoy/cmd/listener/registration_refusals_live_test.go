@@ -32,9 +32,10 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 )
 
 type refusalGroup struct {
@@ -699,7 +700,7 @@ func brokerRequiredRefusals(t *testing.T, binary string, rows *refusalRows) {
 
 func grantRefusals(t *testing.T, binary string, rows *refusalRows) {
 	const machineID = "refusals-granted"
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.ListenerGrant(t, machineID)
 	sessionCreates := []string{"$JS.API.CONSUMER.CREATE." + bus.Stream + ".*", "$JS.API.CONSUMER.CREATE." + bus.Stream + ".*.>"}
 	held := len(grant.Publish.Allow)

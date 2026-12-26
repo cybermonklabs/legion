@@ -35,7 +35,7 @@ go_test(
     ],
     embed = [":control"],
     deps = [
-        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/testtmp",
     ],
 )

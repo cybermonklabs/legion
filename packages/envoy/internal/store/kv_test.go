@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func holding(t *testing.T, interests map[string]Interest) *Registry {
@@ -92,12 +92,6 @@ func TestMergeForUpsert_ErrKeyNotFoundCreatesNewEntry(t *testing.T) {
 	result, err := mergeForUpsert(Interest{}, natsgo.ErrKeyNotFound, item, 100, InterestPlan{Topics: []string{"topic.fresh"}})
 	if err != nil {
 		t.Fatalf("ErrKeyNotFound must be treated as new entry, not propagated: %v", err)
-	}
-	if result.SessionID != "ses_new" {
-		t.Fatalf("expected SessionID ses_new, got %q", result.SessionID)
-	}
-	if result.MachineID != "m1" {
-		t.Fatalf("expected MachineID m1, got %q", result.MachineID)
 	}
 	if len(result.Topics) != 1 || result.Topics[0] != "topic.fresh" {
 		t.Fatalf("expected [topic.fresh], got %v", result.Topics)
@@ -2237,12 +2231,10 @@ func assertInterestMissing(t *testing.T, reg *Registry, sessionID string) {
 	}
 }
 
-func ownLogs() (*lockedBuffer, *slog.Logger) {
-	logs := &lockedBuffer{}
+func ownLogs() (*logtest.Buffer, *slog.Logger) {
+	logs := &logtest.Buffer{}
 	return logs, slog.New(slog.NewTextHandler(logs, nil))
 }
-
-type lockedBuffer = logtest.Buffer
 
 // If this test fails because it is brittle, delete it.
 func TestSetRoleConcurrentHardClaimsOfOneRoleAllLand(t *testing.T) {

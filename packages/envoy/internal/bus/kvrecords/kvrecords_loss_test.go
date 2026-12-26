@@ -18,12 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 	t.Parallel()
-	adminSeed, adminKey := testnats.User(t)
-	operatorSeed, operatorKey := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
+	operatorSeed, operatorKey := testnkeys.User(t)
 	config := "jetstream {}\nauthorization {\n  users = [\n    " +
 		userEntry(adminKey, natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}) + "\n    " +
 		userEntry(operatorKey, natsgrant.Operator(natsgrant.OperatorPhaseReleased)) + "\n  ]\n}\n"

@@ -24,12 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const (
@@ -64,7 +64,7 @@ type relaySocketRig struct {
 	broker  *ciphertokentest.StubBroker
 	caller  *ciphertokentest.Caller
 	clock   *relaySocketClock
-	logs    *cmdtest.LockedBuffer
+	logs    *logtest.Buffer
 	proxy   *testnats.Proxy
 }
 
@@ -184,7 +184,7 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	}
 	tokens.verifier.Store(verifier)
 
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the socket replica's log:\n%s", logs.String())

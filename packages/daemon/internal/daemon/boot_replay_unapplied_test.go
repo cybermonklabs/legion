@@ -14,10 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -60,7 +61,7 @@ func (h *failingTerminalHandler) count() int {
 	return len(h.applied)
 }
 
-func jsonLines(t *testing.T, logged *testlog.Buffer, msg string) []map[string]any {
+func jsonLines(t *testing.T, logged *logtest.Buffer, msg string) []map[string]any {
 	t.Helper()
 	var out []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
@@ -78,7 +79,7 @@ func jsonLines(t *testing.T, logged *testlog.Buffer, msg string) []map[string]an
 	return out
 }
 
-func alertsOnceThere(t *testing.T, logged *testlog.Buffer, want int) []map[string]any {
+func alertsOnceThere(t *testing.T, logged *logtest.Buffer, want int) []map[string]any {
 	t.Helper()
 	testwait.Eventually(t, fmt.Sprintf("%d alert lines", want), func() bool { return len(jsonLines(t, logged, alertline.Message)) >= want })
 	return jsonLines(t, logged, alertline.Message)
@@ -89,9 +90,9 @@ func logText(v any) string {
 	return s
 }
 
-func terminalUnappliedRuntime(t *testing.T, fails string, refusal error) (*workflowRuntime, *failingTerminalHandler, *testlog.Buffer) {
+func terminalUnappliedRuntime(t *testing.T, fails string, refusal error) (*workflowRuntime, *failingTerminalHandler, *logtest.Buffer) {
 	t.Helper()
-	logged := &testlog.Buffer{}
+	logged := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logged, nil))
 	alerts, err := alertline.NewRoute(t.Context(), log, "LEGION", "")
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -195,7 +196,7 @@ func TestALaunchReplacesAPodItsNodeNeverStartedOncePastTheBootTimeout(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			g := newRig(t, nil, withOptions(func(o *Options) {
 				o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 			}), withTestBootTimeout())
@@ -453,7 +454,7 @@ func TestAKeptVolumePodWaitsOutADetach(t *testing.T) {
 		{name: "a kept pod at a boot timeout of 600 s, 11 minutes after its creation", boot: infraBoot, aged: 11 * time.Minute, kept: true, bound: infraBoot, stuck: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logs := &lockedLog{}
+			logs := &logtest.Buffer{}
 			g := newRig(t, nil, withOptions(func(o *Options) {
 				keptVolumes(SandboxMicroVM, childIssue)(o)
 				o.BootTimeout = tc.boot

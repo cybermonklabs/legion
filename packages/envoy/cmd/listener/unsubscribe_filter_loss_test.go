@@ -11,10 +11,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead(t *testing.T) {
@@ -138,7 +138,7 @@ func interruptFilterRead(t *testing.T, relay *testnats.UnansweredRelay, interrup
 }
 
 type filterReadReturnLog struct {
-	logs    *cmdtest.LockedBuffer
+	logs    *logtest.Buffer
 	cancel  context.CancelFunc
 	failure string
 }

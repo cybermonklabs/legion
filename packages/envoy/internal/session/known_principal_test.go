@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func storedPrincipal(t *testing.T, known *KnownSessions, sessionID string) string {
@@ -569,7 +570,7 @@ func TestKnownSessionsARegistrationThroughAStoreNotOpenRecordsNoPrincipal(t *tes
 	if err := register(t, open, KnownSession{SessionID: sessionID, Principal: service}); err != nil {
 		t.Fatalf("record the registration as %s through the open store: %v", service, err)
 	}
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	denied := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
 	conn, err := testnats.ConnectSeed(t, denied.URL, seed)
 	if err != nil {

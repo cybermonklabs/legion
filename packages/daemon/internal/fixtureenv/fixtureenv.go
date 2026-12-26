@@ -37,10 +37,8 @@ func guarded(key string) bool {
 	return reaches(key) || placesSession(key)
 }
 
-var imageGit = workerbin.ImageGit
-
 func withoutImageWrappers(path string) string {
-	image, err := os.Stat(imageGit)
+	image, err := os.Stat(workerbin.ImageGit)
 	if err != nil {
 		return path
 	}
@@ -171,10 +169,6 @@ const runningBinaryTimeout = 30 * time.Second
 func runningBinary(dir, path, onPath string, args, env []string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), runningBinaryTimeout)
 	defer cancel()
-	return runningBinaryContext(ctx, dir, path, onPath, args, env)
-}
-
-func runningBinaryContext(ctx context.Context, dir, path, onPath string, args, env []string) (string, error) {
 	cmd := exec.CommandContext(ctx, onPath, args...)
 	cmd.Dir = dir
 	cmd.Env = append(append(os.Environ(), "PATH="+path), env...)
@@ -301,15 +295,5 @@ func Home(home string) []string {
 		"HOME=" + home, "XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
 		"XDG_STATE_HOME=" + filepath.Join(home, ".local", "state"),
 		"JJ_CONFIG=" + filepath.Join(home, "no-jj-config.toml"),
-	}
-}
-
-func Unset(t testing.TB, names ...string) {
-	t.Helper()
-	for _, name := range names {
-		t.Setenv(name, "")
-		if err := os.Unsetenv(name); err != nil {
-			t.Fatalf("unset %s: %v", name, err)
-		}
 	}
 }

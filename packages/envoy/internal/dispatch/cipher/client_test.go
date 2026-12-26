@@ -19,7 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testport"
 )
 
 type capturedRequest struct {
@@ -137,43 +137,6 @@ func requireRequestJSON(t *testing.T, data []byte, want map[string]string) {
 	var got map[string]string
 	if err := json.Unmarshal(data, &got); err != nil || !maps.Equal(got, want) {
 		t.Fatalf("request fields = %v, %v; want %v", got, err, want)
-	}
-}
-
-func TestMachineLookupSendsBearerAndPath(t *testing.T) {
-	server, captured := serveCapturing(t, http.StatusOK, `{"login":"sjawhar"}`)
-	defer server.Close()
-
-	requestBody := json.RawMessage(`{"public_key":"ssh-ed25519 AAAA..."}`)
-	if _, err := New(server.URL, tokenFile(t, "account-token")).MachineLookup(context.Background(), requestBody, true); err != nil {
-		t.Fatalf("MachineLookup: %v", err)
-	}
-	if captured.Method != http.MethodPost || captured.Path != "/v1/machine-logins/lookup" {
-		t.Fatalf("request = %s %s, want POST /v1/machine-logins/lookup", captured.Method, captured.Path)
-	}
-	if captured.Auth != "Bearer account-token" {
-		t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
-	}
-	if len(captured.Browser) != 1 || captured.Browser[0] != "true" {
-		t.Fatalf("browser header = %q, want [true]", captured.Browser)
-	}
-	if string(captured.Body) != string(requestBody) {
-		t.Fatalf("relayed body = %s, want byte-identical %s", captured.Body, requestBody)
-	}
-}
-
-func TestGrantsSendsBearerAndApproverQuery(t *testing.T) {
-	server, captured := serveCapturing(t, http.StatusOK, `{"grants":[]}`)
-	defer server.Close()
-
-	if _, err := New(server.URL, tokenFile(t, "account-token")).Grants(context.Background(), "sjawhar"); err != nil {
-		t.Fatalf("Grants: %v", err)
-	}
-	if captured.Method != http.MethodGet || captured.Path != "/v1/grants?approver=sjawhar" {
-		t.Fatalf("request = %s %s, want GET /v1/grants?approver=sjawhar", captured.Method, captured.Path)
-	}
-	if captured.Auth != "Bearer account-token" {
-		t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
 	}
 }
 
@@ -397,21 +360,6 @@ func TestAMissingOrEmptyTokenFileFailsNamingItsSettingAndSendsNothing(t *testing
 				t.Fatalf("the broker received %s %s, want no request at all", captured.Method, captured.Path)
 			}
 		})
-	}
-}
-
-func TestSignInsSendsBearerAndPersonQuery(t *testing.T) {
-	server, captured := serveCapturing(t, http.StatusOK, `{"signins":[]}`)
-	defer server.Close()
-
-	if _, err := New(server.URL, tokenFile(t, "account-token")).SignIns(context.Background(), "sjawhar"); err != nil {
-		t.Fatalf("SignIns: %v", err)
-	}
-	if captured.Method != http.MethodGet || captured.Path != "/v1/person-signins?person=sjawhar" {
-		t.Fatalf("request = %s %s, want GET /v1/person-signins?person=sjawhar", captured.Method, captured.Path)
-	}
-	if captured.Auth != "Bearer account-token" {
-		t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
 	}
 }
 

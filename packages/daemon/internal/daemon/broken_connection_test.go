@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/logtest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -27,7 +28,7 @@ func TestATurnStartSurvivesABrokenDatabaseConnection(t *testing.T) {
 
 	rt := fake.NewRuntime()
 	daemonBuilt := &built{}
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, daemonBuilt), slog.New(slog.NewJSONHandler(logs, nil)))
 
 	spawn := architect()

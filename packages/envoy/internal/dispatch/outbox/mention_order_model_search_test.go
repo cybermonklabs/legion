@@ -8,8 +8,8 @@ import (
 
 type moCounterexample struct {
 	scenario moScenario
-	comment  int
 	trace    []moStep
+
 	after    []moStep
 	inWindow bool
 }
@@ -26,12 +26,6 @@ func (c moCounterexample) took() []int {
 		}
 	}
 	return took
-}
-
-func (c moCounterexample) observed() bool {
-	took := c.took()
-	at := slices.Index(took, c.comment)
-	return at >= 0 && slices.ContainsFunc(took[at+1:], func(id int) bool { return id < c.comment })
 }
 
 func (c moCounterexample) String() string {
@@ -117,7 +111,7 @@ func (m *moModel) explore() moResult {
 func (m *moModel) counterexample(path []moState) *moCounterexample {
 	verbose := *m
 	verbose.verbose = true
-	c := &moCounterexample{scenario: m.sc, comment: int(path[len(path)-1].c) + 1, inWindow: path[len(path)-1].inWindow}
+	c := &moCounterexample{scenario: m.sc, inWindow: path[len(path)-1].inWindow}
 	for i := 1; i < len(path); i++ {
 		var named moStep
 		verbose.successors(path[i-1], func(step moStep, next moState) {

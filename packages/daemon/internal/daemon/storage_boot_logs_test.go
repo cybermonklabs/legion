@@ -4,16 +4,17 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 func TestTheBootLogsTheEpochItTook(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	for boot, daemonCfg := range []config.Config{cfg, secondOf(t, cfg)} {
-		logs := &testlog.Buffer{}
+		logs := &logtest.Buffer{}
 		b := startBoot(t, daemonCfg, fakeRuntime(fake.NewRuntime(), &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
 		awaitServed(t, b)
 		if err := b.stop(t); err != nil {

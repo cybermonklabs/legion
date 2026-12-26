@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 var redialStart = time.Date(2026, 12, 19, 15, 10, 20, 0, time.UTC)
@@ -16,14 +17,14 @@ type redialRig struct {
 	t      *testing.T
 	end    *daemonEnd
 	clock  *clocktest.Fake
-	stderr *lockedBuffer
+	stderr *logtest.Buffer
 }
 
 func newRedialRig(t *testing.T) *redialRig {
 	t.Helper()
 	token := ownToken("launcher-token")
 	end := listenForLauncher(t, token)
-	r := &redialRig{t: t, end: end, clock: clocktest.New(redialStart), stderr: &lockedBuffer{}}
+	r := &redialRig{t: t, end: end, clock: clocktest.New(redialStart), stderr: &logtest.Buffer{}}
 	managers, err := newManagers(Config{Connect: "tcp://" + end.Addr().String(), Token: token, Sandbox: "legion-legion-legion-208",
 		Role: "tester", PodUID: "pod-1", PrivateDir: shortTempDir(t), Stderr: r.stderr, StopGrace: time.Second}, &pidGuard{})
 	if err != nil {

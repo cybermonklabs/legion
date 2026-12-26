@@ -14,9 +14,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/commitfixture"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -96,9 +96,9 @@ func returned(t *testing.T, done <-chan transacted) transacted {
 	}
 }
 
-func captureLog(t *testing.T, pool *Pool) *testlog.Buffer {
+func captureLog(t *testing.T, pool *Pool) *logtest.Buffer {
 	t.Helper()
-	var log testlog.Buffer
+	var log logtest.Buffer
 	raw, err := pgxpool.NewWithConfig(context.Background(), pool.pg.Config())
 	if err != nil {
 		t.Fatalf("open the logged pool: %v", err)
@@ -114,7 +114,7 @@ func captureLog(t *testing.T, pool *Pool) *testlog.Buffer {
 	return &log
 }
 
-func logged(log *testlog.Buffer, message string, fields ...string) int {
+func logged(log *logtest.Buffer, message string, fields ...string) int {
 	n := 0
 	for line := range strings.SplitSeq(log.String(), "\n") {
 		if !strings.Contains(line, message) {

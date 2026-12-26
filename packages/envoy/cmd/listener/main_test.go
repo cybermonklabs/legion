@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -35,6 +34,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -2316,7 +2317,7 @@ func deniedGrantClientWith(t *testing.T, options []bus.ConnectOption, deny ...st
 
 func deniedGrantClientOwnedWith(t *testing.T, ownerOptions, options []bus.ConnectOption, deny ...string) *bus.Client {
 	t.Helper()
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny...)
 	owner, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, ownerOptions...)...)
 	if err != nil {
@@ -3153,7 +3154,7 @@ type listenerDeliveryHarness struct {
 	metrics      *metrics.Registry
 	handler      natsgo.MsgHandler
 	coreHandler  natsgo.MsgHandler
-	logs         *cmdtest.LockedBuffer
+	logs         *logtest.Buffer
 	config       listenerDeliveryHandlerConfig
 }
 
@@ -3203,7 +3204,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 	t.Cleanup(dedupeCache.Stop)
 	t.Cleanup(attemptCache.Stop)
 	met := metrics.New()
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("listener log:\n%s", logs.String())
@@ -4347,7 +4348,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 
 	missing := &missingBuckets{}
 	caches := listenerCaches(registry, nil, nil, missing)[:2]
-	logger := logging.NewWithWriter("test", &cmdtest.LockedBuffer{})
+	logger := logging.NewWithWriter("test", &logtest.Buffer{})
 	var rebuilds, probes atomic.Int32
 	var last atomic.Pointer[error]
 	clk := clocktest.New(time.Now())

@@ -36,8 +36,9 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
+	"github.com/sjawhar/envoy/testport"
 )
 
 type rollRoute struct {
@@ -379,9 +380,9 @@ func registerRollSession(ctx context.Context, port int, session *rollSession, me
 func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	adminSeed, adminKey := testnats.User(t)
-	listenerSeed, listenerKey := testnats.User(t)
-	_, fallbackKey := testnats.User(t)
+	adminSeed, adminKey := testnkeys.User(t)
+	listenerSeed, listenerKey := testnkeys.User(t)
+	_, fallbackKey := testnkeys.User(t)
 	args := websocketArgs(t, keys, adminKey, fallbackKey)
 	machineID := clusteredHubListenerLiveMachineID
 	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "roll-listener", NKey: listenerKey, ListenerMachineID: &machineID})

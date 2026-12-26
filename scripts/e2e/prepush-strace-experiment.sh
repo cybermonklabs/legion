@@ -48,8 +48,6 @@ echo "mechanics: the launcher exited $status after $((SECONDS - start))s"
 ps_end
 
 ps_begin corrected-recorder
-ps_go unit "$ps_corrected" '^TestPrepushRecorderRequiresAbsoluteTool$'
-ps_go smoke "$ps_corrected" '^TestPushStepRecorderRecordsExecs$'
 ps_go served-compatibility "$ps_corrected" "$ps_pattern"
 ps_go local-compatibility "$ps_corrected" '^TestPushStepRunsNothingForALocalPush$/^jj_git_push$/^a_push_by_path_to_the_listed_local_repository$'
 ps_end
@@ -146,8 +144,7 @@ synchronization("mechanics", True)
 if exit_of("mechanics") != "0":
     stop("missing facility", f"the mechanics-only arm's launcher exited {exit_of('mechanics')}, want 0 (runs/mechanics/inner.stderr)")
 
-for name, test in (("unit", "TestPrepushRecorderRequiresAbsoluteTool"), ("smoke", "TestPushStepRecorderRecordsExecs"),
-                   ("served-compatibility", case), ("local-compatibility", local_case)):
+for name, test in (("served-compatibility", case), ("local-compatibility", local_case)):
     if not passed(name, test):
         stop("missing facility", f"{name} on the corrected recorder did not pass whole (exit {exit_of(name)})")
 

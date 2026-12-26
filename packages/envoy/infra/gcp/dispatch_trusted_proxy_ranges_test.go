@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestDispatchRendersTheTrustedProxyRangesInEachMode(t *testing.T) {
@@ -99,7 +99,7 @@ func appSpecWithout(t *testing.T, m *pulumitest.Mocks, names ...string) map[stri
 // If this test fails because it is brittle, delete it.
 func TestDispatchRefusesTrustedProxyRangesItCannotUse(t *testing.T) {
 	t.Parallel()
-	seed, _ := testnats.User(t)
+	seed, _ := testnkeys.User(t)
 	with := func(base func() *gcp.DispatchArgs, ranges ...string) func() *gcp.DispatchArgs {
 		return editedDispatchArgs(base, func(a *gcp.DispatchArgs) { a.TrustedProxyRanges = ranges })
 	}

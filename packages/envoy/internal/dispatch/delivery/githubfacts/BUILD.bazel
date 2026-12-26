@@ -24,6 +24,7 @@ go_test(
     services = ["postgres"],
     deps = [
         ":githubfacts",
+        "//packages/envoy/githubtest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/delivery",
@@ -31,6 +32,5 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/githubtest",
     ],
 )

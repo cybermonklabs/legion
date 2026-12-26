@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -187,7 +188,7 @@ func startDispatchGrantServer(t *testing.T) *dispatchGrantServer {
 	}
 	older := g.head
 	older.Publish = slices.DeleteFunc(slices.Clone(g.head.Publish), func(subject string) bool { return subject == g.plainCreate })
-	g.seed, g.public = testnats.User(t)
+	g.seed, g.public = testnkeys.User(t)
 	g.server = testnats.StartGranted(t, g.user(older))
 	adminEnv := testnats.SeedOnly("")
 	bustest.ProvisionStream(t, []string{g.server.AdminURL}, testnatsstream.Settings{Environment: adminEnv})

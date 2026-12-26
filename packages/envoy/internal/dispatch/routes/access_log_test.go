@@ -16,13 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/logtest"
 )
 
-type logBuffer = logtest.Buffer
-
-func routeLines(logged *logBuffer, route string) []string {
+func routeLines(logged *logtest.Buffer, route string) []string {
 	return routeLinesIn(logged.String(), route)
 }
 
@@ -36,9 +34,9 @@ func routeLinesIn(written, route string) []string {
 	return lines
 }
 
-func captureAccessLog(t *testing.T) *logBuffer {
+func captureAccessLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	logged := &logBuffer{}
+	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
 	return logged
 }

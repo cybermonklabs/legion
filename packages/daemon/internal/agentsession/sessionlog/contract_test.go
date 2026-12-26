@@ -20,9 +20,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -96,7 +97,7 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 			t.Fatal(err)
 		}
 		u.User = url.UserPassword(name, password)
-		l, err := Open(ctx, u.String(), Config{Lease: time.Minute, Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+		l, err := Open(ctx, u.String(), Config{Lease: time.Minute, Log: slog.New(slog.NewTextHandler(new(logtest.Buffer), nil))})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -194,7 +195,7 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 func TestMigrateAppliesEveryMigrationOfItsSet(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Log: slog.New(slog.NewTextHandler(new(logtest.Buffer), nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +229,7 @@ func TestMigrateAppliesEveryMigrationOfItsSet(t *testing.T) {
 func TestMigrateCommitsNoWriteThatWritesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	lines := new(testlog.Buffer)
+	lines := new(logtest.Buffer)
 	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Log: slog.New(slog.NewTextHandler(lines, nil))})
 	if err != nil {
 		t.Fatal(err)
@@ -271,7 +272,7 @@ func TestConcurrentMigratesOfAnEmptyDatabase(t *testing.T) {
 		dsn := testdb.Database(t, "legion_sessionlog")
 		var logs [processes]*PG
 		for i := range processes {
-			l, err := Open(ctx, dsn, Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+			l, err := Open(ctx, dsn, Config{Log: slog.New(slog.NewTextHandler(new(logtest.Buffer), nil))})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -342,7 +343,7 @@ func TestConcurrentMigratesFindTheLedgerThroughTheSearchPath(t *testing.T) {
 	const rounds, processes = 6, 4
 	for round := range rounds {
 		dsn := testdb.Database(t, "legion_sessionlog")
-		setup, err := Open(ctx, dsn, Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+		setup, err := Open(ctx, dsn, Config{Log: slog.New(slog.NewTextHandler(new(logtest.Buffer), nil))})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -365,7 +366,7 @@ func TestConcurrentMigratesFindTheLedgerThroughTheSearchPath(t *testing.T) {
 		u.RawQuery = query.Encode()
 		var logs [processes]*PG
 		for i := range processes {
-			l, err := Open(ctx, u.String(), Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+			l, err := Open(ctx, u.String(), Config{Log: slog.New(slog.NewTextHandler(new(logtest.Buffer), nil))})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -406,7 +407,7 @@ func TestConcurrentMigratesFindTheLedgerThroughTheSearchPath(t *testing.T) {
 func TestCheckSchemaRefusesAnOlderDatabase(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Log: slog.New(slog.NewTextHandler(new(logtest.Buffer), nil))})
 	if err != nil {
 		t.Fatal(err)
 	}

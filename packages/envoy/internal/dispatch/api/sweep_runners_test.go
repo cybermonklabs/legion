@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 var sweepRunnerSchedule = suggestionSchedule{minGap: suggestionOutcomeSchedule.minGap, page: suggestionOutcomePage}
@@ -28,7 +29,7 @@ func sweepLeases(t *testing.T, database *store.Store) *store.LeasePool {
 	return storetest.Leases(t, database.Pool)
 }
 
-func countLeaseLines(logs *storetest.LockedLog, message, lease string) int {
+func countLeaseLines(logs *logtest.Buffer, message, lease string) int {
 	count := 0
 	for line := range strings.Lines(logs.String()) {
 		if strings.Contains(line, `msg="`+message+`"`) && strings.Contains(line, "lease="+lease) {

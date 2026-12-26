@@ -13,16 +13,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
 func TestTheLaunchersMetadataExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
 	t.Parallel()
-	var stderr testlog.Buffer
+	var stderr logtest.Buffer
 	dir := t.TempDir()
 	curl := filepath.Join(dir, "no-curl")
 	var (
@@ -39,7 +39,7 @@ func TestTheLaunchersMetadataExchangeRecordsATLSHandshakeTimeout(t *testing.T) {
 	tokenFile := filepath.Join(dir, WorkloadIdentityTokenFile)
 	writeSubjectToken(t, tokenFile, subject)
 	host := tlstimeouttest.Silent(t)
-	logged := &lockedBuffer{}
+	logged := &logtest.Buffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	server := newMetadataServer(ctx, MetadataConfig{

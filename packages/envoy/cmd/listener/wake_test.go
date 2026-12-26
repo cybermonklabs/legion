@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func TestTheWakeReportsWireShape(t *testing.T) {
@@ -73,7 +73,7 @@ func TestTheWakeReportsWireShape(t *testing.T) {
 	}
 }
 
-func wakeLogged(t *testing.T, logs *lockedBuffer, msg string) map[string]any {
+func wakeLogged(t *testing.T, logs *logtest.Buffer, msg string) map[string]any {
 	t.Helper()
 	line, ok := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool {
 		return line["msg"] == msg
@@ -198,7 +198,7 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	t.Cleanup(client.Close)
 	start := time.Unix(0, 0)
 	reportClock := clocktest.New(start)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	lifetime, stopListener := context.WithCancel(context.Background())
 	t.Cleanup(stopListener)
 	reported := make(chan struct{})
@@ -254,7 +254,7 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	t.Parallel()
 	client := deniedGrantClientOwnedWith(t, []bus.ConnectOption{startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t))},
 		[]bus.ConnectOption{bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))}, bus.LegionWakeTopic)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	lifetime, stopListener := context.WithCancel(context.Background())
 	t.Cleanup(stopListener)
 	started := time.Now()
@@ -292,7 +292,7 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	reportClock := clocktest.New(start)
 	reporter.clock = reportClock
 	deps := &listenerDeps{wakes: reporter}
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test", logs)
 
 	for i := range wakeReportsInFlight {
@@ -578,7 +578,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 		cfg := rig.cfg()
 		at := time.Now()
 		cfg.now = func() time.Time { return at }
-		logs := &lockedBuffer{}
+		logs := &logtest.Buffer{}
 		cfg.logger = logging.NewWithWriter("sweep", logs)
 		keepWakingCopy(t, cfg, role)
 		waiting := []keptLaneWait{{lane: keptLane{role: role}, from: 1}}

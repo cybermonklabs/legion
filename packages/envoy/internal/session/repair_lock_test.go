@@ -11,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -36,7 +38,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 		{
 			name: "a store whose bucket never opened",
 			open: func(t *testing.T) (*KnownSessions, *nats.Conn) {
-				seed, public := testnats.User(t)
+				seed, public := testnkeys.User(t)
 				grant := testnats.StartNkeyGranted(t, public, "nothing.this.store.uses")
 				conn, err := testnats.ConnectSeed(t, grant.URL, seed)
 				if err != nil {
@@ -45,7 +47,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 				t.Cleanup(conn.Close)
 				known, err := OpenKnownSessions(t.Context(), conn,
 					WithKnownSessionReplicas(1),
-					WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
+					WithKnownSessionLogger(slog.New(slog.NewTextHandler(&logtest.Buffer{}, nil))),
 					withKnownSessionRetry(time.Hour, time.Hour))
 				if err != nil {
 					t.Fatalf("open the store over a bucket its user may not open: %v", err)

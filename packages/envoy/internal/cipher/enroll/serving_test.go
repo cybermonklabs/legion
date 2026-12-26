@@ -12,8 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const servingInterval = 10 * time.Minute
@@ -155,11 +155,9 @@ func within(t *testing.T, what string, got, low, high time.Time) {
 	}
 }
 
-type logBuffer = logtest.Buffer
-
-func captureSlog(t *testing.T) *logBuffer {
+func captureSlog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	logged := &logBuffer{}
+	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
 	return logged
 }

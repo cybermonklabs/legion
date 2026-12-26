@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 // This test checks that a read keeps a window key. The read's consumer is made on an empty
@@ -90,7 +91,7 @@ func TestARowIsKeptWhileTheLeaderCannotBeAskedForTheNewestRecord(t *testing.T) {
 	refusal := `Permissions Violation for Publish to "` + leaderRead + `"`
 	allow := []string{"_INBOX.>", "$JS.API.INFO", "$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream,
 		"$JS.API.CONSUMER.>", "$JS.FC.>", "$KV." + testBucketName + ".>"}
-	seed, public := testnats.User(t)
+	seed, public := testnkeys.User(t)
 	grant := testnats.StartNkeyGranted(t, public, allow...)
 	fake := clocktest.New(time.Now())
 	client := bustest.Client(t, grant.URL, bustest.Answered(t, bus.WithClock(fake), bus.WithEnvironment(testnats.SeedOnly(seed)))...)

@@ -14,21 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
-
-type capturedLog struct {
-	logtest.Buffer
-	from int
-}
-
-func (l *capturedLog) Reset() {
-	l.from = l.Len()
-}
-
-func (l *capturedLog) String() string {
-	return l.Buffer.String()[l.from:]
-}
 
 func captureLog(t *testing.T) *capturedLog {
 	t.Helper()

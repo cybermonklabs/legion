@@ -12,10 +12,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 type fakePresence struct {
@@ -72,7 +72,7 @@ type presenceRig struct {
 	relays *sessionRelays
 	stream *fakePresence
 	met    *metrics.Registry
-	logs   *cmdtest.LockedBuffer
+	logs   *logtest.Buffer
 	fake   *clocktest.Fake
 	next   time.Time
 	runs   map[string]*relayRun
@@ -97,7 +97,7 @@ func newPresenceRig(t *testing.T, state bus.StreamPresence) *presenceRig {
 		relays: relays,
 		stream: &fakePresence{state: state, missing: map[uint64]bool{}, fail: map[uint64]error{}},
 		met:    met,
-		logs:   &cmdtest.LockedBuffer{},
+		logs:   &logtest.Buffer{},
 		fake:   fake,
 		runs:   map[string]*relayRun{},
 	}

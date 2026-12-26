@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func TestTheEdgeWritesSessionRecordsAndItsOwnDurablesAlone(t *testing.T) {
@@ -25,7 +26,7 @@ func TestTheEdgeWritesSessionRecordsAndItsOwnDurablesAlone(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := testnats.Context(t)
-			seed, public := testnats.User(t)
+			seed, public := testnkeys.User(t)
 			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(tc.grant)})
 			admin := testnats.Connect(t, server.AdminURL)
 			t.Cleanup(admin.Close)

@@ -12,16 +12,17 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnkeys"
 )
 
 func openUnderListenerGrant(t *testing.T, name string) *Store {
 	t.Helper()
-	storeSeed, storePublic := testnats.User(t)
-	adminSeed, adminPublic := testnats.User(t)
+	storeSeed, storePublic := testnkeys.User(t)
+	adminSeed, adminPublic := testnkeys.User(t)
 	listener := natsgrant.WebhookListener(name)
 	dispatch := natsgrant.Dispatch(name + "-dispatch")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(

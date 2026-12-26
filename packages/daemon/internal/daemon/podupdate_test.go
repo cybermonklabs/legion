@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -86,7 +88,7 @@ type podUpdateRig struct {
 	workers   map[claim.Role]*fake.Conn
 	tokens    map[claim.Role]claim.Token
 	st        *store.Store
-	logs      *syncBuffer
+	logs      *logtest.Buffer
 	log       *slog.Logger
 	engine    *workflow.Engine
 	listener  *holderPublisher
@@ -176,7 +178,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	records := record.NewStore()
 	sup := newSupervisor(ctx, st, podUpdateProject, "LEGION", t.TempDir(), quietLogger())
 	sup.beforeDecision = opts.beforeDecision
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	w := podUpdateWorkflow(pool, records, clock, log)
 	swept := opts.pod.over(rt)

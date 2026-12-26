@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -330,7 +331,7 @@ func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, parts .
 
 func (p *dispatchProcess) awaitLog(t *testing.T, parts ...string) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("Dispatch to log a line holding %q", parts), func() (*cmdtest.LockedBuffer, bool) {
+	testwait.Until(t, fmt.Sprintf("Dispatch to log a line holding %q", parts), func() (*logtest.Buffer, bool) {
 		if p.logged(parts...) {
 			return nil, true
 		}

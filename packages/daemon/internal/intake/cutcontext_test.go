@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -21,7 +23,7 @@ const cutHandlerLine = "an intake handler outran its limit and was cut"
 
 type ignoredContextStep struct {
 	sleep time.Duration
-	logs  *lockedBuffer
+	logs  *logtest.Buffer
 
 	mu           sync.Mutex
 	entered      []time.Time
@@ -69,7 +71,7 @@ func TestTheCutEndsAHandlerOnceItsStepHonoursTheCancelledContext(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	js, _ := testJetStream(t)
-	logs := &lockedBuffer{}
+	logs := &logtest.Buffer{}
 	spec := consumerSpec(logs)
 	spec.HandlerLimit = cutHandlerLimit
 	feed := newDispatchFeed()

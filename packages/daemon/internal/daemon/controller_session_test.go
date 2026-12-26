@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -29,15 +31,15 @@ func sessionAged(now time.Time, age time.Duration) string {
 	return fmt.Sprintf("%08x-%04x-7abc-8def-0123456789ab", ms>>16, ms&0xffff)
 }
 
-func keptController(t *testing.T, c supervise.Claim) (*controllerKeeper, *supervisor, *fake.Runtime, *syncBuffer) {
+func keptController(t *testing.T, c supervise.Claim) (*controllerKeeper, *supervisor, *fake.Runtime, *logtest.Buffer) {
 	t.Helper()
 	return keptControllerAged(t, c, 72*time.Hour)
 }
 
-func keptControllerAged(t *testing.T, c supervise.Claim, maxAge time.Duration) (*controllerKeeper, *supervisor, *fake.Runtime, *syncBuffer) {
+func keptControllerAged(t *testing.T, c supervise.Claim, maxAge time.Duration) (*controllerKeeper, *supervisor, *fake.Runtime, *logtest.Buffer) {
 	t.Helper()
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	sup.deps.Log = log
 	sup.deps.ControllerSessionMaxAge = maxAge
@@ -94,7 +96,7 @@ func wantUntouched(t *testing.T, sup *supervisor, rt *fake.Runtime, state superv
 	}
 }
 
-func wantFreshFor(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *syncBuffer, old string) {
+func wantFreshFor(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *logtest.Buffer, old string) {
 	t.Helper()
 	if resumes, spawns := rt.CallsOf("Resume"), rt.CallsOf("Spawn"); len(resumes) != 0 || len(spawns) != 1 || spawns[0].Spec.ResumeSessionFile != "" {
 		t.Fatalf("the relaunch started %d resumes and %d spawns (%+v), want one fresh spawn", len(resumes), len(spawns), spawns)
@@ -109,7 +111,7 @@ func wantFreshFor(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *syncBuf
 	}
 }
 
-func wantResumed(t *testing.T, rt *fake.Runtime, logs *syncBuffer) {
+func wantResumed(t *testing.T, rt *fake.Runtime, logs *logtest.Buffer) {
 	t.Helper()
 	if resumes, spawns := rt.CallsOf("Resume"), rt.CallsOf("Spawn"); len(resumes) != 1 || len(spawns) != 0 || resumes[0].Spec.ResumeSessionFile != controllerSessionFile {
 		t.Fatalf("the relaunch started %d resumes and %d spawns, want the one resume of %s", len(resumes), len(spawns), controllerSessionFile)
@@ -119,7 +121,7 @@ func wantResumed(t *testing.T, rt *fake.Runtime, logs *syncBuffer) {
 	}
 }
 
-func linesOf(t *testing.T, logs *syncBuffer, msg string) []map[string]any {
+func linesOf(t *testing.T, logs *logtest.Buffer, msg string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
 	for _, line := range strings.Split(logs.String(), "\n") {

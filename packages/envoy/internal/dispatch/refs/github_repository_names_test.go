@@ -3,7 +3,7 @@ package refs
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/githubtest"
 )
 
 func TestSharedRepositoryNameTable(t *testing.T) {

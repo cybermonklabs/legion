@@ -12,16 +12,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-type syncBuffer = testlog.Buffer
 
 const notRegisteredLine = "controller not registered; run legion controller start"
 
@@ -91,7 +90,7 @@ func TestTheDaemonSaysWhenNoControllerIsRegistered(t *testing.T) {
 			if tc.register {
 				registerProjectControllerAs(t, cfg.PostgresDSN, project, session)
 			}
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.orphanSweep = 20 * time.Millisecond
 			d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
@@ -157,7 +156,7 @@ func TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered(t *testing.T) {
 			if tc.recorded {
 				registerProjectControllerAs(t, cfg.PostgresDSN, project, session)
 			}
-			logs := &syncBuffer{}
+			logs := &logtest.Buffer{}
 			rt := fake.NewRuntime()
 			var record built
 			o := fakeRuntime(rt, &record)
@@ -232,7 +231,7 @@ func TestTheDaemonSaysItsControllerIsNotRegisteredWhileItsLaunchHangs(t *testing
 	stalled := stalledLaunches{Runtime: fake.NewRuntime(), started: &atomic.Bool{}, release: make(chan struct{})}
 	o := fakeRuntime(stalled, &built{})
 	o.orphanSweep = 20 * time.Millisecond
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 	t.Cleanup(func() { close(stalled.release) })
 	testwait.Eventually(t, "the controller's launch to begin", stalled.started.Load)

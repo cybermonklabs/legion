@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func sendBody(fields map[string]any) string {
@@ -72,7 +72,7 @@ func budgetRouteDeps(t *testing.T, client *bus.Client, fake *clocktest.Fake, liv
 
 func serveRecorded(t *testing.T, build func(*logging.Logger) http.HandlerFunc, request *http.Request) (*httptest.ResponseRecorder, map[string]any) {
 	t.Helper()
-	logs := &cmdtest.LockedBuffer{}
+	logs := &logtest.Buffer{}
 	recorder := httptest.NewRecorder()
 	build(logging.NewWithWriter("test", logs)).ServeHTTP(recorder, request)
 	return recorder, soleRecord(t, logs.String())
@@ -672,7 +672,7 @@ func TestSendRefusesTheBusRatherThanTheSessionWhenTheStoreReadDoesNotAnswer(t *t
 	const sender = "ses_unanswered_store_sender"
 	fake := clocktest.New(time.Unix(0, 0))
 	observer := budgetRouteDeps(t, setupPublishTestClient(t), fake)
-	log := &cmdtest.LockedBuffer{}
+	log := &logtest.Buffer{}
 	handler := sendHandler(observer, logging.NewWithWriter("test", log))
 	request := func() *http.Request {
 		return postJSON("/v1/messages/send", sendBody(map[string]any{

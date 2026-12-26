@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -441,7 +442,7 @@ func (f closedSettlementFixture) admitBeforeTheClose(t *testing.T) *docstest.Pee
 	return alice
 }
 
-func requireOneRefusalEnding(t *testing.T, logs *storetest.LockedLog) {
+func requireOneRefusalEnding(t *testing.T, logs *logtest.Buffer) {
 	t.Helper()
 	if lines := logs.Lines(settlementEndedOnRefusal); strings.Count(lines, "\n") != 1 {
 		t.Fatalf("the settlements logged %q:\n%s\nwant exactly one settlement ended on the refused update", settlementEndedOnRefusal, lines)

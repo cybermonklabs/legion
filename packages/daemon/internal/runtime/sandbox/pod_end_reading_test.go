@@ -15,6 +15,8 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -436,7 +438,7 @@ func TestTheDaemonsOwnEndOfAPodIsObservedAsItsOwn(t *testing.T) {
 func TestAnActThatCannotReadItsUnseenPodRecordsNothingAndWarns(t *testing.T) {
 	t.Parallel()
 	refused := apierrors.NewInternalError(errors.New("etcdserver: request timed out"))
-	log := &logBuffer{}
+	log := &logtest.Buffer{}
 	release := make(chan struct{})
 	g := unseenIssuePod(t, release, withLog(log), func(g *rig, _ *Options) {
 		g.kube.PrependReactor("get", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
@@ -486,7 +488,7 @@ func TestAFailedLaunchsSuspensionSendsItsPatchHoweverSlowAPodReadWouldBe(t *test
 	t.Parallel()
 	name := SandboxName(workerToken)
 	var slow atomic.Bool
-	log := &logBuffer{}
+	log := &logtest.Buffer{}
 	g := newRig(t, nil, withLog(log), withClientLimiter(spentContexts{}),
 		withPodReads(func(ctx context.Context, pod string) error {
 			if !slow.Load() || pod != name {
@@ -647,7 +649,7 @@ func TestAnIntendedEndThatNeverCameExpiresSoTheNextDeathIsCharged(t *testing.T) 
 
 func TestOneLineNamesThePodTheReadingTheReasonAndEachRoleObserved(t *testing.T) {
 	t.Parallel()
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withLog(logs))
 	tester := g.spawn(workerSpec(t))
 	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
@@ -744,7 +746,7 @@ func TestAPodsEndIsObservedByTheRuleWhicheverOfItsTerminalStatusAndItsDeletionCo
 func TestAnEndReadNeitherWayIsReadAgainAtTheEventThatSaysTheClusterEndedIt(t *testing.T) {
 	t.Parallel()
 	const disrupted = "TerminationByKubelet"
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withLog(logs))
 	loc := g.spawn(workerSpec(t))
 	name, uid := loc.Sandbox.Name, loc.Sandbox.PodUID
@@ -798,7 +800,7 @@ func TestAReReadOfAnEndTakesNoRecordTheDaemonWroteAfterThePodShowedIt(t *testing
 
 func TestNoLineIsWrittenForTheEvictedPodNoWatchedClaimRunsIn(t *testing.T) {
 	t.Parallel()
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	g := runningIssuePod(t, withLog(logs))
 	name := SandboxName(workerToken)
 
@@ -817,7 +819,7 @@ func TestNoLineIsWrittenForTheEvictedPodNoWatchedClaimRunsIn(t *testing.T) {
 func TestAReReadThatReadsTheEndNeitherWayInOtherWordsKeepsThemAndWritesNoLine(t *testing.T) {
 	t.Parallel()
 	const refused = "UnexpectedAdmissionError"
-	logs := &lockedLog{}
+	logs := &logtest.Buffer{}
 	g := newRig(t, nil, withLog(logs))
 	loc := g.spawn(workerSpec(t))
 	name, uid := loc.Sandbox.Name, loc.Sandbox.PodUID

@@ -20,6 +20,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -419,7 +421,7 @@ type pauseDaemonRig struct {
 	rt      *pauseRuntime
 	envoy   *pauseEnvoy
 	board   *liveDispatch
-	logs    *syncBuffer
+	logs    *logtest.Buffer
 	project string
 	built   *built
 	o       overrides
@@ -467,7 +469,7 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 	}
 	t.Cleanup(st.Close)
 	r := &pauseDaemonRig{t: t, ctx: ctx, cfg: cfg, pool: pool, st: st, records: record.NewStore(), clock: clock,
-		rt: newPauseRuntime(clock), envoy: envoy, board: board, logs: &syncBuffer{}, project: project, built: &built{}}
+		rt: newPauseRuntime(clock), envoy: envoy, board: board, logs: &logtest.Buffer{}, project: project, built: &built{}}
 	r.o = fakeRuntime(r.rt, r.built)
 	r.o.clock = clock
 	r.o.idleTick = pauseRigTick

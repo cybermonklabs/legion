@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/envoy/githubtest"
+	"github.com/sjawhar/envoy/logtest"
+
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -39,7 +41,7 @@ func (b *standInBacklog) GitHubCaughtUp(_ context.Context, through int64) (intak
 	return intake.GitHubCatchUp{Waiting: b.waiting}, nil
 }
 
-func startAfterBacklog(t *testing.T, backlog githubBacklog, caught func() bool, bound time.Duration) (*syncBuffer, bool) {
+func startAfterBacklog(t *testing.T, backlog githubBacklog, caught func() bool, bound time.Duration) (*logtest.Buffer, bool) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	holdingUnknown(captureInTesting)(t, pool)
@@ -61,7 +63,7 @@ func startAfterBacklog(t *testing.T, backlog githubBacklog, caught func() bool, 
 			http.NotFound(w, r)
 		}
 	}})
-	logs := &syncBuffer{}
+	logs := &logtest.Buffer{}
 	w := readRuntime(pool, api.URL, slog.New(slog.NewJSONHandler(logs, nil)))
 	w.githubBacklog, w.catchUpBound, w.catchUpEvery = backlog, bound, 5*time.Millisecond
 	w.readIssuesAtStart(context.Background())
@@ -122,7 +124,7 @@ func (unreadableStream) GitHubCaughtUp(context.Context, int64) (intake.GitHubCat
 	return intake.GitHubCatchUp{}, errors.New("GitHubCaughtUp is read after DispatchTarget answered")
 }
 
-func assertBacklogLines(t *testing.T, logs *syncBuffer, caughtUp bool) {
+func assertBacklogLines(t *testing.T, logs *logtest.Buffer, caughtUp bool) {
 	t.Helper()
 	summaries := loggedMessages(t, logs.String(), "boot_read_summary")
 	if len(summaries) != 1 || summaries[0]["backlog_caught_up"] != caughtUp {

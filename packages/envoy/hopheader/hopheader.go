@@ -3,8 +3,8 @@
 // which httputil does not export, and each field the header's own Connection field names. It is
 // the one statement of that set for every package of this module that forwards, caches, stores
 // or replays a message's headers. It sits at the module's root and imports only the standard
-// library, since Dispatch reaches this module only through its public packages
-// (.golangci-boundaries.yml, dispatch-reaches-envoy-through-public-packages).
+// library, since Dispatch reaches this module through the public packages permitted
+// by the dispatchboundary analyzer.
 package hopheader
 
 import (

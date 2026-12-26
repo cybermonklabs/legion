@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -25,20 +24,21 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 const relayLogMachine = "relay-log-machine"
 
-func withRelayLog(t *testing.T, rig *outcomeRig) (*relayLog, *cmdtest.LockedBuffer) {
+func withRelayLog(t *testing.T, rig *outcomeRig) (*relayLog, *logtest.Buffer) {
 	t.Helper()
 	log, lines := newTestRelayLog(t)
 	rig.relays.setLog(log)
 	return log, lines
 }
 
-func newTestRelayLog(t *testing.T) (*relayLog, *cmdtest.LockedBuffer) {
+func newTestRelayLog(t *testing.T) (*relayLog, *logtest.Buffer) {
 	t.Helper()
-	lines := &cmdtest.LockedBuffer{}
+	lines := &logtest.Buffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("relay log records:\n%s", lines.String())
@@ -53,7 +53,7 @@ func relayRecordsIn(logs string, event string, where map[string]any) []map[strin
 	return linesIn(logs, relayLogRecord, match)
 }
 
-func awaitRelayRecords(t *testing.T, lines *cmdtest.LockedBuffer, event string, where map[string]any, n int) []map[string]any {
+func awaitRelayRecords(t *testing.T, lines *logtest.Buffer, event string, where map[string]any, n int) []map[string]any {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("%d %s record(s) matching %v", n, event, where), func() ([]map[string]any, bool) {
 		found := relayRecordsIn(lines.String(), event, where)
@@ -699,7 +699,7 @@ func TestEachSuccessfulBindWritesOneRecordOfItsJudgment(t *testing.T) {
 		holder := &bindEvidenceHolder{log: log}
 		start := serverNow(t, replacement)
 		holder.started(start)
-		bindLogs := &cmdtest.LockedBuffer{}
+		bindLogs := &logtest.Buffer{}
 		begun := time.Now()
 		clk := clocktest.New(begun)
 		from := serverNow(t, replacement)
@@ -861,7 +861,7 @@ func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 // the relay's end.
 func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 	t.Parallel()
-	off := &cmdtest.LockedBuffer{}
+	off := &logtest.Buffer{}
 	log := newRelayLog(false, logging.NewWithWriter(relayLogMachine, off), metrics.NewProcessIdentity())
 	if log != nil {
 		t.Fatalf("the setting off made a writer: %+v", log)

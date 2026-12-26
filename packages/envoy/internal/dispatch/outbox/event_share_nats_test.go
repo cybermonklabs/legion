@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/logtest"
 )
 
 func widestText(t *testing.T, units int) string {
@@ -157,7 +158,7 @@ func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
 	follower := subscribe(t, subscriber, followerTopic)
 	slashFollower := subscribe(t, subscriber, slashTopic)
 	victim := subscribe(t, subscriber, "notifications.agent.*.victim")
-	var logged lockedBuffer
+	var logged logtest.Buffer
 	stop := runDeps(t, Deps{
 		Store: database, Publisher: client, Broker: broker, Listen: database.Pool.Listener,
 		Logger: slog.New(slog.NewTextHandler(&logged, nil)),

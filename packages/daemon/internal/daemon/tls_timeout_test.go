@@ -10,20 +10,20 @@ import (
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 //nolint:paralleltest // it sets the package variables tlsTimeouts and clientBase, and the REST client transport of the whole process (githubrest.SetTransport, in countingTokens).
 func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	base := shortHandshakes(t)
-	var stderr testlog.Buffer
+	var stderr logtest.Buffer
 	dir := t.TempDir()
 	previous := tlsTimeouts
 	tlsTimeouts = &tlstimeout.Recorder{
@@ -177,9 +177,9 @@ func TestTheDaemonsMachineIdentityExchangeRecordsATLSHandshakeTimeout(t *testing
 	}
 }
 
-func swapTLSTimeouts(t *testing.T) *testlog.Buffer {
+func swapTLSTimeouts(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	stderr := &testlog.Buffer{}
+	stderr := &logtest.Buffer{}
 	dir := t.TempDir()
 	previous := tlsTimeouts
 	tlsTimeouts = &tlstimeout.Recorder{
@@ -207,7 +207,7 @@ func shortHandshakes(t *testing.T) http.RoundTripper {
 	return short
 }
 
-func checkBrokerCallRecorded(t *testing.T, stderr *testlog.Buffer, host string, recorded, bare *http.Client) {
+func checkBrokerCallRecorded(t *testing.T, stderr *logtest.Buffer, host string, recorded, bare *http.Client) {
 	t.Helper()
 	const proof = "invented-proof-not-a-secret"
 	call := func(client *http.Client) error {
