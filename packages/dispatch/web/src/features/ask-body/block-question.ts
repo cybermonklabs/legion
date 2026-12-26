@@ -7,7 +7,7 @@ function words(text: string): string[] {
     .replace(/!\[[^\]]*\]\([^)]*\)/gu, " ")
     .replace(/\]\([^)]*\)/gu, "]")
     .toLowerCase();
-  return plain.match(/[\p{L}\p{N}]+/gu) ?? [];
+  return plain.match(/[\p{L}\p{N}]{4,}/gu) ?? [];
 }
 
 export function drawnHeight(text: Element, width: number): number {
