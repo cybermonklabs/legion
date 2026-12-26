@@ -14,12 +14,12 @@ describe("requestKey", () => {
         `${origin}/api/v1/issues/CORE-1/asks?state=all&document=${document}&include_issue_open=1`
       )
     ).toBe(
-      `GET //127.0.0.1/api/v1/issues/CORE-1/asks?document=${document}&include_issue_open=1&state=all`
+      `GET //stub/api/v1/issues/CORE-1/asks?document=${document}&include_issue_open=1&state=all`
     );
     expect(requestKey("GET", `${origin}/api/v1/me/replies?kind=reply%2Cagent&limit=1`)).toBe(
-      "GET //127.0.0.1/api/v1/me/replies?kind=reply%2Cagent&limit=1"
+      "GET //stub/api/v1/me/replies?kind=reply%2Cagent&limit=1"
     );
-    expect(requestKey("GET", `${origin}/api/v1/projects`)).toBe("GET //127.0.0.1/api/v1/projects");
+    expect(requestKey("GET", `${origin}/api/v1/projects`)).toBe("GET //stub/api/v1/projects");
   });
 
   test("keeps the order of a repeated name, which the server reads by position", () => {
@@ -66,10 +66,33 @@ describe("requestKey", () => {
     );
   });
 
+  test("another origin is not the one an entry names, port and scheme included", () => {
+    const listed = knownMisses({
+      project: "stub",
+      request: "GET //stub/api/v1/issues?state=open",
+      row: "the list draws",
+    });
+    const elsewhere = [
+      { method: "GET", url: "http://localhost:4319/api/v1/issues?state=open" },
+      { method: "GET", url: "http://127.0.0.1:4444/api/v1/issues?state=open" },
+      { method: "GET", url: "https://127.0.0.1:4319/api/v1/issues?state=open" },
+    ];
+    expect(unknownMisses(elsewhere, listed, "stub", "the list draws")).toEqual(elsewhere);
+  });
+
+  test("a bare question mark is not the same request as none", () => {
+    expect(requestKey("GET", `${origin}/messages?`)).not.toBe(
+      requestKey("GET", `${origin}/messages`)
+    );
+    expect(requestKey("GET", `${origin}/messages?#top`)).not.toBe(
+      requestKey("GET", `${origin}/messages#top`)
+    );
+  });
+
   test("a request to another host is not the one an entry names", () => {
     const listed = knownMisses({
       project: "stub",
-      request: "GET //127.0.0.1/api/v1/issues?state=open",
+      request: "GET //stub/api/v1/issues?state=open",
       row: "the list draws",
     });
     const elsewhere = { method: "GET", url: "http://localhost:4319/api/v1/issues?state=open" };
@@ -83,7 +106,7 @@ describe("requestKey", () => {
   test("a case-only change in a listed value still fails the row", () => {
     const listed = knownMisses({
       project: "stub",
-      request: "GET //127.0.0.1/api/v1/issues?state=open",
+      request: "GET //stub/api/v1/issues?state=open",
       row: "the list draws",
     });
     const upper = { method: "GET", url: `${origin}/api/v1/issues?state=OPEN` };
@@ -94,17 +117,17 @@ describe("requestKey", () => {
     const one = requestKey("POST", `${origin}/api/v1/hits`, '{"hit":1}');
     const two = requestKey("POST", `${origin}/api/v1/hits`, '{"hit":2}');
     expect(one).not.toBe(two);
-    expect(one).toMatch(/^POST \/\/127\.0\.0\.1\/api\/v1\/hits body:[0-9a-f]{64}$/);
+    expect(one).toMatch(/^POST \/\/stub\/api\/v1\/hits body:[0-9a-f]{64}$/);
     expect(one).not.toContain('"hit"');
-    expect(requestKey("POST", `${origin}/api/v1/hits`, null)).toBe("POST //127.0.0.1/api/v1/hits");
-    expect(requestKey("POST", `${origin}/api/v1/hits`, "")).toBe("POST //127.0.0.1/api/v1/hits");
+    expect(requestKey("POST", `${origin}/api/v1/hits`, null)).toBe("POST //stub/api/v1/hits");
+    expect(requestKey("POST", `${origin}/api/v1/hits`, "")).toBe("POST //stub/api/v1/hits");
   });
 });
 
 describe("unknownMisses", () => {
   const known = knownMisses({
     project: "stub",
-    request: "GET //127.0.0.1/api/v2/projects/CORE/issues?status=needs_review",
+    request: "GET //stub/api/v2/projects/CORE/issues?status=needs_review",
     row: "the Board draws its columns",
   });
   const knownRequest = {
@@ -151,7 +174,7 @@ describe("unknownMisses", () => {
   test("a {uuid} entry stands for one id in its place, and for nothing else", () => {
     const placed = knownMisses({
       project: "stub",
-      request: "GET //127.0.0.1/api/v1/asks/{uuid}",
+      request: "GET //stub/api/v1/asks/{uuid}",
       row: "the tabs fit the viewport",
     });
     const minted = { method: "GET", url: `${origin}/api/v1/asks/${other}` };
@@ -171,7 +194,7 @@ describe("unknownMisses", () => {
   test("names a request whose id differs from the id the entry holds", () => {
     const asks = knownMisses({
       project: "stub",
-      request: `GET //127.0.0.1/api/v1/issues/CORE-1/asks?document=${document}`,
+      request: `GET //stub/api/v1/issues/CORE-1/asks?document=${document}`,
       row: "the Plan tab draws its tasks",
     });
     const same = { method: "GET", url: `${origin}/api/v1/issues/CORE-1/asks?document=${document}` };

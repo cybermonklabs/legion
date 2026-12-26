@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 
+import { stubOrigin } from "./origin";
+
 export interface KnownMiss {
   readonly project: string;
   readonly row: string;
@@ -47,7 +49,10 @@ export type RequestBody = string | Uint8Array | null | undefined;
 
 export function requestKey(method: string, url: string, body?: RequestBody): string {
   const parsed = new URL(url);
-  const read = `${method.toUpperCase()} //${parsed.hostname}${parsed.pathname}${sortedQuery(parsed.search)}`;
+  const before = url.split("#")[0] ?? url;
+  const search = before.includes("?") ? before.slice(before.indexOf("?")) : "";
+  const where = parsed.origin === stubOrigin() ? "//stub" : parsed.origin;
+  const read = `${method.toUpperCase()} ${where}${parsed.pathname}${sortedQuery(search)}`;
   const empty = body === undefined || body === null || body.length === 0;
   if (empty) return read;
   return `${read} body:${createHash("sha256").update(body).digest("hex")}`;
