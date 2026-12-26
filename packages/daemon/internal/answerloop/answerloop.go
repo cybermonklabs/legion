@@ -159,9 +159,11 @@ type Config struct {
 	PassOn          PassOn
 	Decisions       Decisions
 	Wakes           Wakes
+	ReplyDispatch   func(session string) Dispatch
+	ReplyEnvoy      func(session string) Envoy
 	DispatchTools   DispatchTools
 	WebSearchTools  WebSearchTools
-	AppID           func(claim.Role) string
+	AppID           func(ctx context.Context, issue string, role claim.Role) string
 	Answer          func(ctx context.Context, req answer.Request) (answer.Reply, error)
 	Paused          func() bool
 	Now             func() time.Time
@@ -415,13 +417,13 @@ func answeredNote(o Origin) string {
 }
 
 func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.AgentConversation, d Origin) (dropped bool, err error) {
-	err = l.cfg.Envoy.Send(ctx, notify.Message{
+	err = l.replyEnvoy(d.Sender).Send(ctx, notify.Message{
 		Target: conv.Session, SourceSession: d.Sender, Text: d.Text, InReplyTo: h.Envelope.InReplyTo,
 		IdempotencyKey: d.Identity, LiveOnly: true,
 	})
 	switch {
-	case errors.Is(err, notify.ErrRefused):
-		l.cfg.Log.Warn("answers: the loop's own answer is not kept for the asking agent: the listener refused it",
+	case errors.Is(err, notify.ErrRefused), errors.Is(err, ErrDelegationRefused):
+		l.cfg.Log.Warn("answers: the loop's own answer is not kept for the asking agent: delivery was refused",
 			"delivery", d.Identity, "session", conv.Session, "error", err)
 		return true, nil
 	case err != nil:
@@ -430,6 +432,13 @@ func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.Ag
 	l.cfg.Log.Info("answers: the loop's own answer is sent to the asking agent's session again, for the listener to keep",
 		"delivery", d.Identity, "issue", conv.Issue, "role", conv.Role, "session", conv.Session)
 	return false, nil
+}
+
+func (l *Loop) replyEnvoy(session string) Envoy {
+	if l.cfg.ReplyEnvoy != nil {
+		return l.cfg.ReplyEnvoy(session)
+	}
+	return l.cfg.Envoy
 }
 
 func (l *Loop) conversationFor(ctx context.Context, h intake.Handoff) (store.AgentConversation, bool, error) {

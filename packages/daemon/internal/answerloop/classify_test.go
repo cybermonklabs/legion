@@ -45,12 +45,13 @@ func TestEveryHandoffIsClassifiedBeforeAnyModelCall(t *testing.T) {
 	reviewer := intake.DispatchActor{Kind: "session", ID: "ses_reviewer"}
 	daemon := intake.DispatchActor{Kind: "session", ID: "legion-daemon:LEGION"}
 	reader := reads{asks: map[string]string{ownAsk: "ses_tester", othersAsk: "ses_reviewer"}, threads: map[string]dispatch.Thread{
-		"r-own":      thread("r-own", self, by("c-5", person), by("c-16", person), by("c-17", self), by("c-18", person)),
-		"r-person":   thread("r-person", person, by("c-19", self), by("c-20", person)),
-		"r-reviewed": thread("r-reviewed", self, by("c-21", reviewer), by("c-22", person)),
-		"r-answered": thread("r-answered", person, by("c-23", self), by("c-24", person)),
-		"r-people":   thread("r-people", self, by("c-25", person), by("c-26", person)),
-		"r-nobody":   thread("r-nobody", person, by("c-27", person)),
+		"r-own":         thread("r-own", self, by("c-5", person), by("c-16", person), by("c-17", self), by("c-18", person)),
+		"r-person":      thread("r-person", person, by("c-19", self), by("c-20", person)),
+		"r-reviewed":    thread("r-reviewed", self, by("c-21", reviewer), by("c-22", person)),
+		"r-answered":    thread("r-answered", person, by("c-23", self), by("c-24", person)),
+		"r-people":      thread("r-people", self, by("c-25", person), by("c-26", person)),
+		"r-no-fallback": thread("r-no-fallback", person, by("c-25", person), by("c-26", person)),
+		"r-nobody":      thread("r-nobody", person, by("c-27", person)),
 	}}
 	reader.threads["r-answered"].Replies[0].Body = "Because B.\n\n<!-- legion-answer:0123456789abcdef0123456789abcdef -->"
 	comment := func(id string, ask *string, body string) map[string]any {
@@ -110,6 +111,10 @@ func TestEveryHandoffIsClassifiedBeforeAnyModelCall(t *testing.T) {
 			bare("comment.created", person, new("LEGION-9"), threadReply("c-24", "r-answered", "And C?")))},
 		{name: "a reply after a person's on the agent's thread", kind: KindThreadReply, maySkip: true, handoff: dispatchHandoff("ses_tester",
 			bare("comment.created", person, new("LEGION-9"), threadReply("c-26", "r-people", "Agreed?")))},
+		{name: "a different writer does not answer the first writer's fallback", because: "session ses_tester answers", wake: wakesAgent,
+			handoff: dispatchHandoff("ses_reviewer", bare("comment.created", person, new("LEGION-9"), threadReply("c-26", "r-people", "Agreed?")))},
+		{name: "removing the first writer disables the root fallback", because: "no agent wrote", wake: wakesAgent,
+			handoff: dispatchHandoff("ses_tester", bare("comment.created", person, new("LEGION-9"), threadReply("c-26", "r-no-fallback", "Agreed?")))},
 		{name: "a reply in a thread only people wrote in", because: "no agent wrote", wake: wakesAgent, handoff: dispatchHandoff("ses_tester",
 			bare("comment.created", person, new("LEGION-9"), threadReply("c-27", "r-nobody", "Agreed?")))},
 		{name: "the agent's own reply on its comment thread", because: "no person wrote", handoff: dispatchHandoff("ses_tester",

@@ -2,6 +2,7 @@ package ghtool
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -213,12 +214,16 @@ func canonicalRefusal(words, command []string, usage string) string {
 }
 
 func footer(agent Agent, question string, seq int, head string) string {
+	var answer string
+	if question != "" {
+		answer = question + "." + strconv.Itoa(seq)
+	}
 	encoded, err := json.Marshal(struct {
 		Session string `json:"session"`
 		Phase   string `json:"phase"`
 		Head    string `json:"head,omitempty"`
-		Answer  string `json:"answer"`
-	}{agent.Session, agent.Phase, head, question + "." + strconv.Itoa(seq)})
+		Answer  string `json:"answer,omitempty"`
+	}{agent.Session, agent.Phase, head, answer})
 	if err != nil {
 		panic(err)
 	}
@@ -508,7 +513,7 @@ func writeCommand(argv []string) (string, string, bool) {
 			return "api", "", true
 		}
 		endpoint, method := apiPath(parsed.positionals[1]), apiMethod(parsed)
-		if method == "GET" || method == "HEAD" || strings.EqualFold(endpoint, "graphql") {
+		if method == "GET" || method == "HEAD" || method == "POST" && endpoint == "graphql" && apiGraphQLQuery(parsed) {
 			return "", "", false
 		}
 		repository := ""
@@ -671,6 +676,33 @@ type pullRequest struct {
 
 const reviewNamesNoPullRequest = "the gh tool reads the head of the pull request a review is on before it submits the review, and this one names no pull request it can read: "
 
+func stoppedApprovalArgs(argv, words []string) (parsedArgs, bool, error) {
+	const supported = "stopped answers submit reviews only with gh pr review <number> -R <owner>/<repo> --approve"
+	key := writeOf(words)
+	if key != "pr review" && key != "api" {
+		return parsedArgs{}, false, nil
+	}
+	parsed, err := parseArgs(argv, writes[key], key)
+	if err != nil || parsed.set("help") {
+		return parsedArgs{}, false, err
+	}
+	if key == "pr review" {
+		if !parsed.set("approve") || parsed.set("request-changes") || parsed.set("comment") {
+			return parsedArgs{}, false, errors.New(supported)
+		}
+		return parsed, true, nil
+	}
+	if len(parsed.positionals) >= 2 {
+		method := apiMethod(parsed)
+		if method != "GET" && method != "HEAD" && apiReviewResource.MatchString(apiPath(parsed.positionals[1])) {
+			return parsedArgs{}, false, errors.New(supported)
+		}
+	}
+	return parsedArgs{}, false, nil
+}
+
+var apiReviewResource = regexp.MustCompile(`(?i)^repos/[^/]+/[^/]+/pulls/[^/]+/reviews(?:/|$)`)
+
 func reviewOf(argv, words []string, head string) (pullRequest, bool, string) {
 	key := writeOf(words)
 	if key != "pr review" && key != "api" {
@@ -742,12 +774,37 @@ func apiMethod(parsed parsedArgs) string {
 	return method
 }
 
+func apiGraphQLQuery(parsed parsedArgs) bool {
+	queries := 0
+	for _, opt := range parsed.options {
+		if opt.name != "field" && opt.name != "raw-field" {
+			continue
+		}
+		if name, query, _ := strings.Cut(opt.value, "="); name == "query" {
+			if strings.TrimSpace(query) == "" || graphQLMutation.MatchString(query) {
+				return false
+			}
+			queries++
+		}
+	}
+	return queries == 1
+}
+
 func apiWithFooter(run []string, parsed parsedArgs, foot string) ([]string, string) {
 	if len(parsed.given("hostname")) > 0 {
 		return nil, "--hostname sends the request to another host than github.com, which the gh tool never reaches"
 	}
 	if len(parsed.given("input")) > 0 {
 		return nil, "--input reads the request's body from a file or standard input, to which the gh tool cannot add the agent's footer; pass each field with -f"
+	}
+	for _, header := range parsed.given("header") {
+		name, _, _ := strings.Cut(header.value, ":")
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "authorization":
+			return nil, "the gh tool sets its own Authorization header; remove the header option"
+		case "x-http-method-override", "x-http-method", "x-method-override":
+			return nil, "the gh tool takes the HTTP method only from --method; remove the method override header"
+		}
 	}
 	fields := append(parsed.given("raw-field"), parsed.given("field")...)
 	for _, field := range parsed.given("field") {
@@ -796,5 +853,9 @@ func apiPath(endpoint string) string {
 	if decoded, err := url.PathUnescape(served); err == nil {
 		served = decoded
 	}
-	return strings.Trim(path.Clean("/"+served), "/")
+	served = strings.Trim(path.Clean("/"+served), "/")
+	if strings.EqualFold(served, "graphql") {
+		return "graphql"
+	}
+	return served
 }

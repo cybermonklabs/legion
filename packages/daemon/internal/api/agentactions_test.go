@@ -1,6 +1,10 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -10,7 +14,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var agentActionRoutes = []struct {
@@ -271,6 +277,154 @@ func TestTheControllerCannotGetPastTheOperatorsSuspension(t *testing.T) {
 				t.Fatalf("after the operator's resume the claim is %s, want launching", got)
 			}
 		})
+	}
+}
+
+type runnerExitActionStore struct {
+	supervise.Store
+	db                   *store.Store
+	denyClearance        bool
+	clearOnLaunchControl bool
+}
+
+func (s *runnerExitActionStore) CheckLaunch(ctx context.Context, c supervise.Claim) error {
+	pending, err := s.db.RunnerWritePending(ctx, c.Token)
+	if err != nil {
+		return err
+	}
+	if pending {
+		if s.clearOnLaunchControl {
+			if err := s.db.FinishRunnerWrite(ctx, c.Token); err != nil {
+				return err
+			}
+			return s.Store.CheckLaunch(ctx, c)
+		}
+		return errors.New("the fixture's runner exit is unconfirmed")
+	}
+	return s.Store.CheckLaunch(ctx, c)
+}
+
+func (s *runnerExitActionStore) ClearRunnerWriteForControllerResume(ctx context.Context, token claim.Token) error {
+	if s.denyClearance {
+		return nil // Model forgetting the durable clearance, not refusing the authenticated request.
+	}
+	return s.db.FinishRunnerWrite(ctx, token)
+}
+
+func runnerExitActionHarness(t *testing.T, denyClearance bool) *harness {
+	t.Helper()
+	h := freshSessionHarness(t, &phaseRestarter{})
+	setRunnerExitActionStore(h, denyClearance, false)
+	return h
+}
+
+func setRunnerExitActionStore(h *harness, denyClearance, clearOnLaunchControl bool) {
+	gate := &runnerExitActionStore{
+		Store: h.supervisor.deps.Store, db: h.store, denyClearance: denyClearance, clearOnLaunchControl: clearOnLaunchControl,
+	}
+	h.supervisor.deps.Store = struct{ supervise.Store }{Store: gate}
+	h.supervisor.deps.ClearRunnerExitFence = gate.ClearRunnerWriteForControllerResume
+}
+
+func reserveRunnerExitForAction(t *testing.T, h *harness, token claim.Token) {
+	t.Helper()
+	if ok, err := h.store.BeginRunnerWrite(h.ctx, token); err != nil || !ok {
+		t.Fatalf("record the unconfirmed exit for %s: %t, %v", token, ok, err)
+	}
+}
+
+func TestTheControllersResumeClearsOnlyTheRunnerExitFenceUnderAnOperatorSuspension(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		bypassHold    bool
+		denyClearance bool
+		wantViolation string
+	}{
+		{name: "control bypassing only the operator hold", bypassHold: true, wantViolation: "controller launched the worker"},
+		{name: "control omitting only the durable clearance", denyClearance: true, wantViolation: "runner exit remains fenced"},
+		{name: "clearance without launch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := runnerExitActionHarness(t, tc.denyClearance)
+			token := operatorSuspendedImplementer(t, h)
+			before := h.stored(token)
+			reserveRunnerExitForAction(t, h, token)
+			if tc.bypassHold {
+				bypassed := before
+				bypassed.SuspendedBy = supervise.SuspendedByDaemon
+				if err := h.store.PutClaim(h.ctx, bypassed); err != nil {
+					t.Fatal(err)
+				}
+				h.supervisor.restart(t, token)
+			}
+			machine, _ := h.supervisor.Machine(token)
+			launches := func() int { return len(h.runtime.CallsOf("Resume")) + len(h.runtime.CallsOf("Spawn")) }
+			startsBefore := launches()
+			recorder := askAgentAction(t, h, "/legion/v1/agents/resume", before.Issue, before.Role)
+			machine.Wait()
+
+			check := func() error {
+				if got := launches() - startsBefore; got != 0 {
+					return fmt.Errorf("controller launched the worker %d times", got)
+				}
+				var failure Failure
+				if err := json.Unmarshal(recorder.Body.Bytes(), &failure); err != nil {
+					return err
+				}
+				if recorder.Code != http.StatusConflict || failure.Code != suspendedByOperator ||
+					failure.Error != operatorHoldRefusal(token, resumeOp.name, "the controller") {
+					return fmt.Errorf("controller's refusal = %d %+v; want unchanged operator refusal", recorder.Code, failure)
+				}
+				after := h.stored(token)
+				if after.State != before.State || after.SuspendedBy != before.SuspendedBy ||
+					after.Session != before.Session || after.Generation != before.Generation {
+					return fmt.Errorf("controller changed the held claim: %s, %s, %s, generation %d", after.State, after.SuspendedBy, after.Session, after.Generation)
+				}
+				pending, err := h.store.RunnerWritePending(h.ctx, token)
+				if err != nil {
+					return err
+				}
+				if pending {
+					return errors.New("runner exit remains fenced")
+				}
+				return nil
+			}
+			err := check()
+			if tc.wantViolation != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantViolation) {
+					t.Fatalf("control reported %v, want a violation naming %q", err, tc.wantViolation)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			operator := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/resume", nil)
+			if operator.Code != http.StatusAccepted {
+				t.Fatalf("operator's resume = %d; want 202, body %s", operator.Code, operator.Body)
+			}
+			testwait.Eventually(t, "the operator's one launch", func() bool { return launches() > startsBefore })
+			if got := launches() - startsBefore; got != 1 || len(h.runtime.CallsOf("Resume")) != 1 {
+				t.Fatalf("operator launched the worker %d times, want exactly one resume", got)
+			}
+		})
+	}
+}
+
+func TestTheControllersResumeDoesNotClearRunnerExitForALiveHeldSuspension(t *testing.T) {
+	h := runnerExitActionHarness(t, false)
+	token := workingImplementer(t, h)
+	if r := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil); r.Code != http.StatusAccepted {
+		t.Fatalf("operator's held suspension = %d; want 202, body %s", r.Code, r.Body)
+	}
+	reserveRunnerExitForAction(t, h, token)
+	refusedSaying(t, askAgentAction(t, h, "/legion/v1/agents/resume", "LEGION-209", claim.RoleImplementer),
+		http.StatusConflict, suspendedByOperator, operatorHoldRefusal(token, resumeOp.name, "the controller"))
+	if pending, err := h.store.RunnerWritePending(h.ctx, token); err != nil || !pending {
+		t.Fatalf("the working claim's fence = %t, %v; want it untouched", pending, err)
+	}
+	if got := len(h.runtime.CallsOf("Resume")); got != 0 {
+		t.Fatalf("the controller resumed a working claim %d times, want none", got)
 	}
 }
 

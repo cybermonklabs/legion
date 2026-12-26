@@ -1037,6 +1037,14 @@ visibility read. Its help read of the real gh runs in a process group of its own
 its timeout stops whole, and a SIGINT, SIGTERM or SIGHUP that comes before the real gh starts stops
 that group and the leak guard's children whole.
 
+When the answer loop is on, its `gh` tool runs the real `gh` on the daemon's host under either runtime (`answersGH`).
+Boot refuses to start if it cannot resolve the executable through `LEGION_GH_PATH` or `PATH`.
+With the loop off, boot does not look for `gh` on behalf of the answer loop.
+The tool runs only permitted commands, adds the agent's Legion footer to comments and reviews, and uses a separate environment.
+It creates a GitHub credential bundle for each answer under `<state_dir>/answers`.
+See `docs/kubernetes/the-answer-loop.md` for the credential and leak checks.
+That page also describes `runtime.tmux.session_store: postgres`, which gives the panes the session database connection.
+
 The daemon runs tmux itself: the tmux `LEGION_TMUX_PATH` names in the daemon's own environment,
 which must be an absolute executable and is refused naming the variable when it is anything
 else, and otherwise the first `tmux` on the daemon's `PATH` past the launcher directory, which

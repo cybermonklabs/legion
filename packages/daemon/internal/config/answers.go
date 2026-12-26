@@ -31,6 +31,7 @@ var answerModelID = regexp.MustCompile(`^([^/\s]+)/\S+$`)
 
 type Answers struct {
 	RoutesFile        string
+	RunnerSocket      string
 	Providers         map[AnswerProvider]AnswerEndpoint
 	Prices            map[string]AnswerPrice
 	ConversationStore ConversationStore
@@ -107,6 +108,7 @@ func defaultAnswerBounds() AnswerBounds {
 
 type answersFile struct {
 	routesFile    string
+	runnerSocket  string
 	providers     map[AnswerProvider]AnswerEndpoint
 	providerKeys  []providerKey
 	prices        map[string]AnswerPrice
@@ -136,6 +138,12 @@ func readAnswers(value *yaml.Node, key string) (*answersFile, error) {
 	read := &answersFile{}
 	if read.routesFile, err = optionalString(fields["routes_file"], key+".routes_file"); err != nil {
 		return nil, err
+	}
+	if read.runnerSocket, err = optionalString(fields["runner_socket"], key+".runner_socket"); err != nil {
+		return nil, err
+	}
+	if read.runnerSocket != "" && !filepath.IsAbs(read.runnerSocket) {
+		return nil, fmt.Errorf("%s.runner_socket must be an absolute path", key)
 	}
 	if read.providers, read.providerKeys, err = readAnswerProviders(fields["providers"], key+".providers"); err != nil {
 		return nil, err
@@ -442,10 +450,11 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	switch {
-	case cfg.DispatchTokenBroker:
-		off = answersOffUnderBroker(cfg.Project)
-	case len(read.providers) == 0:
+	if cfg.DispatchTokenBroker && cfg.Runtime.Name == "tmux" {
+		cfg.Warnings = append(cfg.Warnings, answersOffUnderTmuxBroker)
+		return nil
+	}
+	if len(read.providers) == 0 {
 		if off != "" {
 			off = answersOffWithNoProvider + answersOffAndNoStore
 		} else {
@@ -458,6 +467,7 @@ func resolveAnswers(file fileConfig, configDir string, cfg *Config) error {
 	}
 	answers := &Answers{
 		RoutesFile:        routesFile,
+		RunnerSocket:      read.runnerSocket,
 		Providers:         make(map[AnswerProvider]AnswerEndpoint, len(read.providers)),
 		Prices:            read.prices,
 		ConversationStore: store,
@@ -582,7 +592,4 @@ const answersOffWithNoProvider = answersKey + " is set, but the answer loop is o
 
 const answersOffAndNoStore = ", and " + conversationStoreKey + " to the daemon's connection to the conversation store as well"
 
-func answersOffUnderBroker(project string) string {
-	return fmt.Sprintf("%s is set, but the answer loop is off: dispatch_token_broker is set, so the daemon's Dispatch credential acts only as legion-daemon:%s; Dispatch refuses a reply written in a stopped agent's name with it, and the loop's dispatch tool has no Dispatch token for an agent's session; a message to a stopped agent is handled as it is without %s",
-		answersKey, project, answersKey)
-}
+const answersOffUnderTmuxBroker = answersKey + " is set, but the answer loop is off: tmux sessions have no broker pod registration, so the daemon cannot get a delegation token; use the Kubernetes runtime for stopped-agent answers. Local memory probes still work without Dispatch."

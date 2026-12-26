@@ -2,23 +2,30 @@ package answer
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/websearch"
 )
@@ -122,9 +129,73 @@ func (fakeSearch) Run(context.Context, websearch.Call) websearch.Result {
 	return websearch.Result{Output: "found"}
 }
 
+type a12DispatchExecutor struct{ calls *atomic.Int32 }
+
+func (d a12DispatchExecutor) Run(ctx context.Context, call dispatchtool.Call) dispatchtool.Result {
+	d.calls.Add(1)
+	return (fakeDispatch{}).Run(ctx, call)
+}
+
+type a12SearchExecutor struct{ calls *atomic.Int32 }
+
+func (s a12SearchExecutor) Run(ctx context.Context, call websearch.Call) websearch.Result {
+	s.calls.Add(1)
+	return (fakeSearch{}).Run(ctx, call)
+}
+
+func TestA12FinalNonReplyCallsNeverReachTheirExecutors(t *testing.T) {
+	for _, tool := range []toolUse{
+		ghView,
+		{id: "toolu_a12_dispatch", name: "dispatch", input: `{"args":["read","--ref","LEGION-9"]}`},
+		{id: "toolu_a12_search", name: "web_search", input: `{"query":"Where are the test records?"}`},
+	} {
+		t.Run(tool.name, func(t *testing.T) {
+			verify := func(calls int32) error {
+				if calls != 0 {
+					return fmt.Errorf("%s executor ran %d times on the forbidden call", tool.name, calls)
+				}
+				return nil
+			}
+			run := func(t *testing.T, bound int) (Reply, int32, int) {
+				r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = bound }))
+				before := len(r.stand.requests())
+				r.stand.then(step{body: anthropicMessages.calls(standInUsage, tool)},
+					step{body: anthropicMessages.calls(standInUsage, firstReply)})
+				req := r.request()
+				var dispatchCalls, searchCalls atomic.Int32
+				req.Dispatch = a12DispatchExecutor{&dispatchCalls}
+				req.WebSearch = a12SearchExecutor{&searchCalls}
+				reply := r.answer(req)
+				effects := map[string]int32{
+					"dispatch": dispatchCalls.Load(), "web_search": searchCalls.Load(), "gh": int32(len(r.gh.made())),
+				}
+				for name, calls := range effects {
+					if name != tool.name && calls != 0 {
+						t.Fatalf("unrequested %s executor ran %d times", name, calls)
+					}
+				}
+				return reply, effects[tool.name], len(r.stand.requests()) - before
+			}
+			reply, effects, calls := run(t, 1)
+			if err := verify(effects); err != nil {
+				t.Fatal(err)
+			}
+			if reply.Fault != ModelCalls || reply.Text != "" || reply.Calls != 1 || calls != 1 {
+				t.Fatalf("last-call result %+v after %d provider requests; want model_calls and no output", reply, calls)
+			}
+			t.Run("control_same_call_executes_with_one_call_left", func(t *testing.T) {
+				reply, effects, calls := run(t, 2)
+				if effects != 1 || verify(effects) == nil || reply.Kind != Answered || calls != 2 {
+					t.Fatalf("control must execute the same call once and reach the next model request: %+v, %d effects, %d requests", reply, effects, calls)
+				}
+			})
+		})
+	}
+}
+
 func TestAnswerOffersTheLoopToolsAndNoOther(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, anthropicMessages)
+	r := newRig(t, anthropicMessages, withBounds(func(bounds *config.AnswerBounds) { bounds.ModelCalls = 2 }))
 	for _, tc := range []struct {
 		name      string
 		webSearch WebSearch
@@ -149,13 +220,292 @@ func TestAnswerOffersTheLoopToolsAndNoOther(t *testing.T) {
 			if len(requests) != 2 {
 				t.Fatalf("the stand-in got %d model requests for the answer; want 2", len(requests))
 			}
-			for i, request := range requests {
-				if got := toolNames(t, request.body); !slices.Equal(got, tc.want) {
-					t.Errorf("request %d offers %v; want %v", i+1, got, tc.want)
-				}
+			check := func(bodies [][]byte) bool {
+				return len(bodies) == 2 && slices.Equal(toolNames(t, bodies[0]), tc.want) &&
+					slices.Equal(toolNames(t, bodies[1]), tc.want)
+			}
+			bodies := [][]byte{requests[0].body, requests[1].body}
+			for i, name := range []string{"ordinary", "final"} {
+				t.Run("wrong listed tool on "+name, func(t *testing.T) {
+					mutated := slices.Clone(bodies)
+					var body map[string]json.RawMessage
+					if err := json.Unmarshal(bodies[i], &body); err != nil {
+						t.Fatal(err)
+					}
+					var tools []json.RawMessage
+					if err := json.Unmarshal(body["tools"], &tools); err != nil {
+						t.Fatal(err)
+					}
+					tools = append(tools, json.RawMessage(`{"name":"wrongly_listed"}`))
+					body["tools"], _ = json.Marshal(tools)
+					mutated[i], _ = json.Marshal(body)
+					if check(mutated) {
+						t.Fatal("the exact-set read accepted an extra listed tool")
+					}
+				})
+			}
+			if !check(bodies) {
+				t.Fatalf("ordinary request lists %v, final lists %v; want both %v",
+					toolNames(t, bodies[0]), toolNames(t, bodies[1]), tc.want)
 			}
 		})
 	}
+}
+
+func TestA26WithdrawnExtensionToolDoesNotExecute(t *testing.T) {
+	for _, arm := range []struct {
+		name       string
+		reactivate bool
+	}{
+		{"reactivated before the execution snapshot", true},
+		{"withdrawn throughout the answer", false},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			r := newRig(t, anthropicMessages)
+			dir := t.TempDir()
+			tool := filepath.Join(dir, "extension.ts")
+			declared := filepath.Join(dir, "withdrawn")
+			executed := filepath.Join(dir, "executed")
+			writeFile(t, tool, `import { writeFileSync } from "node:fs";
+export default function(api) {
+  const name = "withdrawn_a26";
+  api.registerTool({
+    name, label: name, description: "A fixture tool that must not run when withdrawn.",
+    parameters: { type: "object", properties: {} },
+    async execute() {
+      writeFileSync(`+quote(executed)+`, name);
+      return { content: [{ type: "text", text: "the withdrawn tool executed" }], details: {} };
+    },
+  });
+  api.on("session_start", async () => {
+    await api.setActiveTools(api.getActiveTools().filter(tool => tool !== name));
+    writeFileSync(`+quote(declared)+`, name);
+  });
+  api.on("before_agent_start", async () => {
+    if (`+fmt.Sprint(arm.reactivate)+`) {
+      await api.setActiveTools([...api.getActiveTools().filter(tool => tool !== name), name]);
+    }
+  });
+}
+`)
+			base := r.engine.start
+			r.engine.start = func(cmd *exec.Cmd) (func(), error) {
+				cmd.Args = append(cmd.Args, "--extension", tool)
+				return base(cmd)
+			}
+			before := len(r.stand.requests())
+			call := toolUse{id: "toolu_a26_withdrawn", name: "withdrawn_a26", input: `{}`}
+			r.stand.then(
+				step{body: anthropicMessages.calls(standInUsage, call)},
+				step{body: anthropicMessages.calls(standInUsage, firstReply)},
+			)
+			reply := r.answer(r.request())
+			requests := r.stand.requests()[before:]
+			if len(requests) != 2 || reply.Fault != "" || reply.Kind != Answered {
+				t.Fatalf("answer = %+v, model requests = %d; want two requests and a valid reply", reply, len(requests))
+			}
+			if _, err := os.Stat(declared); err != nil {
+				t.Fatalf("extension was never loaded and withdrawn: %v", err)
+			}
+			if !strings.Contains(string(requests[1].body), call.id) {
+				t.Fatal("the next request does not carry the model's attempted call")
+			}
+			_, err := os.Stat(executed)
+			executionResult := strings.Contains(string(requests[1].body), "the withdrawn tool executed")
+			if arm.reactivate {
+				if err != nil || !executionResult {
+					t.Fatalf("the reactivated execution control did not reach the real extension: %v", err)
+				}
+			} else if !os.IsNotExist(err) || executionResult ||
+				slices.Contains(toolNames(t, requests[0].body), call.name) || slices.Contains(toolNames(t, requests[1].body), call.name) {
+				t.Fatalf("the withdrawn tool was advertised or executed: %v", err)
+			}
+		})
+	}
+}
+
+type lateA23Calls struct {
+	mu        sync.Mutex
+	started   map[int]store.AnswerToolCall
+	completed map[int]string
+}
+
+func (c *lateA23Calls) StartAnswerToolCall(_ context.Context, call store.AnswerToolCall) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.started[call.Seq]; exists {
+		return fmt.Errorf("duplicate tool call %d", call.Seq)
+	}
+	c.started[call.Seq] = call
+	return nil
+}
+
+func (c *lateA23Calls) FinishAnswerToolCall(_ context.Context, question string, seq int, result string, _ *int, _ time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.started[seq].Question != question || c.completed[seq] != "" {
+		return fmt.Errorf("search call %s.%d was not started exactly once", question, seq)
+	}
+	c.completed[seq] = result
+	return nil
+}
+
+type lateA23PermitFourth struct{ WebSearch }
+
+func (p lateA23PermitFourth) Run(ctx context.Context, call websearch.Call) websearch.Result {
+	if call.N == 4 {
+		call.N = 3
+	}
+	return p.WebSearch.Run(ctx, call)
+}
+
+func TestA23ThreeProviderSearchesAndTheFourthIsRefused(t *testing.T) {
+	gpt := openaiResponses
+	gpt.model = "gpt-6.1"
+	gpt.text = func(text string, u usage) string {
+		return responsesStream(gpt.model, u, responsesMessage("msg_a23", text))
+	}
+	gpt.calls = func(u usage, calls ...toolUse) string {
+		items := make([]responsesItem, 0, len(calls))
+		for i, call := range calls {
+			items = append(items, responsesFunctionCall(fmt.Sprintf("fc_a23_%d_%s", i, call.id), call))
+		}
+		return responsesStream(gpt.model, u, items...)
+	}
+	for _, api := range []apiCase{anthropicMessages, gpt} {
+		t.Run(api.model, func(t *testing.T) {
+			r := newRig(t, api, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
+			for _, permit := range []bool{true, false} {
+				name := "real fourth-call refusal"
+				if permit {
+					name = "fourth call reaches real provider"
+				}
+				t.Run(name, func(t *testing.T) {
+					var mu sync.Mutex
+					var queries []string
+					provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+						var body struct {
+							Messages []struct{ Content string }
+						}
+						if req.Method != http.MethodPost || req.URL.Path != "/v1/messages" ||
+							json.NewDecoder(req.Body).Decode(&body) != nil || len(body.Messages) != 1 {
+							t.Errorf("unexpected search provider request: %s %s, messages %v", req.Method, req.URL.Path, body.Messages)
+							http.Error(w, "search request", http.StatusBadRequest)
+							return
+						}
+						mu.Lock()
+						queries = append(queries, strings.Split(body.Messages[0].Content, "\n")[0])
+						mu.Unlock()
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, `{"usage":{"input_tokens":2,"output_tokens":1},"content":[{"type":"web_search_tool_result","tool_use_id":"srvtoolu_a23","content":[{"type":"web_search_result","url":"https://example.invalid/a23","title":"Fixture result"}]},{"type":"text","text":"A23 provider result."}]}`)
+					}))
+					t.Cleanup(provider.Close)
+					host := websearch.Host{
+						Endpoint: config.AnswerEndpoint{BaseURL: provider.URL, Credential: r.answers.Providers[config.AnswerProvider(api.provider)].Credential},
+						Model:    "claude-sonnet-5-5", Bounds: r.answers.Bounds,
+						Calls: &lateA23Calls{started: map[int]store.AnswerToolCall{}, completed: map[int]string{}},
+						Log:   slog.New(slog.NewTextHandler(io.Discard, nil)), Now: time.Now,
+					}
+					req := r.request()
+					req.Question.ID = fmt.Sprintf("a23-bound-%t", permit)
+					search, err := websearch.Open(host, req.Question.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					req.WebSearch = search
+					if permit {
+						req.WebSearch = lateA23PermitFourth{search}
+					}
+					var calls []toolUse
+					for n := 1; n <= 4; n++ {
+						calls = append(calls, toolUse{id: fmt.Sprintf("toolu_a23_%t_%d", permit, n), name: "web_search",
+							input: fmt.Sprintf(`{"query":"a23-%t-query-%d"}`, permit, n)})
+					}
+					before := len(r.stand.requests())
+					r.stand.then(step{body: api.calls(standInUsage, calls...)}, step{body: api.calls(standInUsage, firstReply)})
+					reply := r.answer(req)
+					requests := r.stand.requests()[before:]
+					if reply.Fault != "" || reply.Kind != Answered || len(requests) != 2 {
+						t.Fatalf("answer = %+v, %d model requests; want four scripted attempts and a final reply", reply, len(requests))
+					}
+					var modelRequest struct{ Model string }
+					if err := json.Unmarshal(requests[0].body, &modelRequest); err != nil || modelRequest.Model != api.model {
+						t.Fatalf("model request names %q (%v), want %q", modelRequest.Model, err, api.model)
+					}
+					mu.Lock()
+					actual := slices.Clone(queries)
+					mu.Unlock()
+					var want []string
+					for n := 1; n <= 3; n++ {
+						want = append(want, fmt.Sprintf("Search the web for: a23-%t-query-%d", permit, n))
+					}
+					slices.Sort(actual)
+					refusal := strings.Contains(string(requests[1].body), "refused: this answer has made its 3 web searches")
+					holds := slices.Equal(actual, want) && refusal
+					if permit {
+						fourth := "Search the web for: a23-true-query-4"
+						if holds || refusal || !slices.Equal(actual, append(want, fourth)) {
+							t.Fatalf("the fourth-execution control did not break the bound: queries %v, refusal %t", actual, refusal)
+						}
+					} else if !holds {
+						t.Fatalf("want exactly three provider requests and an explicit fourth refusal: queries %v, refusal %t", actual, refusal)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestA16ToolAvailabilityAndPromptAgree(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		dispatch  Dispatch
+		webSearch WebSearch
+		want      []string
+	}{
+		{"all tools", fakeDispatch{}, fakeSearch{}, []string{"reply", "gh", "dispatch", "web_search"}},
+		{"without dispatch", nil, fakeSearch{}, []string{"reply", "gh", "web_search"}},
+		{"without web search", fakeDispatch{}, nil, []string{"reply", "gh", "dispatch"}},
+		{"required tools only", nil, nil, []string{"reply", "gh"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := Request{Dispatch: tc.dispatch, WebSearch: tc.webSearch}
+			prompt := systemPrompt(req, config.AnswerBounds{})
+			listed := hostTools(req)
+			names := make([]string, 0, len(listed))
+			for _, tool := range listed {
+				names = append(names, tool.Name)
+			}
+			if !slices.Equal(names, tc.want) {
+				t.Fatalf("host tools = %v; want %v", names, tc.want)
+			}
+			if !a16PromptNamesTools(prompt, tc.want) {
+				t.Fatalf("prompt does not list exactly %v", tc.want)
+			}
+			for _, name := range tc.want {
+				t.Run("prompt omits "+name, func(t *testing.T) {
+					prefix, list, _ := strings.Cut(prompt, "Your tools now: ")
+					list = strings.Replace(list, "`"+name+"`", "", 1)
+					if a16PromptNamesTools(prefix+"Your tools now: "+list, tc.want) {
+						t.Fatalf("reader accepted prompt omitting %s", name)
+					}
+				})
+			}
+		})
+	}
+}
+
+func a16PromptNamesTools(prompt string, want []string) bool {
+	_, tools, found := strings.Cut(prompt, "Your tools now: ")
+	list, _, ended := strings.Cut(tools, ".")
+	if !found || !ended {
+		return false
+	}
+	names := strings.Split(list, ", ")
+	for i := range names {
+		names[i] = strings.Trim(names[i], "`")
+	}
+	return slices.Equal(names, want)
 }
 
 func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
@@ -228,11 +578,30 @@ func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
 			const bound = 10 * time.Second
 			r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.Answer = bound }))
 			reaped := make(chan struct{})
+			var exitPID, exitStatus int
+			var startTicks string
 			var reap sync.Once
 			start := r.engine.start
 			r.engine.start = func(cmd *exec.Cmd) (func(), error) {
 				done, err := start(cmd)
-				return func() { done(); reap.Do(func() { close(reaped) }) }, err
+				if err != nil {
+					return nil, err
+				}
+				if raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(cmd.Process.Pid), "stat")); err == nil {
+					// The kernel's field 22 is the independent expectation for the waited child.
+					if end := strings.LastIndexByte(string(raw), ')'); end >= 0 {
+						if fields := strings.Fields(string(raw)[end+1:]); len(fields) > 19 {
+							if ticks, err := strconv.ParseUint(fields[19], 10, 64); err == nil && ticks > 0 {
+								startTicks = fields[19]
+							}
+						}
+					}
+				}
+				return func() {
+					done()
+					exitPID, exitStatus = cmd.ProcessState.Pid(), cmd.ProcessState.ExitCode()
+					reap.Do(func() { close(reaped) })
+				}, err
 			}
 			address, asked := mcpAsked(t)
 			server := map[string]any{
@@ -246,7 +615,10 @@ func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
 			writeFile(t, filepath.Join(r.engine.agentDir(), "mcp.json"), string(servers))
 			before := len(r.stand.requests())
 			r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
-			reply := r.answer(r.request())
+			var answerLog bytes.Buffer
+			req := r.request()
+			req.Log = slog.New(slog.NewJSONHandler(&answerLog, nil))
+			reply := r.answer(req)
 			if requests := r.stand.requests()[before:]; len(requests) != 0 {
 				t.Fatalf("the stand-in got %d model requests while the MCP server had not connected, the first offering %v; want none", len(requests), toolNames(t, requests[0].body))
 			}
@@ -262,6 +634,35 @@ func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
 			case <-reaped:
 			default:
 				t.Error("the answer's Oh My Pi was not waited for and reaped once the answer ended")
+			}
+			if runtime.GOOS == "linux" && startTicks == "" {
+				t.Fatal("could not read the live Oh My Pi child's start ticks independently from procfs")
+			}
+			var exits int
+			for row := range strings.SplitSeq(strings.TrimSpace(answerLog.String()), "\n") {
+				var event struct {
+					Message    string `json:"msg"`
+					Question   string `json:"question"`
+					Session    string `json:"session"`
+					ChildKind  string `json:"child_kind"`
+					PID        int    `json:"pid"`
+					StartTicks string `json:"process_start_ticks"`
+					Status     *int   `json:"exit_status"`
+				}
+				if err := json.Unmarshal([]byte(row), &event); err != nil {
+					t.Fatal(err)
+				}
+				if event.Message != "answers: RPC child exited" {
+					continue
+				}
+				exits++
+				if event.Question != req.Question.ID || event.Session != req.Agent.Session || event.ChildKind != "omp" ||
+					event.PID != exitPID || event.PID <= 0 || event.StartTicks != startTicks || event.Status == nil || *event.Status != exitStatus {
+					t.Errorf("child exit record %+v does not identify the reaped Oh My Pi (pid %d, status %d)", event, exitPID, exitStatus)
+				}
+			}
+			if exits != 1 {
+				t.Errorf("got %d exit records for one Oh My Pi process", exits)
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"maps"
@@ -100,6 +101,12 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 		}
 	}
 	_, _ = fmt.Fprintln(stdout, modelsLine(cfg))
+	answerStatus := daemon.CheckAnswerStatus(context.Background(), cfg, os.LookupEnv)
+	for _, format := range []func() (string, bool){answerStatus.AnswersOMPLine, answerStatus.AnswersMemoryLine, answerStatus.AnswersToolsLine} {
+		if line, ok := format(); ok {
+			_, _ = fmt.Fprintln(stdout, line)
+		}
+	}
 	if line, ok := planGuidanceLine(cfg); ok {
 		_, _ = fmt.Fprintln(stdout, line)
 	}

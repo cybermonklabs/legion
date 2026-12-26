@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"errors"
+	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -69,6 +72,153 @@ func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 			if len(resumes) != 0 || held.State != tc.state || held.LastStartRow != 0 || held.Pending != nil {
 				t.Fatalf("the start of an architect %s by %q: %d resumes, claim %s, start row %d, task %+v; "+
 					"want no resume, no start and no task", tc.state, tc.source, len(resumes), held.State, held.LastStartRow, held.Pending)
+			}
+		})
+	}
+}
+
+func lateA28HoldPreserved(claim supervise.Claim, source supervise.SuspendSource, starts int) bool {
+	return starts == 0 && claim.State == supervise.StateSuspended && claim.SuspendedBy == source &&
+		claim.LastStartRow == 0 && claim.Pending == nil
+}
+
+func lateA28CheckLaunchDelivery(launches []map[string]any, token claim.Token, deliveryID string) error {
+	if deliveryID == "" || len(launches) != 1 || launches[0]["claim"] != string(token) ||
+		launches[0]["keptDeliveryId"] != deliveryID {
+		return fmt.Errorf("launches = %v; want one worker launch for %s carrying kept delivery %q", launches, token, deliveryID)
+	}
+	return nil
+}
+
+func TestA28ExitWakeLaunchRetainsTheKeptRoleEventID(t *testing.T) {
+	const keptDeliveryID = "listener-kept-event-a28"
+	for _, id := range []string{"", keptDeliveryID} {
+		name := "same worker start without the kept event ID"
+		if id != "" {
+			name = "worker start carries the kept event ID"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newNewsReconcileRig(t)
+			var logs testlog.Buffer
+			r.sup.deps.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+			r.member(reconcileRoot, "", phase.Implementing)
+			token := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByExit, 0)
+			machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateSuspended, supervise.SuspendedByExit, 0)
+			start := record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleArchitect, Generation: 1,
+				WakeKind: pods.WakeRoleMessage, WakeDetail: string(token), ExitWake: true, KeptDeliveryID: id,
+				Task: workflow.WakeTask(pods.WakeRoleMessage, string(token), workflow.StoppedByExit)}
+			row := leasedOutboxRow(t, r.pool, r.records, mustOutboxRow(t, reconcileRoot, start, time.Now()))
+			if err := r.runner.execute(r.ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			machine.Wait()
+			if err := r.runner.execute(r.ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			machine.Wait()
+			launches := loggedMessages(t, logs.String(), "supervise: launched")
+			if len(resumesOf(r.rt, token)) != 1 || len(launches) != 1 || launches[0]["claim"] != string(token) {
+				t.Fatalf("want exactly one worker launch of %s: %v", token, launches)
+			}
+			if id == "" {
+				if got, present := launches[0]["keptDeliveryId"]; present {
+					t.Fatalf("control launch must omit the kept delivery ID, got %v", got)
+				}
+			}
+			if err := lateA28CheckLaunchDelivery(launches, token, keptDeliveryID); (err == nil) != (id != "") {
+				t.Fatalf("kept delivery check for %s: %v", name, err)
+			}
+		})
+	}
+}
+
+func TestA28TaskKeepMatchesTheArchitectStartAndBothHoldsBlockIt(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		source     supervise.SuspendSource
+		bypassKeep bool
+		bypassHold bool
+	}{
+		{"bypass kept task", supervise.SuspendedByExit, true, false},
+		{"kept task", supervise.SuspendedByExit, false, false},
+		{"bypass operator hold", supervise.SuspendedByOperator, false, true},
+		{"operator hold", supervise.SuspendedByOperator, false, false},
+		{"bypass controller hold", supervise.SuspendedByController, false, true},
+		{"controller hold", supervise.SuspendedByController, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newNewsReconcileRig(t)
+			var logs testlog.Buffer
+			r.sup.deps.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+			r.member(reconcileRoot, "", phase.Implementing)
+			seenByStart := tc.source
+			if tc.bypassHold {
+				seenByStart = supervise.SuspendedByExit
+			}
+			token := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateSuspended, seenByStart, 0)
+			machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateSuspended, seenByStart, 0)
+			const task = "Review the A28 fixture case: cobalt."
+			start := record.SuperviseRequest{
+				Op: "start", Tree: reconcileRoot, Role: claim.RoleArchitect, Generation: 1, Task: task,
+			}
+			if tc.bypassKeep {
+				start.ExitWake, start.WakeKind, start.WakeDetail = true, pods.WakeRoleMessage, string(token)
+			}
+			row := mustOutboxRow(t, reconcileRoot, start, time.Now())
+			if tc.bypassKeep {
+				if err := r.pool.QueryRow(r.ctx, "select nextval(pg_get_serial_sequence('outbox', 'id'))").Scan(&row.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				row = leasedOutboxRow(t, r.pool, r.records, row)
+			}
+			var kept bool
+			if err := r.pool.QueryRow(r.ctx, `select exists(select 1 from outbox where id=$1 and issue=$2
+				and kind=$3 and payload->>'task'=$4 and payload->>'role'='architect')`,
+				row.ID, reconcileRoot, string(record.OutboxKindSupervise), task).Scan(&kept); err != nil {
+				t.Fatal(err)
+			}
+			err := r.runner.execute(r.ctx, row)
+			machine.Wait()
+			claimAfter := machine.Claim()
+			starts := len(resumesOf(r.rt, token))
+			if tc.source != supervise.SuspendedByExit && !tc.bypassHold {
+				if !kept || err == nil || !lateA28HoldPreserved(claimAfter, tc.source, starts) {
+					t.Fatalf("held task %d: kept %t, err %v, starts %d, claim %+v", row.ID, kept, err, starts, claimAfter)
+				}
+				return
+			}
+			if err != nil || starts != 1 || claimAfter.LastStartRow != row.ID || claimAfter.Pending == nil ||
+				claimAfter.Pending.ID != fmt.Sprintf("outbox:%d", row.ID) || claimAfter.Pending.Task != task {
+				t.Fatalf("task %d did not produce its exact single architect start: err %v, starts %d, claim %+v", row.ID, err, starts, claimAfter)
+			}
+			if tc.bypassHold && lateA28HoldPreserved(claimAfter, tc.source, starts) {
+				t.Fatal("the hold-bypass control did not break the no-start assertion")
+			}
+			if kept == tc.bypassKeep {
+				t.Fatalf("the durable task read = %t during %s; the start alone cannot prove a keep", kept, tc.name)
+			}
+			if tc.bypassKeep {
+				launches := loggedMessages(t, logs.String(), "supervise: launched")
+				if len(launches) != 1 || launches[0]["claim"] != string(token) {
+					t.Fatalf("control must record exactly one real launch of %s: %v", token, launches)
+				}
+				if id, present := launches[0]["keptDeliveryId"]; present {
+					t.Fatalf("control launch must omit the kept delivery ID, got %v", id)
+				}
+				if err := lateA28CheckLaunchDelivery(launches, token, claimAfter.Pending.ID); err == nil {
+					t.Fatal("the launch reader accepted a worker start without the kept task's delivery ID")
+				}
+				return
+			}
+			if !tc.bypassHold {
+				if err := r.runner.execute(r.ctx, row); err != nil {
+					t.Fatalf("retry the kept task's start: %v", err)
+				}
+				machine.Wait()
+				if err := lateA28CheckLaunchDelivery(loggedMessages(t, logs.String(), "supervise: launched"), token, claimAfter.Pending.ID); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 	}

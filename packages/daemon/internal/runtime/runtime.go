@@ -147,6 +147,10 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+type LaunchOverlayReader interface {
+	LaunchOverlays(ctx context.Context, token claim.Token, role claim.Role, variants []Variant) ([]string, error)
+}
+
 type MemoryKillReportWaiter interface {
 	WaitMemoryKillReports()
 }

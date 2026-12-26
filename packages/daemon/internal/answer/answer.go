@@ -34,20 +34,23 @@ const (
 type Fault string
 
 const (
-	AnswerSeconds Fault = "answer_seconds"
-	ModelCalls    Fault = "model_calls"
-	Length        Fault = "length"
-	Malformed     Fault = "malformed"
-	NoReply       Fault = "no_reply"
-	ProviderError Fault = "provider_error"
-	NoProvider    Fault = "no_provider"
-	NoPrice       Fault = "no_price"
-	ToolList      Fault = "tool_list"
-	Unmetered     Fault = "unmetered"
-	OmpFailed     Fault = "omp_failed"
-	Lease         Fault = "lease"
-	Ended         Fault = "ended"
+	AnswerSeconds     Fault = "answer_seconds"
+	ModelCalls        Fault = "model_calls"
+	Length            Fault = "length"
+	Malformed         Fault = "malformed"
+	NoReply           Fault = "no_reply"
+	ProviderError     Fault = "provider_error"
+	NoProvider        Fault = "no_provider"
+	NoPrice           Fault = "no_price"
+	ToolList          Fault = "tool_list"
+	Unmetered         Fault = "unmetered"
+	OmpFailed         Fault = "omp_failed"
+	Lease             Fault = "lease"
+	Ended             Fault = "ended"
+	RunnerExitUnknown Fault = "runner_exit_unknown"
 )
+
+var ErrRunnerExitUnknown = errors.New("the answer runner did not prove its Oh My Pi child exited")
 
 type GH interface {
 	Run(ctx context.Context, call GHCall) ghtool.Result
@@ -77,6 +80,7 @@ type WebSearch interface {
 }
 
 type Agent struct {
+	Token   claim.Token
 	Role    claim.Role
 	Issue   string
 	Session string
@@ -191,7 +195,7 @@ func New(cfg Config) (*Engine, error) {
 		return nil, errors.New("answer: answers has no answer_seconds, model_calls or output_tokens bound")
 	}
 	e := &Engine{
-		omp: cfg.OMP, home: filepath.Join(cfg.Dir, "home"), work: filepath.Join(cfg.Dir, "work"), keyDir: filepath.Join(cfg.Dir, "keys-cwd"),
+		omp: cfg.OMP, home: filepath.Join(cfg.Dir, "home"), work: WorkDirectory(cfg.Dir), keyDir: filepath.Join(cfg.Dir, "keys-cwd"),
 		answers: cfg.Answers, environ: cfg.Environ, start: cfg.Start, log: cfg.Log, running: map[string]*answering{},
 	}
 	if e.log == nil {
@@ -213,6 +217,8 @@ func New(cfg Config) (*Engine, error) {
 	}
 	return e, nil
 }
+
+func WorkDirectory(dir string) string { return filepath.Join(dir, "work") }
 
 func (e *Engine) agentDir() string { return filepath.Join(e.home, ".omp", "agent") }
 
@@ -246,6 +252,9 @@ func (e *Engine) Answer(ctx context.Context, req Request) (Reply, error) {
 		attrs = append(attrs, "detail", reply.Detail)
 	}
 	log.Info("answers: answered", attrs...)
+	if reply.Fault == RunnerExitUnknown {
+		return reply, fmt.Errorf("%w: %s", ErrRunnerExitUnknown, reply.Detail)
+	}
 	return reply, nil
 }
 

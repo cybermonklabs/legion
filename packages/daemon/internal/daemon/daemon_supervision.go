@@ -42,6 +42,7 @@ type supervision struct {
 	tokens                  *api.BootTokens
 	claims                  []supervise.Claim
 	releaseStopped          *releaseStoppedClaims
+	answerGate              *answerGate
 	alerts                  *fleetalert.Writer
 	refreshGate             supervise.RefreshAdmitter
 	planRole                planRoleReader
@@ -169,6 +170,16 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		endDrain()
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
+	launches := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
+	gate := newAnswerGate(launches, func(token claim.Token) (supervise.ClaimView, bool) {
+		m, ok := sup.supervisedMachine(token)
+		if !ok {
+			return supervise.ClaimView{}, false
+		}
+		return m.View(), true
+	})
+	gate.exits = st
+	gate.remoteAnswers = cfg.Answers != nil && cfg.Answers.RunnerSocket != ""
 	var sessionStops sessionStopsInFlight
 	conns, specs := stagedSupervision(listener,
 		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
@@ -176,7 +187,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
 		Conns:                   conns,
-		Store:                   pruning(gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
+		Store:                   pruning(gate, runtime.SecretsDir(cfg.StateDir), log),
+		ClearRunnerExitFence:    gate.clearRunnerExitFence,
 		Specs:                   specs,
 		WorkerEvent:             p.workerEvent,
 		WorkerEventsWith:        p.workerEventsWith,
@@ -204,6 +216,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		TreeClosable:            p.treeClosable,
 		ClaimActivity:           st.ClaimActivity,
 		LaunchStarted:           p.launchStarted,
+		Registered:              p.registered,
 		SessionLost:             p.sessionLost,
 		SessionStoreFault:       p.sessionStoreFault,
 		ProviderErrorRunReached: p.providerErrorRunReached,
@@ -244,8 +257,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	recorder := registryRecorder(cfg, p, st, log)
 	restoreRegistry := func(ctx context.Context) {
-		// A session registered while the restore runs starts after this read, so no session the
-		// restore dates at the read can rank above it.
 		read := recorder
 		readAt := read.Now()
 		read.Now = func() time.Time { return readAt }
@@ -266,6 +277,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	if releaseStopped != nil {
 		releaseStopped.deliveryNow = p.releaseTiming.deliveryNow
 	}
+	supervisionOf.answerGate = gate
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
 	supervisionOf.planRole, supervisionOf.recorder, supervisionOf.restoreRegistry = planRole, recorder, restoreRegistry

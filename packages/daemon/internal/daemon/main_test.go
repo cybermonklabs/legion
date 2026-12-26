@@ -23,6 +23,9 @@ const daemonTestParallelism = 4
 var processDSN string
 
 func TestMain(m *testing.M) {
+	if os.Getenv(answerProcessVariable) != "" {
+		os.Exit(m.Run())
+	}
 	if err := flag.Set("test.parallel", strconv.Itoa(daemonTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)

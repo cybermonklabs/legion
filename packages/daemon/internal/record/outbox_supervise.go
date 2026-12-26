@@ -59,6 +59,7 @@ type SuperviseRequest struct {
 	WakeKind             string         `json:"wakeKind,omitempty"`
 	StartAt              *StartAt       `json:"startAt,omitempty"`
 	WakeDetail           string         `json:"wakeDetail,omitempty"`
+	KeptDeliveryID       string         `json:"keptDeliveryId,omitempty"`
 	ExitWake             bool           `json:"exitWake,omitempty"`
 	AfterSignOff         bool           `json:"afterSignOff,omitempty"`
 	FirstMessage         bool           `json:"firstMessage,omitempty"`

@@ -1171,6 +1171,11 @@ func withoutHeldPods(refusal PauseFailure) PauseFailure {
 	return refusal
 }
 
+func withoutQuestionsForController(state State) (State, bool) {
+	state.questionsForControllerHidden = true
+	return state, true
+}
+
 func withoutP0Start(state State) (State, bool) {
 	moved := state.Admission.P0Holders != nil || state.Admission.P0Bound != nil
 	state.Admission.P0Holders, state.Admission.P0Bound = nil, nil

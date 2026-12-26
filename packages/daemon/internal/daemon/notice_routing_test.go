@@ -739,6 +739,116 @@ func TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 	})
 }
 
+func TestA28NoticeKeepMatchesTheArchitectStartAndBothHoldsBlockIt(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		source     supervise.SuspendSource
+		bypassKeep bool
+		bypassHold bool
+	}{
+		{"bypass kept notice", supervise.SuspendedByExit, true, false},
+		{"kept notice", supervise.SuspendedByExit, false, false},
+		{"bypass operator hold", supervise.SuspendedByOperator, false, true},
+		{"operator hold", supervise.SuspendedByOperator, false, false},
+		{"bypass controller hold", supervise.SuspendedByController, false, true},
+		{"controller hold", supervise.SuspendedByController, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			noticeTree(t, pool, records, false)
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			var launchesLog testlog.Buffer
+			sup.deps.Log = slog.New(slog.NewJSONHandler(&launchesLog, nil))
+			seenByNotice := tc.source
+			if tc.bypassHold {
+				seenByNotice = supervise.SuspendedByExit
+			}
+			token := architectClaimSuspendedBy(t, sup, "LEGION-1", seenByNotice)
+			machine, ok := sup.Machine(token)
+			if !ok {
+				t.Fatalf("architect claim %s not found", token)
+			}
+			const reason = "A28 fixture notice: no pull request yet."
+			payload := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: reason}
+			publisher := &holderPublisher{}
+			publisher.setAbsent(architectTopic(t, "LEGION-1"))
+			now := time.Now()
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
+				supervisor: sup, project: "legion", now: func() time.Time { return now }}
+			var id int64
+			var key string
+			if tc.bypassKeep {
+				if err := pool.QueryRow(ctx, "select nextval(pg_get_serial_sequence('outbox', 'id'))").Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				key = record.OutboxPublishKey(id, now)
+				if _, _, err := runner.wakeForDelivery(ctx, token, "a notice of LEGION-2", 0); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				row := mustOutboxRow(t, "LEGION-2", payload, now)
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					id, err = records.EnqueueID(ctx, tx, row)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				key = rowKey(t, pool, id)
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			machine.Wait()
+			var kept bool
+			if err := pool.QueryRow(ctx, `select exists(select 1 from outbox where id=$1 and issue='LEGION-2'
+				and kind=$2 and payload->>'reason'=$3)`, id, string(record.OutboxKindNotice), reason).Scan(&kept); err != nil {
+				t.Fatal(err)
+			}
+			launches := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
+			if tc.source != supervise.SuspendedByExit && !tc.bypassHold {
+				held := machine.Claim()
+				if !kept || !lateA28HoldPreserved(held, tc.source, launches) {
+					t.Fatalf("held notice %d: kept %t, launches %d, claim %+v", id, kept, launches, held)
+				}
+				return
+			}
+			if launches != 1 || kept == tc.bypassKeep {
+				t.Fatalf("notice %d during %s: kept %t, starts %d; a start alone is not a kept receipt", id, tc.name, kept, launches)
+			}
+			if tc.bypassHold && lateA28HoldPreserved(machine.Claim(), tc.source, launches) {
+				t.Fatal("the hold-bypass control did not break the no-start assertion")
+			}
+			launchRows := loggedMessages(t, launchesLog.String(), "supervise: launched")
+			if len(launchRows) != 1 || launchRows[0]["claim"] != string(token) {
+				t.Fatalf("want exactly one worker launch of %s: %v", token, launchRows)
+			}
+			if tc.bypassKeep {
+				if got, present := launchRows[0]["keptDeliveryId"]; present {
+					t.Fatalf("control launch must omit the kept delivery ID, got %v", got)
+				}
+			}
+			if err := lateA28CheckLaunchDelivery(launchRows, token, key); (err == nil) == tc.bypassKeep {
+				t.Fatalf("kept notice %d: start correlation during %s = %v", id, tc.name, err)
+			}
+			if tc.bypassKeep || tc.bypassHold {
+				return
+			}
+			publisher.setAbsent()
+			now = now.Add(2 * time.Minute)
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			_, sent := publisher.snapshot()
+			if len(sent) != 1 || sent[0].key != key || sent[0].topic != architectTopic(t, "LEGION-1") ||
+				len(rt.CallsOf("Spawn"))+len(rt.CallsOf("Resume")) != 1 {
+				t.Fatalf("kept notice %d did not reach the woken architect once: %+v", id, sent)
+			}
+		})
+	}
+}
+
 func TestAHeldChildCloseHoldsTheArchitectsLaterNotices(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

@@ -352,7 +352,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	handler := trackTransactions(noteRequesters(mux))
 	return &http.Server{
 		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
-		Handler:           statingContract{handler: handler},
+		Handler:           statingContract{handler: handler, reviews: s},
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 }
@@ -361,6 +361,7 @@ const daemonContractHeader = dispatch.DaemonContractHeader
 
 type statingContract struct {
 	handler http.Handler
+	reviews *server
 }
 
 func (s statingContract) ServeHTTP(w http.ResponseWriter, r *http.Request) {

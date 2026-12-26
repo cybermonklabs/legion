@@ -138,6 +138,7 @@ func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
 var roleWaitKinds = []OutboxKind{
 	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval,
 	OutboxKindHookPrompt, OutboxKindPhaseEnded, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
+	OutboxKindAgentMessage,
 }
 
 func (k OutboxKind) WaitsForRole() bool {

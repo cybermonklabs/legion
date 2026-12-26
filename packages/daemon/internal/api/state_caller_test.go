@@ -585,7 +585,6 @@ func servedAt(t *testing.T, body []byte, contract int) []byte {
 	return encoded
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 	t.Parallel()
 	full := stateFrom(t, withGoldenProjectRelease(populatedState(t)), "192.0.2.1:41000", podClaims(supervise.PodUpdateContract-1))
@@ -893,6 +892,9 @@ func servedShape(want map[string]any, contract int) {
 			delete(admission, "flow")
 		}
 	}
+	if contract < entryNumber(questionsForControllerContract) {
+		delete(want, "questionsForController")
+	}
 	if contract < entryNumber(p0BoundContract) {
 		if admission, carries := want["admission"].(map[string]any); carries {
 			delete(admission, "p0Holders")
@@ -1077,7 +1079,6 @@ func TestTheStateRouteServesAPodItsPluginContractsStrandedClaims(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheStateServedToAPodAContractBehindLeavesTheNextCallersStateWhole(t *testing.T) {
 	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(supervise.PodUpdateContract-1))
@@ -1232,7 +1233,6 @@ func TestTheRepositoriesBlockIsNarrowedBelowItsContract(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheStateServedToAPodBeforeTheRepositoriesContractLeavesTheNextCallersStateWhole(t *testing.T) {
 	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(repositoriesLiveContract-1))

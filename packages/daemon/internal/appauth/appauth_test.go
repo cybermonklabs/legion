@@ -252,7 +252,7 @@ func TestAWalksBundlesAreSharedByAppAcrossIssuesAndRoles(t *testing.T) {
 	}
 	apps := RoleApps{Plan: plans}
 	var built []string
-	mint := mintAs(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, quietBundleLog())
+	mint := mintAs(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, quietBundleLog(), false)
 	bundles := memosOver(beforeEachBuild(mint, func(issue string, role claim.Role) {
 		built = append(built, issue+"/"+string(role))
 	}), apps)()
@@ -344,7 +344,7 @@ func TestAPlanVersionTakenDuringABuildLeavesTheAppItsAskRead(t *testing.T) {
 		return Planned{Defines: true, Type: plan.TypeTesting}, nil
 	}
 	apps := RoleApps{Plan: plans}
-	mint := mintAs(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, quietBundleLog())
+	mint := mintAs(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, quietBundleLog(), false)
 	var built []string
 	bundles := memosOver(beforeEachBuild(mint, func(issue string, role claim.Role) {
 		if issue == "LEGION-43" {
@@ -1724,6 +1724,73 @@ func TestTheKeyModeExchangeUsesTheInstallationsRepositories(t *testing.T) {
 			keys, _, _ := namedInExchange(t, texts[0])
 			if !slices.Equal(keys, []string{"permissions"}) {
 				t.Errorf("exchange fields = %q, want permissions alone", keys)
+			}
+		})
+	}
+}
+
+func TestAnswerWriteExchangeNamesAndVerifiesExactlyOneRepository(t *testing.T) {
+	now := time.Now()
+	repo := ghrepo.MustParse("acme/Widgets")
+	for _, tc := range []struct {
+		name, scope string
+		ok          bool
+	}{
+		{"exact", `"repository_selection":"selected","repositories":[{"name":"widgets","full_name":"Acme/widgets"}]`, true},
+		{"wide", `"repository_selection":"selected","repositories":[{"name":"Widgets","full_name":"acme/Widgets"},{"name":"secrets","full_name":"acme/secrets"}]`, false},
+		{"all", `"repository_selection":"all","repositories":[{"name":"Widgets","full_name":"acme/Widgets"}]`, false},
+		{"missing", `"repository_selection":"selected"`, false},
+		{"wrong-owner", `"repository_selection":"selected","repositories":[{"name":"Widgets","full_name":"other/Widgets"}]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			github := &keyModeGitHub{owners: []string{"acme"}, slug: "legion-implementer"}
+			github.answer = func(exchange int, body accessTokensBody) (int, string) {
+				held, _ := json.Marshal(body.Permissions)
+				if exchange == 3 && tc.ok {
+					return http.StatusCreated, fmt.Sprintf(`{"token":"test-lease-3","expires_at":%q,"permissions":%s,"repository_selection":"selected","repositories":[{"name":"secrets","full_name":"acme/secrets"}]}`,
+						now.Add(time.Hour).Format(time.RFC3339), held)
+				}
+				return http.StatusCreated, fmt.Sprintf(`{"token":%q,"expires_at":%q,"permissions":%s,%s}`,
+					fmt.Sprintf("test-lease-%d", exchange), now.Add(time.Hour).Format(time.RFC3339), held, tc.scope)
+			}
+			tokens := keyModeManager(t, github, &now, &stderr)
+			if _, err := tokens.Token(t.Context(), Implement, "acme"); err != nil {
+				t.Fatal(err)
+			}
+			if empty, err := tokens.RepositoryWriteToken(t.Context(), Implement, ghrepo.Repository{}); err == nil || empty.Token != "" {
+				t.Error("missing repository was accepted")
+			}
+			lease, err := tokens.RepositoryWriteToken(t.Context(), Implement, repo)
+			if tc.ok {
+				if err != nil || lease.Token != "test-lease-2" {
+					t.Errorf("scoped mint did not return the second lease: %v", err)
+				}
+				if cached, err := tokens.RepositoryWriteToken(t.Context(), Implement, ghrepo.MustParse("ACME/widgets")); err != nil || cached.Token != lease.Token {
+					t.Errorf("same repository did not reuse its scoped lease: %v", err)
+				}
+			} else if err == nil || lease.Token != "" {
+				t.Error("unattested repository scope was accepted")
+			}
+			if tc.ok {
+				other, err := tokens.RepositoryWriteToken(t.Context(), Implement, ghrepo.MustParse("acme/secrets"))
+				if err != nil || other.Token != "test-lease-3" {
+					t.Errorf("different repository of the same owner did not get a fresh lease: %v", err)
+				}
+			}
+			texts := github.exchangeTexts()
+			want := [][]string{nil, {"Widgets"}}
+			if tc.ok {
+				want = append(want, []string{"secrets"})
+			}
+			if len(texts) != len(want) {
+				t.Fatalf("%d exchanges, want %d", len(texts), len(want))
+			}
+			for i, text := range texts {
+				_, got, _ := namedInExchange(t, text)
+				if !slices.Equal(got, want[i]) {
+					t.Errorf("exchange %d repositories = %q, want %q", i+1, got, want[i])
+				}
 			}
 		})
 	}

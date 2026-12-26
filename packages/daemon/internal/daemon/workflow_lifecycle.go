@@ -19,24 +19,34 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc natsConnection) error {
+func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc natsConnection) (err error) {
 	conn, err := w.dial(cfg, nc, natsauth.ConnectionName("legion-daemon "+cfg.Project, cfg.Revision))
 	if err != nil {
 		return fmt.Errorf("connect Envoy NATS: %w", err)
 	}
 	w.conn.Store(conn)
+	var handoffs *intake.Handoffs
+	defer func() {
+		if err != nil {
+			conn.Close()
+			w.conn.Store(nil)
+			w.consumers.Close()
+			w.consumers = nil
+			handoffs.Close()
+		}
+	}()
+	natsFailure := func(err error) error {
+		conn.Close()
+		return natsauth.WithLastError(err, conn)
+	}
 	js, err := jetstream.New(conn)
 	if err != nil {
-		conn.Close()
-		w.conn.Store(nil)
-		return fmt.Errorf("open Envoy JetStream: %w", natsauth.WithLastError(err, conn))
+		return fmt.Errorf("open Envoy JetStream: %w", natsFailure(err))
 	}
 	w.log.Info("legion workflow boot stage", "stage", "intake")
 	logIntakeHandlerLimit(ctx, w.log, cfg)
 	heard, err := w.heardAtBoot(ctx)
 	if err != nil {
-		conn.Close()
-		w.conn.Store(nil)
 		return err
 	}
 
@@ -74,19 +84,24 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	}
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {
-		conn.Close()
-		w.conn.Store(nil)
-		return natsauth.WithLastError(err, conn)
+		return natsFailure(err)
+	}
+	if w.answers != nil {
+		handoffs, err = intake.OpenHandoffs(ctx, js, w.pool, spec)
+		if err != nil {
+			return natsFailure(err)
+		}
 	}
 
 	if err := w.loadLinksAtBoot(ctx); err != nil {
-		conn.Close()
-		w.conn.Store(nil)
 		return err
 	}
 	if servesNone {
 		w.log.Info("workflow: no live record of the project names a repository, so the daemon serves no repository until an issue names one",
 			"project", cfg.Project)
+	}
+	if w.answers != nil {
+		w.answers.handoffs = handoffs
 	}
 	w.bootID = fmt.Sprintf("%d", time.Now().UnixNano())
 	return nil
@@ -167,6 +182,11 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		w.outbox.Run(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
+	if w.answers != nil {
+		group.Go(func() error {
+			return w.answers.run(running, func(err error) error { return natsauth.WithLastError(err, w.conn.Load()) })
+		})
+	}
 	if w.startFailures != nil {
 		group.Go(func() error {
 			w.startFailures.run(pg.Worker(running, pg.ClassSupervise))
@@ -330,6 +350,9 @@ func (w *workflowRuntime) closeNATS() {
 	w.consumers.Close()
 	if conn := w.conn.Load(); conn != nil {
 		conn.Close()
+	}
+	if w.answers != nil {
+		w.answers.handoffs.Close()
 	}
 }
 

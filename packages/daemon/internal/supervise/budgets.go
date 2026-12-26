@@ -319,6 +319,22 @@ func (m *Machine) ForgetLaunchFailures(ctx context.Context, by string) error {
 	return m.persist(ctx)
 }
 
+func (m *Machine) ClearRunnerExitForControllerRetry(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "ClearRunnerExitForControllerRetry"
+	if err := m.ctx.Err(); err != nil {
+		return err
+	}
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if clear := m.deps.ClearRunnerExitFence; clear != nil && FailedOrRetired(m.claim.State) {
+		return clear(ctx, m.claim.Token)
+	}
+	return nil
+}
+
 func (m *Machine) launchBudgetSpent() bool {
 	return m.launchBudgetSpentAt(m.claim.Budgets.LaunchFailures)
 }

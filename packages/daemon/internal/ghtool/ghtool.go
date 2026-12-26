@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -57,6 +58,7 @@ type Host struct {
 	Legion                  string
 	StateDir                string
 	Credential              appauth.RoleCredential
+	WriteCredential         func(context.Context, appauth.AppRole, ghrepo.Repository) (appauth.Lease, error)
 	Calls                   Recorder
 	Log                     *slog.Logger
 	Now                     func() time.Time
@@ -64,6 +66,9 @@ type Host struct {
 	LeakCheckManifestSHA256 string
 	PrivateNameRules        string
 	Environ                 []string
+
+	SubmitApproval func(context.Context, Agent, string, int, string) (int64, error)
+	LookupApproval func(context.Context, Agent, string, int, string, time.Time) (int64, error)
 }
 
 type Answer struct {
@@ -73,7 +78,7 @@ type Answer struct {
 	question                              string
 	dir                                   string
 	owners                                string
-	defaultDir                            string
+	defaultDir, writeDir                  string
 	home, config, cache, data, state, cwd string
 	copies                                string
 	rules                                 string
@@ -105,6 +110,7 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 	}
 	a := &Answer{host: host, agent: agent, question: question, dir: dir, usage: agent.Usage().String(), helps: map[string]string{}}
 	a.owners = filepath.Join(a.dir, "owners")
+	a.writeDir = filepath.Join(a.dir, "write")
 	a.home, a.cwd = filepath.Join(a.dir, "home"), filepath.Join(a.dir, "work")
 	a.config, a.cache = filepath.Join(a.dir, "xdg", "config"), filepath.Join(a.dir, "xdg", "cache")
 	a.data, a.state = filepath.Join(a.dir, "xdg", "data"), filepath.Join(a.dir, "xdg", "state")
@@ -219,6 +225,13 @@ func Run(ctx context.Context, call Call) Result {
 	if why := refusal(argv, words, a.usage); why != "" {
 		return a.refuse(ctx, call, argv, started, why)
 	}
+	var stoppedApproval bool
+	if a.host.SubmitApproval != nil {
+		_, stoppedApproval, err = stoppedApprovalArgs(argv, words)
+		if err != nil {
+			return a.refuse(ctx, call, argv, started, err.Error())
+		}
+	}
 	pr, review, why := reviewOf(argv, words, a.agent.Head)
 	if why != "" {
 		return a.refuse(ctx, call, argv, started, why)
@@ -227,7 +240,13 @@ func Run(ctx context.Context, call Call) Result {
 	if review {
 		head = a.agent.Head
 	}
-	run, why := withFooter(argv, words, footer(a.agent, a.question, call.Seq, head))
+	var foot string
+	if stoppedApproval {
+		foot = footer(Agent{Session: a.agent.Session}, "", 0, head)
+	} else {
+		foot = footer(a.agent, a.question, call.Seq, head)
+	}
+	run, why := withFooter(argv, words, foot)
 	if why != "" {
 		return a.refuse(ctx, call, argv, started, why)
 	}
@@ -242,7 +261,8 @@ func Run(ctx context.Context, call Call) Result {
 			return a.refuse(ctx, call, run, started, why)
 		}
 	}
-	target, owner, dir, err := a.route(ctx, argv)
+	_, _, writing := writeCommand(run)
+	target, owner, dir, err := a.routeCall(ctx, argv, writing)
 	if err != nil {
 		return a.refuse(ctx, call, run, started, err.Error())
 	}
@@ -255,12 +275,60 @@ func Run(ctx context.Context, call Call) Result {
 	if err := a.leakGuard(ctx, check, bytecodeEnv, run, target, dir); err != nil {
 		return a.guardRefusal(ctx, call, run, started, targetRepo(target), err)
 	}
+	var approvalNumber int
+	var approvalBody string
+	if stoppedApproval {
+		parsed, err := parseArgs(run, reviewSpec, "pr review")
+		if err != nil {
+			return a.refuse(ctx, call, run, started, err.Error())
+		}
+		number, err := strconv.Atoi(pr.number)
+		if err != nil || number <= 0 || number != a.agent.PullRequest ||
+			len(parsed.positionals) != 3 || !strings.EqualFold(pr.repo, targetRepo(target)) {
+			return a.refuse(ctx, call, run, started, "the approval must name exactly the pull request of the stopped agent's issue")
+		}
+		if a.app != appauth.Review {
+			return a.refuse(ctx, call, run, started, "only a stopped reviewer acting as the review App can submit a recorded approval")
+		}
+		bodies := parsed.given("body")
+		approvalNumber, approvalBody = number, bodies[len(bodies)-1].value
+	}
+	if approvalNumber == 0 && writing && !target.PrintsOnly {
+		if a.host.WriteCredential == nil {
+			return a.refuse(ctx, call, run, started, "no repository-scoped GitHub write credential is configured")
+		}
+		lease, err := a.host.WriteCredential(ctx, a.app, a.agent.Repository)
+		if err != nil {
+			return a.refuse(ctx, call, run, started, fmt.Sprintf("get the claim's repository-scoped GitHub write credential: %v", err))
+		}
+		if lease.Token == "" {
+			return a.refuse(ctx, call, run, started, "the claim's repository-scoped GitHub write credential is empty")
+		}
+		dir = a.writeDir
+		if _, err := ghconfig.Write(dir, ghconfig.Render(lease.Token, string(a.app), lease.ExpiresAt), paneuser.Modes{}); err != nil {
+			return a.refuse(ctx, call, run, started, fmt.Sprintf("write the claim's repository-scoped GitHub credential: %v", err))
+		}
+	}
 	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call.Seq, run, owner, started)); err != nil {
 		result := Result{Output: fmt.Sprintf("%sthe call could not be recorded, so it did not run: %v", store.RefusedPrefix, err), Exit: -1}
 		a.log(call.Seq, run, owner, result)
 		return result
 	}
-	result := a.runGH(ctx, run, dir, call.Bounds)
+	var result Result
+	if approvalNumber != 0 {
+		id, err := a.host.SubmitApproval(ctx, a.agent, pr.repo, approvalNumber, approvalBody)
+		out := NewCappedOutput(call.Bounds.GHOutputChars)
+		result.Ran = true
+		if err != nil {
+			result.Exit = 1
+			_, _ = fmt.Fprintf(out, "could not submit the approval: %v\n", err)
+		} else {
+			_, _ = fmt.Fprintf(out, "Submitted approval as review %d.\n", id)
+		}
+		result.Output = out.String()
+	} else {
+		result = a.runGH(ctx, run, dir, call.Bounds)
+	}
 	if result.Ran && result.Exit != 0 && strings.Contains(result.Output, noRepository) {
 		result.Output += "\n" + a.usage
 	}
@@ -285,7 +353,7 @@ func (a *Answer) headRefusal(ctx context.Context, pr pullRequest, limit int) str
 		return fmt.Sprintf("the gh tool reads the head of the pull request a review is on before it submits the review, and gh answered no head for %s#%s", pr.repo, pr.number)
 	case current != a.agent.Head:
 		return fmt.Sprintf("%s#%s stands at %s now, and the head your recorded round read is %s: you have not read the new head, "+
-			"so no review is submitted from here (a review decides a round only when its footer names the pull request's current head, and the head it names is the one you read). "+
+			"so no review is submitted from here. "+
 			"The round waits for the reviewer itself to read and review %s; answer with that.", pr.repo, pr.number, current, a.agent.Head, current)
 	}
 	return ""

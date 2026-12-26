@@ -393,6 +393,7 @@ func (c Claim) RuleHoldError() error {
 
 type ClaimView struct {
 	Claim
+	Decisions   uint64
 	Stopping    bool
 	OwedStops   []PauseStop
 	WakeWaiting *WakeWaiting
@@ -465,18 +466,21 @@ type Timeouts struct {
 const PendingTaskHold = "the claim's pending task"
 
 type Deps struct {
-	Runtime                 runtime.Runtime
-	Conns                   runtime.Conns
-	Store                   Store
-	Specs                   Specs
-	Clock                   Clock
-	Log                     *slog.Logger
-	Limits                  Limits
-	Timeouts                Timeouts
-	WorkerEvent             func(context.Context, workerevent.Event) error
-	WorkerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
-	WorkerPrompt            func(context.Context, workerevent.Event, Delivery, string) error
-	WorkerRelease           string
+	Runtime          runtime.Runtime
+	Conns            runtime.Conns
+	Store            Store
+	Specs            Specs
+	Clock            Clock
+	Log              *slog.Logger
+	Limits           Limits
+	Timeouts         Timeouts
+	WorkerEvent      func(context.Context, workerevent.Event) error
+	WorkerEventsWith func(context.Context, []workerevent.Event, func(context.Context) error) error
+	WorkerPrompt     func(context.Context, workerevent.Event, Delivery, string) error
+	WorkerRelease    string
+
+	ClearRunnerExitFence func(context.Context, claim.Token) error
+
 	ControllerSessionMaxAge time.Duration
 	WakePace                WakePace
 	RefreshGate             RefreshAdmitter
@@ -725,13 +729,16 @@ type Machine struct {
 	goroutines            int
 	idle                  *sync.Cond
 	registrationEvents    atomic.Int64
-	view                  atomic.Pointer[publishedView]
-	stopping              bool
-	decidingMu            sync.Mutex
-	deciding              Event
-	section               string
-	launchWritten         chan struct{}
-	answering             *answering
+	view                  struct {
+		atomic.Pointer[publishedView]
+		decisions uint64
+	}
+	stopping      bool
+	decidingMu    sync.Mutex
+	deciding      Event
+	section       string
+	launchWritten chan struct{}
+	answering     *answering
 }
 
 type answering struct {
@@ -1474,7 +1481,7 @@ func StoredClaim(c Claim) Claim {
 }
 
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Decisions: m.view.decisions, Stopping: m.stopping},
 		bootRelaunchOwed: m.bootRelaunchOwed}
 	if owed := m.owedStops(); len(owed) > 0 {
 		view.OwedStops = slices.Clone(owed)
@@ -1532,6 +1539,7 @@ func (m *Machine) unlock() {
 	m.endPodLoad()
 	m.endLoggedWake()
 	m.tellWakeQueue()
+	m.view.decisions++
 	if m.rereadOwed == "" {
 		m.publish()
 	}
@@ -2063,6 +2071,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.previous = nil
 			m.stopUnconfirmed = false
 			m.credentialSince = time.Time{}
+			keptDeliveryID := m.claim.Start.KeptDeliveryID
 			m.claim.Locator, m.claim.Start = &loc, StartWork{}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
 			profile := m.launchProfiles.Load()
@@ -2070,7 +2079,11 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.claim.SessionRun.Backend, m.claim.SessionRun.Role = profile.backend, m.claim.Role
 			m.leftPodRoundAt(loc)
 			m.armBoot()
-			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
+			log := m.log
+			if keptDeliveryID != "" {
+				log = log.With("keptDeliveryId", keptDeliveryID)
+			}
+			log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
 				"resumed", way != wayNone, "resumedBy", string(way))
 			m.podStarted(hold, loc)
 			recorded := false

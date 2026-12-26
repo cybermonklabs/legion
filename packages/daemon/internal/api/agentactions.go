@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -46,13 +47,14 @@ var (
 		did:         "suspended",
 	}
 	resumeOp = agentAction{
-		name:           "a resume",
-		invalidRole:    "the controller does not resume its own agent",
-		request:        "resume",
-		did:            "resumed",
-		refusesATurn:   true,
-		startsTheAgent: true,
-		reaches:        "A resume reaches a suspended agent: the controller's every one but one the operator's own suspension holds",
+		name:                "a resume",
+		invalidRole:         "the controller does not resume its own agent",
+		request:             "resume",
+		did:                 "resumed",
+		refusesATurn:        true,
+		startsTheAgent:      true,
+		runnerExitClearance: true,
+		reaches:             "A resume reaches a suspended agent: the controller's every one but one the operator's own suspension holds",
 	}
 )
 
@@ -81,10 +83,11 @@ func (s *server) suspendAgent(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) resumeAgent(w http.ResponseWriter, r *http.Request) {
 	s.agentEventAction(w, r, resumeOp, func(w http.ResponseWriter, r *http.Request, target claimTarget) (supervise.Event, bool) {
-		if s.releaseRefused(w, r, "resume") || s.refusedWhilePaused(w, r, "resume", target.machine.View().Claim) {
+		if s.releaseRefused(w, r, "resume") || !target.runnerClearanceOnly && s.refusedWhilePaused(w, r, "resume", target.machine.View().Claim) {
 			return nil, false
 		}
-		return supervise.RequestResume{Claim: target.token, By: target.by}, true
+		return supervise.RequestResume{Claim: target.token, By: target.by, ConfirmRunnerExitOverride: true,
+			RunnerExitClearanceOnly: target.runnerClearanceOnly}, true
 	})
 }
 
@@ -94,12 +97,22 @@ func (s *server) retryAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer target.release()
-	if s.releaseRefused(w, r, "retry") || s.refusedWhilePaused(w, r, "retry", target.machine.View().Claim) {
+	view := target.machine.View().Claim
+	if s.releaseRefused(w, r, "retry") || s.refusedWhilePaused(w, r, "retry", view) {
 		return
 	}
-	if target.machine.View().State == supervise.StateWorking {
+	if view.State == supervise.StateWorking {
 		s.refuseClaimInATurn(w, r, target.token, retryOp)
 		return
+	}
+	if supervise.FailedOrRetired(view.State) {
+		ctx, decided := s.decision(r, target.token)
+		err := target.machine.ClearRunnerExitForControllerRetry(pg.Worker(ctx, pg.ClassAPI))
+		decided()
+		if err != nil {
+			s.operationFailure(w, r, target.by, "retry", target.token, err)
+			return
+		}
 	}
 	status, notRestarted, _, ok := s.retryStart(w, r, target.machine, target.token, false, "", target.by)
 	if !ok {

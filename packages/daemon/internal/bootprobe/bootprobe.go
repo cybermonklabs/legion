@@ -175,6 +175,7 @@ func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities,
 
 type ImageReport struct {
 	ModelFallback  string
+	OmpVersion     string
 	CapacityWaits  int
 	CapacityReason string
 }

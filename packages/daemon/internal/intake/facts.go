@@ -1584,14 +1584,14 @@ type RetroBoundEnded struct {
 func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
 
 type ListenerWake struct {
-	Kind    string
-	Role    string
-	Session string
-	Topic   string
-	At      time.Time
-	Kept    bool
-
-	Report string
+	Kind           string
+	Role           string
+	Session        string
+	Topic          string
+	At             time.Time
+	Kept           bool
+	KeptDeliveryID string
+	Report         string
 }
 
 func (ListenerWake) namedIssue() (string, bool) { return "", false }

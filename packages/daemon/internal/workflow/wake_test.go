@@ -1417,6 +1417,62 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 	})
 }
 
+func TestA28RoleMessageIndependentOperatorAndControllerBypassesQueueAStart(t *testing.T) {
+	for _, source := range []supervise.SuspendSource{supervise.SuspendedByOperator, supervise.SuspendedByController} {
+		t.Run(string(source), func(t *testing.T) {
+			rig := newWakeRig(t)
+			claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(source))
+			token := wakeToken(t, claim.RoleArchitect)
+			report := intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt,
+				Report: "a28-held-message-" + string(source), Kept: true}
+			rig.apply(report.Report, report)
+			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+				t.Fatalf("held input %s unexpectedly queued %v", report.Report, starts)
+			}
+			if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				held, found, err := rig.engine.cfg.Pods.ClaimByToken(ctx, tx, string(token))
+				if err != nil || !found || held.SuspendedBy != source {
+					return fmt.Errorf("read original held claim: %+v, %t, %v", held, found, err)
+				}
+				return rig.engine.listenerWakeExited(ctx, tx, held, pods.WakeRoleMessage, report.Role, report.Kind, report.KeptDeliveryID)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			exitWakeStart(t, rig.pool, pods.WakeRoleMessage)
+		})
+	}
+}
+
+func TestA28KeptRoleReportCarriesTheExactDeliveryIntoOneStart(t *testing.T) {
+	const delivery = "kept-event-a28"
+	for _, reported := range []string{"", delivery} {
+		name := "kept delivery ID"
+		if reported == "" {
+			name = "start without the kept ID"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := newWakeRig(t)
+			claimSuspendedBy(t, rig.pool, claim.RoleArchitect, string(supervise.SuspendedByExit))
+			role := string(wakeToken(t, claim.RoleArchitect))
+			report := intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: role, At: wakeAt,
+				Kept: true, KeptDeliveryID: reported, Report: "distinct-wake-report-id"}
+			rig.apply(report.Report, report)
+			report.Report = "duplicate-notification-for-the-same-kept-event"
+			rig.apply(report.Report, report)
+			start := exitWakeStart(t, rig.pool, pods.WakeRoleMessage)
+			if start.WakeDetail != role {
+				t.Fatalf("start changed its wake task's recipient: %+v", start)
+			}
+			if start.KeptDeliveryID != reported {
+				t.Fatalf("start kept delivery ID = %q, want %q", start.KeptDeliveryID, reported)
+			}
+			if matches := start.KeptDeliveryID == delivery; matches != (reported != "") {
+				t.Fatalf("start correlation read = %t for %s, start = %+v", matches, name, start)
+			}
+		})
+	}
+}
+
 func TestTheWakeTaskOfARoleItsOwnExitStoppedSaysTheExit(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeChecks, pods.WakeBackstop} {

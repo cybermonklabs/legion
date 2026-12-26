@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -260,6 +261,17 @@ func (m *Manager) ReadToken(ctx context.Context, role AppRole, owner string) (Le
 	return m.lease(ctx, mintRequest{role: role, owner: owner, read: true, permissions: readPermissions})
 }
 
+type RepositoryWriteTokens interface {
+	RepositoryWriteToken(context.Context, AppRole, ghrepo.Repository) (Lease, error)
+}
+
+func (m *Manager) RepositoryWriteToken(ctx context.Context, role AppRole, repo ghrepo.Repository) (Lease, error) {
+	if repo.IsZero() {
+		return Lease{}, errors.New("a repository-scoped GitHub write token requires the claim's repository")
+	}
+	return m.lease(ctx, mintRequest{role: role, owner: repo.Owner(), permissions: writePermissions[role], repository: repo})
+}
+
 type Forgetter interface {
 	Forget(role AppRole, owner string)
 }
@@ -298,10 +310,11 @@ func (m *Manager) forgetNarrowingRefusal(role AppRole, owner string) {
 }
 
 type scope struct {
-	read      bool
-	role      AppRole
-	owner     string
-	leaseRole string
+	read       bool
+	role       AppRole
+	owner      string
+	leaseRole  string
+	repository string
 }
 
 func leaseScope(read bool, role AppRole, owner string) scope {
@@ -314,11 +327,13 @@ type mintRequest struct {
 	read        bool
 	permissions map[string]string
 	leaseRole   string
+	repository  ghrepo.Repository
 }
 
 func (r mintRequest) scope() scope {
 	key := leaseScope(r.read, r.role, r.owner)
 	key.leaseRole = r.leaseRole
+	key.repository = strings.ToLower(r.repository.Name())
 	return key
 }
 
@@ -408,6 +423,9 @@ func (m *Manager) mint(ctx context.Context, request mintRequest) (Lease, error) 
 		return Lease{}, err
 	}
 	if app.TokenCommand != "" {
+		if !request.repository.IsZero() {
+			return Lease{}, fmt.Errorf("%s cannot attest a repository-scoped GitHub write credential", m.tokenCommandField(request.role))
+		}
 		return m.mintFromCommand(ctx, app, request)
 	}
 	installation, err := m.installation(ctx, request.role, app, request.owner)
@@ -570,6 +588,24 @@ func (m *Manager) BootInstalledOwners(ctx context.Context, role AppRole) ([]stri
 		return nil, err
 	}
 	return m.holdInstallations(role, standing(listed.Installations)), nil
+}
+
+func (m *Manager) readBundleOwners(ctx context.Context, role AppRole) ([]string, error) {
+	role = m.entryRole(role)
+	app, err := m.app(role)
+	if err != nil {
+		return nil, err
+	}
+	if app.TokenCommand == "" {
+		return m.InstalledOwners(ctx, role)
+	}
+	bounded, cancel := context.WithTimeout(ctx, installationReadLimit)
+	defer cancel()
+	released, err := m.runTokenCommand(bounded, app, mintRequest{role: role, read: true})
+	if err != nil {
+		return nil, err
+	}
+	return slices.Sorted(maps.Keys(released)), nil
 }
 
 const installationReadLimit = time.Minute

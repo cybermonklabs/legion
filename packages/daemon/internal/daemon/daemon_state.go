@@ -315,6 +315,10 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		}
 		state.ProjectRelease = &view
 	}
+	state.QuestionsForController, err = questionsForController(ctx, tx, s.store, s.projectToken, now)
+	if err != nil {
+		return api.State{}, nil, err
+	}
 	return state, claims, nil
 }
 

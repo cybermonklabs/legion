@@ -86,7 +86,6 @@ func storeOpenLongest(retry bootprobe.Retry, attempt time.Duration) time.Duratio
 	return longest
 }
 
-// paneLegion is the installed legion that the tmux runtime, launchers, and pane-user probes use.
 func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release, paneLegion string) error {
 	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release, paneLegion: paneLegion})
 }
@@ -154,6 +153,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	plan.listener = settled.listener
+	plan.answerDelegations = settled.answers
 
 	if plan.clusterCheck != nil {
 		check, cancelCheck := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), cmp.Or(o.clusterCheckBound, programbound.Of(&bootTimeout)))
@@ -406,6 +406,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
 	}
+	var history *conversationHistory
+	plan.registered = func(ctx context.Context, c supervise.Claim) {
+		history.recorder.Registered(ctx, c)
+	}
 	s, err := openSupervision(boot, cfg, log, plan, st, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
 	if err != nil {
 		listener.Close()
@@ -443,6 +447,47 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		boot, cancelAfterModelFallback = bootBudget(ctx)
 		defer cancelAfterModelFallback()
 	}
+	stopProxy := func() {}
+	if workflow != nil {
+		lookup := environLookup(environ)
+		getenv := o.getenv
+		if getenv == nil {
+			getenv = func(key string) string {
+				value, _ := lookup(key)
+				return value
+			}
+		}
+		workflow.checkAnswersHost(ctx, cfg, getenv, lookup, s.imageReport, o.answerLaunch)
+		if workflow.answers != nil {
+			var err error
+			cfg, plan.answers.backfillDSN, plan.answers.sessionTableURL, stopProxy, err = answerConversationStore(ctx, cfg, plan.answers.backfillDSN, o.startConversationProxy)
+			if err != nil {
+				s.stop()
+				listener.Close()
+				workflow.stop()
+				st.Close()
+				return err
+			}
+		}
+	} else if cfg.Answers != nil {
+		status := CheckAnswerStatus(ctx, cfg, environLookup(environ))
+		status.logMemory(log)
+		status.logTools(log)
+		why := status.releaseErr
+		if why == nil {
+			why = errors.New("the daemon has no configured workflow for the answer loop")
+		}
+		status.logOff(log, why)
+		var cancelAfterAnswerProbe context.CancelFunc
+		boot, cancelAfterAnswerProbe = bootBudget(ctx)
+		defer cancelAfterAnswerProbe()
+	}
+	defer stopProxy()
+	history = newConversationHistory(cfg, plan, st, environ, workflow != nil && workflow.answers != nil, log)
+	conversing, stopConversations := context.WithCancel(ctx)
+	defer stopConversations()
+	defer context.AfterFunc(s.stopping, stopConversations)()
+	stopAnswers := func() {}
 	s.reportCapabilities()
 	if workflow != nil {
 		workflow.admission.ReportCapabilities(s.reportCapabilities)
@@ -522,6 +567,18 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
 		workflow.attach(s)
+		stopAnswers, err = workflow.attachAnswers(conversing, cfg, plan, s, st, environ)
+		if err != nil {
+			workflow.stopGatewayClassMarks()
+			s.stop()
+			listener.Close()
+			workflow.stop()
+			st.Close()
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
@@ -546,6 +603,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if wakePacer != nil {
 		wakePacer.SetBoot(bootID)
 	}
+	stopHistory := history.start(conversing)
+	conversationsStopped := make(chan struct{})
+	go func() {
+		defer close(conversationsStopped)
+		<-conversing.Done()
+		stopAnswers()
+		stopHistory()
+	}()
 	starting, endStarting := context.WithCancel(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot))
 	defer endStarting()
 	halting := context.AfterFunc(ctx, func() {
@@ -605,6 +670,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			listener.Close()
 		}
 		workflow.stopGatewayClassMarks()
+		<-conversationsStopped
 		s.stop()
 		workflow.stop()
 		lived <- err

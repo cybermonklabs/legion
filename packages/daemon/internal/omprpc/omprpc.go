@@ -49,6 +49,7 @@ type Spec struct {
 	Start procgroup.Starter
 	Grace time.Duration
 	Log   *slog.Logger
+	RelayContext context.Context
 }
 
 type Client struct {
@@ -128,6 +129,13 @@ func Start(spec Spec) (*Client, error) {
 		return nil, fmt.Errorf("omprpc: start %s: %w", spec.Path, err)
 	}
 	c.cmd, c.stdin, c.stdout = cmd, stdin, stdout
+	if pipe, ok := stdin.(*os.File); ok && spec.RelayContext != nil {
+		stop := context.AfterFunc(spec.RelayContext, func() {
+			_ = pipe.SetWriteDeadline(time.Now().Add(abortWait))
+		})
+		localDone := done
+		done = func() { stop(); localDone() }
+	}
 	go c.read()
 	go c.pump()
 	go c.wait(done)
@@ -258,22 +266,32 @@ func (c *Client) SessionHeld() bool {
 func (c *Client) Pid() int { return c.cmd.Process.Pid }
 
 func (c *Client) Close() {
+	c.closeWithin(context.Background(), false, false)
+}
+
+func (c *Client) CloseRelay(ctx context.Context, canceled bool) {
+	c.closeWithin(ctx, true, canceled)
+}
+
+func (c *Client) closeWithin(ctx context.Context, relay, canceled bool) {
 	c.closeOnce.Do(func() {
-		c.end()
+		c.end(ctx, relay, canceled)
 		<-c.exited
 		close(c.closed)
 	})
 }
 
-func (c *Client) end() {
+func (c *Client) end(ctx context.Context, relay, canceled bool) {
 	grace := c.grace
 	select {
 	case <-c.exited:
+		_ = c.stdin.Close()
+		return
 	default:
 		select {
 		case <-c.ready:
-			if !c.aborted.Load() {
-				ctx, cancel := context.WithTimeout(context.Background(), abortWait)
+			if !relay && !c.aborted.Load() {
+				ctx, cancel := context.WithTimeout(ctx, abortWait)
 				if err := c.Abort(ctx); err != nil && !errors.Is(err, ErrExited) {
 					c.log.Debug("omprpc: abort before close", "pid", c.Pid(), "err", err)
 				}
@@ -284,14 +302,24 @@ func (c *Client) end() {
 		}
 	}
 	_ = c.stdin.Close()
-	if grace > 0 {
+	if grace > 0 && !canceled {
 		select {
 		case <-c.exited:
 			return
 		case <-time.After(grace):
+		case <-ctx.Done():
 		}
 	}
 	c.signal(syscall.SIGTERM)
+	if relay {
+		select {
+		case <-c.exited:
+			return
+		case <-ctx.Done():
+		}
+		c.signal(syscall.SIGKILL)
+		return
+	}
 	select {
 	case <-c.exited:
 		return

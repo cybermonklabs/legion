@@ -25,6 +25,8 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		clicmd.Group(&cobra.Command{Use: "config", Short: "read legion.yaml: check it as a start would, or print its key table"},
 			newConfigReferenceCommand(stdout, own),
 		),
+		newAnswerRunnerCommand(own),
+		newAnswerRelayCommand(stdout, stderr),
 		newStopCommand(stdout, own),
 		newStateCommand(stdout, own),
 		newRankReadersCommand(stdout),

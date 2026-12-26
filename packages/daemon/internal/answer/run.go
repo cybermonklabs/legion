@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/answerrunner"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -28,11 +31,12 @@ type run struct {
 	req Request
 	log *slog.Logger
 
-	client   *omprpc.Client
-	work     string
-	ready    bool
-	promptID string
-	model    string
+	client     *omprpc.Client
+	runnerExit *answerrunner.ExitWatch
+	work       string
+	ready      bool
+	promptID   string
+	model      string
 
 	calls        int
 	lastCall     bool
@@ -103,8 +107,10 @@ func (r *run) answer(parent context.Context) Reply {
 	r.toolCtx, toolCancel = context.WithCancel(parent)
 	defer toolCancel()
 	end := r.converse(ctx, parent)
-	r.stop()
-	if end.fault != Ended && end.fault != Lease && r.client != nil && r.client.SessionHeld() {
+	if err := r.stop(parent); err != nil {
+		end = faulted(RunnerExitUnknown, "%v", err)
+	}
+	if end.fault != Ended && end.fault != Lease && end.fault != RunnerExitUnknown && r.client != nil && r.client.SessionHeld() {
 		end = faulted(Lease, "Oh My Pi stopped during the answer, since another process writes session %s: %s", r.req.Agent.Session, strings.TrimSpace(r.client.Stderr()))
 	}
 	if end.form != nil && r.unpriced.fault != "" {
@@ -113,7 +119,7 @@ func (r *run) answer(parent context.Context) Reply {
 	if end.form != nil && r.judgeFault.fault != "" {
 		end = r.judgeFault
 	}
-	if r.work != "" {
+	if r.work != "" && end.fault != RunnerExitUnknown {
 		_ = os.RemoveAll(r.work)
 		_ = os.Remove(settingsFile(r.work))
 	}
@@ -132,6 +138,58 @@ func (r *run) answer(parent context.Context) Reply {
 	return reply
 }
 
+func (r *run) startAnswerChild(cmd *exec.Cmd) (func(), error) {
+	if r.e.answers.RunnerSocket != "" {
+		watch, writer, err := answerrunner.WatchExit(cmd)
+		if err != nil {
+			return nil, err
+		}
+		defer writer.Close()
+		done, err := r.e.start(cmd)
+		if err != nil {
+			_ = watch.Close()
+			return nil, err
+		}
+		r.runnerExit = watch
+		return done, nil
+	}
+	done, err := r.e.start(cmd)
+	if err != nil {
+		return nil, err
+	}
+	ticks := answerChildStartTicks(cmd.Process.Pid)
+	return func() {
+		if state := cmd.ProcessState; state != nil {
+			r.log.Info("answers: RPC child exited", "question", r.req.Question.ID, "session", r.req.Agent.Session,
+				"child_kind", "omp", "pid", state.Pid(), "process_start_ticks", ticks,
+				"exit_status", state.ExitCode(), "exit_result", state.String())
+		}
+		done()
+	}, nil
+}
+
+func answerChildStartTicks(pid int) string {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return ""
+	}
+	stat := string(raw)
+	end := strings.LastIndexByte(stat, ')')
+	if end < 0 {
+		return ""
+	}
+	fields := strings.Fields(stat[end+1:])
+	const startTicks = 22 - 3
+	if len(fields) <= startTicks {
+		return ""
+	}
+	ticks := fields[startTicks]
+	if n, err := strconv.ParseUint(ticks, 10, 64); err != nil || n == 0 {
+		return ""
+	}
+	return ticks
+}
+
 func (r *run) converse(ctx, parent context.Context) ending {
 	if err := r.e.writeConfiguration(); err != nil {
 		r.log.Warn("answers: the configuration directory could not be written again; what was last written stands", "err", err)
@@ -146,7 +204,11 @@ func (r *run) converse(ctx, parent context.Context) ending {
 	}
 	p := r.e.process(r.req, work)
 	path, args := r.e.launch(p)
-	r.client, err = omprpc.Start(omprpc.Spec{Path: path, Args: args, Env: p.env, Dir: p.dir, Start: r.e.start, Log: r.log})
+	spec := omprpc.Spec{Path: path, Args: args, Env: p.env, Dir: p.dir, Start: r.startAnswerChild, Log: r.log}
+	if r.e.answers.RunnerSocket != "" {
+		spec.RelayContext = ctx
+	}
+	r.client, err = omprpc.Start(spec)
 	if err != nil {
 		return faulted(OmpFailed, "%v", err)
 	}
@@ -603,15 +665,25 @@ func (r *run) send(id, text string, isError bool) {
 	}
 }
 
-func (r *run) stop() {
+func (r *run) stop(parent context.Context) error {
 	if r.client == nil {
-		return
+		return nil
+	}
+	stopCtx := context.Background()
+	if r.runnerExit != nil {
+		var cancel context.CancelFunc
+		stopCtx, cancel = context.WithTimeout(stopCtx, answerrunner.ExitWait)
+		defer cancel()
+		defer r.runnerExit.Close()
+		if parent.Err() != nil {
+			r.log.Info("answers: stopping runner child", "session", r.req.Agent.Session, "question", r.req.Question.ID)
+		}
 	}
 	select {
 	case <-r.client.Exited():
 	default:
 		if r.ready {
-			ctx, cancel := context.WithTimeout(context.Background(), abortWait)
+			ctx, cancel := context.WithTimeout(stopCtx, abortWait)
 			switch err := r.client.Abort(ctx); {
 			case err == nil:
 				r.afterAbort(ctx)
@@ -627,7 +699,20 @@ func (r *run) stop() {
 	for len(r.running) > 0 {
 		r.finished(<-r.done, false)
 	}
-	r.client.Close()
+	if r.runnerExit == nil {
+		r.client.Close()
+		return nil
+	}
+	r.client.CloseRelay(stopCtx, parent.Err() != nil)
+	exit, err := r.runnerExit.Read(stopCtx)
+	if err != nil {
+		<-stopCtx.Done()
+		return fmt.Errorf("no matching runner exit frame within %s: %w", answerrunner.ExitWait, err)
+	}
+	r.log.Info("answers: RPC child exited", "question", r.req.Question.ID, "session", r.req.Agent.Session,
+		"child_kind", "omp", "pid", exit.PID, "process_start_ticks", strconv.FormatUint(exit.StartTicks, 10),
+		"exit_status", exit.Status, "runner_invocation", exit.Invocation)
+	return nil
 }
 
 func (r *run) afterAbort(ctx context.Context) {

@@ -39,6 +39,7 @@ type StartWork struct {
 	PlanTask   string
 	Agent      plan.AgentID
 	Obligation StartObligation
+	KeptDeliveryID string
 }
 
 func (start StartWork) kept() StartWork {

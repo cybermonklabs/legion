@@ -1659,14 +1659,7 @@ func (w *workflowRuntime) unrecordedRepository(ctx context.Context, key string) 
 		w.workLaunched(ctx, kept.Name)
 		return kept.Name, kept.DefaultBranch, nil
 	}
-	issue, err := w.dispatch.IssueRow(ctx, key)
-	if err != nil {
-		return ghrepo.Repository{}, "", fmt.Errorf("read the repository of %s from Dispatch: %w", key, err)
-	}
-	if issue.ResolvedRepo == "" {
-		return ghrepo.Repository{}, "", fmt.Errorf("%s names no repository: set the repository of %s, or the default repository of project %s, in Dispatch", key, key, cmp.Or(issue.Project, w.dispatchProject))
-	}
-	repo, err := ghrepo.Parse("the repository Dispatch resolves "+key+" to", issue.ResolvedRepo)
+	repo, err := w.resolvedRepository(ctx, key)
 	if err != nil {
 		return ghrepo.Repository{}, "", err
 	}
@@ -1682,6 +1675,27 @@ func (w *workflowRuntime) unrecordedRepository(ctx context.Context, key string) 
 	}
 	w.launched[strings.ToLower(key)] = read
 	return read.Name, read.DefaultBranch, nil
+}
+
+func (w *workflowRuntime) questionRepository(ctx context.Context, key string, issue *record.Issue) (ghrepo.Repository, error) {
+	if issue != nil {
+		return issue.Repository()
+	}
+	if kept, held := w.keptRepository(key); held {
+		return kept.Name, nil
+	}
+	return w.resolvedRepository(ctx, key)
+}
+
+func (w *workflowRuntime) resolvedRepository(ctx context.Context, key string) (ghrepo.Repository, error) {
+	issue, err := w.dispatch.IssueRow(ctx, key)
+	if err != nil {
+		return ghrepo.Repository{}, fmt.Errorf("read the repository of %s from Dispatch: %w", key, err)
+	}
+	if issue.ResolvedRepo == "" {
+		return ghrepo.Repository{}, fmt.Errorf("%s names no repository: set the repository of %s, or the default repository of project %s, in Dispatch", key, key, cmp.Or(issue.Project, w.dispatchProject))
+	}
+	return ghrepo.Parse("the repository Dispatch resolves "+key+" to", issue.ResolvedRepo)
 }
 
 func (w *workflowRuntime) keptRepository(key string) (ghbranch.Repository, bool) {

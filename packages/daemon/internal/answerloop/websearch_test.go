@@ -92,12 +92,16 @@ func requestToolNames(t *testing.T, body string) []string {
 }
 
 func anthropicEvents(stopReason string, input, output int, block map[string]any) string {
+	return a14AnthropicEvents(stopReason, input, output, 0, block)
+}
+
+func a14AnthropicEvents(stopReason string, input, output, cacheWrite int, block map[string]any) string {
 	var b bytes.Buffer
 	event := func(name string, v map[string]any) {
 		encoded, _ := json.Marshal(v)
 		fmt.Fprintf(&b, "event: %s\ndata: %s\n\n", name, encoded)
 	}
-	usage := map[string]any{"input_tokens": input, "output_tokens": output, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+	usage := map[string]any{"input_tokens": input, "output_tokens": output, "cache_creation_input_tokens": cacheWrite, "cache_read_input_tokens": 0}
 	event("message_start", map[string]any{"type": "message_start", "message": map[string]any{
 		"id": "msg_standin", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": []any{},
 		"stop_reason": nil, "stop_sequence": nil, "usage": usage,
@@ -136,12 +140,14 @@ func TestAnAnswerThatCallsWebSearchPostsItsReplyAndTheDaysSpendHoldsTheFee(t *te
 	}
 	const reply = "Plums ripen in August, says https://example.org/plums."
 	r := newEngineRig(t, agentNoted,
-		anthropicEvents("tool_use", 10, 20, map[string]any{"type": "tool_use", "id": "toolu_1", "name": "web_search", "input": map[string]any{"query": "when do plums ripen"}}),
+		a14AnthropicEvents("tool_use", 10, 20, 80, map[string]any{"type": "tool_use", "id": "toolu_1", "name": "web_search", "input": map[string]any{"query": "when do plums ripen"}}),
 		string(search),
 		anthropicEvents("tool_use", 3, 15, map[string]any{"type": "tool_use", "id": "toolu_2", "name": "reply",
 			"input": map[string]any{"kind": "answered", "text": reply, "needs": ""}}),
 	)
 	var opened []string
+	var daemonLog bytes.Buffer
+	r.cfg.Log = slog.New(slog.NewJSONHandler(&daemonLog, nil))
 	r.cfg.WebSearchTools = webSearchToolsFunc(func(question string) (answer.WebSearch, error) {
 		opened = append(opened, question)
 		return websearch.Open(websearch.Host{
@@ -170,10 +176,49 @@ func TestAnAnswerThatCallsWebSearchPostsItsReplyAndTheDaysSpendHoldsTheFee(t *te
 		!strings.Contains(*call.Result, "https://example.org/plums") || call.Exit == nil || *call.Exit != 0 {
 		t.Fatalf("call 1 = %+v, %t, %v; want the web search recorded with its result", call, ok, err)
 	}
-	want := (13*5+35*25)/1e6 + (1000*5+200*25)/1e6 + 0.01
+	const want = (13*5+35*25+80*6.25)/1e6 + (1000*5+200*25)/1e6 + 0.01
 	if spent, err := r.st.AnswerSpend(r.ctx, project, testNow); err != nil || math.Abs(spent-want) > 1e-9 {
 		t.Fatalf("the day's spend = %v, %v; want the answer's %v, its search's fee included", spent, err, want)
 	}
+	var lines []a14CostLine
+	for _, raw := range bytes.Split(bytes.TrimSpace(daemonLog.Bytes()), []byte{'\n'}) {
+		var line a14CostLine
+		if err := json.Unmarshal(raw, &line); err != nil {
+			t.Fatalf("daemon log entry: %v", err)
+		}
+		if line.Msg == "answers: answered" && line.Question == q.ID {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("daemon log gave %d cost lines for %s, want one", len(lines), q.ID)
+	}
+	check := func(line a14CostLine) error {
+		if line.Calls != 2 || line.InputTokens != 13 || line.OutputTokens != 35 ||
+			line.CacheWriteTokens != 80 || math.Abs(line.CostUSD-want) > 1e-9 {
+			return fmt.Errorf("cost line %+v, want both calls, 80 cache-write tokens and $%v", line, want)
+		}
+		return nil
+	}
+	if err := check(lines[0]); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("control_omits_earlier_call_charge_and_usage", func(t *testing.T) {
+		line := lines[0]
+		line.Calls, line.InputTokens, line.OutputTokens = 1, 3, 15
+		line.CacheWriteTokens -= 80
+		line.CostUSD -= (10*5 + 20*25 + 80*6.25) / 1e6
+		if err := check(line); err == nil {
+			t.Fatal("the cost read accepted the final call alone")
+		}
+	})
+	t.Run("control_omits_only_the_cache_write_charge", func(t *testing.T) {
+		line := lines[0]
+		line.CostUSD -= 80 * 6.25 / 1e6
+		if err := check(line); err == nil {
+			t.Fatal("the cost read accepted the correct usage with its cache-write charge omitted")
+		}
+	})
 
 	plain := newRig(t)
 	plain.conversation("ses_tester", testerToken, 0)
@@ -188,6 +233,12 @@ func TestAnAnswerThatCallsWebSearchPostsItsReplyAndTheDaysSpendHoldsTheFee(t *te
 	if q := plain.only(); q.State != store.QuestionPosted {
 		t.Fatalf("question = %s; want posted with no web_search tool", q.State)
 	}
+}
+
+type a14CostLine struct {
+	Msg, Question                                      string
+	Calls, InputTokens, OutputTokens, CacheWriteTokens int
+	CostUSD                                            float64
 }
 
 func TestARestartRecordsAnUnknownSearchAndLooksNothingUp(t *testing.T) {

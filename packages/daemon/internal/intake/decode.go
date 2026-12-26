@@ -203,12 +203,13 @@ const legionWakeSubject = "notifications.legion.wake"
 
 func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	var report struct {
-		Kind    string          `json:"kind"`
-		Role    string          `json:"role"`
-		Session string          `json:"session"`
-		Topic   wakeReportTopic `json:"topic"`
-		At      int64           `json:"at"`
-		Kept    bool            `json:"kept"`
+		Kind           string          `json:"kind"`
+		Role           string          `json:"role"`
+		Session        string          `json:"session"`
+		Topic          wakeReportTopic `json:"topic"`
+		At             int64           `json:"at"`
+		Kept           bool            `json:"kept"`
+		KeptDeliveryID string          `json:"keptDeliveryId"`
 	}
 	if err := json.Unmarshal([]byte(payload), &report); err != nil {
 		return nil, fmt.Errorf("decode the listener's wake report: %w", err)
@@ -235,7 +236,11 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	if now := time.Now().UTC(); at.After(now) {
 		at = now
 	}
-	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: at, Kept: report.Kept, Report: eventID}, nil
+	fact := ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: at, Kept: report.Kept, Report: eventID}
+	if report.Kind == ListenerWakeRole && report.Kept {
+		fact.KeptDeliveryID = report.KeptDeliveryID
+	}
+	return fact, nil
 }
 
 const maxWakeReportTopicBytes = 255

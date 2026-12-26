@@ -323,3 +323,19 @@ func scanQuestions(rows pgx.Rows, inserted *bool) ([]AnswerQuestion, error) {
 	}
 	return found, nil
 }
+
+func (s *Store) BeginRunnerWrite(ctx context.Context, token claim.Token) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `INSERT INTO answer_runner_writes (claim_token) VALUES ($1) ON CONFLICT DO NOTHING`, token)
+	return tag.RowsAffected() == 1, err
+}
+
+func (s *Store) RunnerWritePending(ctx context.Context, token claim.Token) (bool, error) {
+	var pending bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM answer_runner_writes WHERE claim_token = $1)`, token).Scan(&pending)
+	return pending, err
+}
+
+func (s *Store) FinishRunnerWrite(ctx context.Context, token claim.Token) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM answer_runner_writes WHERE claim_token = $1`, token)
+	return err
+}

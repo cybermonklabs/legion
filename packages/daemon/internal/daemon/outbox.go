@@ -519,6 +519,11 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		if row.Kind == record.OutboxKindRoleMessage {
 			follow = func(ctx context.Context, tx pgx.Tx) error { return r.expediteNextRoleMessage(ctx, tx, row) }
 		}
+		if row.Kind == record.OutboxKindAgentMessage {
+			if err := r.passRefusedDecision(ctx, row); err != nil {
+				return err
+			}
+		}
 		return r.endRefused(ctx, row, follow, told, false)
 	}
 	payload, err := record.DecodeOutboxPayload(row)
@@ -1010,6 +1015,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.mergeQueueRead(ctx, row, value)
 	case record.MergeQueueRemoval:
 		return r.mergeQueueRemoval(ctx, row, value)
+	case record.AgentMessage:
+		return r.agentMessage(ctx, row, value)
 	case record.DesignNewsReconcile:
 		return r.designChanges(ctx, row)
 	case record.ConflictConfirm:
@@ -2044,6 +2051,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return nil
 	}
 	notice, key := payload.Published(row.ID)
+	dedupeKey := payload.PublishKey(row)
 	held, err := r.heldClaim(ctx, nil, architect)
 	if err != nil {
 		return err
@@ -3155,7 +3163,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err != nil {
 			return err
 		}
-		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask}
+		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask,
+			KeptDeliveryID: payload.KeptDeliveryID}
 		if payload.Obligation != nil {
 			work.Obligation = supervise.StartObligation{
 				Project: issue.Project, Issue: issue.Key, Generation: payload.ObligationGeneration,
@@ -3271,6 +3280,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				brought = fmt.Errorf("start claim %s: %w", token, err)
 			}
 		case supervise.StateSuspended:
+			if current.ExitSuspended() && !payload.ExitWake && task != nil && work.KeptDeliveryID == "" {
+				work.KeptDeliveryID = task.ID
+			}
 			reason := fmt.Sprintf("start row %d of %s (phase %q)", row.ID, issue.Key, payload.Phase)
 			switch {
 			case payload.CheckLook > 0:
