@@ -33,7 +33,7 @@ func TestAVersionInsertRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 	seen := storetest.RecordStatementTimeouts(t, database, "artifact_versions", "insert or update or delete")
 
 	tx := storetest.BoundedTransaction(t, database, boundsCallersTimeout)
-	_, insert, err := versionInsert(artifactID, "# Second\n", []model.Actor{storedOrderBob}, 2, time.Now(), false, nil, 0, RenderStamp{}, pmdoc.SchemaVersion())
+	_, insert, err := versionInsert(artifactID, "# Second\n", []model.Actor{storedOrderBob}, 2, time.Now(), false, nil, 0, RenderStamp{}, pmdoc.SchemaVersion(), nil)
 	if err != nil {
 		t.Fatalf("build the version's insert: %v", err)
 	}
@@ -560,7 +560,14 @@ func atRoleDefault(t *testing.T, database *store.Store, d time.Duration) *store.
 	t.Helper()
 	storetest.SetRoleDefault(t, database, d)
 	reopened := storetest.Reopened(t, database, func(*pgxpool.Config) {})
-	if started := storetest.StatementTimeoutIn(t, reopened.Pool, "on a connection opened at the role's default"); started != d {
+	ctx := context.Background()
+	var milliseconds int64
+	if err := storetest.WithoutStatementTimeout(ctx, reopened.Pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select reset_val::bigint from pg_settings where name = 'statement_timeout'`).Scan(&milliseconds)
+	}); err != nil {
+		t.Fatalf("read the session's default statement_timeout outside that bound: %v", err)
+	}
+	if started := time.Duration(milliseconds) * time.Millisecond; started != d {
 		t.Fatalf("a connection opened after the role's default was set starts at statement_timeout %s, want %s, or this test reads nothing", started, d)
 	}
 	return reopened

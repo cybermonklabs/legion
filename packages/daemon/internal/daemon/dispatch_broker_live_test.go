@@ -382,10 +382,34 @@ func (r *dispatchBrokerRig) roleMessage(issue string) (string, int) {
 	r.call(http.MethodPost, "/api/v1/issues/"+issue+"/messages", true, map[string]any{
 		"body": "Which commit does this run stand on?", "target": "role:" + rigDaemonRole, "delivery": "steer",
 	}, http.StatusCreated, &message)
-	if message.ID == "" || len(message.Deliveries) != 1 || message.Deliveries[0].SessionID != daemon {
-		r.t.Fatalf("Dispatch answered the message to role:%s on %s with %+v, want an id and one attempt recorded for %s", rigDaemonRole, issue, message, daemon)
+	if message.ID == "" || len(message.Deliveries) != 1 {
+		r.t.Fatalf("Dispatch answered the message to role:%s on %s with %+v, want an id and one attempt", rigDaemonRole, issue, message)
 	}
-	return message.ID, message.Deliveries[0].Attempt
+	attempt := message.Deliveries[0].Attempt
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		var read struct {
+			Message struct {
+				Deliveries []rigDelivery `json:"deliveries"`
+			} `json:"message"`
+		}
+		r.call(http.MethodGet, "/api/v1/messages/"+message.ID, true, nil, http.StatusOK, &read)
+		deliveries := read.Message.Deliveries
+		if len(deliveries) != 1 || deliveries[0].Attempt != attempt {
+			r.t.Fatalf("message %s has attempts %+v, want only its original attempt %d", message.ID, deliveries, attempt)
+		}
+		delivery := deliveries[0]
+		if delivery.State != "pending" {
+			if delivery.SessionID != daemon {
+				r.t.Fatalf("attempt %d of message %s to role:%s settled %s for session %q, want it recorded for %s", attempt, message.ID, rigDaemonRole, delivery.State, delivery.SessionID, daemon)
+			}
+			return message.ID, attempt
+		}
+		if time.Now().After(deadline) {
+			r.t.Fatalf("attempt %d of message %s to role:%s had not settled two minutes after the message: %+v", attempt, message.ID, rigDaemonRole, deliveries)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 func (r *dispatchBrokerRig) roleMention(issue string) (string, string, int) {

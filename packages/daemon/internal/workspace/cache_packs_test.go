@@ -281,7 +281,6 @@ func moved(t *testing.T, address, host string) string {
 
 //nolint:paralleltest // the stalled-download row replaces downloadWindow, which every bucket read uses. It runs alone before the other rows start together.
 func TestStreamCacheFallsBackFromPacksToTar(t *testing.T) {
-	notFound := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }
 	unavailable := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set(CacheRepositoryHeader, "acme/widgets")
 		http.Error(w, "the repository cache has listed no complete set of packs in its bucket yet", http.StatusServiceUnavailable)
@@ -296,8 +295,6 @@ func TestStreamCacheFallsBackFromPacksToTar(t *testing.T) {
 		alone                bool
 	}{
 		{name: "a bucket whose every part holds fills the clone", source: SourceBucket},
-		{name: "a cache of an earlier release answers a bare 404", edit: func(_ *testing.T, _ *recordingRunner, c *packsCache) { c.answer(notFound) },
-			source: SourceTar, reason: reasonNotServed},
 		{name: "a cache with no bucket answers the mux's plain 404", edit: func(_ *testing.T, _ *recordingRunner, c *packsCache) { c.answer(http.NotFound) },
 			source: SourceTar, reason: reasonNotServed},
 		{name: "a cache with no listed set answers 503", edit: func(_ *testing.T, _ *recordingRunner, c *packsCache) { c.answer(unavailable) },

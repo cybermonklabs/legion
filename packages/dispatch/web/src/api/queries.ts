@@ -2,7 +2,6 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
   infiniteQueryOptions,
-  keepPreviousData,
   type QueryFunctionContext,
   queryOptions,
   replaceEqualDeep,
@@ -26,8 +25,6 @@ import { anyPendingMutation, subscribeToPendingMutations } from "./pending-write
 import { queryRetry } from "./query-client";
 import type {
   DeliveryLiveView,
-  DeliveryLiveWindow,
-  DeliveryTimelineWithMeasures,
   InboxRow,
   IssueDetails,
   LegionIssueResponse,
@@ -337,6 +334,13 @@ export const agentMessagesQuery = (sessionId: string) =>
     queryFn: () => api.listAgentMessages(sessionId),
   });
 
+export const agentMessageThreadQuery = (sessionId: string, messageId: string | undefined) =>
+  queryOptions({
+    enabled: messageId !== undefined,
+    queryKey: [...agentMessagesQuery(sessionId).queryKey, "message", messageId],
+    queryFn: () => api.getMessageThread(messageId ?? ""),
+  });
+
 export const broadcastQuery = (id: string) =>
   queryOptions({
     queryKey: ["broadcast", id],
@@ -392,31 +396,6 @@ export const projectArchitectureSourcesQuery = (project: string) =>
   queryOptions({
     queryKey: ["architecture-sources", project],
     queryFn: () => api.listProjectArchitectureSources(project),
-  });
-
-const PROJECT_FLOW_POLL_MS = 60_000;
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-export const projectDeliveryQuery = (project: string, window: DeliveryLiveWindow) =>
-  queryOptions({
-    queryKey: ["project-flow", project, "delivery", window],
-    queryFn: () => {
-      if ("from" in window) return api.getProjectDelivery(project, window);
-      const to = Date.now();
-      return api.getProjectDelivery(project, {
-        from: new Date(to - window.preset * DAY_MS).toISOString(),
-        to: new Date(to).toISOString(),
-      });
-    },
-    refetchInterval: PROJECT_FLOW_POLL_MS,
-  });
-
-export const projectPipelineQuery = (project: string) =>
-  queryOptions({
-    queryKey: ["project-flow", project, "pipeline"],
-    queryFn: () => api.getProjectPipeline(project),
-    refetchInterval: PROJECT_FLOW_POLL_MS,
   });
 
 export const projectDefaultAssigneesQuery = () =>
@@ -559,7 +538,6 @@ const GITHUB = {
 } as const;
 
 interface DeliveryLiveBodies {
-  readonly timeline: DeliveryTimelineWithMeasures;
   readonly legion_issue: LegionIssueResponse;
 }
 
@@ -573,20 +551,6 @@ function subscribeLive<K extends keyof DeliveryLiveBodies>(
 }
 
 export { GITHUB, LIVE, subscribeLive };
-
-export const deliveryTimelineQuery = (view: DeliveryLiveView & { kind: "timeline" }) =>
-  queryOptions({
-    ...LIVE,
-    placeholderData: keepPreviousData,
-    queryKey: ["delivery", "timeline", view],
-    queryFn: (context) => subscribeLive(context, view),
-  });
-
-export const deliveryRunQuery = (id: number) =>
-  queryOptions({
-    queryKey: ["delivery", "run", id],
-    queryFn: () => api.getDeliveryRun(id),
-  });
 
 export const deliverySettingsQuery = () =>
   queryOptions({

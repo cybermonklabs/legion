@@ -24,13 +24,13 @@ func UnappliedLaunchesTx(ctx context.Context, tx pgx.Tx, project, source string)
 	}
 	return storetext.LiveRead(ctx, tx, func() ([]UnappliedLaunch, error) {
 		rows, err := tx.Query(ctx, `with replayed as materialized (
-				select token, issue from claims where project = $1 and not retired and role <> 'controller'
+				select token, issue from claims where project = $1 and not over and role <> 'controller'
 				union all
 				select c.token, c.issue from (
 					select distinct claim from step_starts where run = 'open' and lower(split_part(issue, '-', 1)) = $1
 				) r cross join lateral (
-					select token, issue, project, role, retired from claims where token = r.claim offset 0
-				) c where c.project = $1 and c.retired and c.role <> 'controller'
+					select token, issue, project, role, over from claims where token = r.claim offset 0
+				) c where c.project = $1 and c.over and c.role <> 'controller'
 			)
 			select r.issue, l.claim, l.generation, coalesce(l.role_profile, '')
 			from replayed r cross join lateral (

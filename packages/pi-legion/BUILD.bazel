@@ -1,5 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_case_cap")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
@@ -239,19 +239,37 @@ _ROW_PROGRAMS_ENV = dict(
     ) for key, label in _ROW_PROGRAMS.items()],
 )
 
+bun_output(
+    name = "omp_test_cache",
+    testonly = True,
+    srcs = _PACK_DATA + [
+        "test/prewarm-omp.ts",
+        "//packages/pi-envoy:tree",
+        "//packages/pi-shared:test_support",
+    ],
+    command = [
+        "bun",
+        "packages/pi-legion/test/prewarm-omp.ts",
+    ],
+    tools = ["//bazel/tools:omp"],
+)
+
 bun_test(
     name = "bun_test_plugin",
     size = "medium",
     srcs = _PLUGIN_TESTS,
-    before = _LANES_BEFORE + "\nbun packages/pi-legion/test/prewarm-omp.ts\n",
     bun_args = ["--update-timings"],
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
     data = _PLUGIN_DATA + [
         "scripts/skill-scenarios/production-dispatch.ts",
+        ":omp_test_cache",
         "//packages/daemon/internal/prompts:markdown",
     ],
     deadline = 300,
-    git_index = "objects",
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
+        "LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
+    },
     output_files = ["test-timings.json"],
     script = "test:main",
     services = [

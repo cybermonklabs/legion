@@ -2345,27 +2345,47 @@ func TestLoadRefuses(t *testing.T) {
 	}
 }
 
-func TestLoadRefusesTheRolesSettingNamingWhatReplacesIt(t *testing.T) {
+func TestLoadIgnoresTheRolesSettingWithOneWarningAndDefinesNoRoleFromIt(t *testing.T) {
 	t.Parallel()
+	path := filepath.Join(t.TempDir(), "legion.yaml")
+	load := func(body string) (Config, error) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path, noEnv)
+	}
+	without, err := load(minimalFile)
+	if err != nil || without.Warnings != nil {
+		t.Fatalf("Load without roles = warnings %q, %v; want the file to load with no warning", without.Warnings, err)
+	}
 	for _, value := range []string{
 		"{checker: {type: testing, prompt_file: checker.md}}",
 		"{}",
 		"null",
 		"checker",
 	} {
-		_, err := Load(writeConfigFile(t, minimalFile+"roles: "+value+"\n"), noEnv)
-		if err == nil {
-			t.Errorf("Load with roles: %s succeeded, want a refusal", value)
+		cfg, err := load(minimalFile + "roles: " + value + "\n")
+		if err != nil {
+			t.Errorf("Load with roles: %s = %v, want the file to load", value, err)
+			continue
+		}
+		if len(cfg.Warnings) != 1 {
+			t.Errorf("Load with roles: %s warned %q, want one warning", value, cfg.Warnings)
 			continue
 		}
 		for _, named := range []string{"roles ", "plan_role", ".legion/roles/<role>.md"} {
-			if !strings.Contains(err.Error(), named) {
-				t.Errorf("Load with roles: %s refused with %q, which does not name %q", value, err, named)
+			if !strings.Contains(cfg.Warnings[0], named) {
+				t.Errorf("Load with roles: %s warned %q, which does not name %q", value, cfg.Warnings[0], named)
 			}
 		}
+		cfg.Warnings = nil
+		if !reflect.DeepEqual(cfg, without) {
+			t.Errorf("Load with roles: %s settles\n%+v\nwant what the file without the key settles\n%+v", value, cfg, without)
+		}
 	}
-	if _, err := Load(writeConfigFile(t, minimalFile+"role_types: [security]\n"), noEnv); err != nil {
-		t.Errorf("Load without roles: %v, want the file to load", err)
+	if _, err := load(minimalFile + "role_types: [security]\n"); err != nil {
+		t.Errorf("Load with role_types and no roles: %v, want the file to load", err)
 	}
 }
 
@@ -2584,7 +2604,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 
 		{
 			key: "worker_idle_retire_seconds", line: "worker_idle_retire_seconds: 600", class: tossed,
-			want: "unknown key worker_idle_retire_seconds: an idle window retires no worker: it releases the worker's issue pod, and the key for it is runtime.kubernetes.idle_release (idle_minutes, backstop_minutes), which suspends every claim of the released pod with the source released and brings them back on the next wake (INFRA-945)",
+			want: "unknown key worker_idle_retire_seconds: an idle window retires no worker and releases no pod: an admitted issue keeps its pod and its workers until a person or the controller changes the issue's status",
 		},
 		{
 			key: "max_recursion_depth", line: "max_recursion_depth: 8", class: tossed,
