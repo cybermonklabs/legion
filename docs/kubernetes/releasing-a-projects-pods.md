@@ -67,7 +67,6 @@ The release does five things, in this order:
      A forget that fails leaves the pod too, with a reason that names that record's operation and the error, and each record the release forgot before it stays forgotten.
      When the daemon cannot read the records from its database, the pod is left with a reason that says the records could not be read, with the error, and names no record.
 
-   Then it ends the deleted pod's hold streaks.
    The daemon pushes nothing for a role.
    The release opens no pod update round, replaces no pod, and takes each claim it stops out of any round it was in.
    A pod update round still open over the pod passes over a claim the release stopped, as it passes over every claim whose session the daemon ended.

@@ -103,21 +103,21 @@ func (r *upgradeRun) stepRuns() map[string]func(*upgradeStep) {
 func (r *upgradeRun) noCheckoutRecords(s *upgradeStep) {
 	ctx, cancel := context.WithTimeout(r.t.Context(), 10*time.Second)
 	defer cancel()
-	var notices int
+	var notices, holds int
 	var retiredTables bool
 	err := r.st.Pool().QueryRow(ctx, `select
 		(select count(*) from outbox where issue in ($1, $2) and kind in ('notice', 'controller_notice')
 			and payload->>'kind' in ('workspace-kept', 'workspace-taken', 'workspace-no-reader')),
-		to_regclass('workspace_release_confirmations') is not null or to_regclass('issue_pod_disks') is not null
-			or to_regclass('pod_holds') is not null`,
-		r.issue, r.child).Scan(&notices, &retiredTables)
+		(select count(*) from pod_holds where issue in ($1, $2)),
+		to_regclass('workspace_release_confirmations') is not null or to_regclass('issue_pod_disks') is not null`,
+		r.issue, r.child).Scan(&notices, &holds, &retiredTables)
 	if err != nil {
 		s.fail("could not read the actual outbox and retired records: %v", err)
 	}
-	if notices != 0 || retiredTables {
-		s.fail("found %d checkout notices, obsolete consent, preservation or pod-hold tables present: %t", notices, retiredTables)
+	if notices != 0 || holds != 0 || retiredTables {
+		s.fail("found %d checkout notices, %d pod holds, obsolete consent or preservation tables present: %t", notices, holds, retiredTables)
 	}
-	s.note("no stored checkout notice, consent, preservation or pod-hold record for %s or %s", r.issue, r.child)
+	s.note("no stored checkout notice, pod hold, consent or preservation record for %s or %s", r.issue, r.child)
 }
 
 type upgradeRun struct {

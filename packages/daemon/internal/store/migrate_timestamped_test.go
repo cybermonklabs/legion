@@ -257,7 +257,7 @@ func TestBootRetiresOnlyItsProjectsQueuedMergeForwardWork(t *testing.T) {
 	}
 	assertRetirement := func() {
 		t.Helper()
-		if err := store.RetireMergeForwardAtBoot(ctx, "LEGION"); err != nil {
+		if err := store.RetireAtBoot(ctx, "LEGION"); err != nil {
 			t.Fatal(err)
 		}
 		legacy := rowsAsText(t, store, `select issue || ' ' || (merge_forward is null)::text || ' ' ||
@@ -291,7 +291,7 @@ func TestBootRetiresOnlyItsProjectsQueuedMergeForwardWork(t *testing.T) {
 		t.Fatalf("write old phase-ended payload after rollback: %v", err)
 	}
 	assertRetirement()
-	if err := store.RetireMergeForwardAtBoot(ctx, "CIVIC"); err != nil {
+	if err := store.RetireAtBoot(ctx, "CIVIC"); err != nil {
 		t.Fatal(err)
 	}
 	got := rowsAsText(t, store, `select id || ' ' || kind || ' ' || (payload = $1::jsonb)::text
