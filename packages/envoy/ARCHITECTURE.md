@@ -28,6 +28,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `cmd/dispatch` builds `envoy-dispatch`: the API, document rooms, sign-in, the GitHub read proxy and the web app's build (`packages/dispatch/ARCHITECTURE.md`).
 
+- Each module's dependency fields, server state, boot settings and test fixtures live in files its component note claims, so changes of different modules edit different files.
+  The shared assembly (`NewDeps`, `register`, the boot collectors and `buildTestServer`) calls each module's part at its place in one sequence, which fixes the order of initialization, setting checks and log lines.
+  A field that several modules read stays in the shared struct.
+
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
@@ -46,10 +50,6 @@ The three share one module, which pins their dependency versions, and one image;
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
-
-- Each module's dependency fields, server state, boot settings and test fixtures live in files its component note claims, so changes of different modules edit different files.
-  The shared assembly (`NewDeps`, `register`, the boot collectors and `buildTestServer`) calls each module's part at its place in one sequence, which fixes the order of initialization, setting checks and log lines.
-  A field that several modules read stays in the shared struct.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
