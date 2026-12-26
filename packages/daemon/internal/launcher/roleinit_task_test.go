@@ -121,10 +121,10 @@ func testRoleStartsInTheTaskCopy(t *testing.T, virtual bool) {
 	if err := startInRoleWorkspace(ctx, run, issueDir, "", target); !errors.Is(err, workspace.ErrWorkspaceUnopenable) || !strings.Contains(err.Error(), physicalCopy) {
 		t.Fatalf("confirmed launch opening the damaged copy returned %v, want an open failure naming %s", err, physicalCopy)
 	}
-	if err := workspace.RecordCreated(issueDir, time.Now()); err != nil {
+	if err := workspace.RecordCreated(checkout, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := startInRoleWorkspace(ctx, run, issueDir, "", workspace.Checkout{Commit: missing, RequestID: "r44-shared", Base: at}); err != nil {
+	if err := startInRoleWorkspace(ctx, run, checkout, "", workspace.Checkout{Commit: missing, RequestID: "r44-shared", Base: at}); err != nil {
 		t.Fatalf("confirmed shared launch could not attach without fetching the missing revision: %v", err)
 	}
 	if body, err := os.ReadFile(issueFile); err != nil || string(body) != "the issue is still working\n" {
