@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `AskSchema` accepts and preserves the optional `question_document` of an Ask read,
+  whether it names a document id or null.
+time: 2026-12-26T03:02:23Z
+custom:
+    Issue: INFRA-8632

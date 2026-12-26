@@ -103,7 +103,28 @@ func (v *visibilityWaitCase) only(index int) {
 		}
 	}
 	v.active = index
-	awaitServing(v.t, v.r, v.replicas[index])
+	chosen := v.replicas[index]
+	awaitServing(v.t, v.r, chosen)
+	endpoints := catchuptest.EndpointSubjects()
+	testwait.Until(v.t, "only replica "+chosen.name+" to hold the endpoint subscriptions", func() (string, bool) {
+		conn := catchup.AnswerClientForTest(chosen.service).Connection()
+		cid, err := conn.GetClientID()
+		if err != nil {
+			return fmt.Sprintf("read replica %s's answering connection id: %v", chosen.name, err), false
+		}
+		held := make(map[string][]listedSubscription, len(endpoints))
+		only := catchup.ServingForTest(chosen.service) && conn.IsConnected()
+		for _, sub := range listedSubscriptions(v.t, v.r.cluster, chosen.member) {
+			if slices.Contains(endpoints, sub.Subject) {
+				held[sub.Subject] = append(held[sub.Subject], sub)
+				only = only && sub.Cid == cid && sub.Queue == catchup.QueueGroup
+			}
+		}
+		for _, subject := range endpoints {
+			only = only && len(held[subject]) == 1
+		}
+		return fmt.Sprintf("replica %s answering connection %d, endpoint subscriptions %+v", chosen.name, cid, held), only
+	})
 }
 
 func (v *visibilityWaitCase) restoreAll() {

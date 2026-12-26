@@ -567,9 +567,13 @@ func DispatchReservedDurables() []string {
 // endpoints and no other grant of this package reaches them. A machine id the builders refuse gets
 // neither row.
 //
-// Last, it publishes the direct get of catch-up's served key that listenerwire builds
+// Then it publishes the direct get of catch-up's served key that listenerwire builds
 // (listenerwire.CatchupServedDirectGetSubject), its one row that reaches envoy_context_records:
 // Dispatch reads whether catch-up has served, and no other key, call or write of that bucket.
+//
+// Last, it publishes the direct get of the hub's legacy relay retirement key that listenerwire
+// builds (listenerwire.LegacyRelayRetirementDirectGetSubject), its one row that reaches
+// envoy_retirements. The bucket's stream info is the operator's read-back, not Dispatch's.
 func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
 	listener = publishing(listener, githubLane)
@@ -629,6 +633,7 @@ func Dispatch(machineID string) Permissions {
 		}
 	}
 	publish = append(publish, listenerwire.CatchupServedDirectGetSubject())
+	publish = append(publish, listenerwire.LegacyRelayRetirementDirectGetSubject())
 	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),

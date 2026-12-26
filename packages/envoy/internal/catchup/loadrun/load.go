@@ -24,9 +24,11 @@ import (
 )
 
 type options struct {
-	singlePage     bool
-	holdCollection bool
-	sessionIDs     []string
+	singlePage       bool
+	holdCollection   bool
+	sessionIDs       []string
+	callout          *testnats.CatchupCallout
+	configureReplica func(*catchup.Config)
 }
 
 type replica struct {
@@ -120,6 +122,7 @@ func newLoad(t *testing.T, run Run, opts options) *Load {
 		ResponseThreshold: 30 * time.Minute, SessionIDs: sessions,
 		DaemonTokens: []string{"infra"}, DispatchIdentities: []string{"load"},
 		StoreRoom: 32 << 20, MemberProcesses: true, TokenLife: 3 * time.Hour,
+		Callout: opts.callout,
 	})
 	catchuptest.CreateStores(t, l.cluster)
 	l.writer = catchuptest.NewWriter(t, l.cluster)
@@ -232,6 +235,9 @@ func (l *Load) startReplica(t *testing.T) *replica {
 		})
 		if l.options.holdCollection {
 			catchup.SetLoadCollectionEntering(config, func(ctx context.Context) { <-ctx.Done() })
+		}
+		if l.options.configureReplica != nil {
+			l.options.configureReplica(config)
 		}
 	})
 	l.slotMu.Lock()

@@ -536,7 +536,9 @@ func everyReaderAnswers(t *testing.T, name string) {
 		a := r.start("reader", 2, config)
 		r.cover(a)
 		revision, before := headRevision(t, r, c), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
-		fences, fenced := publishesOn(t, r, fenceSubject(t, c.sid)), 0
+		observed := *r
+		observed.operator = r.cluster.Connect(t, a.member, r.cluster.Operator)
+		fences, fenced := publishesOn(t, &observed, fenceSubject(t, c.sid)), 0
 		what := "the tail check of " + row.name
 		answer := readerTail(t, r, a, row.name, c)
 		switch state.want.Outcome {
@@ -634,6 +636,9 @@ func everyReaderAnswers(t *testing.T, name string) {
 		c := state.c
 		prior := r.writer.Head(c.sid, c.ctx).Value.Registration
 		r.cover(r.start("reader", 2, recoveryReplicaConfig()))
+		if row.name == "24d second run" {
+			pauseHeadSource(t, r, 2)
+		}
 		read := storedReadOf(t, r, r.client(1, c.ctx))
 		what := "the stored read of " + row.name + ", the first reader"
 		readServed(t, what, read.start()())

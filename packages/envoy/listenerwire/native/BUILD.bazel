@@ -54,6 +54,7 @@ go_test(
         "envelope_vectors_test.go",
         "fanout_marker_vectors_test.go",
         "frames_vectors_test.go",
+        "json_members_test.go",
         "lane_message_id_vectors_test.go",
         "mailbox_predecessor_vectors_test.go",
         "marks_encode_refusals_test.go",
@@ -65,6 +66,7 @@ go_test(
         "receipts_vectors_test.go",
         "role_chain_vectors_test.go",
         "scope_permits_vectors_test.go",
+        "session_id_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
         "subjects_parse_test.go",
@@ -96,8 +98,8 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/token-answer.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
     ],
+    embed = [":native"],
     deps = [
-        ":native",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",

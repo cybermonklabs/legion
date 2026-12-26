@@ -350,15 +350,9 @@ func restoreNotificationStream(t *testing.T, client *bus.Client, snap testnats.S
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	for attempt := 1; ; attempt++ {
-		_ = client.JS().DeleteStream(bus.Stream)
-		err := testnats.RestoreStream(ctx, client.Conn, bus.Stream, snap)
-		if err == nil {
-			break
-		}
-		if attempt == 5 {
-			t.Fatalf("restore the notification stream, attempt %d: %v", attempt, err)
-		}
+	_ = client.JS().DeleteStream(bus.Stream)
+	if err := testnats.RestoreStream(ctx, client.Conn, bus.Stream, snap); err != nil {
+		t.Fatalf("restore the notification stream: %v", err)
 	}
 	waitFor(t, "the restored notification stream read again", func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -147,8 +147,10 @@ func (s *Service) inForce(ctx context.Context, conn *bus.Client, sid, cid string
 		if !c.class.Confirms() {
 			return c, nil
 		}
-		switch err := s.settle(ctx, conn, c); {
+		written, err := s.settleClassified(ctx, conn, c)
+		switch {
 		case err == nil:
+			c.head = written
 			return c, nil
 		case !errors.Is(err, errHeadMoved):
 			return classification{}, err
@@ -1356,16 +1358,20 @@ func (s *Service) firstWatermark(ctx context.Context, conn *bus.Client, sid, cid
 		earlier := h.value != nil && identityBefore(h.value.Registration.Identity, h.revision, reg.Identity.Origin, revision)
 		firstRegistration := h.value != nil && registrationBeforeImage(h.value, h.revision, h.value.Registration, h.revision) &&
 			h.value.StatusBefore == listenerwire.CatchupStatusUnknown
+		unlandedCreation := false
 		if !earlier {
 			earlier, err = s.headBefore(ctx, conn, h, seq)
 			if err != nil {
 				if firstRegistration && errors.Is(err, errYoungHeadUnlisted) {
 					continue
 				}
-				return 0, time.Time{}, err
+				unlandedCreation = h.creation != nil && errors.Is(err, errYoungHeadUnlisted)
+				if !unlandedCreation {
+					return 0, time.Time{}, err
+				}
 			}
 		}
-		if !earlier {
+		if !earlier && !unlandedCreation {
 			if firstRegistration || h.value == nil {
 				continue
 			}

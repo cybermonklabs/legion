@@ -169,9 +169,12 @@ func (s *Service) dialSending(ctx context.Context) (*sendingConn, error) {
 		return nil, context.Canceled
 	}
 	gate := s.hubGate(natsversion.ServiceCatchUp, client)
-	err = gate.Serving(ctx)
+	read := hubConnection{kind: "sending"}
+	err = gate.ServingWithBuilds(ctx, func(_ int, build natsversion.HubBuild, err error) {
+		read.build, read.err = build, err
+	})
 	if ctx.Err() == nil {
-		s.logHubCheck(ctx, []hubConnection{{"sending", client}}, err)
+		s.logHubCheck([]hubConnection{read}, err)
 	}
 	if err != nil {
 		c.close()

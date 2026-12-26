@@ -5,7 +5,9 @@ body: |-
   answers a session context's catch-up verbs, a Legion daemon's trusted read, Dispatch's removal of
   a follow and paged native followers read, and the operator's replay, with `/healthz`, `/readyz`
   and `/metrics` on its health port. Followers pages use filtered topic indexes and the newest
-  heads, list each session once, and fail unavailable on unreadable input. Pages fit 524,288 bytes;
+  heads, read independent candidates concurrently within a bound, list each session once, and fail
+  unavailable on unreadable input. Each landed candidate reuses only its own opening source and
+  landing proof, with terminal consistency checks unchanged. Pages fit 524,288 bytes;
   each replica permits one read per topic in flight and defaults to 40 page requests a second,
   configured by `ENVOY_CATCHUP_FOLLOWS_RATE`, with rate, in-flight and bad-value refusal counters.
   It bounds a context change's landing wait by `ENVOY_CATCHUP_LANDING_WAIT`, and refuses an
@@ -36,6 +38,8 @@ body: |-
   the replica dials one replacement. A write in flight at the drop answers `bus.ErrUnacknowledged`,
   which the next attempt reads back. The service starts only once the pinned connection connects,
   its health counts all three connections, and its stop waits for the pinned connection's watcher.
+  Confirmed requests share a reply subscription on each non-reconnecting client, retain their
+  individual publish-and-flush fences, and preserve already queued replies across connection loss.
 
   Frames, inherited-read and replay frames included, and stored-read and daemon-read answers use
   separate non-reconnecting `catchup-answer` sending connections. Each passes its own hub check,
@@ -78,6 +82,9 @@ body: |-
   corrupt or unread record gives `unavailable` only where such a read reaches it. A replica finds a
   change's earlier records by reading only the head records stored since that context's previous
   search.
+  A first watermark includes an ambiguous sibling creation's current position while its source
+  record has not landed, or zero with no time when that position cannot qualify; the registration
+  keeps its original capture.
 
   After a restore of `envoy_context_records`, a head value counts as landed through the consumer of
   every epoch from the bucket's restore to the one ENVOY_NOTIFICATIONS's source names. No reader

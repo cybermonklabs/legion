@@ -433,6 +433,8 @@ type Client struct {
 	beforeRequestWait           func(loss <-chan struct{})
 	replyWaitBegins             atomic.Pointer[func()]
 	beforeConfirmedPublish      atomic.Pointer[func(requestCtx context.Context)]
+	confirmedReplies            atomic.Pointer[confirmedReplies]
+	confirmedRepliesMu          sync.Mutex
 	beforeCoreSendFlush         func()
 	afterCoreSendFlush          func()
 	signalledRecordRead         func(found error)
@@ -1626,6 +1628,9 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	refusal, ok := readSubscriptionRefusal(err)
 	if !ok {
 		return
+	}
+	if replies := c.confirmedReplies.Load(); replies != nil && replies.conn == nc && refusal.subject == replies.subject && refusal.queue == "" {
+		replies.refusal.CompareAndSwap(nil, &confirmedReplyRefusal{err: err, revoked: refusal.revoked})
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -42,6 +42,20 @@ type closingResult struct {
 	stored    *listenerwire.CatchupStoredReadAnswer
 	frames    []delivery
 }
+
+func (r closingResult) String() string {
+	switch {
+	case r.answer != nil:
+		return encoded(*r.answer)
+	case r.inherited != nil:
+		return encoded(*r.inherited)
+	case r.stored != nil:
+		return encoded(*r.stored)
+	default:
+		return "no read answer"
+	}
+}
+
 type closingSendCase struct {
 	t       *testing.T
 	r       *rig
@@ -59,6 +73,11 @@ func newClosingSendCase(t *testing.T, path closingPath, hook func(context.Contex
 
 func newClosingSendCaseWith(t *testing.T, path closingPath, hooks catchup.Hooks, env ...string) *closingSendCase {
 	t.Helper()
+	return newClosingSendCaseWithTail(t, path, hooks, false, env...)
+}
+
+func newClosingSendCaseWithTail(t *testing.T, path closingPath, hooks catchup.Hooks, captureOwnTail bool, env ...string) *closingSendCase {
+	t.Helper()
 	paged := hooks.SendHeld != nil
 	r := newRig(t, rigConfig{store: func(store *topology.Store) {
 		if store.Name() == bus.Stream {
@@ -69,7 +88,7 @@ func newClosingSendCaseWith(t *testing.T, path closingPath, hooks catchup.Hooks,
 	const pred = "ses_closing_sender"
 	chains.Set(rigSession, chainRows(rigSession, catchup.PredecessorGone, time.Now().Add(time.Hour), pred)...)
 	var firstOwnFrame atomic.Bool
-	firstOwnFrame.Store(path.name == "own_mailbox" && paged)
+	firstOwnFrame.Store(path.name == "own_mailbox" && paged && !captureOwnTail)
 	framed := hooks.Framed
 	hooks.Framed = func(ctx context.Context, request listenerwire.CatchupQueuedRequest, seq uint64) {
 		if framed != nil {
@@ -80,7 +99,7 @@ func newClosingSendCaseWith(t *testing.T, path closingPath, hooks catchup.Hooks,
 		}
 	}
 	config := replicaConfig{chain: chains, hooks: hooks}
-	if path.name == "own_mailbox" && paged {
+	if path.name == "own_mailbox" && paged && !captureOwnTail {
 		config.env = []string{catchup.ReadBoundSetting + "=1s"}
 	}
 	config.env = append(config.env, env...)
@@ -99,7 +118,11 @@ func newClosingSendCaseWith(t *testing.T, path closingPath, hooks catchup.Hooks,
 	if !paged {
 		body = []byte("P's copy")
 	}
-	for _, n := range []*client{c.n, c.m} {
+	clients := [2]*client{c.n, c.m}
+	if captureOwnTail {
+		clients[0], clients[1] = clients[1], clients[0]
+	}
+	for _, n := range clients {
 		sid, cid := rigSession, n.ctx
 		if path.name == "merged_view" {
 			cid = newContext()
@@ -107,7 +130,11 @@ func newClosingSendCaseWith(t *testing.T, path closingPath, hooks catchup.Hooks,
 		if path.name == "inherited_read" {
 			sid, cid = pred, newContext()
 		}
-		for range 3 {
+		copies := 3
+		if captureOwnTail && n == c.n {
+			copies = 1
+		}
+		for range copies {
 			seq := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: sid, ContextID: cid, OriginSubject: contracts.AgentSubject(closingP, sid), Data: body})
 			if n == c.n {
 				c.copies = append(c.copies, seq)

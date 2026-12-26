@@ -1,8 +1,10 @@
 package testwait
 
 import (
+	"io"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -110,3 +112,22 @@ func TestByOuterDeadlineTakesTheSoonerOfTheTwo(t *testing.T) {
 		t.Fatal("ByOuterDeadline with no flag deadline and no outer deadline is bounded; want none")
 	}
 }
+
+func TestDiagnoseReportsStacksWithoutEndingTheTest(t *testing.T) {
+	recorder := &diagnosticOutput{TB: t}
+	began := time.Now()
+	Diagnose(recorder, Wait{What: "a blocked shutdown", Began: began, End: began.Add(time.Minute)})
+	if t.Failed() {
+		t.Fatal("reporting the wait's diagnostics failed the test")
+	}
+	if want := "github.com/sjawhar/envoy/testwait.TestDiagnoseReportsStacksWithoutEndingTheTest("; !strings.Contains(recorder.output.String(), want) {
+		t.Errorf("the wait's diagnostics do not contain the caller's frame %q:\n%s", want, &recorder.output)
+	}
+}
+
+type diagnosticOutput struct {
+	testing.TB
+	output strings.Builder
+}
+
+func (d *diagnosticOutput) Output() io.Writer { return &d.output }

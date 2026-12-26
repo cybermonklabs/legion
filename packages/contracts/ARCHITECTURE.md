@@ -22,6 +22,12 @@ The side that defines a shape holds its source; the other side is generated from
 
 - The catch-up codec is written twice, `src/envoy-catchup-codec.ts` and `packages/envoy/listenerwire/catchup.go`, each reading the field tables of `src/envoy-catchup-shapes.ts`, Go through their generated copy, and held together by the vectors both run, under `packages/envoy/listenerwire/testdata/catchup/`.
 
+- The legacy-relay retirement record's semantic fields, compact versioned layout and 256-byte limit are declared in `src/envoy-retirements.ts`.
+  `scripts/gen-go.ts` writes its Go declarations, constants and typed field accessors into `listenerwire/retirements_generated.go`.
+  Its codecs are written here and in `packages/envoy/listenerwire/retirements.go`, with shared vectors under `packages/envoy/listenerwire/testdata/retirements/`.
+  Both preserve complete text and refuse invalid text, fields, versions, time order or encoded size.
+  The codec checks time ordering, not the operator's retirement prerequisites or required wait.
+
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
 The Go that `gen-go.ts` writes, `src/block-schema.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
@@ -47,6 +53,9 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - Import a catch-up module (`envoy-catchup`, `envoy-catchup-codec`, `envoy-catchup-shapes`) from its own subpath, `@legion/contracts/<module>`: the barrel re-exports none of them, so a bundle that imports the barrel, such as Dispatch's web app, does not carry them.
 
+- Import `@legion/contracts/envoy-retirements` from its own subpath.
+  The barrel exports none of the retirement codec, so a bundle that does not read retirement evidence does not carry it.
+
 - A Dispatch shape goes in its area's `src/dispatch-api-*.ts`, which `src/dispatch-api.ts` re-exports.
   A page takes a plain value from a subpath that builds no schema (`dispatch-api-constants`, `dispatch-api-graph`, `dispatch-api-limits`, `dispatch-tools-constants`), since a bundler keeps a module's schemas with any value it uses.
 
@@ -65,4 +74,4 @@ In CI, `bun run check:go` and `go run ./cmd/dispatch openapi --check` refuse a s
 
 ## Component notes
 
-- `.dispatch/architecture/contracts.md` at the repository root: this package, its Go package `packages/envoy/internal/contracts`, and what `scripts/gen-go.ts` writes into `packages/envoy/listenerwire`: the generated envelope, project token and catch-up files, the catch-up vectors and `listenerwire/native`.
+- `.dispatch/architecture/contracts.md` at the repository root: this package, its Go package `packages/envoy/internal/contracts`, and what `scripts/gen-go.ts` writes into `packages/envoy/listenerwire`: the generated envelope, project token, catch-up and retirement files, their shared vectors and `listenerwire/native`.

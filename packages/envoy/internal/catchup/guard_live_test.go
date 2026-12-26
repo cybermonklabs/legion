@@ -603,8 +603,6 @@ func storedAfter(t *testing.T, r *rig, stream, subject string, after uint64) (bu
 	return msg, true
 }
 
-// publishedOn records every message published on subject from now on, on the operator's
-// connection, and answers the function that reads them.
 func publishedOn(t *testing.T, r *rig, subject string) func() []*natsgo.Msg {
 	t.Helper()
 	var mu sync.Mutex
@@ -622,6 +620,15 @@ func publishedOn(t *testing.T, r *rig, subject string) func() []*natsgo.Msg {
 		t.Fatal(err)
 	}
 	return func() []*natsgo.Msg {
+		t.Helper()
+		if err := r.operator.FlushWithContext(testnats.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+		handled := make(chan struct{})
+		if err := r.operator.Barrier(func() { close(handled) }); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Receive(t, "the publication observation callbacks to finish", handled)
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(published)

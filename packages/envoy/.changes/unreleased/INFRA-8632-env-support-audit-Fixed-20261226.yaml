@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The environment-read audit recognizes the shared benchmark and process-migration
+  test helpers as test support. Production files cannot import these helpers to
+  bypass the settings table.
+time: 2026-12-26T00:00:00Z
+custom:
+    Issue: INFRA-8632

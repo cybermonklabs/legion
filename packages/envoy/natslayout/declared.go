@@ -52,11 +52,11 @@ type store struct {
 }
 
 // stores are every stream and bucket that bus, topology's table and names, consumernames,
-// natsgrant's hold barrier and listenerwire/native name, in the order the store accounts list
-// them. The intake receiver's two stores are no ordinary principal's: only INTAKE's crossings reach
-// them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor is the control store, which
-// today's clients do not reach and from which CLIENTS takes Dispatch's two reads alone. The control
-// store's row comes before topology's table, so that a table row of the same stream adds no row
+// natsgrant's hold barrier, listenerwire and listenerwire/native name, in store-account order.
+// The intake receiver's two stores are no ordinary principal's: only INTAKE's crossings reach
+// them; nor are catch-up's three, which only CATCHUP_STORE's reach. CLIENTS takes only Dispatch's
+// two control-store reads and the retirement key's direct get.
+// Their rows precede topology's table, so a later provisioning row adds no row
 // that today's clients reach; the table's intake rows are left to the intake stores' own rows.
 func stores() []store {
 	rows := []store{
@@ -85,6 +85,7 @@ func stores() []store {
 	bucket(consumernames.SessionBucket, StoreAccount, true)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, false})
+	bucket(listenerwire.LegacyRelayRetirementBucket, StoreAccount, false)
 	deliveries, bodies, _ := intakeStores()
 	for _, declared := range topology.Declared() {
 		name := declared.Name()
@@ -255,8 +256,9 @@ func declare(step Step, in Inputs) (Layout, error) {
 		for _, subject := range []string{info, jsAPI + "STREAM.NAMES", jsAPI + "STREAM.LIST"} {
 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
 		}
+		b.service(holder(listenerwire.LegacyRelayRetirementStream), ClientsAccount, listenerwire.LegacyRelayRetirementDirectGetSubject(), Response{})
 		for _, st := range table {
-			if st.stream != contextStream && st.stream != deliveries && st.stream != bodies && st.stream != topology.ControlStream && !slices.Contains(catchupStores(), st.stream) {
+			if st.stream != contextStream && st.stream != listenerwire.LegacyRelayRetirementStream && st.stream != deliveries && st.stream != bodies && st.stream != topology.ControlStream && !slices.Contains(catchupStores(), st.stream) {
 				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
 			}
 			if st.today {

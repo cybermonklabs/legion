@@ -174,6 +174,11 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 			catchuptest.Create(t, cluster, store)
 		}
 		p := startProgram(t, binary, catchuptest.Environ(t, cluster, catchup.PageBytesSetting+"="+strconv.FormatInt(budget-1, 10)))
+		if refusing, running := p.waitHealth(t, name+" with a page budget below one source to end or report a body past its connections", func(health listenerwire.Health) bool {
+			return health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthStarting && !connecting(health)
+		}); running {
+			t.Fatalf("%s with %s below one source reports %+v, logging:\n%s\nwant exit 1 with a refusal naming %s", name, catchup.PageBytesSetting, refusing, p.Output.String(), catchup.PageBytesSetting)
+		}
 		_, status := p.exited(t, "its start")
 		logged := p.Output.String()
 		if !status.Exited() || status.ExitStatus() != 1 {
@@ -703,15 +708,27 @@ func secondSignalEndsAtOnce(t *testing.T, signal string, sig syscall.Signal) {
 // export list's default, which the program's R takes when its setting is unset.
 const responseThreshold = time.Duration(listenerwire.CatchupResponseThresholdDefaultMs) * time.Millisecond
 
-// runProgram runs binary with environ and nothing else as its environment until it exits, and
-// returns its exit code and what it logged.
 func runProgram(t *testing.T, binary string, environ []string) (int, string) {
 	t.Helper()
 	cmd := exec.Command(binary)
 	cmd.Env = environ
 	p := cmdtest.Start(t, name, cmd)
-	p.WaitExit(t, "its start")
-	return p.Cmd.ProcessState.ExitCode(), p.Output.String()
+	logged := testwait.UntilChanged(t, name+" to exit or listen on its health port", func() (string, bool, <-chan struct{}) {
+		logged, changed := p.Output.Snapshot()
+		if strings.Contains(logged, `"msg":"catch-up started"`) {
+			return logged, true, nil
+		}
+		select {
+		case <-p.Exited:
+			return p.Output.String(), true, nil
+		default:
+			return logged, false, changed
+		}
+	})
+	if strings.Contains(logged, `"msg":"catch-up started"`) {
+		t.Fatalf("%s listened on its health port with malformed settings, logging:\n%s\nwant exit 2 before it listens or dials", name, logged)
+	}
+	return p.Cmd.ProcessState.ExitCode(), logged
 }
 
 // errorNames reports whether logged, the program's log, holds an error line that names each of

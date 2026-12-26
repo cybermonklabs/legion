@@ -275,6 +275,7 @@ import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
+import { renderEnvoyRetirementsGo } from "./gen-go-envoy-retirements";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
 import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
@@ -2255,6 +2256,11 @@ const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/catchup_generated.go"),
     rendered: renderEnvoyCatchupGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/retirements_generated.go"),
+    rendered: renderEnvoyRetirementsGo(),
     language: "go",
   },
   {

@@ -33,11 +33,11 @@ func TestABootDropsTheStartFailureOfAClaimWhoseAgentCameUp(t *testing.T) {
 	idle := earlierBootClaim(project, running, "LEGION-941", "ses_941", supervise.StateIdle, 1)
 	ready := earlierBootClaim(project, unrecorded, "LEGION-942", "ses_942", supervise.StateReady, 2)
 	ready.Locator = nil
-	suspended := earlierBootClaim(project, waiting, "LEGION-943", "ses_943", supervise.StateSuspended, 3)
-	suspended.Locator, suspended.CapabilityHash, suspended.SuspendedBy = nil, nil, supervise.SuspendedByOperator
+	suspended := earlierBootClaim(project, waiting, "LEGION-943", "ses_943", supervise.StateQueued, 3)
+	suspended.Locator, suspended.CapabilityHash = nil, nil
 	for _, c := range []supervise.Claim{idle, ready, suspended} {
 		c.LastStartFailure = refusal
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("record %s: %v", c.Token, err)
 		}
 	}
@@ -52,7 +52,7 @@ func TestABootDropsTheStartFailureOfAClaimWhoseAgentCameUp(t *testing.T) {
 		}
 		return failure
 	}
-	if got := d.claim(running); got.State != string(supervise.StateIdle) || got.LastStartFailure != "" {
+	if got := d.claim(running); !claimHeldIn(got, supervise.StateIdle, d.stored(running)) || got.LastStartFailure != "" {
 		t.Errorf("%s, idle with its agent up, is listed %s with start failure %q after the boot; want idle with none", running, got.State, got.LastStartFailure)
 	}
 	if got := stored(running); got != "" {
@@ -64,7 +64,7 @@ func TestABootDropsTheStartFailureOfAClaimWhoseAgentCameUp(t *testing.T) {
 	if got := stored(unrecorded); got == refusal {
 		t.Errorf("%s, stored ready with no process, is stored with the start failure from before its agent came up after the boot; want it gone", unrecorded)
 	}
-	if got := d.claim(waiting); got.State != string(supervise.StateSuspended) || got.LastStartFailure != refusal {
+	if got := d.claim(waiting); !claimHeldIn(got, supervise.StateQueued, nil) || got.LastStartFailure != refusal {
 		t.Errorf("%s, suspended, is listed %s with start failure %q after the boot; want suspended with %q", waiting, got.State, got.LastStartFailure, refusal)
 	}
 	if got := stored(waiting); got != refusal {

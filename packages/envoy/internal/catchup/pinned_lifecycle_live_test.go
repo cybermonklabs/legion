@@ -434,7 +434,7 @@ func TestAHoldShorterThanAReconnectWhileThePinnedReplacementWaitsStartsTheWriter
 	pinnedEnded(t, original)
 	before := len(r.cluster.Callout().Requests())
 	held := time.Now()
-	for member := range r.cluster.Servers {
+	for member := len(r.cluster.Servers) - 1; member >= 0; member-- {
 		if err := r.cluster.ReloadCallout(t, member); err != nil {
 			t.Fatalf("reload member %d to end the connections its callout admitted: %v", member, err)
 		}

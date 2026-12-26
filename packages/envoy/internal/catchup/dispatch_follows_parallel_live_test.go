@@ -1,0 +1,126 @@
+//go:build natslive
+
+package catchup_test
+
+import (
+	"context"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+func TestAFollowersReadDoesNotSerializeIndexReads(t *testing.T) {
+	parallelFollowersReads(t, false)
+}
+
+func TestAFollowersReadDoesNotSerializeHeadReads(t *testing.T) {
+	parallelFollowersReads(t, true)
+}
+
+func parallelFollowersReads(t *testing.T, heads bool) {
+	t.Helper()
+	d := newDispatchCase(t, rigConfig{}, replicaConfig{})
+	topic := followsForms[0] + ".>"
+	subjects := map[string]bool{}
+	for _, sid := range []string{"ses_parallel_a", "ses_parallel_b"} {
+		cid := followsFixture(t, d.r, sid, topic)
+		if heads {
+			subjects[catchuptest.HeadKey(t, sid, cid)] = true
+			continue
+		}
+		ckey, _ := native.ContextCkey(sid, cid)
+		digest, _ := native.TopicDigest(topic)
+		key, _ := listenerwire.CatchupFollowerIndexKey(digest, ckey)
+		subjects["$KV."+native.ContextRecordsBucket+"."+key] = true
+	}
+	for _, unreadable := range []bool{false, true} {
+		name := "readable"
+		if unreadable {
+			name = "unreadable before cursor"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(testnats.Context(t), 5*time.Second)
+			defer cancel()
+			release := make(chan struct{})
+			var once sync.Once
+			var mu sync.Mutex
+			held := ""
+			restore := answerPinnedReads(t, d.a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+				if read.Stream != catchuptest.ContextRecordsStream || !subjects[read.Subject] {
+					return leader()
+				}
+				mu.Lock()
+				if held == "" {
+					held = read.Subject
+				}
+				first := held == read.Subject
+				mu.Unlock()
+				if first {
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return bus.SubjectMessage{}, ctx.Err()
+					}
+					if unreadable {
+						return bus.SubjectMessage{}, bus.ErrNoMessage
+					}
+					return leader()
+				}
+				msg, err := leader()
+				if err == nil {
+					once.Do(func() { close(release) })
+				}
+				return msg, err
+			})
+			defer restore()
+			missReader := catchup.ReadMissEnumeration
+			if heads {
+				missReader = catchup.ReadMissKey
+			}
+			beforeMisses := counter(t, d.a.service, readMissSample(missReader, catchup.ReadMissPersisting))
+			beforeKeyMisses := counter(t, d.a.service, readMissSample(catchup.ReadMissKey, catchup.ReadMissPersisting))
+			request := followsRequest(followsForms...)
+			if unreadable {
+				request.Cursor = "ses_parallel_z"
+			}
+			answer := followers(t, d, request)
+			select {
+			case <-release:
+			default:
+				t.Fatal("the held candidate read timed out before an unrelated candidate completed")
+			}
+			if unreadable {
+				followsUnavailable(t, answer)
+				if got := counter(t, d.a.service, readMissSample(missReader, catchup.ReadMissPersisting)); got != beforeMisses+1 {
+					t.Fatalf("persisting %s misses = %d, want %d", missReader, got, beforeMisses+1)
+				}
+				if !heads {
+					if got := counter(t, d.a.service, readMissSample(catchup.ReadMissKey, catchup.ReadMissPersisting)); got != beforeKeyMisses {
+						t.Fatalf("index read changed persisting key misses from %d to %d", beforeKeyMisses, got)
+					}
+				}
+			} else {
+				want := &listenerwire.CatchupDispatchFollowsPage{Followers: []listenerwire.CatchupDispatchFollower{
+					{SessionID: "ses_parallel_a", Removable: true, Topics: []string{topic}},
+					{SessionID: "ses_parallel_b", Removable: true, Topics: []string{topic}},
+				}}
+				if answer.Refusal != nil || !reflect.DeepEqual(answer.Result, want) {
+					t.Fatalf("followers answered %s, want both followers in sid order: %+v", encoded(answer), want)
+				}
+			}
+			testwait.Until(t, "the followers read to release its topic", func() (int, bool) {
+				n := catchup.FollowsInFlightForTest(d.a.service)
+				return n, n == 0
+			})
+		})
+	}
+}

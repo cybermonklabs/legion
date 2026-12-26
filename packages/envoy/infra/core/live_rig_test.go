@@ -248,6 +248,8 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindWebhookListener, "webhook-listener/" + rigWebhook + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindIntakeReceiver, "intake-receiver/-/*", natscred.ServiceUser, bus.IntakeReceiverInbox},
+	{natsgrant.KindCatchupStore, "catchup-store/-/*", natscred.CatchupStoreUser, ""},
+	{natsgrant.KindCatchupAnswer, "catchup-answer/layout-catchup/*", natscred.CatchupAnswerUser, natsgrant.ReplyRoot + ".catchup.layout-catchup"},
 	{natsgrant.KindDaemon, "daemon/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindMeasure, "measure/-/*", natscred.ServiceUser, natsgrant.MeasureInbox},
 	{natsgrant.KindJSRead, "jsread/-/*", natscred.ServiceUser, natsgrant.JSReadInbox},

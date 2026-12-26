@@ -5,6 +5,7 @@ package loadrun
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -12,15 +13,21 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 type FollowersRead struct {
@@ -93,6 +100,321 @@ func TestCatchupLoadFollows(t *testing.T) {
 	}
 }
 
+func TestFollowersSetupSurvivesExpiredEndpoint(t *testing.T) {
+	sessions := []string{"ses_follows_before_expiry", "ses_follows_after_expiry"}
+	sessions[0] += strings.Repeat("x", native.NativeSessionIDMaxBytes-len(sessions[0]))
+	callout := &testnats.CatchupCallout{AnswerLife: 15 * time.Second}
+	callout.SetSendingLife(contracts.CatchupSendingLife)
+	callout.SetSendingMode(testnats.AnswerCapped)
+	endpoint := &followersEndpoint{}
+	l := newLoad(t, Run{Name: t.Name(), Replicas: 1, Duration: time.Second}, options{
+		holdCollection: true, sessionIDs: sessions, callout: callout, configureReplica: endpoint.capture,
+	})
+	topic := "notifications.team.follows_expiry.>"
+	before := registerFollowersBatch(t, l, endpoint, sessions[:1], []string{topic}, 5*time.Second)
+	initial := endpoint.prepare(t, l, 5*time.Second)
+	endpoint.reconnect(t, l)
+	first := endpoint.prepare(t, l, 5*time.Second)
+	if first.number <= initial.number {
+		t.Fatal("setup did not renew the endpoint admission before expiry")
+	}
+	connection := endpoint.client.Load().Connection()
+	member := slices.Index(l.cluster.URLs(), connection.ConnectedUrl())
+	if member < 0 {
+		t.Fatal("the endpoint connection is not on a fixture member")
+	}
+	cid := must(native.ContextID(sessions[1], "person", false, []string{"INFRA"}))
+	probe := &client{sid: sessions[1], cid: cid, conn: l.cluster.Connect(t, member, l.cluster.Session(t, sessions[1], cid))}
+	defer probe.conn.Close()
+	callout.SetAnswerMode(testnats.AnswerRefused)
+	testwait.Until(t, "the admitted endpoint user to expire and disconnect", func() (bool, bool) {
+		expired := !time.Now().Before(first.expires) && connection.IsReconnecting()
+		return expired, expired
+	})
+	registration := followersRegistration{request: listenerwire.CatchupRegisterRequest{
+		RequestID: randomID(), Change: randomID(), Scope: "person", Projects: []string{"INFRA"}, Topics: []string{topic},
+	}}
+	original := string(must(listenerwire.EncodeCatchup(registration.request)))
+	ctx, cancel := context.WithTimeout(testnats.Context(t), 2*time.Second)
+	err := registerFollower(ctx, probe, &registration, endpoint.requestTime)
+	cancel()
+	if !errors.Is(err, natsgo.ErrNoResponders) {
+		t.Fatalf("expired endpoint registration = %v, want no responders", err)
+	}
+	if string(must(listenerwire.EncodeCatchup(registration.request))) != original {
+		t.Fatal("a no-responders registration changed its logical request")
+	}
+	callout.SetAnswerMode(testnats.AnswerCapped)
+	fresh := endpoint.prepare(t, l, 5*time.Second)
+	if fresh.number <= first.number || !fresh.expires.After(first.expires) {
+		t.Fatal("setup did not obtain a new capped endpoint admission after expiry")
+	}
+	if err := registerFollower(testnats.Context(t), probe, &registration, endpoint.requestTime); err != nil {
+		t.Fatalf("register the same context after endpoint expiry: %v", err)
+	}
+	after := []followersRegistration{registration}
+	for i, registration := range append(before, after...) {
+		if registration.challenges != 1 || registration.result.Commit.Change != registration.request.Change {
+			t.Fatalf("registration %d did not commit its acknowledged challenge", i)
+		}
+		sid := sessions[i]
+		cid := must(native.ContextID(sid, "person", false, []string{"INFRA"}))
+		head := l.writer.Head(sid, cid)
+		if head.Value == nil || head.Value.Status != listenerwire.CatchupStatusRegistered || head.Value.Registration.ID != registration.request.Change {
+			t.Fatalf("registration %d has no matching registered head", i)
+		}
+		readKey := func(key string) []byte {
+			message := must((&bus.Client{Conn: l.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, "$KV."+native.ContextRecordsBucket+"."+key))
+			return message.Data
+		}
+		slot := must(listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](readKey(must(native.ContextSlotKey(sid)))))
+		if !slices.Equal(slot.Slots, []listenerwire.CatchupSlot{{Context: cid, Change: registration.request.Change}}) {
+			t.Fatalf("registration %d has no matching session slot", i)
+		}
+		digest := must(native.TopicDigest(topic))
+		index := must(listenerwire.CatchupFollowerIndexKey(digest, must(native.ContextCkey(sid, cid))))
+		indexSID, indexCID, err := listenerwire.DecodeCatchupFollowerIndex(index, readKey(index))
+		if err != nil || indexSID != sid || indexCID != cid {
+			t.Fatalf("registration %d follower index does not name its real context: %v", i, err)
+		}
+		parts := make([][]byte, head.Value.Parts)
+		for part := range head.Value.Parts {
+			parts[part] = readKey(must(native.ContextAuthorityKey(sid, cid, part)))
+		}
+		scope, readOnly, projects, err := listenerwire.DecodeCatchupAuthorityParts(sid, cid, parts)
+		if err != nil || scope != "person" || readOnly || !slices.Equal(projects, []string{"INFRA"}) {
+			t.Fatalf("registration %d authority = %q, %t, %v, %v", i, scope, readOnly, projects, err)
+		}
+	}
+	dispatch := l.cluster.Connect(t, 0, l.cluster.Dispatch(t, "load"))
+	defer dispatch.Close()
+	answer := readFollowers(testnats.Context(t), dispatch, strings.TrimSuffix(topic, ".>"))
+	want := slices.Clone(sessions)
+	slices.Sort(want)
+	var got []string
+	for _, follower := range answer.Followers {
+		got = append(got, follower.SessionID)
+		if !follower.Removable || follower.More != 0 || !slices.Equal(follower.Topics, []string{topic}) {
+			t.Fatalf("followers after endpoint expiry have incorrect metadata")
+		}
+	}
+	if answer.Error != "" || answer.Pages != 1 || !slices.Equal(got, want) {
+		t.Fatalf("followers after endpoint expiry = %d sessions, %d pages, %q", len(got), answer.Pages, answer.Error)
+	}
+}
+
+type followersEndpoint struct {
+	client         atomic.Pointer[bus.Client]
+	requestTime    time.Duration
+	readyAdmission int
+}
+
+type followersAdmission struct {
+	expires time.Time
+	number  int
+}
+
+func (e *followersEndpoint) capture(config *catchup.Config) {
+	e.requestTime = config.Settings.RequestTime
+	makeGate := config.HubGate
+	config.HubGate = func(service natsversion.Service, clients ...*bus.Client) *bus.HubGate {
+		for _, client := range clients {
+			if connection := client.Connection(); connection != nil && strings.HasPrefix(connection.Opts.Name, catchup.ServiceName+"-answer") {
+				e.client.Store(client)
+			}
+		}
+		return makeGate(service, clients...)
+	}
+}
+
+func (e *followersEndpoint) admission(l *Load) followersAdmission {
+	var admission followersAdmission
+	for _, request := range l.cluster.Callout().Requests() {
+		if request.Admitted && strings.HasPrefix(request.Name, catchup.ServiceName+"-answer") {
+			admission.number++
+			admission.expires = time.Unix(request.Expires.Unix(), 0)
+		}
+	}
+	return admission
+}
+
+func (e *followersEndpoint) prepare(t *testing.T, l *Load, need time.Duration) followersAdmission {
+	t.Helper()
+	admission := e.admission(l)
+	client := e.client.Load()
+	if client == nil || admission.number == 0 {
+		t.Fatal("the followers fixture has no admitted endpoint connection")
+	}
+	if !client.Connected() || time.Until(admission.expires) <= need {
+		e.reconnect(t, l)
+		admission = e.admission(l)
+	}
+	if e.readyAdmission != admission.number {
+		l.awaitReady(t, l.replicas[0])
+		for _, subject := range catchuptest.EndpointSubjects() {
+			l.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
+		}
+		e.readyAdmission = admission.number
+	}
+	admission = e.admission(l)
+	if time.Until(admission.expires) <= need {
+		t.Fatalf("followers endpoint admission expires at %s, before the required %s fixture window", admission.expires, need)
+	}
+	return admission
+}
+
+func (e *followersEndpoint) reconnect(t *testing.T, l *Load) {
+	t.Helper()
+	connection := e.client.Load().Connection()
+	reconnects := connection.Stats().Reconnects
+	if err := connection.ForceReconnect(); err != nil {
+		t.Fatalf("renew the followers endpoint admission: %v", err)
+	}
+	testwait.Until(t, "the followers endpoint to reconnect with a capped admission", func() (bool, bool) {
+		ready := connection.IsConnected() && connection.Stats().Reconnects > reconnects && time.Now().Before(e.admission(l).expires)
+		return ready, ready
+	})
+	if err := connection.Flush(); err != nil {
+		t.Fatalf("flush the renewed followers endpoint subscriptions: %v", err)
+	}
+	e.readyAdmission = 0
+}
+
+type followersRegistration struct {
+	request    listenerwire.CatchupRegisterRequest
+	result     listenerwire.CatchupRegisterResult
+	challenges int
+}
+
+func registerFollower(ctx context.Context, c *client, registration *followersRegistration, requestTime time.Duration) error {
+	for {
+		body, err := listenerwire.EncodeCatchup(registration.request)
+		if err != nil {
+			return err
+		}
+		attempt, cancel := context.WithTimeout(ctx, requestTime+natsgo.DefaultTimeout)
+		answer, err := c.send(attempt, "register", body)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if challenge, err := native.DecodeContextChallenge(answer); err == nil {
+			registration.challenges++
+			registration.request.Acknowledges = &challenge.Challenge
+			registration.request.Change, registration.request.RequestID = randomID(), randomID()
+			continue
+		}
+		registration.result, err = listenerwire.DecodeCatchup[listenerwire.CatchupRegisterResult](answer)
+		if err != nil {
+			return fmt.Errorf("registration answered %s: %w", answer, err)
+		}
+		return nil
+	}
+}
+
+func registerFollowersBatch(t *testing.T, l *Load, endpoint *followersEndpoint, sessions, topics []string, need time.Duration) []followersRegistration {
+	t.Helper()
+	admission := endpoint.prepare(t, l, need)
+	ctx, cancel := context.WithDeadline(testnats.Context(t), admission.expires.Add(-time.Second))
+	defer cancel()
+	registrations := make([]followersRegistration, len(sessions))
+	for i, topic := range topics {
+		registrations[i].request = listenerwire.CatchupRegisterRequest{
+			RequestID: randomID(), Change: randomID(), Scope: "person", Projects: []string{"INFRA"}, Topics: []string{topic},
+		}
+	}
+	pending := make([]int, len(sessions))
+	for i := range pending {
+		pending[i] = i
+	}
+	for len(pending) > 0 {
+		if err := ctx.Err(); err != nil {
+			t.Fatalf("register followers batch: %v", err)
+		}
+		failures := make([]error, len(sessions))
+		var workers sync.WaitGroup
+		for _, i := range pending {
+			sid := sessions[i]
+			cid := must(native.ContextID(sid, "person", false, []string{"INFRA"}))
+			options := l.cluster.Session(t, sid, cid).Options(t)
+			workers.Go(func() {
+				connection, err := natsgo.Connect(l.cluster.URLs()[0], append(options, natsgo.NoReconnect(), natsgo.Timeout(natsgo.DefaultTimeout), natsgo.Name(t.Name()+"-registration"))...)
+				if err != nil {
+					failures[i] = err
+					cancel()
+					return
+				}
+				defer connection.Close()
+				failures[i] = registerFollower(ctx, &client{sid: sid, cid: cid, conn: connection}, &registrations[i], endpoint.requestTime)
+				if failures[i] != nil && !errors.Is(failures[i], natsgo.ErrNoResponders) {
+					cancel()
+				}
+			})
+		}
+		workers.Wait()
+		pending = pending[:0]
+		var failed error
+		for i, err := range failures {
+			if errors.Is(err, natsgo.ErrNoResponders) {
+				pending = append(pending, i)
+			} else if err != nil {
+				failed = errors.Join(failed, fmt.Errorf("session %.24s: %w", sessions[i], err))
+			}
+		}
+		if failed != nil {
+			t.Fatalf("register followers batch: %v", failed)
+		}
+		if len(pending) > 0 {
+			if err := ctx.Err(); err != nil {
+				t.Fatalf("wait for the followers registration endpoint: %v", err)
+			}
+			l.awaitReady(t, l.replicas[0])
+			for _, i := range pending {
+				cid := must(native.ContextID(sessions[i], "person", false, []string{"INFRA"}))
+				subject := must(native.SessionServiceSubject("register", sessions[i], cid))
+				l.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, subject)
+			}
+		}
+	}
+	return registrations
+}
+
+func readFollowers(ctx context.Context, dispatch *natsgo.Conn, topic string) FollowersRead {
+	requestSubject := must(listenerwire.CatchupDispatchFollowsSubject("load"))
+	result := FollowersRead{Topic: topic, Started: time.Now()}
+	cursor := ""
+	for {
+		request := listenerwire.CatchupDispatchFollowsRequest{RequestID: randomID(), Forms: contracts.TopicForms(topic), Cursor: cursor}
+		body, err := listenerwire.EncodeCatchup(request)
+		if err != nil {
+			result.Error = err.Error()
+			break
+		}
+		message, err := dispatch.RequestWithContext(ctx, requestSubject, body)
+		if err != nil {
+			result.Error = err.Error()
+			break
+		}
+		answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupDispatchFollowsAnswer](message.Data)
+		if err != nil || answer.Refusal != nil || answer.Result == nil {
+			result.Error = fmt.Sprintf("followers answer %s: %v", message.Data, err)
+			break
+		}
+		result.Pages++
+		result.Followers = append(result.Followers, answer.Result.Followers...)
+		if answer.Result.Cursor == "" {
+			break
+		}
+		if answer.Result.Cursor <= cursor {
+			result.Error = "followers cursor did not advance"
+			break
+		}
+		cursor = answer.Result.Cursor
+	}
+	result.Answered = time.Now()
+	return result
+}
+
 func runFollowers(t *testing.T, contexts, seconds int) FollowersWindow {
 	t.Helper()
 	sessions := make([]string, contexts)
@@ -102,16 +424,19 @@ func runFollowers(t *testing.T, contexts, seconds int) FollowersWindow {
 			sessions[i] += strings.Repeat("x", native.NativeSessionIDMaxBytes-len(sessions[i]))
 		}
 	}
-	l := newLoad(t, Run{Name: t.Name(), Replicas: 1, Duration: time.Duration(seconds) * time.Second}, options{holdCollection: true, sessionIDs: sessions})
+	endpoint := &followersEndpoint{}
+	l := newLoad(t, Run{Name: t.Name(), Replicas: 1, Duration: time.Duration(seconds) * time.Second}, options{
+		holdCollection: true, sessionIDs: sessions, configureReplica: endpoint.capture,
+	})
 	dispatch := l.cluster.Connect(t, 0, l.cluster.Dispatch(t, "load"), natsgo.Name(t.Name()+"-dispatch"))
 	expected := make(map[string][]string)
 	topics := make([]string, 38)
 	for i := range topics {
 		topics[i] = fmt.Sprintf("notifications.team.follows%02d", i)
 	}
+	followed := make([]string, contexts)
 	for i := range contexts {
 		sid := sessions[i]
-		projects := []string{"INFRA"}
 		topic := fmt.Sprintf("notifications.team.other%06d.>", i)
 		if i < 111 {
 			topic = topics[i/3] + ".>"
@@ -120,63 +445,41 @@ func runFollowers(t *testing.T, contexts, seconds int) FollowersWindow {
 			topic = topics[37] + ".>"
 			expected[topics[37]] = append(expected[topics[37]], sid)
 		}
-		cid := must(native.ContextID(sid, "person", false, projects))
-		connection := l.cluster.Connect(t, 0, l.cluster.Session(t, sid, cid), natsgo.Name(t.Name()+"-registration"))
-		c := &client{sid: sid, cid: cid, conn: connection, projects: projects}
-		if err := c.register(testnats.Context(t), []string{topic}); err != nil {
-			t.Fatalf("register followers context %d: %v", i, err)
-		}
-		connection.Close()
+		followed[i] = topic
+	}
+	const registrationsInFlight = 16
+	batchTime := 2*(endpoint.requestTime+natsgo.DefaultTimeout) + 2*natsgo.DefaultTimeout + time.Second
+	for first := 0; first < contexts; first += registrationsInFlight {
+		end := min(first+registrationsInFlight, contexts)
+		registerFollowersBatch(t, l, endpoint, sessions[first:end], followed[first:end], batchTime)
 	}
 	for topic := range expected {
 		slices.Sort(expected[topic])
 	}
 	l.awaitSlots(t)
-	requestSubject := must(listenerwire.CatchupDispatchFollowsSubject("load"))
 	read := func(ctx context.Context, topic string) FollowersRead {
-		result := FollowersRead{Topic: topic, Started: time.Now()}
-		cursor := ""
-		for {
-			request := listenerwire.CatchupDispatchFollowsRequest{RequestID: randomID(), Forms: contracts.TopicForms(topic), Cursor: cursor}
-			body, err := listenerwire.EncodeCatchup(request)
-			if err != nil {
-				result.Error = err.Error()
-				break
-			}
-			message, err := dispatch.RequestWithContext(ctx, requestSubject, body)
-			if err != nil {
-				result.Error = err.Error()
-				break
-			}
-			answer, err := listenerwire.DecodeCatchup[listenerwire.CatchupDispatchFollowsAnswer](message.Data)
-			if err != nil || answer.Refusal != nil || answer.Result == nil {
-				result.Error = fmt.Sprintf("followers answer %s: %v", message.Data, err)
-				break
-			}
-			result.Pages++
-			result.Followers = append(result.Followers, answer.Result.Followers...)
-			if answer.Result.Cursor == "" {
-				break
-			}
-			if answer.Result.Cursor <= cursor {
-				result.Error = "followers cursor did not advance"
-				break
-			}
-			cursor = answer.Result.Cursor
-		}
-		result.Answered = time.Now()
-		return result
+		return readFollowers(ctx, dispatch, topic)
 	}
 	ctx := testnats.Context(t)
+	remaining := time.Duration(seconds)*time.Second + time.Minute + endpoint.requestTime + time.Second
+	endpoint.reconnect(t, l)
+	admission := endpoint.prepare(t, l, remaining+5*time.Second)
+	warmup, cancelWarmup := context.WithDeadline(ctx, admission.expires.Add(-remaining))
+	defer cancelWarmup()
 	for range 5 {
 		start := time.Now()
 		for i, topic := range topics {
-			read(ctx, topic)
-			waitUntil(ctx, start.Add(time.Duration(i+1)*time.Second/38))
+			read(warmup, topic)
+			if !waitUntil(warmup, start.Add(time.Duration(i+1)*time.Second/38)) {
+				t.Fatal("followers warm-up exhausted the endpoint admission reserved for measurement")
+			}
 		}
 	}
 	window := FollowersWindow{Contexts: contexts, RunSeconds: seconds}
 	window.CPUStart = must(l.sample(ctx))
+	if endpoint.admission(l) != admission || time.Until(admission.expires) <= remaining {
+		t.Fatal("followers endpoint admission cannot cover measurement, outstanding replies, and the baseline")
+	}
 	start := time.Now()
 	l.mu.Lock()
 	l.Report.Started = start
@@ -203,6 +506,9 @@ func runFollowers(t *testing.T, contexts, seconds int) FollowersWindow {
 		previous = edge
 	}
 	readers.Wait()
+	if endpoint.admission(l) != admission || !time.Now().Before(admission.expires) {
+		t.Error("the followers endpoint reconnected or expired during measurement")
+	}
 	window.CPUEnd = must(l.sample(ctx))
 	window.LeaderCPUSeconds = leaderCPU(t, window.Windows)
 	window.BaselineStart = must(l.sample(ctx))
@@ -216,6 +522,9 @@ func runFollowers(t *testing.T, contexts, seconds int) FollowersWindow {
 		previous = edge
 	}
 	window.BaselineEnd = previous
+	if endpoint.admission(l) != admission || !time.Now().Before(admission.expires) {
+		t.Error("the followers endpoint reconnected or expired before the baseline finished")
+	}
 	window.BaselineCPUSeconds = leaderCPU(t, baseline)
 	window.NetCPUSeconds = window.LeaderCPUSeconds - window.BaselineCPUSeconds*float64(seconds)/60
 	var observations []Request

@@ -171,6 +171,51 @@ func TestAGateRefusesWhereAnyOfItsConnectionsIsOnAServerThatDoesNotPass(t *testi
 		"a gate with no connection")
 }
 
+func TestAHubVerdictRefusesASocketReplacedDuringItsCheck(t *testing.T) {
+	t.Parallel()
+	for _, laterLink := range []bool{false, true} {
+		name := "during its own judgment"
+		if laterLink {
+			name = "during another connection's judgment"
+		}
+		t.Run(name, func(t *testing.T) {
+			unlisted := natsversion.HubBuild{Version: listed.Version, GitCommit: "def5678"}
+			address, served, drop := fakeHub(t, listed, unlisted)
+			conn, err := Dial(t.Name(), []string{"nats://" + address}, lookupOf(nil), WithReconnectWait(10*time.Millisecond))
+			require.NoError(t, err)
+			t.Cleanup(conn.Close)
+			clients := []*Client{{Conn: conn}}
+			if laterLink {
+				other, _, _ := fakeHub(t, listed)
+				second, err := Dial(t.Name()+"-other", []string{"nats://" + other}, lookupOf(nil))
+				require.NoError(t, err)
+				t.Cleanup(second.Close)
+				clients = append(clients, &Client{Conn: second})
+			}
+			rule := natsversion.HubRule{Minimum: "2.15.5", Patched: []natsversion.HubBuild{listed}}
+			gate := NewHubGateForTest(t, natsversion.ServiceCatchUp, rule, clients...)
+			judge := gate.refusal
+			judgments := 0
+			gate.refusal = func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
+				err := judge(ctx, read)
+				judgments++
+				if judgments == len(clients) {
+					drop()
+					for testwait.Receive(t, "the replacement socket's handshake", served) != 1 {
+					}
+					_, err := connectedHubSocket(testwait.Context(t), conn)
+					require.NoError(t, err)
+				}
+				return err
+			}
+			require.ErrorIs(t, gate.Serving(testwait.Context(t)), natsversion.ErrHubUnread,
+				"a pass of the old socket must not admit its unjudged replacement")
+			require.ErrorIs(t, gate.Serving(testwait.Context(t)), natsversion.ErrHubNotFixed,
+				"the next check must judge the replacement's unlisted build")
+		})
+	}
+}
+
 // passesOnly is a refusal of service that serves the builds passes passes, as a rule's Refusal does
 // with its own Passes: it reads nothing while the rule does not check service, by setFor or, where
 // setFor is nil, the rule's own SetFor, and refuses with natsversion.ErrHubNotFixed.

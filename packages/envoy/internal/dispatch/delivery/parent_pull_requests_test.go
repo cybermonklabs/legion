@@ -187,7 +187,7 @@ func TestAParentPullRequestsCommitTrailersAreReadFromItsOwnRepository(t *testing
 		if id := installationIDFromToken(r); id != 1 {
 			t.Errorf("the parent's commits were read with installation %d's token, want the fork's, 1", id)
 		}
-		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "fix: the popup\n\nDispatch: " + issue}}})
+		mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "fix: the popup\n\nDispatch: " + issue}}})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/31/commits", func(w http.ResponseWriter, _ *http.Request) {
 		forkCommitReads.Add(1)
