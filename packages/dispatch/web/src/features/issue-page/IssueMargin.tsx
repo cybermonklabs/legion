@@ -7,6 +7,7 @@ import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/qu
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails, StatusGlyph } from "../../components/list/status";
+import { ListMoreControl } from "../../components/ShowMore";
 import { pageAvatar, pageFailedText, pageHeaderControl, pageRowHoverBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
@@ -521,7 +522,7 @@ export function IssueMarginPanel({
               {pullRequests.slice(0, pullRequestPages.drawn).map((link) => (
                 <GitHubLink key={link.url} link={link} />
               ))}
-              {pullRequestPages.more(pullRequests.length)}
+              <ListMoreControl more={pullRequestPages.more(pullRequests.length)} />
             </>
           ) : null}
         </Row>
@@ -532,7 +533,7 @@ export function IssueMarginPanel({
                 {otherLinks.slice(0, linkPages.drawn).map((link) => (
                   <GitHubLink key={link.url} link={link} />
                 ))}
-                {linkPages.more(otherLinks.length)}
+                <ListMoreControl more={linkPages.more(otherLinks.length)} />
               </>
             ) : null}
           </Row>
@@ -588,9 +589,11 @@ export function IssueMarginPanel({
           <div className="contents" data-node-words="">
             <IssueComponentsLine inRow issue={issue} limit={componentPages.drawn} />
           </div>
-          {componentPages.more(componentChips, {
-            entry: (index) => componentPages.list.current?.querySelectorAll(COMPONENT_CHIP)[index],
-          })}
+          <ListMoreControl
+            more={componentPages.more(componentChips, {
+              entry: (index) => componentPages.list.current?.querySelectorAll(COMPONENT_CHIP)[index],
+            })}
+          />
         </Row>
         {issue.progress?.tasks === null || issue.progress?.tasks === undefined ? null : (
           <Row glyph={TICKED_BOX} label={PROPERTY_LABELS.tasks}>
@@ -727,7 +730,7 @@ export function IssueMarginPanel({
               ))}
             </ul>
           )}
-          {filePages.more(artifacts.length)}
+          <ListMoreControl more={filePages.more(artifacts.length)} />
         </Row>
       </PropertySection>
       <DetailsFocusedNode issue={issue} state={state} />

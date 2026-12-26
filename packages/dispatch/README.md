@@ -378,6 +378,11 @@ For the app, web tests, and browser tests, use `bun x --bun tsc -p <program> --n
 Shared list marks import no issue-page vocabulary.
 Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-page/NoTooltips.tsx` through typed props.
 The same object supplies the shared controls' context, so the vocabulary loads with the lazy issue page alone.
+Details list paging passes counts, held state, actions and page words to one shared renderer.
+Its inline Button presentation keeps the link's inherited geometry; the closed `show-more` and `retry` presentations accept no custom classes or styles.
+The design package owns the inline colour roles, held opacity and coarse-pointer target geometry; Dispatch maps those colour roles to its link and page tokens in `web/src/styles.css`.
+The `data-design-inline="show-more"` hook shares the existing inline-link padding and node-row exceptions without changing History's `dispatch-inline-link` controls.
+List footers choose between Details paging, application paging and a failed next page's Retry without passing rendered elements.
 
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), `e2e/preview/README.md` (a preview with copied production issues, on the tailnet), and the repository's `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md`.
 

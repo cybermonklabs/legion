@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
 import type { GraphReferences, ReferenceTarget } from "../../../api/types";
+import { ListMoreControl } from "../../../components/ShowMore";
 import { pageHeaderControl } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { markdownClassName } from "../../refs/markdown-engine";
@@ -223,7 +224,7 @@ function ReferenceList({
           );
         })}
       </ul>
-      {pages.more(rows.length, { className: "mt-1" })}
+      <ListMoreControl className="mt-1" more={pages.more(rows.length)} />
     </>
   );
 }

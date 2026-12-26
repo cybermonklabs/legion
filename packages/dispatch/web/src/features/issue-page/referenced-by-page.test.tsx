@@ -10,6 +10,7 @@ import { api } from "../../api/client";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import type { GraphEdge, GraphReferences, IssueDetails, UserState } from "../../api/types";
+import { ListMoreControl } from "../../components/ShowMore";
 import {
   borderDefault,
   linkHoverText,
@@ -583,16 +584,18 @@ test.each(["refused", "rejected"] as const)(
               </li>
             ))}
           </ul>
-          {pages.more(45, {
-            next:
-              held < entries.length
-                ? async () => {
-                    const available = await answer.promise;
-                    if (available !== false) setHeld(available);
-                    return available;
-                  }
-                : undefined,
-          })}
+          <ListMoreControl
+            more={pages.more(45, {
+              next:
+                held < entries.length
+                  ? async () => {
+                      const available = await answer.promise;
+                      if (available !== false) setHeld(available);
+                      return available;
+                    }
+                  : undefined,
+            })}
+          />
         </section>
       );
     }

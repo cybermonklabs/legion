@@ -1,4 +1,5 @@
 import { type Mock, spyOn } from "bun:test";
+import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
@@ -172,9 +173,11 @@ export function openList(
       <MemoryRouter>
         <QueryClientProvider client={client}>
           {dialog ? (
-            <div aria-label="Details" role="dialog">
-              {panel}
-            </div>
+            <Dialog open={open} restoreFocusTo={() => false}>
+              <DialogPopup aria-label="Details" initialFocus={false} keepMounted>
+                {panel}
+              </DialogPopup>
+            </Dialog>
           ) : (
             panel
           )}

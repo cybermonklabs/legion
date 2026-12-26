@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
@@ -6,9 +7,9 @@ import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
 import { pressLive, pressOfWrite } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { ShowMore } from "../../components/ShowMore";
+import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageRowAct } from "../../theme/classes";
 import {
@@ -305,7 +306,7 @@ interface ReferencedByProps {
         readonly next?: () => Promise<number | false>;
         readonly counted?: boolean;
       }
-    ) => ReactNode;
+    ) => ListMoreValue | null;
     readonly reveal?: (count: number) => void;
   };
   reference: string;
@@ -334,7 +335,10 @@ function WholeList({ page = false, pages, reference, ...drawing }: ReferencedByP
       failedLast={query.isError}
       page={page}
       read={query}
-      under={(rowCount, rowAt) => paged?.more(rowCount, { entry: rowAt })}
+      under={(rowCount, rowAt) => ({
+        kind: "details",
+        more: paged?.more(rowCount, { entry: rowAt }) ?? null,
+      })}
     />
   );
 }
@@ -463,7 +467,6 @@ function PagedList({
     });
   };
   const known = more ? (count !== undefined && count > held ? count : undefined) : held;
-  const tokens = LIST_TOKENS[page ? "page" : "app"];
   return (
     <ListDrawing
       {...drawing}
@@ -477,37 +480,32 @@ function PagedList({
       read={query}
       under={(_rowCount, rowAt) => {
         if (pageFailed) {
-          return (
-            <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
-              <span>Referenced by unavailable.</span>
-              <button
-                className={`font-medium underline refused:opacity-50 ${tokens.link}`}
-                {...heldPress(busy, () => void retryNext(rowAt))}
-                ref={nextRetry}
-                type="button"
-              >
-                Retry
-              </button>
-            </p>
-          );
+          return {
+            held: busy,
+            kind: "retry",
+            onRetry: () => void retryNext(rowAt),
+            retryRef: nextRetry,
+          };
         }
         if (paged !== undefined) {
-          return paged.more(known === undefined ? held : known + Math.max(0, drawn - held), {
-            counted: known !== undefined,
-            entry: (index) => rowAt(Math.min(index, held)),
-            next:
-              more && held < paged.drawn + REFERENCED_BY_PAGE_ROWS
-                ? () => readNext(paged.drawn + REFERENCED_BY_PAGE_ROWS)
-                : undefined,
-          });
+          return {
+            kind: "details",
+            more: paged.more(known === undefined ? held : known + Math.max(0, drawn - held), {
+              counted: known !== undefined,
+              entry: (index) => rowAt(Math.min(index, held)),
+              next:
+                more && held < paged.drawn + REFERENCED_BY_PAGE_ROWS
+                  ? () => readNext(paged.drawn + REFERENCED_BY_PAGE_ROWS)
+                  : undefined,
+            }),
+          };
         }
-        return (
-          <ShowMore
-            fetching={busy}
-            hasMore={held > drawn || more}
-            onFetch={() => void pressOwn(rowAt)}
-          />
-        );
+        return {
+          fetching: busy,
+          hasMore: held > drawn || more,
+          kind: "app",
+          onFetch: () => void pressOwn(rowAt),
+        };
       }}
     />
   );
@@ -521,6 +519,48 @@ interface ListRead {
   readonly refetch: (options?: {
     readonly cancelRefetch?: boolean;
   }) => Promise<{ readonly isError: boolean }>;
+}
+
+type ListFooter =
+  | { readonly kind: "details"; readonly more: ListMoreValue | null }
+  | {
+      readonly kind: "app";
+      readonly fetching: boolean;
+      readonly hasMore: boolean;
+      readonly onFetch: () => void;
+    }
+  | {
+      readonly kind: "retry";
+      readonly held: boolean;
+      readonly onRetry: () => void;
+      readonly retryRef: Ref<HTMLButtonElement>;
+    };
+
+function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean }): ReactNode {
+  if (footer.kind === "details") return <ListMoreControl more={footer.more} />;
+  if (footer.kind === "app") {
+    return <ShowMore fetching={footer.fetching} hasMore={footer.hasMore} onFetch={footer.onFetch} />;
+  }
+  const tokens = LIST_TOKENS[page ? "page" : "app"];
+  return (
+    <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
+      <span>Referenced by unavailable.</span>
+      <Button
+        onClick={(event) => {
+          armHeldClick(event);
+          footer.onRetry();
+        }}
+        pending={footer.held}
+        presentation="retry"
+        ref={footer.retryRef}
+        surface={page ? "page" : "app"}
+        type="button"
+        variant="inline"
+      >
+        Retry
+      </Button>
+    </p>
+  );
 }
 
 function ListDrawing({
@@ -546,7 +586,7 @@ function ListDrawing({
   nodesOf?: (key: string) => number | undefined;
   page: boolean;
   read: ListRead;
-  under: (rowCount: number, rowAt: RowAt) => ReactNode;
+  under: (rowCount: number, rowAt: RowAt) => ListFooter;
 }): ReactNode {
   const groups = groupBySource(edges ?? [], nodesOf);
   const tokens = LIST_TOKENS[page ? "page" : "app"];
@@ -689,7 +729,7 @@ function ListDrawing({
           ))}
         </ul>
       )}
-      {under(rowCount, rowAt)}
+      <ListFooterControl footer={under(rowCount, rowAt)} page={page} />
     </section>
   );
 }

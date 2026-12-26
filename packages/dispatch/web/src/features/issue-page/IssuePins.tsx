@@ -6,6 +6,7 @@ import { api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
+import { ListMoreControl } from "../../components/ShowMore";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { EventEditedMark } from "../activity/EventBody";
 import { SentenceParts } from "../activity/SentenceParts";
@@ -198,7 +199,7 @@ export function IssuePins({
               );
             })}
           </ul>
-          {pages.more(pins.length + eventPins.length, { className: "mt-1" })}
+          <ListMoreControl className="mt-1" more={pages.more(pins.length + eventPins.length)} />
         </>
       )}
     </section>
