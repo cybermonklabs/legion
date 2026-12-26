@@ -71,10 +71,12 @@ ALONE = {
 }
 
 # keep
-JUDGING = "TestTheAddedMigrationsKeepTheirLocksInBounds"
-
-# keep
-JUDGING_SHARES = 4
+JUDGING = [
+    "TestTheAddedMigrationsKeepTheirLocksInBoundsShare1",
+    "TestTheAddedMigrationsKeepTheirLocksInBoundsShare2",
+    "TestTheAddedMigrationsKeepTheirLocksInBoundsShare3",
+    "TestTheAddedMigrationsKeepTheirLocksInBoundsShare4",
+]
 
 go_test(
     name = "dispatch-migration-locks_test",
@@ -82,7 +84,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored([JUDGING] + [
+        anchored(JUDGING + [
             test
             for tests in ALONE.values()
             for test in tests
@@ -150,17 +152,12 @@ go_test(
         of = "dispatch-migration-locks_test",
         args = [
             "-test.run",
-            "^%s$$/^share_%d$$" % (JUDGING, share),
-            "-judging-shares",
-            str(JUDGING_SHARES),
+            anchored([test]),
         ],
         shared = True,
         tags = ["cpu:16"],
     )
-    for share in range(
-        1,
-        JUDGING_SHARES + 1,
-    )
+    for share, test in enumerate(JUDGING, 1)
 ]
 
 # keep

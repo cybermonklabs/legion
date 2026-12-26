@@ -275,7 +275,7 @@ See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up
 **CI judges the locks of each forward migration that a change adds.**
 The targets `//packages/envoy/cmd/dispatch-migration-locks:judge_added_migrations_1_test` through `_4_test` build the schema of the change's merge base and run each added migration there, while PostgreSQL sessions hold the table locks that a release's reads and writes take.
 CI's one job, `ci`, selects them for every change that adds a file under `migrations/`, since they embed that directory, and fails where one fails.
-Each takes every fourth added migration.
+Each target selects one declared top-level Go test and takes every fourth added migration through the same judging body.
 A target with no assigned added migration says so and passes before it opens a database; one assigned only an added baseline still builds the schemas and records it.
 
 Their input is the head's embedded files and the base's, which `@dispatch_migrations_base` stages for the commit that `LEGION_BASE_SHA` names (`bazel/change_base.bzl`).
