@@ -240,8 +240,8 @@ func keyedPodPrefix(t claim.Token) string {
 	return dnsName(SandboxName(t), maxNameLength-len("-pod-")-keyedPodHashLength) + "-pod-"
 }
 
-func keyedPodName(t claim.Token, issue, task string) string {
-	sum := sha256.Sum256([]byte(issue + "\x00" + task))
+func keyedPodName(t claim.Token, issue, place string) string {
+	sum := sha256.Sum256([]byte(issue + "\x00" + place))
 	return keyedPodPrefix(t) + hex.EncodeToString(sum[:keyedPodHashLength/2])
 }
 

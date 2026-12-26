@@ -2,28 +2,62 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 	t.Parallel()
+	checkTakeTaskPlacement(t, "tmux", "")
+}
+
+func TestTakeTaskChecksTheExecutingTeamsPlacement(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ deployment, workspace string }{
+		{"tmux", "pod"},
+		{"tmux", "worktree"},
+		{"kubernetes", "pod"},
+	} {
+		t.Run(tc.deployment+"/"+tc.workspace, func(t *testing.T) {
+			t.Parallel()
+			checkTakeTaskPlacement(t, tc.deployment, tc.workspace)
+		})
+	}
+}
+
+func checkTakeTaskPlacement(t *testing.T, deployment, workspace string) {
+	t.Helper()
 	r := newBusRig(t)
 	team, run := seedOutsideTaskQueueTeam(t, r)
 	const (
@@ -43,6 +77,9 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 				return true
 			}
 			definition := dispatch.WorkflowTask{ID: "build", BlockID: key, Role: "implementer", Needs: []string{}}
+			if workspace != "" {
+				definition.Workspace = &workspace
+			}
 			if modelUnavailable.Load() {
 				definition.Model = "unavailable-model"
 			}
@@ -52,6 +89,7 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 				People: &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: "backlog"}}}
 			if takes.Load() != 0 {
 				slot.Attempt, slot.TeamRun, slot.Ready = attempt, run, false
+				slot.LaunchReady = true
 				view.Attempts = []dispatch.WorkflowAttempt{{ID: attempt, Task: slot.ID, TaskKey: key,
 					TeamIssue: team, TeamProject: r.cfg.Project, TeamRun: run, Current: true, Definition: definition}}
 			}
@@ -68,6 +106,11 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 			}
 			requests <- input
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: key, Attempt: attempt, TeamRun: run})
+			return true
+		case req.Method == http.MethodPut && req.URL.Path == "/api/v2/issues/"+source+"/runs/"+attempt+"/launches/1":
+			writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: &report.Placement{
+				Workspace: workspace, PlaceKey: source + "/" + key, Repository: repository, Revision: placedRevision,
+			}})
 			return true
 		}
 		return false
@@ -114,7 +157,11 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := supervision{cfg: r.cfg, log: quietLogger(), runtime: rt, plan: plan{tools: map[string]string{"git": executable, "jj": executable, "gh": executable}}}
-	s.cfg.Runtime.Name = "tmux"
+	s.cfg.Runtime.Name = deployment
+	if deployment == "kubernetes" {
+		s.cfg.Runtime.Kubernetes = &config.Kubernetes{}
+		rt.InPod = true
+	}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: r.project, DispatchProject: r.cfg.Project,
 		Grants: credential.New(nil), TakeTask: s.taskTaker(w), Log: quietLogger()}).Handler
 	post := func(route string, body any) *httptest.ResponseRecorder {
@@ -131,6 +178,63 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 	var grant api.GrantResponse
 	if grantAnswer.Code != http.StatusOK || json.Unmarshal(grantAnswer.Body.Bytes(), &grant) != nil || grant.GrantID == "" {
 		t.Fatalf("grant exchange = %d %s, want a session grant", grantAnswer.Code, grantAnswer.Body)
+	}
+	if workspace != "" {
+		answer := post("/legion/v1/tasks/take", api.TaskTakeRequest{GrantID: grant.GrantID, Issue: source, Task: "build"})
+		var saved int
+		if err := r.st.Pool().QueryRow(ctx, `select count(*) from task_take_requests where issue = $1`, source).Scan(&saved); err != nil {
+			t.Fatal(err)
+		}
+		refuse := workspace == "pod" && deployment == "tmux"
+		if refuse && answer.Code == http.StatusConflict {
+			if !strings.Contains(answer.Body.String(), "task build asks for a pod") {
+				t.Fatalf("refusal = %s, want the task and the unsupported placement", answer.Body)
+			}
+			if saved != 0 || takes.Load() != 0 || githubReads.Load() != 0 {
+				t.Fatalf("refused task: %d local takes, %d upstream takes, %d GitHub reads", saved, takes.Load(), githubReads.Load())
+			}
+			return
+		}
+		if answer.Code != http.StatusOK || saved != 1 || takes.Load() != 1 {
+			t.Fatalf("take = %d %s, local takes %d, upstream takes %d", answer.Code, answer.Body, saved, takes.Load())
+		}
+		view := testwait.ReceiveWithin(t, taskCutoverObservation, "source issue work", "the granted task is queued", applied)
+		composer, err := prompts.New(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		branches := newNamedGitHub(t, map[string]string{repository: repository + "@main"})
+		w.defaultBranches = newDefaultBranches(roleTokens{}, nil, branches.url, defaultBranchTTL, time.Now)
+		sup.deps.TaskClaim = r.st.HasTaskClaim
+		sup.deps.Specs = specs{stateDir: t.TempDir(), project: r.project, prompts: composer, appOwners: noAppOwners}
+		w.outbox = &outbox{supervisor: sup}
+		var observed, issueDir string
+		if deployment == "tmux" {
+			var actual *tmux.Runtime
+			actual, observed, issueDir = tmuxForTakenPlacement(t, r.project, team, ghrepo.MustParse(repository), sup.deps.Conns)
+			sup.deps.Runtime = actual
+		}
+		if err := w.runSelectedTask(ctx, queue.client, view, view.Tasks[0], view.Attempts[0]); err != nil {
+			t.Fatal(err)
+		}
+		if deployment == "kubernetes" {
+			starts := rt.CallsOf("Spawn")
+			if len(starts) != 1 || starts[0].Spec.Place.Kind != runtime.PlacePod {
+				t.Fatalf("pod-capable team started %+v, want the taken task in a pod", starts)
+			}
+			return
+		}
+		cwd := testwait.Until(t, "the taken task's pane directory", func() (string, bool) {
+			got, err := os.ReadFile(observed)
+			return strings.TrimSpace(string(got)), err == nil && len(got) > 0
+		})
+		if refuse {
+			t.Fatalf("tmux accepted the other project's pod task and started a pane in %s (issue copy: %s); want refusal before custody", cwd, issueDir)
+		}
+		if cwd != issueDir+".task" {
+			t.Fatalf("the accepted worktree task started in %s, want %s.task", cwd, issueDir)
+		}
+		return
 	}
 	call := func(want int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -189,4 +293,51 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 		t.Fatalf("saved source takes = %d, %v", saved, err)
 	}
 	assertOutsideTaskQueueAdmission(t, r, team)
+}
+
+func tmuxForTakenPlacement(t *testing.T, project, issue string, repo ghrepo.Repository, conns runtime.Conns) (*tmux.Runtime, string, string) {
+	t.Helper()
+	socket := "legion-" + project
+	root := testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Getuid()), socket))
+	state := t.TempDir()
+	env := tmuxBootEnviron(state, "HOME="+t.TempDir(), "TMUX_TMPDIR="+root)
+	path, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cmd := exec.Command(path, "-L", socket, "kill-server")
+		cmd.Env = env
+		_, _ = cmd.CombinedOutput()
+	})
+	observed := filepath.Join(root, "worker-dir")
+	shim := filepath.Join(root, "legion")
+	if err := execfile.Write(shim, []byte("#!/bin/sh\n"+
+		"while [ \"$#\" -gt 1 ] && [ \"$1\" != --dir ]; do shift; done\n"+
+		"[ \"$1\" = --dir ] && cd \"$2\" || exit 1\n"+
+		"pwd -P > "+shellprefix.Literal(observed)+"\n"+
+		"exec /bin/sleep 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	issueDir, err := tmux.WorkspaceDir(state, repo, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(issueDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := tmux.New(tmux.Options{
+		Project: project, StateDir: state, StreamAddress: "tcp://127.0.0.1:1",
+		DaemonURL: "http://127.0.0.1:1", EnvoyURL: "http://127.0.0.1:1",
+		Launchers: map[runtime.Backend]tmux.Launcher{runtime.BackendOmp: tmux.NewOmpLauncher(nil, shim)},
+		StopGrace: time.Second, ProbeInterval: time.Second, Conns: conns, TmuxPath: path, Environ: env, Log: quietLogger(),
+		Executable: func() (string, error) { return shim, nil },
+		ProvisionTask: func(_ context.Context, dir string, _ runtime.Place) (string, error) {
+			return dir + ".task", os.MkdirAll(dir+".task", 0o700)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rt, observed, resolved(t, issueDir)
 }

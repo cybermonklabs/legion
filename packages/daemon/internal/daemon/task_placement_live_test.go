@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -53,10 +55,18 @@ type taskPlacementProcess struct {
 type taskPlacementPod struct {
 	Sandbox     string   `json:"sandbox"`
 	Directories []string `json:"directories"`
+	TaskBranch  string   `json:"task_branch"`
+}
+
+type taskPlacementExpected struct {
+	WorktreeCopy string `json:"worktree_copy"`
+	PodCopy      string `json:"pod_copy"`
+	PodBranch    string `json:"pod_branch"`
 }
 
 type taskPlacementObservations struct {
 	Revision  string                          `json:"revision"`
+	Expected  taskPlacementExpected           `json:"expected"`
 	Processes map[string]taskPlacementProcess `json:"processes"`
 	Pods      map[string]taskPlacementPod     `json:"pods"`
 	Sandboxes []string                        `json:"sandboxes"`
@@ -106,8 +116,30 @@ func TestTaskPlacementInKindLive(t *testing.T) {
 		t.Fatalf("pod %s did not record origin's default-branch revision", issuePod.Name)
 	}
 
+	result, worktree, pod := taskPlacementLaunches(t, located, roots.repo.String(), revision, arm)
+	b := spawnTaskPlacement(roots, claim.RoleImplementer, worktree)
+	d := spawnTaskPlacement(roots, claim.RoleTester, pod)
+
+	pods := listTaskPlacementPods(roots)
+	result.Processes = map[string]taskPlacementProcess{
+		"issue": readTaskPlacementProcess(roots, pods, claim.RoleArchitect, issue),
+		"b":     readTaskPlacementProcess(roots, pods, claim.RoleImplementer, b),
+		"d":     readTaskPlacementProcess(roots, pods, claim.RoleTester, d),
+	}
+	result.Pods = make(map[string]taskPlacementPod, len(pods))
+	result.Sandboxes = listTaskPlacementSandboxes(roots)
+	for uid, pod := range pods {
+		dirs := execTaskPlacementPod(roots, pod.Name, "find", workspace.WorkspaceRoot(sandbox.TreeRoot),
+			"-mindepth", "1", "-maxdepth", "3", "-type", "d", "-print")
+		result.Pods[uid] = taskPlacementPodOf(t, pod, strings.Fields(dirs))
+	}
+	writeTaskPlacementEvidence(t, env["LEGION_E2E_RESULT"], result)
+}
+
+func taskPlacementLaunches(t *testing.T, located workspace.Workspace, repo, revision, arm string) (taskPlacementObservations, runtime.Place, runtime.Place) {
+	t.Helper()
 	bound := func(workspace, task string) runtime.Place {
-		placement := report.Placement{Workspace: workspace, PlaceKey: taskPlacementIssue, Repository: roots.repo.String(), Revision: revision}
+		placement := report.Placement{Workspace: workspace, PlaceKey: taskPlacementIssue, Repository: repo, Revision: revision}
 		if workspace != string(runtime.PlaceIssue) {
 			placement.PlaceKey += "/" + task
 		}
@@ -118,41 +150,118 @@ func TestTaskPlacementInKindLive(t *testing.T) {
 		return place
 	}
 	worktree, pod := bound("worktree", "task-b"), bound("pod", "task-d")
+	worktreeCopy, err := workspace.TaskLocation(located, worktree.Branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	podCopy, err := workspace.TaskLocation(located, pod.Branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := taskPlacementObservations{
+		Revision: revision,
+		Expected: taskPlacementExpected{WorktreeCopy: worktreeCopy.Dir, PodCopy: podCopy.Dir, PodBranch: pod.Branch},
+	}
 	if arm == "drop-worktree" {
 		worktree = bound("issue", "task-b")
 	}
 	if arm == "drop-pod" {
 		pod = bound("issue", "task-d")
 	}
-	b := spawnTaskPlacement(roots, claim.RoleImplementer, worktree)
-	d := spawnTaskPlacement(roots, claim.RoleTester, pod)
+	return result, worktree, pod
+}
 
-	pods := listTaskPlacementPods(roots)
-	result := taskPlacementObservations{
-		Revision: revision,
-		Processes: map[string]taskPlacementProcess{
-			"issue": readTaskPlacementProcess(roots, pods, claim.RoleArchitect, issue),
-			"b":     readTaskPlacementProcess(roots, pods, claim.RoleImplementer, b),
-			"d":     readTaskPlacementProcess(roots, pods, claim.RoleTester, d),
-		},
-		Pods:      make(map[string]taskPlacementPod, len(pods)),
-		Sandboxes: listTaskPlacementSandboxes(roots),
+func taskPlacementPodOf(t *testing.T, pod *corev1.Pod, dirs []string) taskPlacementPod {
+	t.Helper()
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil || owner.Kind != "Sandbox" {
+		t.Fatalf("pod %s has no Sandbox controller owner", pod.Name)
 	}
-	for uid, pod := range pods {
-		owner := metav1.GetControllerOf(pod)
-		if owner == nil || owner.Kind != "Sandbox" {
-			t.Fatalf("pod %s has no Sandbox controller owner", pod.Name)
+	init := slices.IndexFunc(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == "workspace-init" })
+	if init < 0 {
+		t.Fatalf("pod %s has no workspace-init container", pod.Name)
+	}
+	command := pod.Spec.InitContainers[init].Command
+	var branch string
+	if at := slices.Index(command, "--task-branch"); at >= 0 {
+		if at+1 >= len(command) || command[at+1] == "" {
+			t.Fatalf("pod %s workspace-init has no task branch after --task-branch", pod.Name)
 		}
-		dirs := execTaskPlacementPod(roots, pod.Name, "find", workspace.WorkspaceRoot(sandbox.TreeRoot),
-			"-mindepth", "1", "-maxdepth", "3", "-type", "d", "-print")
-		result.Pods[uid] = taskPlacementPod{Sandbox: owner.Name, Directories: strings.Fields(dirs)}
+		branch = command[at+1]
 	}
+	return taskPlacementPod{Sandbox: owner.Name, Directories: dirs, TaskBranch: branch}
+}
+
+func writeTaskPlacementEvidence(t *testing.T, path string, result taskPlacementObservations) {
+	t.Helper()
 	body, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(env["LEGION_E2E_RESULT"], append(body, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(path, append(body, '\n'), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTaskPlacementEvidenceForJudge(t *testing.T) {
+	t.Parallel()
+	repo := ghrepo.MustParse("tmux/tmux")
+	located, err := workspace.Location(sandbox.TreeRoot, repo, taskPlacementIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const issueDir = "/legion/workspaces/tmux/tmux/place-1"
+	const bDir = issueDir + ".place-1-task-b-e7a3b87c12cf"
+	const dDir = issueDir + ".place-1-task-d-2ecdd753b961"
+	const dBranch = "legion/PLACE-1.place-1-task-d-2ecdd753b961"
+	const issueSandbox, taskSandbox = "legion-place-place-1", "legion-place-place-1-pod-01234567890123456789abcd"
+	for _, arm := range []string{"drop-worktree", "drop-pod", "placed"} {
+		t.Run(arm, func(t *testing.T) {
+			t.Parallel()
+			result, b, d := taskPlacementLaunches(t, located, repo.String(), placedRevision, arm)
+			process := func(uid, dir string) taskPlacementProcess {
+				return taskPlacementProcess{Pod: uid, Cwd: dir, Workspace: issueDir, Alive: true}
+			}
+			pod := func(name string, taskArgs ...string) *corev1.Pod {
+				return &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{
+						Name: name, Kind: "Sandbox", Controller: new(true),
+					}}},
+					Spec: corev1.PodSpec{InitContainers: []corev1.Container{{
+						Name: "workspace-init", Command: append([]string{"legion", "workspace-init", "provision"}, taskArgs...),
+					}}},
+				}
+			}
+			parents := []string{"/legion/workspaces/tmux", "/legion/workspaces/tmux/tmux"}
+			result.Processes = map[string]taskPlacementProcess{
+				"issue": process("issue-uid", issueDir), "b": process("issue-uid", bDir), "d": process("task-uid", dDir),
+			}
+			issueDirs := append(slices.Clone(parents), issueDir)
+			if b.Kind == runtime.PlaceIssue {
+				result.Processes["b"] = process("issue-uid", issueDir)
+			} else {
+				issueDirs = append(issueDirs, bDir)
+			}
+			result.Pods = map[string]taskPlacementPod{"issue-uid": taskPlacementPodOf(t, pod(issueSandbox), issueDirs)}
+			result.Sandboxes = []string{issueSandbox}
+			if d.Kind == runtime.PlaceIssue {
+				result.Processes["d"] = process("issue-uid", issueDir)
+			} else {
+				result.Sandboxes = append(result.Sandboxes, taskSandbox)
+				result.Pods["task-uid"] = taskPlacementPodOf(t, pod(taskSandbox, "--task-branch", dBranch), append(parents, issueDir, dDir))
+			}
+			path := filepath.Join(t.TempDir(), "observations.json")
+			writeTaskPlacementEvidence(t, path, result)
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, body); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("placement-evidence %s %s", arm, compact.Bytes())
+		})
 	}
 }
 

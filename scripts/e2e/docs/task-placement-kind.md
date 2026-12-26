@@ -47,15 +47,16 @@ Set `LEGION_E2E_DRIVER=/absolute/path/task-placement.test` for the live run to u
 
 All three launches use the public `tmux/tmux` repository.
 The driver reads the revision of `origin/master` from the issue pod's shared clone.
-It gives each launch the place that Dispatch's launch binding names, mapped to the launch by the daemon's own `taskPlace`: task `b` bound to `worktree` and task `d` bound to `pod`, both at that revision, which become `legion/PLACE-1.b` and `legion/PLACE-1.d`.
+It gives each launch a synthetic launch binding, mapped by the daemon's `taskPlace`: task `b` is bound to `worktree` and task `d` to `pod`, both at that revision.
+The driver calculates the expected directories from those bindings before it applies either negative control. It reads the task branch requested by each pod's `workspace-init` separately from the launch bindings and the process observations.
 Each stand-in agent records its own physical working directory (`pwd -P`), `LEGION_WORKSPACE`, and the pod's Kubernetes identifier, then stays running.
 The driver checks the process with the runtime's probe and takes a separate inventory of the issue's Sandboxes, their pods, and directories under `/legion/workspaces` through working-copy depth.
 
 | Launch | Expected pod | Expected process directory |
 | --- | --- | --- |
 | `issue` | Issue's pod | `/legion/workspaces/tmux/tmux/place-1` |
-| `worktree` | Issue's pod | `/legion/workspaces/tmux/tmux/place-1.b` |
-| `pod` | Task's keyed pod | `/legion/workspaces/tmux/tmux/place-1.d` |
+| `worktree` | Issue's pod | Sibling directory for `b`'s placement branch |
+| `pod` | Separate Sandbox whose `workspace-init` names `d`'s placement branch | Sibling directory for `d`'s placement branch |
 
 `LEGION_WORKSPACE` must name the issue copy for each agent.
 The positive arm must have exactly the issue Sandbox and the task Sandbox.

@@ -1,4 +1,3 @@
-import hashlib
 import importlib.util
 import json
 import subprocess
@@ -14,7 +13,10 @@ spec.loader.exec_module(judge)
 
 ISSUE_COPY = '/legion/workspaces/tmux/tmux/place-1'
 ISSUE_SANDBOX = 'legion-place-place-1'
-TASK_SANDBOX = ISSUE_SANDBOX + '-pod-' + hashlib.sha256(b'PLACE-1\x00task-d').hexdigest()[:24]
+TASK_SANDBOX = 'legion-place-place-1-pod-01234567890123456789abcd'
+WORKTREE_COPY = ISSUE_COPY + '.place-1-task-b-0123456789ab'
+POD_COPY = ISSUE_COPY + '.place-1-task-d-abcdef012345'
+POD_BRANCH = 'legion/PLACE-1.place-1-task-d-abcdef012345'
 
 
 def process(pod, cwd):
@@ -24,20 +26,21 @@ def process(pod, cwd):
 def observations(control=None):
     parents = ['/legion/workspaces/tmux', '/legion/workspaces/tmux/tmux']
     data = {
+        'expected': {'worktree_copy': WORKTREE_COPY, 'pod_copy': POD_COPY, 'pod_branch': POD_BRANCH},
         'processes': {
             'issue': process('issue-uid', ISSUE_COPY),
-            'b': process('issue-uid', ISSUE_COPY + '.b'),
-            'd': process('task-uid', ISSUE_COPY + '.d'),
+            'b': process('issue-uid', WORKTREE_COPY),
+            'd': process('task-uid', POD_COPY),
         },
         'sandboxes': [ISSUE_SANDBOX, TASK_SANDBOX],
         'pods': {
-            'issue-uid': {'sandbox': ISSUE_SANDBOX, 'directories': parents + [ISSUE_COPY, ISSUE_COPY + '.b']},
-            'task-uid': {'sandbox': TASK_SANDBOX, 'directories': parents + [ISSUE_COPY, ISSUE_COPY + '.d']},
+            'issue-uid': {'sandbox': ISSUE_SANDBOX, 'directories': parents + [ISSUE_COPY, WORKTREE_COPY], 'task_branch': ''},
+            'task-uid': {'sandbox': TASK_SANDBOX, 'directories': parents + [ISSUE_COPY, POD_COPY], 'task_branch': POD_BRANCH},
         },
     }
     if control == 'b-placement':
         data['processes']['b'] = process('issue-uid', ISSUE_COPY)
-        data['pods']['issue-uid']['directories'].remove(ISSUE_COPY + '.b')
+        data['pods']['issue-uid']['directories'].remove(WORKTREE_COPY)
     if control == 'd-placement':
         data['processes']['d'] = process('issue-uid', ISSUE_COPY)
         data['sandboxes'].remove(TASK_SANDBOX)
@@ -51,7 +54,7 @@ class PlacementTest(unittest.TestCase):
 
     def test_each_place_requires_its_exact_directory_and_pod(self):
         for role, field, value, diagnostic in (
-            ('issue', 'cwd', ISSUE_COPY + '.b', 'issue-placement'),
+            ('issue', 'cwd', WORKTREE_COPY, 'issue-placement'),
             ('issue', 'pod', 'task-uid', 'issue-placement'),
             ('b', 'cwd', ISSUE_COPY + '.other', 'b-placement'),
             ('b', 'pod', 'task-uid', 'b-placement'),
@@ -65,7 +68,7 @@ class PlacementTest(unittest.TestCase):
 
     def test_workspace_environment_keeps_pointing_to_issue(self):
         data = observations()
-        data['processes']['d']['workspace'] = ISSUE_COPY + '.d'
+        data['processes']['d']['workspace'] = POD_COPY
         self.assertEqual(judge.workspace_failures(data), {'workspace-environment'})
 
     def test_resources_include_no_extra_sandbox_or_workspace(self):
@@ -80,6 +83,11 @@ class PlacementTest(unittest.TestCase):
         data = observations()
         data['pods']['task-uid']['directories'].remove(ISSUE_COPY)
         self.assertEqual(judge.workspace_failures(data), {'resources'})
+
+    def test_pod_init_must_name_the_binding_branch(self):
+        data = observations()
+        data['pods']['task-uid']['task_branch'] = 'legion/PLACE-1.some-other-task'
+        self.assertEqual(judge.workspace_failures(data), {'d-placement', 'resources'})
 
     def test_ignoring_a_place_rejects_just_its_check(self):
         for control in ('b-placement', 'd-placement'):
@@ -100,11 +108,13 @@ class PlacementTest(unittest.TestCase):
                 self.assertNotEqual(judge.workspace_failures(observations(), control), {control})
 
     def test_missing_evidence_is_unknown_even_with_a_correct_control_failure(self):
-        for missing in ('sandboxes', 'pods', 'directories', 'cwd', 'alive'):
+        for missing in ('expected', 'sandboxes', 'pods', 'directories', 'task_branch', 'cwd', 'alive'):
             with self.subTest(missing=missing), self.assertRaises(judge.Unknown):
                 data = observations('b-placement')
                 if missing == 'directories':
                     data['pods']['issue-uid']['directories'] = []
+                elif missing == 'task_branch':
+                    del data['pods']['task-uid']['task_branch']
                 elif missing in ('cwd', 'alive'):
                     del data['processes']['d'][missing]
                 else:

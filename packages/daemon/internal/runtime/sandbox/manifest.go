@@ -484,7 +484,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, kind: podKindFor(spec.Role), gh: r.tools.GH}
 	if spec.Place.Kind == runtime.PlacePod {
-		l.name = keyedPodName(spec.Claim, spec.Issue, spec.Place.Task)
+		l.name = keyedPodName(spec.Claim, spec.Issue, spec.Place.Branch)
 	} else {
 		l.name = r.sandboxOf(spec.Claim)
 	}

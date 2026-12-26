@@ -34,7 +34,7 @@ func TestPlacedPodUsesOneSandboxPerTask(t *testing.T) {
 	shared := g.spawn(rootSpec(t))
 	review := withTaskPlace(workerSpec(t), runtime.PlacePod, "review")
 	first := g.spawn(review)
-	want := keyedPodName(review.Claim, review.Issue, review.Place.Task)
+	want := keyedPodName(review.Claim, review.Issue, review.Place.Branch)
 	if first.Sandbox.Name != want {
 		t.Errorf("placed launch locator names %s, want its task's Sandbox %s", first.Sandbox.Name, want)
 	}
@@ -47,7 +47,7 @@ func TestPlacedPodUsesOneSandboxPerTask(t *testing.T) {
 	if first.Sandbox.Name != same.Sandbox.Name || first.Sandbox.PodUID != same.Sandbox.PodUID {
 		t.Errorf("two launches of the same task use %s/%s and %s/%s", first.Sandbox.Name, first.Sandbox.PodUID, same.Sandbox.Name, same.Sandbox.PodUID)
 	}
-	if want := keyedPodName(another.Claim, another.Issue, another.Place.Task); other.Sandbox.Name != want || other.Sandbox.PodUID == first.Sandbox.PodUID {
+	if want := keyedPodName(another.Claim, another.Issue, another.Place.Branch); other.Sandbox.Name != want || other.Sandbox.PodUID == first.Sandbox.PodUID {
 		t.Errorf("another task's locator is %+v, want a separate pod in %s", other.Sandbox, want)
 	}
 	for _, loc := range []runtime.Locator{first, other} {
@@ -70,13 +70,59 @@ func TestPlacedPodUsesOneSandboxPerTask(t *testing.T) {
 	}
 }
 
+func TestPlacedPodsKeepDistinctSourceCopies(t *testing.T) {
+	t.Parallel()
+	for _, task := range []string{"default/d", "default/check"} {
+		t.Run(task, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)), withWaitsToTheirSpan())
+			g.spawn(rootSpec(t))
+			a := workerSpec(t)
+			a.Place = runtime.Place{Kind: runtime.PlacePod, Task: "default/d", Branch: "legion/LEGION-208.source-2-default-d-aaaaaaaaaaaa", At: taskRevision}
+			b := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+			b.Place = runtime.Place{Kind: runtime.PlacePod, Task: task, Branch: "legion/LEGION-208.source-3-default-d-bbbbbbbbbbbb", At: taskRevision}
+			first, second := g.spawn(a), g.spawn(b)
+			if first.Sandbox.Name == second.Sandbox.Name || first.Sandbox.PodUID == second.Sandbox.PodUID {
+				t.Errorf("two source copies share their Sandbox or pod: %+v and %+v", first.Sandbox, second.Sandbox)
+			}
+			volumes := make([]string, 0, 2)
+			for _, placed := range []struct {
+				spec runtime.SpawnSpec
+				loc  runtime.Locator
+			}{{a, first}, {b, second}} {
+				pod := g.pod(placed.loc.Sandbox.Name)
+				if pod == nil || g.sandbox(placed.loc.Sandbox.Name) == nil || len(pod.Spec.InitContainers) == 0 {
+					t.Fatalf("no provisioned Sandbox and pod for %+v", placed.loc.Sandbox)
+				}
+				init := pod.Spec.InitContainers[0].Command
+				i := slices.Index(init, "--task-branch")
+				if i < 0 || i+1 == len(init) || init[i+1] != placed.spec.Place.Branch {
+					t.Errorf("pod %s workspace-init = %v, want --task-branch %s", pod.Name, init, placed.spec.Place.Branch)
+				}
+				for _, volume := range pod.Spec.Volumes {
+					if volume.Name == issueVolume && volume.PersistentVolumeClaim != nil {
+						volumes = append(volumes, volume.PersistentVolumeClaim.ClaimName)
+					}
+				}
+			}
+			if len(volumes) != 2 || volumes[0] == volumes[1] {
+				t.Errorf("task pods' persistent volume claims = %v, want one each", volumes)
+			}
+			again := g.resumeNext(second, &b)
+			if again.Sandbox.Name != second.Sandbox.Name || again.Sandbox.PodUID != second.Sandbox.PodUID {
+				t.Errorf("the second placement relaunched in %+v, want its existing pod %+v", again.Sandbox, second.Sandbox)
+			}
+		})
+	}
+}
+
 func TestPlacedPodDoesNotAdoptAReadyWarmPod(t *testing.T) {
 	t.Parallel()
 	g := newWarmRig(t, 1, withWaitsToTheirSpan())
 	guest := g.awaitReadyGuests(1)[0]
 	spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "review")
 	loc := g.spawn(spec)
-	want := keyedPodName(spec.Claim, spec.Issue, spec.Place.Task)
+	want := keyedPodName(spec.Claim, spec.Issue, spec.Place.Branch)
 	if loc.Sandbox.Name != want || loc.Sandbox.Name == guest.Name {
 		t.Errorf("task ran in %s rather than its fresh Sandbox %s (warm pod %s)", loc.Sandbox.Name, want, guest.Name)
 	}
@@ -94,7 +140,7 @@ func TestPlacedPodUsesItsOwnKeptVolume(t *testing.T) {
 	shared := g.spawn(rootSpec(t))
 	spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "test")
 	loc := g.spawn(spec)
-	want := keyedPodName(spec.Claim, spec.Issue, spec.Place.Task)
+	want := keyedPodName(spec.Claim, spec.Issue, spec.Place.Branch)
 	if loc.Sandbox.Name != want {
 		t.Errorf("kept-volume task ran in %s, want %s", loc.Sandbox.Name, want)
 	}
@@ -149,7 +195,7 @@ func TestPlacedIssueJoinerSkipsCodegraphWarmup(t *testing.T) {
 
 	joiner := workerSpec(t)
 	joiner.Place.Kind = runtime.PlaceIssue
-	joiner.JoinsIssueCopy = true
+	joiner.SkipCodegraphWarmup = true
 	loc := g.spawn(joiner)
 	if loc.Sandbox.PodUID != issue.Sandbox.PodUID {
 		t.Fatalf("the joiner launched in pod %s, want %s", loc.Sandbox.PodUID, issue.Sandbox.PodUID)
@@ -356,7 +402,7 @@ func testPlacedPodRemoval(t *testing.T, remove func(*rig) error) {
 	other := childSpec(t)
 	other.Tree = other.Issue
 	kept := g.spawn(other)
-	want := keyedPodName(spec.Claim, spec.Issue, spec.Place.Task)
+	want := keyedPodName(spec.Claim, spec.Issue, spec.Place.Branch)
 	if g.sandbox(want) == nil || g.pod(want) == nil {
 		t.Errorf("before removal, the placed launch did not make its own Sandbox and pod %s", want)
 	}

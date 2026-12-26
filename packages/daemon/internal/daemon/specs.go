@@ -295,27 +295,33 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	maps.Copy(spec.Env, reviewerEnv)
 	if !spec.Place.OwnCopy() {
-		spec.JoinsIssueCopy = s.joinsIssueCopy(ctx, c.Issue, c.Token)
+		spec.SkipCodegraphWarmup = s.issuePodMayBeInUse(ctx, c.Issue, c.Token)
 	}
 	return spec, nil
 }
 
-func (s *specs) joinsIssueCopy(ctx context.Context, issue string, token claim.Token) bool {
+func (s *specs) issuePodMayBeInUse(ctx context.Context, issue string, token claim.Token) bool {
 	if s.issuePod == nil {
 		return false
 	}
 	pod, read := s.issuePod(issue)
-	if !read || pod == "" {
+	if !read {
+		return true
+	}
+	if pod == "" {
 		return false
+	}
+	if s.issueClaims == nil {
+		return true
 	}
 	claims, err := s.issueClaims(ctx, issue)
 	if err != nil {
-		return false
+		return true
 	}
 	for i := range claims {
 		peer := &claims[i]
 		if peer.Token != token && peer.Locator != nil && peer.Locator.Sandbox != nil &&
-			peer.Locator.Sandbox.PodUID == pod && peer.ProcessEndedAt().IsZero() && !peer.SessionRun.ProcessOwnCopy {
+			peer.Locator.Sandbox.PodUID == pod && peer.ProcessEndedAt().IsZero() {
 			return true
 		}
 	}

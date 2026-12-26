@@ -3,8 +3,10 @@ package daemon
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -95,7 +97,7 @@ func TestATaskLaunchStartsWhereItsBindingPlacedIt(t *testing.T) {
 	}
 }
 
-func TestSpawnSpecJoinsOnlyALiveClaimInTheIssueCopy(t *testing.T) {
+func TestSpawnSpecSkipsCodegraphWarmupUnlessTheIssuePodIsKnownEmpty(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -120,8 +122,6 @@ func TestSpawnSpecJoinsOnlyALiveClaimInTheIssueCopy(t *testing.T) {
 	ended.ProcessEnded = supervise.EndedProcess{
 		At: time.Now(), Generation: first.Generation, Incarnation: first.Locator.Incarnation,
 	}
-	worktree := first
-	worktree.SessionRun.ProcessOwnCopy = true
 	self := joiner
 	selfLoc := *first.Locator
 	selfLoc.Claim = self.Token
@@ -138,18 +138,22 @@ func TestSpawnSpecJoinsOnlyALiveClaimInTheIssueCopy(t *testing.T) {
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			for _, tc := range []struct {
-				name   string
-				claims []supervise.Claim
-				pod    string
-				want   bool
+				name      string
+				claims    []supervise.Claim
+				pod       string
+				podUnread bool
+				claimsErr error
+				want      bool
 			}{
-				{"first launch", nil, pod, false},
-				{"joins live session", []supervise.Claim{first}, pod, true},
-				{"ended session", []supervise.Claim{ended}, pod, false},
-				{"worktree in the issue pod", []supervise.Claim{worktree}, pod, false},
-				{"different pod", []supervise.Claim{first}, "next-pod", false},
-				{"launching claim only", []supervise.Claim{self}, pod, false},
-				{"claim with no process", []supervise.Claim{unlaunched}, pod, false},
+				{name: "no issue pod", want: false},
+				{name: "first launch", pod: pod, want: false},
+				{name: "joins live session", claims: []supervise.Claim{first}, pod: pod, want: true},
+				{name: "ended session", claims: []supervise.Claim{ended}, pod: pod, want: false},
+				{name: "different pod", claims: []supervise.Claim{first}, pod: "next-pod", want: false},
+				{name: "launching claim only", claims: []supervise.Claim{self}, pod: pod, want: false},
+				{name: "claim with no process", claims: []supervise.Claim{unlaunched}, pod: pod, want: false},
+				{name: "issue pod unreadable", podUnread: true, want: true},
+				{name: "issue claims unreadable", pod: pod, claimsErr: errors.New("claims unavailable"), want: true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					s := specs{
@@ -158,16 +162,16 @@ func TestSpawnSpecJoinsOnlyALiveClaimInTheIssueCopy(t *testing.T) {
 							if key != issue {
 								t.Fatalf("read the claims of %s, want %s", key, issue)
 							}
-							return tc.claims, nil
+							return tc.claims, tc.claimsErr
 						},
-						issuePod: func(string) (string, bool) { return tc.pod, true },
+						issuePod: func(string) (string, bool) { return tc.pod, !tc.podUnread },
 					}
 					spec, err := s.SpawnSpec(path.context, joiner)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if spec.JoinsIssueCopy != tc.want {
-						t.Errorf("JoinsIssueCopy = %t, want %t", spec.JoinsIssueCopy, tc.want)
+					if spec.SkipCodegraphWarmup != tc.want {
+						t.Errorf("SkipCodegraphWarmup = %t, want %t", spec.SkipCodegraphWarmup, tc.want)
 					}
 				})
 			}
@@ -268,11 +272,6 @@ func TestARelaunchOfAPlacedTaskStartsInItsBindingsPlace(t *testing.T) {
 	if err != nil || !found || first.ProcessGeneration == 0 {
 		t.Fatalf("the first launch = %+v, %t, %v, want one with a process", first, found, err)
 	}
-	saved, ok, err := st.ReadClaim(ctx, first.Claim)
-	if err != nil || !ok || !saved.SessionRun.ProcessOwnCopy {
-		t.Fatalf("the first claim's own-copy process marker = %t, found %t, error %v; want true",
-			saved.SessionRun.ProcessOwnCopy, ok, err)
-	}
 	m, unpin, exists, err := r.sup.MachineOf(ctx, first.Claim)
 	if err != nil || !exists {
 		t.Fatalf("the task claim's machine: %t, %v", exists, err)
@@ -310,9 +309,10 @@ const nextPlacedAttempt = "5d0d1c3e-6b55-4c7e-9f0a-2f6a0f5c1b42"
 
 type placedAttemptsClient struct {
 	taskConfirmationTestClient
-	issue    string
-	next     report.Placement
-	sessions map[string]string
+	issue        string
+	first, next  report.Placement
+	sessions     map[string]string
+	nextSessions []string
 }
 
 func (c *placedAttemptsClient) ConfirmTaskLaunch(_ context.Context, issue, attempt string, _ uint64, binding report.Binding) (report.Confirmation, error) {
@@ -322,9 +322,9 @@ func (c *placedAttemptsClient) ConfirmTaskLaunch(_ context.Context, issue, attem
 	c.sessions[attempt] = binding.Session
 	switch attempt {
 	case custodyTestAttempt:
-		return report.Confirmation{Placement: &report.Placement{Workspace: "worktree", PlaceKey: c.issue + "/build",
-			Repository: "acme/widgets", Revision: placedRevision}}, nil
+		return report.Confirmation{Placement: &c.first}, nil
 	case nextPlacedAttempt:
+		c.nextSessions = append(c.nextSessions, binding.Session)
 		return report.Confirmation{Placement: &c.next}, nil
 	}
 	return report.Confirmation{}, &dispatch.Error{Status: 409}
@@ -338,14 +338,20 @@ func (c *placedAttemptsClient) ConfirmTaskLaunch(_ context.Context, issue, attem
 func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		workspace string
-		taken     bool
-		spawns    int
+		name          string
+		workspace     string
+		taken         bool
+		architectSlot bool
+		stopFailure   string
+		spawns        int
 	}{
 		{name: "moved to the issue's copy", workspace: "issue", spawns: 2},
 		{name: "kept in the task's own copy", workspace: "worktree", spawns: 1},
 		{name: "taken by another issue's team and moved to the issue's copy", workspace: "issue", taken: true, spawns: 2},
+		{name: "taken task retries a failed scope stop", workspace: "issue", taken: true, stopFailure: "scope", spawns: 2},
+		{name: "taken task retries a failed process probe after the scope stopped", workspace: "issue", taken: true, stopFailure: "probe", spawns: 2},
+		{name: "implementer in the architect slot stays in its pod", workspace: "pod", architectSlot: true, spawns: 1},
+		{name: "implementer in the architect slot moves from its pod", workspace: "issue", architectSlot: true, spawns: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -360,14 +366,21 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 			r.sup.deps.TaskClaim = st.HasTaskClaim
 			r.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners}
 			issue, teamIssue, takeKey := custodyTestIssue, "", "build"
+			stopErr := errors.New("injected stop read failure")
 			var proved []uint64
 			if tc.taken {
 				issue, teamIssue, takeKey = "LEGION-210", custodyTestIssue, "@plan"
 				if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, teamIssue); err != nil {
 					t.Fatal(err)
 				}
-				r.sup.deps.Runtime = &outsideScopeFixture{Runtime: r.rt, prove: func(_ context.Context, _ runtime.Locator, generation uint64) error {
+				r.sup.deps.Runtime = &outsideScopeFixture{Runtime: r.rt, prove: func(_ context.Context, loc runtime.Locator, generation uint64) error {
 					proved = append(proved, generation)
+					if tc.stopFailure == "scope" && len(proved) == 1 {
+						return stopErr
+					}
+					if tc.stopFailure == "probe" && len(proved) == 1 {
+						r.rt.ScriptProbeOf(loc.Claim, fake.ProbeResult{Err: stopErr})
+					}
 					return nil
 				}}
 			}
@@ -384,7 +397,14 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 			if tc.workspace != "issue" {
 				next.PlaceKey += "/build"
 			}
-			client := &placedAttemptsClient{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun}, issue: issue, next: next, sessions: map[string]string{}}
+			own := "worktree"
+			agent := ""
+			if tc.architectSlot {
+				own, agent = "pod", "architect"
+			}
+			firstPlacement := report.Placement{Workspace: own, PlaceKey: issue + "/build", Repository: "acme/widgets", Revision: placedRevision}
+			client := &placedAttemptsClient{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun}, issue: issue,
+				first: firstPlacement, next: next, sessions: map[string]string{}}
 			logs := &syncBuffer{}
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
 				outbox: &outbox{supervisor: r.sup}, log: slog.New(slog.NewJSONHandler(logs, nil))}
@@ -395,9 +415,8 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 				}
 				return w.launchSelectedTask(ctx, snapshot, slot)
 			}
-			own := "worktree"
 			first := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, TeamIssue: teamIssue, Current: true,
-				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Workspace: &own}}
+				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: agent, Workspace: &own}}
 			if err := launch(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{first}}, first); err != nil {
 				t.Fatal(err)
 			}
@@ -416,21 +435,55 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 			if live.State != supervise.StateReady || live.Session == "" {
 				t.Fatalf("the first attempt's claim is %s with session %q, want a ready live session", live.State, live.Session)
 			}
+			if tc.architectSlot {
+				starts := r.rt.CallsOf("Spawn")
+				if len(starts) != 1 || starts[0].Spec.Place.Kind != runtime.PlacePod {
+					t.Fatalf("initial process starts = %+v, want one in its pod", starts)
+				}
+				branch := starts[0].Spec.Place.Branch
+				if err := launch(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{first}}, first); err != nil {
+					t.Fatal(err)
+				}
+				if pending := m.View().Claim.Pending; pending == nil || !strings.Contains(pending.Task, "Working copy: your own, on branch "+branch+";") {
+					t.Errorf("first delivery = %+v, want working copy %s of the process in its pod", pending, branch)
+				}
+				if recorded := logs.String(); !strings.Contains(recorded, `"copy":"`+branch+`"`) {
+					t.Errorf("first delivery record = %s, want copy %s of the process in its pod", recorded, branch)
+				}
+				if err := m.DropTaskDelivery(ctx, launched.TaskLaunch); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			first.Current = false
-			first.Launches = []dispatch.WorkflowLaunch{{Number: launched.Launch, Session: live.Session, Placement: &report.Placement{
-				Workspace: "worktree", PlaceKey: issue + "/build", Repository: "acme/widgets", Revision: placedRevision}}}
+			first.Launches = []dispatch.WorkflowLaunch{{Number: launched.Launch, Session: live.Session, Placement: &firstPlacement}}
 			workspace := tc.workspace
 			nextAttempt := dispatch.WorkflowAttempt{ID: nextPlacedAttempt, TaskKey: "build", TeamRun: take.TeamRun, TeamIssue: teamIssue, Current: true, Previous: custodyTestAttempt,
-				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Workspace: &workspace}}
+				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: agent, Workspace: &workspace}}
 			slot.Attempt, slot.ReadinessRevision = nextPlacedAttempt, 7
+			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true,
+				Attempts: []dispatch.WorkflowAttempt{first, nextAttempt}}
 			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-			if err := launch(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true,
-				Attempts: []dispatch.WorkflowAttempt{first, nextAttempt}}, nextAttempt); err != nil {
+			if tc.stopFailure != "" {
+				if err := launch(snapshot, nextAttempt); !errors.Is(err, stopErr) {
+					t.Fatalf("attempt to move after the injected failure returned %v, want %v", err, stopErr)
+				}
+				old, found, err := st.LatestTaskLaunch(ctx, issue, "build", custodyTestAttempt)
+				if err != nil || !found || old.EndedAt != nil {
+					t.Errorf("old launch ended at %v, found %t, error %v; want it discoverable until both stops succeed", old.EndedAt, found, err)
+				}
+				current := m.View().Claim
+				if current.Generation != live.Generation || current.State != supervise.StateReady || !current.ProcessEndedAt().IsZero() || len(client.nextSessions) != 0 {
+					t.Fatalf("failed stop left generation %d, state %s, end %v, next confirmations %q; want generation %d still ready and no confirmation",
+						current.Generation, current.State, current.ProcessEndedAt(), client.nextSessions, live.Generation)
+				}
+			}
+			if err := launch(snapshot, nextAttempt); err != nil {
 				t.Fatal(err)
 			}
-			// The claim keeps its session when its process ends, so the next attempt's process resumes
-			// that session in the attempt's own place.
+			if tc.stopFailure != "" && (len(client.nextSessions) == 0 || slices.ContainsFunc(client.nextSessions, func(session string) bool { return session != "" })) {
+				t.Errorf("confirmation sessions after retry = %q, want confirmation without the stopped session %q", client.nextSessions, live.Session)
+			}
 			starts := append(r.rt.CallsOf("Spawn"), r.rt.CallsOf("Resume")...)
 			if len(starts) != tc.spawns {
 				t.Fatalf("the two attempts started %d processes, want %d; the next attempt was bound to session %q",
@@ -445,7 +498,10 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 				if pending := m.View().Claim.Pending; pending == nil || !strings.Contains(pending.Task, line) {
 					t.Errorf("the next attempt's task text is %+v, want the line %q of the copy its session runs in", pending, line)
 				}
-				if recorded := logs.String(); !strings.Contains(recorded, `"copy":"`+branch+`"`) {
+				recorded := logs.String()
+				if !slices.ContainsFunc(strings.Split(recorded, "\n"), func(entry string) bool {
+					return strings.Contains(entry, `"attempt":"`+nextPlacedAttempt+`"`) && strings.Contains(entry, `"copy":"`+branch+`"`)
+				}) {
 					t.Errorf("the daemon's record of the launch is %q, want the copy %s it ran in", recorded, branch)
 				}
 				return
@@ -460,8 +516,14 @@ func TestANextAttemptInAnotherPlaceStartsThereAndNotInTheLiveSession(t *testing.
 			if err != nil || !found || ended.EndedAt == nil {
 				t.Errorf("the first attempt's launch = %+v, %t, %v, want it ended", ended, found, err)
 			}
-			if tc.taken && (len(proved) != 1 || proved[0] != live.Generation) {
-				t.Errorf("the taken task's process scope was proved ended for generations %v, want once for %d", proved, live.Generation)
+			if tc.taken {
+				want := 1
+				if tc.stopFailure != "" {
+					want++
+				}
+				if len(proved) != want || slices.ContainsFunc(proved, func(generation uint64) bool { return generation != live.Generation }) {
+					t.Errorf("scope stops for generations %v, want %d for generation %d", proved, want, live.Generation)
+				}
 			}
 		})
 	}

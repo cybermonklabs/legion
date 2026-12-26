@@ -1122,7 +1122,7 @@ func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 	return nil
 }
 
-func (m *Machine) StartTaskProcess(ctx context.Context, place runtime.PlaceKind, prepare func(context.Context, uint64, string) error) error {
+func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Context, uint64, string) error) error {
 	m.mu.Lock()
 	defer m.unlock()
 	if err := m.rereadWait(); err != nil {
@@ -1138,7 +1138,7 @@ func (m *Machine) StartTaskProcess(ctx context.Context, place runtime.PlaceKind,
 	defer started()
 	charged := m.claim.Budgets.LaunchFailures != 0
 	m.awaitRecord(m.letGo(ctx, noEnd))
-	boot, err := m.writeTry(starting, launchTry{charged: charged, ownCopy: (runtime.Place{Kind: place}).OwnCopy()})
+	boot, err := m.writeTry(starting, launchTry{charged: charged})
 	if err != nil {
 		return err
 	}
@@ -2255,7 +2255,6 @@ type launchTry struct {
 	intent                                                 *pluginIntent
 	charged, exempt, requested, waiting, stopFirst, review bool
 	credentialWaits                                        int
-	ownCopy                                                bool
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
@@ -2477,7 +2476,6 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 	}
 	token = rand.Text()
 	m.claim.BootTokenHash = HashBootToken(token)
-	m.claim.SessionRun.ProcessOwnCopy = l.ownCopy
 
 	m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt, m.claim.PodEnd = "", "", time.Time{}, ""
 	if m.claim.SessionRun.Profile == "" && (m.claim.Session != "" || m.claim.SessionFile != "") {
@@ -3326,7 +3324,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	c.AgentResumeGeneration = 0
 	c.TurnOutcomes = nil
 	c.ProviderErrorRun = 0
-	c.SessionRun = SessionRun{ProcessOwnCopy: c.SessionRun.ProcessOwnCopy}
+	c.SessionRun = SessionRun{}
 }
 
 func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) error {

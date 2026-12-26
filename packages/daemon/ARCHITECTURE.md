@@ -194,10 +194,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Removing a task from a plan does not remove its working copy.
   On tmux, issue-wide removal still removes the task working copies before the issue's own, in the daemon's process without a pane user or in the pane user's bounded helper.
 
-- A role's start warms the workspace's codegraph index under one lease, and roles query the index rather than index it themselves.
+- Roles query the CodeGraph index rather than building it themselves. A shared launch in an issue pod skips warm-up if another process there is live or if the daemon cannot read the pod or its claims. A task worktree in the same pod still shares the clone.
 
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
-  A launch that places its task in a pod of its own runs it in a Sandbox of the task's own, named from a hash of its issue and task and labelled with its issue and tree, so the tree's sweep and cleanup remove it with the issue's pod.
+  A launch that places its task in a pod of its own runs it in a Sandbox named from a hash of the executing issue and the placement's branch. The Sandbox has the executing issue and tree labels so the tree sweep removes it with the issue's pod.
   The pod's volume holds the clones, workspaces, `$TMPDIR` and caches; home and `/tmp` go with the pod.
   The pod's launcher runs watchman as jj's file monitor for the issue's workspace, for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
 

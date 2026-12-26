@@ -367,17 +367,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
-	// A task the architect or the owner owns takes the architect's claim, whose session is the issue's
-	// own: a live one runs the task in the issue's copy, wherever the launch binding places the task.
-	architects := name == string(claim.RoleArchitect)
+	architectInIssue := cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect && role == claim.RoleArchitect && name == string(claim.RoleArchitect) &&
+		(launch.ProcessGeneration != c.Generation || launch.Session != "")
 	if readyProcess {
-		if live, elsewhere := liveLaunchElsewhere(snapshot, held, c, launch, attempt); elsewhere && !architects {
-			if err := w.endReleasedTaskLaunch(ctx, live); err != nil {
-				return err
-			}
-			// The end path of a task another issue's team took proves its process scope ended but leaves
-			// the claim's process live, and the attempt starts only once the claim's process has ended.
-			if err := m.StopTaskProcess(ctx, live.ProcessGeneration); err != nil {
+		if live, elsewhere := liveLaunchElsewhere(snapshot, held, c, launch, attempt); elsewhere && !architectInIssue {
+			if err := w.endReleasedTaskLaunch(ctx, live, m); err != nil {
 				return err
 			}
 			c = m.View().Claim
@@ -423,7 +417,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 		runs := runtime.Place{}
-		if !architects {
+		if !architectInIssue {
 			if place, err := taskPlace(*confirmed.Placement, launch.Task, issue); err == nil {
 				runs = place
 			}
@@ -456,7 +450,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	start := withTaskLaunch(ctx, launchSpec)
 	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
-	err = m.StartTaskProcess(start, runtime.PlaceKind(confirmed.Placement.Workspace), func(ctx context.Context, generation uint64, roleType string) error {
+	err = m.StartTaskProcess(start, func(ctx context.Context, generation uint64, roleType string) error {
 		binding.RoleType = roleType
 		current, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
 		if err != nil {
@@ -731,7 +725,7 @@ func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team st
 	}
 	local = slices.DeleteFunc(local, func(l store.SavedTaskLaunch) bool { return l.TeamRun != team })
 	for _, launch := range local {
-		if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
+		if err := w.endReleasedTaskLaunch(ctx, launch, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -798,25 +792,36 @@ func (w *workflowRuntime) endObservedTaskLaunch(ctx context.Context, launch stor
 
 func (w *workflowRuntime) recordObservedTaskLaunchExit(ctx context.Context, launch store.SavedTaskLaunch, observed runtime.Observation) error {
 	if isOutsideTaskLaunch(launch) {
-		stopper, ok := w.outbox.supervisor.deps.Runtime.(runtime.TaskScopeStopper)
-		if !ok || launch.ProcessLocator == nil {
-			return fmt.Errorf("release of %s task %s cannot prove its exact process scope ended", launch.Issue, launch.Task)
-		}
-		if err := stopper.StopTaskScope(ctx, *launch.ProcessLocator, launch.ProcessGeneration); err != nil {
+		if err := w.stopOutsideTaskScope(ctx, launch); err != nil {
 			return err
 		}
 	}
 	return w.bootStore.RecordObservedTaskExit(ctx, launch, observed)
 }
 
-func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) error {
+func (w *workflowRuntime) stopOutsideTaskScope(ctx context.Context, launch store.SavedTaskLaunch) error {
+	stopper, ok := w.outbox.supervisor.deps.Runtime.(runtime.TaskScopeStopper)
+	if !ok || launch.ProcessLocator == nil {
+		return fmt.Errorf("release of %s task %s cannot prove its exact process scope ended", launch.Issue, launch.Task)
+	}
+	return stopper.StopTaskScope(ctx, *launch.ProcessLocator, launch.ProcessGeneration)
+}
+
+func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch, moving *supervise.Machine) error {
 	sup := w.outbox.supervisor
-	m, unpin, exists, err := sup.MachineOf(ctx, launch.Claim)
-	if err != nil {
-		return err
+	m, exists := moving, moving != nil
+	if !exists {
+		var unpin func()
+		var err error
+		m, unpin, exists, err = sup.MachineOf(ctx, launch.Claim)
+		if err != nil {
+			return err
+		}
+		if exists {
+			defer unpin()
+		}
 	}
 	if exists {
-		defer unpin()
 		if err := m.DropTaskDelivery(ctx, launch.TaskLaunch); err != nil {
 			return err
 		}
@@ -853,7 +858,18 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 			}
 			launch = saved
 		}
-		return w.endObservedTaskLaunch(ctx, launch, w.clockNow())
+		if moving == nil {
+			return w.endObservedTaskLaunch(ctx, launch, w.clockNow())
+		}
+		if err := w.stopOutsideTaskScope(ctx, launch); err != nil {
+			return err
+		}
+		if err := moving.StopTaskProcess(ctx, launch.ProcessGeneration); err != nil {
+			return err
+		}
+		return w.bootStore.RecordObservedTaskExit(ctx, launch, runtime.Observation{
+			Locator: *launch.ProcessLocator, Kind: runtime.Gone, At: w.clockNow(),
+		})
 	}
 	if launch.ProcessLocator != nil && (!exists || m.View().Claim.Locator == nil || m.View().Claim.Generation != launch.ProcessGeneration) {
 		runner := sup.deps.Runtime

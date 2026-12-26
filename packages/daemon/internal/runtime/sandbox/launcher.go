@@ -746,7 +746,7 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	dir := generationDir(l.spec.Generation)
 	shim := []string{r.tools.Legion, "worker-shim", connectFlag, r.streamURL, "--boot-token-file", dir + "/" + bootTokenKey, "--pod-safety", "--stop-grace", r.terminationGrace.String()}
-	if l.spec.Role != claim.RoleController && !l.spec.Place.OwnCopy() && !l.spec.JoinsIssueCopy {
+	if l.spec.Role != claim.RoleController && !l.spec.Place.OwnCopy() && !l.spec.SkipCodegraphWarmup {
 		shim = append(shim, "--warm-codegraph")
 	}
 	if r.mountsProviders() {

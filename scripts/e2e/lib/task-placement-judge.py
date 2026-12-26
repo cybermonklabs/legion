@@ -1,32 +1,10 @@
 import argparse
-import hashlib
 import json
-import re
 from pathlib import Path
-
-
-MAX_NAME_LENGTH = 63
-KEYED_POD_HASH_LENGTH = 24
-NAME_HASH_LENGTH = 8
-
-
-def dns_name(value, limit):
-    slug = re.sub('-+', '-', re.sub('[^a-z0-9-]', '-', value.lower())).strip('-')
-    if len(slug) <= limit:
-        return slug
-    return slug[:limit - 1 - NAME_HASH_LENGTH] + '-' + hashlib.sha256(value.encode()).hexdigest()[:NAME_HASH_LENGTH]
-
-
-def keyed_pod_name(sandbox, issue, task):
-    prefix = dns_name(sandbox, MAX_NAME_LENGTH - len('-pod-') - KEYED_POD_HASH_LENGTH) + '-pod-'
-    return prefix + hashlib.sha256(f'{issue}\0{task}'.encode()).hexdigest()[:KEYED_POD_HASH_LENGTH]
 
 
 ISSUE_COPY = '/legion/workspaces/tmux/tmux/place-1'
 ISSUE_SANDBOX = 'legion-place-place-1'
-TASK_SANDBOX = keyed_pod_name(ISSUE_SANDBOX, 'PLACE-1', 'task-d')
-WORKTREE_COPY = ISSUE_COPY + '.b'
-POD_COPY = ISSUE_COPY + '.d'
 
 
 class Unknown(ValueError):
@@ -49,6 +27,14 @@ def check_process(row):
 
 
 def workspace_failures(row, control=None):
+    planned = require(row, 'expected', dict)
+    worktree_copy = require(planned, 'worktree_copy')
+    pod_copy = require(planned, 'pod_copy')
+    pod_branch = require(planned, 'pod_branch')
+    if (worktree_copy == pod_copy or
+            any(not path.startswith(ISSUE_COPY + '.') or Path(path).parent != Path(ISSUE_COPY).parent
+                for path in (worktree_copy, pod_copy))):
+        raise Unknown('expected copies must be distinct siblings of the issue copy')
     processes = require(row, 'processes', dict)
     issue, b, d = (require(processes, name, dict) for name in ('issue', 'b', 'd'))
     pods = require(row, 'pods', dict)
@@ -57,13 +43,20 @@ def workspace_failures(row, control=None):
         raise Unknown('invalid Sandbox listing')
 
     inventory = {}
+    task_sandboxes = []
     for uid in pods:
         pod = require(pods, uid, dict)
         owner = require(pod, 'sandbox')
         dirs = require(pod, 'directories', list)
         if not all(type(path) is str and path.startswith('/') for path in dirs):
             raise Unknown(f'invalid workspace listing for pod {uid}')
+        branch = pod.get('task_branch')
+        if type(branch) is not str:
+            raise Unknown(f'missing or invalid workspace-init task branch for pod {uid}')
+        if owner != ISSUE_SANDBOX and branch == pod_branch:
+            task_sandboxes.append(owner)
         inventory[uid] = (owner, set(dirs))
+    task_sandbox = task_sandboxes[0] if len(task_sandboxes) == 1 else None
 
     for proc in (issue, b, d):
         check_process(proc)
@@ -76,9 +69,9 @@ def workspace_failures(row, control=None):
     failures = set()
     if not at(issue, ISSUE_SANDBOX, ISSUE_COPY):
         failures.add('issue-placement')
-    if not at(b, ISSUE_SANDBOX, WORKTREE_COPY):
+    if not at(b, ISSUE_SANDBOX, worktree_copy):
         failures.add('b-placement')
-    if not at(d, TASK_SANDBOX, POD_COPY):
+    if not at(d, task_sandbox, pod_copy):
         failures.add('d-placement')
     if not all(proc['alive'] for proc in (issue, b, d)):
         failures.add('agents-running')
@@ -88,9 +81,12 @@ def workspace_failures(row, control=None):
     parents = {'/legion/workspaces/tmux', '/legion/workspaces/tmux/tmux'}
     expected = {ISSUE_SANDBOX: parents | {ISSUE_COPY}}
     if control != 'b-placement':
-        expected[ISSUE_SANDBOX].add(WORKTREE_COPY)
+        expected[ISSUE_SANDBOX].add(worktree_copy)
     if control != 'd-placement':
-        expected[TASK_SANDBOX] = parents | {ISSUE_COPY, POD_COPY}
+        if task_sandbox is None:
+            failures.add('resources')
+        else:
+            expected[task_sandbox] = parents | {ISSUE_COPY, pod_copy}
     if (sorted(sandboxes) != sorted(expected) or
             sorted(owner for owner, _ in inventory.values()) != sorted(expected) or
             any(expected.get(owner) != dirs for owner, dirs in inventory.values())):

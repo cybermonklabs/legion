@@ -1640,7 +1640,7 @@ func (g *rig) spawn(spec runtime.SpawnSpec) runtime.Locator {
 	g.t.Helper()
 	g.launcher(spec.Claim)
 	if spec.Place.Kind == runtime.PlacePod {
-		name := keyedPodName(spec.Claim, spec.Issue, spec.Place.Task)
+		name := keyedPodName(spec.Claim, spec.Issue, spec.Place.Branch)
 		if pod := g.pod(name); pod != nil && g.r.launchers.lookup(spec.Claim, string(pod.UID)) == nil {
 			g.connectIn(name, spec.Claim, 0)
 		}

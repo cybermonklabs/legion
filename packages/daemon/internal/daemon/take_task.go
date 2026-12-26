@@ -103,8 +103,12 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 		if role == "joiner" {
 			role = claim.RoleImplementer
 		}
-		if !claim.IsRole(role) || !s.cfg.Deployment().Lists(task.Model) {
+		deployment := s.cfg.Deployment()
+		if !claim.IsRole(role) || !deployment.Lists(task.Model) {
 			return fmt.Errorf("%w: the original task's role or model is unavailable", api.ErrTaskTakeRefused)
+		}
+		if task.Workspace != nil && *task.Workspace == string(runtime.PlacePod) && !deployment.PodSlots {
+			return fmt.Errorf("%w: task %s asks for a pod of its own, and this deployment runs no pods", api.ErrTaskTakeRefused, task.ID)
 		}
 		if s.cfg.Runtime.Name == "tmux" {
 			for _, tool := range daemonTools {
