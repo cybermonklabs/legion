@@ -478,6 +478,7 @@ go_test_part(
         anchored(REVOKED_WEBSOCKET),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
     shared = True,
 )
 
