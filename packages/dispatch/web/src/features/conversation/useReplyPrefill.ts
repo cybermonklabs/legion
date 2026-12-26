@@ -1,5 +1,7 @@
 import { type RefObject, useEffect } from "react";
 
+import { causedByReader, focusLost } from "../../components/focus-place";
+
 import { quoteWaiting } from "../threads/quote-reply";
 import { type Draft, prefillMentions, replyPrefill, type SeededMention } from "./composer-draft";
 import type { ReplyTarget } from "./composer-model";
@@ -47,7 +49,10 @@ export function useReplyPrefill({
     const movedFrom = previousReplyRef.current;
     previousReplyRef.current = replyTo.id;
     const takeFocus = () => {
-      if (!standing && !replyKept) field.current?.textarea()?.focus();
+      if (standing || replyKept) return;
+      const from = document.activeElement;
+      if (focusLost() && (from === null || !causedByReader(from))) return;
+      field.current?.textarea()?.focus();
     };
     if (
       tookHeldDraft ||
