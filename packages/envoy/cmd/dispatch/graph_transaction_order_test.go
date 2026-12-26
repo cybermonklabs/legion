@@ -411,7 +411,7 @@ func isGraphFlushStatement(sql string) bool { return strings.HasPrefix(sql, "do 
 
 // isGraphHeadsStatement reports whether sql is the commit tail's head update.
 func isGraphHeadsStatement(sql string) bool {
-	return strings.HasPrefix(sql, "with own as (") && strings.Contains(sql, "update public.graph_node_heads h\nset last_transaction_id = own.id")
+	return strings.HasPrefix(sql, "with own as ") && strings.Contains(sql, "update public.graph_node_heads h\nset last_transaction_id = own.id")
 }
 
 // orderOpen begins a transaction of db's pool under ctx, enables it for service, and opens it with
