@@ -96,27 +96,36 @@ func TestAnExactOwnerReviewDoesNotReuseAnUnboundArchitect(t *testing.T) {
 	} {
 		t.Run(definition.Role, func(t *testing.T) {
 			t.Parallel()
-			exactOwnerReviewResumesArchitect(t, definition, false)
+			exactOwnerReviewResumesArchitect(t, definition, "")
 		})
 	}
 }
 
 func TestAnExactOwnerReviewRecordsTheRetainedPodWait(t *testing.T) {
 	t.Parallel()
-	exactOwnerReviewResumesArchitect(t, dispatch.WorkflowTask{Role: "critic", Type: "reviewing"}, true)
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			exactOwnerReviewResumesArchitect(t, dispatch.WorkflowTask{Role: "critic", Type: "reviewing"}, format)
+		})
+	}
 }
 
-func exactOwnerReviewResumesArchitect(t *testing.T, definition dispatch.WorkflowTask, waitForPod bool) {
+func exactOwnerReviewResumesArchitect(t *testing.T, definition dispatch.WorkflowTask, retainedWorkerFormat string) {
 	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	r := newIssueRig(t)
 	format := "sha1"
+	waitForPod := retainedWorkerFormat != ""
 	if waitForPod {
-		format = "sha256"
+		format = retainedWorkerFormat
 		r.sup.deps.Runtime = &reviewTaskPodRuntime{Runtime: r.rt}
 	}
 	f := newSelectedReviewRangeInFormat(t, true, format)
+	if retainedWorkerFormat == "sha1" {
+		f.pull.BaseCommit = ""
+	}
 	f.builder.project = r.project
 	r.sup.store, r.sup.deps.Store, r.sup.deps.Specs = st, st, f.builder
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
@@ -176,9 +185,14 @@ func exactOwnerReviewResumesArchitect(t *testing.T, definition dispatch.Workflow
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 	if waitForPod {
 		const retainedPod = "retained-review-pod"
+		reason := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "the worker cannot prepare this review"}
 		r.rt.OnResume = func(context.Context) error {
-			return &runtime.AwaitingPodRound{Pod: runtime.Locator{Sandbox: &runtime.SandboxLocator{PodUID: retainedPod}},
-				Reason: "the worker cannot prepare a 64-digit review head", ReviewWorker: true}
+			calls := r.rt.CallsOf("Resume")
+			spec := calls[len(calls)-1].Spec
+			return &runtime.AwaitingPodRound{
+				Pod:    runtime.Locator{Sandbox: &runtime.SandboxLocator{PodUID: retainedPod, Generation: spec.Generation}},
+				Reason: reason.Text, ReviewWorker: true, ReviewDrift: reason,
+			}
 		}
 		err := w.launchSelectedTask(ctx, snapshot, slot)
 		if !errors.Is(err, runtime.ErrAwaitingPodRound) {
@@ -189,6 +203,27 @@ func exactOwnerReviewResumesArchitect(t *testing.T, definition dispatch.Workflow
 			held.ReviewLaunchHead != f.head || held.Budgets.LaunchFailures != prior.Budgets.LaunchFailures {
 			t.Fatalf("selected launch waited on %+v at %q and charged %d failures, want pod %s at %q and %d failures",
 				held.AwaitsPod, held.ReviewLaunchHead, held.Budgets.LaunchFailures, retainedPod, f.head, prior.Budgets.LaunchFailures)
+		}
+		stored, found, err := st.ReadClaim(ctx, owner)
+		if err != nil || !found || stored.AwaitedPodReviewDrift.Kind != "" {
+			t.Fatalf("stored claim = %+v, found %t, error %v, want a claim without the transient worker refusal", stored, found, err)
+		}
+		_, grouped := r.sup.podUpdateGroups([]supervise.Claim{stored})
+		group := grouped[custodyTestIssue]
+		drift := reviewLaunchDrift(r.sup.deps.Runtime, custodyTestIssue, retainedPod, group)
+		if len(drift) != 1 || drift[0] != reason || !drift.OpensRound() {
+			t.Fatalf("pod update read %+v, want the review refusal to open a round on %s", drift, retainedPod)
+		}
+		if since := waitBegan(r.sup.deps.Runtime, custodyTestIssue, retainedPod, group, nil, podPlanRoles{}, nil); !since.Equal(held.AwaitsPodSince) || since.IsZero() {
+			t.Fatalf("pod update read wait time %v, want the recorded wait time %v", since, held.AwaitsPodSince)
+		}
+		if drift := reviewLaunchDrift(r.sup.deps.Runtime, custodyTestIssue, "replacement-review-pod", group); drift.OpensRound() {
+			t.Fatalf("the old worker refusal opened a round on the replacement: %v", drift)
+		}
+		staleHold := group[0]
+		staleHold.Generation++
+		if drift := reviewLaunchDrift(r.sup.deps.Runtime, custodyTestIssue, retainedPod, []supervise.Claim{staleHold}); drift.OpensRound() {
+			t.Fatalf("the old generation's refusal opened a round: %v", drift)
 		}
 		waiting, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "review", custodyTestAttempt)
 		if err != nil || !found || waiting.ProcessGeneration != 0 || waiting.ProcessLocator != nil || waiting.EndedAt != nil {
@@ -219,7 +254,7 @@ func exactOwnerReviewResumesArchitect(t *testing.T, definition dispatch.Workflow
 			t.Fatalf("replacement did not bind the same waiting review once: %+v, found %t, %v", launched, found, err)
 		}
 		if attempts := r.rt.CallsOf("Resume"); len(attempts) != 2 || attempts[1].Spec.Generation <= attempts[0].Spec.Generation ||
-			attempts[1].Spec.ReviewHead != f.head ||
+			attempts[1].Spec.ReviewHead != f.head || attempts[1].Spec.ReviewBase != f.pull.BaseCommit || attempts[1].Spec.ReviewBaseRef != "main" ||
 			attempts[1].Spec.ResumeSession != prior.Session && attempts[1].Spec.ResumeSessionID != prior.Session || len(conn.Prompts()) != 0 {
 			t.Fatalf("confirmed review made %d resume attempts and sent %d old prompts, want a new exact launch and no prompt to the old process",
 				len(attempts), len(conn.Prompts()))
@@ -260,11 +295,24 @@ func (r *reviewTaskPodRuntime) TaskPodPlacement(context.Context, string, claim.A
 
 func TestOutsideReviewKeepsItsTaskWhileTheTeamPodUpdates(t *testing.T) {
 	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			outsideReviewKeepsItsTaskWhileTheTeamPodUpdates(t, format)
+		})
+	}
+}
+
+func outsideReviewKeepsItsTaskWhileTheTeamPodUpdates(t *testing.T, format string) {
+	t.Helper()
 	const source, task = "SOURCE-17", "default/review"
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	r := newIssueRig(t)
-	f := newSelectedReviewRangeInFormat(t, false, "sha256")
+	f := newSelectedReviewRangeInFormat(t, false, format)
+	if format == "sha1" {
+		f.pull.BaseCommit = ""
+	}
 	f.builder.project = r.project
 	r.sup.store, r.sup.deps.Store, r.sup.deps.Specs = st, st, f.builder
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
@@ -302,8 +350,9 @@ func TestOutsideReviewKeepsItsTaskWhileTheTeamPodUpdates(t *testing.T) {
 	rt.OnSpawn = func(ctx context.Context) error {
 		calls := r.rt.CallsOf("Spawn")
 		spec := calls[len(calls)-1].Spec
-		if spec.TaskPodUID != rt.podUID || spec.ReviewHead != f.head || spec.PrepareTaskPodStart == nil {
-			return errors.New("the launch lost its selected outside pod, exact revision or preparation")
+		if spec.TaskPodUID != rt.podUID || spec.ReviewHead != f.head || spec.ReviewBase != f.pull.BaseCommit ||
+			spec.ReviewBaseRef != "main" || spec.PrepareTaskPodStart == nil {
+			return errors.New("the launch lost its selected outside pod, recorded snapshots, base branch, or preparation")
 		}
 		loc := locator(spec)
 		if loc.Sandbox.PodUID == "old-team-pod" {

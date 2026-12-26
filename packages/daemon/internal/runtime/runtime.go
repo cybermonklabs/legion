@@ -66,6 +66,7 @@ type AwaitingPodRound struct {
 	Pod          Locator
 	Reason       string
 	ReviewWorker bool
+	ReviewDrift  DriftReason
 }
 
 func (e *AwaitingPodRound) Error() string { return ErrAwaitingPodRound.Error() + ": " + e.Reason }

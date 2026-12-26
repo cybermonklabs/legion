@@ -363,26 +363,33 @@ func TestAnExactReviewWaitsForItsRetainedWorkersCommitFormat(t *testing.T) {
 		role       claim.Role
 		definition dispatch.WorkflowTask
 		worker     int
-		wait       bool
+		wait       string
+		sha256     bool
 		branchOnly bool
 	}{
-		{name: "reviewer on old worker", role: claim.RoleReviewer, definition: dispatch.WorkflowTask{Role: "reviewer"}, worker: 240, wait: true},
-		{name: "owner on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "reviewer", Agent: "owner"}, worker: 240, wait: true},
-		{name: "owner custom review on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "critic", Type: "reviewing", Agent: "owner"}, worker: 240, wait: true},
-		{name: "ordinary architect on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "architect", Agent: "owner"}, worker: 240},
-		{name: "owner custom review on capable worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "critic", Type: "reviewing", Agent: "owner"}, worker: 245},
-		{name: "SHA-1 branch only on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "reviewer", Agent: "owner"}, worker: 240, branchOnly: true},
-		{name: "SHA-1 branch only on capable worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "reviewer", Agent: "owner"}, worker: 245, branchOnly: true},
+		{name: "reviewer on old worker", role: claim.RoleReviewer, definition: dispatch.WorkflowTask{Role: "reviewer"}, worker: 240, sha256: true, wait: "64-digit"},
+		{name: "owner on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "reviewer", Agent: "owner"}, worker: 240, sha256: true, wait: "64-digit"},
+		{name: "owner custom review on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "critic", Type: "reviewing", Agent: "owner"}, worker: 240, sha256: true, wait: "64-digit"},
+		{name: "ordinary architect on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "architect", Agent: "owner"}, worker: 240, sha256: true},
+		{name: "owner custom review on capable worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "critic", Type: "reviewing", Agent: "owner"}, worker: 245, sha256: true},
+		{name: "complete SHA-1 review on old worker", role: claim.RoleReviewer, definition: dispatch.WorkflowTask{Role: "reviewer"}, worker: 240},
+		{name: "built-in SHA-1 review without a base on old worker", role: claim.RoleReviewer, definition: dispatch.WorkflowTask{Role: "reviewer"}, worker: 240, branchOnly: true, wait: "without a recorded base"},
+		{name: "owner SHA-1 review without a base on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "reviewer", Agent: "owner"}, worker: 240, branchOnly: true, wait: "without a recorded base"},
+		{name: "custom SHA-1 review without a base after SHA-256 support", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "critic", Type: "reviewing", Agent: "owner"}, worker: 245, branchOnly: true, wait: "without a recorded base"},
+		{name: "SHA-256 review without a base on worker that supports pairs", role: claim.RoleReviewer, definition: dispatch.WorkflowTask{Role: "reviewer"}, worker: 245, sha256: true, branchOnly: true, wait: "without a recorded base"},
+		{name: "SHA-1 review without a base on capable worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "reviewer", Agent: "owner"}, worker: 250, branchOnly: true},
+		{name: "ordinary architect without a base on old worker", role: claim.RoleArchitect, definition: dispatch.WorkflowTask{Role: "architect", Agent: "owner"}, worker: 240, branchOnly: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			claimToken := mustClaimToken(t, issue, tc.role)
-			f := sha256
+			f := sha1
+			if tc.sha256 {
+				f = sha256
+			}
 			pull := *f.pull
 			if tc.branchOnly {
-				f = sha1
-				pull = *f.pull
 				pull.BaseCommit = ""
 			}
 			definition := tc.definition
@@ -404,7 +411,7 @@ func TestAnExactReviewWaitsForItsRetainedWorkersCommitFormat(t *testing.T) {
 			if spec.ReviewHead != f.head || spec.ReviewBase != pull.BaseCommit {
 				t.Fatalf("native launch provided %q..%q, want %q..%q", spec.ReviewBase, spec.ReviewHead, pull.BaseCommit, f.head)
 			}
-			if tc.branchOnly && spec.ReviewBaseRef != "main" {
+			if tc.branchOnly && taskUsesReviewRange(definition) && spec.ReviewBaseRef != "main" {
 				t.Fatalf("branch-only launch provided base branch %q, want main", spec.ReviewBaseRef)
 			}
 			spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role, spec.Generation, spec.BootToken =
@@ -415,7 +422,7 @@ func TestAnExactReviewWaitsForItsRetainedWorkersCommitFormat(t *testing.T) {
 			api.run(t)
 			opts := issueSandboxOptions(t, firstLaunchStore{}, quietLogger())
 			opts.BootTimeout, opts.TerminationGrace = 500*time.Millisecond, 100*time.Millisecond
-			opts.Contracts = sandbox.Contracts{Daemon: tc.worker, Floor: 230, FirstFloor: 219, SHA256ReviewHeads: 245}
+			opts.Contracts = sandbox.Contracts{Daemon: tc.worker, Floor: 230, FirstFloor: 219, SHA256ReviewHeads: 245, HeadOnlyReviewStart: 250}
 			creator, err := sandbox.New(ctx, sandboxRESTConfig(url), opts)
 			if err != nil {
 				t.Fatal(err)
@@ -439,11 +446,11 @@ func TestAnExactReviewWaitsForItsRetainedWorkersCommitFormat(t *testing.T) {
 			}
 			_, err = keeper.Spawn(ctx, spec)
 			var wait *runtime.AwaitingPodRound
-			if tc.wait {
-				if !errors.As(err, &wait) || wait.Pod.Sandbox == nil || wait.Pod.Sandbox.PodUID != podUID ||
-					!strings.Contains(wait.Reason, "64-digit") {
-					t.Fatalf("launch from the exact %s task into retained pod %s = %v, want the SHA-256 worker wait",
-						definition.Role, podUID, err)
+			if tc.wait != "" {
+				if !errors.As(err, &wait) || !wait.ReviewWorker || wait.Pod.Sandbox == nil || wait.Pod.Sandbox.PodUID != podUID ||
+					!strings.Contains(wait.Reason, tc.wait) {
+					t.Fatalf("launch from the exact %s task into retained pod %s = %v, want a review worker wait for %q",
+						definition.Role, podUID, err, tc.wait)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), "wait for its role launcher") {
 				t.Fatalf("launch from the exact %s task into retained pod %s = %v, want it to pass the capability check and reach its role launcher",

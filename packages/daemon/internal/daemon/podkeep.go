@@ -131,7 +131,7 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 		}
 		_, reviewCommits := reviewCommitsLack(s.runtime, issue, pod, c.Role, plans)
 		if !reviewCommits {
-			_, reviewCommits = sha256ReviewHeadLack(s.runtime, issue, pod, c)
+			_, reviewCommits = reviewLaunchLack(s.runtime, issue, pod, c)
 		}
 		if reviewCommits {
 			waiters = append(waiters, podWaiter{role: c.Role, slot: slot, reviewCommits: true, held: c.Locator != nil})

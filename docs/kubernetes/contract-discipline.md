@@ -216,11 +216,12 @@ The project checks this capability for review launches and deliveries.
 
 A review at a SHA-256 repository's 64-digit head needs a pod made at or above contract entry `20261224203006_sha256-review-heads` (`sandbox.Contracts.SHA256ReviewHeadsGap`).
 This includes built-in reviews, custom reviewing tasks and reviews assigned to the issue's architect.
-The Sandbox runtime holds those launches on an older pod until its update round replaces it (`reviewRoleAwaitsCommits`, `internal/runtime/sandbox/relaunch.go`).
-The daemon records which claim generation is waiting on that pod so its normal update round can open (`sha256ReviewHeadsDrift`, `internal/daemon/podupdate.go`).
-The selected task can try again on the replacement with the same confirmed revision.
-An older pod can still prepare a review with the two exact SHA-1 commit IDs it supports.
+Starting a review with a recorded head and no exact base requires `20261226084404_head-only-review-start`.
 A base branch label supplies no exact base commit.
+The launch waits for a replacement before it binds a process if its retained pod lacks either required capability.
+The update sweep uses the wait for that pod and claim generation to open the round.
+The selected task can try again with the same confirmed revision.
+An older pod can still prepare a review with the two exact SHA-1 commit IDs it supports.
 
 Pin the daemon and matching worker image together.
 A retained pod on another image whose maker is below the task-branch-adoption threshold resumes no Oh My Pi session (`resumeDirectoryUnknown`); the claim starts a fresh session instead ([Resume](session-store.md#resume)).

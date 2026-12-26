@@ -144,6 +144,7 @@ type Claim struct {
 	SignOffMarkEntry             int64
 	AwaitsPod                    *runtime.Locator
 	AwaitsPodSince               time.Time
+	AwaitedPodReviewDrift        runtime.DriftReason `json:"-"`
 	RegisteredPods               RegisteredPods
 	PluginContract               int
 	PluginRelaunchFor            int
@@ -1654,8 +1655,14 @@ func (m *Machine) RegistrationWatch() (RegistrationWatch, bool) {
 }
 
 func (m *Machine) AwaitsPod() (*runtime.Locator, time.Time) {
+	pod, since, _ := m.PodRoundWait()
+	return pod, since
+}
+
+// PodRoundWait returns the affected pod, when the wait started, and any review capability it lacks.
+func (m *Machine) PodRoundWait() (*runtime.Locator, time.Time, runtime.DriftReason) {
 	view := m.view.Load()
-	return cloneLocator(view.AwaitsPod), view.AwaitsPodSince
+	return cloneLocator(view.AwaitsPod), view.AwaitsPodSince, view.AwaitedPodReviewDrift
 }
 
 func (m *Machine) RegisteredPods() RegisteredPods {
@@ -1679,8 +1686,10 @@ func (m *Machine) current() Claim {
 	c.Compacting = m.compacting != nil
 	c.ProcessGone = m.processGone
 	c.AwaitsPod, c.AwaitsPodSince = nil, time.Time{}
+	c.AwaitedPodReviewDrift = runtime.DriftReason{}
 	if awaited := m.awaitsPod; awaited != nil {
 		c.AwaitsPod, c.AwaitsPodSince = cloneLocator(&awaited.pod), awaited.since
+		c.AwaitedPodReviewDrift = awaited.reviewDrift
 	}
 	c.RegisteredPods = m.registeredPods.clone()
 	return c
@@ -1689,6 +1698,7 @@ func (m *Machine) current() Claim {
 func StoredClaim(c Claim) Claim {
 	c.Pending, c.Compacting, c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods =
 		nil, false, false, nil, time.Time{}, RegisteredPods{}
+	c.AwaitedPodReviewDrift = runtime.DriftReason{}
 	return c
 }
 
@@ -2702,12 +2712,13 @@ func (m *Machine) recordAwaitedPod(prior *podRoundWait, refusal *runtime.Awaitin
 	if prior != nil && locatorPod(&prior.pod) == locatorPod(&refusal.Pod) {
 		since = prior.since
 	}
-	m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since}
+	m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since, reviewDrift: refusal.ReviewDrift}
 }
 
 type podRoundWait struct {
-	pod   runtime.Locator
-	since time.Time
+	pod         runtime.Locator
+	since       time.Time
+	reviewDrift runtime.DriftReason
 }
 
 const credentialHoldRetry = time.Minute

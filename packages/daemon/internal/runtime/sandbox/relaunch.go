@@ -782,6 +782,9 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 	if !below && len(l.spec.ReviewHead) == 64 {
 		reason, below = r.contracts.SHA256ReviewHeadsGap(made)
 	}
+	if !below && l.spec.ReviewHead != "" && l.spec.ReviewBase == "" {
+		reason, below = r.contracts.HeadOnlyReviewStartGap(made)
+	}
 	if !below {
 		return nil
 	}
@@ -789,6 +792,7 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 		Pod:          r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
 		Reason:       fmt.Sprintf("%s. Pod %s lacks this capability. Its update round replaces the pod", reason.Text, l.name),
 		ReviewWorker: true,
+		ReviewDrift:  reason,
 	})
 }
 

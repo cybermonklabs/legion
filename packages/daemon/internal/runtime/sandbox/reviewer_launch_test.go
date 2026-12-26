@@ -85,17 +85,25 @@ func TestAReviewOfA64DigitHeadWaitsForAPodMadeAtTheSHA256ReviewHeadsEntry(t *tes
 
 func TestNativeReviewsBindOnlyOnTheMatchingReplacementPod(t *testing.T) {
 	t.Parallel()
-	for _, scope := range []string{"issue", "outside"} {
-		t.Run(scope, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, head, base, baseRef string
+		outside                   bool
+	}{
+		{name: "issue SHA-256", head: strings.Repeat("a", 64), base: strings.Repeat("b", 64)},
+		{name: "outside SHA-256", head: strings.Repeat("a", 64), base: strings.Repeat("b", 64), outside: true},
+		{name: "issue SHA-1 without base", head: strings.Repeat("a", 40), baseRef: "main"},
+		{name: "outside SHA-1 without base", head: strings.Repeat("a", 40), baseRef: "main", outside: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, SHA256ReviewHeads: 245}
+			contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, SHA256ReviewHeads: 245, HeadOnlyReviewStart: 250}
 			g, rt, old := recordedAt(t, "240", contracts)
 			g.launcher(rootToken)
 			review := rootSpec(t)
 			isReview := true
 			review.ReviewTask = &isReview
-			review.ReviewHead, review.ReviewBase = strings.Repeat("a", 64), strings.Repeat("b", 64)
-			review.TaskScope = scope == "outside"
+			review.ReviewHead, review.ReviewBase, review.ReviewBaseRef = tc.head, tc.base, tc.baseRef
+			review.TaskScope = tc.outside
 			if review.TaskScope {
 				review.TaskPodUID = old.Sandbox.PodUID
 			}
@@ -106,7 +114,7 @@ func TestNativeReviewsBindOnlyOnTheMatchingReplacementPod(t *testing.T) {
 			}
 			_, err := rt.Spawn(g.ctx, review)
 			var waiting *runtime.AwaitingPodRound
-			if !errors.As(err, &waiting) || !waiting.ReviewWorker ||
+			if !errors.As(err, &waiting) || !waiting.ReviewWorker || waiting.ReviewDrift.Kind != runtime.DriftRoles ||
 				waiting.Pod.Sandbox == nil || waiting.Pod.Sandbox.PodUID != old.Sandbox.PodUID {
 				t.Fatalf("start on pod %s: %v, want that pod's review capability wait", old.Sandbox.PodUID, err)
 			}
@@ -137,9 +145,11 @@ func TestNativeReviewsBindOnlyOnTheMatchingReplacementPod(t *testing.T) {
 			}
 			start := lastStart(t, g, rootToken)
 			env := startEnv(start)
-			if start.Generation != review.Generation || env[workspace.ReviewHeadEnv] != review.ReviewHead || env[workspace.ReviewBaseEnv] != review.ReviewBase {
-				t.Fatalf("replacement launcher got generation %d at %q..%q, want %d at %s..%s",
-					start.Generation, env[workspace.ReviewBaseEnv], env[workspace.ReviewHeadEnv], review.Generation, review.ReviewBase, review.ReviewHead)
+			if start.Generation != review.Generation || env[workspace.ReviewHeadEnv] != tc.head ||
+				env[workspace.ReviewBaseEnv] != tc.base || env[workspace.ReviewBaseRefEnv] != tc.baseRef {
+				t.Fatalf("replacement launcher got generation %d, head %q, base %q and ref %q, want %d, %q, %q and %q",
+					start.Generation, env[workspace.ReviewHeadEnv], env[workspace.ReviewBaseEnv], env[workspace.ReviewBaseRefEnv],
+					review.Generation, tc.head, tc.base, tc.baseRef)
 			}
 		})
 	}
