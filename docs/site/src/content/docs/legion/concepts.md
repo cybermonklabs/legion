@@ -1450,10 +1450,11 @@ open child of the same parent carries is pending and goes to no one. If the issu
 its pull request merged, the retro uses `report_defect` to record the requirement for the issue's
 next change.
 
-The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
-starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays
-as the close left it. `dispatch steps --issue <KEY>` shows the retro as a run of the issue's retro
-step.
+The retro ends when its agent reports, its claim fails, or the issue moves to another run.
+Only a report rates the plan.
+The retro leaves the issue's closed status in place.
+A live retro that has yet to report can stay open indefinitely and keep its agent and pod.
+`dispatch steps --issue <KEY>` shows the retro as a run of the issue's retro step.
 
 The retro holds no other issue. The linger of a finished tree ends at its deadline, as it does
 with no retro: Legion hands over each child that waits and closes the rest of the tree. Only the

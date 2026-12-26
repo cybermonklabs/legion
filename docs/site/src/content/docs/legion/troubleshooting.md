@@ -1532,23 +1532,6 @@ Another is `the claim holds work of the phase`: the claim still holds a task, an
 Another is `a queued start or stop covers the role`: a start row the outbox still holds carries the phase's task, and delivers it when it runs, or a stop is about to end the claim.
 The boot writes no start row for a claim whose unfinished launch its own relaunch takes up, so a worker the boot relaunched is given its task at its ready.
 
-The tick measures silence from the claim's last recorded step and its session's last report.
-A daemon that was itself down for longer than the bound comes back with every live worker's last step old, and its tick can name a worker until that worker's plugin reports its next reminder; the list sends nothing and stops nothing.
-
-A merged issue's merger is never named silent.
-The merge ends the merger's work, and the issue then stands in `verifying`, which no role works, until its checks pass, which can take days, so the tick reads the issue's pull request and names no merger whose pull request the record holds as merged, as the daemon's own resume paths do.
-
-A worker whose own session — the process the claim runs now — reports background work of its own running, an async job, a subagent or a background task, is not named silent, however long it has been quiet.
-No bound can tell a forty-minute job from a worker that stopped.
-When the session has reported that work running for longer than `worker_background_hours`, four hours by default, the tick names the worker in its `silent` list with `backgroundSince`, the moment that stretch of reports began, and nothing is sent to the worker, because a background job can hang.
-The daemon counts from the first report of the stretch: every report since has said work runs.
-A session reports at the end of every turn and whenever what it reads changes, so its newest report is often minutes old while one job runs for hours; those reports do not start the count again.
-A report that nothing runs ends the stretch, and the next report of running work starts a new one.
-No notice comes of this: the daemon writes no `worker-background-stalled` notice, and the tick's `silent` list is the one place a long stretch of background work shows.
-The report counts for the process the claim runs now and for no other.
-A worker whose pod was replaced while a background task of its own ran left that report behind, and the work it names died with the pod, so the daemon reads such a worker as one that has reported nothing: the tick names it at the silence bound like any other, with no `backgroundSince`.
-That is why the daemon clears a worker's report when it launches the worker again.
-
 ## An acceptance waits and its architect says nothing
 
 The issue stands in `accepting`, and its architect writes nothing on it.

@@ -451,7 +451,15 @@ var writerRows = []writerRow{
 	onBarrierRig("boot: the recovery of the late counts (recoverLateCounts)", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.recoverLateCounts(ctx, time.Minute)
 	}),
-	onBarrierRig("boot: the reconcile of the design news each tree is owed (reconcileDesignNewsAtBoot)", nil, func(ctx context.Context, rig *barrierRig) error {
+	onBarrierRig("boot: the reconcile of the design news each tree is owed (reconcileDesignNewsAtBoot)", func(t *testing.T, rig *barrierRig) {
+		const root = "LEGION-601"
+		rig.w.gatedSteps = config.DesignGateRootIssues.Steps()
+		openTree(t, rig.pool, rig.w.dispatchProject, root)
+		putOutboxIssue(t, rig.pool, rig.w.records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets", Project: rig.w.dispatchProject, Tree: root, Title: root, Phase: phase.Reviewing, Generation: 1, Status: "in_progress", Rank: root})
+		putOutboxGate(t, rig.pool, rig.w.records, record.DesignGate{Issue: root, Step: record.DesignStepSpec, ArtifactID: "artifact-601",
+			LatestVersion: 2, ApprovedVersion: new(2), EverOpened: true})
+	}, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.reconcileDesignNewsAtBoot(ctx, time.Minute)
 	}),
 	{name: "boot: the reconcile", prepare: reconciled},

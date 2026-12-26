@@ -69,11 +69,10 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	outOfWorkflow := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	mergedRecord := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	renumbered := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	owed := rig.seed(t, phase.Merging, supervise.StateQueued, false)
+	owed := rig.seed(t, phase.Merging, supervise.StateQueued, true)
 	byMerge := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	mergeReported := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	closedFirst := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	rig.oweNews(t, owed)
 	rig.boot(t)
 	checkRemovalLog := func(t *testing.T, issue dequeueIssue, msg, reason string, merging bool, reads float64) {
 		t.Helper()
@@ -270,6 +269,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 
 	t.Run("a merger owed news of the approved design is resumed and told only once what changed is recorded", func(t *testing.T) {
 		issue := owed
+		rig.oweNews(t, issue)
 		reads := rig.publish(t, issue, issue.head)
 		rig.await(t, "the message's row waiting over two tries", func() bool {
 			return rig.attempts(t, issue.key, record.OutboxKindMergeQueueRemoval) >= 2
@@ -546,11 +546,6 @@ func (r *dequeueRig) track(issue dequeueIssue) dequeueIssue {
 
 func (r *dequeueRig) oweNews(t *testing.T, issue dequeueIssue) {
 	t.Helper()
-	for i := range r.issues {
-		if r.issues[i].key == issue.key {
-			r.issues[i].resumedByBoot = false
-		}
-	}
 	if err := store.Transact(context.Background(), r.pool, func(_ context.Context, tx pgx.Tx) error {
 		ctx := context.Background()
 		approved := 2

@@ -89,7 +89,8 @@ A fresh session that cancels a start in flight checks at the cancel, before taki
 If the step already moved, the daemon returns `409`.
 An architect asks the controller with the `legion` tool's `escalate`, which the daemon queues for the controller as an `architect-escalation` notice (`packages/pi-legion/src/tools.ts`); a phase worker asks its architect.
 The controller's compaction and fresh session have the operator's effect, codes and answer, and only the authentication differs.
-The controller's own agent is a case of its own: a fresh session of it is refused whatever state its claim is in, because the daemon's controller keeper is what starts the controller — it launches a queued one, retries one that failed, and ends a turn that stays open longer than `controller_turn_bound_minutes` (90 by default, `0` off) — where a compaction of it is not refused, since the session, its process and everything the controller holds stay and only the transcript gets shorter.
+The keeper launches the project's queued controller and retries a failed controller claim.
+The operator can compact the controller's transcript while keeping its session and process.
 The controller cannot target its own claim through these actions.
 So the operator's `--claim` is the one way onto that claim.
 A relaunch the daemon makes of a controller whose session is older than `controller_session_max_age_hours` (72 by default, `0` off) starts a fresh session instead of resuming it, and the daemon stops no live controller for its age.

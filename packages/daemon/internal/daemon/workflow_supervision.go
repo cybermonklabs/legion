@@ -214,9 +214,6 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	}()
 }
 
-// The notice a task whose sends keep failing with an answer is told as. The worker stall
-// backstop that first used this kind is gone; the kind is not a timer and stays, so its one
-// remaining writer keeps it here.
 const stallBackstopNotice = "worker-stalled"
 
 func (s *supervision) promptAnswersReached(ctx context.Context, c supervise.Claim, reason string) (bool, error) {
