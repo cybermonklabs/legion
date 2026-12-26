@@ -16,6 +16,7 @@ import {
   pinnedTo,
 } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
+import { previousBuildRecord } from "./previous-build-diagnostic";
 import { stubSelection } from "./stub/selection";
 
 const named = "e2e/global-setup.ts";
@@ -132,33 +133,43 @@ export const prepareLayoutAfterSharding =
   process.env.DISPATCH_E2E_LAYOUT_SHARD === "1" && !process.argv.includes("--list");
 
 export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
+  previousBuildRecord("setup.prepare.begin", { workers: config.workers });
   const count = config.workers;
   const bus = busRunOf(config.filteredProjects.map((project) => project.name));
   if (count > 1) refuseStackConflicts(count);
   if (process.env.DISPATCH_E2E_REUSE_SERVERS === "1") return;
+  previousBuildRecord("setup.browser-preflight.begin");
   await refuseMissingBrowsers(config.filteredProjects);
+  previousBuildRecord("setup.browser-preflight.end");
   const databaseTemplate = prepareLayoutAfterSharding
     ? process.env.DISPATCH_E2E_LAYOUT_PG_TEMPLATE
     : undefined;
   if (prepareLayoutAfterSharding && !databaseTemplate) {
     throw new Error("the layout shard needs the prebuilt PostgreSQL template");
   }
+  previousBuildRecord("boot.stacks.begin", { count, bus: bus || githubEventsRun });
   const stacks = await startStacks(count, {
     bus: bus || githubEventsRun,
     databaseTemplate,
   });
+  previousBuildRecord("boot.stacks.end", { count });
   process.env[stacksVariable] = JSON.stringify(stacks.map((stack) => stack.env));
 
+  previousBuildRecord("preflight.stacks.begin", { count });
   for (const stack of stacks) await checkStack(stack, count);
   if (harnessProcessCount === 2 && harnessSignIn === "dev") {
     await requireOneCookieKey(baseUrlOf(environmentOf(stacks[0])));
   }
+  previousBuildRecord("preflight.stacks.end", { count });
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
+  previousBuildRecord("setup.prepare.end");
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
+  previousBuildRecord("setup.begin");
   buildChromiumNetlinkLibrary();
+  previousBuildRecord("setup.chromium-netlink.end");
   const stub = stubSelection({
     argv: process.argv,
     env: process.env,
@@ -167,5 +178,7 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
   });
   if (stub.onlyStub) return;
   if (!prepareLayoutAfterSharding) await prepareBrowserStacks(config);
-  return openCliTranspilerCache();
+  const close = openCliTranspilerCache();
+  previousBuildRecord("setup.end");
+  return close;
 }

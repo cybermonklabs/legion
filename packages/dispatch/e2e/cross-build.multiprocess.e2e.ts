@@ -112,6 +112,7 @@ import {
 } from "./live-socket-watch";
 import { killProcess, restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
+import { previousBuildClock, previousBuildRecord, previousBuildTraffic } from "./previous-build-diagnostic";
 import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket, RefusedUpgradeRecord } from "./round-robin-proxy";
 import {
@@ -3007,6 +3008,7 @@ const noEarlierPageOfB =
     : undefined;
 
 function skipFor(reason: string | undefined): void {
+  previousBuildRecord("precondition", { run: reason === undefined, reason });
   if (reason !== undefined) {
     console.log(reason);
     test.info().annotations.push({ description: reason, type: "precondition" });
@@ -3035,6 +3037,7 @@ async function expectEarlierPage(page: Page, named: readonly string[]): Promise<
   const loaded = await page
     .locator('head > script[type="module"][src^="/assets/"]')
     .getAttribute("src");
+  previousBuildRecord("precondition.earlier-page", { expectedEntry: entry, loadedEntry: loaded, named: [...named] });
   skipFor(
     loaded !== entry
       ? `UNKNOWN: the earlier-page precondition does not hold: the page runs ${loaded}, not build B's entry chunk ${entry}`
@@ -3102,6 +3105,7 @@ async function seedQueuedWrite(
     target: null,
     version: 1,
   };
+  previousBuildRecord("queued-write.seed", { key, path, pressedAtNodeWallMs: entry.pressedAt, currentTreeSendDeadlineMs: SEND_DEADLINE_MS, body });
   await page.addInitScript(
     ({ entry, key }) => {
       if (window !== window.top) return;
@@ -3131,22 +3135,26 @@ function answered(answers: readonly { status: number; code?: string }[]): string
 
 // SLOW(>=2s): a page of B loads, types and queues an edit while offline, B stops, the document is
 async function returningTab(browser: Browser, restored: boolean): Promise<void> {
+  previousBuildRecord("returningTab.begin", { restored, binaryB, webA: webDistOf("a"), webB: webDistOf("b") });
   skipFor(noEarlierPageOfB);
   const [document] = await savedEditDocuments(
     restored ? "A tab that returns after a restore" : "A tab that returns to a deleted document",
     ["Returning notes"]
   );
   if (document === undefined) throw new Error("one document");
+  previousBuildRecord("returningTab.seed.end", { document });
   const editsPath = `/api/v1/artifacts/${document.id}/edits`;
   const textPath = `/api/v1/artifacts/${document.id}/text`;
   const queued = { a: `Queued by A ${randomUUID()}`, b: `Queued by B ${randomUUID()}` };
   const typed = { a: "Typed on A offline.", b: "Typed on B offline." };
   const contexts: Record<"a" | "b", BrowserContext | undefined> = { a: undefined, b: undefined };
   try {
+    previousBuildRecord("returningTab.older-setup.begin");
     await stopProcess("a");
     contexts.b = await splitContext(browser, "b", "b");
     const named = watchCapability(contexts.b);
     const older = await contexts.b.newPage();
+    previousBuildTraffic(older, "b", [editsPath, textPath]);
     const olderEdits = await watchRoutedAnswers(older, "POST", editsPath);
     const olderReads = await watchRoutedAnswers(older, "GET", textPath);
     const olderDown = await outage(older, `**${editsPath}`, "POST");
@@ -3158,6 +3166,8 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     await expect(connectedDot(older)).toHaveText("connected");
     await expect(documentEditor(older)).toHaveAttribute("contenteditable", "true");
     const loadedAt = Date.now();
+    previousBuildRecord("returningTab.loaded", { loadedAtNodeWallMs: loadedAt });
+    await previousBuildClock(older, "returningTab.loaded");
     olderTransport.hold();
     await olderTransport.sever();
     const olderRows = await typedRows(older, document.id, typed.b);
@@ -3165,14 +3175,17 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     expect(named, "what B's tab sent that named the capability").toEqual([]);
     await stopProcess("b");
     await startProcess("a");
+    previousBuildRecord("returningTab.older-setup.end", { olderRows: olderRows.map(rowName) });
 
     let newer: { page: Page; key: string; release: () => Promise<number> } | undefined;
     let newerRows: StoredEditRow[] = [];
     let newerDown: { end: () => void } | undefined;
     let newerEdits: KeyedAnswer[] = [];
     if (restored) {
+      previousBuildRecord("returningTab.newer-setup.begin");
       contexts.a = await splitContext(browser, "a", "a");
       const page = await contexts.a.newPage();
+      previousBuildTraffic(page, "a", [editsPath, textPath]);
       newerEdits = await watchRoutedAnswers(page, "POST", editsPath);
       newerDown = await outage(page, `**${editsPath}`, "POST");
       const key = await seedQueuedWrite(page, editsPath, editBatch(queued.a, 0));
@@ -3186,12 +3199,19 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
       newerRows = await typedRows(page, document.id, typed.a);
       await contexts.a.setOffline(true);
       newer = { key, page, release: transport.release };
+      previousBuildRecord("returningTab.newer-setup.end", { key, newerRows: newerRows.map(rowName) });
     }
+    previousBuildRecord("returningTab.delete-restore.begin", { restored });
     await deleteDocument({ process: "a" }, document.id);
     if (restored) await restoreDocument({ process: "a" }, document.id);
     await setHandshake("passthrough");
+    previousBuildRecord("returningTab.delete-restore.end", { restored });
+    previousBuildRecord("returningTab.wait.begin", { loadedAtNodeWallMs: loadedAt, targetNodeWallMs: loadedAt + 31_000, remainingNodeWallMs: Math.max(0, loadedAt + 31_000 - Date.now()) });
     await older.waitForTimeout(Math.max(0, loadedAt + 31_000 - Date.now()));
+    previousBuildRecord("returningTab.wait.end", { loadedAtNodeWallMs: loadedAt, elapsedNodeWallMs: Date.now() - loadedAt });
+    await previousBuildClock(older, "returningTab.wait.end");
     const returnedAt = Date.now();
+    previousBuildRecord("returningTab.reconnect.begin", { returnedAtNodeWallMs: returnedAt });
     olderDown.end();
     await contexts.b.setOffline(false);
     const heldSockets = await olderTransport.release();
@@ -3199,6 +3219,8 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
       window.document.dispatchEvent(new Event("visibilitychange"));
       window.dispatchEvent(new Event("focus"));
     });
+    previousBuildRecord("returningTab.reconnect.end", { heldSockets });
+    previousBuildRecord("returningTab.refusal-kept-assertions.begin");
 
     if (restored) {
       await expect
@@ -3268,10 +3290,13 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
         returnedAt,
       })}`
     );
+    previousBuildRecord("returningTab.refusal-kept-assertions.end", { olderEdits: answered(olderEdits), newerEdits: answered(newerEdits), olderReads: answered(olderReads) });
   } finally {
+    previousBuildRecord("returningTab.cleanup.begin");
     await restoreProcesses();
     await contexts.a?.close();
     await contexts.b?.close();
+    previousBuildRecord("returningTab.cleanup.end");
   }
 }
 
@@ -3579,12 +3604,18 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
       const url = new URL(request.url());
       if (request.method() === "GET" && listRead.test(`${url.pathname}${url.search}`)) {
         listReadsAt.push(Date.now());
+        previousBuildRecord("listsStale.read", { path: `${url.pathname}${url.search}`, readAtNodeWallMs: listReadsAt.at(-1) });
       }
     });
     const listsStale = async () => {
+      previousBuildRecord("listsStale.wait.begin", { readAtNodeWallMs: listReadsAt.at(-1), targetNodeWallMs: (listReadsAt.at(-1) ?? 0) + 31_000 });
+      await previousBuildClock(page, "listsStale.wait.begin");
       for (let wait = 1; wait > 0; wait = (listReadsAt.at(-1) ?? 0) + 31_000 - Date.now()) {
         await page.waitForTimeout(Math.max(1, wait));
+        previousBuildRecord("listsStale.wait.iteration", { waitedMs: Math.max(1, wait), readAtNodeWallMs: listReadsAt.at(-1), nextRemainingNodeWallMs: (listReadsAt.at(-1) ?? 0) + 31_000 - Date.now() });
       }
+      previousBuildRecord("listsStale.wait.end", { readAtNodeWallMs: listReadsAt.at(-1), elapsedNodeWallMs: Date.now() - (listReadsAt.at(-1) ?? 0) });
+      await previousBuildClock(page, "listsStale.wait.end");
     };
     const documentCloses = async () =>
       (await socketsProxied())
@@ -3690,3 +3721,20 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
     await context.close();
   }
 });
+
+if (process.env.DISPATCH_E2E_PREVIOUS_DISCOVERY === "1") {
+  previousBuildRecord("discovery.static-preconditions", {
+    binaryB,
+    webA: webDistOf("a"),
+    webB: webDistOf("b"),
+    entryB: entryChunkOf(webDistOf("b")),
+    noPreviousBuild: noPreviousBuild ?? null,
+    dropsKeptHeaders: dropsKeptHeaders ?? null,
+    noBodySaveTakeUp: noBodySaveTakeUp ?? null,
+    noOlderSavedEdits: noOlderSavedEdits ?? null,
+    noRollbackBuild: noRollbackBuild ?? null,
+    noEarlierPageOfB: noEarlierPageOfB ?? null,
+    noRetiredTabOfB: noRetiredTabOfB() ?? null,
+    noRoleMentions: noRoleMentions() ?? null,
+  });
+}

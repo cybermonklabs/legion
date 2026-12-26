@@ -24,6 +24,7 @@ import {
   watchOutput,
 } from "./local-instance-support";
 import { processLogFile, type StartProcessOptions } from "./process-control";
+import { previousBuildRecord } from "./previous-build-diagnostic";
 
 const named = "e2e/harness-start.ts";
 
@@ -221,6 +222,7 @@ async function keepPort(
 }
 
 export async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
+  previousBuildRecord("boot.harness.begin", { label: options.label });
   const environment: NodeJS.ProcessEnv = { ...process.env, ...options.env };
   const given = harnessPorts(environment);
   const listeners = options.listeners ?? targetedListeners();
@@ -278,6 +280,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
           ...listener.env,
           ...heldInputs,
         };
+        previousBuildRecord("boot.listener.begin", { label: options.label, listener: listener.name, key: listener.key });
         const running = supervisor.startPiped(
           listener.name,
           listener.argv,
@@ -295,6 +298,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       );
       for (const [index, { baseEnv, listener, watched }] of started.entries()) {
         env[harnessVariables[listener.key]] = String(ports[index]);
+        previousBuildRecord("boot.listener.end", { label: options.label, listener: listener.name, key: listener.key, port: ports[index] });
         if (listener.key === "dispatchA" || listener.key === "dispatchB") {
           managedByTarget[listener.key === "dispatchA" ? "a" : "b"] = {
             baseEnv,
@@ -326,6 +330,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
           who
         )
       : undefined;
+  previousBuildRecord("boot.harness.end", { label: options.label });
 
   return {
     env,
