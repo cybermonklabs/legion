@@ -264,6 +264,7 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       stage("attachment iframe appended");
       await sleep(5_000);
       stage("attachment wait completed");
+      await expect(page.locator('iframe[title="attachment control"]')).toHaveCount(1);
       const attachmentFrame = page.frames().find((entry) => entry.name() === "attachment-control");
       if (attachmentFrame === undefined) {
         throw new Error("attachment control frame was not observable");
