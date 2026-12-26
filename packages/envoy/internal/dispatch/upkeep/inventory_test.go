@@ -624,9 +624,6 @@ POST /credential-requests/{id}/deny
 POST /credential-requests/{id}/dismiss
 POST /definitions
 POST /delivery-rank # a read in one read-only transaction; it writes no row
-POST /delivery/session-groups
-DELETE /delivery/session-groups/{id}
-PATCH /delivery/session-groups/{id}
 POST /deploys
 POST /issues/{key}/artifacts/{slug}/premortem-convert
 PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
@@ -787,9 +784,6 @@ PUT /projects/{key}/privacy-state/acks/{store}
 POST /projects/{key}/related-searches
 PUT /results/{id}/state
 POST /search-records/{id}/opened-hits
-POST /session-groups
-DELETE /session-groups/{id}
-PATCH /session-groups/{id}
 POST /session-moves
 POST /session-moves/assign
 POST /session-moves/consume

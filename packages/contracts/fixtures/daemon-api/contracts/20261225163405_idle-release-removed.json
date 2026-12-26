@@ -1,0 +1,29 @@
+{
+  "answers": [
+    {
+      "answer": "refusal",
+      "removeKeyPaths": [
+        "heldPods",
+        "heldPods.*",
+        "heldPods.*.claims",
+        "heldPods.*.claims.*",
+        "heldPods.*.heldAt",
+        "heldPods.*.issue",
+        "heldPods.*.pause",
+        "setting"
+      ]
+    },
+    {
+      "answer": "release-records",
+      "change": "remove"
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/release-records",
+      "change": "remove"
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}
