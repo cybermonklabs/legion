@@ -1,0 +1,31 @@
+// Command baselinedriver migrates, with this commit's runner, the database whose URL is the first
+// line of its standard input.
+package main
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func main() {
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "baselinedriver: read the database's URL from standard input:", err)
+		os.Exit(2)
+	}
+	ctx := context.Background()
+	database, err := store.Open(ctx, strings.TrimSuffix(line, "\n"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "baselinedriver:", err)
+		os.Exit(1)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "baselinedriver:", err)
+		os.Exit(1)
+	}
+}

@@ -130,6 +130,21 @@ pinned_go_module_proxy(
     ],
 )
 
+baseline_history_repository = use_repo_rule(
+    "//packages/envoy/internal/dispatch/store/cmd/baseline:history_fixture.bzl",
+    "baseline_history_repository",
+)
+
+baseline_history_repository(
+    name = "baseline_history_inputs",
+    depth = 11,
+    main = "055ea8883d68512432aa89faf5919e96b39781fa",
+    release = "b53a7a8dc62853ee41df9f9dcbaef6381964a919",
+    release_sha256 = "9bdcc6bc66b4e5af5deaae555084bcd04bf6942f9c619b59b9847b4605773826",
+    source = "7c48ad0bb8411ccfb5e97c869093519b7da4fb32",
+    source_sha256 = "dfe7bc8a9fbd7b034adb9fdba6a95b96a04be65c76bf06779e7c0e7da33e8a95",
+)
+
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 go_deps.gazelle_override(
