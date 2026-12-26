@@ -66,9 +66,20 @@ jobs:
             *) exit 2 ;;
           esac
           printf 'PAIR_CACHE arm=%s exact_hit=%s\n' "$ARM" "${CACHE_HIT:-false}"
+      - name: Disable the old composite action's implicit restore in both arms
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('.github/actions/setup-bazel/action.yml')
+          text = path.read_text()
+          needle = '    - name: Restore Bazel repository cache\n      uses: actions/cache/restore@'
+          assert text.count(needle) == 1, 'the historical action no longer has the expected unconditional restore'
+          path.write_text(text.replace(
+              needle, '    - name: Restore Bazel repository cache\n      if: $' + '{{ false }}\n      uses: actions/cache/restore@',
+          ))
+          PY
       - uses: ./.github/actions/setup-bazel
         with:
-          restore-repository-cache: 'false'
           bazel-diff: 'true'
           host-go: 'true'
           export-go-env: 'true'
@@ -80,6 +91,9 @@ jobs:
       - name: Keep the action cache read-only and time repository operations
         run: |
           set -euo pipefail
+          action=.github/actions/setup-bazel/action.yml
+          git show "HEAD:$action" > "$action"
+          git diff --exit-code -- "$action"
           grep -Fxq 'common --remote_cache=grpc://127.0.0.1:9092' "$HOME/.bazelrc"
           printf 'common --noremote_upload_local_results\n' >> "$HOME/.bazelrc"
           printf 'PAIR_ACTION_CACHE arm=%s mode=read-only\n' "$ARM"
