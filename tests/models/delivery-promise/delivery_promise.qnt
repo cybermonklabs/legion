@@ -980,9 +980,10 @@ module promise {
   def ackAfterDurableHolds: bool =
     fanout.acked <= max2(fanout.cp.seq, fanout.cpBefore) and 1.to(fanout.acked).forall(i => fanout.copied.contains(i))
 
-  def sourceOrderHolds: bool = items.indices().forall(a => items.indices().forall(b =>
-    (a < b and items[a].src > 0 and items[b].src > 0 and not(isRepeat(b)) and
-      sessionOf(items[a].ctx) == sessionOf(items[b].ctx)) implies items[a].src <= items[b].src))
+  def sourceOrderHolds: bool = items.indices().forall(b =>
+    (items[b].src > 0 and not(isRepeat(b))) implies items.indices().forall(a =>
+      (a < b and items[a].src > 0 and sessionOf(items[a].ctx) == sessionOf(items[b].ctx)) implies
+        items[a].src <= items[b].src))
 
   // A registration marker counts as stored only above restored_through, at its own place too, and
   // the rebuild's end-phase marker has a place of its own.
