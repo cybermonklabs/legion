@@ -210,13 +210,50 @@ class TheLocalCommandRoute(unittest.TestCase):
             self.assertFalse(client.cli)
             self.assertEqual(client.proxy_socket, "/tmp/socket.invalid")
 
-    def test_another_server_keeps_the_bearer_route(self):
+    def test_another_server_does_not_take_the_route_and_asks_for_a_bearer(self):
+        """No credential is named, so only the server-match guard can keep the CLI route out:
+        the bearer branch is reached and refuses for want of a token."""
         with self.environment():
-            self.assertFalse(ReadOnlyDispatch(base="https://other.example.invalid", token="t").cli)
+            with self.assertRaises(RuntimeError) as refused:
+                ReadOnlyDispatch(base="https://other.example.invalid")
+            self.assertIn("DISPATCH_TOKEN is required", str(refused.exception))
 
-    def test_without_the_setting_the_route_is_not_taken(self):
+    def test_without_the_setting_the_route_is_not_taken_and_a_bearer_is_asked_for(self):
         with patch.dict(os.environ, {"DISPATCH_URL": DISPATCH_URL}, clear=True):
-            self.assertFalse(ReadOnlyDispatch(token="t").cli)
+            with self.assertRaises(RuntimeError) as refused:
+                ReadOnlyDispatch()
+            self.assertIn("DISPATCH_TOKEN is required", str(refused.exception))
+
+    def test_a_warning_before_the_answer_does_not_break_the_read(self):
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(
+                    returncode=0, stdout=b"dispatch: warning: a stale pin\n" + ISSUE_BODY, stderr=b"")
+                self.assertEqual(client.get(ISSUE_PATH), ISSUE)
+            self.assertEqual(run.call_count, 1)
+
+    def test_a_warning_before_a_refusal_keeps_its_status(self):
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(
+                    returncode=1, stdout=b"dispatch: warning: a stale pin\nNOT_FOUND: not found\n",
+                    stderr=b"")
+                with self.assertRaises(DispatchRefused) as refused:
+                    client.get(ISSUE_PATH, tries=1)
+            self.assertEqual(refused.exception.status, 404)
+
+    def test_the_busy_codes_of_the_command_are_tried_again(self):
+        for text in (b"DATABASE_BUSY: the database is busy", b"REQUEST_TIMEOUT: it took too long"):
+            with self.subTest(text=text), self.environment():
+                client = ReadOnlyDispatch()
+                with patch("dispatch_read.subprocess.run") as run:
+                    run.return_value = unittest.mock.Mock(returncode=1, stdout=text, stderr=b"")
+                    with self.assertRaises(DispatchUnanswered) as unanswered:
+                        client.get(ISSUE_PATH, tries=2)
+                self.assertEqual(run.call_count, 2)
+                self.assertEqual(unanswered.exception.status, 503)
 
     def test_a_named_code_carries_its_status_and_the_message_it_was_printed_with(self):
         with self.environment():

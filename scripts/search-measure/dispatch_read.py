@@ -171,10 +171,11 @@ class ReadOnlyDispatch:
                                         "command; name a token for this read")
         done = subprocess.run(["dispatch", "api", "--path", path], capture_output=True,
                               timeout=self.timeout, check=False)
+        answered = _cli_warnings(done.stdout)
         if done.returncode == 0:
-            return decode(_CLIAnswer(done.stdout))
-        spoken = done.stdout if _cli_code(done.stdout[:400].decode("utf-8", "replace")) else (
-            done.stderr.strip() and done.stderr or done.stdout)
+            return decode(_CLIAnswer(answered))
+        spoken = answered if _cli_code(answered[:400].decode("utf-8", "replace")) else (
+            done.stderr.strip() and _cli_warnings(done.stderr) or answered)
         body = spoken[:400].decode("utf-8", "replace")
         status = _cli_status(body)
         if status is None or status >= 500:
@@ -216,8 +217,24 @@ _CLI_STATUSES = {
     "PAYLOAD_TOO_LARGE": 413, "UNPROCESSABLE": 422, "UNPROCESSABLE_ENTITY": 422,
     "RATE_LIMITED": 429, "TOO_MANY": 429, "TOO_MANY_REQUESTS": 429, "INTERNAL": 500,
     "INTERNAL_ERROR": 500, "NOT_IMPLEMENTED": 501, "BAD_GATEWAY": 502, "UNAVAILABLE": 503,
-    "SERVICE_UNAVAILABLE": 503, "SEARCH_BUSY": 503, "TIMEOUT": 504, "GATEWAY_TIMEOUT": 504,
+    "SERVICE_UNAVAILABLE": 503, "SEARCH_BUSY": 503, "DATABASE_BUSY": 503,
+    "REQUEST_TIMEOUT": 503, "TIMEOUT": 504, "GATEWAY_TIMEOUT": 504,
 }
+
+
+def _cli_warnings(stream):
+    """The command's own warning lines, which it writes before the answer, and the rest.
+
+    A hosted `dispatch` prints `dispatch: warning: ...` to standard output ahead of the body, so
+    those lines come off before anything reads the body as JSON or looks for a refusal's code.
+    """
+    kept = stream
+    while kept.startswith(b"dispatch: "):
+        line, _, rest = kept.partition(b"\n")
+        if not _:
+            break
+        kept = rest
+    return kept
 
 
 def _cli_code(text):
