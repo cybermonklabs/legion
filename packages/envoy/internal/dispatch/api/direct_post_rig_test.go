@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -105,7 +106,7 @@ func (rig *directPostRig) ownerlessRolePost(t *testing.T, body string) string {
 		`{"kind":"user","id":"alice"}`, body, "role:"+directRole).Scan(&id); err != nil {
 		t.Fatalf("write a base message to role %s: %v", directRole, err)
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `
+	if _, err := storetest.ExecAttempts(ctx, rig.database.Pool, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'steer', '', 'queued')`, id); err != nil {
 		t.Fatalf("write the kept attempt of the base message %s: %v", id, err)
 	}

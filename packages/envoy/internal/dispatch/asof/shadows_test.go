@@ -265,7 +265,7 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 		replyID, w.encode(reply.Author), reply.Body, askID, reply.CreatedAt.Add(time.Millisecond))
 	w.event(issueOwned(key), "comment.created", reply.Author, commentPayload(reply), reply.CreatedAt)
 	w.exec(`insert into ask_followers (ask_id, session_id, since) values ($1, 's-2', $2)`, askID, reply.CreatedAt)
-	w.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, created_at)
+	w.attempts(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, created_at)
 		values ($1, 'session:s-3', 1, 'btw', 's-3', 'envelope-1', 'sent', $2)`, replyID, reply.CreatedAt)
 	sessionID := "s-3"
 	w.event(issueOwned(key), "comment.delivery", sessionActor("s-2"), model.CommentDeliveryEventPayload{

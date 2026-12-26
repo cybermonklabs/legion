@@ -248,7 +248,8 @@ begin
     return;
   end if;
   perform public.mirror_comment_to_message(p_comment);
-  for r in select target, attempt from public.comment_deliveries where comment_id = p_comment order by attempt loop
+  for r in select target, attempt from public.comment_deliveries where comment_id = p_comment
+           order by post_attempt nulls last, target, attempt loop
     perform public.mirror_comment_delivery_to_message(p_comment, r.target, r.attempt);
   end loop;
   for r in select block_id from public.comment_blocks where comment_id = p_comment loop

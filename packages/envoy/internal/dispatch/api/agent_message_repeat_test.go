@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -57,7 +58,11 @@ func messageAttempts(t *testing.T, database *store.Store, messageID string) []mo
 		if err != nil {
 			t.Fatalf("scan an attempt of %s: %v", messageID, err)
 		}
-		attempts = append(attempts, messageDeliveryOf(attempt))
+		messageAttempt, err := messageDeliveryOf(attempt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempts = append(attempts, messageAttempt)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the attempts of %s: %v", messageID, err)
@@ -92,7 +97,7 @@ func commitKeyedMessage(t *testing.T, database *store.Store, key, body, delivery
 func commitKeyedDelivery(t *testing.T, database *store.Store, messageID, delivery string) {
 	t.Helper()
 	var claimed time.Time
-	if err := database.Pool.QueryRow(context.Background(), `
+	if err := storetest.QueryAttempts(context.Background(), database.Pool, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
 		values ($1, 1, $2, '', 'pending', now(), '{"kind":"user","id":"alice"}')
 		returning claimed_at
@@ -112,7 +117,7 @@ func commitKeyedDelivery(t *testing.T, database *store.Store, messageID, deliver
 
 func strandAttempt(t *testing.T, database *store.Store, messageID, delivery, sessionID string, claimedAgo time.Duration) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
+	if _, err := storetest.ExecAttempts(context.Background(), database.Pool, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
 		values ($1, 1, $2, $3, 'pending', now() - make_interval(secs => $4),
 		        now() - `+model.DeliveryClaimLapseInterval+` - interval '1 second', '{"kind":"user","id":"alice"}')

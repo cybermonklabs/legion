@@ -6,10 +6,12 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // owedAttempt is one pending attempt a build before the delivery intents left with no intent of
@@ -176,7 +178,7 @@ func (o *Outbox) readOwedAttempts(ctx context.Context, earlier bool) ([]owedAtte
 		union all
 		(
 			select case when c.broadcast_id is null then 'message' else 'broadcast' end,
-			       c.id::text, d.target, d.attempt, d.delivery, '',
+			       c.id::text, d.target, d.post_attempt, d.delivery, '',
 			       d.connected_only is not null, ev.id, ev.seq, ev.owner, d.created_at
 			from comment_deliveries d
 			join comments c on c.id = d.comment_id
@@ -187,7 +189,7 @@ func (o *Outbox) readOwedAttempts(ctx context.Context, earlier bool) ([]owedAtte
 				order by e.id
 				limit 1
 			) ev on true
-			where c.moved
+			where c.moved and d.post_attempt is not null
 			  and `+owedCarriedAttemptOf("d", "$1")+`
 			  and not ($3::boolean and d.created_at > now() - make_interval(secs => $4))
 			  and not `+attemptHasIntentSQL+`
@@ -212,9 +214,9 @@ func (o *Outbox) readOwedAttempts(ctx context.Context, earlier bool) ([]owedAtte
 // attemptHasIntentSQL is whether a delivery_intents row of any kind names the comment_deliveries
 // row named d: a comment's (comment, target, attempt), or a carried post's message or broadcast
 // intent, whose target is the attempt's too.
-const attemptHasIntentSQL = `exists (
+var attemptHasIntentSQL = `exists (
 			      select 1 from delivery_intents i
-			      where i.post_id = d.comment_id and i.target = d.target and i.attempt = d.attempt
+			      where ` + model.IntentAttemptSQL("i", "d") + `
 			  )`
 
 // intentEventOwnerSQL is the ordering owner key of the event read as e, as the delivery writers
@@ -247,27 +249,34 @@ func owedCarriedAttemptOf(row, windowSeconds string) string {
 // attempt is no longer owed, when another pass adopted it first, or when the hold is no longer
 // this process's, which mine = false reports; took says whether this call wrote the intent.
 func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) (mine, took bool, err error) {
-	// Every attempt is claimed on the comment side, which the mirror carries onto a carried post's
-	// message side.
-	where, claimed := `d.comment_id = $4 and d.target = $5 and d.attempt = $6`, `comment_deliveries`
+	tx, err := o.deps.intentStore().Pool.Begin(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := store.EnterPostAttemptWrite(ctx, tx, nil); err != nil {
+		return false, false, err
+	}
+	if err := lockAdoptableAttempt(ctx, tx, intent, o.instance); err != nil {
+		return false, false, err
+	}
 	var adopted bool
-	err = o.deps.intentStore().Pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		with hold as (
 			select exists (
 				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
 			) as mine
 		),
 		claim as (
-			update `+claimed+` d
+			update comment_deliveries d
 			set claimed_at = now()
-			where `+where+`
+			where d.comment_id = $4 and d.target = $5
+			  and (($3::text = 'comment' and d.attempt = $6)
+			       or ($3::text in ('message', 'broadcast') and d.post_attempt = $6))
 			  and d.state = 'pending'
 			  and `+model.DeliveryClaimFreeRowSQL("d")+`
 			  and (select mine from hold)
-			  and not exists (
-			      select 1 from delivery_intents i
-			      where i.post_kind = $3 and i.post_id = $4 and i.target = $5 and i.attempt = $6
-			  )
+			  and not `+attemptHasIntentSQL+`
 			returning d.claimed_at
 		),
 		adopted as (
@@ -288,12 +297,25 @@ func (o *Outbox) adoptAttempt(ctx context.Context, intent model.DeliveryIntent) 
 		return false, false, fmt.Errorf("adopt the delivery attempt %s %s/%d an older build left: %w",
 			intent.PostKind, intent.PostID, intent.Attempt, err)
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, false, err
+	}
 	if adopted {
 		slog.Info("dispatch outbox: adopted a delivery attempt an older build left",
 			"instance", o.instance, "post_kind", intent.PostKind, "post", intent.PostID,
 			"target", intent.Target, "attempt", intent.Attempt)
 	}
 	return mine, adopted, nil
+}
+
+func lockAdoptableAttempt(ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent, holder uuid.UUID) error {
+	return store.ExecLockWait(ctx, tx, `
+		select 1 from comment_deliveries d
+		where d.comment_id = $1 and d.target = $2
+		  and (($4::text = 'comment' and d.attempt = $3)
+		       or ($4::text in ('message', 'broadcast') and d.post_attempt = $3))
+		  and exists (select 1 from duty_holds where name = $5 and holder = $6 and expires_at > now())
+		for update`, intent.PostID, intent.Target, intent.Attempt, intent.PostKind, publisherHold, holder)
 }
 
 // adoptableAtSQL is when a pending attempt named d stops being its opener's and becomes one the
@@ -332,6 +354,7 @@ var nextAdoptableAttemptSQL = `
 				from comment_deliveries d
 				join comments c on c.id = d.comment_id
 				where d.state = 'pending'
+				  and (not c.moved or d.post_attempt is not null)
 				  and not ` + attemptHasIntentSQL + `
 			) adoptable
 			where $1::timestamptz is null or owed > $1`

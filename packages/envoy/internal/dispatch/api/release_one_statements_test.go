@@ -4,16 +4,23 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -53,11 +60,188 @@ func TestReleaseOneSendsNoStatementThatNamesAMessageTable(t *testing.T) {
 	rig.installAudit(t)
 	requireTopStatements(t, rig)
 	ctx := context.Background()
+	mapped := []struct {
+		family string
+		number int
+		post   string
+		decoys string
+	}{
+		{family: "messages", number: 2},
+		{family: "comments", number: 1},
+	}
+	const decoyRows = `
+		select jsonb_agg(to_jsonb(d) order by post_attempt)::text
+		from comment_deliveries d where comment_id = $1 and post_attempt <> 2`
+	seed, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin mapped history fixture: %v", err)
+	}
+	defer seed.Rollback(ctx)
+	if _, err := seed.Exec(ctx, `select set_config('dispatch.mirroring', 'on', true)`); err != nil {
+		t.Fatalf("open mapped history fixture: %v", err)
+	}
+	var posts []string
+	for index := range mapped {
+		mapped[index].post = uuid.NewString()
+		posts = append(posts, mapped[index].post)
+	}
+	if active, err := store.EnterPostAttemptWrite(ctx, seed, posts); err != nil || !active {
+		t.Fatalf("enter the mapped fixture's posts: active %t, %v", active, err)
+	}
+	for index := range mapped {
+		fixture := &mapped[index]
+		if _, err := seed.Exec(ctx, `
+			insert into comments (id, issue_key, author, body)
+			values ($1, $2, '{"kind":"user","id":"alice"}', 'The same stored payload.')`,
+			fixture.post, rig.issue); err != nil {
+			t.Fatalf("seed mapped post: %v", err)
+		}
+		if _, err := seed.Exec(ctx, `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+			values ($1, 'session:s-alpha', 'steer', 's-alpha')`, fixture.post); err != nil {
+			t.Fatalf("seed current mapped mention: %v", err)
+		}
+		for _, pair := range []struct {
+			target string
+			k      int
+			n      int
+		}{
+			{target: "session:s-alpha", k: 1, n: 1},
+			{target: "role:r-alpha", k: 2, n: 1},
+			{target: "session:s-alpha", k: 3, n: 2},
+		} {
+			var k, n int
+			if err := seed.QueryRow(ctx, `select post_attempt, comment_attempt from public.reserve_post_attempt($1, $2)`,
+				fixture.post, pair.target).Scan(&k, &n); err != nil {
+				t.Fatalf("reserve mapped fixture attempt: %v", err)
+			}
+			if k != pair.k || n != pair.n {
+				t.Fatalf("fixture reservation for %s = (k=%d,n=%d), want (k=%d,n=%d)", pair.target, k, n, pair.k, pair.n)
+			}
+			if _, err := seed.Exec(ctx, `
+				insert into comment_deliveries
+					(comment_id, target, attempt, post_attempt, delivery, session_id, state, requested_by)
+				values ($1, $2, $3, $4, 'steer', 's-alpha', 'sent', '{"kind":"user","id":"alice"}')`,
+				fixture.post, pair.target, n, k); err != nil {
+				t.Fatalf("seed mapped historical attempt: %v", err)
+			}
+		}
+	}
+	if err := seed.Commit(ctx); err != nil {
+		t.Fatalf("commit mapped history fixture: %v", err)
+	}
+	for index := range mapped {
+		fixture := &mapped[index]
+		if err := rig.database.Pool.QueryRow(ctx, decoyRows, fixture.post).Scan(&fixture.decoys); err != nil {
+			t.Fatalf("read the mapped attempt's decoys: %v", err)
+		}
+	}
 	if _, err := rig.database.Pool.Exec(ctx, `
 		select pg_stat_statements_reset(0, (select oid from pg_database where datname = current_database()), 0)`); err != nil {
 		t.Fatalf("reset this database's statements: %v", err)
 	}
 	rig.startRelay(t)
+	t.Run("mapped attempt reads and callbacks", func(t *testing.T) {
+		post := mapped[0].post
+		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/messages/"+post, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read mapped message: %d %s", response.Code, response.Body.String())
+		}
+		var message model.Message
+		if err := json.Unmarshal(response.Body.Bytes(), &message); err != nil {
+			t.Fatal(err)
+		}
+		var numbers []int
+		for _, delivery := range message.Deliveries {
+			numbers = append(numbers, delivery.Attempt)
+		}
+		if message.ID != post || message.Target == nil || *message.Target != "session:s-alpha" ||
+			!reflect.DeepEqual(numbers, []int{1, 2, 3}) {
+			t.Errorf("mapped message id=%s target=%v attempts=%v, want %s session:s-alpha [1 2 3]",
+				message.ID, message.Target, numbers, post)
+		}
+		response = dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/comments/"+post, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read mapped comment: %d %s", response.Code, response.Body.String())
+		}
+		var read struct {
+			Comment model.Comment `json:"comment"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+			t.Fatal(err)
+		}
+		var addresses []string
+		for _, delivery := range read.Comment.Deliveries {
+			addresses = append(addresses, fmt.Sprintf("%s/%d", delivery.Target, delivery.Attempt))
+		}
+		if want := []string{"role:r-alpha/1", "session:s-alpha/1", "session:s-alpha/2"}; !reflect.DeepEqual(addresses, want) {
+			t.Errorf("mapped comment addresses = %v, want %v", addresses, want)
+		}
+		for _, fixture := range mapped {
+			t.Run(fixture.family, func(t *testing.T) {
+				path := "/api/v2/" + fixture.family + "/" + fixture.post + "/replies"
+				actor := model.Actor{Kind: "session", ID: "s-beta"}
+				body := map[string]any{"actor": actor, "attempt": fixture.number, "error": "A mapped delivery was refused."}
+				if fixture.family == "comments" {
+					body["target"] = "role:r-alpha"
+				}
+				before := attemptMappingEffects(t, rig.database, fixture.post)
+				denied := bearerRequest(t, rig.handler, http.MethodPost, path, body)
+				if denied.Code != http.StatusForbidden {
+					t.Errorf("unrelated session callback: %d %s, want 403", denied.Code, denied.Body.String())
+				}
+				if after := attemptMappingEffects(t, rig.database, fixture.post); after != before {
+					t.Fatal("refused mapped callback changed stored effects")
+				}
+				actor.ID = "s-alpha"
+				body["actor"] = actor
+				callback := bearerRequest(t, rig.handler, http.MethodPost, path, body)
+				if callback.Code != http.StatusOK {
+					t.Fatalf("mapped callback: %d %s", callback.Code, callback.Body.String())
+				}
+				var answer struct {
+					Attempt int    `json:"attempt"`
+					Target  string `json:"target"`
+					State   string `json:"state"`
+					Error   string `json:"error"`
+				}
+				if err := json.Unmarshal(callback.Body.Bytes(), &answer); err != nil {
+					t.Fatal(err)
+				}
+				if answer.Attempt != fixture.number || answer.State != "failed" || answer.Error != "A mapped delivery was refused." {
+					t.Errorf("mapped callback answer = %s, want failed attempt %d with its reported error", callback.Body.String(), fixture.number)
+				}
+				if fixture.family == "comments" && answer.Target != "role:r-alpha" {
+					t.Errorf("comment callback target = %q, want role:r-alpha", answer.Target)
+				}
+				var decoys string
+				if err := rig.database.Pool.QueryRow(ctx, decoyRows, fixture.post).Scan(&decoys); err != nil {
+					t.Fatal(err)
+				}
+				if decoys != fixture.decoys {
+					t.Error("mapped callback changed an equal-local or equal-session decoy")
+				}
+				var rows []string
+				if err := rig.database.Pool.QueryRow(ctx, `
+					select array_agg(target || '/' || attempt || '=' || state || ':' || post_attempt order by post_attempt)
+					from comment_deliveries where comment_id = $1`, fixture.post).Scan(&rows); err != nil {
+					t.Fatal(err)
+				}
+				if want := []string{"session:s-alpha/1=sent:1", "role:r-alpha/1=failed:2", "session:s-alpha/2=sent:3"}; !reflect.DeepEqual(rows, want) {
+					t.Errorf("mapped callback stored addresses = %v, want %v", rows, want)
+				}
+				var receipts []string
+				if err := rig.database.Pool.QueryRow(ctx, `
+					select array_agg((payload->>'target') || '/' || (payload->>'attempt') || '=' || (payload->>'state') order by id)
+					from events where type = 'comment.delivery' and payload->>'comment_id' = $1`, fixture.post).Scan(&receipts); err != nil {
+					t.Fatal(err)
+				}
+				if want := []string{"role:r-alpha/1=failed"}; !reflect.DeepEqual(receipts, want) {
+					t.Errorf("mapped callback receipts = %v, want %v", receipts, want)
+				}
+			})
+		}
+	})
 	for _, writer := range postWriters {
 		t.Run("write "+writer.name(), func(t *testing.T) { writer.drive(t, rig) })
 	}

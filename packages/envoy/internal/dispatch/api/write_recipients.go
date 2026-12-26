@@ -360,7 +360,11 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 			if commentID == "" || attempt == 0 {
 				return errors.New("message delivery event has no attempt identity")
 			}
-			filter, args = " and attempt = $2", []any{commentID, int(attempt)}
+			filter, args = " and post_attempt = $2", []any{commentID, int(attempt)}
+			if target, _ := payload["target"].(string); target != "" {
+				filter += " and target = $3"
+				args = append(args, target)
+			}
 		}
 		rows, err := s.deps.Store.Pool.Query(ctx, `select target, session_id, state, attempt, delivery from comment_deliveries where comment_id = $1`+filter+` order by target, attempt`, args...)
 		if err != nil {

@@ -1,11 +1,3 @@
-// refs_one_source_converge_test.go holds the convergence test of the one source rule (INFRA-7366
-// R2) that builds and runs on both sides of its release. It reads and writes only what the release
-// before has too: the edge tables, the forms queues that release drains, the texts' own tables,
-// rebuild-refs (refs.RebuildAll), the block-index reconciliation, and the forms duty as
-// cmd/dispatch's main starts it (Service.RunRefsFormsReconciliation). So the same file runs
-// against the release before, where it fails on the edges it reads, and against this one, where
-// it passes. The tests of this release's own queues - its seed, its relay and its drain, each with
-// a control that takes it away - are in refs_one_source_drain_test.go.
 package docs
 
 import (
@@ -90,14 +82,6 @@ func citingEdges(t *testing.T, database *store.Store) []string {
 	return edges
 }
 
-// oneSourceEdges is every edge of oneSourceTexts, by the rule that writes it, each as citingEdges
-// writes it. head is what the one source rule writes: the document's edge to CORE-2 and its ask
-// block's, the document's edge to CORE-4 and its fence's, the comment's edge to CORE-4 and its
-// fence's, and the plain comment's edge to CORE-4 and its paragraph's. The others are what the rule
-// before writes beside them: the block ask's own edge to CORE-2 and its question part's (ask), the
-// edge of the key written bare in a code span in the document's paragraph and in the comment, with
-// each one's block edge (code), and the same of the message (message). Sixteen edges in all, of
-// which the one source rule keeps eight.
 type oneSourceEdges struct{ head, ask, code, message []string }
 
 func edgesByRule(texts oneSourceTexts) oneSourceEdges {
@@ -113,7 +97,10 @@ func edgesByRule(texts oneSourceTexts) oneSourceEdges {
 			"CORE-3 block_refs " + texts.notes, "CORE-3 refs artifact " + texts.notes,
 			"CORE-3 comment_block_refs " + texts.comment, "CORE-3 refs comment " + texts.comment,
 		},
-		message: []string{"CORE-3 message_block_refs " + texts.message, "CORE-3 refs message " + texts.message},
+		message: []string{
+			"CORE-3 comment_block_refs " + texts.message, "CORE-3 message_block_refs " + texts.message,
+			"CORE-3 refs comment " + texts.message, "CORE-3 refs message " + texts.message,
+		},
 	}
 }
 
@@ -170,21 +157,6 @@ func requireQueuesOfTheReleaseBeforeEmpty(t *testing.T, database *store.Store, w
 	}
 }
 
-// storeTextsWithEdgesOfTheRuleBefore stores oneSourceTexts, on a database of its own, as they stand
-// once the release before has indexed them and settled every queue it drains, through what both
-// releases have. It writes the texts as that release writes them, indexes them with this build's
-// own rule through rebuild-refs and the block-index reconciliation it owes (rebuildRefs), and
-// settles each forms queue that release drains as that release's settle does: a delete from
-// refs_forms_owed, then from each queue that delete relays into. A build of the one source rule
-// also relays that first delete into a queue of its own, which this file does not name, since the
-// release before has no such queue; that release leaves the relayed row there. It then writes by
-// SQL each edge of the rule before that this build's rule did not: the ask's own edge to CORE-2
-// and its question part's, and the edge to CORE-3, which every text writes bare in a code span,
-// of the document and its paragraph, of the comment and its block, and of the message and its
-// block. Those inserts owe no queue, as nothing owes a text an index for its edges alone. Run
-// against the release before, its own rule wrote each of them already and the inserts add nothing
-// (an edge already stored, whatever its block, is not written twice). Either way the texts start
-// from the same sixteen edges (oneSourceEdges), which it checks.
 func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, oneSourceTexts) {
 	t.Helper()
 	database, service := blockIndexService(t)
@@ -262,7 +234,7 @@ func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, o
 	requireQueuesOfTheReleaseBeforeEmpty(t, database, "after the edges of the rule before were written")
 	byRule := edgesByRule(texts)
 	if got, want := citingEdges(t, database), edgeSet(byRule.head, byRule.ask, byRule.code, byRule.message); !slices.Equal(got, want) {
-		t.Fatalf("the stored texts are cited by%s\nwant the sixteen edges of the rule before%s", edgeLines(got), edgeLines(want))
+		t.Fatalf("the stored texts are cited by%s\nwant the eighteen edges of the rule before%s", edgeLines(got), edgeLines(want))
 	}
 	return database, service, texts
 }
@@ -306,24 +278,6 @@ func awaitFormsDutyCaughtUp(t *testing.T, database *store.Store) {
 	})
 }
 
-// Edges stored by the rule before converge to the one source rule (INFRA-7366 R2), whichever way
-// the release reaches them: the texts are stored with the sixteen edges the release before writes
-// for them (storeTextsWithEdgesOfTheRuleBefore), and each row lets one way of converging run and
-// then reads every edge that cites the keys. Each must be what the one source rule writes for the
-// same texts, the eight edges of oneSourceEdges.head: the key a block ask's question names is cited
-// by the document and its ask block alone, not by the ask or its question part; the key written
-// bare in a code span is cited by no source and no block, in the document, the comment or the
-// message; and the address in a fenced block and the key the plain comment writes in prose keep
-// their edges.
-//
-// rebuild-refs: the command's rebuild and the block-index reconciliation it owes (rebuildRefs).
-// The forms duty alone: no command runs, and the forms duty runs as cmd/dispatch's main starts it,
-// on a lease pool of its own (RunRefsFormsReconciliation), until it has caught up
-// (awaitFormsDutyCaughtUp).
-//
-// The test reads and writes only what the release before has too, so it runs unchanged against
-// that release, whose rebuild re-reads the texts by the rule before and whose forms duty owes them
-// nothing: the sixteen edges stay, and each row fails naming them.
 func TestStoredEdgesOfTheRuleBeforeConvergeToOneSource(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

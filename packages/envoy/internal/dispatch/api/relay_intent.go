@@ -263,6 +263,9 @@ func (s *server) settleRelayIntent(
 		if err := s.deps.Events.LockOwners(ctx, tx, attempt.ownerEvents()...); err != nil {
 			return model.IntentOutcome{}, err
 		}
+		if _, err := store.EnterPostAttemptWrite(ctx, tx, nil); err != nil {
+			return model.IntentOutcome{}, err
+		}
 		state, failure, envelopeID, err := keptDeliveryExpired(ctx, tx, attempt.post(), intent.Target, in.attemptState, in.failure, in.envelopeID)
 		if err != nil {
 			return model.IntentOutcome{}, err

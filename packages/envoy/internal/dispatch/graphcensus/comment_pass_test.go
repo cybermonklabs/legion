@@ -170,8 +170,8 @@ func TestTheCensusPassStatesEachNodelessCommentsGraphFacts(t *testing.T) {
 	writePartylessCommentNode(t, database, partyless.id, alice, partyless.createdAt, graphstore.NoEvent)
 
 	before := storeCensusOf(t, database)
-	if comments := censusKind(t, before, "comment"); comments.RowDifferences == 0 {
-		t.Fatalf("before the pass the census reads no comment row naming no node (%+v), so the pass would prove nothing", comments)
+	if comments := censusKind(t, before, "comment"); comments.Moved != 4 || comments.RowDifferences != 0 {
+		t.Fatalf("before the pass the census reads %+v, want 4 moved comment rows naming no node and no row difference", comments)
 	}
 
 	pass, err := WriteOwedObjectNodes(ctx, database, 1)
@@ -194,11 +194,11 @@ func TestTheCensusPassStatesEachNodelessCommentsGraphFacts(t *testing.T) {
 	for _, difference := range append(slices.Clone(comments.ReportedRows), comments.ReportedNodes...) {
 		t.Errorf("after the pass the census reads a comment difference at %s: %s", difference.At, difference.Cause)
 	}
-	if comments.Rows < 5 || comments.RowDifferences != 0 || comments.NodeDifferences != 0 {
+	if comments.Rows < 5 || comments.Moved != 0 || comments.RowDifferences != 0 || comments.NodeDifferences != 0 {
 		t.Errorf("after the pass the census of the comments reads %+v, want every moved post's row with its node and no difference", comments)
 	}
 	for _, kind := range after.Projects {
-		if kind.Kind == graphstore.KindComment && (kind.Rows < 5 || kind.Findings() != 0) {
+		if kind.Kind == graphstore.KindComment && (kind.Rows < 5 || kind.Moved != 0 || kind.Findings() != 0) {
 			t.Errorf("after the pass the project census of the comments reads %+v, want every moved post's node in its project or between its parties", kind)
 		}
 	}

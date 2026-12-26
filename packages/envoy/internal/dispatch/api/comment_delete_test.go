@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func deleteThreadComment(t *testing.T, handler http.Handler, id, login string) model.Comment {
@@ -192,7 +193,7 @@ func TestDeleteCommentFailsEachPendingMentionAttempt(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Delete with a pending send", "before")
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "mentioning a session"}, "alice")
-	if _, err := database.Pool.Exec(context.Background(), `
+	if _, err := storetest.ExecAttempts(context.Background(), database.Pool, `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 		values ($1, 'session:s1', 1, 'steer', 's1', 'pending')
 	`, comment.ID); err != nil {

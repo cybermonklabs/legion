@@ -489,7 +489,7 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 	`, message); err != nil {
 		t.Fatalf("write the reply: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `
+	if _, err := storetest.ExecAttempts(ctx, database.Pool, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
 		values ($1::uuid, 1, 'btw', 'ses_sized', 'sent')
 	`, message); err != nil {
@@ -572,16 +572,18 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 func seedSizedRelations(t *testing.T, database *store.Store, document, comment, message string) {
 	t.Helper()
 	ctx := context.Background()
+	if _, err := storetest.ExecAttempts(ctx, database.Pool, `
+		with mention as (
+			insert into comment_mentions (comment_id, target, delivery) values ($1::uuid, 'role:sizer', 'btw')
+		)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		values ($1::uuid, 'role:sizer', 1, 'btw', 'ses_sized', 'sent')`, comment); err != nil {
+		t.Fatalf("write the mention and its attempt: %v", err)
+	}
 	for _, step := range []struct {
 		what, sql string
 		args      []any
 	}{
-		{"write the mention", `
-			insert into comment_mentions (comment_id, target, delivery)
-			values ($1::uuid, 'role:sizer', 'btw')`, []any{comment}},
-		{"write the mention's attempt", `
-			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-			values ($1::uuid, 'role:sizer', 1, 'btw', 'ses_sized', 'sent')`, []any{comment}},
 		{"write the dismissal", `
 			insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('alice', $1::uuid, now())`,
 			[]any{message}},

@@ -24,7 +24,7 @@ import (
 )
 
 func (s *server) lockedComment(ctx context.Context, tx pgx.Tx, id string) (model.Comment, error) {
-	open, err := s.lockOwnerOfComment(ctx, tx, id)
+	open, err := s.lockOwnerOfComment(ctx, tx, id, writesNoAttempts)
 	if err != nil {
 		return model.Comment{}, err
 	}
@@ -34,8 +34,8 @@ func (s *server) lockedComment(ctx context.Context, tx pgx.Tx, id string) (model
 	return s.loadComment(ctx, tx, id)
 }
 
-func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id string) (model.Comment, error) {
-	if _, err := s.lockOwnerOfComment(ctx, tx, id); err != nil {
+func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id string, attempts attemptWrites) (model.Comment, error) {
+	if _, err := s.lockOwnerOfComment(ctx, tx, id, attempts); err != nil {
 		return model.Comment{}, err
 	}
 	return s.loadComment(ctx, tx, id)
@@ -54,9 +54,9 @@ func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplie
 }
 
 func (s *server) lockedCommentForCorrection(
-	w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, verb string,
+	w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, verb string, attempts attemptWrites,
 ) (model.Comment, bool) {
-	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
+	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"), attempts)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Comment{}, false
@@ -92,17 +92,23 @@ func writerNamed(actor model.Actor) string {
 	return actor.Kind + " " + actor.ID
 }
 
-func (s *server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
+func (s *server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string, attempts attemptWrites) (bool, error) {
 	unlockedComment, err := s.loadComment(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
 	owner := commentOwner(unlockedComment)
 	if owner.IssueKey == nil && owner.ArtifactID == nil {
+		if err := attempts.enter(ctx, tx, unlockedComment.ID); err != nil {
+			return false, err
+		}
 		return true, lockDirectPost(ctx, tx, id)
 	}
 	_, open, err := ownerStatus(ctx, owner, lockedOwnerRead(tx), readsDeleted)
-	return open, err
+	if err != nil {
+		return false, err
+	}
+	return open, attempts.enter(ctx, tx, unlockedComment.ID)
 }
 
 func (s *server) resolveComment(w http.ResponseWriter, r *http.Request) {
@@ -248,7 +254,11 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "edit")
+	attempts := writesNoAttempts
+	if len(parties.targets) > 0 {
+		attempts = opensAttempts
+	}
+	comment, ok := s.lockedCommentForCorrection(w, r, tx, actor, "edit", attempts)
 	if !ok {
 		return
 	}

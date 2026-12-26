@@ -419,22 +419,27 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 		`, author).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
-		for number, shape := range attempts {
-			var err error
-			if shape == "-" {
-				_, err = tx.Exec(ctx, `
-					insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-					values ($1, $2, 'steer', 's1', 'pending', $3)
-				`, id, number+1, author)
-			} else {
-				_, err = tx.Exec(ctx, `
-					insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-					values ($1, $2, 'steer', 's1', 'pending', now() - $3::interval, now() - $4::interval, $5)
-				`, id, number+1, strings.Split(shape, "/")[0], strings.Split(shape, "/")[1], author)
+		if err := storetest.AttemptHistoryIn(ctx, tx, func(tx pgx.Tx) error {
+			for number, shape := range attempts {
+				var err error
+				if shape == "-" {
+					_, err = tx.Exec(ctx, `
+						insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+						values ($1, $2, 'steer', 's1', 'pending', $3)
+					`, id, number+1, author)
+				} else {
+					_, err = tx.Exec(ctx, `
+						insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
+						values ($1, $2, 'steer', 's1', 'pending', now() - $3::interval, now() - $4::interval, $5)
+					`, id, number+1, strings.Split(shape, "/")[0], strings.Split(shape, "/")[1], author)
+				}
+				if err != nil {
+					return err
+				}
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
@@ -485,7 +490,7 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 		t.Fatal(err)
 	}
 	var id string
-	if err := database.Pool.QueryRow(context.Background(), `
+	if err := storetest.QueryAttempts(context.Background(), database.Pool, `
 		with message as (
 			insert into messages (author, body, target) values ($1, 'Status?', 'session:s1') returning id
 		)
@@ -625,7 +630,7 @@ func (rig sweepRig) strandMentionAttempts(rows pgx.Rows, ago string, mentioned b
 			select id::uuid, 'session:s1', 'steer' from unnest($1::text[]) id
 		`, ids)
 	}
-	rig.exec(`
+	seedAttempts(rig.t, rig.database, "stranded mentions", `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
 		select id::uuid, 'session:s1', 1, 'steer', 's1', 'pending', now() - $2::interval, now() - $2::interval
 		from unnest($1::text[]) id

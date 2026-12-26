@@ -61,6 +61,14 @@ func seedExec(t *testing.T, database *store.Store, what, query string, args ...a
 	}
 }
 
+// seedAttempts is seedExec for a statement that inserts delivery attempts (storetest.AttemptHistory).
+func seedAttempts(t *testing.T, database *store.Store, what, query string, args ...any) {
+	t.Helper()
+	if _, err := storetest.ExecAttempts(context.Background(), database.Pool, query, args...); err != nil {
+		t.Fatalf("seed %s: %v", what, err)
+	}
+}
+
 func storeRankOrder(t *testing.T, database *store.Store, project, setting string) {
 	t.Helper()
 	seedExec(t, database, project+"'s delivery-rank setting", `insert into project_rank_orders (project_key, rank_order) values ($1, $2)

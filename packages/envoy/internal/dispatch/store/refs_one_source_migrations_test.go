@@ -69,7 +69,7 @@ func TestTheRefsFormsDeleteRelaysToTheOneSourceQueue(t *testing.T) {
 			('artifact', $1::uuid), ('ask', $1::uuid), ('comment', $1::uuid), ('message', $1::uuid), ('message', $2::uuid)
 	`, gone, fixture.direct)
 	write("settle them", `delete from refs_forms_owed where id in ($1::uuid, $2::uuid)`, gone, fixture.direct)
-	assertOwedIn(t, store, queue)
+	assertOwedIn(t, store, queue, fixture.directTwin())
 
 	// One statement that deletes every source's row relays each once.
 	write("owe every source", `
@@ -82,7 +82,9 @@ func TestTheRefsFormsDeleteRelaysToTheOneSourceQueue(t *testing.T) {
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
 		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message})
+		owedSource{"message", fixture.message},
+		fixture.twin(),
+		fixture.directTwin())
 }
 
 // The migrations owe nothing at migrate time: on a database holding text the one source rule can

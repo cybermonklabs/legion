@@ -51,6 +51,13 @@ func (w world) exec(sql string, args ...any) {
 	}
 }
 
+func (w world) attempts(sql string, args ...any) {
+	w.t.Helper()
+	if _, err := storetest.ExecAttempts(context.Background(), w.database.Pool, sql, args...); err != nil {
+		w.t.Fatalf("seed (%s): %v", strings.Join(strings.Fields(sql), " "), err)
+	}
+}
+
 func (w world) encode(value any) []byte {
 	w.t.Helper()
 	encoded, err := json.Marshal(value)

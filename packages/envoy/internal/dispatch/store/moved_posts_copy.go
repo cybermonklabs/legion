@@ -54,7 +54,7 @@ const (
 	MovedPostsCopyComments    MovedPostsCopyStep = "comments"
 	MovedPostsCopyMessages    MovedPostsCopyStep = "comment_block_texts_of_deleted"
 	MovedPostsCopyWindows     MovedPostsCopyStep = "embeddings_park_and_twin"
-	MovedPostsCopyAttempts    MovedPostsCopyStep = "comment_deliveries_dropped"
+	MovedPostsCopyAttempts    MovedPostsCopyStep = "comment_delivery_aliases"
 	MovedPostsCopyBlockStates MovedPostsCopyStep = "comment_block_state"
 )
 
@@ -140,18 +140,19 @@ var movedPostsCopySteps = []copyStep{
 		source as (
 		  select m.id, m.issue_key, m.author, m.body, m.created_at, m.in_reply_to, mirror_thread_head(m.id) as head,
 		         m.broadcast_id, m.broadcast_position, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by,
-		         m.replies_to_quote, m.replies_to_occurrence, b.depth
+		         m.replies_to_quote, m.replies_to_occurrence, m.target, b.depth
 		  from batch b join messages m on m.id = b.id
 		  for share of m
 		),
 		written as (
 		  insert into comments as c (id, issue_key, author, body, created_at, answers, reply_to, direct_session_id, carried_role,
 		                             broadcast_id, broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by,
-		                             replies_to_quote, replies_to_occurrence, moved)
+		                             replies_to_quote, replies_to_occurrence, moved, attempt_import_target, attempt_import_through)
 		  select s.id, s.issue_key, s.author, s.body, s.created_at, s.in_reply_to, nullif(s.head, s.id),
 		         mirror_message_owner(s.head), mirror_message_carried_role(s.head),
 		         s.broadcast_id, s.broadcast_position, regexp_replace(s.replies_to_block, '^message/', 'comment/'),
-		         s.edited_at, s.deleted_at, s.deleted_by, s.replies_to_quote, s.replies_to_occurrence, true
+		         s.edited_at, s.deleted_at, s.deleted_by, s.replies_to_quote, s.replies_to_occurrence, true, s.target,
+		         coalesce((select max(d.attempt) from message_deliveries d where d.message_id = s.id), 0)
 		  from source s
 		  order by s.depth, s.created_at, s.id
 		  on conflict (id) do update set
@@ -246,73 +247,41 @@ var movedPostsCopySteps = []copyStep{
 		  insert into comment_mentions as c (comment_id, target, delivery, resolved_session_id)
 		  select b.id, b.target, f.delivery, case when b.target like 'session:%' then substring(b.target from 9) end
 		  from batch b
-		  cross join lateral (select d.delivery from message_deliveries d where d.message_id = b.id order by d.attempt limit 1) f
+		  cross join lateral (
+		    select d.delivery from message_deliveries d join comments k on k.id = d.message_id
+		    where d.message_id = b.id and (d.comment_target = b.target
+		      or (d.comment_target is null and d.comment_attempt is null
+		        and k.attempt_import_target = b.target and d.attempt <= k.attempt_import_through))
+		    order by d.attempt limit 1
+		  ) f
 		  on conflict (comment_id, target) do update
 		    set delivery = excluded.delivery, resolved_session_id = coalesce(excluded.resolved_session_id, c.resolved_session_id)
 		    where (c.delivery, c.resolved_session_id)
 		          is distinct from (excluded.delivery, coalesce(excluded.resolved_session_id, c.resolved_session_id))
 		)
 		select count(*) over (), id::text from batch order by id desc limit 1`},
-	// Each attempt of a message becomes the attempt of its comment to the message's own target, with
-	// the same number and every column of the pair, and an accepted one gives the comment its row of
-	// comment_acceptances. An attempt of a moved post's comment that the message no longer holds is
-	// deleted (the next step).
 	{name: "comment_deliveries", keys: 2, batch: 2500, sql: `
 		with batch as (
-		  select d.message_id, d.attempt, d.delivery, d.session_id, d.envelope_id, d.state, d.error, d.reply_id, d.created_at,
-		         d.claimed_at, d.duplicate, d.requested_by, d.accepted_at, d.accepted_as, d.urgency, d.connected_only,
-		         d.withdrawn_at, d.command_outcome, d.command_outcome_at, m.target
-		  from message_deliveries d
-		  join messages m on m.id = d.message_id
-		  where m.target is not null and ($1::uuid is null or (d.message_id, d.attempt) > ($1::uuid, $2::integer))
+		  select d.message_id, d.attempt from message_deliveries d
+		  where $1::uuid is null or (d.message_id, d.attempt) > ($1::uuid, $2::integer)
 		  order by d.message_id, d.attempt limit $3
 		  for share of d
 		),
-		written as (
-		  insert into comment_deliveries as c (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, reply_id,
-		                                       created_at, claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency,
-		                                       connected_only, withdrawn_at, command_outcome, command_outcome_at,
-		                                       queues_unknown_session)
-		  select d.message_id, d.target, d.attempt, d.delivery, nullif(d.session_id, ''), d.envelope_id, d.state, d.error, d.reply_id,
-		         d.created_at, d.claimed_at, d.duplicate, d.requested_by, d.accepted_at, d.accepted_as, d.urgency,
-		         d.connected_only, d.withdrawn_at, d.command_outcome, d.command_outcome_at, true
-		  from batch d
-		  on conflict (comment_id, target, attempt) do update set
-		    delivery = excluded.delivery, session_id = excluded.session_id, envelope_id = excluded.envelope_id, state = excluded.state,
-		    error = excluded.error, reply_id = excluded.reply_id, created_at = excluded.created_at, claimed_at = excluded.claimed_at,
-		    duplicate = excluded.duplicate, requested_by = excluded.requested_by, accepted_at = excluded.accepted_at,
-		    accepted_as = excluded.accepted_as, urgency = excluded.urgency, connected_only = excluded.connected_only,
-		    withdrawn_at = excluded.withdrawn_at, command_outcome = excluded.command_outcome,
-		    command_outcome_at = excluded.command_outcome_at, queues_unknown_session = excluded.queues_unknown_session
-		  where (c.delivery, c.session_id, c.envelope_id, c.state, c.error, c.reply_id, c.created_at, c.claimed_at, c.duplicate,
-		         c.requested_by, c.accepted_at, c.accepted_as, c.urgency, c.connected_only, c.withdrawn_at, c.command_outcome,
-		         c.command_outcome_at, c.queues_unknown_session)
-		        is distinct from
-		        (excluded.delivery, excluded.session_id, excluded.envelope_id, excluded.state, excluded.error, excluded.reply_id,
-		         excluded.created_at, excluded.claimed_at, excluded.duplicate, excluded.requested_by, excluded.accepted_at,
-		         excluded.accepted_as, excluded.urgency, excluded.connected_only, excluded.withdrawn_at, excluded.command_outcome,
-		         excluded.command_outcome_at, excluded.queues_unknown_session)
-		),
-		accepted as (
-		  insert into comment_acceptances (comment_id)
-		  select d.message_id from batch d where d.accepted_at is not null
-		  on conflict (comment_id) do nothing
+		copied as materialized (
+		  select d.message_id, d.attempt, public.mirror_message_delivery_to_comment(d.message_id, d.attempt)
+		  from batch d order by d.message_id, d.attempt
 		)
-		select count(*) over (), message_id::text, attempt::text from batch order by message_id desc, attempt desc limit 1`},
-	{name: MovedPostsCopyAttempts, keys: 3, batch: 5000, sql: `
-		with batch as (
-		  select c.comment_id, c.target, c.attempt from comment_deliveries c
-		  join messages m on m.id = c.comment_id and c.target = m.target
-		  where ($1::uuid is null or (c.comment_id, c.target, c.attempt) > ($1::uuid, $2::text, $3::integer))
-		  order by c.comment_id, c.target, c.attempt limit $4
-		),
-		dropped as (
-		  delete from comment_deliveries c using batch b
-		  where (c.comment_id, c.target, c.attempt) = (b.comment_id, b.target, b.attempt)
-		    and not exists (select from message_deliveries d where d.message_id = b.comment_id and d.attempt = b.attempt)
-		)
-		select count(*) over (), comment_id::text, target, attempt::text from batch
-		order by comment_id desc, target desc, attempt desc limit 1`},
+		select count(*) over (), message_id::text, attempt::text from copied
+		order by message_id desc, attempt desc limit 1`},
+	{name: MovedPostsCopyAttempts, keys: 1, batch: 32, sql: `
+		select batch.comment_id::text from (
+		  select distinct d.comment_id from comment_deliveries d
+		  join comments c on c.id = d.comment_id
+		  where d.post_attempt is null
+		    and ($1::uuid is null or d.comment_id > $1::uuid and c.id > $1::uuid)
+		    and (d.target = c.attempt_import_target and d.attempt <= c.attempt_import_through) is not true
+		  order by d.comment_id limit $2
+		) batch order by batch.comment_id`},
 	// Each message's block state becomes its comment's, owed_at, windows_owed_at and body_sha256 with
 	// it, so a moved post's comment owes an index or windows exactly while its message does. revision
 	// is 1 at the copy for a post the base indexed (body_sha256 set, or a block held), 0 for one it
@@ -994,12 +963,38 @@ type movedPostsCopyStepRun struct {
 // MarkMovedPostsCopyDone records the copy of the moved posts done, which readiness reads before a
 // process of this build serves; it refuses a copy with a step that has not ended (CopyMovedPosts).
 func MarkMovedPostsCopyDone(ctx context.Context, pool *Pool) error {
-	tag, err := pool.Exec(ctx, `update moved_posts_copy set done = true where step = $1`, movedPostsCopyEnded)
+	var done bool
+	if err := pool.QueryRow(ctx, `select done from moved_posts_copy`).Scan(&done); err != nil {
+		return fmt.Errorf("read completion of the copy of the moved posts: %w", err)
+	}
+	if done {
+		return nil
+	}
+	tag, err := pool.Exec(ctx, `
+		update moved_posts_copy set done = true
+		where step = $1
+		  and not exists (select from comment_deliveries c where c.post_attempt is null)
+		  and not exists (
+		    select from message_deliveries m
+		    where m.comment_target is null or m.comment_attempt is null or not exists (
+		      select from comment_deliveries c
+		      where c.comment_id = m.message_id and c.post_attempt = m.attempt
+		        and c.target = m.comment_target and c.attempt = m.comment_attempt
+		    )
+		  )
+		  and not exists (
+		    select from comment_deliveries c join comments p on p.id = c.comment_id and p.moved
+		    where not exists (
+		      select from message_deliveries m
+		      where m.message_id = c.comment_id and m.attempt = c.post_attempt
+		        and m.comment_target = c.target and m.comment_attempt = c.attempt
+		    )
+		  )`, movedPostsCopyEnded)
 	if err != nil {
 		return fmt.Errorf("record the copy of the moved posts done: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return errors.New("record the copy of the moved posts done: a step of the copy has not ended")
+		return errors.New("record the copy of the moved posts done: a copy step or an attempt alias, witness, or twin is incomplete")
 	}
 	return nil
 }
@@ -1092,7 +1087,64 @@ func tryCopyMovedPostsBatch(ctx context.Context, pool *Pool, size func(copyStep)
 	began := time.Now()
 	result := copyBatchResult{step: step.name, ceiling: step.batch}
 	var last []*string
-	if step.keys == 0 {
+	if step.name == MovedPostsCopyAttempts {
+		result.size = min(size(step), step.batch)
+		var after *string
+		if len(cursor) != 0 {
+			after = cursor[0]
+		}
+		rows, err := tx.Query(ctx, step.sql, after, result.size)
+		if err != nil {
+			return copyBatchResult{}, fmt.Errorf("select posts for a batch of comment attempt aliases: %w", err)
+		}
+		posts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return copyBatchResult{}, fmt.Errorf("read posts for a batch of comment attempt aliases: %w", err)
+		}
+		result.rows = int64(len(posts))
+		result.ended = len(posts) < result.size
+		if len(posts) != 0 {
+			if _, err := EnterPostAttemptWrite(ctx, tx, posts); err != nil {
+				return copyBatchResult{}, fmt.Errorf("enter the posts of a batch of comment attempt aliases: %w", err)
+			}
+			type attemptAddress struct {
+				post, target string
+				attempt      int
+				moved        bool
+			}
+			rows, err := tx.Query(ctx, `
+				select d.comment_id::text, d.target, d.attempt, c.moved
+				from comment_deliveries d join comments c on c.id = d.comment_id
+				where d.comment_id = any($1::uuid[]) and d.post_attempt is null
+				  and (d.target = c.attempt_import_target and d.attempt <= c.attempt_import_through) is not true
+				order by d.comment_id, d.created_at, d.target, d.attempt for update of d`, posts)
+			if err != nil {
+				return copyBatchResult{}, fmt.Errorf("reread comment addresses for alias backfill: %w", err)
+			}
+			addresses, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (attemptAddress, error) {
+				var address attemptAddress
+				err := row.Scan(&address.post, &address.target, &address.attempt, &address.moved)
+				return address, err
+			})
+			if err != nil {
+				return copyBatchResult{}, fmt.Errorf("read comment addresses for alias backfill: %w", err)
+			}
+			for _, address := range addresses {
+				var alias int
+				if err := tx.QueryRow(ctx, `select public.assign_comment_attempt_alias($1, $2, $3)`,
+					address.post, address.target, address.attempt).Scan(&alias); err != nil {
+					return copyBatchResult{}, fmt.Errorf("assign the alias of (%s,%s,%d): %w", address.post, address.target, address.attempt, err)
+				}
+				if address.moved {
+					if _, err := tx.Exec(ctx, `select public.mirror_comment_delivery_to_message($1, $2, $3)`,
+						address.post, address.target, address.attempt); err != nil {
+						return copyBatchResult{}, fmt.Errorf("copy the assigned comment address (%s,%s,%d): %w", address.post, address.target, address.attempt, err)
+					}
+				}
+			}
+			last = []*string{&posts[len(posts)-1]}
+		}
+	} else if step.keys == 0 {
 		tag, err := tx.Exec(ctx, step.sql)
 		if err != nil {
 			return copyBatchResult{}, fmt.Errorf("run step %s of the copy of the moved posts: %w", step.name, err)

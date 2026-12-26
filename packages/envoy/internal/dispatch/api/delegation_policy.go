@@ -395,8 +395,9 @@ func (s *server) delegationCommentDelivery(r *http.Request, attempt int, target 
 		select d.target, d.session_id, d.state
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = coalesce($2, d.target) and d.attempt = $3
-		order by d.target
-		limit 1
+		  and ($2::text is not null or 1 = (
+		      select count(*) from comment_deliveries where comment_id = $1 and attempt = $3
+		  ))
 	`, comment.ID, target, attempt).Scan(&mention, &session, &state)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return delegationRefusal("the conversation reply names no delivery for this subject")
@@ -451,5 +452,18 @@ func (s *server) delegationMessageDelivery(r *http.Request, attempt int) error {
 	case comment.ArtifactID != nil:
 		return s.delegationTarget(r, commentProject, comment.ID)
 	}
-	return s.delegationCommentDelivery(r, attempt, nil)
+	if !fitsIntegerColumn(attempt) {
+		return delegationRefusal("the conversation reply names no delivery for this subject")
+	}
+	var target string
+	var localAttempt int
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
+		select target, attempt from comment_deliveries where comment_id = $1 and post_attempt = $2
+	`, comment.ID, attempt).Scan(&target, &localAttempt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return delegationRefusal("the conversation reply names no delivery for this subject")
+		}
+		return err
+	}
+	return s.delegationCommentDelivery(r, localAttempt, &target)
 }

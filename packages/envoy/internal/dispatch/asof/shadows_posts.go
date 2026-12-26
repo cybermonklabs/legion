@@ -206,7 +206,7 @@ func CommentHistoryRowsAtCut(cut string) string {
 // author, reply_to, created_at, ask_id, artifact_id, turn, written_version, replies_to_block, answers,
 // replies_to_quote and replies_to_occurrence, which the reply's insert writes beside
 // replies_to_block and no edit changes, 20261125133328, and broadcast_id, broadcast_position,
-// carried_role and moved, 20261224170000 and 20261224170016).
+// carried_role, moved, attempt_import_target and attempt_import_through).
 //   - node_kind and node_address: the row's, the address of the comment's node in graph_nodes
 //     (20261109022248). It names the comment, not anything it holds, so it is the same at every
 //     time; a writer of an older build left it null, and a later pass fills it.
@@ -262,7 +262,9 @@ func commentsShadow(cut string) string {
 		c.broadcast_id as broadcast_id,
 		c.broadcast_position as broadcast_position,
 		c.carried_role as carried_role,
-		c.moved as moved
+		c.moved as moved,
+		c.attempt_import_target as attempt_import_target,
+		c.attempt_import_through as attempt_import_through
 	from public.comments c
 	cross join lateral (
 		select 1 from (` + postEvents("c.id", commentCreatedList) + `) r
@@ -307,6 +309,8 @@ func commentsShadow(cut string) string {
 //   - command_outcome and command_outcome_at: the row's for an attempt so dated, once the
 //     transaction that recorded the outcome is at or before the cut.
 //   - queues_unknown_session: the immutable delivery rule written when the attempt is inserted.
+//   - post_attempt: the row's. An attempt can take its legacy number after its insert, but a number
+//     once assigned never changes, so the present one names the attempt at every cut.
 func commentDeliveriesShadow(cut string) string {
 	return `select d.comment_id as comment_id,
 		d.target as target,
@@ -335,7 +339,8 @@ func commentDeliveriesShadow(cut string) string {
 			then d.command_outcome end as command_outcome,
 		case when (r.id is not null or y.id is not null) and d.command_outcome_at <= ` + cut + `
 			then d.command_outcome_at end as command_outcome_at,
-		d.queues_unknown_session as queues_unknown_session
+		d.queues_unknown_session as queues_unknown_session,
+		d.post_attempt as post_attempt
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (
@@ -344,7 +349,7 @@ func commentDeliveriesShadow(cut string) string {
 			and e.created_at <= `+cut) + `
 			union all
 			` + commentEvents("c", `c.moved and e.type = 'message.delivery' and e.payload->>'message_id' = d.comment_id::text
-			and coalesce(nullif(e.payload->>'target', ''), d.target) = d.target and e.payload->>'attempt' = d.attempt::text
+			and coalesce(nullif(e.payload->>'target', ''), d.target) = d.target and e.payload->>'attempt' = d.post_attempt::text
 			and e.created_at <= `+cut) + `) x
 		order by x.id desc limit 1
 	) r on true

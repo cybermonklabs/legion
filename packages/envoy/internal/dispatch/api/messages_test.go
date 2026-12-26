@@ -2016,7 +2016,11 @@ func readMessageDelivery(t *testing.T, database *store.Store, messageID string, 
 	if err != nil {
 		t.Fatalf("read attempt %d: %v", attempt, err)
 	}
-	return messageDeliveryOf(row)
+	delivery, err := messageDeliveryOf(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return delivery
 }
 
 func settledMessageDelivery(t *testing.T, database *store.Store, messageID string, attempt int) model.MessageDelivery {

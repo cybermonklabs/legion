@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // agentCommentsPage is a page of GET /agents/{session_id}/comments as a test reads it: each
@@ -128,7 +129,7 @@ func TestTheAgentListShowsNoRolePostThatAnotherSessionOwns(t *testing.T) {
 		text, "role:"+directRole).Scan(&post); err != nil {
 		t.Fatalf("write the role post: %v", err)
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `
+	if _, err := storetest.ExecAttempts(ctx, rig.database.Pool, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
 		values ($1, 1, 'steer', $2, 'sent'), ($1, 2, 'steer', $3, 'sent')`, post, directSession, outsideSession); err != nil {
 		t.Fatalf("write the role post's attempts: %v", err)

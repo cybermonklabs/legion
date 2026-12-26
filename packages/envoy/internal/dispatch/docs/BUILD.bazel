@@ -624,7 +624,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/dispatch/xidwindowtest",

@@ -195,7 +195,7 @@ func seedDirectThreadsToAnswer(t *testing.T, rig *releaseOneRig, count int) []st
 			returning id::text`, fmt.Sprintf("A moved thread to dismiss, %d", index)).Scan(&roots[index]); err != nil {
 			t.Fatalf("write a moved direct message: %v", err)
 		}
-		if _, err := rig.database.Pool.Exec(ctx, `
+		if _, err := storetest.ExecAttempts(ctx, rig.database.Pool, `
 			insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
 			values ($1, 1, 'btw', 's-alpha', 'sent', $2, '{"kind":"user","id":"alice"}')`, roots[index], "envelope-"+roots[index]); err != nil {
 			t.Fatalf("write the attempt of the moved direct message %s: %v", roots[index], err)

@@ -36,6 +36,7 @@ func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {
 			if err := w.database.Migrate(context.Background()); err != nil {
 				t.Fatalf("migrate the database as the next release's boot does: %v", err)
 			}
+			storetest.CopyMovedPosts(t, w.database)
 			return w
 		}},
 	} {

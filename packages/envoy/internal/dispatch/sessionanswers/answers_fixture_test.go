@@ -43,6 +43,7 @@ type answersFixture struct {
 	t        failer
 	database *store.Store
 	batch    *pgx.Batch
+	attempts *pgx.Batch
 	answersValues
 }
 
@@ -84,7 +85,7 @@ var answersWritten answersValues
 func newAnswersFixture(t *testing.T) *answersFixture {
 	t.Helper()
 	database := storetest.OpenFilled(t, answersTemplate)
-	return &answersFixture{t: t, database: database, batch: &pgx.Batch{}, answersValues: answersWritten.copy()}
+	return &answersFixture{t: t, database: database, batch: &pgx.Batch{}, attempts: &pgx.Batch{}, answersValues: answersWritten.copy()}
 }
 
 func (v answersValues) copy() answersValues {
@@ -139,7 +140,7 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 		}
 		err = failure.err
 	}()
-	f := &answersFixture{t: fillFailer{}, database: database, batch: &pgx.Batch{}, answersValues: answersValues{seqs: map[string]int{}}}
+	f := &answersFixture{t: fillFailer{}, database: database, batch: &pgx.Batch{}, attempts: &pgx.Batch{}, answersValues: answersValues{seqs: map[string]int{}}}
 	if err := f.database.Pool.QueryRow(ctx, `select now()`).Scan(&f.now); err != nil {
 		f.t.Fatalf("read the fixture's now: %v", err)
 	}
@@ -286,20 +287,38 @@ func (f *answersFixture) exec(statement string, arguments ...any) {
 	f.batch.Queue(statement, arguments...)
 }
 
+// attempt queues a statement that writes delivery attempts, which send runs after every other
+// queued statement: a statement that reads or changes an attempt follows a send of its own.
+func (f *answersFixture) attempt(statement string, arguments ...any) {
+	f.attempts.Queue(statement, arguments...)
+}
+
 func (f *answersFixture) send() {
 	f.t.Helper()
-	queued := f.batch.QueuedQueries
-	results := f.database.Pool.SendBatch(context.Background(), f.batch)
-	for _, statement := range queued {
-		if _, err := results.Exec(); err != nil {
-			results.Close()
-			f.t.Fatalf("write the fixture: %s: %v", statement.SQL, err)
-		}
-	}
-	if err := results.Close(); err != nil {
+	ctx := context.Background()
+	if err := sendAll(f.database.Pool.SendBatch(ctx, f.batch), f.batch); err != nil {
 		f.t.Fatalf("write the fixture: %v", err)
 	}
 	f.batch = &pgx.Batch{}
+	if f.attempts.Len() == 0 {
+		return
+	}
+	if err := storetest.AttemptHistory(ctx, f.database.Pool, func(tx pgx.Tx) error {
+		return sendAll(tx.SendBatch(ctx, f.attempts), f.attempts)
+	}); err != nil {
+		f.t.Fatalf("write the fixture's attempts: %v", err)
+	}
+	f.attempts = &pgx.Batch{}
+}
+
+func sendAll(results pgx.BatchResults, batch *pgx.Batch) error {
+	for _, statement := range batch.QueuedQueries {
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			return fmt.Errorf("%s: %w", statement.SQL, err)
+		}
+	}
+	return results.Close()
 }
 
 func (f *answersFixture) encode(value any) []byte {
@@ -501,14 +520,14 @@ func (f *answersFixture) messageCreated(m *writtenMessage, topics ...string) {
 }
 
 func (f *answersFixture) commentDelivery(c *writtenComment, session, state string, at time.Time) {
-	f.exec(`
+	f.attempt(`
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
 		values ($1, $2, 1, 'steer', $3, $4, $5)
 	`, c.ID, "session:"+session, session, state, at)
 }
 
 func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, state string, at time.Time) {
-	f.exec(`
+	f.attempt(`
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
 		values ($1, 1, $2, $3, $4, $5)
 	`, m.ID, delivery, session, state, at)
@@ -517,7 +536,7 @@ func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, s
 func newCommandAnswersFixture(t *testing.T) *answersFixture {
 	t.Helper()
 	return &answersFixture{t: t, database: storetest.Open(t), now: time.Now().UTC().Truncate(time.Microsecond),
-		batch: &pgx.Batch{}, seqs: map[string]int{}}
+		batch: &pgx.Batch{}, attempts: &pgx.Batch{}, seqs: map[string]int{}}
 }
 
 type commandAttempt struct {
@@ -532,7 +551,7 @@ func (f *answersFixture) commandDelivery(m *writtenMessage, attempt int, a comma
 	if a.reply != nil {
 		replyID = &a.reply.ID
 	}
-	f.exec(`
+	f.attempt(`
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state,
 		                                error, reply_id, accepted_at, accepted_as, requested_by, created_at)
 		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8,

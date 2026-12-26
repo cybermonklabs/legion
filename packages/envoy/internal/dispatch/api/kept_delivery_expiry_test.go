@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -51,7 +52,7 @@ func seedKeptAttempt(t *testing.T, s *server, database *store.Store, issue, kind
 		`, id, target); err != nil {
 			t.Fatalf("mention %s in comment %s: %v", target, id, err)
 		}
-		if err := database.Pool.QueryRow(ctx, `
+		if err := storetest.QueryAttempts(ctx, database.Pool, `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at)
 			values ($1, $2, 1, 'steer', 'pending', now()) returning claimed_at
 		`, id, target).Scan(&claimed); err != nil {
@@ -84,7 +85,7 @@ func seedKeptAttempt(t *testing.T, s *server, database *store.Store, issue, kind
 	`, issue, target).Scan(&id); err != nil {
 		t.Fatalf("create the message: %v", err)
 	}
-	if err := database.Pool.QueryRow(ctx, `
+	if err := storetest.QueryAttempts(ctx, database.Pool, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
 		values ($1, 1, 'steer', '', 'pending', now(), '{"kind":"user","id":"alice"}') returning claimed_at
 	`, id).Scan(&claimed); err != nil {

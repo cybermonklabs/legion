@@ -374,7 +374,7 @@ func TestAnAfterReadCarriesACommentTheSessionsMentionReplyBroughtIn(t *testing.T
 	f := afterReadFixture(t)
 	mentioned := f.comment(fixtureComment{issue: "AN-3", author: alice, body: "@reviewer, the pool is resized.", at: time.Now()})
 	f.commentCreated(mentioned, roleTopic)
-	f.exec(`
+	f.attempt(`
 		insert into comment_deliveries (comment_id, target, attempt, delivery, state, created_at)
 		values ($1, 'role:reviewer', 1, 'steer', 'queued', $2)
 	`, mentioned.ID, mentioned.CreatedAt)

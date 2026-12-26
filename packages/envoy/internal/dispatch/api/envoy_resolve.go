@@ -195,6 +195,9 @@ func settleDeliveryAttempt[T any](
 	if err := s.deps.Events.LockOwners(ctx, tx, receiptOf(reported)); err != nil {
 		return zero, err
 	}
+	if _, err := store.EnterPostAttemptWrite(ctx, tx, nil); err != nil {
+		return zero, err
+	}
 	var attempt T
 	wrote := false
 	if settle != nil {

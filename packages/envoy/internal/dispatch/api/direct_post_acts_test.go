@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -70,7 +71,7 @@ func (rig *directPostRig) carriedMessage(t *testing.T, author model.Actor, targe
 		insert into messages (author, body, target) values ($1::jsonb, $2, $3) returning id::text`, encoded, body, target).Scan(&id); err != nil {
 		t.Fatalf("write a base message to %s: %v", target, err)
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `
+	if _, err := storetest.ExecAttempts(ctx, rig.database.Pool, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
 		values ($1, 1, 'steer', $2, $3, 'envelope-carried', '{"kind":"user","id":"alice"}')`, id, session, state); err != nil {
 		t.Fatalf("write the attempt of the base message %s: %v", id, err)
@@ -737,7 +738,7 @@ func TestARetryInAnotherModeOpensANewAttemptAndADelivery(t *testing.T) {
 				returning id::text`, rig.issue, text, "session:"+directSession).Scan(&id); err != nil {
 				t.Fatalf("write a base issue message: %v", err)
 			}
-			seedExec(t, rig.database, "write the attempt of the base issue message", `
+			seedAttempts(t, rig.database, "write the attempt of the base issue message", `
 				insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
 				values ($1, 1, 'steer', $2, 'sent', 'envelope-carried', '{"kind":"user","id":"alice"}')`, id, directSession)
 			return id, "session:" + directSession

@@ -377,7 +377,7 @@ func (w *shapeWriter) message(shape MessageShape, m seededMessage) string {
 func (w *shapeWriter) attempt(message string, issue *string, target string, a seededAttempt) {
 	w.t.Helper()
 	var attempt int
-	if err := w.database.Pool.QueryRow(w.ctx, `
+	if err := QueryAttempts(w.ctx, w.database.Pool, `
 		with next as (select coalesce(max(attempt), 0) + 1 as attempt from message_deliveries where message_id = $1)
 		insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, error, reply_id, requested_by,
 		                                accepted_at, accepted_as, urgency, connected_only, withdrawn_at, command_outcome, command_outcome_at)

@@ -1,0 +1,17 @@
+# swapped-association: a commit exchanges the addresses of aliases 1 and 2 on both sides, so the sides stay equal while each alias names the other's address and stableAttemptIdentity fails.
+--- a/packages/envoy/internal/dispatch/store/postmirror/post_mirror.qnt
++++ b/packages/envoy/internal/dispatch/store/postmirror/post_mirror.qnt
+@@ -149,7 +149,12 @@ module post_mirror {
+ 
+   pure def allocatedAddress(side: Side, target: str): Address = { target: target, number: localNext(side, target) }
+ 
+-  pure def committedAttempts(attempts: int -> Attempt): int -> Attempt = attempts
++  pure def committedAttempts(attempts: int -> Attempt): int -> Attempt =
++    if (attempts.keys().contains(1) and attempts.keys().contains(2))
++      attempts
++        .set(1, { ...attempts.get(1), address: attempts.get(2).address })
++        .set(2, { ...attempts.get(2), address: attempts.get(1).address })
++    else attempts
+ 
+   pure def allowed(side: Side, p: str, kind: str, k: int, target: str, body: int): bool = and {
+     side.row.stands,

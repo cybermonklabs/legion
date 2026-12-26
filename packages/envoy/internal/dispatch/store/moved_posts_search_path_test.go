@@ -204,6 +204,7 @@ func noPathPin(t *testing.T, ctx context.Context, database *store.Store, base ma
 // truncates says it is a truncate, whose command tag counts no row.
 type noPathFire struct {
 	name       string
+	posts      []string
 	statements []string
 	truncates  bool
 }
@@ -235,12 +236,13 @@ func noPathFires(names *strings.Replacer) []noPathFire {
 	const fresh, unreached, reply, window, pending = "00000000-0000-4000-8000-0000000000f1", "00000000-0000-4000-8000-0000000000f2",
 		"00000000-0000-4000-8000-0000000000f3", "comment/{post}#w9", "message/{post}#w8"
 	fires = append(fires,
-		noPathFire{name: "a base message, its attempt, its edit and its delete", statements: []string{
+		noPathFire{name: "a base message, its attempt, its edit and its soft delete", posts: []string{fresh}, statements: []string{
 			`insert into messages (id, issue_key, author, body, target) values ('` + fresh + `', 'MOVED-1', '{"kind":"user","id":"alice"}', 'A new post.', 'session:s-moved-one')`,
-			`insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state) values ('` + fresh + `', 1, 'steer', 's-moved-one', 'env-f1', 'sent')`,
+			`insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, envelope_id, state)
+				select '` + fresh + `', post_attempt, 'session:s-moved-one', comment_attempt, 'steer', 's-moved-one', 'env-f1', 'sent'
+				from public.reserve_post_attempt('` + fresh + `', 'session:s-moved-one')`,
 			`update messages set body = 'An edited post #b-1.' where id = '` + fresh + `'`,
-			`delete from message_deliveries where message_id = '` + fresh + `'`,
-			`delete from messages where id = '` + fresh + `'`,
+			`update messages set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = '` + fresh + `'`,
 		}},
 		noPathFire{name: "a base update of a message the copy has not reached", statements: []string{
 			`select set_config('dispatch.mirroring', 'on', true)`,
@@ -248,14 +250,14 @@ func noPathFires(names *strings.Replacer) []noPathFire {
 			`select set_config('dispatch.mirroring', '', true)`,
 			`update messages set edited_at = now() where id = '` + unreached + `'`,
 		}},
-		noPathFire{name: "a reply in a moved thread, its mention, its attempt and its delete", statements: []string{
+		noPathFire{name: "a reply in a moved thread, its mention, its attempt and its soft delete", posts: []string{reply}, statements: []string{
 			`insert into comments (id, issue_key, author, body, reply_to, answers) values ('` + reply + `', 'MOVED-1', '{"kind":"user","id":"alice"}', 'A reply.', '{post}', '{post}')`,
 			`insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ('` + reply + `', 'session:s-moved-two', 'steer', 's-moved-two')`,
-			`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ('` + reply + `', 'session:s-moved-two', 1, 'steer', 's-moved-two', 'pending')`,
+			`insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, session_id, state)
+				select '` + reply + `', 'session:s-moved-two', comment_attempt, post_attempt, 'steer', 's-moved-two', 'pending'
+				from public.reserve_post_attempt('` + reply + `', 'session:s-moved-two')`,
 			`delete from comment_mentions where comment_id = '` + reply + `'`,
 			`update comments set deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = '` + reply + `'`,
-			`delete from comment_deliveries where comment_id = '` + reply + `'`,
-			`delete from comments where id = '` + reply + `'`,
 		}},
 		noPathFire{name: "a moved window's embed, re-embed and delete", statements: []string{
 			`insert into embeddings (kind, id, text_snapshot, content_hash, covers, embedded_hash, embedding, model, embedded_at, project_key)
@@ -318,6 +320,9 @@ func noPathRunOne(ctx context.Context, database *store.Store, fire noPathFire) s
 		return fmt.Sprintf("%s: begin: %v", fire.name, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if active, err := store.EnterPostAttemptWrite(ctx, tx, fire.posts); err != nil || !active {
+		return fmt.Sprintf("%s: enter the attempts: active %t, %v", fire.name, active, err)
+	}
 	var written int64
 	for _, statement := range fire.statements {
 		tag, err := tx.Exec(ctx, statement)

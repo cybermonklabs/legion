@@ -150,7 +150,7 @@ func releaseOneAnsweredID(t *testing.T, answer httpAnswer) string {
 func releaseOneRoleMessage(t *testing.T, database *store.Store, role, body string, held bool) string {
 	t.Helper()
 	var id string
-	releaseOneScan(t, database, "write alice's message to the role", `
+	releaseOneScanAttempts(t, database, "write alice's message to the role", `
 		with written as (
 			insert into messages (author, body, target) values ('{"kind":"user","id":"alice","proven":true}', $2, 'role:' || $1) returning id
 		), attempt as (

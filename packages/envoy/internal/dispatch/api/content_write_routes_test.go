@@ -324,7 +324,8 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	}
 	questions := uploadDocument(t, handler, owner, "questions.md", questionBlocks(
 		"answered", "declined", "resolved", "handed_on", "followed_v1", "followed_v2", "moved_v2", "snoozed")).Artifact
-	rewrites := uploadDocument(t, handler, owner, "rewrites.md", questionBlocks("rewritten_v1", "rewritten_v2")).Artifact
+	rewrites := uploadDocument(t, handler, owner, "rewrites.md",
+		questionBlocks("rewritten_v1", "rewritten_v2", "instructed_v1", "instructed_v2")).Artifact
 	threads := uploadDocument(t, handler, owner, "threads.md", "Threads.\n\nA passage the comments quote.\n").Artifact
 	awaitSettled(t, tour.database, removedV1.ID, removedV2.ID, reviewed.ID, plan.ID, premortem.ID, choices.ID, questions.ID, rewrites.ID, threads.ID)
 	question := func(block string) string { return askOfBlock(t, handler, owner+"/asks", questions.ID, block) }
@@ -334,6 +335,29 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	request := func(method, target string, body any) func(t *testing.T) *httptest.ResponseRecorder {
 		return func(t *testing.T) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, method, target, body, "alice")
+		}
+	}
+	instructedRewrite := func(version, id string) func(t *testing.T) *httptest.ResponseRecorder {
+		return func(t *testing.T) *httptest.ResponseRecorder {
+			t.Helper()
+			response := dispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/asks/"+id+"/instructed-rewrites",
+				askRewriteInput{Instructions: tourContentWriteInstructions}, "alice")
+			if response.Code != http.StatusAccepted {
+				return response
+			}
+			waitAskRewrite(t, tour.database, id, model.RewriteRewritten)
+			var question, instructions string
+			if err := tour.database.Pool.QueryRow(t.Context(), `
+				select asks.question, ask_rewrites.instructions from asks
+				join ask_rewrites on ask_rewrites.ask_id = asks.id where asks.id = $1`, id).Scan(&question, &instructions); err != nil {
+				t.Fatalf("%s: read the rewritten ask and run: %v", version, err)
+			}
+			const wantQuestion = "Which store keeps these records?"
+			if question != wantQuestion || instructions != tourContentWriteInstructions {
+				t.Errorf("%s: question = %q, instructions = %q; want model wording %q and run instructions %q",
+					version, question, instructions, wantQuestion, tourContentWriteInstructions)
+			}
+			return response
 		}
 	}
 	insert := func(words string) map[string]any {
@@ -368,7 +392,19 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		settledCommentDeliveries(t, tour.database, id)
 		return id
 	}
+	directPost := func(t *testing.T) string {
+		t.Helper()
+		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/"+tourRecipient+"/comments",
+			map[string]any{"body": "Can the tour ship?", "delivery": "steer"}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("post to %s: status=%d body=%s", tourRecipient, created.Code, created.Body.String())
+		}
+		id := decodeBody[model.Comment](t, created).ID
+		settledCommentDeliveries(t, tour.database, id)
+		return id
+	}
 	reply := map[string]any{"actor": map[string]any{"kind": "session", "id": tourRecipient}, "attempt": 1, "body": "It can ship."}
+	take := map[string]any{"actor": map[string]any{"kind": "session", "id": tourRecipient}, "state": "accepted"}
 	followedThread := remark(t)
 	const threadFollower, askFollowerV1, askFollowerV2 = "session-probe-thread", "session-probe-follows-v1", "session-probe-follows-v2"
 	risks := make([]PremortemEntry, 0, 11)
@@ -497,6 +533,10 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPost, "/api/v1/asks/"+rewritten("rewritten_v1")+"/rewrites", nil)},
 		{"POST /api/v2/asks/{id}/rewrites", rewrites.ID, http.StatusAccepted,
 			request(http.MethodPost, "/api/v2/asks/"+rewritten("rewritten_v2")+"/rewrites", nil)},
+		{"POST /api/v1/asks/{id}/instructed-rewrites", rewrites.ID, http.StatusAccepted,
+			instructedRewrite("v1", rewritten("instructed_v1"))},
+		{"POST /api/v2/asks/{id}/instructed-rewrites", rewrites.ID, http.StatusAccepted,
+			instructedRewrite("v2", rewritten("instructed_v2"))},
 
 		{"POST /api/v1/comments/{id}/accept", spec, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+suggest(t, "Context", "Background")+"/accept", map[string]any{}, "alice")
@@ -554,6 +594,18 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		}},
 		{"POST /api/v2/comments/{id}/replies", threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
 			return bearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+mentioned(t)+"/replies", reply)
+		}},
+		{"POST /api/v1/comments/{id}/direct-replies", threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+directPost(t)+"/direct-replies", reply)
+		}},
+		{"POST /api/v2/comments/{id}/direct-replies", threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+directPost(t)+"/direct-replies", reply)
+		}},
+		{"PUT /api/v1/comments/{id}/deliveries/{attempt}/state", threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, http.MethodPut, "/api/v1/comments/"+directPost(t)+"/deliveries/1/state", take)
+		}},
+		{"PUT /api/v2/comments/{id}/deliveries/{attempt}/state", threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, http.MethodPut, "/api/v2/comments/"+directPost(t)+"/deliveries/1/state", take)
 		}},
 	}
 

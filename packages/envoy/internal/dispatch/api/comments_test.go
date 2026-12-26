@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func createThreadComment(t testing.TB, handler http.Handler, issueKey string, input map[string]any, login string) model.Comment {
@@ -161,7 +162,7 @@ func TestTheIssueCommentListKeepsMentionsAndAttemptsInOrder(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "SIDE", "Comment mentions and attempts", "A spec")
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Check this."}, "alice")
 
-	if _, err := database.Pool.Exec(t.Context(), `
+	if _, err := storetest.ExecAttempts(t.Context(), database.Pool, `
 		with mentions as (
 			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
 			values ($1, 'session:s2', 'aside', 's2'), ($1, 'role:reviewer', 'steer', null)

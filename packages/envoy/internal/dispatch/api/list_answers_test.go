@@ -247,7 +247,7 @@ func TestANewDeliveryAttemptChangesTheCommentListsETagWithNoEventAppended(t *tes
 	etag := listETagOf(t, first, "GET "+target)
 	before := issueLastSeq(t, database, issue.Key)
 
-	if _, err := database.Pool.Exec(context.Background(), `
+	if _, err := storetest.ExecAttempts(context.Background(), database.Pool, `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at)
 		values ($1, 'session:s1', 1, 'steer', 's1', 'pending', now())
 	`, comment.ID); err != nil {

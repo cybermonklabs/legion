@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -141,6 +143,23 @@ type mirrorStep struct {
 	check  func(t *testing.T, w *mirrorWorld)
 }
 
+func (w *mirrorWorld) attemptEntry(t *testing.T, tx pgx.Tx, statements []string) {
+	t.Helper()
+	var posts []string
+	for _, statement := range statements {
+		if !strings.Contains(statement, "reserve_post_attempt") {
+			continue
+		}
+		for name, id := range w.ids {
+			if strings.Contains(statement, "{"+name+"}") {
+				posts = append(posts, id)
+			}
+		}
+	}
+	slices.Sort(posts)
+	postAttemptEntry(t, tx, slices.Compact(posts)...)
+}
+
 // run writes step's statements in one transaction, then holds the mirror to the step's counts, its
 // check, and every pair of storetest.MovedPairs but the windows' to its rules, row by row.
 func (w *mirrorWorld) run(step mirrorStep) {
@@ -151,6 +170,7 @@ func (w *mirrorWorld) run(step mirrorStep) {
 		if err != nil {
 			t.Fatalf("begin: %v", err)
 		}
+		w.attemptEntry(t, tx, step.sql)
 		for _, statement := range step.sql {
 			if _, err := tx.Exec(w.ctx, w.sql(statement)); err != nil {
 				_ = tx.Rollback(w.ctx)
@@ -273,7 +293,10 @@ func mirrorMessageSideSteps() []mirrorStep {
 			sql: []string{`delete from messages where id = '{MX}'`}},
 		{name: "a base attempt opens the mention", pairs: []string{deliveries, mentions}, side: "message", source: "message_deliveries",
 			twin: "comment_deliveries", writes: 1,
-			sql: []string{`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ('{M1}', 1, 'steer', 's1', 'pending')`},
+			sql: []string{`insert into message_deliveries
+				(message_id, attempt, comment_target, comment_attempt, delivery, session_id, state)
+				select '{M1}', post_attempt, 'session:s1', comment_attempt, 'steer', 's1', 'pending'
+				from public.reserve_post_attempt('{M1}', 'session:s1')`},
 			check: func(t *testing.T, w *mirrorWorld) {
 				w.expect(t, "the mention the first attempt opens", `select delivery || ' ' || resolved_session_id from comment_mentions
 					where comment_id = '{M1}' and target = 'session:s1'`, "steer s1")
@@ -283,10 +306,21 @@ func mirrorMessageSideSteps() []mirrorStep {
 			sql: []string{`update message_deliveries set state = 'sent', envelope_id = 'env-m1-1', claimed_at = now()
 				where message_id = '{M1}' and attempt = 1`}},
 		{name: "a base retry", pairs: []string{deliveries}, side: "message", source: "message_deliveries", twin: "comment_deliveries", writes: 1,
-			sql: []string{`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ('{M1}', 2, 'btw', 's1', 'pending')`}},
-		{name: "a base delete of the retry", pairs: []string{deliveries}, side: "message", source: "message_deliveries",
-			twin: "comment_deliveries", writes: 1,
-			sql: []string{`delete from message_deliveries where message_id = '{M1}' and attempt = 2`}},
+			sql: []string{`insert into message_deliveries
+				(message_id, attempt, comment_target, comment_attempt, delivery, session_id, state)
+				select '{M1}', post_attempt, 'session:s1', comment_attempt, 'btw', 's1', 'pending'
+				from public.reserve_post_attempt('{M1}', 'session:s1')`}},
+		{name: "a base soft delete retains the retry", pairs: []string{messages}, side: "message", source: "messages",
+			twin: "comments", writes: 1,
+			sql: []string{`update messages set deleted_at = now(), deleted_by = '{alice}' where id = '{M1}'`},
+			check: func(t *testing.T, w *mirrorWorld) {
+				w.expect(t, "the base retry's retained addresses", `select attempt || '=' || comment_target || ':' || comment_attempt
+					from message_deliveries where message_id = '{M1}' and attempt = 2`, "2=session:s1:2")
+				w.expect(t, "the comment twin of the retained retry", `select target || ':' || attempt || '=' || post_attempt
+					from comment_deliveries where comment_id = '{M1}' and post_attempt = 2`, "session:s1:2=2")
+			}},
+		{name: "a base restore of the post", pairs: []string{messages}, side: "message", source: "messages", twin: "comments", writes: 1,
+			sql: []string{`update messages set deleted_at = null, deleted_by = null where id = '{M1}'`}},
 		{name: "a base index writes a block", pairs: []string{mirrorPair("message_blocks", "comment_blocks")}, side: "message",
 			source: "message_blocks", twin: "comment_blocks", writes: 1,
 			sql: []string{`insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
@@ -371,7 +405,9 @@ func mirrorMessageSideSteps() []mirrorStep {
 		{name: "a base direct message", pairs: []string{messages, deliveries, mentions}, side: "message", source: "messages", twin: "comments", writes: 1,
 			sql: []string{
 				`insert into messages (id, author, body, target) values ('{DM}', '{alice}', 'A direct message.', 'session:s1')`,
-				`insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state) values ('{DM}', 1, 'steer', 's1', 'env-dm-1', 'sent')`,
+				`insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, envelope_id, state)
+					select '{DM}', post_attempt, 'session:s1', comment_attempt, 'steer', 's1', 'env-dm-1', 'sent'
+					from public.reserve_post_attempt('{DM}', 'session:s1')`,
 			},
 			check: func(t *testing.T, w *mirrorWorld) {
 				w.expect(t, "the direct message's owner", `select direct_session_id from comments where id = '{DM}'`, "s1")
@@ -525,16 +561,28 @@ func mirrorCommentSideSteps() []mirrorStep {
 			sql: []string{`delete from comments where id = '{R0}'`}},
 		{name: "a release-1 attempt of a carried post", pairs: []string{deliveries}, side: "comment", source: "comment_deliveries",
 			twin: "message_deliveries", writes: 1,
-			sql: []string{`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ('{M1}', 'session:s1', 3, 'steer', 's1', 'pending')`}},
+			sql: []string{`insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, session_id, state)
+				select '{M1}', 'session:s1', comment_attempt, post_attempt, 'steer', 's1', 'pending'
+				from public.reserve_post_attempt('{M1}', 'session:s1')`}},
 		{name: "a release-1 send of the attempt", pairs: []string{deliveries}, side: "comment", source: "comment_deliveries",
 			twin: "message_deliveries", writes: 1,
 			sql: []string{`update comment_deliveries set state = 'sent', envelope_id = 'env-m1-3' where comment_id = '{M1}' and attempt = 3`}},
-		{name: "a release-1 delete of the attempt", pairs: []string{deliveries}, side: "comment", source: "comment_deliveries",
-			twin: "message_deliveries", writes: 1,
-			sql: []string{`delete from comment_deliveries where comment_id = '{M1}' and attempt = 3`}},
+		{name: "a release-1 soft delete retains the attempt", pairs: []string{messages}, side: "comment", source: "comments",
+			twin: "messages", writes: 1,
+			sql: []string{`update comments set deleted_at = now(), deleted_by = '{bob}' where id = '{M1}'`},
+			check: func(t *testing.T, w *mirrorWorld) {
+				w.expect(t, "the release-1 attempt's retained alias", `select post_attempt::text from comment_deliveries
+					where comment_id = '{M1}' and target = 'session:s1' and attempt = 3`, "3")
+				w.expect(t, "the retained physical witness", `select comment_target || ':' || comment_attempt from message_deliveries
+					where message_id = '{M1}' and attempt = 3`, "session:s1:3")
+			}},
+		{name: "a release-1 restore of the post", pairs: []string{messages}, side: "comment", source: "comments", twin: "messages", writes: 1,
+			sql: []string{`update comments set deleted_at = null, deleted_by = null where id = '{M1}'`}},
 		{name: "a release-1 attempt to a second target of a moved issue comment", pairs: []string{deliveries}, side: "comment",
-			source: "comment_deliveries", twin: "message_deliveries", writes: 0,
-			sql: []string{`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ('{M1}', 'session:s2', 1, 'steer', 's2', 'pending')`}},
+			source: "comment_deliveries", twin: "message_deliveries", writes: 1,
+			sql: []string{`insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, session_id, state)
+				select '{M1}', 'session:s2', comment_attempt, post_attempt, 'steer', 's2', 'pending'
+				from public.reserve_post_attempt('{M1}', 'session:s2')`}},
 		{name: "a release-1 index writes a block", pairs: []string{mirrorPair("message_blocks", "comment_blocks")}, side: "comment",
 			source: "comment_blocks", twin: "message_blocks", writes: 1,
 			sql: []string{
@@ -703,7 +751,9 @@ func mirrorPlanRows() []mirrorStep {
 			source: "messages", twin: "comments", writes: 1,
 			sql: []string{
 				`insert into messages (id, author, body, target) values ('{P}', '{alice}', 'To the role.', 'role:moved-role')`,
-				`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ('{P}', 1, 'steer', '', 'pending')`,
+				`insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state)
+					select '{P}', post_attempt, 'role:moved-role', comment_attempt, 'steer', '', 'pending'
+					from public.reserve_post_attempt('{P}', 'role:moved-role')`,
 			},
 			check: func(t *testing.T, w *mirrorWorld) {
 				w.expect(t, "the role post's owner and mark", `select coalesce(direct_session_id, '-') || ' ' || carried_role from comments where id = '{P}'`, "- role:moved-role")
@@ -711,14 +761,18 @@ func mirrorPlanRows() []mirrorStep {
 			}},
 		{name: "a release-1 pending attempt to the role with no session yet", pairs: []string{deliveries}, side: "comment",
 			source: "comment_deliveries", twin: "message_deliveries", writes: 1,
-			sql: []string{`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ('{P}', 'role:moved-role', 2, 'steer', null, 'pending')`},
+			sql: []string{`insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, session_id, state)
+				select '{P}', 'role:moved-role', comment_attempt, post_attempt, 'steer', null, 'pending'
+				from public.reserve_post_attempt('{P}', 'role:moved-role')`},
 			check: func(t *testing.T, w *mirrorWorld) {
 				w.expect(t, "the message side's default session", `select '[' || session_id || ']' from message_deliveries where message_id = '{P}' and attempt = 2`, "[]")
 			}},
 		{name: "a base role thread's head", pairs: []string{messages}, side: "message", source: "messages", twin: "comments", writes: 1,
 			sql: []string{
 				`insert into messages (id, author, body, target) values ('{H}', '{alice}', 'Who holds the role?', 'role:moved-role')`,
-				`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ('{H}', 1, 'steer', '', 'pending')`,
+				`insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state)
+					select '{H}', post_attempt, 'role:moved-role', comment_attempt, 'steer', '', 'pending'
+					from public.reserve_post_attempt('{H}', 'role:moved-role')`,
 			}},
 		{name: "a session's answer in the role thread before the head takes its owner", pairs: []string{messages}, side: "message",
 			source: "messages", twin: "comments", writes: 1,
@@ -770,7 +824,9 @@ func mirrorPlanRows() []mirrorStep {
 			sql: []string{
 				`insert into comments (id, issue_key, author, body, reply_to, answers) values ('{R2}', '{issue}', '{bob}', '@s1 look.', '{M1}', '{M1}')`,
 				`insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ('{R2}', 'session:s1', 'steer', 's1')`,
-				`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ('{R2}', 'session:s1', 1, 'steer', 's1', 'pending')`,
+				`insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, session_id, state)
+					select '{R2}', 'session:s1', comment_attempt, post_attempt, 'steer', 's1', 'pending'
+					from public.reserve_post_attempt('{R2}', 'session:s1')`,
 				`insert into events (issue_key, seq, type, actor, payload, notify)
 					values ('{issue}', (select coalesce(max(seq), 0) + 1 from events where issue_key = '{issue}'), 'comment.created', '{bob}',
 					        jsonb_build_object('id', '{R2}'), false)`,
@@ -783,17 +839,21 @@ func mirrorPlanRows() []mirrorStep {
 			twin: "messages", writes: 1,
 			sql: []string{
 				`insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ('{R2}', 'session:s2', 'steer', 's2')`,
-				`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ('{R2}', 'session:s2', 1, 'steer', 's2', 'pending')`,
+				`insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, session_id, state)
+					select '{R2}', 'session:s2', comment_attempt, post_attempt, 'steer', 's2', 'pending'
+					from public.reserve_post_attempt('{R2}', 'session:s2')`,
 			},
 			check: func(t *testing.T, w *mirrorWorld) {
 				w.expect(t, "the reply's message target", `select coalesce(target, '-') from messages where id = '{R2}'`, "-")
-				w.expect(t, "the reply's message attempts", `select count(*)::text from message_deliveries where message_id = '{R2}'`, "0")
+				w.expect(t, "the reply's retained message attempts", `select string_agg(attempt || '=' || comment_target || ':' || comment_attempt,
+					',' order by attempt) from message_deliveries where message_id = '{R2}'`, "1=session:s1:1,2=session:s2:1")
 			}},
 		{name: "the second mention deleted", pairs: []string{deliveries, mentions}, side: "comment", source: "comment_mentions", twin: "messages", writes: 1,
 			sql: []string{`delete from comment_mentions where comment_id = '{R2}' and target = 'session:s2'`},
 			check: func(t *testing.T, w *mirrorWorld) {
 				w.expect(t, "the reply's message target", `select target from messages where id = '{R2}'`, "session:s1")
-				w.expect(t, "the reply's message attempts", `select string_agg(attempt || ' ' || session_id, ',') from message_deliveries where message_id = '{R2}'`, "1 s1")
+				w.expect(t, "the reply's retained message attempts", `select string_agg(attempt || '=' || comment_target || ':' || comment_attempt,
+					',' order by attempt) from message_deliveries where message_id = '{R2}'`, "1=session:s1:1,2=session:s2:1")
 			}},
 	}
 }

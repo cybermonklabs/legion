@@ -130,10 +130,12 @@ func TestTheCopyMakesARowAnEarlierTriggerCarriedEqual(t *testing.T) {
 
 	carried := func(id string) guardedStatement {
 		return guardedStatement{"carry the comment of message " + id, `
-			insert into comments (id, issue_key, author, body, created_at, direct_session_id, moved)
-			select id, issue_key, author, body, created_at,
-			       case when issue_key is null then substring(target from 9) end, true
-			from messages where id = $1
+			insert into comments (id, issue_key, author, body, created_at, direct_session_id, moved,
+			                      attempt_import_target, attempt_import_through)
+			select m.id, m.issue_key, m.author, m.body, m.created_at,
+			       case when m.issue_key is null then substring(m.target from 9) end, true, m.target,
+			       coalesce((select max(d.attempt) from message_deliveries d where d.message_id = m.id), 0)
+			from messages m where m.id = $1
 			on conflict (id) do nothing`, []any{id}}
 	}
 	execUnderTheGuard(t, ctx, database,
@@ -142,10 +144,11 @@ func TestTheCopyMakesARowAnEarlierTriggerCarriedEqual(t *testing.T) {
 			select id, issue_key, author, 'The body before its edit.', created_at, false from messages where id = $1`,
 			[]any{issueMessage}},
 		carried(targeted),
-		guardedStatement{"carry an attempt before its failure", `
-			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-			select message_id, (select target from messages where id = $1), attempt, delivery, session_id, 'pending'
-			from message_deliveries where message_id = $1 and attempt = 1`, []any{targeted}},
+		guardedStatement{"carry the original attempt's fixed pair", `
+			select public.import_post_attempt($1, 1)`, []any{targeted}},
+		guardedStatement{"retain the attempt before its failure", `
+			update comment_deliveries set state = 'pending'
+			where comment_id = $1 and post_attempt = 1`, []any{targeted}},
 		guardedStatement{"carry the target's mention in an earlier mode", `
 			insert into comment_mentions (comment_id, target, delivery)
 			select id, target, 'aside' from messages where id = $1`, []any{targeted}},
@@ -258,13 +261,349 @@ func TestTheCopyMakesARowAnEarlierTriggerCarriedEqual(t *testing.T) {
 	}
 }
 
+func TestTheCopyFreezesTheOriginalTargetAndAttemptRange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, shapes := movedPostsBeforeTheCopy(t)
+	id := shapes[storetest.ShapeTargetedAttempts][0]
+	through := queryOne[int](t, ctx, database, "the original legacy maximum",
+		`select max(attempt) from message_deliveries where message_id = $1`, id)
+	if through < 2 {
+		t.Fatalf("the targeted fixture has %d attempts, want at least two", through)
+	}
+
+	storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyComments, 0, 1)
+
+	var target *string
+	var frozen int
+	if err := database.Pool.QueryRow(ctx, `select attempt_import_target, attempt_import_through from comments where id = $1`, id).
+		Scan(&target, &frozen); err != nil {
+		t.Fatalf("read the frozen original import metadata: %v", err)
+	}
+	if target == nil || *target != "session:s-moved-one" || frozen != through {
+		t.Errorf("the copy froze target %v and legacy maximum %d, want session:s-moved-one and %d", movedText(target), frozen, through)
+	}
+	execUnderTheGuard(t, ctx, database, guardedStatement{"change the target after the frozen capture",
+		`update messages set target = 'session:s-moved-gone' where id = $1`, []any{id}})
+	storetest.CopyMovedPosts(t, database)
+	if err := database.Pool.QueryRow(ctx, `select attempt_import_target, attempt_import_through from comments where id = $1`, id).
+		Scan(&target, &frozen); err != nil {
+		t.Fatalf("reread the frozen original import metadata: %v", err)
+	}
+	if target == nil || *target != "session:s-moved-one" || frozen != through {
+		t.Errorf("a later copy batch replaced the frozen metadata with target %v and maximum %d, want session:s-moved-one and %d", movedText(target), frozen, through)
+	}
+}
+
+func TestTheRootlessCopyFreezesTheOriginalTargetAndAttemptRange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, shapes := movedPostsBeforeTheCopy(t)
+	id := shapes[storetest.ShapeTargetedAttempts][0]
+	originalThrough := queryOne[int](t, ctx, database, "the rootless original legacy maximum",
+		`select max(attempt) from message_deliveries where message_id = $1`, id)
+	execUnderTheGuard(t, ctx, database,
+		guardedStatement{"make the original rootless", `update messages set in_reply_to = id where id = $1`, []any{id}},
+	)
+
+	storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyStep("comments_without_root"), 0, 0)
+
+	var target *string
+	var through int
+	if err := database.Pool.QueryRow(ctx, `select attempt_import_target, attempt_import_through from comments where id = $1`, id).
+		Scan(&target, &through); err != nil {
+		t.Fatalf("read the rootless original import metadata: %v", err)
+	}
+	if target == nil || *target != "session:s-moved-one" || through != originalThrough {
+		t.Errorf("the rootless copy froze target %v and legacy maximum %d, want session:s-moved-one and %d", movedText(target), through, originalThrough)
+	}
+}
+
+func TestTheCopyImportsOriginalAttemptsAtTheirFrozenAddresses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, shapes := movedPostsBeforeTheCopy(t)
+	id := shapes[storetest.ShapeTargetedAttempts][0]
+	storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyComments, 0, 0)
+	execUnderTheGuard(t, ctx, database, guardedStatement{"change the current target after capture",
+		`update messages set target = 'session:s-moved-two' where id = $1`, []any{id}})
+
+	storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyStep("comment_deliveries"), 0, 1)
+
+	got := queryOne[string](t, ctx, database, "the imported original addresses", `
+		select string_agg(target || ':' || attempt || '=' || post_attempt, ',' order by post_attempt)
+		from comment_deliveries where comment_id = $1`, id)
+	want := "session:s-moved-one:1=1,session:s-moved-one:2=2,session:s-moved-one:3=3,session:s-moved-one:4=4,session:s-moved-one:5=5,session:s-moved-one:6=6"
+	if got != want {
+		t.Errorf("imported original addresses = %q, want %q", got, want)
+	}
+	witnesses := queryOne[string](t, ctx, database, "the independent original witnesses", `
+		select string_agg(attempt || '=' || comment_target || ':' || comment_attempt, ',' order by attempt)
+		from message_deliveries where message_id = $1`, id)
+	if want := "1=session:s-moved-one:1,2=session:s-moved-one:2,3=session:s-moved-one:3,4=session:s-moved-one:4,5=session:s-moved-one:5,6=session:s-moved-one:6"; witnesses != want {
+		t.Errorf("imported original witnesses = %q, want %q", witnesses, want)
+	}
+}
+
+func TestTheCopyKeepsAssignedAddressesInsteadOfEqualLocalNumbers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, shapes := movedPostsBeforeTheCopy(t)
+	id := shapes[storetest.ShapeIssueMessage][0]
+	storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyComments, 0, 0)
+	execUnderTheGuard(t, ctx, database,
+		guardedStatement{"inject assigned pairs without carrying their comment twins", `set local session_replication_role = replica`, nil},
+		guardedStatement{"set the current presentation target", `update messages set target = 'session:s-moved-two' where id = $1`, []any{id}},
+		guardedStatement{"write independently assigned historical witnesses", `
+			insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, created_at)
+			values ($1, 7, 'session:s-moved-one', 2, 'steer', 's-moved-one', 'sent', '2001-01-01'),
+			       ($1, 8, 'session:s-moved-two', 1, 'btw', 's-moved-two', 'sent', '2001-01-02')`, []any{id}},
+	)
+
+	storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyStep("comment_deliveries"), 0, 1)
+
+	got := queryOne[string](t, ctx, database, "the exact assigned comment addresses", `
+		select string_agg(target || ':' || attempt || '=' || post_attempt, ',' order by post_attempt)
+		from comment_deliveries where comment_id = $1`, id)
+	if want := "session:s-moved-one:2=7,session:s-moved-two:1=8"; got != want {
+		t.Errorf("assigned comment addresses = %q, want %q", got, want)
+	}
+}
+
+func TestTheCopyDoesNotPruneAnAssignedAttemptWithAMissingTwin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, shapes := movedPostsBeforeTheCopy(t)
+	id := shapes[storetest.ShapeTargetedAttempts][0]
+	storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyStep("comment_deliveries"), 0, 0)
+	execUnderTheGuard(t, ctx, database,
+		guardedStatement{"inject a lost physical twin", `set local session_replication_role = replica`, nil},
+		guardedStatement{"retain the originating comment address", `
+			insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, state)
+			values ($1, 'session:s-moved-one', 20, 20, 'steer', 'sent')`, []any{id}},
+	)
+	if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{}); err != nil {
+		t.Fatalf("finish the copy without pruning injected loss: %v", err)
+	}
+	if err := store.MarkMovedPostsCopyDone(ctx, database.Pool); err == nil {
+		t.Error("a moved attempt with no physical twin allowed copy completion")
+	}
+	if kept := queryOne[int](t, ctx, database, "the retained originating address", `
+		select count(*) from comment_deliveries
+		where comment_id = $1 and target = 'session:s-moved-one' and attempt = 20 and post_attempt = 20`, id); kept != 1 {
+		t.Errorf("copy retained %d rows of the originating address, want one", kept)
+	}
+	if done := queryOne[bool](t, ctx, database, "completion after a missing twin", `select done from moved_posts_copy`); done {
+		t.Error("copy recorded done with a missing physical twin")
+	}
+}
+
+func TestTheCopyKeepsTheWinningFrozenImportMetadata(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, shapes := movedPostsBeforeTheCopy(t)
+	id := shapes[storetest.ShapeTargetedAttempts][0]
+	execUnderTheGuard(t, ctx, database, guardedStatement{"insert the winning comment-first origin", `
+		insert into comments (id, issue_key, author, body, created_at)
+		select id, issue_key, author, body, created_at from messages where id = $1`, []any{id}})
+
+	storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyComments, 0, 0)
+
+	var target *string
+	var through int
+	if err := database.Pool.QueryRow(ctx, `select attempt_import_target, attempt_import_through from comments where id = $1`, id).
+		Scan(&target, &through); err != nil {
+		t.Fatalf("read the winning frozen metadata: %v", err)
+	}
+	if target != nil || through != 0 {
+		t.Errorf("copy replaced winning comment-first metadata with (%v,%d), want (null,0)", movedText(target), through)
+	}
+}
+
+func TestTheCopyResumesWithoutUsingReservedOriginalNumbers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, shapes := movedPostsBeforeTheCopy(t)
+	id := shapes[storetest.ShapeTargetedAttempts][0]
+	storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyComments, 0, 0)
+	storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyStep("comment_deliveries"), 1, 1)
+	tx := postAttemptBegin(t, database)
+	postAttemptEntry(t, tx, id)
+	postAttemptReserve(t, tx, id, "session:s-moved-one", 7, 7)
+	postAttemptInsert(t, tx, id, "session:s-moved-one", 7, 7, 7)
+	postAttemptExec(t, tx, `insert into message_deliveries
+		(message_id, attempt, comment_target, comment_attempt, delivery, session_id, state)
+		values ($1, 7, 'session:s-moved-one', 7, 'steer', '', 'pending')`, id)
+	postAttemptReserve(t, tx, id, "role:second", 8, 1)
+	postAttemptInsert(t, tx, id, "role:second", 1, 8, 8)
+	postAttemptExec(t, tx, `insert into message_deliveries
+		(message_id, attempt, comment_target, comment_attempt, delivery, session_id, state)
+		values ($1, 8, 'role:second', 1, 'steer', '', 'pending')`, id)
+	postAttemptCommit(t, tx)
+
+	storetest.CopyMovedPosts(t, database)
+
+	got := queryOne[string](t, ctx, database, "the resumed original and new addresses", `
+		select string_agg(target || ':' || attempt || '=' || post_attempt, ',' order by post_attempt)
+		from comment_deliveries where comment_id = $1`, id)
+	want := "session:s-moved-one:1=1,session:s-moved-one:2=2,session:s-moved-one:3=3,session:s-moved-one:4=4,session:s-moved-one:5=5,session:s-moved-one:6=6,session:s-moved-one:7=7,role:second:1=8"
+	if got != want {
+		t.Errorf("resumed original and new addresses = %q, want %q", got, want)
+	}
+}
+
+func TestTheCopyCannotCompleteWithAMissingAliasOrWitness(t *testing.T) {
+	t.Parallel()
+	for _, damage := range []struct {
+		name, sql string
+	}{
+		{"alias", `update comment_deliveries set post_attempt = null where comment_id = $1 and attempt = 1`},
+		{"witness", `update message_deliveries set comment_target = null, comment_attempt = null where message_id = $1 and attempt = 1`},
+		{"comment twin", `delete from comment_deliveries where comment_id = $1 and attempt = 1`},
+	} {
+		t.Run(damage.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database, shapes := movedPostsBeforeTheCopy(t)
+			if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{}); err != nil {
+				t.Fatalf("run the copy before injecting missing %s: %v", damage.name, err)
+			}
+			id := shapes[storetest.ShapeTargetedAttempts][0]
+			execUnderTheGuard(t, ctx, database,
+				guardedStatement{"inject missing " + damage.name, `set local session_replication_role = replica`, nil},
+				guardedStatement{"remove the exact " + damage.name, damage.sql, []any{id}},
+			)
+
+			if err := store.MarkMovedPostsCopyDone(ctx, database.Pool); err == nil {
+				t.Errorf("copy completion accepted a missing %s", damage.name)
+			}
+			if done := queryOne[bool](t, ctx, database, "the incomplete identity record", `select done from moved_posts_copy`); done {
+				t.Errorf("copy recorded done with a missing %s", damage.name)
+			}
+		})
+	}
+}
+
+func TestTheCopyInitiallyOwesCommentOnlyAliases(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('ALIASES', 'Old comment aliases', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+			values ('ALIASES-1', 'ALIASES', 1, 'Old comment aliases', '{"kind":"user","id":"alice"}', 'U0001')`,
+		`insert into comments (id, issue_key, author, body)
+			values ('ca000000-0000-4000-8000-000000000001', 'ALIASES-1', '{"kind":"user","id":"alice"}', 'An old comment.')`,
+		`insert into comment_deliveries (comment_id, target, attempt, delivery, state)
+			values ('ca000000-0000-4000-8000-000000000001', 'session:old', 1, 'steer', 'sent')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed a comment-only original: %v", err)
+		}
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the comment-only original: %v", err)
+	}
+
+	if done := queryOne[bool](t, ctx, database, "the initial comment-only copy obligation", `select done from moved_posts_copy`); done {
+		t.Error("copy started done while a comment-only original still lacks its legacy alias")
+	}
+}
+
+func TestTheCopyBoundsCommentAliasBackfillTo32PostsPerBatch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('BACKFILL', 'Alias backfill', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+			values ('BACKFILL-1', 'BACKFILL', 1, 'Alias backfill', '{"kind":"user","id":"alice"}', 'U0001')`,
+		`insert into comments (id, issue_key, author, body)
+			select ('bf000000-0000-4000-8000-' || lpad(to_hex(n), 12, '0'))::uuid, 'BACKFILL-1', '{"kind":"user","id":"alice"}', 'Post ' || n
+			from generate_series(1, 35) as n`,
+		`insert into comment_deliveries (comment_id, target, attempt, delivery, state, created_at)
+			select ('bf000000-0000-4000-8000-' || lpad(to_hex(p), 12, '0'))::uuid, t.target, t.attempt, 'steer', 'sent', t.at
+			from generate_series(1, 35) as p
+			cross join (values
+				('session:b', 1, timestamptz '2001-01-01T00:00:01Z'),
+				('session:a', 1, timestamptz '2001-01-01T00:00:01Z'),
+				('session:b', 2, timestamptz '2001-01-01T00:00:00Z')
+			) as t(target, attempt, at)`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed 35 unaliased comment-only posts: %v", err)
+		}
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the 35 unaliased comment-only posts: %v", err)
+	}
+
+	var firstBatchPosts int
+	if _, err := store.CopyMovedPosts(ctx, database.Pool, store.MovedPostsCopy{
+		AfterBatch: func(ctx context.Context, step store.MovedPostsCopyStep, batches, _ int) error {
+			if step != store.MovedPostsCopyStep("comment_delivery_aliases") || batches != 1 {
+				return nil
+			}
+			firstBatchPosts = queryOne[int](t, ctx, database, "posts aliased in the first backfill batch", `
+				select count(distinct comment_id) from comment_deliveries where post_attempt is not null`)
+			return nil
+		},
+	}); err != nil {
+		t.Fatalf("run comment-only alias backfill: %v", err)
+	}
+	if firstBatchPosts != 32 {
+		t.Errorf("first comment-only alias backfill batch aliased %d distinct posts, want 32", firstBatchPosts)
+	}
+	order := queryOne[string](t, ctx, database, "deterministic alias order on the first post", `
+		select string_agg(target || ':' || attempt || '=' || post_attempt, ',' order by post_attempt)
+		from comment_deliveries where comment_id = 'bf000000-0000-4000-8000-000000000001'`)
+	if want := "session:b:2=1,session:a:1=2,session:b:1=3"; order != want {
+		t.Errorf("deterministic comment-only aliases = %q, want %q", order, want)
+	}
+}
+
+func TestTheCopyMentionModeUsesItsLiteralTargetWitness(t *testing.T) {
+	t.Parallel()
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing=%t", existing), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database, shapes := movedPostsBeforeTheCopy(t)
+			id := shapes[storetest.ShapeIssueMessage][0]
+			storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyComments, 0, 0)
+			execUnderTheGuard(t, ctx, database,
+				guardedStatement{"inject literal-target histories", `set local session_replication_role = replica`, nil},
+				guardedStatement{"set current target presentation", `update messages set target = 'role:B' where id = $1`, []any{id}},
+				guardedStatement{"write the earliest attempt of each literal target", `
+					insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state)
+					values ($1, 7, 'role:A', 1, 'btw', '', 'sent'), ($1, 8, 'role:B', 1, 'steer', '', 'sent')`, []any{id}},
+				guardedStatement{"preserve the historical mention", `
+					insert into comment_mentions (comment_id, target, delivery) values ($1, 'role:A', 'btw')`, []any{id}},
+			)
+			if existing {
+				execUnderTheGuard(t, ctx, database, guardedStatement{"retain B's existing mention mode", `
+					insert into comment_mentions (comment_id, target, delivery) values ($1, 'role:B', 'steer')`, []any{id}})
+			}
+
+			storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyStep("comment_mentions"), 0, 0)
+
+			got := queryOne[string](t, ctx, database, "target-qualified mention modes", `
+				select string_agg(target || ':' || delivery, ',' order by target)
+				from comment_mentions where comment_id = $1`, id)
+			if want := "role:A:btw,role:B:steer"; got != want {
+				t.Errorf("copied mention modes = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // movedMessageSideAudits are the triggers TestTheCopyWritesNoMessageSideRow installs: each counts
 // a write of a message-side row of a pair into moved_copy_audit, where a message-side row of a
 // table that also holds comment-side rows is the one its condition names, and an update counts
 // only where it changes what the pair maps.
 var movedMessageSideAudits = []struct{ table, events, when string }{
 	{"messages", "insert or update or delete", ""},
-	{"message_deliveries", "insert or update or delete", ""},
+	{"message_deliveries", "insert or delete", ""},
 	{"message_blocks", "insert or update or delete", ""},
 	{"message_block_state", "insert or update or delete", ""},
 	{"message_block_refs", "insert or update or delete", ""},
@@ -310,13 +649,14 @@ var movedKeyRecorders = []string{"comments", "embeddings", "embedding_window_sta
 
 // TestTheCopyWritesNoMessageSideRow counts, with an audit trigger on each message-side table of
 // storetest.MovedPairs, every write of a message-side row the copy (store.CopyMovedPosts) makes,
-// and finds none: each batch runs under the mirroring guard, so no pair function carries its
-// comment-side writes back, and the park-and-twin step changes only the claim of a parked row,
-// which no pair maps. At the commit of each batch that writes comments, embeddings or window
-// states, it reads from pg_locks the message-side meaning_vectors keys the batch's backend holds,
-// and finds none: the key triggers return under the guard, so the copy takes no key per moved
-// owner. Production change that fails it: a copy that runs with the guard off, or a key
-// trigger that takes its key under the guard.
+// and finds none but the one-time fill of an original attempt's witness with its frozen target and
+// its own number, which changes no other column: each batch runs under the mirroring guard, so no
+// pair function carries its comment-side writes back, and the park-and-twin step changes only the
+// claim of a parked row, which no pair maps. At the commit of each batch that writes comments,
+// embeddings or window states, it reads from pg_locks the message-side meaning_vectors keys the
+// batch's backend holds, and finds none: the key triggers return under the guard, so the copy takes
+// no key per moved owner. Production change that fails it: a copy that runs with the guard off, that
+// rewrites a message-side payload, or that writes a witness other than the frozen original address.
 func TestTheCopyWritesNoMessageSideRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -345,6 +685,27 @@ func TestTheCopyWritesNoMessageSideRow(t *testing.T) {
 				case when tg_op = 'DELETE' then row_to_json(old)::text else row_to_json(new)::text end);
 			return null;
 		end $$`,
+		`create function moved_copy_witness_audit() returns trigger language plpgsql as $$
+		begin
+			if to_jsonb(old) - array['comment_target', 'comment_attempt'] <> to_jsonb(new) - array['comment_target', 'comment_attempt'] then
+				insert into moved_copy_audit values (tg_table_name, tg_op, row_to_json(new)::text);
+			elsif old.comment_target is null and old.comment_attempt is null
+			   and new.comment_attempt = new.attempt
+			   and exists (select from comments c where c.id = new.message_id
+			               and new.comment_target = c.attempt_import_target and new.attempt <= c.attempt_import_through) then
+				return null;
+			elsif old.comment_target is null and old.comment_attempt is null
+			   and new.comment_target is not null and new.comment_attempt is not null
+			   and exists (select from comment_deliveries d where d.comment_id = new.message_id
+			               and d.post_attempt = new.attempt and d.target = new.comment_target and d.attempt = new.comment_attempt) then
+				return null;
+			else
+				insert into moved_copy_audit values (tg_table_name, tg_op, row_to_json(new)::text);
+			end if;
+			return null;
+		end $$`,
+		`create trigger moved_copy_witness_audit after update on message_deliveries
+			for each row execute function moved_copy_witness_audit()`,
 		`create table moved_copy_keys (tbl text not null, held integer not null)`,
 		`create function moved_copy_keys() returns trigger language plpgsql as $$
 		begin
@@ -581,6 +942,9 @@ func TestTheCopyCarriesEveryMessage(t *testing.T) {
 		var id string
 		if _, err := tx.Exec(ctx, `select set_config('dispatch.mirroring', 'on', true)`); err != nil {
 			t.Fatalf("set the mirroring guard: %v", err)
+		}
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			t.Fatalf("seed original history before the active validators: %v", err)
 		}
 		if err := tx.QueryRow(ctx, sql, args...).Scan(&id); err != nil {
 			t.Fatalf("write %s: %v", what, err)

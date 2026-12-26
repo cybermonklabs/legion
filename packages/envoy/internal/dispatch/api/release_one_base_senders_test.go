@@ -177,7 +177,7 @@ func baseRecordedKeptAttempt(t *testing.T, rig *directPostRig) string {
 		directText("A post to the role a release-1 Retry sent"), "role:"+directRole).Scan(&post); err != nil {
 		t.Fatalf("write a carried post to role %s: %v", directRole, err)
 	}
-	seedExec(t, rig.database, "the attempt the listener kept for the role", `
+	seedAttempts(t, rig.database, "the attempt the listener kept for the role", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id)
 		values ($1, 1, 'steer', '', 'queued', 'the-kept-copy')`, post)
 	seedExec(t, rig.database, "the base's record of the copy's end", `

@@ -5973,30 +5973,23 @@ var resumeSession = listenerSession{
 }
 
 type deliveryUnderTest struct {
-	what, table, key string
+	what, key string
 }
 
-func messageDelivery(what, key string) deliveryUnderTest {
-	return deliveryUnderTest{what: what, table: "message_deliveries", key: key}
+func commentDelivery(what, key string) deliveryUnderTest {
+	return deliveryUnderTest{what: what, key: key}
 }
 
-func mentionDelivery(what, key string) deliveryUnderTest {
-	return deliveryUnderTest{what: what, table: "comment_deliveries", key: key}
-}
-
-func (d deliveryUnderTest) owner() (column, receipt, field, id string) {
-	id, _, _ = strings.Cut(d.key, ":")
-	if d.table == "message_deliveries" {
-		return "message_id", "message.delivery", "message_id", id
-	}
-	return "comment_id", "comment.delivery", "comment_id", id
+func (d deliveryUnderTest) commentID() string {
+	id, _, _ := strings.Cut(d.key, ":")
+	return id
 }
 
 func (d deliveryUnderTest) attempts(t *testing.T, database *store.Store) []string {
 	t.Helper()
-	column, _, _, id := d.owner()
 	rows, err := database.Pool.Query(context.Background(),
-		`select attempt::text || ':' || state from `+d.table+` where `+column+` = $1 order by attempt`, id)
+		`select attempt::text || ':' || state from comment_deliveries where comment_id = $1 order by attempt`,
+		d.commentID())
 	if err != nil {
 		t.Fatalf("read the attempts of %s: %v", d.what, err)
 	}
@@ -6009,12 +6002,11 @@ func (d deliveryUnderTest) attempts(t *testing.T, database *store.Store) []strin
 
 func (d deliveryUnderTest) receipts(t *testing.T, database *store.Store) int {
 	t.Helper()
-	_, receipt, field, id := d.owner()
 	var count int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from events
-		where type = $1 and payload ->> $2 = $3 and (payload ->> 'attempt')::int = 1
-	`, receipt, field, id).Scan(&count); err != nil {
+		where type = 'comment.delivery' and payload ->> 'comment_id' = $1 and (payload ->> 'attempt')::int = 1
+	`, d.commentID()).Scan(&count); err != nil {
 		t.Fatalf("count the receipts of %s: %v", d.what, err)
 	}
 	return count
@@ -6091,9 +6083,9 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		requireAbandoned(t, direct, mention, broadcast)
 		sends.Release()
 		requireDeliveredOnce(t, pair, listener, relayWait,
-			messageDelivery("the direct message", direct.subject),
-			mentionDelivery("the mention", mention.subject),
-			messageDelivery("the broadcast recipient's message", broadcast.subject),
+			commentDelivery("the direct message", direct.subject),
+			commentDelivery("the mention", mention.subject),
+			commentDelivery("the broadcast recipient's message", broadcast.subject),
 		)
 	})
 
@@ -6112,12 +6104,13 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		lookups.Release()
 		var messageID string
 		if err := pair.database.Pool.QueryRow(context.Background(),
-			`select id::text from messages where target = $1`, "session:"+resumeSession.SessionID,
+			`select id::text from comments where direct_session_id = $1`, resumeSession.SessionID,
 		).Scan(&messageID); err != nil {
 			t.Fatalf("read the stored message: %v", err)
 		}
 		requireDeliveredOnce(t, pair, listener, relayWait,
-			messageDelivery("the message stored before the kill", messageID+":steer"))
+			commentDelivery("the message stored before the kill",
+				model.CommentMentionIdempotencyKey(messageID, "session:"+resumeSession.SessionID, "steer")))
 	})
 }
 
@@ -6191,34 +6184,36 @@ func TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient(t *testin
 	mention := cancelOnceHeld(t, pair.a, listener, "/api/v1/issues/"+issue+"/comments",
 		fmt.Sprintf(`{"body":"A mention cut off after its commit","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID))
 	requireDeliveredOnce(t, pair, listener, 15*time.Second,
-		messageDelivery("the direct message", direct),
-		mentionDelivery("the mention", mention),
+		commentDelivery("the direct message", direct),
+		commentDelivery("the mention", mention),
 	)
 }
 
 func takeOverDeliveries(t *testing.T, database *store.Store, messageBody, commentBody string) (direct, mention deliveryUnderTest) {
 	t.Helper()
-	storedID := func(table, body string) string {
+	storedID := func(body string) string {
 		deadline := time.Now().Add(10 * time.Second)
 		for {
 			var id string
 			err := database.Pool.QueryRow(context.Background(),
-				`select id::text from `+table+` where body = $1`, body).Scan(&id)
+				`select id::text from comments where body = $1`, body).Scan(&id)
 			if err == nil {
 				return id
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
-				t.Fatalf("read the stored %s %q: %v", table, body, err)
+				t.Fatalf("read the stored comment %q: %v", body, err)
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("%q was not stored in %s within 10s", body, table)
+				t.Fatalf("%q was not stored in comments within 10s", body)
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	direct = messageDelivery("the direct message", storedID("messages", messageBody)+":steer")
-	mention = mentionDelivery("the mention",
-		storedID("comments", commentBody)+":session:"+resumeSession.SessionID+":steer")
+	target := "session:" + resumeSession.SessionID
+	direct = commentDelivery("the direct message",
+		model.CommentMentionIdempotencyKey(storedID(messageBody), target, "steer"))
+	mention = commentDelivery("the mention",
+		model.CommentMentionIdempotencyKey(storedID(commentBody), target, "steer"))
 	return direct, mention
 }
 
@@ -6235,12 +6230,11 @@ func sendDuringTakeOver(t *testing.T, p *dispatchProcess, database *store.Store,
 func requireWaitingOutTheTakeOver(t *testing.T, database *store.Store, listener *fakeListener, deliveries ...deliveryUnderTest) {
 	t.Helper()
 	claimed := func(delivery deliveryUnderTest) bool {
-		column, _, _, id := delivery.owner()
 		var held bool
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) = 1 and bool_and(state = 'pending' and claimed_at is not null)
-			from `+delivery.table+` where `+column+` = $1
-		`, id).Scan(&held); err != nil {
+			from comment_deliveries where comment_id = $1
+		`, delivery.commentID()).Scan(&held); err != nil {
 			t.Fatalf("read the attempts of %s: %v", delivery.what, err)
 		}
 		return held
@@ -6318,12 +6312,14 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 			t.Fatalf("deliveries = %#v, want attempt 1 for never-known queued or still pending, with no error",
 				message.Deliveries)
 		}
-		gone := messageDelivery("the message to nobody", message.ID+":steer")
+		gone := commentDelivery("the message to nobody",
+			model.CommentMentionIdempotencyKey(message.ID, "session:never-known", "steer"))
 		type attemptRead struct{ state, envelope string }
 		var read attemptRead
 		testwait.WithinPolling(t, 15*time.Second, 100*time.Millisecond, "attempt 1 of "+gone.what+" to leave pending", func() bool {
 			if err := pair.database.Pool.QueryRow(context.Background(), `
-				select state, coalesce(envelope_id, '') from message_deliveries where message_id = $1 and attempt = 1
+				select state, coalesce(envelope_id, '') from comment_deliveries
+				where comment_id = $1 and target = 'session:never-known' and attempt = 1
 			`, message.ID).Scan(&read.state, &read.envelope); err != nil {
 				t.Fatalf("read attempt 1 of %s: %v", gone.what, err)
 			}
@@ -6348,7 +6344,7 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 			}
 		}
 		want := read.envelope + " under " +
-			contracts.AgentSendDedupeKey("never-known", message.ID+":steer")
+			contracts.AgentSendDedupeKey("never-known", gone.key)
 		if !slices.Equal(held, []string{want}) {
 			t.Fatalf("the stream holds %q on %s, want the one envelope attempt 1 names, %q", held, subject, want)
 		}

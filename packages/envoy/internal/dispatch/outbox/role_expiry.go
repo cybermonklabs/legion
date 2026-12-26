@@ -102,7 +102,7 @@ func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, e
 		if err != nil || !held {
 			return nil, err
 		}
-		if err := attempts.lockOwner(ctx, deps, tx); err != nil {
+		if err := attempts.enterUpdate(ctx, deps, tx); err != nil {
 			return nil, err
 		}
 		var found bool

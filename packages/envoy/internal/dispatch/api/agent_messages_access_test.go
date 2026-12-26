@@ -273,7 +273,7 @@ func TestAgentReadsKeepTheVisibilitySnapshot(t *testing.T) {
 					insert into comment_mentions (comment_id, target, delivery)
 					select id, 'session:s1', 'btw' from root
 				`, message.ID, late, issue.Key)
-				seedExec(t, database, "late delivery and request key on Bob's existing post", `
+				seedAttempts(t, database, "late delivery and request key on Bob's existing post", `
 					with delivery as (
 						insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 						values ($1, 'session:s1', 2, 'btw', 's1', 'sent')

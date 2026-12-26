@@ -35,6 +35,9 @@ _POST_MIRROR_PROPERTIES = [
     "embeddedOnce",
     "writeDuringCopy",
     "embedBeforePark",
+    "stableAttemptIdentity",
+    "targetLocalSeries",
+    "mentionSessionTransition",
 ]
 
 # keep
@@ -63,10 +66,10 @@ _POST_MIRROR_PROPERTIES = [
             "//tools/models/cmd/models",
         ],
         deadline = 60,
-        env = {"MODELS_JOB_LIMIT": "4"},
+        env = {"MODELS_JOB_LIMIT": "2"},
         tags = [
             "block-network",
-            "cpu:4",
+            "cpu:2",
         ],
         test = "//bazel/sh:checkout.sh",
         tools = [

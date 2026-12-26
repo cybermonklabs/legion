@@ -72,7 +72,7 @@ func mirrorArmBaseWrites(t *testing.T, ctx context.Context, database *store.Stor
 	for _, pair := range storetest.MovedPairs {
 		write, args := mirrorArmChangingWrites[pair.MessageTable], []any{message}
 		if write == "" {
-			write, args = fmt.Sprintf(`update %[1]s set %[2]s = %[2]s where %[3]s`, pair.MessageTable, mirrorUpdatedColumn(pair.MessageKey), pair.Rows.Message), nil
+			write, args = fmt.Sprintf(`update %[1]s set %[2]s = %[2]s where %[3]s`, pair.MessageTable, mirrorUpdatedColumn(pair.MessageKey), mirrorArmSourceRows(pair)), nil
 		}
 		tag, err := database.Pool.Exec(ctx, write, args...)
 		if err != nil {
@@ -108,7 +108,9 @@ func mirrorArmCommentSideWrites() []mirrorArmCommentSideWrite {
 			 insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ('{R}', 'session:s1', 'steer', 's1')`,
 			`select coalesce((select target from messages where id = '{R}'), 'none')`, "session:s1"},
 		{"comment_deliveries",
-			`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ('{M}', 'session:s1', 2, 'steer', 's1', 'pending')`,
+			`insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, session_id, state)
+			 select '{M}', 'session:s1', comment_attempt, post_attempt, 'steer', 's1', 'pending'
+			 from public.reserve_post_attempt('{M}', 'session:s1')`,
 			`select coalesce((select state from message_deliveries where message_id = '{M}' and attempt = 2), 'none')`, "pending"},
 		{"comment_blocks",
 			`insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at)
@@ -185,6 +187,13 @@ func mirrorArmPointsAtTheMessage(pair storetest.MovedPair) bool {
 	return changing && !slices.Contains(mirrorPairsOfTheWindows, pair.MessageTable)
 }
 
+func mirrorArmSourceRows(pair storetest.MovedPair) string {
+	if mirrorPairKey(pair) == "messages to comment_mentions" {
+		return `target is not null and exists (select from message_deliveries d where d.message_id = messages.id)`
+	}
+	return pair.Rows.Message
+}
+
 // mirrorArmSelectedWrite is the one statement a case of (iii), (iii-b) and (iv) makes in its
 // measured transaction, on pair's message side alone: for messages to comments an insert of
 // mirrorArmMessage, for a table of mirrorArmChangingWrites its changing write, and otherwise an
@@ -196,7 +205,7 @@ func mirrorArmSelectedWrite(pair storetest.MovedPair) string {
 	case mirrorPairKey(pair) == "messages to comments":
 		write = `insert into messages (id, issue_key, author, body) values ($1, 'MOVED-1', '{"kind":"user","id":"alice"}', 'A base post.')`
 	case !changing:
-		write = fmt.Sprintf(`update %[1]s set %[2]s = %[2]s where %[3]s`, pair.MessageTable, mirrorUpdatedColumn(pair.MessageKey), pair.Rows.Message)
+		write = fmt.Sprintf(`update %[1]s set %[2]s = %[2]s where %[3]s`, pair.MessageTable, mirrorUpdatedColumn(pair.MessageKey), mirrorArmSourceRows(pair))
 	}
 	return write + ` returning ` + mirrorArmKeyOf(pair.MessageKey)
 }
@@ -426,6 +435,14 @@ func TestNoMirrorCarriesBeforeItsArm(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin: %v", err)
+			}
+			var opens []string
+			if write.table == "comment_deliveries" {
+				opens = []string{names.Replace("{M}")}
+			}
+			if active, err := store.EnterPostAttemptWrite(ctx, tx, opens); err != nil || !active {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("enter the base's write of %s: active %t, %v", write.table, active, err)
 			}
 			if _, err := tx.Exec(ctx, names.Replace(write.write)); err != nil {
 				_ = tx.Rollback(ctx)

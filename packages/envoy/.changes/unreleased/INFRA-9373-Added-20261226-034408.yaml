@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  A comment attempt keeps its target-local address and an immutable post-wide legacy alias, while
+  its message twin records the full comment address independently. Frozen original import ranges
+  prevent new attempts from taking an address the copy still owes. Exact comment-side lookups
+  resolve legacy addresses without reconstructing them from a session or current mention, and the
+  historical shadows retain those associations. Comment-only alias backfill seeks at most 32 posts
+  per batch without sorting all remaining candidates.
+  Once the migrations arm the mirror, the database refuses a delivery attempt whose address its
+  writer did not reserve, so roll this release out only over a release whose writers reserve one:
+  an older one answers an error to each new message, mention and Retry while it serves beside this
+  one or after a rollback to it.
+  Each post-mirror formal check reserves two CPUs and two checker slots instead of holding all
+  four runner CPUs, while keeping its properties, controls and execution bounds.
+time: 2026-12-26T03:44:08Z
+custom:
+  Issue: INFRA-9373

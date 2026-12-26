@@ -630,6 +630,13 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	tx, status, resolvedMentions := start.tx, start.status, start.mentions
 	mentions := append([]model.Mention{}, resolvedMentions...)
 	defer tx.Rollback(r.Context())
+	rowID := commentRowID()
+	if len(resolvedMentions) > 0 {
+		if err := opensAttempts.enter(r.Context(), tx, rowID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	if !isSuggestion {
@@ -668,7 +675,6 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
-	rowID := commentRowID()
 	markKind := docs.MarkComment
 	if input.Suggestion != nil {
 		markKind = docs.MarkSuggestion

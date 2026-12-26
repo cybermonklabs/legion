@@ -51,7 +51,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		t.Fatalf("write the caller's dismissal of the post's conversation: %v", err)
 	}
 	var comment string
-	if err := database.Pool.QueryRow(ctx, `
+	if err := storetest.QueryAttempts(ctx, database.Pool, `
 		with artifact as (
 			insert into artifacts (session_id, slug, name, kind, created_by)
 			values ('ses_lock_waits', 'held-png', 'held.png', 'image', '{"kind":"user","id":"alice"}')

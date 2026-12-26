@@ -452,4 +452,6 @@ drop function if exists backlink_mark_message_blocks();
 drop function if exists refs_decisions_forms_owe_inserted_message_block_refs();
 drop function if exists refs_forms_owe_deleted_message_block_refs();
 drop function if exists user_agent_thread_dismissed_clear();
+drop function if exists import_post_attempt(uuid, integer);
+drop function if exists validate_message_attempt_pair();
 drop function if exists user_threads_message();

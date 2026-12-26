@@ -193,9 +193,10 @@ func leftToEarlierBuildOf(row string) string {
 	return `($2::boolean and ` + row + `.post_kind in ('message', 'broadcast')
 		      and ` + row + `.created_at > now() - interval '` + strconv.FormatInt(int64(earlierBuildHold/time.Second), 10) + ` seconds'
 		      and not exists (
-		          select 1 from delivery_intents twin
-		          where twin.post_kind = 'comment' and twin.post_id = ` + row + `.post_id
-		            and twin.target = ` + row + `.target and twin.attempt = ` + row + `.attempt
+		          select 1 from comment_deliveries matched
+		          join delivery_intents twin on twin.post_kind = 'comment'
+		            and ` + model.IntentAttemptSQL("twin", "matched") + `
+		          where ` + model.IntentAttemptSQL(row, "matched") + `
 		      ))`
 }
 
@@ -432,11 +433,15 @@ func (o *Outbox) relayDueIntents(
 // names: one intent of each post kind at most (delivery_intents_attempt).
 type intentAttempt struct {
 	post, target string
+	unmatched    string
 	attempt      int
 }
 
 func attemptOf(intent model.DeliveryIntent) intentAttempt {
-	return intentAttempt{post: intent.PostID, target: intent.Target, attempt: intent.Attempt}
+	if intent.CommentAttempt == 0 {
+		return intentAttempt{unmatched: intent.ID}
+	}
+	return intentAttempt{post: intent.PostID, target: intent.Target, attempt: intent.CommentAttempt}
 }
 
 // committedBefore reports whether a was committed before b, in the order relayFirstOfPair (in
@@ -625,7 +630,10 @@ func (o *Outbox) loadDuePassIntents(ctx context.Context, relayOnly, earlier bool
 		      and ` + intentPassEligibleSQL
 	}
 	rows, err := o.deps.intentStore().Pool.Query(ctx, `
-		select `+intentSelectColumns+`, past_bound
+		select `+intentSelectColumns+`, past_bound,
+		       case when d.post_kind = 'comment' then d.attempt else
+		         coalesce((select canonical.attempt from comment_deliveries canonical
+		                   where `+model.IntentAttemptSQL("d", "canonical")+`), 0) end
 		from (
 		    select d.*, false as past_bound
 		    from delivery_intents d
@@ -649,7 +657,9 @@ func (o *Outbox) loadDuePassIntents(ctx context.Context, relayOnly, earlier bool
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.DeliveryIntent, error) {
 		var pastBound bool
-		intent, err := scanIntent(row, &pastBound)
+		var canonical int
+		intent, err := scanIntent(row, &pastBound, &canonical)
+		intent.CommentAttempt = canonical
 		intent.PastBound = pastBound
 		return intent, err
 	})
@@ -743,7 +753,7 @@ func (o *Outbox) nextIntentPass(ctx context.Context, failed bool, pass intentPas
 			exists (
 				select 1 from comment_deliveries d
 				join comments c on c.id = d.comment_id
-				where $2::boolean and d.state = 'pending' and c.moved
+				where $2::boolean and d.state = 'pending' and c.moved and d.post_attempt is not null
 				  and d.created_at > now() - make_interval(secs => $3)
 				  and not `+attemptHasIntentSQL+`
 			)

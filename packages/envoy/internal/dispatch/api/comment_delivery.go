@@ -296,13 +296,14 @@ func openCommentDeliveryAttempt(
 ) (attemptClaim, error) {
 	var claim attemptClaim
 	if err := tx.QueryRow(ctx, `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, requested_by, session_id,
+		insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, state, claimed_at, requested_by, session_id,
 		                                queues_unknown_session, connected_only)
-		select $1::uuid, $2::text, coalesce(max(attempt), 0) + 1, $3::text, 'pending', now(), $4::jsonb, $5::text,
-		       coalesce(bool_or(queues_unknown_session), false),
+		select $1::uuid, $2::text, reserved.comment_attempt, reserved.post_attempt, $3::text, 'pending', now(), $4::jsonb, $5::text,
+		       coalesce((select bool_or(earlier.queues_unknown_session) from comment_deliveries earlier
+		                 where earlier.comment_id = $1::uuid and earlier.target = $2::text), false),
 		       (select earliest.connected_only from comment_deliveries earliest
 		        where earliest.comment_id = $1::uuid and earliest.target = $2::text order by earliest.attempt limit 1)
-		from comment_deliveries where comment_id = $1::uuid and target = $2::text
+		from public.reserve_post_attempt($1::uuid, $2::text) as reserved
 		returning attempt, claimed_at
 	`, comment.ID, target.Target, target.Delivery, requester, target.SessionID).Scan(&claim.attempt, &claim.claimedAt); err != nil {
 		return attemptClaim{}, err
@@ -327,7 +328,7 @@ func (s *server) claimCommentDeliveryAttempt(
 		return claimedCommentDelivery{}, err
 	}
 	defer tx.Rollback(ctx)
-	stored, err := s.lockedCommentAllowingClosed(ctx, tx, comment.ID)
+	stored, err := s.lockedCommentAllowingClosed(ctx, tx, comment.ID, opensAttempts)
 	if err != nil {
 		return claimedCommentDelivery{}, err
 	}
@@ -394,8 +395,10 @@ func (s *server) supersedeByModeChange(
 	if _, err := tx.Exec(ctx, `
 		update delivery_intents
 		set state = $4, last_error = $5, settled_at = now(), next_attempt_at = null
-		where post_id = $1 and target = $2 and attempt = $3 and state = 'pending'
-	`, comment.ID, stranded.Target, stranded.Attempt, model.IntentFailed, supersededByModeChangeText); err != nil {
+		where post_id = $1 and target = $2 and state = 'pending'
+		  and ((post_kind = 'comment' and attempt = $3)
+		       or (post_kind in ('message', 'broadcast') and attempt = $6))
+	`, comment.ID, stranded.Target, stranded.Attempt, model.IntentFailed, supersededByModeChangeText, stranded.PostAttempt); err != nil {
 		return nil, err
 	}
 	if carriedWithNoOwner(comment) {
@@ -677,7 +680,7 @@ func scanCommentDelivery(row pgx.Row, extra ...any) (model.CommentDelivery, erro
 		&attempt.CommentID, &attempt.Target, &attempt.Attempt, &attempt.Delivery, &attempt.SessionID,
 		&attempt.EnvelopeID, &attempt.Duplicate, &attempt.State, &attempt.Error, &attempt.ResolveError,
 		&attempt.ReplyID, &attempt.CreatedAt, &attempt.RequestedBy, &attempt.AcceptedAt, &attempt.AcceptedAs,
-		&attempt.WithdrawnAt, &attempt.Urgency, &attempt.ConnectedOnly, &attempt.CommandOutcome,
+		&attempt.WithdrawnAt, &attempt.Urgency, &attempt.ConnectedOnly, &attempt.CommandOutcome, &attempt.PostAttempt,
 	}
 	if err := row.Scan(append(fields, extra...)...); err != nil {
 		return model.CommentDelivery{}, err
@@ -691,6 +694,28 @@ func loadCommentDelivery(ctx context.Context, q queryer, commentID, target strin
 		from comment_deliveries
 		where comment_id = $1 and target = $2 and attempt = $3
 	`, commentID, target, attemptNumber))
+}
+
+func commentDeliveryTarget(ctx context.Context, q queryer, commentID string, attempt int, target *string) (string, error) {
+	if target != nil {
+		return *target, nil
+	}
+	var stored *string
+	var count int
+	if err := q.QueryRow(ctx, `
+		select min(target), count(*)
+		from comment_deliveries
+		where comment_id = $1 and attempt = $2
+	`, commentID, attempt).Scan(&stored, &count); err != nil {
+		return "", err
+	}
+	if count == 0 {
+		return "", pgx.ErrNoRows
+	}
+	if count != 1 {
+		return "", errorf(apicode.MentionInput, "target is required when a local attempt number names multiple stored deliveries")
+	}
+	return *stored, nil
 }
 
 type createCommentDeliveryInput struct {
@@ -993,37 +1018,46 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, followUpErr)
 		return
 	}
-	// The mention the reply answers and the session its attempt names are read before the
-	// transaction, so a reply from a session the attempt does not name asks the listener, with
-	// nothing held, whether that session holds the role now, for a mention of a role, or replaced
-	// the attempt's session, for a mention of a session (lookUpRoleHolderReply). The mention is
-	// the one the request names, else the comment's first, which is its only one wherever the
-	// transaction below takes a reply naming none, and the session is that of the mention's own
-	// attempt, the one it was sent to. A read that finds nothing asks nothing: the transaction
-	// below answers that comment, mention or attempt as it always has. A read that fails is the
-	// route's 500. An attempt past comment_deliveries.attempt's range names no delivery, so no read
-	// is made with it: the bound below (fitsIntegerColumn) answers it, where it always has.
+	legacy := onMessageRoute(r.Context())
+	resolvedAttempt := input.Attempt
+	var addressed model.CommentDelivery
+	var addressErr error = pgx.ErrNoRows
+	if _, parseErr := uuid.Parse(r.PathValue("id")); parseErr == nil && fitsIntegerColumn(input.Attempt) {
+		if legacy {
+			addressed, addressErr = scanCommentDelivery(s.deps.Store.Pool.QueryRow(r.Context(), `
+				select `+inboxsql.CommentDeliveryColumns+`
+				from comment_deliveries where comment_id = $1 and post_attempt = $2
+			`, r.PathValue("id"), input.Attempt))
+		} else {
+			var target string
+			target, addressErr = commentDeliveryTarget(r.Context(), s.deps.Store.Pool, r.PathValue("id"), input.Attempt, input.Target)
+			if addressErr == nil {
+				addressed, addressErr = loadCommentDelivery(r.Context(), s.deps.Store.Pool, r.PathValue("id"), target, input.Attempt)
+			}
+		}
+	}
+	if addressErr != nil && !errors.Is(addressErr, pgx.ErrNoRows) {
+		s.writeHandlerError(w, r, addressErr)
+		return
+	}
 	var roleReply roleHolderReply
+	var kept keptRoleReplier
 	var err error
-	if fitsIntegerColumn(input.Attempt) {
+	if addressErr == nil {
+		resolvedAttempt = addressed.Attempt
 		roleReply, err = s.roleHolderReplyOf(r, actor, r.PathValue("id"), `
-		select m.target, d.session_id
-		from comment_mentions m
-		left join comment_deliveries d on d.comment_id = m.comment_id and d.target = m.target and d.attempt = $3
-		where m.comment_id = $1 and m.target = coalesce($2, m.target)
-		order by m.target
-		limit 1
-	`, input.Target, input.Attempt)
+			select target, session_id from comment_deliveries
+			where comment_id = $1 and target = $2 and attempt = $3
+		`, addressed.Target, resolvedAttempt)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-	}
-
-	kept, err := s.keptMentionReplier(r.Context(), r.PathValue("id"), input.Attempt, input.Target)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		kept, err = s.keptMentionReplier(r.Context(), r.PathValue("id"), resolvedAttempt, &addressed.Target)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -1031,7 +1065,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
-	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
+	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"), updatesAttempts)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			_ = tx.Rollback(r.Context())
@@ -1055,69 +1089,34 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
-	rows, err := tx.Query(r.Context(), `
-		select target from comment_mentions where comment_id = $1 order by target
-	`, comment.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	targets := []string{}
-	for rows.Next() {
-		var target string
-		if err := rows.Scan(&target); err != nil {
-			rows.Close()
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		targets = append(targets, target)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	rows.Close()
-	target := ""
-	if input.Target == nil {
-		if len(targets) != 1 {
-			writeError(w, r, apicode.MentionInput, "target is required when a comment has multiple mentions")
-			return
-		}
-		target = targets[0]
-	} else {
-		target = *input.Target
-		found := false
-		for _, candidate := range targets {
-			if candidate == target {
-				found = true
-				break
-			}
-		}
-		if !found {
-			writeError(w, r, apicode.MentionInput, "target must name one of the comment mentions")
-			return
-		}
-	}
-
-	if !fitsIntegerColumn(input.Attempt) {
+	if addressErr != nil {
 		writeError(w, r, apicode.CommentNotFound, "comment delivery not found")
 		return
 	}
 	attempt, err := scanCommentDelivery(tx.QueryRow(r.Context(), `
 		select `+inboxsql.CommentDeliveryColumns+`
 		from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
-	`, comment.ID, target, input.Attempt))
-	if err != nil {
+	`, comment.ID, addressed.Target, resolvedAttempt))
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.CommentNotFound, "comment delivery not found")
 		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if legacy {
+		if attempt.PostAttempt == nil || *attempt.PostAttempt != input.Attempt {
+			writeError(w, r, apicode.CommentNotFound, "comment delivery not found")
+			return
+		}
 	}
 	if kept.takes(attempt.Target, deref(attempt.SessionID), attempt.State, actor.ID) {
 		pinned, err := scanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries set session_id = $4
 			where comment_id = $1 and target = $2 and attempt = $3 and session_id is null and state = 'queued'
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, actor.ID,
+			comment.ID, attempt.Target, resolvedAttempt, actor.ID,
 		))
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			s.writeHandlerError(w, r, err)
@@ -1141,7 +1140,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			update comment_deliveries set session_id = $4
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, actor.ID,
+			comment.ID, attempt.Target, resolvedAttempt, actor.ID,
 		))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1206,7 +1205,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			set state = 'failed', error = $4
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, *input.Error,
+			comment.ID, attempt.Target, resolvedAttempt, *input.Error,
 		))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1293,7 +1292,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		if _, err := tx.Exec(r.Context(), `
 			update comment_deliveries set reply_id = $4, state = 'sent', error = null
 			where comment_id = $1 and target = $2 and attempt = $3
-		`, comment.ID, attempt.Target, input.Attempt, reply.ID); err != nil {
+		`, comment.ID, attempt.Target, resolvedAttempt, reply.ID); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

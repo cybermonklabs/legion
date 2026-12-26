@@ -241,6 +241,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261224170000_comments_direct_posts": {"comments": catalogOnlyColumn},
 		"20261224170016_comments_moved":        {"comments": catalogOnlyColumn},
 		"20261224170017_embeddings_moved":      {"embeddings": catalogOnlyColumn},
+		"20261224170020_mirror_functions":      {"comments": catalogOnlyColumn},
 	}
 	wantAboveAccessRead["20261224170000_comments_direct_posts"] = map[string][]string{
 		"broadcasts": {"ShareRowExclusiveLock"},
@@ -251,6 +252,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	}
 	wantAboveAccessRead["20261224170017_embeddings_moved"] = map[string][]string{
 		"embeddings": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
+	}
+	wantAboveAccessRead["20261224170020_mirror_functions"] = map[string][]string{
+		"comment_deliveries": {"AccessExclusiveLock"},
+		"comments":           {"AccessExclusiveLock", "ShareRowExclusiveLock"},
+		"message_deliveries": {"AccessExclusiveLock"},
+	}
+	wantAboveAccessRead["20261224170056_comment_deliveries_post_attempt_index"] = map[string][]string{
+		"comment_deliveries": {"ShareUpdateExclusiveLock"},
+	}
+	wantAboveAccessRead["20261224170102_message_deliveries_comment_witness_index"] = map[string][]string{
+		"message_deliveries": {"ShareUpdateExclusiveLock"},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

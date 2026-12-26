@@ -121,18 +121,19 @@ func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	insertReturningID(t, store, `
 		insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Read the spec')
 		returning id::text`)
-	insertReturningID(t, store, `
+	blockDirect := insertReturningID(t, store, `
 		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Read dispatch://CORE-1/spec#b-ship-it', 'session:s1')
 		returning id::text`)
 	const queue = "block_grammar_owed"
 	comment := owedSource{"comment", blockComment}
 	message, twin := owedSource{"message", blockMessage}, owedSource{"comment", blockMessage}
-	assertOwedIn(t, store, queue, comment, owedSource{"ask", blockAsk}, message, twin)
+	directTwin := owedSource{"comment", blockDirect}
+	assertOwedIn(t, store, queue, comment, owedSource{"ask", blockAsk}, message, twin, directTwin)
 
 	if _, err := store.Pool.Exec(ctx, `update comments set body = body || '#b-ship-it' where id = $1`, plainComment); err != nil {
 		t.Fatalf("edit comment: %v", err)
 	}
-	assertOwedIn(t, store, queue, comment, owedSource{"comment", plainComment}, owedSource{"ask", blockAsk}, message, twin)
+	assertOwedIn(t, store, queue, comment, owedSource{"comment", plainComment}, owedSource{"ask", blockAsk}, message, twin, directTwin)
 	if _, err := store.Pool.Exec(ctx, `delete from block_grammar_owed where kind = 'comment' and id = $1`, blockComment); err != nil {
 		t.Fatalf("drain comment: %v", err)
 	}
@@ -195,7 +196,7 @@ func TestTheBlockGrammarSeedOwesOlderText(t *testing.T) {
 	insertReturningID(t, store, `
 		insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Read the spec')
 		returning id::text`)
-	insertReturningID(t, store, `
+	blockDirect := insertReturningID(t, store, `
 		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Read dispatch://CORE-1/spec#b-ship-it', 'session:s1')
 		returning id::text`)
 
@@ -209,13 +210,12 @@ func TestTheBlockGrammarSeedOwesOlderText(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateAndCopy(t, store)
 
 	owed := assertOwedIn(t, store, "block_grammar_owed",
 		owedSource{"comment", blockComment}, owedSource{"comment", raced},
-		owedSource{"ask", blockAsk}, owedSource{"message", blockMessage}, owedSource{"comment", blockMessage})
+		owedSource{"ask", blockAsk}, owedSource{"message", blockMessage}, owedSource{"comment", blockMessage},
+		owedSource{"comment", blockDirect})
 	if at := owed[owedSource{"comment", raced}]; !at.Equal(past) {
 		t.Fatalf("the seed moved the raced comment's enqueued_at to %v, want %v kept", at, past)
 	}

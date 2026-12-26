@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -21,8 +22,16 @@ import (
 // Its caller marks it for the relay's own pool (keepIntentClaimsRenewed, store.OnRelayPool), where
 // the relay writes, so it takes no connection of the outbox's two and waits behind no request.
 func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID) error {
+	tx, err := o.deps.intentStore().Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := store.EnterPostAttemptWrite(ctx, tx, nil); err != nil {
+		return err
+	}
 	var mine bool
-	err := o.deps.intentStore().Pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		with hold as (
 			select exists (
 				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
@@ -41,17 +50,17 @@ func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID)
 			update comment_deliveries d
 			set claimed_at = (select at from stamp)
 			from due
-			where d.comment_id = due.post_id
-			  and d.target = due.target
-			  and d.attempt = due.attempt
+			where `+model.IntentAttemptSQL("due", "d")+`
 			  and d.state = 'pending'
 			  and d.claimed_at = due.claimed_at
-			returning due.id
+			returning d.comment_id, d.target, d.attempt, d.post_attempt, due.claimed_at as prior_claim
 		),
 		upd_intents as (
 			update delivery_intents i
 			set claimed_at = (select at from stamp)
-			where i.id in (select id from upd_comments)
+			from upd_comments renewed
+			where `+model.IntentAttemptSQL("i", "renewed")+`
+			  and i.claimed_at = renewed.prior_claim
 			  and i.state = 'pending'
 		)
 		select mine from hold
@@ -59,7 +68,7 @@ func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID)
 	if err != nil {
 		return fmt.Errorf("renew pending delivery intent claims: %w", err)
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 // keepIntentClaimsRenewed renews pending intent claims every intentClaimRenewEvery

@@ -117,7 +117,7 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 			}
 			settledCommentDeliveries(t, database, comment.ID)
 
-			strand(t, "leave attempt 3 owed", `
+			seedAttempts(t, database, "leave attempt 3 owed", `
 				insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, created_at)
 				values ($1, 'session:s1', 3, 'steer', 'pending', now() - interval '2 minutes', now() - interval '2 minutes')
 			`, comment.ID)

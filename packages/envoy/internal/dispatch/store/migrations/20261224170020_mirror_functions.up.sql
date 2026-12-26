@@ -41,9 +41,8 @@
 -- One echo. Each function writes the other side by the pair's key and only where a mapped column
 -- differs, an update whose `where` compares the columns `is distinct from`, and an insert where
 -- the twin is missing, so a mirrored write that changes nothing writes nothing and fires no other
--- trigger. Each function reads the row it mirrors again by its key rather than the trigger's
--- record, so the twin takes the row as it stands when the trigger fires, and the delete of a row
--- is the delete of its twin.
+-- trigger. Each function rereads its source by key rather than using the trigger's record.
+-- Attempt history survives mention changes and soft deletion; an absent source never deletes its twin.
 --
 -- Carrying whole. A base write to a message the copy has not reached, and a mirrored row that
 -- names a post the copy has not reached (in_reply_to, a delivery's reply, a history row), carries
@@ -51,24 +50,15 @@
 -- every pair), so no comment-side foreign key fails and the post's twin is whole; a message the
 -- transaction itself inserted (created_at, now()'s default, is the transaction's start) can have no
 -- side record written before it, so its carry reads no table that holds no index on the message.
+-- The carry gives each of the message's attempts its address, so a base update of an attempt of a
+-- message the copy has not reached passes the attempt's check with none.
 -- A comment that answers or replies in a moved thread is itself marked moved at its insert
 -- (comments_moved_mark), and the trigger of the first of its rows to fire carries it whole to the
 -- message side (mirror_carry_comment), whatever order its triggers fire in. A comment that starts a
 -- new conversation is unmarked, and no function writes a message side for it.
 --
--- The columns of a pair. A comment carried from a message takes reply_to as the head of its
--- thread and answers as its parent (mirror_thread_head), its owner session (direct_session_id)
--- from the head's target, or for a head to a role with no issue from the first session an attempt
--- reached (mirror_message_owner), and carried_role from a head with no issue whose target names no
--- session: role:<name>, or a target of another form, which the base never writes but its check
--- admits, so that no stored message is left uncarried (the comments check admits carried_role with
--- no owner); an answer, which the base stores with its parent's target, takes its head's owner and
--- carried_role. A mirrored
--- reply takes as its message target session:<direct_session_id> where it has no issue, and on an
--- issue its one mention of a session or a role, or none where it has several
--- (mirror_comment_target). The owner moves once, to the first session written onto an attempt of
--- the head, for the head and the answers under it, and each move is a comment_owner_moves row for
--- the graph census's comment pass (mirror_move_owner), since a trigger writes no graph node.
+-- A role's current holder or another target's earlier delivery cannot establish the original
+-- thread owner; only the head target's fixed original range or independent witness can do so.
 --
 -- The block columns the comment side alone has take the values the comment side's own index
 -- gives. A carried index's first change of a block or of the body's sum in a transaction bumps
@@ -97,13 +87,49 @@
 -- (pg_dump's set_config), and resolves no other name there. coalesce, nullif, greatest,
 -- substring(… from …) and position(… in …) are SQL forms, not functions, and take no schema.
 --
--- `create table comment_block_texts_owed`, whose foreign key names comments, takes SHARE ROW
--- EXCLUSIVE on comments for the moment of the catalog write; `create table mirror_carry_armed` and
--- `create function` take no lock on any table that stands. Half a second, shorter than
--- deadlock_timeout, makes this migration give up first with 55P03, having applied nothing, and the
--- runner tries it again within its retry budget (internal/pgmigrate/doc.go). The release before
--- this one calls none of these functions. Rolling back past it is an image rollback alone.
+-- Attempt identity is independent of delivery data: target-local comment numbers keep a unique
+-- post-wide alias, and message attempts keep an independent full-address witness. Frozen import
+-- metadata reserves both original numbering domains before any new address is chosen.
+-- Nullable delivery columns and constant comment defaults rewrite no row; NOT VALID checks scan
+-- no historical row. Their ALTER TABLE statements take ACCESS EXCLUSIVE on comments and both
+-- delivery tables. The metadata trigger and the block-text queue's foreign key also take SHARE
+-- ROW EXCLUSIVE on comments. Half-second waits bound these catalog changes behind serving reads.
+-- PATT uses (x'50415454'::int, hashtext(post::text)); these functions verify the caller's key and
+-- transaction-local entry state, never acquire it. Reservation/source evidence is a JSON object
+-- keyed by full post UUID, with target, post_attempt and comment_attempt members in each value.
+-- The existing arm activates validation. Delivery validators are installed before attachment by
+-- their trigger migrations. Rollback removes the additive storage after its index rollbacks.
 set local lock_timeout = '500ms';
+
+alter table public.comments
+  add column attempt_import_target text,
+  add column attempt_import_through integer not null default 0;
+alter table public.comment_deliveries add column post_attempt integer;
+alter table public.message_deliveries
+  add column comment_target text,
+  add column comment_attempt integer;
+
+alter table public.comments add constraint comments_attempt_import_through_check
+  check (attempt_import_through >= 0) not valid;
+alter table public.comment_deliveries add constraint comment_deliveries_post_attempt_check
+  check (post_attempt > 0) not valid;
+alter table public.message_deliveries add constraint message_deliveries_comment_attempt_check
+  check (comment_attempt > 0) not valid;
+alter table public.message_deliveries add constraint message_deliveries_comment_pair_check
+  check ((comment_target is null) = (comment_attempt is null)) not valid;
+
+create function public.validate_attempt_import_metadata() returns trigger language plpgsql as $$
+begin
+  if (new.attempt_import_target, new.attempt_import_through)
+     is distinct from (old.attempt_import_target, old.attempt_import_through) then
+    raise exception 'attempt import metadata is immutable' using errcode = '23514';
+  end if;
+  return new;
+end;
+$$;
+
+create trigger comments_attempt_import_metadata before update on public.comments
+  for each row execute function public.validate_attempt_import_metadata();
 
 create table comment_block_texts_owed (
   comment_id uuid not null references comments (id) on delete cascade,
@@ -118,6 +144,301 @@ create table mirror_carry_armed (
   armed boolean not null
 );
 insert into mirror_carry_armed (armed) values (false);
+
+create function public.require_post_attempt_lock(p_post uuid) returns void language plpgsql as $$
+declare
+  v_posts jsonb := coalesce(nullif(pg_catalog.current_setting('dispatch.post_attempt_posts', true), ''), '[]')::jsonb;
+begin
+  if pg_catalog.jsonb_typeof(v_posts) is distinct from 'array' then
+    raise exception 'post attempt entry requires a JSON array of canonical UUID strings' using errcode = '55000';
+  end if;
+  if not coalesce((select a.armed from public.mirror_carry_armed a), false)
+     or pg_catalog.current_setting('dispatch.post_attempt_active', true) is distinct from 'on'
+     or not (v_posts @> pg_catalog.jsonb_build_array(p_post::text))
+     or exists (
+       select from pg_catalog.jsonb_array_elements(v_posts) as posts(value)
+       where pg_catalog.jsonb_typeof(posts.value) <> 'string'
+          or (posts.value #>> '{}') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+     )
+     or not exists (
+       select from pg_catalog.pg_locks l
+       where l.pid = pg_catalog.pg_backend_pid() and l.locktype = 'advisory'
+         and l.database = (select d.oid from pg_catalog.pg_database d where d.datname = pg_catalog.current_database())
+         and l.classid = x'50415454'::int::oid
+         and l.objid = (pg_catalog.hashtext(p_post::text)::bigint & 4294967295)::oid
+         and l.objsubid = 2 and l.mode = 'ExclusiveLock' and l.granted
+     ) then
+    raise exception 'post attempt allocation requires active entry and the caller''s PATT key for %', p_post
+      using errcode = '55000';
+  end if;
+end;
+$$;
+
+create function public.reserve_post_attempt(p_post uuid, p_target text)
+returns table(post_attempt integer, comment_attempt integer) language plpgsql as $$
+declare
+  v_original text;
+  v_through integer;
+  v_k integer;
+  v_n integer;
+  v_map jsonb := coalesce(nullif(pg_catalog.current_setting('dispatch.post_attempt_reservations', true), ''), '{}')::jsonb;
+  v_pair jsonb := v_map->p_post::text;
+begin
+  perform public.require_post_attempt_lock(p_post);
+  if p_target is null then
+    raise exception 'a post attempt requires a literal target' using errcode = '23514';
+  end if;
+  select c.attempt_import_target, c.attempt_import_through into v_original, v_through
+    from public.comments c where c.id = p_post;
+  if not found then
+    raise exception 'post % has no comment', p_post using errcode = 'P0002';
+  end if;
+  if v_pair is not null and not exists (
+    select from public.comment_deliveries d where d.comment_id = p_post
+      and d.target = v_pair->>'target' and d.attempt = (v_pair->>'comment_attempt')::integer
+      and d.post_attempt = (v_pair->>'post_attempt')::integer
+  ) then
+    raise exception 'post % has an uninserted attempt reservation', p_post using errcode = '55000';
+  end if;
+  select greatest(v_through::bigint, coalesce(pg_catalog.max(d.post_attempt), 0)::bigint) + 1 into v_k
+    from public.comment_deliveries d where d.comment_id = p_post;
+  select greatest(case when p_target = v_original then v_through::bigint else 0 end,
+                  coalesce(pg_catalog.max(d.attempt), 0)::bigint) + 1 into v_n
+    from public.comment_deliveries d where d.comment_id = p_post and d.target = p_target;
+  perform pg_catalog.set_config('dispatch.post_attempt_reservations',
+    (v_map || pg_catalog.jsonb_build_object(p_post::text,
+      pg_catalog.jsonb_build_object('target', p_target, 'post_attempt', v_k, 'comment_attempt', v_n)))::text, true);
+  return query select v_k, v_n;
+end;
+$$;
+
+create function public.assign_comment_attempt_alias(p_post uuid, p_target text, p_comment_attempt integer)
+returns integer language plpgsql as $$
+declare
+  v_original text;
+  v_through integer;
+  v_k integer;
+  v_map jsonb := coalesce(nullif(pg_catalog.current_setting('dispatch.post_attempt_reservations', true), ''), '{}')::jsonb;
+  v_pair jsonb := v_map->p_post::text;
+begin
+  perform public.require_post_attempt_lock(p_post);
+  select d.post_attempt into v_k from public.comment_deliveries d
+    where d.comment_id = p_post and d.target = p_target and d.attempt = p_comment_attempt;
+  if not found then
+    raise exception 'comment address (%,%,%) is absent', p_post, p_target, p_comment_attempt using errcode = 'P0002';
+  end if;
+  if v_k is not null then
+    return v_k;
+  end if;
+  select c.attempt_import_target, c.attempt_import_through into v_original, v_through
+    from public.comments c where c.id = p_post;
+  if p_target = v_original and p_comment_attempt <= v_through then
+    raise exception 'an original attempt requires its fixed import pair' using errcode = '23514';
+  end if;
+  if v_pair is not null and not exists (
+    select from public.comment_deliveries d where d.comment_id = p_post
+      and d.target = v_pair->>'target' and d.attempt = (v_pair->>'comment_attempt')::integer
+      and d.post_attempt = (v_pair->>'post_attempt')::integer
+  ) then
+    raise exception 'post % has an uninserted attempt reservation', p_post using errcode = '55000';
+  end if;
+  select greatest(v_through::bigint, coalesce(pg_catalog.max(d.post_attempt), 0)::bigint) + 1 into v_k
+    from public.comment_deliveries d where d.comment_id = p_post;
+  perform pg_catalog.set_config('dispatch.post_attempt_reservations',
+    (v_map || pg_catalog.jsonb_build_object(p_post::text,
+      pg_catalog.jsonb_build_object('target', p_target, 'post_attempt', v_k, 'comment_attempt', p_comment_attempt)))::text, true);
+  update public.comment_deliveries d set post_attempt = v_k
+    where d.comment_id = p_post and d.target = p_target and d.attempt = p_comment_attempt;
+  perform pg_catalog.set_config('dispatch.post_attempt_reservations',
+    (coalesce(nullif(pg_catalog.current_setting('dispatch.post_attempt_reservations', true), ''), '{}')::jsonb - p_post::text)::text, true);
+  return v_k;
+end;
+$$;
+
+create function public.validate_comment_attempt_pair() returns trigger language plpgsql as $$
+declare
+  v_original text;
+  v_through integer;
+  v_map jsonb;
+  v_pair jsonb;
+  v_source jsonb;
+begin
+  if not coalesce((select a.armed from public.mirror_carry_armed a), false) then
+    return new;
+  end if;
+  if tg_op = 'UPDATE' then
+    if (new.comment_id, new.target, new.attempt) is distinct from (old.comment_id, old.target, old.attempt)
+       or (old.post_attempt is not null and new.post_attempt is distinct from old.post_attempt) then
+      raise exception 'an assigned comment attempt address is immutable' using errcode = '23514';
+    end if;
+    if old.post_attempt is not null then
+      return new;
+    end if;
+  end if;
+  select c.attempt_import_target, c.attempt_import_through into v_original, v_through
+    from public.comments c where c.id = new.comment_id;
+  if not found then
+    raise exception 'post % has no comment', new.comment_id using errcode = 'P0002';
+  end if;
+  if tg_op = 'UPDATE' and new.target = v_original and new.attempt > 0 and new.attempt <= v_through then
+    if new.post_attempt is not null and new.post_attempt <> new.attempt then
+      raise exception 'an original comment attempt keeps k=n' using errcode = '23514';
+    end if;
+    new.post_attempt := new.attempt;
+    return new;
+  end if;
+  if tg_op = 'UPDATE' and new.post_attempt is null then
+    return new;
+  end if;
+  v_map := coalesce(nullif(pg_catalog.current_setting('dispatch.post_attempt_reservations', true), ''), '{}')::jsonb;
+  v_pair := v_map->new.comment_id::text;
+  v_source := coalesce(nullif(pg_catalog.current_setting('dispatch.post_attempt_sources', true), ''), '{}')::jsonb->new.comment_id::text;
+  if new.post_attempt is not null and v_source = pg_catalog.jsonb_build_object(
+    'target', new.target, 'post_attempt', new.post_attempt, 'comment_attempt', new.attempt) then
+    if v_pair = v_source then
+      perform pg_catalog.set_config('dispatch.post_attempt_reservations', (v_map - new.comment_id::text)::text, true);
+    end if;
+    return new;
+  end if;
+  if new.target = v_original and new.attempt <= v_through then
+    raise exception 'an original insertion requires its verified source pair' using errcode = '23514';
+  end if;
+  if v_pair is null or (v_pair->>'target', (v_pair->>'comment_attempt')::integer)
+      is distinct from (new.target, new.attempt)
+     or (new.post_attempt is not null and new.post_attempt <> (v_pair->>'post_attempt')::integer) then
+    raise exception 'a comment insertion requires its exact reserved pair' using errcode = '23514';
+  end if;
+  perform public.require_post_attempt_lock(new.comment_id);
+  new.post_attempt := (v_pair->>'post_attempt')::integer;
+  perform pg_catalog.set_config('dispatch.post_attempt_reservations', (v_map - new.comment_id::text)::text, true);
+  return new;
+end;
+$$;
+
+create function public.validate_message_attempt_pair() returns trigger language plpgsql as $$
+declare
+  v_original text;
+  v_through integer;
+  v_pair jsonb;
+begin
+  if not coalesce((select a.armed from public.mirror_carry_armed a), false) then
+    return new;
+  end if;
+  if tg_op = 'UPDATE' then
+    if (new.message_id, new.attempt) is distinct from (old.message_id, old.attempt)
+       or (old.comment_target is not null and
+           (new.comment_target, new.comment_attempt) is distinct from (old.comment_target, old.comment_attempt)) then
+      raise exception 'a message attempt address and witness are immutable' using errcode = '23514';
+    end if;
+    if old.comment_target is not null then
+      return new;
+    end if;
+  end if;
+  select c.attempt_import_target, c.attempt_import_through into v_original, v_through
+    from public.comments c where c.id = new.message_id;
+  if not found then
+    if tg_op = 'UPDATE' and new.comment_target is null and new.comment_attempt is null then
+      return new;
+    end if;
+    raise exception 'post % has no comment', new.message_id using errcode = 'P0002';
+  end if;
+  if tg_op = 'UPDATE' and v_original is not null and new.attempt > 0 and new.attempt <= v_through then
+    if (new.comment_target is not null or new.comment_attempt is not null)
+       and (new.comment_target, new.comment_attempt) is distinct from (v_original, new.attempt) then
+      raise exception 'an original message attempt keeps its frozen target and k=n' using errcode = '23514';
+    end if;
+    new.comment_target := v_original;
+    new.comment_attempt := new.attempt;
+    return new;
+  end if;
+  if new.comment_target is null or new.comment_attempt is null then
+    raise exception 'a message attempt requires its full comment witness' using errcode = '23514';
+  end if;
+  if exists (
+    select from public.comment_deliveries d where d.comment_id = new.message_id and d.post_attempt = new.attempt
+      and d.target = new.comment_target and d.attempt = new.comment_attempt
+  ) then
+    return new;
+  end if;
+  v_pair := coalesce(nullif(pg_catalog.current_setting('dispatch.post_attempt_reservations', true), ''), '{}')::jsonb->new.message_id::text;
+  if v_pair is distinct from pg_catalog.jsonb_build_object(
+      'target', new.comment_target, 'post_attempt', new.attempt, 'comment_attempt', new.comment_attempt) then
+    raise exception 'a message attempt requires its exact reservation or assigned comment source' using errcode = '23514';
+  end if;
+  perform public.require_post_attempt_lock(new.message_id);
+  return new;
+end;
+$$;
+
+create function public.import_post_attempt(p_post uuid, p_legacy_attempt integer)
+returns table(target text, comment_attempt integer) language plpgsql as $$
+declare
+  v_original text;
+  v_through integer;
+  v_alias integer;
+  v_sources jsonb;
+  v_saved text;
+  d public.message_deliveries%rowtype;
+begin
+  if not coalesce((select a.armed from public.mirror_carry_armed a), false) then
+    raise exception 'original import requires active capability' using errcode = '55000';
+  end if;
+  select c.attempt_import_target, c.attempt_import_through into v_original, v_through
+    from public.comments c where c.id = p_post;
+  if not found or v_original is null or p_legacy_attempt is null
+     or p_legacy_attempt <= 0 or p_legacy_attempt > v_through then
+    raise exception 'attempt is outside the frozen original range' using errcode = '23514';
+  end if;
+  select m.* into d from public.message_deliveries m
+    where m.message_id = p_post and m.attempt = p_legacy_attempt for update;
+  if not found then
+    raise exception 'original message address (%,%) is absent', p_post, p_legacy_attempt using errcode = 'P0002';
+  end if;
+  if (d.comment_target is not null or d.comment_attempt is not null)
+     and (d.comment_target, d.comment_attempt) is distinct from (v_original, p_legacy_attempt) then
+    raise exception 'the original message witness conflicts with its frozen pair' using errcode = '23514';
+  end if;
+  select c.post_attempt into v_alias from public.comment_deliveries c
+    where c.comment_id = p_post and c.target = v_original and c.attempt = p_legacy_attempt;
+  if (v_alias is not null and v_alias <> p_legacy_attempt) or exists (
+    select from public.comment_deliveries c where c.comment_id = p_post and c.post_attempt = p_legacy_attempt
+      and (c.target, c.attempt) is distinct from (v_original, p_legacy_attempt)
+  ) then
+    raise exception 'the original comment alias conflicts with its frozen pair' using errcode = '23514';
+  end if;
+  if pg_catalog.current_setting('dispatch.mirroring', true) is distinct from 'on' then
+    v_saved := public.mirror_enter();
+  end if;
+  perform public.mirror_carry_message(d.reply_id);
+  v_sources := coalesce(nullif(pg_catalog.current_setting('dispatch.post_attempt_sources', true), ''), '{}')::jsonb;
+  perform pg_catalog.set_config('dispatch.post_attempt_sources',
+    (v_sources || pg_catalog.jsonb_build_object(p_post::text,
+      pg_catalog.jsonb_build_object('target', v_original, 'post_attempt', p_legacy_attempt, 'comment_attempt', p_legacy_attempt)))::text, true);
+  insert into public.comment_deliveries as existing (
+    comment_id, target, attempt, post_attempt, delivery, session_id, envelope_id, state, error, reply_id,
+    created_at, claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency, connected_only,
+    withdrawn_at, command_outcome, command_outcome_at, queues_unknown_session)
+  values (
+    p_post, v_original, p_legacy_attempt, p_legacy_attempt, d.delivery, nullif(d.session_id, ''), d.envelope_id,
+    d.state, d.error, d.reply_id, d.created_at, d.claimed_at, d.duplicate, d.requested_by, d.accepted_at,
+    d.accepted_as, d.urgency, d.connected_only, d.withdrawn_at, d.command_outcome, d.command_outcome_at, true)
+  on conflict on constraint comment_deliveries_pkey do update set post_attempt = excluded.post_attempt
+    where existing.post_attempt is null;
+  perform pg_catalog.set_config('dispatch.post_attempt_sources', v_sources::text, true);
+  if not exists (
+    select from public.comment_deliveries c where c.comment_id = p_post and c.target = v_original
+      and c.attempt = p_legacy_attempt and c.post_attempt = p_legacy_attempt
+  ) then
+    raise exception 'the original comment alias conflicts with its frozen pair' using errcode = '23514';
+  end if;
+  update public.message_deliveries m set comment_target = v_original, comment_attempt = p_legacy_attempt
+    where m.message_id = p_post and m.attempt = p_legacy_attempt and m.comment_target is null;
+  if v_saved is not null then
+    perform public.mirror_leave(v_saved);
+  end if;
+  return query select v_original, p_legacy_attempt;
+end;
+$$;
 
 -- Volatile, so its second read takes a snapshot of its own, after the key.
 create function mirror_armed() returns boolean language plpgsql as $$
@@ -164,11 +485,17 @@ $$;
 create function mirror_message_owner(p_head uuid) returns text language sql stable as $$
   select case
     when h.issue_key is not null then null
-    when h.target like 'session:%' then substring(h.target from 9)
-    when h.target like 'role:%' then (select d.session_id from public.message_deliveries d
-          where d.message_id = h.id and d.session_id <> '' order by d.attempt limit 1)
+    when coalesce(c.attempt_import_target, h.target) like 'session:%'
+      then substring(coalesce(c.attempt_import_target, h.target) from 9)
+    when coalesce(c.attempt_import_target, h.target) like 'role:%' then (
+      select d.session_id from public.message_deliveries d
+      where d.message_id = h.id and d.session_id <> ''
+        and (d.comment_target = coalesce(c.attempt_import_target, h.target)
+          or (d.comment_target is null and d.comment_attempt is null
+            and (c.id is null or (c.attempt_import_target is not null and d.attempt <= c.attempt_import_through))))
+      order by d.attempt limit 1)
   end
-  from public.messages h where h.id = p_head
+  from public.messages h left join public.comments c on c.id = h.id where h.id = p_head
 $$;
 
 create function mirror_message_carried_role(p_head uuid) returns text language sql stable as $$
@@ -318,7 +645,8 @@ begin
     return;
   end if;
   perform public.mirror_comment_to_message(p_comment);
-  for r in select target, attempt from public.comment_deliveries where comment_id = p_comment order by attempt loop
+  for r in select target, attempt from public.comment_deliveries where comment_id = p_comment
+           order by post_attempt nulls last, target, attempt loop
     perform public.mirror_comment_delivery_to_message(p_comment, r.target, r.attempt);
   end loop;
   for r in select block_id from public.comment_blocks where comment_id = p_comment loop
@@ -371,46 +699,41 @@ begin
   v_head := public.mirror_thread_head(p_message);
   v_owner := public.mirror_message_owner(v_head);
   v_role := public.mirror_message_carried_role(v_head);
-  -- A reply names its parent's block by node id, and the parent's comment holds that block as
-  -- comment/<id>#<block> (mirror_message_block_to_comment).
   m.replies_to_block := pg_catalog.regexp_replace(m.replies_to_block, '^message/', 'comment/');
   select * into c from public.comments where id = p_message;
   if not found then
     insert into public.comments (id, issue_key, author, body, created_at, answers, reply_to, direct_session_id, carried_role,
                                  broadcast_id, broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by,
-                                 replies_to_quote, replies_to_occurrence, moved)
-    values (m.id, m.issue_key, m.author, m.body, m.created_at, m.in_reply_to, nullif(v_head, m.id), v_owner, v_role,
-            m.broadcast_id, m.broadcast_position, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by,
-            m.replies_to_quote, m.replies_to_occurrence, true)
+                                 replies_to_quote, replies_to_occurrence, moved, attempt_import_target, attempt_import_through)
+    select m.id, m.issue_key, m.author, m.body, m.created_at, m.in_reply_to, nullif(v_head, m.id), v_owner, v_role,
+           m.broadcast_id, m.broadcast_position, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by,
+           m.replies_to_quote, m.replies_to_occurrence, true, original.target,
+           coalesce((select pg_catalog.max(d.attempt) from public.message_deliveries d where d.message_id = original.id), 0)
+    from public.messages original where original.id = m.id
     on conflict (id) do nothing;
-  else
-    if c.direct_session_id is null and v_owner is not null and v_role is not null then
-      perform public.mirror_move_owner(v_head, v_owner);
-      c.direct_session_id := v_owner;
-    end if;
-    v_answers := case when c.answers is null and m.in_reply_to is not distinct from c.reply_to then null else m.in_reply_to end;
-    -- A post on an issue has no owner session (comments_one_owner_or_session), so a message moved
-    -- back onto an issue takes its comment off the session it kept while it had none.
-    v_session := case when m.issue_key is null then coalesce(c.direct_session_id, v_owner) end;
-    update public.comments set
-      issue_key = m.issue_key, author = m.author, body = m.body, created_at = m.created_at, answers = v_answers,
-      reply_to = nullif(v_head, m.id), direct_session_id = v_session, carried_role = v_role,
-      broadcast_id = m.broadcast_id, broadcast_position = m.broadcast_position, replies_to_block = m.replies_to_block,
-      edited_at = m.edited_at, deleted_at = m.deleted_at, deleted_by = m.deleted_by,
-      replies_to_quote = m.replies_to_quote, replies_to_occurrence = m.replies_to_occurrence
-    where id = p_message
-      and (issue_key, author, body, created_at, answers, reply_to, direct_session_id, carried_role, broadcast_id,
-           broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by, replies_to_quote, replies_to_occurrence)
-      is distinct from
-          (m.issue_key, m.author, m.body, m.created_at, v_answers, nullif(v_head, m.id), v_session,
-           v_role, m.broadcast_id, m.broadcast_position, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by,
-           m.replies_to_quote, m.replies_to_occurrence);
-    -- search_items_comment_owner (20261224170015) drops the drain's write of a comment with no
-    -- issue and no document, but leaves the row it already holds, so a message moved off its issue
-    -- takes its comment's row out here.
-    if c.issue_key is not null and m.issue_key is null then
-      delete from public.search_items where kind = 'comment' and id = p_message::text;
-    end if;
+    select * into c from public.comments where id = p_message;
+  end if;
+  if c.direct_session_id is null and v_owner is not null and v_role is not null then
+    perform public.mirror_move_owner(v_head, v_owner);
+    c.direct_session_id := v_owner;
+  end if;
+  v_answers := case when c.answers is null and m.in_reply_to is not distinct from c.reply_to then null else m.in_reply_to end;
+  v_session := case when m.issue_key is null then coalesce(c.direct_session_id, v_owner) end;
+  update public.comments set
+    issue_key = m.issue_key, author = m.author, body = m.body, created_at = m.created_at, answers = v_answers,
+    reply_to = nullif(v_head, m.id), direct_session_id = v_session, carried_role = v_role,
+    broadcast_id = m.broadcast_id, broadcast_position = m.broadcast_position, replies_to_block = m.replies_to_block,
+    edited_at = m.edited_at, deleted_at = m.deleted_at, deleted_by = m.deleted_by,
+    replies_to_quote = m.replies_to_quote, replies_to_occurrence = m.replies_to_occurrence
+  where id = p_message
+    and (issue_key, author, body, created_at, answers, reply_to, direct_session_id, carried_role, broadcast_id,
+         broadcast_position, replies_to_block, edited_at, deleted_at, deleted_by, replies_to_quote, replies_to_occurrence)
+    is distinct from
+        (m.issue_key, m.author, m.body, m.created_at, v_answers, nullif(v_head, m.id), v_session,
+         v_role, m.broadcast_id, m.broadcast_position, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by,
+         m.replies_to_quote, m.replies_to_occurrence);
+  if c.issue_key is not null and m.issue_key is null then
+    delete from public.search_items where kind = 'comment' and id = p_message::text;
   end if;
   if m.deleted_at is not null then
     update public.comment_block_texts set text = null where comment_id = p_message and text is not null;
@@ -464,9 +787,15 @@ declare
   v_target text;
   v_delivery text;
 begin
-  select m.target, (select d.delivery from public.message_deliveries d where d.message_id = m.id order by d.attempt limit 1)
+  select m.target, (
+    select d.delivery from public.message_deliveries d
+    where d.message_id = m.id
+      and (d.comment_target = m.target
+        or (d.comment_target is null and d.comment_attempt is null
+          and c.attempt_import_target = m.target and d.attempt <= c.attempt_import_through))
+    order by d.attempt limit 1)
   into v_target, v_delivery
-  from public.messages m where m.id = p_message;
+  from public.messages m join public.comments c on c.id = m.id where m.id = p_message;
   if v_target is null or v_delivery is null then
     return;
   end if;
@@ -484,7 +813,6 @@ create function mirror_comment_mentions_to_message(p_comment uuid) returns void 
 declare
   c public.comments%rowtype;
   v_target text;
-  r record;
 begin
   select * into c from public.comments where id = p_comment;
   if not found or not c.moved or c.issue_key is null then
@@ -497,13 +825,6 @@ begin
   perform public.mirror_carry_comment(p_comment);
   v_target := public.mirror_comment_target(p_comment);
   update public.messages set target = v_target where id = p_comment and target is distinct from v_target;
-  if not found then
-    return;
-  end if;
-  delete from public.message_deliveries where message_id = p_comment;
-  for r in select attempt from public.comment_deliveries where comment_id = p_comment and target = v_target order by attempt loop
-    perform public.mirror_comment_delivery_to_message(p_comment, v_target, r.attempt);
-  end loop;
 end;
 $$;
 
@@ -513,49 +834,73 @@ declare
   m public.messages%rowtype;
   v_head uuid;
   v_owner text;
+  v_sources text;
 begin
   if not public.mirror_armed() then
     return;
   end if;
-  perform public.mirror_carry_message(p_message);
-  select * into m from public.messages where id = p_message;
   select * into d from public.message_deliveries where message_id = p_message and attempt = p_attempt;
   if not found then
-    delete from public.comment_deliveries where comment_id = p_message and target = m.target and attempt = p_attempt;
     return;
   end if;
-  if m.target is null then
+  perform public.mirror_carry_message(p_message);
+  select * into d from public.message_deliveries where message_id = p_message and attempt = p_attempt;
+  if not found then
     return;
+  end if;
+  if d.comment_target is null or d.comment_attempt is null then
+    perform public.import_post_attempt(p_message, p_attempt);
+    select * into d from public.message_deliveries where message_id = p_message and attempt = p_attempt;
+    if not found then
+      return;
+    end if;
+  end if;
+  if exists (
+    select from public.comment_deliveries c where c.comment_id = p_message
+      and ((c.target = d.comment_target and c.attempt = d.comment_attempt
+            and c.post_attempt is not null and c.post_attempt <> d.attempt)
+        or (c.post_attempt = d.attempt and (c.target, c.attempt) is distinct from (d.comment_target, d.comment_attempt)))
+  ) then
+    raise exception 'message witness conflicts with its comment alias' using errcode = '23514';
   end if;
   perform public.mirror_carry_message(d.reply_id);
-  update public.comment_deliveries set
-    delivery = d.delivery, session_id = nullif(d.session_id, ''), envelope_id = d.envelope_id, state = d.state,
-    error = d.error, reply_id = d.reply_id, created_at = d.created_at, claimed_at = d.claimed_at, duplicate = d.duplicate,
-    requested_by = d.requested_by, accepted_at = d.accepted_at, accepted_as = d.accepted_as, urgency = d.urgency,
-    connected_only = d.connected_only, withdrawn_at = d.withdrawn_at, command_outcome = d.command_outcome,
-    command_outcome_at = d.command_outcome_at
-  where comment_id = p_message and target = m.target and attempt = p_attempt
-    and (delivery, session_id, envelope_id, state, error, reply_id, created_at, claimed_at, duplicate, requested_by,
-         accepted_at, accepted_as, urgency, connected_only, withdrawn_at, command_outcome, command_outcome_at)
+  v_sources := coalesce(pg_catalog.current_setting('dispatch.post_attempt_sources', true), '');
+  perform pg_catalog.set_config('dispatch.post_attempt_sources',
+    (coalesce(nullif(v_sources, ''), '{}')::jsonb || pg_catalog.jsonb_build_object(p_message::text,
+      pg_catalog.jsonb_build_object('target', d.comment_target, 'post_attempt', d.attempt,
+        'comment_attempt', d.comment_attempt)))::text, true);
+  insert into public.comment_deliveries as c (
+    comment_id, target, attempt, post_attempt, delivery, session_id, envelope_id, state, error, reply_id,
+    created_at, claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency, connected_only,
+    withdrawn_at, command_outcome, command_outcome_at, queues_unknown_session)
+  values (
+    p_message, d.comment_target, d.comment_attempt, d.attempt, d.delivery, nullif(d.session_id, ''), d.envelope_id,
+    d.state, d.error, d.reply_id, d.created_at, d.claimed_at, d.duplicate, d.requested_by, d.accepted_at,
+    d.accepted_as, d.urgency, d.connected_only, d.withdrawn_at, d.command_outcome, d.command_outcome_at, true)
+  on conflict (comment_id, target, attempt) do update set
+    post_attempt = excluded.post_attempt, delivery = excluded.delivery, session_id = excluded.session_id,
+    envelope_id = excluded.envelope_id, state = excluded.state, error = excluded.error, reply_id = excluded.reply_id,
+    created_at = excluded.created_at, claimed_at = excluded.claimed_at, duplicate = excluded.duplicate,
+    requested_by = excluded.requested_by, accepted_at = excluded.accepted_at, accepted_as = excluded.accepted_as,
+    urgency = excluded.urgency, connected_only = excluded.connected_only, withdrawn_at = excluded.withdrawn_at,
+    command_outcome = excluded.command_outcome, command_outcome_at = excluded.command_outcome_at
+  where (c.post_attempt, c.delivery, c.session_id, c.envelope_id, c.state, c.error, c.reply_id, c.created_at,
+         c.claimed_at, c.duplicate, c.requested_by, c.accepted_at, c.accepted_as, c.urgency, c.connected_only,
+         c.withdrawn_at, c.command_outcome, c.command_outcome_at)
     is distinct from
-        (d.delivery, nullif(d.session_id, ''), d.envelope_id, d.state, d.error, d.reply_id, d.created_at, d.claimed_at,
-         d.duplicate, d.requested_by, d.accepted_at, d.accepted_as, d.urgency, d.connected_only, d.withdrawn_at,
-         d.command_outcome, d.command_outcome_at);
-  if not found then
-    insert into public.comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, reply_id,
-                                           created_at, claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency,
-                                           connected_only, withdrawn_at, command_outcome, command_outcome_at,
-                                           queues_unknown_session)
-    values (p_message, m.target, p_attempt, d.delivery, nullif(d.session_id, ''), d.envelope_id, d.state, d.error, d.reply_id,
-            d.created_at, d.claimed_at, d.duplicate, d.requested_by, d.accepted_at, d.accepted_as, d.urgency,
-            d.connected_only, d.withdrawn_at, d.command_outcome, d.command_outcome_at, true)
-    on conflict (comment_id, target, attempt) do nothing;
-  end if;
+        (excluded.post_attempt, excluded.delivery, excluded.session_id, excluded.envelope_id, excluded.state,
+         excluded.error, excluded.reply_id, excluded.created_at, excluded.claimed_at, excluded.duplicate,
+         excluded.requested_by, excluded.accepted_at, excluded.accepted_as, excluded.urgency, excluded.connected_only,
+         excluded.withdrawn_at, excluded.command_outcome, excluded.command_outcome_at);
+  perform pg_catalog.set_config('dispatch.post_attempt_sources', v_sources, true);
   if d.accepted_at is not null then
     insert into public.comment_acceptances (comment_id) values (p_message) on conflict (comment_id) do nothing;
   end if;
   perform public.mirror_message_mention(p_message);
-  if m.issue_key is null and m.target like 'role:%' and d.session_id <> '' then
+  select * into m from public.messages where id = p_message;
+  if m.issue_key is null
+     and coalesce((select c.attempt_import_target from public.comments c where c.id = p_message), m.target) like 'role:%'
+     and d.session_id <> '' then
     v_head := public.mirror_thread_head(p_message);
     v_owner := public.mirror_message_owner(v_head);
     if v_owner is not null then
@@ -567,49 +912,61 @@ $$;
 
 create function mirror_comment_delivery_to_message(p_comment uuid, p_target text, p_attempt integer) returns void language plpgsql as $$
 declare
+  c public.comments%rowtype;
   d public.comment_deliveries%rowtype;
-  v_moved boolean;
   v_reply uuid;
 begin
-  select moved into v_moved from public.comments where id = p_comment;
-  if v_moved is false then
-    return;
-  end if;
-  perform public.mirror_carry_comment(p_comment);
-  if not exists (select from public.messages where id = p_comment and target = p_target) then
+  select * into c from public.comments where id = p_comment;
+  if not found or not c.moved then
     return;
   end if;
   select * into d from public.comment_deliveries where comment_id = p_comment and target = p_target and attempt = p_attempt;
   if not found then
-    delete from public.message_deliveries where message_id = p_comment and attempt = p_attempt;
     return;
+  end if;
+  if d.post_attempt is null then
+    if c.attempt_import_target is distinct from d.target or d.attempt <= 0 or d.attempt > c.attempt_import_through then
+      raise exception 'a moved attempt requires its assigned legacy alias' using errcode = '23514';
+    end if;
+    perform public.import_post_attempt(p_comment, p_attempt);
+    select * into d from public.comment_deliveries where comment_id = p_comment and target = p_target and attempt = p_attempt;
+  end if;
+  perform public.mirror_carry_comment(p_comment);
+  if exists (
+    select from public.message_deliveries m where m.message_id = p_comment and m.attempt = d.post_attempt
+      and m.comment_target is not null
+      and (m.comment_target, m.comment_attempt) is distinct from (d.target, d.attempt)
+  ) then
+    raise exception 'comment alias conflicts with its message witness' using errcode = '23514';
   end if;
   perform public.mirror_carry_comment(d.reply_id);
   if exists (select from public.messages where id = d.reply_id) then
     v_reply := d.reply_id;
   end if;
-  update public.message_deliveries set
-    delivery = d.delivery, session_id = coalesce(d.session_id, ''), envelope_id = d.envelope_id, state = d.state,
-    error = d.error, reply_id = v_reply, created_at = d.created_at, claimed_at = d.claimed_at, duplicate = d.duplicate,
-    requested_by = d.requested_by, accepted_at = d.accepted_at, accepted_as = d.accepted_as, urgency = d.urgency,
-    connected_only = d.connected_only, withdrawn_at = d.withdrawn_at, command_outcome = d.command_outcome,
-    command_outcome_at = d.command_outcome_at
-  where message_id = p_comment and attempt = p_attempt
-    and (delivery, session_id, envelope_id, state, error, reply_id, created_at, claimed_at, duplicate, requested_by,
-         accepted_at, accepted_as, urgency, connected_only, withdrawn_at, command_outcome, command_outcome_at)
+  insert into public.message_deliveries as m (
+    message_id, attempt, comment_target, comment_attempt, delivery, session_id, envelope_id, state, error, reply_id,
+    created_at, claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency, connected_only,
+    withdrawn_at, command_outcome, command_outcome_at)
+  values (
+    p_comment, d.post_attempt, d.target, d.attempt, d.delivery, coalesce(d.session_id, ''), d.envelope_id, d.state,
+    d.error, v_reply, d.created_at, d.claimed_at, d.duplicate, d.requested_by, d.accepted_at, d.accepted_as,
+    d.urgency, d.connected_only, d.withdrawn_at, d.command_outcome, d.command_outcome_at)
+  on conflict (message_id, attempt) do update set
+    comment_target = excluded.comment_target, comment_attempt = excluded.comment_attempt,
+    delivery = excluded.delivery, session_id = excluded.session_id, envelope_id = excluded.envelope_id,
+    state = excluded.state, error = excluded.error, reply_id = excluded.reply_id, created_at = excluded.created_at,
+    claimed_at = excluded.claimed_at, duplicate = excluded.duplicate, requested_by = excluded.requested_by,
+    accepted_at = excluded.accepted_at, accepted_as = excluded.accepted_as, urgency = excluded.urgency,
+    connected_only = excluded.connected_only, withdrawn_at = excluded.withdrawn_at,
+    command_outcome = excluded.command_outcome, command_outcome_at = excluded.command_outcome_at
+  where (m.comment_target, m.comment_attempt, m.delivery, m.session_id, m.envelope_id, m.state, m.error, m.reply_id,
+         m.created_at, m.claimed_at, m.duplicate, m.requested_by, m.accepted_at, m.accepted_as, m.urgency,
+         m.connected_only, m.withdrawn_at, m.command_outcome, m.command_outcome_at)
     is distinct from
-        (d.delivery, coalesce(d.session_id, ''), d.envelope_id, d.state, d.error, v_reply, d.created_at, d.claimed_at,
-         d.duplicate, d.requested_by, d.accepted_at, d.accepted_as, d.urgency, d.connected_only, d.withdrawn_at,
-         d.command_outcome, d.command_outcome_at);
-  if not found then
-    insert into public.message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, error, reply_id,
-                                           created_at, claimed_at, duplicate, requested_by, accepted_at, accepted_as, urgency,
-                                           connected_only, withdrawn_at, command_outcome, command_outcome_at)
-    values (p_comment, p_attempt, d.delivery, coalesce(d.session_id, ''), d.envelope_id, d.state, d.error, v_reply,
-            d.created_at, d.claimed_at, d.duplicate, d.requested_by, d.accepted_at, d.accepted_as, d.urgency,
-            d.connected_only, d.withdrawn_at, d.command_outcome, d.command_outcome_at)
-    on conflict (message_id, attempt) do nothing;
-  end if;
+        (excluded.comment_target, excluded.comment_attempt, excluded.delivery, excluded.session_id, excluded.envelope_id,
+         excluded.state, excluded.error, excluded.reply_id, excluded.created_at, excluded.claimed_at, excluded.duplicate,
+         excluded.requested_by, excluded.accepted_at, excluded.accepted_as, excluded.urgency, excluded.connected_only,
+         excluded.withdrawn_at, excluded.command_outcome, excluded.command_outcome_at);
 end;
 $$;
 
@@ -1359,3 +1716,5 @@ begin
   return null;
 end;
 $$;
+
+insert into public.backlink_pending (kind, key) values ('everything', '');

@@ -87,6 +87,7 @@ go_test(
         "answer_parties_test.go",
         "ask_answer_cases_test.go",
         "ask_opened_test.go",
+        "attempt_mapping_test.go",
         "attempt_test.go",
         "claim_test.go",
         "controller_feed_test.go",

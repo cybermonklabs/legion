@@ -95,7 +95,7 @@ func knownSessionsFixture(t *testing.T, database *store.Store) {
 			select id, 'session:' || $2::text, 1, 'aside', null, 'failed' from comment`,
 			[]any{knownPendingMention, knownGivenUp}},
 	} {
-		if _, err := database.Pool.Exec(ctx, write.statement, write.args...); err != nil {
+		if _, err := storetest.ExecAttempts(ctx, database.Pool, write.statement, write.args...); err != nil {
 			t.Fatalf("write %s: %v", write.what, err)
 		}
 	}

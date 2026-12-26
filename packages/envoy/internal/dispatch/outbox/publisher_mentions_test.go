@@ -74,7 +74,7 @@ func seedDelivery(t *testing.T, database *store.Store, commentID, target, sessio
 	`, commentID, target); err != nil {
 		t.Fatalf("seed the mention of %s: %v", target, err)
 	}
-	if _, err := database.Pool.Exec(ctx, `
+	if _, err := storetest.ExecAttempts(ctx, database.Pool, `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at, claimed_at)
 		values (
 			$1, $2,

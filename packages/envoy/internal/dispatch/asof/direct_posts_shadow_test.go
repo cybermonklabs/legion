@@ -28,7 +28,7 @@ func TestTheShadowsDateADirectPostsSessionAndItsAttemptsActs(t *testing.T) {
 	for _, id := range []string{carried, direct} {
 		w.event(owner{}, "comment.created", alice, map[string]any{"id": id, "body": "A post."}, at("09:00"))
 	}
-	w.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at,
+	w.attempts(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at,
 			urgency, connected_only, accepted_at, accepted_as, withdrawn_at, command_outcome, command_outcome_at)
 		values ($1, 'role:reviewer', 1, 'steer', 's1', 'sent', $2, 'high', 'connected_only', $3, 'user_turn', $4, 'ran', $5)`,
 		carried, at("09:00"), at("09:20"), at("09:30"), at("09:40"))

@@ -6,6 +6,7 @@ workspace_sources(name = "tree")
 go_library(
     name = "storetest",
     srcs = [
+        "attempt_history.go",
         "base_message_index.go",
         "causes.go",
         "check_rows.go",

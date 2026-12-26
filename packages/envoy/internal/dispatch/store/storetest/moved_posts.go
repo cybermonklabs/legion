@@ -104,8 +104,13 @@ const (
 	// head whose target names neither a session nor a role.
 	movedOwnerSession = `(select case
 		when h.issue_key is not null then null
-		when h.target like 'session:%' then substring(h.target from 9)
-		when h.target like 'role:%' then (select d.session_id from message_deliveries d where d.message_id = h.id and d.session_id <> '' order by d.attempt limit 1)
+		when coalesce((select k.attempt_import_target from comments k where k.id = h.id), h.target) like 'session:%'
+		then substring(coalesce((select k.attempt_import_target from comments k where k.id = h.id), h.target) from 9)
+		when coalesce((select k.attempt_import_target from comments k where k.id = h.id), h.target) like 'role:%'
+		then (select d.session_id from message_deliveries d
+		      where d.message_id = h.id and d.session_id <> ''
+		        and d.comment_target = coalesce((select k.attempt_import_target from comments k where k.id = h.id), h.target)
+		      order by d.attempt limit 1)
 	end from messages h where h.id = ` + movedThreadHead + `)`
 	// movedCarriedRole is the target a thread with no issue was sent to where it names no session -
 	// a role, or a target of another form the base never writes but its check admits - which marks
@@ -183,6 +188,8 @@ var MovedPairs = append([]MovedPair{
 			{"replies_to_quote", "replies_to_quote", Same},
 			{"replies_to_occurrence", "replies_to_occurrence", Same},
 			{"", "moved", Excluded(movedMark)},
+			{"", "attempt_import_target", Excluded("comment-owned fixed original target, with no mutable message-column twin")},
+			{"", "attempt_import_through", Excluded("comment-owned fixed original range, with no mutable message-column twin")},
 			{"", "anchor", Excluded(movedPlainPost)},
 			{"", "resolved", Excluded(movedPlainPost)},
 			{"", "suggestion", Excluded(movedPlainPost)},
@@ -202,13 +209,13 @@ var MovedPairs = append([]MovedPair{
 		MessageKey: []string{"id", "target"}, CommentKey: []string{"comment_id", "target"},
 		Rows: MovedRows{
 			What:    "a carried message's target, with an attempt, as the mention of its comment; a moved reply's other mentions have no message side",
-			Message: "target is not null and exists (select from message_deliveries d where d.message_id = messages.id)",
+			Message: "target is not null and exists (select from message_deliveries d where d.message_id = messages.id and d.comment_target = messages.target)",
 			Comment: `comment_id in (select m.id from messages m where m.target = comment_mentions.target
-				and exists (select from message_deliveries d where d.message_id = m.id))`,
+				and exists (select from message_deliveries d where d.message_id = m.id and d.comment_target = m.target))`,
 		},
 		Columns: []MovedColumn{
-			{"", "delivery", Derived("the mode of the message's first attempt",
-				`c.delivery = (select d.delivery from message_deliveries d where d.message_id = m.id order by d.attempt limit 1)`)},
+			{"", "delivery", Derived("the mode of the literal target's first witnessed attempt",
+				`c.delivery = (select d.delivery from message_deliveries d where d.message_id = m.id and d.comment_target = m.target order by d.attempt limit 1)`)},
 			{"", "resolved_session_id", Derived("the session a target names",
 				`c.resolved_session_id is not distinct from case when m.target like 'session:%' then substring(m.target from 9) end`)},
 			{"", "added_at", Excluded("the time the comment's own writer added the mention, which no message column holds")},
@@ -216,14 +223,17 @@ var MovedPairs = append([]MovedPair{
 	},
 	{
 		MessageTable: "message_deliveries", CommentTable: "comment_deliveries",
-		MessageKey: []string{"message_id", "(select messages.target from messages where messages.id = message_deliveries.message_id)", "attempt"},
-		CommentKey: []string{"comment_id", "target", "attempt"},
+		MessageKey: []string{"message_id", "attempt"},
+		CommentKey: []string{"comment_id", "post_attempt"},
 		Rows: MovedRows{
-			What:    "an attempt of a moved post to its own target",
+			What:    "every message attempt and every moved comment attempt",
 			Message: "true",
-			Comment: "comment_id in (select messages.id from messages) and target = (select messages.target from messages where messages.id = comment_deliveries.comment_id)",
+			Comment: "comment_id in (select c.id from comments c where c.moved)",
 		},
 		Columns: []MovedColumn{
+			{"attempt", "post_attempt", Same},
+			{"comment_target", "target", Same},
+			{"comment_attempt", "attempt", Same},
 			{"delivery", "delivery", Same},
 			{"session_id", "session_id", Same},
 			{"envelope_id", "envelope_id", Same},

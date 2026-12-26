@@ -678,7 +678,7 @@ func seedHistory(t *testing.T) (*rig, history) {
 
 	// (k) again: Dispatch keeps the mention's second attempt for the role's first holder, so it
 	// names no session.
-	if _, err := r.database.Pool.Exec(context.Background(), `
+	if _, err := storetest.ExecAttempts(context.Background(), r.database.Pool, `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state)
 		values ($1, 'role:lead', 2, 'steer', null, 'envelope-kept-2', 'queued')
 	`, h.keptMention); err != nil {
@@ -1005,7 +1005,7 @@ func TestCommentsSQLRoleMentionSessionFallsBackToLatestAttempt(t *testing.T) {
 	// A later attempt reaching another holder wins over attempt 1; a pending attempt naming no
 	// session does not erase the last settled attempt's session from mention_session_id, while
 	// mention_attempt_session_id stays the newest attempt's, which names none.
-	if _, err := r.database.Pool.Exec(context.Background(), `
+	if _, err := storetest.ExecAttempts(context.Background(), r.database.Pool, `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 		values ($1, 'role:lead', 2, 'steer', 's-next', 'sent'),
 		       ($1, 'role:lead', 3, 'steer', null, 'pending')
