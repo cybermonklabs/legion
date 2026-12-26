@@ -73,6 +73,55 @@ class FixtureLabelsTest(unittest.TestCase):
                 self.assertEqual(fixtures.runfile_label(label, "//x"), want)
 
 
+class SuppliedFixtureTest(unittest.TestCase):
+    def test_exports_only_the_quality_path_checked_by_the_operating_system(self):
+        key = "QUALITY_TEST_BINARY"
+        package = "//"
+        label = f"{package}:quality"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            executable = root / "quality"
+            executable.write_text("#!/bin/sh\nexit 0\n")
+            executable.chmod(0o755)
+            symlink = root / "linked-quality"
+            symlink.symlink_to(executable)
+            non_executable = root / "non-executable"
+            non_executable.write_text("not executable\n")
+            non_executable.chmod(0o644)
+            for shape, value, usable in (
+                ("relative", os.path.relpath(executable), False),
+                ("non-executable", str(non_executable), False),
+                ("empty", "", False),
+                ("directory", str(root), False),
+                ("absolute executable", str(executable), True),
+                ("symlink to an executable", str(symlink), True),
+                ("trailing slash", f"{executable}/", False),
+                ("trailing dot", f"{executable}/.", False),
+                ("interior dot", f"{root}/./quality", True),
+            ):
+                with self.subTest(shape=shape):
+                    binding = fixtures.FixtureBinding(
+                        variables={key: (label,)},
+                        supplied={key: fixtures.SuppliedFixture(value, [package])},
+                        targets=[],
+                        errors=[],
+                    )
+                    errors = []
+                    with mock.patch.object(os, "stat", wraps=os.stat) as stat, mock.patch.object(
+                        os, "access", wraps=os.access
+                    ) as access:
+                        env = fixtures.step_env(binding, {}, root, errors, "")
+                    if not usable:
+                        self.assertEqual(env, b"")
+                        self.assertTrue(errors)
+                        continue
+                    self.assertEqual(errors, [])
+                    self.assertEqual(env, os.fsencode(f"{key}={value}\0"))
+                    exported = env.split(b"=", 1)[1][:-1]
+                    self.assertEqual([os.fsencode(call.args[0]) for call in stat.call_args_list], [exported])
+                    self.assertEqual([os.fsencode(call.args[0]) for call in access.call_args_list], [exported])
+
+
 FAKE_BAZEL = """\
 import fcntl, json, os, signal, subprocess, sys, time
 root = os.environ["FAKE_BAZEL_ROOT"]

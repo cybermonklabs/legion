@@ -854,6 +854,7 @@ const step2FixtureVariables: Partial<Record<FixtureFault, string>> = {
 async function runJobSteps({
   routeDamage,
   fixtureFault,
+  qualitySuffix = "",
   failStep,
   ref,
   mergeBase = ref,
@@ -863,6 +864,7 @@ async function runJobSteps({
 }: {
   routeDamage?: string;
   fixtureFault?: FixtureFault;
+  qualitySuffix?: string;
   failStep?: number;
   ref?: string;
   mergeBase?: string | null;
@@ -893,7 +895,7 @@ async function runJobSteps({
     fixtureFault === "relative-quality-override"
       ? "chosen-quality"
       : fixtureFault === "absolute-quality-override"
-        ? qualityFile
+        ? `${qualityFile}${qualitySuffix}`
         : undefined;
   const fixtureScript = join(lib, "daemon-go-job-fixtures.py");
   if (fixtureFault === "timeout") {
@@ -1500,6 +1502,26 @@ stepGate.test("refuses an existing relative Quality override before invoking Go"
   expect(existsSync(join(out, "step-2.log"))).toBe(false);
   expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
 });
+
+for (const qualitySuffix of ["/", "/."]) {
+  stepGate.test(`refuses a Quality executable override ending in ${qualitySuffix}`, async () => {
+    const { exitCode, root, out, remote } = await runJobSteps({
+      fixtureFault: "absolute-quality-override",
+      qualitySuffix,
+    });
+    const executable = join(root, "packages/envoy/step2/chosen-quality");
+    expect(existsSync(executable)).toBe(true);
+    expect(exitCode).toBe(3);
+    expect(readFileSync(join(root, "go-commands"), "utf8")).toBe("mod\ntest\nmod\ntest\n");
+    const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
+    expect(run.steps[1].setup_failed).toBe(true);
+    expect(run.step_exit_codes).toEqual([0, null, 0]);
+    const error = readFileSync(join(remote, "artifacts/step-2.setup_failed"), "utf8");
+    expect(error).toContain(`QUALITY_TEST_BINARY='${executable}${qualitySuffix}'`);
+    expect(existsSync(join(out, "step-2.log"))).toBe(false);
+    expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
+  });
+}
 
 for (const [name, fixtureFault, fixturePath] of [
   [

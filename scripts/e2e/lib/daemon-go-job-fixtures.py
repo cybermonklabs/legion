@@ -270,15 +270,15 @@ def fixture_batches(bindings):
 
 
 def supplied_fixture_paths(key, value, packages, root):
+    # Preserve the spelling that the caller-supplied value will have at execution.
     if key in RELATIVE:
-        path = Path(value)
-        if path.is_absolute() or ".." in path.parts:
+        if not value or os.path.isabs(value) or ".." in value.split(os.sep):
             return []
-        return [root / path]
+        return [os.path.join(root, value)]
     parts = value.split(os.pathsep) if key == "GH_PILOT_TEST_BIN" else [value]
     if not all(parts):
         return []
-    return [Path(package[2:]) / part for package in packages for part in parts]
+    return [os.path.join(package[2:], part) for package in packages for part in parts]
 
 
 def step_env(binding, paths, root, errors, daemon_helper):
@@ -286,15 +286,16 @@ def step_env(binding, paths, root, errors, daemon_helper):
     for key, labels in binding.variables.items():
         mode = os.R_OK if key in NON_EXECUTABLE else os.X_OK
         if (supplied := binding.supplied.get(key)) is not None:
-            if key == "QUALITY_TEST_BINARY" and not Path(supplied.value).is_absolute():
-                errors.append(f"The supplied {key}={supplied.value!r} must be an absolute path ({', '.join(labels)}).")
+            value = supplied.value
+            if key == "QUALITY_TEST_BINARY" and not os.path.isabs(value):
+                errors.append(f"The supplied {key}={value!r} must be an absolute path ({', '.join(labels)}).")
                 continue
             runfiles_root = root or Path.cwd()
-            candidates = supplied_fixture_paths(key, supplied.value, supplied.packages, runfiles_root)
-            if not candidates or not all(path.is_file() and os.access(path, mode) for path in candidates):
-                errors.append(f"The supplied {key}={supplied.value!r} does not name usable files ({', '.join(labels)}).")
+            candidates = supplied_fixture_paths(key, value, supplied.packages, runfiles_root)
+            if not candidates or not all(os.path.isfile(path) and os.access(path, mode) for path in candidates):
+                errors.append(f"The supplied {key}={value!r} does not name usable files ({', '.join(labels)}).")
                 continue
-            env[key] = supplied.value
+            env[key] = value
             if key in RELATIVE:
                 env["RUNFILES_DIR"] = runfiles_root
             continue
