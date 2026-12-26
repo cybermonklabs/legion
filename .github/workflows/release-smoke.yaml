@@ -1,0 +1,139 @@
+name: Exact-source container smoke
+
+on:
+  push:
+    branches: ['scratch/infra-8094-release-smoke']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 80
+    env:
+      SOURCE_COMMIT: c606023ccf46deede2432154eca27537dcaebe7b
+      SOURCE_TREE: f067be46282943c2e1045358f5fdf37948bde3b2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - name: Bind the source and runner
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/release-smoke"
+          mkdir -p "$out"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          test -z "$(git status --porcelain=v1 --untracked-files=no)"
+          git show -s --format='%H%n%T%n%P' HEAD > "$out/source.txt"
+          uname -a > "$out/uname.txt"
+          docker version > "$out/docker-version.txt"
+          docker info --format '{{json .}}' > "$out/docker-info.json"
+          python3 - "$out/docker-info.json" <<'PY'
+          import json
+          import sys
+          info = json.load(open(sys.argv[1]))
+          if info.get('OSType') != 'linux' or any('rootless' in str(x).lower() for x in info.get('SecurityOptions', [])):
+              raise SystemExit('A local rootful Linux Docker is required')
+          PY
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: ./.github/actions/setup-bun
+      - name: Install the pinned dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Build the exact-source listener image
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          file: packages/envoy/docker/Dockerfile
+          load: true
+          provenance: false
+          build-args: |
+            LEGION_COMMIT=${{ env.SOURCE_COMMIT }}
+          tags: legion-release-smoke:${{ env.SOURCE_COMMIT }}
+      - name: Run the three release smoke cases
+        env:
+          BUILD_METADATA: ${{ steps.image.outputs.metadata }}
+          BUILT_IMAGE_ID: ${{ steps.image.outputs.imageid }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/release-smoke"
+          printf '%s\n' "$BUILD_METADATA" > "$out/build-metadata.json"
+          image_id=$(docker image inspect "legion-release-smoke:$SOURCE_COMMIT" --format '{{.Id}}')
+          docker image inspect "$image_id" > "$out/image-inspect.json"
+          printf '%s\n' "$image_id" > "$out/image-id.txt"
+          printf '%s\n' "$BUILT_IMAGE_ID" > "$out/build-imageid.txt"
+          jq -e --arg id "$image_id" \
+            '."containerimage.config.digest" == $id or ."containerimage.digest" == $id' \
+            "$out/build-metadata.json"
+          revision=$(docker image inspect "$image_id" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+          test "$revision" = "$SOURCE_COMMIT"
+          go version > "$out/go-version.txt"
+          printf '%s\n' \
+            "env -u TEST_SRCDIR TESTCONTAINERS_RYUK_DISABLED=true ENVOY_SMOKE_IMAGE=$image_id GITHUB_SHA=$SOURCE_COMMIT go -C packages/envoy test -count=1 -tags smoke -v -timeout 5m -run '^(TestSmoke|TestEnvoyInfraInImage|TestRDSBundle)$' ./internal/smoke/" \
+            > "$out/smoke-command.txt"
+          bun --version > "$out/bun-version.txt"
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          status=0
+          env -u TEST_SRCDIR TESTCONTAINERS_RYUK_DISABLED=true \
+            ENVOY_SMOKE_IMAGE="$image_id" GITHUB_SHA="$SOURCE_COMMIT" \
+            go -C packages/envoy test -count=1 -tags smoke -v -timeout 5m \
+            -run '^(TestSmoke|TestEnvoyInfraInImage|TestRDSBundle)$' ./internal/smoke/ \
+            > "$out/smoke.stdout" 2> "$out/smoke.stderr" || status=$?
+          printf '%s\n' "$status" > "$out/smoke.exit"
+          printf '%s\n%s\n' "$started" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$out/smoke-times.txt"
+          cat "$out/smoke.stdout"
+          cat "$out/smoke.stderr" >&2
+          test "$status" -eq 0
+          python3 - "$out/smoke.stdout" <<'PY'
+          import re
+          import sys
+          text = open(sys.argv[1]).read()
+          for case in ('TestSmoke', 'TestEnvoyInfraInImage', 'TestRDSBundle'):
+              if not re.search(r'^--- PASS: ' + re.escape(case) + r' \(', text, re.M):
+                  raise SystemExit('Missing executed PASS: ' + case)
+          if re.search(r'--- (?:SKIP|FAIL):', text):
+              raise SystemExit('A smoke case skipped or failed')
+          PY
+      - name: Preserve final source and output hashes
+        if: always()
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/release-smoke"
+          mkdir -p "$out"
+          git show -s --format='%H%n%T%n%P' HEAD > "$out/final-source.txt"
+          git status --porcelain=v1 --untracked-files=no > "$out/final-tracked-status.txt"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          test ! -s "$out/final-tracked-status.txt"
+          cd "$out"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - name: Keep the smoke evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: exact-source-container-smoke-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-smoke
+          if-no-files-found: error
+          retention-days: 30
