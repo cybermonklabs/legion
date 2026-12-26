@@ -233,8 +233,8 @@ func listingProgressJoin(source issueListingSource, paged bool) string {
 func listingReadsOf(source issueListingSource, seed string) listingReads {
 	const chain = "subjects_chain"
 	walked := func(componentsOn func(string) string) (walk, valueTerms string) {
-		return issueInheritanceChainTerm(chain, seed) + `, `,
-			componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
+		return refs.IssueChainTerm(chain, seed) + `, ` + issueInheritedValuesTerm("inherited_values", `select i.key from `+seed) + `, `,
+			componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + issuePriorityValuesTerm("inherited_values", "priority_resolved")
 	}
 	reads := listingReads{values: listingValuesWalked, filtered: issueListFiltered}
 	switch source {
@@ -246,11 +246,11 @@ func listingReadsOf(source issueListingSource, seed string) listingReads {
 		reads.values, reads.valueTerms = listingValuesResolved, issueResolvedTerms+`, `+issueComponentsTermsResolved
 	case listingAtCut:
 		reads.filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut
-		reads.advancesTerms = issueAdvancesTermsOn(chain, issueAdvancesLiveAtCut)
+		reads.advancesTerms = issueAdvancesValuesTerm("inherited_values", true)
 		reads.filtered = issueListFilteredAtCut
 		reads.walk, reads.valueTerms = walked(issueComponentsTermsAtCutOn)
 	default:
-		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTerms, issueAdvancesTermsOn(chain, prioritystore.AdvancesLiveJoin)
+		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTerms, issueAdvancesValuesTerm("inherited_values", true)
 		reads.walk, reads.valueTerms = walked(issueComponentsTermsOn)
 	}
 	return reads
@@ -259,7 +259,7 @@ func listingReadsOf(source issueListingSource, seed string) listingReads {
 const issueInheritanceCut = "nullif('dispatch_issue_inheritance_cut', 'dispatch_issue_inheritance_cut')::timestamptz"
 
 func bindIssueInheritance(ctx context.Context, query string) (string, error) {
-	if !strings.Contains(query, "dispatch_issue_inheritance(") {
+	if !strings.Contains(query, "dispatch_issue_inherited_values(") {
 		return query, nil
 	}
 	if err := store.RequireOwnerRule(ctx, store.OwnerReadsIssueInheritance); err != nil {
@@ -271,27 +271,32 @@ func bindIssueInheritance(ctx context.Context, query string) (string, error) {
 	return query, nil
 }
 
-func issueInheritanceChainTerm(chain, seed string) string {
-	const previous = "partition by c.start order by c.depth rows between unbounded preceding and 1 preceding"
-	const through = "partition by c.start order by c.depth rows between unbounded preceding and current row"
-	return chain + ` as (
-		select c.*, bool_and(c.project_key = origin.project_key) over (` + through + `) as in_project,
-		       coalesce(bool_and(c.repo is null) over (` + previous + `), true)
-		         and bool_and(c.project_key = origin.project_key) over (` + through + `) as repo_open,
-		       coalesce(bool_and(c.priority is null) over (` + previous + `), true) as priority_open
-		from dispatch_issue_inheritance(array(select i.key from ` + seed + `), ` + issueInheritanceCut + `) c
-		join issues origin on origin.key=c.start
+func issueInheritedValuesTerm(name, subjects string) string {
+	return name + ` as materialized (
+		select * from dispatch_issue_inherited_values(array(` + subjects + `), ` + issueInheritanceCut + `)
+	)`
+}
+
+func issuePriorityValuesTerm(values, resolved string) string {
+	return resolved + ` as (
+		select issue_key as key, priority, priority_source as source from ` + values + `
+		where priority is not null
+	)`
+}
+
+func issueAdvancesValuesTerm(values string, byteOrder bool) string {
+	key := `issue_key`
+	if byteOrder {
+		key = `issue_key collate "C" as issue_key`
+	}
+	return `advances as (
+		select ` + key + `, ids, revision, inherited from ` + values + `
 	)`
 }
 
 func issueInheritedPriorityTerms(subjects, resolved string) string {
-	return resolved + ` as (
-		select distinct on (c.start) c.start as key, c.priority,
-		       case when c.depth > 0 then c.key end as source
-		from dispatch_issue_inheritance(array(select key from ` + subjects + `), ` + issueInheritanceCut + `) c
-		where c.priority is not null
-		order by c.start, c.depth
-	)`
+	return issueInheritedValuesTerm(resolved+"_values", `select key from `+subjects) + `, ` +
+		issuePriorityValuesTerm(resolved+"_values", resolved)
 }
 
 func issueListFiltered(filters, columns, pinnedJoin string) string {
@@ -325,7 +330,7 @@ const issueListFiltersParameters = 17
 
 const issueListFilterTerms = `
 		  and (cardinality($2::text[]) = 0 or i.status = any($2::text[]))
-		  and ($3 = '' or i.parent_key = $3)
+		  and ($3 = '' or (i.parent_key = $3 and exists (select 1 from issues parent_filter where parent_filter.key = $3)))
 		  and ($4::timestamptz is null or i.updated_at >= $4)
 		  and ($5::text[] = '{}' or (select array_agg(translate(label, $16::text, $17::text)) from unnest(i.labels) as label) @> $5)
 		  and ` + issueListOpenFilter + `
@@ -414,10 +419,6 @@ var issueAdvancesWalk = `advances_chain as (
 		where p.parent_key is not null and c.depth < ` + parentDepthCapSQL + `
 	)`
 
-func issueAdvancesTermsOn(chain, live string) string {
-	return prioritystore.AdvancesTermsJoining(prioritystore.AdvancesChainOf(chain), live)
-}
-
 var issueAdvancesTermsStored = `advances_held as materialized (
 		select m.issue_key, m.priority_id, m.own, m.inherited
 		from priority_members m
@@ -475,19 +476,16 @@ func issueAdvancesFilterTermsJoining(live, projectFilter string) string {
 	), advances_candidates as (
 		select i.key from issues i where (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
 			and not $15::boolean and ` + projectFilter + ` and ` + issueListOpenFilter + `
-	), advances_paths as (
-		select c.start, c.key
-		from dispatch_issue_inheritance(array(select key from advances_candidates), ` + issueInheritanceCut + `) c
 	), advancing as (
-		select p.start as key, bool_or(r.priority = any($11::text[])) as named
-		from advances_paths p join advances_relations r on r.key=p.key
-		group by p.start
+		select c.issue_key as key, (c.ids || c.inherited) && $11::text[] as named
+		from dispatch_issue_inherited_values(array(select key from advances_candidates), ` + issueInheritanceCut + `) c
+		where cardinality(c.ids) > 0 or cardinality(c.inherited) > 0
 	), advances_stated as (
 		select key, bool_or(priority = any($11::text[])) as named
 		from advances_relations group by key
 	), advances_origin_keys as (
 		select key from advances_stated where $15::boolean and (named or $13::boolean)
-	), ` + advancesOriginTerms("advances_relations", "advances_origin_keys") + `, advances_originating as (
+	), ` + advancesOriginTerms("advances_origin_keys") + `, advances_originating as (
 		select key, bool_or(priority = any($11::text[])) as named
 		from advances_origins
 		group by key
@@ -513,21 +511,10 @@ var issueAdvancesFilterTermsStored = `advances_originating as (
 		where not $15::boolean and ($12::boolean or $13::boolean) and m.priority_id <> all($11::text[])
 	)`
 
-func advancesOriginTerms(relations, keys string) string {
-	return `advances_above as (
-		select c.start as key, c.key as above, c.depth
-		from dispatch_issue_inheritance(array(select key from ` + keys + `), ` + issueInheritanceCut + `) c
-		where c.depth > 0
-	), advances_origins as (
-		select r.key, r.priority
-		from ` + relations + ` r
-		where r.key in (select key from ` + keys + `)
-			and not exists (
-				select 1
-				from advances_above a
-				join ` + relations + ` up on up.key = a.above and up.priority = r.priority
-				where a.key = r.key
-			)
+func advancesOriginTerms(keys string) string {
+	return `advances_origins as (
+		select c.issue_key as key, unnest(c.origins) as priority
+		from dispatch_issue_inherited_values(array(select key from ` + keys + `), ` + issueInheritanceCut + `) c
 	)`
 }
 
@@ -1967,10 +1954,10 @@ var (
 )
 
 var (
-	issueRowVisible                  = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false, true)
-	issueRowWithProgressVisible      = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false, true)
-	issueRowVisibleAtCut             = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true, true)
-	issueRowWithProgressVisibleAtCut = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true, true)
+	issueRowVisible                  = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueComponentsTerms, ``, false)
+	issueRowWithProgressVisible      = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueComponentsTerms, issueProgressLateral, false)
+	issueRowVisibleAtCut             = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueComponentsTermsAtCut, ``, true)
+	issueRowWithProgressVisibleAtCut = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, ``, `i.key = $1`, issueComponentsTermsAtCut, issueProgressLateralAtCut, true)
 )
 
 func issueRowReadQuery(ctx context.Context, key string, progress bool) (string, []any) {
@@ -2015,10 +2002,16 @@ const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', 
 		                 from issue_external_links l where l.issue_key = i.key), '[]')`
 
 func issueRowSelect(subjects, links, where, advances, components, progress string, atCut bool) string {
-	return issueRowSelectWithInheritance(subjects, links, where, advances, components, progress, atCut, false)
+	return issueRowSelectOver(subjects, links, where, advances, components, progress, "", issueRowCTEsEnd, atCut)
 }
 
-func issueRowSelectWithInheritance(subjects, links, where, advances, components, progress string, atCut, inheritance bool) string {
+func issueRowSelectWithInheritance(subjects, links, where, components, progress string, atCut bool) string {
+	chain := issueInheritedValuesTerm("read_inherited", `select i.key from subjects s join issues i on i.key = s.key`) + `, `
+	values := `, ` + refs.IssueRepoTerms + `, ` + issuePriorityValuesTerm("read_inherited", "priority_resolved")
+	return issueRowSelectOver(subjects, links, where, issueAdvancesValuesTerm("read_inherited", false), components, progress, chain, values, atCut)
+}
+
+func issueRowSelectOver(subjects, links, where, advances, components, progress, chain, values string, atCut bool) string {
 	progressColumns := issueProgressColumnsUnread
 	if progress != "" {
 		progressColumns = issueProgressColumns
@@ -2027,15 +2020,9 @@ func issueRowSelectWithInheritance(subjects, links, where, advances, components,
 	if atCut {
 		columns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumentOf("i.key", true) + issueRowColumnsAfterDecisions
 	}
-	chain, valueTerms := "", issueRowCTEsEnd
-	if inheritance {
-		chain = issueInheritanceChainTerm("read_chain", "subjects s join issues i on i.key=s.key") + `, `
-		advances = strings.Replace(advances, issueAdvancesWalk, `advances_chain as (select start, key as issue_key, depth from read_chain)`, 1)
-		valueTerms = `, ` + refs.IssueRepoTerms + `, ` + refs.IssuePriorityTermsOn("read_chain")
-	}
 	return subjects + `),
 		` + chain + advances + `,
-		` + components + valueTerms + columns + progressColumns +
+		` + components + values + columns + progressColumns +
 		issueRowColumnsAfterProgress + links + issueRowFrom + progress + issueRowJoins + where + "\n\t"
 }
 

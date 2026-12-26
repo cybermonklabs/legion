@@ -267,7 +267,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	documentConflict := row.Class == goingtools.DocumentEdit &&
 		(code == apicode.PreconditionFailed.Name() || code == apicode.EditLostToConcurrentChange.Name())
 	if answer.Status == http.StatusConflict && (code == apicode.IssueChanged.Name() || documentConflict) {
-		reader, err := a.s.goingPlanReader(ctx, guard, caller.actor)
+		reader, err := a.s.goingPlanBackend(ctx, guard, caller.actor)
 		if err != nil {
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}

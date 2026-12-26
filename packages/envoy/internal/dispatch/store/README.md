@@ -275,7 +275,8 @@ See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up
 **A request runs as `dispatch_app` under the viewer its context carries.**
 `Open` opens the system pool, which runs as the login that owns the tables, so no policy holds it.
 `OpenRequestPool` opens a request pool beside it, once the migrations have made the role.
-It refuses, and the server does not start, unless that role is `dispatch_app`, no superuser, cannot bypass row security and owns nothing in schema `public`.
+It refuses, and the server does not start, unless that role is `dispatch_app`, no superuser, cannot bypass row security, cannot create or administer roles, cannot replicate, holds no server-file or program role, cannot `CREATE` in schema `public`, has no direct or inherited ownership of any relation or function in schema `public`, and holds no `TRUNCATE`, `TRIGGER` or `REFERENCES` privilege on a row-secured relation in schema `public`.
+On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app` and `dispatch_row_limited` and grants `dispatch_app` to the service login (`WITH SET TRUE, INHERIT FALSE`) before migrations and startup.
 Each connection of the request pool starts as `dispatch_app`, and each transaction sets the role again, so a reset of a connection gives no request the owner's rights.
 
 Each transaction carries the viewer in the five `dispatch.viewer_*` settings, which end with it, and a policy reads them through the `dispatch_viewer_*` functions (migration `20261225163001_viewer_functions`).
@@ -292,6 +293,7 @@ The callback resolves authoritative grants on that transaction, restores `dispat
 `SetViewer` replaces all five `dispatch.viewer_*` settings on an already-open transaction without changing its role.
 Ordinary reads and repeatable-read content snapshots install raw viewer projects only.
 An existing project-listed write admitted by the project check retains its temporary listed-project hold inside its read-committed write transaction, not on standalone statements or content snapshots.
+So a check that such a write makes before that transaction reads `issues` through `readIssueWritePreflight` (`api/issue_patch_rank.go`): a pooled statement would find no row in the held project, and the admitted write would answer as for a missing issue.
 Row-level security on `issues` (migration `20261225194950_issue_row_security`) is enabled without `FORCE`, with one policy admitting `dispatch_app` only to projects returned by `dispatch_viewer_projects()` and one compatibility policy (`not (select dispatch_request_role())`) preserving non-request logins.
 
 **A request reads or writes as the tables' owner only under a rule that its route declares.**
@@ -300,6 +302,8 @@ Some statements of a request must reach rows that its caller does not see, such 
 Each names an `OwnerRule`, whose comment gives the reason, and a rule that the route's declaration does not list is refused as it runs (`ErrOwnerRuleNotDeclared`).
 An instrumented read decorator implements `OwnerReadProvider`, delegating to its underlying reader while preserving its counters, bounds and error injection around the authorized reader.
 The answer of the request names nothing of a hidden row that it reached this way.
+Raw inheritance traversal is not executable by `dispatch_app`.
+Its request-readable counterpart accepts only currently readable subjects and returns permitted derived values, never the hidden ancestor rowset.
 
 **A view reads as its caller, and an owner-run function is closed to `PUBLIC`.**
 A view without `security_invoker` reads its tables as its owner, past every policy, so each view sets it, also one that a later migration replaces.

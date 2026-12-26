@@ -321,7 +321,7 @@ func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, 
 		return patchP0NoController, err
 	}
 	if role == "" {
-		return patchP0NoController, patchP0Refusal(ctx, key, write, move, decision)
+		return patchP0NoController, patchP0Refusal(ctx, q, key, write, move, decision)
 	}
 	return decision, nil
 }
@@ -337,12 +337,12 @@ func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, pr
 		return "", err
 	}
 	if !matched {
-		return "", patchP0Refusal(ctx, key, write, move, decision)
+		return "", patchP0Refusal(ctx, tx, key, write, move, decision)
 	}
 	return controllerRoleName, nil
 }
 
-func patchP0Refusal(ctx context.Context, key string, write p0Write, move priorityMove, decision patchP0Decision) error {
+func patchP0Refusal(ctx context.Context, q store.Queryer, key string, write p0Write, move priorityMove, decision patchP0Decision) error {
 	if decision == patchP0OwnNeedsController {
 		return missingScopeError(model.ScopeP0, p0ScopeRefusal)
 	}
@@ -350,7 +350,11 @@ func patchP0Refusal(ctx context.Context, key string, write p0Write, move priorit
 		return missingScopeError(model.ScopeP0, p0MoveRefusal(key, *write.parent))
 	}
 	from := *move.after.from
-	if !projectSeen(ctx)(legionProjectOf(from)) {
+	seen, err := seenIssueKeys(ctx, q, []string{from})
+	if err != nil {
+		return err
+	}
+	if len(seen) == 0 {
 		from = "an ancestor"
 	}
 	return missingScopeError(model.ScopeP0, p0ClearRefusal(key, from))
@@ -370,16 +374,14 @@ func (s *server) refuseP0BeforeSettlement(ctx context.Context, writer issueWrite
 	if writer.credential.Holds(model.ScopeP0) || (!isPriorityZero(write.priority) && !write.movesOrClears()) {
 		return nil
 	}
-	pool, err := s.readyPool()
-	if err != nil {
+	return s.readIssueWritePreflight(ctx, func(q queryer) error {
+		move, err := readPriorityMove(ctx, q, key, write)
+		if err != nil || !move.found {
+			return err
+		}
+		_, err = decidePatchP0(ctx, q, writer, move.project, key, write, move.own, move)
 		return err
-	}
-	move, err := readPriorityMove(ctx, pool, key, write)
-	if err != nil || !move.found {
-		return err
-	}
-	_, err = decidePatchP0(ctx, pool, writer, move.project, key, write, move.own, move)
-	return err
+	})
 }
 
 // specWriterArchitectRole is the role of parent's issue_role_session_holders row whose session files a new

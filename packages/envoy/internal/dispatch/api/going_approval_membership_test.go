@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -68,16 +69,18 @@ func newRenewableCommandWitness(t *testing.T) (commandWitness, *oidctest.Issuer)
 func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		tokenStarted  bool
-		lapseAtClaim  bool
-		endBeforeCall bool
-		outage        string
+		name              string
+		tokenStarted      bool
+		lapseAtClaim      bool
+		endBeforeCall     bool
+		outage            string
+		inheritedPriority bool
 	}{
 		{name: "cookie_started", lapseAtClaim: true},
 		{name: "ended_approver", tokenStarted: true, endBeforeCall: true},
 		{name: "token_started_claim", tokenStarted: true, lapseAtClaim: true},
 		{name: "token_started_call", tokenStarted: true},
+		{name: "token_started_hidden_priority_clear", tokenStarted: true, lapseAtClaim: true, inheritedPriority: true},
 		{name: "issuer_unavailable_at_claim", tokenStarted: true, lapseAtClaim: true, outage: "claim"},
 		{name: "issuer_unavailable_at_call", tokenStarted: true, outage: "call"},
 	} {
@@ -114,14 +117,25 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			requireMembership("fixture: before approval", false)
 
 			const original, revised = "Original ferry timetable", "Approved ferry timetable"
-			issue := createTestIssue(t, w.alice, commandWitnessProject, original)
+			var issue string
+			var priorityFixture goingPriorityFixture
+			if tc.inheritedPriority {
+				priorityFixture = newGoingPriorityFixture(t, w, true)
+				issue = priorityFixture.target
+			} else {
+				issue = createTestIssue(t, w.alice, commandWitnessProject, original)
+			}
 			before := w.issues(t)
 			input := goingRunInput{Words: "Rename the ferry timetable"}
 			var started string
 			wantGrant := "sign_in"
 			var token agentTokenResponse
 			if tc.tokenStarted {
-				token = mintPersonalToken(t, w.alice, "", "command starter", nil)
+				var scopes []string
+				if tc.inheritedPriority {
+					scopes = []string{model.ScopePerson}
+				}
+				token = mintPersonalToken(t, w.alice, "", "command starter", scopes)
 				if token.Token == "" || token.ID == "" {
 					t.Fatal("fixture: mint returned no personal token")
 				}
@@ -139,6 +153,9 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 				t.Fatalf("fixture: run grant = %q, token match=%t, err=%v; want %q", grant, tokenID == token.ID, err, wantGrant)
 			}
 			change := e4Rename(t, issue, revised)
+			if tc.inheritedPriority {
+				change = priorityFixture.change(t, "clear")
+			}
 			client, proposal := e4Lease(t, w.server, started)
 			proposal.Proposal = &agentwire.PlanProposal{Summary: input.Words, Changes: []agentwire.PlanChange{change}}
 			answer, err := client.Call(ctx, proposal)
@@ -238,6 +255,14 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			var title string
 			if err := w.db.Pool.QueryRow(ctx, `select title from issues where key = $1`, issue).Scan(&title); err != nil || title != revised {
 				t.Fatalf("approved call wrote title %q, want %q: %v", title, revised, err)
+			}
+			if tc.inheritedPriority {
+				res := dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/"+issue, nil, "")
+				requireCommandStatus(t, "read the approved priority clear", res, http.StatusOK)
+				got := decodeBody[model.Issue](t, res)
+				if got.Priority != nil || got.ResolvedPriority == nil || *got.ResolvedPriority != 1 || got.PriorityFrom != nil {
+					t.Fatalf("the approved clear lost its hidden-source inherited priority: %s", res.Body)
+				}
 			}
 		})
 	}

@@ -92,7 +92,7 @@ func TestIssuePolicyEnforcesUnfilteredReadsAndWrites(t *testing.T) {
 	})
 }
 
-func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
+func TestIssuePolicyKeepsOwnerLoginSQLWorkingBesideRequestRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	system := openTestStore(t)
@@ -137,36 +137,133 @@ func TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects(t *t
 		update issues set parent_key = null, priority = 1, repo = 'example/hidden' where key = 'PRIV-1';
 		update issues set parent_key = 'PRIV-1', priority = null, repo = null where key = 'PUB-1';
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
-			('PRIV-1', 1, 'issue.created', '{"kind":"user","id":"alice"}', '{"priority":1,"repo":"example/hidden-cut"}', false, '2026-12-25 10:00:00+00'),
+			('PRIV-1', 1, 'issue.created', '{"kind":"user","id":"alice"}', '{"priority":3,"repo":"example/hidden-cut"}', false, '2026-12-25 10:00:00+00'),
 			('PUB-1', 1, 'issue.created', '{"kind":"user","id":"alice"}', '{"parent":"PRIV-1"}', false, '2026-12-25 10:00:00+00'),
 			('PRIV-1', 2, 'issue.updated', '{"kind":"user","id":"alice"}', '{"priority":2,"repo":"example/hidden-after"}', false, '2026-12-25 12:00:00+00')`)
+	execFixture(t, ctx, system, "seed inherited advances", `
+		insert into priority_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event) values
+			('priority', 'inherited-goal', 'priority', 'project', 'live', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0),
+			('priority', 'own-goal', 'priority', 'project', 'live', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0),
+			('priority', 'old-goal', 'priority', 'project', 'gone', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0);
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
+			('priority', 'inherited-goal', 'state', 'value', 'live', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('priority', 'own-goal', 'state', 'value', 'live', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('priority', 'old-goal', 'state', 'value', 'live', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('issue', 'PRIV-1', 'advances', 'priority', 'inherited-goal', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('issue', 'PRIV-1', 'advances', 'priority', 'old-goal', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('issue', 'PUB-1', 'advances', 'priority', 'inherited-goal', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('issue', 'PUB-1', 'advances', 'priority', 'own-goal', '2026-12-25 10:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('priority', 'old-goal', 'state', 'value', 'gone', '2026-12-25 12:00:00+00', '{"kind":"user","id":"alice"}', 0, true),
+			('issue', 'PUB-1', 'advances', 'priority', 'own-goal', '2026-12-25 12:00:00+00', '{"kind":"user","id":"alice"}', 0, false)`)
 	request, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	outsider := WithViewer(ctx, Viewer{Sees: []string{"PUB"}})
-	var keys []string
-	var ancestorPriority int16
-	var ancestorRepo string
-	if err := request.QueryRow(outsider, `
-		select coalesce(array_agg(key order by depth), '{}'),
-			max(priority) filter (where depth = 1), max(repo) filter (where depth = 1)
-		from dispatch_issue_inheritance(array['PUB-1', 'PRIV-1'])`).Scan(&keys, &ancestorPriority, &ancestorRepo); err != nil {
+	member := WithViewer(ctx, Viewer{Sees: []string{"PUB", "PRIV"}})
+	for _, viewer := range []context.Context{outsider, member, WithViewer(ctx, Viewer{})} {
+		for _, statement := range []string{
+			`select * from dispatch_issue_inheritance(array['PUB-1', 'PRIV-1'])`,
+			`select key, parent_key, project_key, priority, repo from dispatch_issue_inheritance(array['PUB-1'], '2026-12-25 11:00:00+00'::timestamptz)`,
+		} {
+			if _, err := request.Exec(viewer, statement); !refusedByPolicy(err) {
+				t.Fatalf("request role read raw inheritance with %s: %v", statement, err)
+			}
+		}
+	}
+	const derived = `select coalesce(array_agg(issue_key order by issue_key), '{}'),
+		max(priority), max(priority_source)
+		from dispatch_issue_inherited_values(array['PUB-1', 'PRIV-1'], $1::timestamptz)`
+	for _, test := range []struct {
+		name     string
+		viewer   context.Context
+		cut      *string
+		keys     []string
+		priority int16
+		source   *string
+	}{
+		{"present outsider", outsider, nil, []string{"PUB-1"}, 1, nil},
+		{"historical outsider", outsider, new("2026-12-25 11:00:00+00"), []string{"PUB-1"}, 3, nil},
+		{"present member", member, nil, []string{"PRIV-1", "PUB-1"}, 1, new("PRIV-1")},
+		{"historical member", member, new("2026-12-25 11:00:00+00"), []string{"PRIV-1", "PUB-1"}, 3, new("PRIV-1")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var keys []string
+			var priority int16
+			var source *string
+			if err := request.QueryRow(test.viewer, derived, test.cut).Scan(&keys, &priority, &source); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(keys, test.keys) || priority != test.priority ||
+				(source == nil) != (test.source == nil) || source != nil && *source != *test.source {
+				t.Fatalf("derived keys=%v priority=%d source=%v, want %v/%d/%v", keys, priority, source, test.keys, test.priority, test.source)
+			}
+		})
+	}
+	for _, test := range []struct {
+		cut                     *string
+		ids, inherited, origins []string
+	}{
+		{nil, []string{"inherited-goal"}, []string{"inherited-goal"}, []string{}},
+		{new("2026-12-25 11:00:00+00"), []string{"inherited-goal", "own-goal"}, []string{"inherited-goal", "old-goal"}, []string{"own-goal"}},
+	} {
+		var ids, inherited, origins []string
+		var revision, wantRevision int64
+		if err := request.QueryRow(outsider, `select ids, revision, inherited, origins
+			from dispatch_issue_inherited_values(array['PUB-1'], $1::timestamptz)`, test.cut).
+			Scan(&ids, &revision, &inherited, &origins); err != nil {
+			t.Fatal(err)
+		}
+		if err := system.Pool.QueryRow(ctx, `select max(seq) from priority_tuples
+			where from_kind='issue' and from_id='PUB-1' and kind='advances' and to_kind='priority'
+				and ($1::timestamptz is null or at <= $1)`, test.cut).Scan(&wantRevision); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(ids, test.ids) || !slices.Equal(inherited, test.inherited) ||
+			!slices.Equal(origins, test.origins) || revision != wantRevision {
+			t.Fatalf("derived advances ids=%v inherited=%v origins=%v revision=%d, want %v/%v/%v/%d",
+				ids, inherited, origins, revision, test.ids, test.inherited, test.origins, wantRevision)
+		}
+	}
+	var fields []string
+	if err := request.QueryRow(outsider, `select array_agg(field order by field)
+		from dispatch_issue_inherited_values(array['PUB-1']) d
+		cross join lateral jsonb_object_keys(to_jsonb(d)) field`).Scan(&fields); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(keys, []string{"PUB-1", "PRIV-1"}) || ancestorPriority != 1 || ancestorRepo != "example/hidden" {
-		t.Fatalf("present inheritance keys=%v priority=%d repo=%q", keys, ancestorPriority, ancestorRepo)
+	if !slices.Equal(fields, []string{"ids", "inherited", "issue_key", "origins", "priority", "priority_source", "revision"}) {
+		t.Fatalf("derived inheritance exposes unexpected fields: %v", fields)
 	}
-	var hiddenOnly []string
-	if err := request.QueryRow(outsider, `select coalesce(array_agg(key), '{}') from dispatch_issue_inheritance(array['PRIV-1'])`).Scan(&hiddenOnly); err != nil || len(hiddenOnly) != 0 {
-		t.Fatalf("hidden subject returned %v: %v", hiddenOnly, err)
+	for _, viewer := range []context.Context{WithViewer(ctx, Viewer{}), WithViewer(ctx, Viewer{Session: "session-without-projects"})} {
+		var count int
+		if err := request.QueryRow(viewer, `select count(*) from dispatch_issue_inherited_values(array['PUB-1', 'PRIV-1'])`).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("ungranted derived rows=%d: %v", count, err)
+		}
 	}
-	if err := request.QueryRow(outsider, `
-		select max(priority) filter (where depth = 1), max(repo) filter (where depth = 1)
-		from dispatch_issue_inheritance(array['PUB-1'], '2026-12-25 11:00:00+00'::timestamptz)`).Scan(&ancestorPriority, &ancestorRepo); err != nil || ancestorPriority != 1 || ancestorRepo != "example/hidden-cut" {
-		t.Fatalf("cut inheritance priority=%d repo=%q: %v", ancestorPriority, ancestorRepo, err)
+	var unsetCount int
+	if err := request.pool.QueryRow(ctx, `select count(*) from dispatch_issue_inherited_values(array['PUB-1', 'PRIV-1'])`).Scan(&unsetCount); err != nil || unsetCount != 0 {
+		t.Fatalf("unset viewer returned %d derived rows: %v", unsetCount, err)
+	}
+	for _, subjects := range []string{"PRIV-1", "NONE-1"} {
+		var count int
+		if err := request.QueryRow(outsider, `select count(*) from dispatch_issue_inherited_values(array[$1::text])`, subjects).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("unreadable subject %s returned %d rows: %v", subjects, count, err)
+		}
 	}
 	var ownerKeys []string
+	var ancestorPriority int16
+	var ancestorRepo string
+	if err := system.Pool.QueryRow(ctx, `select array_agg(key order by depth),
+		max(priority) filter (where depth = 1), max(repo) filter (where depth = 1)
+		from dispatch_issue_inheritance(array['PUB-1'])`).Scan(&ownerKeys, &ancestorPriority, &ancestorRepo); err != nil ||
+		!slices.Equal(ownerKeys, []string{"PUB-1", "PRIV-1"}) || ancestorPriority != 1 || ancestorRepo != "example/hidden" {
+		t.Fatalf("owner inheritance keys=%v priority=%d repo=%q: %v", ownerKeys, ancestorPriority, ancestorRepo, err)
+	}
+	if err := system.Pool.QueryRow(ctx, `select max(priority) filter (where depth = 1), max(repo) filter (where depth = 1)
+		from dispatch_issue_inheritance(array['PUB-1'], '2026-12-25 11:00:00+00'::timestamptz)`).Scan(&ancestorPriority, &ancestorRepo); err != nil ||
+		ancestorPriority != 3 || ancestorRepo != "example/hidden-cut" {
+		t.Fatalf("owner cut inheritance priority=%d repo=%q: %v", ancestorPriority, ancestorRepo, err)
+	}
 	if err := system.Pool.QueryRow(ctx, `select coalesce(array_agg(key order by depth), '{}') from dispatch_issue_inheritance(array['PRIV-1'])`).Scan(&ownerKeys); err != nil || !slices.Equal(ownerKeys, []string{"PRIV-1"}) {
 		t.Fatalf("system pool seed keys=%v: %v", ownerKeys, err)
 	}

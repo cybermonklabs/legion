@@ -35,19 +35,28 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	for _, signature := range []string{"public.priority_members_recompute(text[],text,boolean)", "public.issue_resolved_recompute(text[],boolean)", "public.dispatch_issue_inheritance(text[],timestamptz)"} {
+	for _, function := range []struct {
+		signature string
+		request   bool
+	}{
+		{"public.priority_members_recompute(text[],text,boolean)", true},
+		{"public.issue_resolved_recompute(text[],boolean)", true},
+		{"public.dispatch_issue_inheritance(text[],timestamptz)", false},
+		{"public.dispatch_issue_inherited_values(text[],timestamptz)", true},
+	} {
 		var public, reader, request bool
-		if err := system.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($2::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($3::name, $1::regprocedure, 'EXECUTE')`, signature, LimitedReaderRole, RequestRole).Scan(&public, &reader, &request); err != nil {
+		if err := system.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($2::name, $1::regprocedure, 'EXECUTE'), has_function_privilege($3::name, $1::regprocedure, 'EXECUTE')`, function.signature, LimitedReaderRole, RequestRole).Scan(&public, &reader, &request); err != nil {
 			t.Fatal(err)
 		}
-		if public || reader || !request {
-			t.Fatalf("%s execute public=%t reader=%t request=%t", signature, public, reader, request)
+		if public || reader || request != function.request {
+			t.Fatalf("%s execute public=%t reader=%t request=%t, want request=%t", function.signature, public, reader, request, function.request)
 		}
 	}
 	for _, statement := range []string{
 		`select public.priority_members_recompute(array['NONE-1'], null, false)`,
 		`select public.issue_resolved_recompute(array['NONE-1'], false)`,
 		`select * from public.dispatch_issue_inheritance(array['NONE-1'])`,
+		`select * from public.dispatch_issue_inherited_values(array['NONE-1'])`,
 	} {
 		tx, err := system.Pool.Begin(ctx)
 		if err != nil {

@@ -16,6 +16,7 @@ workspace_sources(name = "tree")
 # gazelle:build_tags basebuild
 # gazelle:build_tags bazel
 # gazelle:build_tags e2e
+# gazelle:build_tags issuerls_previous
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
@@ -427,6 +428,22 @@ _DISPATCH_TEST_PARTS = [
                 "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
             },
             gotags = ["bazel"],
+            services = ["postgres"],
+        ),
+    ),
+    dict(
+        cases = ["TestTheServerRefusesToStartWhereTheRequestRoleHoldsAnOwnersPrivileges"],
+        rule = dict(
+            name = "dispatch_request_role_boot_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = [":dispatch_test_plain"],
+            deadline = 60,
+            env = {
+                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+                "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
+            },
             services = ["postgres"],
         ),
     ),
@@ -944,6 +961,20 @@ go_tagged_inner(
 
 # keep
 go_tagged_inner(
+    name = "dispatch_issue_rls_previous_inner",
+    of = "dispatch_test",
+    data = [
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    ],
+    tag = "issuerls_previous",
+)
+
+# keep
+go_tagged_inner(
     name = "dispatch_basebuild_inner",
     of = "dispatch_test",
     data = [
@@ -1184,6 +1215,29 @@ dispatch_build_test(
     tags = [
         "cpu:2",
         "resources:memory:3700",
+        "x86_64",
+    ],
+    tools = ["bun"],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_issue_rls_previous_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    declare = _CURRENT_DECLARE,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_issue_rls_previous_inner",
+    services = ["postgres"],
+    tag = "issuerls_previous",
+    tags = [
+        "release-comparison",
         "x86_64",
     ],
     tools = ["bun"],

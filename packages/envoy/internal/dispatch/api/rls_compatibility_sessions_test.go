@@ -1,0 +1,223 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+type compatibilitySessionExpected struct {
+	check      bool
+	status     int
+	eventType  string
+	maxEventID int64
+	actorID    string
+	storedSQL  string
+	storedKey  string
+}
+
+type compatibilitySessionAdmit struct {
+	admitSQL  string
+	pathParam string
+	idOnly    bool
+	eventType string
+	storedSQL string
+}
+
+var compatibilitySessionAdmits = map[string]compatibilitySessionAdmit{
+	"DELETE /issues/{key}/claim": {
+		admitSQL:  `update issues set claimed_by = $2::jsonb where key = $1 and claimed_by is not null`,
+		pathParam: "key",
+		eventType: "issue.released",
+		storedSQL: `select claimed_by is null from issues where key = $1`,
+	},
+	"PATCH /asks/{id}": {
+		admitSQL:  `update asks set author = $2::jsonb where id = $1`,
+		pathParam: "id",
+		eventType: "ask.edited",
+		storedSQL: `select edited_at is not null from asks where id = $1`,
+	},
+	"DELETE /comments/{id}": {
+		admitSQL:  `update comments set author = $2::jsonb where id = $1`,
+		pathParam: "id",
+		eventType: "comment.deleted",
+		storedSQL: `select deleted_at is not null from comments where id = $1`,
+	},
+	"PATCH /comments/{id}": {
+		admitSQL:  `update comments set author = $2::jsonb where id = $1`,
+		pathParam: "id",
+		eventType: "comment.edited",
+		storedSQL: `select edited_at is not null and deleted_at is null from comments where id = $1`,
+	},
+	"PUT /comments/{id}/body": {
+		admitSQL:  `update comments set author = $2::jsonb where id = $1`,
+		pathParam: "id",
+		eventType: "comment.edited",
+		storedSQL: `select edited_at is not null and deleted_at is null from comments where id = $1`,
+	},
+	"DELETE /messages/{id}": {
+		admitSQL:  `update messages set author = $2::jsonb where id = $1`,
+		pathParam: "id",
+		eventType: "message.deleted",
+		storedSQL: `select deleted_at is not null from messages where id = $1`,
+	},
+	"PATCH /messages/{id}": {
+		admitSQL:  `update messages set author = $2::jsonb where id = $1`,
+		pathParam: "id",
+		eventType: "message.edited",
+		storedSQL: `select edited_at is not null and deleted_at is null from messages where id = $1`,
+	},
+	"POST /results/{id}/retract": {
+		admitSQL:  `update check_results set session = $2 where id = $1`,
+		pathParam: "id",
+		idOnly:    true,
+		eventType: "result.retracted",
+		storedSQL: `select exists(select 1 from check_result_retractions where result_id = $1)`,
+	},
+	"PUT /results/{id}/state": {
+		admitSQL:  `update check_results set session = $2 where id = $1`,
+		pathParam: "id",
+		idOnly:    true,
+		eventType: "result.retracted",
+		storedSQL: `select exists(select 1 from check_result_retractions where result_id = $1)`,
+	},
+}
+
+func (world *compatibilityWorld) maxEventID(t *testing.T) int64 {
+	t.Helper()
+	var id int64
+	if err := world.tour.database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&id); err != nil {
+		t.Fatalf("read the latest event id: %v", err)
+	}
+	return id
+}
+
+func (world *compatibilityWorld) prepareSessionDrive(
+	t *testing.T, drive compatibilityDrive, sent *tourRequest, original tourCaller, caller string,
+) compatibilitySessionExpected {
+	t.Helper()
+	if caller != "as-the-drive" {
+		return compatibilitySessionExpected{}
+	}
+	if original.Login == "" && original.Token != "" {
+		return compatibilitySessionExpected{check: true, status: drive.status}
+	}
+	path := strings.TrimPrefix(strings.TrimPrefix(drive.route.Pattern, "/api/v1"), "/api/v2")
+	if drive.route.Auth == authBrowser || drive.route.Auth == authSignIn || len(drive.route.OAuthScopes) > 0 || strings.HasPrefix(path, "/me/") {
+		return compatibilitySessionExpected{check: true, status: http.StatusForbidden}
+	}
+	if _, upload := sent.Body.(tourUpload); upload {
+		return compatibilitySessionExpected{check: true, status: drive.status}
+	}
+	body := compatibilityBody(t, sent.Body)
+	for _, rule := range drive.route.Authorities {
+		if rule.Where.In != partBody {
+			continue
+		}
+		value, present := body[rule.Where.Name]
+		if rule.Absent && !present || !rule.Absent && present && (rule.Value == "" || value == rule.Value) {
+			return compatibilitySessionExpected{check: true, status: http.StatusForbidden}
+		}
+	}
+	key := drive.route.Method + " " + path
+	switch key {
+	case "PUT /going-requests/{id}/cancellation":
+		return compatibilitySessionExpected{check: true, status: http.StatusNotFound}
+	case "POST /going-requests", "POST /issues/{key}/nodes/{id}/settle",
+		"POST /search-records/{id}/opened-hits", "PUT /projects/{key}/controller":
+		return compatibilitySessionExpected{check: true, status: http.StatusForbidden}
+	}
+	actor, _ := body["actor"].(map[string]any)
+	actorID, _ := actor["id"].(string)
+	if key == "POST /projects" {
+		if actor["kind"] != "session" || actorID == "" {
+			t.Fatalf("the session project create names no session actor: %v", body)
+		}
+		body["default_assignee"] = "alice"
+		sent.Body = body
+		projectKey, _ := body["key"].(string)
+		return compatibilitySessionExpected{
+			check:      true,
+			status:     drive.status,
+			eventType:  "project.created",
+			maxEventID: world.maxEventID(t),
+			actorID:    actorID,
+			storedSQL:  `select default_assignee = 'alice' from projects where key = $1`,
+			storedKey:  projectKey,
+		}
+	}
+	if key == "POST /issues/{key}/claim" || key == "PUT /issues/{key}/claim" {
+		if actor["kind"] != "session" || actorID == "" {
+			t.Fatalf("the session claim names no session actor: %v", body)
+		}
+		return compatibilitySessionExpected{
+			check:      true,
+			status:     drive.status,
+			eventType:  "issue.claimed",
+			maxEventID: world.maxEventID(t),
+			actorID:    actorID,
+			storedSQL:  `select claimed_by->>'kind' = 'session' from issues where key = $1`,
+			storedKey:  sent.Path["key"],
+		}
+	}
+	admit, ok := compatibilitySessionAdmits[key]
+	if !ok {
+		return compatibilitySessionExpected{check: true, status: drive.status}
+	}
+	if actor["kind"] != "session" || actorID == "" {
+		t.Fatalf("the admitted session drive %s names no session actor: %v", key, body)
+	}
+	target := sent.Path[admit.pathParam]
+	var arg any = actorID
+	if !admit.idOnly {
+		encoded, err := json.Marshal(actor)
+		if err != nil {
+			t.Fatalf("encode the session fixture actor: %v", err)
+		}
+		arg = string(encoded)
+	}
+	tag, err := world.tour.database.Pool.Exec(t.Context(), admit.admitSQL, target, arg)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("align %s fixture %s for session %s: %d rows, %v", key, target, actorID, tag.RowsAffected(), err)
+	}
+	return compatibilitySessionExpected{
+		check:      true,
+		status:     drive.status,
+		eventType:  admit.eventType,
+		maxEventID: world.maxEventID(t),
+		actorID:    actorID,
+		storedSQL:  admit.storedSQL,
+		storedKey:  target,
+	}
+}
+
+func (world *compatibilityWorld) requireSessionOutcome(
+	t *testing.T, drive compatibilityDrive, expected compatibilitySessionExpected, answer *httptest.ResponseRecorder,
+) {
+	t.Helper()
+	if !expected.check {
+		return
+	}
+	if answer.Code != expected.status {
+		t.Fatalf("the session drive %s answers %d %s, want its contract's %d", drive.name, answer.Code, cutBody(answer.Body.String()), expected.status)
+	}
+	if expected.eventType != "" {
+		var matched int
+		if err := world.tour.database.Pool.QueryRow(t.Context(), `
+			select count(*) from events
+			where id > $1 and type = $2 and actor->>'kind' = 'session' and actor->>'id' = $3`,
+			expected.maxEventID, expected.eventType, expected.actorID).Scan(&matched); err != nil || matched != 1 {
+			t.Fatalf("the session drive %s recorded %d %s events by session %s (%v), want 1",
+				drive.name, matched, expected.eventType, expected.actorID, err)
+		}
+	}
+	if expected.storedSQL != "" {
+		var ok bool
+		if err := world.tour.database.Pool.QueryRow(t.Context(), expected.storedSQL, expected.storedKey).Scan(&ok); err != nil || !ok {
+			t.Fatalf("the session drive %s did not persist its expected state for %s: ok=%t (%v)",
+				drive.name, expected.storedKey, ok, err)
+		}
+	}
+}

@@ -244,8 +244,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if slices.ContainsFunc(*input.Labels, func(value string) bool {
 			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), repoLabelPrefix)
 		}) {
-			var err error
-			if own, err = heldOwnRepoLabel(ctx, s.deps.Store.Pool, call.key); err != nil {
+			if err := s.readIssueWritePreflight(ctx, func(q queryer) error {
+				var readErr error
+				own, readErr = heldOwnRepoLabel(ctx, q, call.key)
+				return readErr
+			}); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -544,6 +547,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	var needsChange *issueNeedsChange
 	if changesBlockers {
+		blockerRemoves, err = visibleNeedsRemovals(ctx, tx, callerProject, blockerRemoves)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
 		change, err := mergeNeeds(before.BlockedBy, blockerAdds, blockerRemoves)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -963,7 +970,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		appended = append(appended, released)
 	}
 	if statusChanged && after.Parent != nil {
-		childEvent, err := s.queueChildStatusEvent(ctx, ledger, actor, before.Status, after)
+		childEvent, err := s.queueChildStatusEvent(ctx, tx, ledger, actor, before.Status, after)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -978,7 +985,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	appended = append(appended, aboveEvents...)
 	if parentChanged {
 		if before.Parent != nil {
-			removedEvent, err := s.queueDerivedIssueEvent(ctx, ledger, issueOwner(*before.Parent).event(
+			removedEvent, err := s.queueDerivedIssueEvent(ctx, tx, ledger, issueOwner(*before.Parent).event(
 				contracts.DispatchChildRemoved, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
 			))
 			if err != nil {
@@ -1227,7 +1234,7 @@ func (s *server) queueInheritedPriorityEvents(
 		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
 		payload.Changed = changed
 		payload.Ancestors = chains[key]
-		event, err := s.queueDerivedIssueEvent(ctx, ledger, issueOwner(key).event("issue.updated", actor, payload))
+		event, err := s.queueDerivedIssueEvent(ctx, tx, ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err
 		}
@@ -1259,7 +1266,6 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 	return true
 }
 
-// refuseTakenExternalLinks refuses links at the first of them, in the request's order, that the
 func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
 	if len(links) == 0 {
 		return nil
@@ -1268,21 +1274,24 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 	for index, link := range links {
 		urls[index] = link.URL
 	}
-	rows, err := tx.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
-		where l.url = any($1) and l.issue_key <> $2`, urls, key)
-	if err != nil {
-		return err
-	}
 	viewer, held := viewerFrom(ctx)
 	hides := held && !viewerSeesEveryRow(viewer)
 	owners := make(map[string]string, len(links))
-	var url, owner, project string
-	if _, err := pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
-		if hides && !slices.Contains(viewer.Sees, project) {
-			owner = "an issue of another project"
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `select l.url, l.issue_key, i.project_key from issue_external_links l join issues i on i.key = l.issue_key
+			where l.url = any($1) and l.issue_key <> $2`, urls, key)
+		if err != nil {
+			return err
 		}
-		owners[url] = owner
-		return nil
+		var url, owner, project string
+		_, err = pgx.ForEachRow(rows, []any{&url, &owner, &project}, func() error {
+			if hides && !slices.Contains(viewer.Sees, project) {
+				owner = "an issue of another project"
+			}
+			owners[url] = owner
+			return nil
+		})
+		return err
 	}); err != nil {
 		return err
 	}
@@ -1298,7 +1307,6 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 	return nil
 }
 
-// transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
 func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
 	urls := make([]string, len(links))
 	kinds := make([]string, len(links))

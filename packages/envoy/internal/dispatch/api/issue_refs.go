@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -92,6 +93,17 @@ func issueRefKeysOn(ctx context.Context, q queryer, ref string) ([]string, error
 		return nil, err
 	}
 	return keys, nil
+}
+
+func externalImportProjectMismatch(ctx context.Context, q store.Queryer, url, project string) (bool, error) {
+	var mismatch bool
+	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select exists (
+			select 1 from issue_external_links l join issues i on i.key = l.issue_key
+			where l.url = $1 and i.project_key <> $2
+		)`, url, project).Scan(&mismatch)
+	})
+	return mismatch, err
 }
 
 func validateExternalURL(raw string) error {

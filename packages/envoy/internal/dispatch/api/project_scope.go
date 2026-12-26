@@ -380,7 +380,6 @@ func (s *server) withinSessionScope(route apiRoute, handler http.HandlerFunc) ht
 	}
 }
 
-// withinSessionScope's comment gives: on a row that declares no OAuth scopes it refuses as
 func (s *server) refusesAnotherSession(w http.ResponseWriter, r *http.Request, route apiRoute, addressed string) bool {
 	return len(route.OAuthScopes) == 0 && s.refusesSessionOtherThanProved(w, r, route, addressed)
 }

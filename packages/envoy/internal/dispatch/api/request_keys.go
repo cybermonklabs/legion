@@ -62,19 +62,17 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 type keyedRoute struct {
-	replay  keyedReplay
-	resumes bool
-	// as every route does (refuseKeyed).
-	refuse func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
-	reread keyedReread
-	// authorizeStoredSuccess may refuse release of a kept 2xx before any replay
-	// headers are sent. It checks the saved body without running the write.
-	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	replay                keyedReplay
+	resumes               bool
+	refuse                func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
+	reread                keyedReread
+	authorizeStoredAnswer func(http.ResponseWriter, *http.Request, int, []byte) bool
 }
 
 func (s *server) keyedReplays() map[string]keyedRoute {
 	upload := replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
 	return map[string]keyedRoute{
+		http.MethodPost + " /api/v1/issues":                        {authorizeStoredAnswer: s.authorizeStoredIssueCreate},
 		http.MethodPost + " /api/v1/agents/{session_id}/messages":  {replay: replayRecovered(s, s.replayAgentMessage)},
 		http.MethodPost + " /api/v1/broadcasts":                    {replay: replayRecovered(s, s.replayBroadcast)},
 		http.MethodPost + " /api/v1/issues/{key}/messages":         {replay: replayRecovered(s, s.replayIssueMessage)},
@@ -233,7 +231,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	}
 	base := keyedRoute{
 		replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey,
-		authorizeStoredSuccess: mounted.AuthorizeStoredSuccess,
+		authorizeStoredAnswer: mounted.AuthorizeStoredAnswer,
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		key, present, err := requestKeyHeader(r)
@@ -1055,8 +1053,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 
 func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, ended bool) {
 	if held.kept && !ended {
-		if route.authorizeStoredSuccess != nil && *held.status >= 200 && *held.status < 300 &&
-			!route.authorizeStoredSuccess(w, r, held.response) {
+		if route.authorizeStoredAnswer != nil && !route.authorizeStoredAnswer(w, r, *held.status, held.response) {
 			return
 		}
 		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)

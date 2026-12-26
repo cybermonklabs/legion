@@ -210,6 +210,53 @@ ISSUE_SURFACE_GROUPS = {
         "TestKeptIssueRepliesOmitUnverifiedRelationshipArrays",
         "TestKeptStatusChangeRepliesOmitChildrenMadePrivate",
     ],
+    "api_issue_going_priority_test": [
+        "TestGoingPlanKeepsInheritedPriorityWithoutItsHiddenSource",
+        "TestGoingPriorityWalkRequiresItsDeclaredOwnerRule",
+        "TestInheritedPriorityApprovalKeepsTheOriginalTokenLifetime",
+        "TestTokenStartedGoingChildReviewChecksInheritedPriority",
+        "TestTokenStartedGoingPriorityClearReviewChecksInheritedPriority",
+        "TestTokenStartedGoingReparentReviewChecksInheritedPriority",
+    ],
+    "api_issue_tree_root_test": [
+        "TestIssueTreeChildHelperRequiresReadableRootWithoutSightGate",
+        "TestIssueTreeContentSnapshotsRequireReadableRoots",
+        "TestIssueTreeCursorStillRefusesChangedSnapshotViewer",
+    ],
+    "api_issue_create_replay_test": [
+        "TestIssueCreateReplayReauthorizesRetainedDuplicateCandidates",
+        "TestIssueCreateReplayReauthorizesTheSavedIssueWithoutRepeatingTheWrite",
+        "TestIssueCreateValidationPrecedesMalformedExternalReferences",
+    ],
+    "api_issue_external_import_test": [
+        "TestALinkInOtherCapitalsIsJudgedAlikeForAHiddenAndAVisibleHolder",
+        "TestExistingExternalImportKeepsHiddenAncestorInheritanceWithoutCreating",
+        "TestExternalImportCollisionKeepsItsRedactedDecision",
+        "TestExternalImportCreatesOnlyUnheldReferences",
+        "TestExternalLinkHeldByAHiddenIssueIsRefusedWithoutNamingIt",
+    ],
+    "api_issue_parent_inheritance_test": [
+        "TestIssueInheritanceKeepsValuesAndProjectBoundaries",
+        "TestIssueInheritanceReadRequiresDeclaredOwnerRule",
+        "TestIssueParentFiltersHideUnseenParentsBeforePaging",
+    ],
+    "api_issue_stored_project_writes_test": [
+        "TestChildReopenAuthorityUsesStoredAncestorProjects",
+        "TestIssueCycleRefusalsUseStoredProjects",
+        "TestIssueDerivedEventsUseStoredProjects",
+        "TestP0ClearRefusalUsesTheSourcesStoredProject",
+        "TestRecoveredStatusCommentsUseCurrentStoredProjects",
+        "TestStatusChangeCommentsUseStoredIssueProjects",
+        "TestUnprovenArchitectRefusalUsesStoredProjectVisibility",
+    ],
+    "api_issue_needs_prechecks_test": [
+        "TestHiddenNeedsRemovalsCannotMakeRoomPastTwenty",
+        "TestHiddenNeedsRemovalsMatchMissingTargets",
+        "TestListedAskCreateChecksItsAdmittedProject",
+        "TestListedIssuePrechecksUseOnlyTheAdmittedWriteViewer",
+        "TestListedNeedsRemovalUsesItsAdmittedProject",
+        "TestNeedsRemovalKeepsAuthorizedAndPublicControls",
+    ],
 }
 
 ISSUE_SURFACE = [
@@ -241,6 +288,7 @@ REQUEST_COMPATIBILITY = {
         "TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed",
         "TestAnUndeclaredOwnerRuleIsRefused",
         "TestBatchedIssueReadAnswersTheSequentialLoadersBytes",
+        "TestCompatibilityClaimReleaseRepeatKeepsANewClaimOnlyWhenKeyed",
         "TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode",
         "TestMakingARestrictedMemberIsNotYetAvailable",
         "TestProjectListedDeliveryRankKeepsItsDecisionUnderIssueRLS",

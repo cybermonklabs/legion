@@ -189,6 +189,10 @@ before it makes any role. A new password, which comes with a new version of
 deployment of the service, whose tasks read the secret as they start. That Command does nothing when
 it is first made, so a new or adopted deployment starts no extra rollout.
 
+The administrator bootstrap also creates the `NOLOGIN`, `NOBYPASSRLS` roles `dispatch_app` (`NOINHERIT`) and `dispatch_row_limited` and grants `dispatch_app` to `databaseUser` with `SET TRUE, INHERIT FALSE`, so the service login stays `NOCREATEROLE`.
+It refuses to continue if a pre-existing `dispatch_app` holds or can switch into `SUPERUSER`, `CREATEROLE`, `REPLICATION` or `BYPASSRLS`, rather than altering that role.
+Existing AWS deployments must run this bootstrap update before rolling a server image whose migrations and startup require `dispatch_app`.
+
 The credentials' new version is written before the bootstrap runs, so after a refused change of
 `databaseUser` the secret names a login that does not exist. The tasks that run keep working, but
 the next task that starts (the nightly backup, a replacement, a restore) cannot sign in: set

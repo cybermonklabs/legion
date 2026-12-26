@@ -126,7 +126,7 @@ func (s *server) appendRankRunEvents(
 		}
 		payload.Changed = []string{"rank"}
 		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: moved}
-		event, err := s.queueDerivedIssueEvent(ctx, ledger, issueOwner(key).event("issue.updated", actor, payload))
+		event, err := s.queueDerivedIssueEvent(ctx, tx, ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err
 		}
@@ -195,4 +195,20 @@ func (s *server) preflightIssueWriteTargets(ctx context.Context, call issueWrite
 		}
 	}
 	return nil
+}
+
+func (s *server) readIssueWritePreflight(ctx context.Context, read func(queryer) error) error {
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	if admittedIssueWriteProject(ctx) == "" {
+		return read(pool)
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	return read(tx)
 }

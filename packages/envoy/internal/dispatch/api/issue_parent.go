@@ -155,24 +155,16 @@ func foreignDependencyTargets(ctx context.Context, q store.Queryer, project, cal
 	if err != nil {
 		return nil, err
 	}
-	seen := referenceSeen(ctx)
-	credential := listedCredential(ctx, caller)
-	unseen := func(dependency dependencyKey) bool {
-		if caller != "" && (dependency.project == "" ||
-			!access.CredentialCovers(credential, dependency.project, dependency.private)) {
-			return true
-		}
-		return !seen(dependency.project)
-	}
+	seen := dependencyTargetSeen(ctx, caller)
 	namedTargets := named
 	if parent != "" {
 		namedTargets = named[1:]
-		if unseen(named[0]) {
+		if !seen(named[0]) {
 			return nil, parentNotFound(parent)
 		}
 	}
 	for _, target := range namedTargets {
-		if unseen(target) {
+		if !seen(target) {
 			return nil, waits.notFound(target.key)
 		}
 	}
@@ -183,6 +175,33 @@ func foreignDependencyTargets(ctx context.Context, q store.Queryer, project, cal
 		}
 	}
 	return foreign, nil
+}
+
+func dependencyTargetSeen(ctx context.Context, caller string) func(dependencyKey) bool {
+	seen := referenceSeen(ctx)
+	credential := listedCredential(ctx, caller)
+	return func(dependency dependencyKey) bool {
+		return (caller == "" || dependency.project != "" &&
+			access.CredentialCovers(credential, dependency.project, dependency.private)) && seen(dependency.project)
+	}
+}
+
+func visibleNeedsRemovals(ctx context.Context, q store.Queryer, caller string, keys []string) ([]string, error) {
+	if len(keys) == 0 || (caller == "" && !viewerHidesRows(ctx)) {
+		return keys, nil
+	}
+	targets, err := readDependencyKeys(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	seen := dependencyTargetSeen(ctx, caller)
+	visible := make([]string, 0, len(keys))
+	for _, target := range targets {
+		if seen(target) {
+			visible = append(visible, target.key)
+		}
+	}
+	return visible, nil
 }
 
 type dependencyKey struct {
@@ -345,9 +364,12 @@ func validateIssueParent(ctx context.Context, tx pgx.Tx, key, caller, parent str
 	chain := append([]string{parent}, above...)
 	for index, ancestor := range chain {
 		if ancestor == key {
-			pathKeys := slices.DeleteFunc(slices.Clone(chain[:index+1]), func(key string) bool {
-				return !projectSeen(ctx)(legionProjectOf(key))
-			})
+			pathKeys := slices.Clone(chain[:index+1])
+			hidden, err := hiddenIssueKeys(ctx, tx, slices.Clone(pathKeys))
+			if err != nil {
+				return err
+			}
+			pathKeys = slices.DeleteFunc(pathKeys, func(key string) bool { return hidden[key] })
 			path := key + " → " + strings.Join(pathKeys, " → ")
 			return errorf(apicode.ParentCycle, "would create a cycle: %s", path)
 		}

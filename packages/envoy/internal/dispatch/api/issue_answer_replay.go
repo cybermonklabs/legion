@@ -7,13 +7,70 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+func (s *server) authorizeStoredIssueCreate(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
+	var keys []string
+	switch {
+	case status >= http.StatusOK && status < http.StatusMultipleChoices:
+		var issue struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(body, &issue); err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		if issue.Key == "" {
+			s.writeHandlerError(w, r, fmt.Errorf("read a kept issue create: answer has no issue key"))
+			return false
+		}
+		keys = []string{issue.Key}
+	case status == http.StatusConflict:
+		var refusal issueDuplicateError
+		if err := json.Unmarshal(body, &refusal); err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		if refusal.Code != apicode.PossibleDuplicate.Name() {
+			return true
+		}
+		for _, candidate := range refusal.Candidates {
+			keys = append(keys, candidate.Key)
+		}
+	default:
+		return true
+	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	var visible int
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select count(*) from issues i
+		where i.key = any($1::text[]) and `+access.ProjectClause("i.project_key", "$2"),
+		keys, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if visible != len(keys) {
+		s.writeHandlerError(w, r, pgx.ErrNoRows)
+		return false
+	}
+	return true
+}
 
 func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
 	route, mounted := mountedRoute(ctx)

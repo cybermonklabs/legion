@@ -454,7 +454,10 @@ func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string)
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
 	var held bool
 	if !hidesIssue(r.Context(), key) {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+		err := s.readIssueWritePreflight(r.Context(), func(q queryer) error {
+			return q.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held)
+		})
+		if err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
 			return false
 		}
