@@ -29,7 +29,7 @@ func bodyPersonMentions(body string, origins text.Origins) []string {
 		return nil
 	}
 	var parties commentParties
-	readBodyParties(&parties, map[string]struct{}{}, pmdoc.ReadBodyReferences(body, origins))
+	readBodyParties(&parties, map[string]struct{}{}, pmdoc.ReadBodyPartyReferences(body, origins))
 	return parties.people
 }
 

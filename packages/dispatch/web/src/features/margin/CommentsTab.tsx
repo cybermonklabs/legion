@@ -133,7 +133,9 @@ export function MarginComposerSlot({
         stoppedAside={stoppedAside}
         takeAutoFocus={takeAutoFocus}
         onKindChange={
-          composer.anchor === undefined ? undefined : (kind) => onKindChange(artifact, kind)
+          composer.anchor === undefined || composer.anchor.source_snapshot !== undefined
+            ? undefined
+            : (kind) => onKindChange(artifact, kind)
         }
       />
     </div>

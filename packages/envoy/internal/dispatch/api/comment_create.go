@@ -581,7 +581,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	bodyParties := pmdoc.ReadBodyReferences(input.Body, s.deps.Origins)
+	bodyParties := pmdoc.ReadBodyPartyReferences(input.Body, s.deps.Origins)
 	delivery, parties, err := validateCommentMentions(input, bodyParties)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -85,6 +85,7 @@ export function sameAnchor(a: ComposerAnchor | undefined, b: ComposerAnchor | un
     (a.mark_id !== undefined ||
       (a.quote === b.quote &&
         a.occurrence === b.occurrence &&
+        a.source_snapshot === b.source_snapshot &&
         a.block_range?.block_id === b.block_range?.block_id &&
         a.block_range?.from === b.block_range?.from &&
         a.block_range?.to === b.block_range?.to))
@@ -326,9 +327,11 @@ function attempt(
         : { artifact: statement.artifact, quote: statement.quote }
       : anchor.block_range !== undefined
         ? { artifact: anchor.artifact, block_range: anchor.block_range }
-        : anchor.mark_id === undefined
-          ? { artifact: anchor.artifact, occurrence: anchor.occurrence, quote: anchor.quote }
-          : { artifact: anchor.artifact, mark_id: anchor.mark_id };
+        : anchor.source_snapshot !== undefined
+          ? { artifact: anchor.artifact, source_snapshot: anchor.source_snapshot }
+          : anchor.mark_id === undefined
+            ? { artifact: anchor.artifact, occurrence: anchor.occurrence, quote: anchor.quote }
+            : { artifact: anchor.artifact, mark_id: anchor.mark_id };
   if (kind === "ask") {
     const input = {
       anchor: selection,

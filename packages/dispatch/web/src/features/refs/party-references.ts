@@ -1,9 +1,22 @@
 import { trimReference } from "@legion/contracts/reference-spans";
+import { boundBlockNesting } from "@legion/proof-editor/block-nesting";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
+import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
+import { gfmFootnote } from "micromark-extension-gfm-footnote";
+import { gfmTable } from "micromark-extension-gfm-table";
 
 import { codeRanges } from "./code-ranges";
 import { deliveryAddressOf } from "./party-mention";
 import type { DispatchReferenceRoute, PartyRoute } from "./routes";
 import { readTextReferences, type TextReference } from "./text-references";
+
+boundBlockNesting();
+
+const bodyMarkdown = {
+  extensions: [gfmFootnote(), gfmTable()],
+  mdastExtensions: [gfmFootnoteFromMarkdown(), gfmTableFromMarkdown()],
+};
 
 export function isPartyRoute(route: DispatchReferenceRoute): route is PartyRoute {
   return route.kind === "agent-session" || route.kind === "role" || route.kind === "person";
@@ -14,15 +27,69 @@ export interface DraftParties {
   readonly named: boolean;
 }
 
+interface MarkdownNode {
+  readonly type: string;
+  readonly position?: ReturnType<typeof fromMarkdown>["position"];
+  readonly children?: readonly MarkdownNode[];
+}
+
+function bodyPartyRanges(body: string) {
+  const ranges: { start: number; end: number }[] = [];
+  const mark = body.startsWith("\uFEFF") ? 1 : 0;
+  const visit = (node: MarkdownNode) => {
+    switch (node.type) {
+      case "blockquote":
+      case "footnoteDefinition":
+        return;
+      case "paragraph":
+      case "heading":
+      case "tableCell": {
+        const { start, end } = node.position ?? {};
+        if (start?.offset !== undefined && end?.offset !== undefined) {
+          ranges.push({ end: end.offset + mark, start: start.offset + mark });
+        }
+        return;
+      }
+      case "table": {
+        const width = node.children?.[0]?.children?.length ?? 0;
+        for (const row of node.children ?? []) {
+          for (const cell of row.children?.slice(0, width) ?? []) visit(cell);
+        }
+        return;
+      }
+      default:
+        for (const child of node.children ?? []) visit(child);
+    }
+  };
+  try {
+    visit(fromMarkdown(body.slice(mark), bodyMarkdown));
+    return ranges;
+  } catch {
+    return [];
+  }
+}
+
+function deliveredReferences(body: string): readonly (TextReference & { route: PartyRoute })[] {
+  const references = readTextReferences(body, {}, { wholeText: true }).references.filter(
+    (ref): ref is TextReference & { route: PartyRoute } =>
+      !ref.inCode && ref.route !== undefined && isPartyRoute(ref.route)
+  );
+  if (references.length === 0) return references;
+  const ranges = bodyPartyRanges(body);
+  let index = 0;
+  return references.filter(({ start }) => {
+    while (ranges[index] !== undefined && ranges[index].end <= start) index += 1;
+    return ranges[index] !== undefined && ranges[index].start <= start;
+  });
+}
+
 export function draftParties(body: string): DraftParties {
   const targets: string[] = [];
   const seen = new Set<string>();
   let named = false;
-  for (const found of readTextReferences(body, {}, { wholeText: true }).references) {
-    const route = found.route;
-    if (found.inCode || route === undefined || !isPartyRoute(route)) continue;
+  for (const found of deliveredReferences(body)) {
     named = true;
-    const target = deliveryAddressOf(route);
+    const target = deliveryAddressOf(found.route);
     if (target === undefined || seen.has(target)) continue;
     seen.add(target);
     targets.push(target);
@@ -245,16 +312,8 @@ export function partyMentionSpan(
   body: string,
   target: string
 ): { end: number; start: number } | undefined {
-  for (const found of readTextReferences(body, {}, { wholeText: true }).references) {
-    const route = found.route;
-    if (
-      found.inCode ||
-      route === undefined ||
-      !isPartyRoute(route) ||
-      deliveryAddressOf(route) !== target
-    ) {
-      continue;
-    }
+  for (const found of deliveredReferences(body)) {
+    if (deliveryAddressOf(found.route) !== target) continue;
     return linkAround(body, found.start, found.end);
   }
   return undefined;

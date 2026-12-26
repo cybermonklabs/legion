@@ -75,6 +75,26 @@ func (m MarkSpec) pmMark() pmdoc.Mark {
 	return pmdoc.Mark{Type: string(m.Kind), Attrs: pmdoc.MarkAttrs{Core: core}}
 }
 
+func (s *Service) VerifyQuoteSnapshot(ctx context.Context, artifactID string, encoded []byte) error {
+	ctx = commentMarkOperation(ctx)
+	stale := fmt.Errorf("%w: the document changed. Select the text again to quote it", ErrAnchorOrphaned)
+	expected, err := crdt.DecodeSnapshot(encoded)
+	if err != nil {
+		return stale
+	}
+	if err := s.JoinWrite(ctx, artifactID); err != nil {
+		return err
+	}
+	doc, err := s.joinRead(ctx, artifactID)
+	if err != nil {
+		return err
+	}
+	if !crdt.EqualSnapshots(expected, crdt.CaptureSnapshot(doc)) {
+		return stale
+	}
+	return nil
+}
+
 type Anchored struct {
 	Quote   string
 	BlockID string

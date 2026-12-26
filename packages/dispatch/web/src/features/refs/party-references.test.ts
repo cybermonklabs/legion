@@ -30,6 +30,52 @@ test("a party written as a worded link's address is delivered to", () => {
   });
 });
 
+test("quoted agent and role addresses remain references without becoming recipients", () => {
+  const body = [
+    `> [Earlier reader](${AGENT})`,
+    "continued without a marker to dispatch://role/earlier",
+    "",
+    "- > Nested citation to dispatch://role/witness",
+    "",
+    "Please reply, [current reviewer](dispatch://role/reviewer).",
+  ].join("\n");
+  expect(draftParties(body)).toEqual({ named: true, targets: ["role:reviewer"] });
+  expect(readTextReferences(body).references.flatMap((found) => found.reference ?? [])).toEqual([
+    AGENT,
+    "dispatch://role/earlier",
+    "dispatch://role/witness",
+    "dispatch://role/reviewer",
+  ]);
+  expect(draftParties(`> ${AGENT}`)).toEqual({ named: false, targets: [] });
+});
+
+test("an agent quoted in a delimited preamble remains a citation", () => {
+  const body = `---\n> Earlier witness: ${AGENT}\n---\n\nPlease reply, dispatch://role/reviewer.`;
+  expect(draftParties(body)).toEqual({ named: true, targets: ["role:reviewer"] });
+  expect(readTextReferences(body).references.some((found) => found.reference === AGENT)).toBe(true);
+});
+
+test("recipient addresses must lie inside an authored Markdown block or table cell", () => {
+  const body = [
+    `> | Earlier reader |`,
+    "> | --- |",
+    `> | Witness | ${AGENT} |`,
+    "",
+    "| Current reader |",
+    "| --- |",
+    "| dispatch://role/reviewer | dispatch://role/discarded |",
+    "",
+    "- Also ask dispatch://role/owner",
+  ].join("\n");
+  expect(draftParties(body)).toEqual({ named: true, targets: ["role:reviewer", "role:owner"] });
+  expect(readTextReferences(body).references.some((found) => found.reference === AGENT)).toBe(true);
+});
+
+test("a footnote definition does not nominate a recipient", () => {
+  const body = "Please ask dispatch://role/reviewer.[^x]\n\n[^x]: dispatch://role/footnote";
+  expect(draftParties(body)).toEqual({ named: true, targets: ["role:reviewer"] });
+});
+
 test("a party in a fenced code block is no target and names nobody", () => {
   expect(draftParties(`Run this:\n\n\`\`\`sh\ndispatch send ${AGENT}\n\`\`\`\n`)).toEqual({
     named: false,

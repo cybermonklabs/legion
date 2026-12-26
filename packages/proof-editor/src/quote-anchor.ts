@@ -1,4 +1,7 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import type { EditorState } from "@milkdown/kit/prose/state";
+import { ySyncPluginKey } from "y-prosemirror";
+import { type Doc, encodeSnapshot, snapshot } from "yjs";
 import { blockIdOf } from "./editor/schema/block-ids";
 
 export interface QuoteAnchor {
@@ -86,4 +89,13 @@ export function blockQuoteRange(
     .replaceAll("\u0000", "\uFFFD");
   if (quote.trim() === "") return undefined;
   return { block_id: id, from: start.parentOffset, to: end.parentOffset, quote };
+}
+
+export function quoteSourceSnapshot(state: EditorState): string | undefined {
+  const sync: { doc: Doc; snapshot?: unknown; prevSnapshot?: unknown } | undefined =
+    ySyncPluginKey.getState(state);
+  if (sync === undefined || sync.snapshot != null || sync.prevSnapshot != null) return undefined;
+  let bytes = "";
+  for (const byte of encodeSnapshot(snapshot(sync.doc))) bytes += String.fromCharCode(byte);
+  return btoa(bytes);
 }

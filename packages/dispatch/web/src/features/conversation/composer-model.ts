@@ -30,6 +30,7 @@ export type ComposerAnchor =
       readonly occurrence?: never;
       readonly placement?: RecordMarkPlacement;
       readonly quote: string;
+      readonly source_snapshot?: never;
     }
   | {
       readonly artifact: string;
@@ -38,6 +39,7 @@ export type ComposerAnchor =
       readonly occurrence: number;
       readonly placement?: never;
       readonly quote: string;
+      readonly source_snapshot?: never;
     }
   | {
       readonly artifact: string;
@@ -46,6 +48,16 @@ export type ComposerAnchor =
       readonly occurrence?: never;
       readonly placement?: never;
       readonly quote: string;
+      readonly source_snapshot?: never;
+    }
+  | {
+      readonly artifact: string;
+      readonly block_range?: never;
+      readonly mark_id?: never;
+      readonly occurrence?: never;
+      readonly placement?: never;
+      readonly quote: string;
+      readonly source_snapshot: string;
     };
 
 export interface AnchorRefusal {

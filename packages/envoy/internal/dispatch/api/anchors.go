@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"strings"
@@ -21,6 +22,9 @@ var anchorBlockChangedRefusal = apicode.Refusal{Condition: apicode.AnchorBlockCh
 func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor) (*model.Anchor, string, *docs.VersionResult, error) {
 	if input == nil {
 		return nil, "", nil, nil
+	}
+	if input.SourceSnapshot != nil {
+		return nil, "", nil, s.verifyQuoteSnapshot(ctx, tx, owner, input, kind)
 	}
 	artifactRef := strings.TrimSpace(input.Artifact)
 	if artifactRef == "" {
@@ -91,6 +95,31 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 		return &anchor, artifact.Name, &snapshot, nil
 	}
 	return &anchor, artifact.Name, nil, nil
+}
+
+func (s *server) verifyQuoteSnapshot(ctx context.Context, tx pgx.Tx, owner owner, input *model.AnchorInput, kind docs.MarkKind) error {
+	if input.Quote != nil || input.MarkID != nil || input.Occurrence != nil || input.BlockRange != nil || kind != docs.MarkComment || owner.ArtifactID == nil {
+		return errorf(apicode.InvalidAnchor, "anchor source_snapshot requires a project document comment without a mark")
+	}
+	artifactRef := strings.TrimSpace(input.Artifact)
+	if artifactRef == "" {
+		return errorf(apicode.InvalidAnchor, "anchor artifact is required")
+	}
+	artifact, err := s.loadAnchorArtifact(ctx, tx, owner, artifactRef)
+	if err != nil {
+		return err
+	}
+	if artifact.Kind != "doc" {
+		return errorf(apicode.NotDocument, "anchors require a document artifact")
+	}
+	if artifact.SessionID != nil {
+		return errorf(apicode.InvalidAnchor, "anchor source_snapshot requires a project document comment without a mark")
+	}
+	snapshot, err := base64.StdEncoding.DecodeString(*input.SourceSnapshot)
+	if err != nil || len(snapshot) == 0 {
+		return errorf(apicode.InvalidAnchor, "anchor source_snapshot requires a base64-encoded snapshot")
+	}
+	return s.deps.Docs.VerifyQuoteSnapshot(ctx, artifact.ID, snapshot)
 }
 
 func (s *server) loadAnchorArtifact(ctx context.Context, tx pgx.Tx, owner owner, artifactRef string) (model.Artifact, error) {

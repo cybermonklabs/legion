@@ -46,6 +46,7 @@ export {
   blockQuoteRange,
   type QuoteAnchor,
   quoteAnchor,
+  quoteSourceSnapshot,
 } from "./quote-anchor";
 export { documentQuoteRange } from "./quote-selection";
 export type {

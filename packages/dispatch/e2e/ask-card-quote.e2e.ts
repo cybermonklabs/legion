@@ -1353,8 +1353,11 @@ for (const surface of [
         await expect(landed).toContainText("The ledger moves first.");
       }
     } else {
-      await expectQuoted(field, "> **ledger**\n\n");
-      await field.fill("> **ledger**\n\nWhat moves next?");
+      if (block === null) throw new Error("Expected a live project block ID");
+      const reference = `dispatch://${PROJECT}/artifact/${projectDocument.slug}#b-${block}`;
+      const quote = `> **ledger**\n>\n> [Source document](${reference})\n\n`;
+      await expect(field).toBeFocused();
+      await page.keyboard.insertText("What moves next?");
       const sent = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
@@ -1362,12 +1365,155 @@ for (const surface of [
       );
       await form.getByRole("button", { name: "Send", exact: true }).click();
       const response = await sent;
-      expect(response.ok()).toBe(true);
+      expect(response.status()).toBe(201);
       expect(response.request().postDataJSON()).toMatchObject({
-        anchor: { artifact: projectDocument.id, block_range: { quote: "ledger" } },
-        body: "> **ledger**\n\nWhat moves next?",
+        anchor: {
+          artifact: projectDocument.id,
+          block_range: { block_id: block, from: 4, quote: "ledger", to: 10 },
+        },
       });
+      const link = page.getByRole("link", { name: "Source document", exact: true });
+      await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
+      expect(await response.json()).toMatchObject({ body: `${quote}What moves next?` });
+      await link.click();
+      await expect(page).toHaveURL(`${path}#b-${block}`);
+      await expect(paragraph).toHaveClass(/dispatch-mark-pulse/);
     }
+  });
+}
+
+test("a live project quote keeps selected words across paragraphs and links to the first block @phone", async ({
+  page,
+}, testInfo) => {
+  await seedProject();
+  const { artifact } = await createProjectDocument(PROJECT, {
+    content: "The **ledger** moves first.\n\nThe *mirror* follows it tomorrow.",
+    name: "Order.md",
+  });
+  const path = `/projects/${PROJECT}/documents/${artifact.slug}`;
+  await page.goto(path);
+  const first = page.locator(".ProseMirror p", { hasText: "The ledger moves first." });
+  const second = page.locator(".ProseMirror p", { hasText: "The mirror follows it tomorrow." });
+  await expect(first).toBeVisible();
+  await expect(second).toBeVisible();
+  const block = await first.getAttribute("data-block-id");
+  if (block === null) throw new Error("Expected the first live project block ID");
+  await selectAcross(first, "ledger", second, "follows");
+  const button = page
+    .locator(".dispatch-action-bar:visible")
+    .getByRole("button", { name: "Quote reply" });
+  await expect(button).toBeVisible();
+  if (testInfo.project.name === "iphone") await page.keyboard.press("q");
+  else await button.click();
+  const form = page.locator("[data-margin-composer]");
+  const field = form.getByRole("textbox", { name: "Comment", exact: true });
+  const reference = `dispatch://${PROJECT}/artifact/${artifact.slug}#b-${block}`;
+  const quote = `> **ledger** moves first.\n>\n> The *mirror* follows\n>\n> [Source document](${reference})\n\n`;
+  await expectQuoted(field, quote);
+  await page.keyboard.insertText("What determines the order?");
+  const sent = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname.endsWith(`/artifacts/${artifact.id}/comments`)
+  );
+  await form.getByRole("button", { name: "Send", exact: true }).click();
+  const response = await sent;
+  expect(response.status()).toBe(201);
+  expect(await response.json()).toMatchObject({
+    anchor: null,
+    body: `${quote}What determines the order?`,
+  });
+  const link = page.getByRole("link", { name: "Source document", exact: true });
+  await expect(link).toHaveAttribute("href", `${path}#b-${block}`);
+  const href = await link.getAttribute("href");
+  if (href === null) throw new Error("Expected the live source address");
+  await link.click();
+  await expect(page).toHaveURL(`${path}#b-${block}`);
+  await expect(first).toHaveClass(/dispatch-mark-pulse/);
+  await test.step("the unpinned source address opens the current block after Send", async () => {
+    await editArtifact(artifact.id, {
+      ops: [{ find: "moves first", op: "replace", with: "waits for the mirror" }],
+    });
+    await page.goto(href);
+    const current = page.locator(`.ProseMirror p[data-block-id="${block}"]`);
+    await expect(page).toHaveURL(`${path}#b-${block}`);
+    await expect(current).toContainText("The ledger waits for the mirror.");
+    await expect(current).toHaveClass(/dispatch-mark-pulse/);
+  });
+});
+
+for (const change of [
+  "first block replaced",
+  "last block edited",
+  "paragraph inserted",
+  "source edited while offline",
+] as const) {
+  test(`a live project quote refuses Send after its cross-paragraph source has a ${change}`, async ({
+    page,
+  }) => {
+    await seedProject();
+    const offline = change === "source edited while offline";
+    const { artifact } = await createProjectDocument(PROJECT, {
+      content: "The **ledger** moves first.\n\nThe *mirror* follows tomorrow.",
+      name: "Project order.md",
+    });
+    await page.goto(`/projects/${PROJECT}/documents/${artifact.slug}`);
+    const first = page.locator(".ProseMirror p", { hasText: "The ledger moves first." });
+    const second = page.locator(".ProseMirror p", { hasText: "The mirror follows tomorrow." });
+    const block = await first.getAttribute("data-block-id");
+    if (block === null) throw new Error("Expected the original first block ID");
+    await selectAcross(first, "ledger", second, "follows");
+    await page
+      .locator(".dispatch-action-bar:visible")
+      .getByRole("button", { name: "Quote reply" })
+      .click();
+    const form = page.locator("[data-margin-composer]");
+    const field = form.getByRole("textbox", { name: "Comment", exact: true });
+    const quote = `> **ledger** moves first.\n>\n> The *mirror* follows\n>\n> [Source document](dispatch://${PROJECT}/artifact/${artifact.slug}#b-${block})\n\n`;
+    const reply = "Why this order?";
+    await expectQuoted(field, quote);
+    await page.keyboard.insertText(reply);
+    if (offline) {
+      await page.context().setOffline(true);
+      expect(await page.evaluate(() => navigator.onLine)).toBe(false);
+    }
+    await editArtifact(artifact.id, {
+      ops:
+        change === "first block replaced"
+          ? [
+              { block, op: "delete" },
+              { after: "start", markdown: "The **ledger** moves first.", op: "insert" },
+            ]
+          : change === "last block edited" || offline
+            ? [{ find: "follows", op: "replace", with: "waits" }]
+            : [{ after: `block:${block}`, markdown: "An intervening paragraph.", op: "insert" }],
+    });
+    const sent = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname.endsWith(`/artifacts/${artifact.id}/comments`)
+    );
+    const send = form.getByRole("button", { name: "Send", exact: true });
+    if (offline) {
+      const disconnected = page.waitForEvent("requestfailed", {
+        predicate: (request) =>
+          request.method() === "POST" &&
+          new URL(request.url()).pathname.endsWith(`/artifacts/${artifact.id}/comments`),
+      });
+      try {
+        await send.click();
+        expect((await disconnected).failure()?.errorText).toContain("ERR_INTERNET_DISCONNECTED");
+        await expect(field).toHaveValue(quote + reply);
+      } finally {
+        await page.context().setOffline(false);
+      }
+    } else {
+      await send.click();
+    }
+    const response = await sent;
+    expect(response.status()).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "ANCHOR_ORPHANED" });
+    await expect(field).toHaveValue(quote + reply);
   });
 }
 
@@ -1448,8 +1594,11 @@ for (const change of ["shifted", "replaced", "edited"] as const) {
       .click();
     const form = page.locator("[data-margin-composer]");
     const field = form.getByRole("textbox", { name: "Comment", exact: true });
-    await expectQuoted(field, "> **ledger**\n\n");
-    await field.fill("> **ledger**\n\nWhy second?");
+    const reference = `dispatch://${PROJECT}/artifact/${artifact.slug}#b-${block}`;
+    const quote = `> **ledger**\n>\n> [Source document](${reference})\n\n`;
+    const reply = "Why second?";
+    await expectQuoted(field, quote);
+    await page.keyboard.insertText(reply);
     await editArtifact(artifact.id, {
       ops:
         change === "shifted"
@@ -1473,7 +1622,7 @@ for (const change of ["shifted", "replaced", "edited"] as const) {
       expect(await response.json()).toMatchObject({ anchor: { block_id: block, quote: "ledger" } });
     } else {
       expect(response.ok()).toBe(false);
-      await expect(field).toHaveValue("> **ledger**\n\nWhy second?");
+      await expect(field).toHaveValue(quote + reply);
     }
   });
 }
