@@ -37,9 +37,10 @@ var walksThatLoseAPart = map[string]degraded{
 	}, names: `"kind-pipeline-stage"`},
 }
 
-// TestExhaustiveCountsMeetTheCheck counts the classes, combinations and reasons of the whole
-// bound in one walk, and holds them to the floors and the combinations the check names. It is
-// never split: a floor or a combination held to each part of the bound would be a weaker check.
+// TestExhaustiveCountsMeetTheCheck counts the classes and combinations of the whole bound in one
+// walk, and holds them to the floors and the combinations the check names. It is never split: a
+// floor or a combination held to each part of the bound would be another check. The reasons are
+// counted from decisions, so each part of the comparison in tools/reuse/proof holds them.
 func TestExhaustiveCountsMeetTheCheck(t *testing.T) {
 	t.Parallel()
 	whole := countsOf(t, nil)
