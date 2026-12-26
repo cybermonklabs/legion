@@ -61,7 +61,11 @@ packages/daemon/internal/store/migrations/20261224031636_daemon_task_writes_remo
 packages/daemon/internal/store/migrations/20261224031758_task_preparation_removed.up.sql	*	historical migration
 packages/daemon/internal/store/migrations/20261225235356_unowned_release_removed.up.sql	*	historical migration
 packages/daemon/internal/store/migrations/20261225235258_idle_release_removed.up.sql	*	retirement of the previous idle-release rows
-packages/daemon/internal/store/migrations/20261226031330_no_sandbox_check.up.sql	*	converts pending cleanup and removes the inspection schema
+packages/daemon/internal/store/migrations/20261226031330_no_sandbox_check.up.sql	*	removes and restores the inspection schema
+packages/daemon/internal/store/retired_outbox.go	issue_bundle	settles the booting project's old sandbox-check rows
+packages/daemon/internal/store/retired_outbox.go	workspace-kept	retires the booting project's old notices
+packages/daemon/internal/store/retired_outbox.go	workspace-no-reader	retires the booting project's old notices
+packages/daemon/internal/store/retired_outbox.go	workspace-taken	retires the booting project's old notices
 docs/rollbacks/20261226031330_no_sandbox_check.md	*	rollback for this cutover
 packages/claude-envoy/.changes/unreleased/pr6718-Changed-20261202-064316.yaml	*	shipped release note
 packages/contracts/.changes/unreleased/INFRA-8057-Added-20261206-031442.yaml	*	shipped release note

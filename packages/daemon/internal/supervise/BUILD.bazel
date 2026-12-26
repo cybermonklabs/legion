@@ -29,7 +29,6 @@ go_library(
         "readprocess.go",
         "rebuild.go",
         "relaunch.go",
-        "release_task.go",
         "repoint.go",
         "reviewhead.go",
         "role_entries.go",

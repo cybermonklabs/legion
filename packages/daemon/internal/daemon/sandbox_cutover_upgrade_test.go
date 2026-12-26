@@ -254,6 +254,9 @@ func (r *sandboxCutoverUpgrade) upgrade() {
 		cutoverNewSchema).Scan(&applied); err != nil || !applied {
 		r.t.Fatalf("cutover migration %d is recorded = %t (error: %v)", cutoverNewSchema, applied, err)
 	}
+	if err := r.st.RetireObsoleteWorkAtBoot(ctx, "LEGION"); err != nil {
+		r.t.Fatalf("retire the project's sandbox checks at boot: %v", err)
+	}
 	r.checkNoRetiredRows()
 	claims, err := snapshotClaims(ctx, r.st, "legion")
 	if err != nil {
