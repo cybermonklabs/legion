@@ -124,8 +124,13 @@ fi
 if [ -n "$binaries" ]; then
   [ -z "$server" ] && [ ${#drops[@]} -eq 0 ] && [ -n "$race" ] ||
     die "-binaries runs test binaries built already: -server, -drop and -norace belong to the -build-only run that built them"
-  if [[ $binaries != /* ]] && [ -n "${TEST_SRCDIR:-}" ]; then
-    binaries="$TEST_SRCDIR/_main/$binaries"
+  if [ -n "${TEST_SRCDIR:-}" ]; then
+    if [[ $binaries != /* ]]; then
+      binaries="$TEST_SRCDIR/_main/$binaries"
+    fi
+    export TMPDIR="${TEST_TMPDIR:?Bazel sets TEST_TMPDIR}"
+    GO_TEST_TIMEOUT="${GO_TEST_TIMEOUT:-${TEST_TIMEOUT:?Bazel sets TEST_TIMEOUT}s}"
+    unset RUNNER_TEMP
   fi
   binaries="$(cd "$binaries" && pwd)" || die "-binaries $binaries names no directory"
   [ -f "$binaries/manifest" ] && [ -f "$binaries/nats-version" ] && [ -x "$binaries/test2json" ] ||
@@ -150,7 +155,7 @@ fi
 command -v jq >/dev/null || die "jq is not installed, and the script reads go's JSON with it"
 
 cd "$module"
-[ -f go.mod ] || die "$module holds no go.mod"
+[ -n "$binaries" ] || [ -f go.mod ] || die "$module holds no go.mod"
 workfile=""
 cleanup() {
   if [ -n "$workfile" ]; then rm -f -- "$workfile" "$workfile.sum"; fi
