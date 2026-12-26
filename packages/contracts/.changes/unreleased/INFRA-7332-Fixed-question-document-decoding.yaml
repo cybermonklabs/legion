@@ -1,0 +1,6 @@
+kind: Fixed
+custom:
+  Issue: INFRA-7332
+body: |-
+  Preserve an ask's question document in runtime response decoding, including
+  explicit null and older responses without the field.

@@ -17,6 +17,18 @@ type admissionFields Admission
 func (admission Admission) MarshalJSON() ([]byte, error) {
 	public := admissionFields(admission)
 	public.Held = nil
+	if len(public.Active) == 0 {
+		public.Active = nil
+	}
+	if len(public.Waiting) == 0 {
+		public.Waiting = nil
+	}
+	if len(public.Trees) == 0 {
+		public.Trees = nil
+	}
+	if len(public.Blocked) == 0 {
+		public.Blocked = nil
+	}
 	return json.Marshal(public)
 }
 

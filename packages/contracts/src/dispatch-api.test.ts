@@ -9,6 +9,7 @@ import {
   ArtifactApprovalSchema,
   ArtifactReviewEventPayloadSchema,
   AskEventPayloadSchema,
+  AskSchema,
   answerNotKept,
   CHECK_STATES_UNSETTLED,
   CheckResultEventPayloadSchema,
@@ -611,6 +612,36 @@ test("a credential row is a Dispatch sign-in exactly where its dispatch_scopes i
       dispatch_scopes?: readonly string[];
     }),
   ]).toEqual([["person", "p0"], [], null, null, null, null]);
+});
+
+test("an ask keeps the document of its question map, null, or an absent document", () => {
+  const ask = {
+    id: "ask-1",
+    issue_key: "CORE-1",
+    artifact_id: null,
+    block_id: null,
+    author: { kind: "session" as const, id: "session-asker" },
+    kind: "question" as const,
+    question: "Should #q2 ship?",
+    options: [],
+    multiple: false,
+    urgency: "med" as const,
+    anchor: null,
+    state: "open" as const,
+    answer: null,
+    opened_event_id: 12,
+    created_at: "2026-11-29T09:00:00Z",
+    asked_of: null,
+    asked_of_by: null,
+    asked_of_at: null,
+    edited_at: null,
+  };
+  for (const question_document of ["0b3c7f4e-6a51-4c55-9d8e-2f6a1d3b9c10", null]) {
+    const shape = { ...ask, question_document };
+    expect(AskSchema.parse(shape)).toEqual(shape);
+  }
+  expect(AskSchema.parse(ask)).toEqual(ask);
+  expect(AskSchema.safeParse({ ...ask, question_document: 42 }).success).toBe(false);
 });
 
 test("preserves block-pinned and legacy anchors in ask event payloads", () => {

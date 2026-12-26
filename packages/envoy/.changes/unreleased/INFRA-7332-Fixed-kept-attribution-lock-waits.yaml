@@ -1,0 +1,8 @@
+kind: Fixed
+custom:
+  Issue: INFRA-7332
+body: |-
+  Let a kept pull-request attribution read wait past its database role's default
+  statement timeout while retaining a caller's explicit timeout and restoring
+  the previous bound. Preserve compact public admission arrays without dropping
+  explicit empty arrays from stored daemon observations.

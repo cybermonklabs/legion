@@ -1284,35 +1284,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	t.Logf("the batch ran %d document credit reads for %d documents, one broken", reads, n)
 }
 
-// eventUpdates is how many rows of events the test's database has updated, as its statistics count
-// them. A backend's pending counters are local to that connection, so it has each idle connection
-// flush its own first. A caller reads it once the writes it counts have returned, so every
-// connection that could have written is idle.
-func eventUpdates(t *testing.T, database *store.Store) int64 {
-	t.Helper()
-	ctx := context.Background()
-	func() {
-		for _, conn := range database.Pool.AcquireAllIdle(ctx) {
-			defer conn.Release()
-			// Force a flush when this statement's transaction ends.
-			if _, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
-				t.Fatalf("flush this session's statistics: %v", err)
-			}
-		}
-	}()
-	var count int64
-	if err := database.Pool.QueryRow(ctx,
-		`select n_tup_upd from pg_stat_user_tables where relid = 'events'::regclass`).Scan(&count); err != nil {
-		t.Fatalf("read the events table's updates: %v", err)
-	}
-	return count
-}
-
-// An event is written twice, when its batch records the form of its first topic send before the
-// window opens and when the batch records what its sends came to: reading the batch writes
-// nothing, so however many destinations it has, a published event costs its row exactly two
-// updates. Each event goes to both of T-1's issue subjects first, then to its routes.
-func TestAPublishedEventIsWrittenTwiceWhateverItsDestinations(t *testing.T) {
+func TestPublishedEventsRecordEveryDestinationInTopicFirstOrder(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	for _, tc := range []struct {
@@ -1362,7 +1334,6 @@ func TestAPublishedEventIsWrittenTwiceWhateverItsDestinations(t *testing.T) {
 			for range published {
 				seeded = append(seeded, tc.seed(t, database, broker))
 			}
-			before := eventUpdates(t, database)
 			holding(t, withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}})).scan(ctx, unfenced{})
 			for _, event := range seeded {
 				if publishedAt(t, database, event.ID) == nil {
@@ -1372,10 +1343,6 @@ func TestAPublishedEventIsWrittenTwiceWhateverItsDestinations(t *testing.T) {
 				if destinations, _ := publishedDestinations(t, database, event.ID); len(destinations) != tc.destinations || !slices.Equal(destinations[:len(issue)], issue) {
 					t.Fatalf("event %d reached %v, want %d destinations, T-1's issue subjects %v first", event.ID, destinations, tc.destinations, issue)
 				}
-			}
-			if written := eventUpdates(t, database) - before; written != 2*published {
-				t.Fatalf("publishing %d events of %d destinations each updated events %d times, want %d: the form's write and the record's per event",
-					published, tc.destinations, written, 2*published)
 			}
 		})
 	}

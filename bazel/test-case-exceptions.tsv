@@ -23995,7 +23995,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAnOutboxThatLosesNATSInAKeepsHandoverGivesThePublisherToTheOther"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAnOutboxThatLosesNATSInAKeepsHandoverGivesThePublisherToTheOther"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAnOutboxTheHoldDoesNotNameWritesNothingOfTheExpiries"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAnOutboxWhoseNATSGoesSilentInItsExpiryPassGivesThePublisherToTheOther"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAnOutboxWhoseNATSGoesSilentInItsExpiryPassGivesThePublisherToTheOther"]]
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAnOwnerLeftForTheBatchsEndIsSettledOnce"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAnOwnerOfTheStalledHoldersBatchIsReleasedBeforeTheBatchEnds"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAnOwnerOfTheStalledHoldersBatchIsReleasedBeforeTheBatchEnds"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAnOwnerSettledEarlyOnAReleasedOutcomeBlocksItsBatch"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledged"]	300	-
