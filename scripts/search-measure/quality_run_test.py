@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from dispatch_read import SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
 from measure_test import FakeClock
-from quality_run import read_saved_run, run_set
+from quality_run import RunRefused, read_saved_run, run_set
 from quality_score import score_runs
 from quality_set import Query, QuerySet
 
