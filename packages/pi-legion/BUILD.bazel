@@ -339,6 +339,7 @@ bun_test(
         "//packages/daemon/internal/daemon:rig_daemon_live_test.go",
         "//packages/daemon/internal/daemon:rig_daemon_test.go",
         "//packages/daemon/internal/daemon:rig_launch_test.go",
+        "//packages/daemon/internal/prompts:roles/controller.md",
         "//packages/daemon/internal/workflow:rig_world_test.go",
     ],
     deadline = 60,
