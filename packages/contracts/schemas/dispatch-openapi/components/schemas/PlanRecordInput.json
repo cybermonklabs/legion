@@ -74,6 +74,12 @@
         "null"
       ]
     },
+    "transfers": {
+      "items": {
+        "$ref": "#/components/schemas/PlanTaskTransfer"
+      },
+      "type": "array"
+    },
     "version": {
       "type": [
         "null",

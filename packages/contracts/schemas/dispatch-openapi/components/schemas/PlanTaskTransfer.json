@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "binding": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "task",
+    "binding"
+  ],
+  "type": "object"
+}

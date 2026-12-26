@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { DISPATCH_HANDOFF_BODY_MAX, isJsonObjectText, PROJECT_KEY_PATTERN } from "./dispatch-tools";
 import { COMMIT_ID_PATTERN } from "./dispatch-tools-constants";
-import { PlanTaskCancellationSchema } from "./dispatch-verified-close";
+import {
+  PlanTaskArchiveSchema,
+  PlanTaskCancellationSchema,
+  PlanTaskTransferSchema,
+} from "./dispatch-verified-close";
 import { goBlankPattern } from "./go-blank";
 import { legionStepRole as stepRole } from "./legion-claim-recovery";
 import {
@@ -2091,6 +2095,8 @@ export const LegionPlanRegisterRequest = z.strictObject({
   artifactId: z.uuid(),
   version: z.number().int().positive(),
   cancellations: z.array(PlanTaskCancellationSchema.strict()).optional(),
+  transfers: z.array(PlanTaskTransferSchema.strict()).optional(),
+  archives: z.array(PlanTaskArchiveSchema.strict()).optional(),
 });
 
 export const LegionTaskStopRequest = z.strictObject({

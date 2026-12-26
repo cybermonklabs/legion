@@ -64,7 +64,9 @@ func (s *server) verifyTaskArchives(ctx context.Context, submitted []workflowsto
 	return verified, nil
 }
 
-func guardRemovedTasks(ctx context.Context, tx pgx.Tx, issue string, previous, selected *workflowstore.Plan, verified map[string]workflowstore.TaskArchive) error {
+func guardRemovedTasks(ctx context.Context, tx pgx.Tx, issue string, previous, selected *workflowstore.Plan,
+	reasons map[string]string, verified map[string]workflowstore.TaskArchive,
+) error {
 	if !previous.TaskForm() {
 		return nil
 	}
@@ -72,21 +74,26 @@ func guardRemovedTasks(ctx context.Context, tx pgx.Tx, issue string, previous, s
 	for _, task := range selected.Tasks {
 		kept[task.TaskKey()] = true
 	}
+	removed := make(map[string]string)
 	for _, task := range previous.Tasks {
-		if !kept[task.TaskKey()] && task.ProducesWork() {
-			return guardTaskArchives(ctx, tx, issue, kept, verified)
+		if !kept[task.TaskKey()] {
+			removed[task.TaskKey()] = task.ID
 		}
 	}
-	return nil
+	if len(removed) == 0 {
+		return nil
+	}
+	return guardTaskArchives(ctx, tx, issue, removed, reasons, verified)
 }
 
-func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, kept map[string]bool, verified map[string]workflowstore.TaskArchive) error {
+func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed, reasons map[string]string, verified map[string]workflowstore.TaskArchive) error {
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
 	for _, slot := range workflow.Tasks {
-		if kept[slot.Key] || slot.Cancelled {
+		id, dropping := removed[slot.Key]
+		if !dropping || slot.Cancelled {
 			continue
 		}
 		var attempt *workflowstore.TaskAttempt
@@ -100,11 +107,19 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, kept map[st
 		if attempt == nil || attempt.Delivered {
 			continue
 		}
-		launch := attempt.LatestLaunch()
+		if reasons[id] == "" {
+			return errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs an explicit disposition: transfer it or cancel it with its verified remote archive", id, attempt.Report.Commit)
+		}
+		var repository string
+		for _, launch := range attempt.Launches {
+			if uint64(launch.Number) == attempt.Report.Launch && launch.Placement != nil {
+				repository = launch.Placement.Repository
+				break
+			}
+		}
 		archive, ok := verified[slot.Key]
-		if !ok || launch == nil || launch.Placement == nil || !strings.EqualFold(archive.Repository, launch.Placement.Repository) ||
-			archive.Commit != attempt.Report.Commit {
-			return errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs its verified remote archive", slot.ID, attempt.Report.Commit)
+		if !ok || !strings.EqualFold(archive.Repository, repository) || archive.Commit != attempt.Report.Commit {
+			return errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs its verified remote archive", id, attempt.Report.Commit)
 		}
 		if _, err := tx.Exec(ctx, `update workflow_task_slots set archive = $3 where issue_key = $1 and task_key = $2`, issue, slot.Key, archive); err != nil {
 			return err

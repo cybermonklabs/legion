@@ -886,7 +886,7 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     ],
     [
       { op: "register_plan", issue: "LEGION-209", artifactId: "plan", version: 1, step: "spec" },
-      'register_plan does not accept field "step"; it takes issue, artifactId, version, cancellations',
+      'register_plan does not accept field "step"; it takes issue, artifactId, version, cancellations, transfers, archives',
     ],
     [
       { op: "stop_task", issue: "LEGION-209", task: "a", reason: "the plan changed" },
@@ -1808,6 +1808,49 @@ test("register_plan takes the document reference the Dispatch tools take and ans
   }
   expect(calls).toHaveLength(before);
   expect(board.paths).toHaveLength(lookups);
+});
+
+test("register_plan forwards native disposition from the public tool schema to the daemon", async () => {
+  const taken = { plan: { version: 2, tasks: [] } };
+  const real = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/plans/register": { status: 200, body: taken },
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon: real.daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect"),
+  });
+  const request = {
+    issue: "LEGION-208",
+    artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
+    version: 2,
+    cancellations: [{ task: "duplicate", reason: "Keep its previous work." }],
+    transfers: [{ task: "obsolete", binding: "continued" }],
+    archives: [
+      {
+        task: "duplicate",
+        repository: "example/source",
+        tag: "retained/v2",
+        commit: "a0123456789abcdef0123456789abcdef0123456",
+      },
+    ],
+  };
+  const parameters = (tool.parameters as z.ZodType<Record<string, unknown>>).parse({
+    op: "register_plan",
+    ...request,
+  });
+  await expect(
+    tool.execute("", parameters, undefined, undefined, context())
+  ).resolves.toMatchObject({ details: taken });
+  expect(real.posted.filter(([route]) => route === "/legion/v1/plans/register")).toEqual([
+    ["/legion/v1/plans/register", { grantId: "grant-for-one-command", ...request }],
+  ]);
 });
 
 // If this test fails because it is brittle, delete it.

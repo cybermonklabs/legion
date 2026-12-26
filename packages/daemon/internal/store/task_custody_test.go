@@ -119,7 +119,7 @@ func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 	ctx := t.Context()
 	seedTaskCustodyIssue(t, st)
 	worker := tmuxClaim("legion-LEGION-209-implementer")
-	if err := st.PutClaim(ctx, worker); err != nil {
+	if _, err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatal(err)
 	}
 	take, err := st.ReserveTaskTake(ctx, worker.Issue, "work", 1)
@@ -157,14 +157,14 @@ func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 		t.Fatalf("recorded an exit without any process end in the claim: %v", err)
 	}
 	worker.ProcessEnded = supervise.EndedProcess{At: at(5), Generation: worker.Generation, Incarnation: "878:20"}
-	if err := st.PutClaim(ctx, worker); err != nil {
+	if _, err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.RecordTaskProcessExit(ctx, reserved); !errors.Is(err, ErrTaskCustodyChanged) {
 		t.Fatalf("recorded the exit of another process incarnation for this launch: %v", err)
 	}
 	worker.ProcessEnded = supervise.EndedProcess{At: at(5), Generation: worker.Generation, Incarnation: worker.Locator.Incarnation}
-	if err := st.PutClaim(ctx, worker); err != nil {
+	if _, err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.RecordTaskProcessExit(ctx, reserved); err != nil {
@@ -231,13 +231,13 @@ func TestOutsideTaskLaunchKeepsSourceAndExecutingTeamSeparate(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, worker.Issue); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(ctx, worker); err != nil {
+	if _, err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatal(err)
 	}
 	other := tmuxClaim("legion-legion-source-11-tester")
 	other.Issue, other.Role = worker.Issue, claim.RoleTester
 	other.ProcessEnded = supervise.EndedProcess{At: at(5), Generation: other.Generation, Incarnation: other.Locator.Incarnation}
-	if err := st.PutClaim(ctx, other); err != nil {
+	if _, err := st.PutClaim(ctx, other); err != nil {
 		t.Fatal(err)
 	}
 	original := claim.TaskLaunch{Issue: "SOURCE-11", Task: "work", Attempt: uuid.NewString(), Launch: 1}
@@ -258,7 +258,7 @@ func TestOutsideTaskLaunchKeepsSourceAndExecutingTeamSeparate(t *testing.T) {
 		t.Fatalf("a different worker's end settled the source launch: %v", err)
 	}
 	worker.ProcessEnded = supervise.EndedProcess{At: at(6), Generation: worker.Generation, Incarnation: worker.Locator.Incarnation}
-	if err := st.PutClaim(ctx, worker); err != nil {
+	if _, err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatal(err)
 	}
 	stale := saved
