@@ -99,6 +99,209 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 	requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
 	requireItemState(t, f, nil)
 	requireHeadCounts(t, f)
+
+	var message model.Message
+	must(t, json.Unmarshal(f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
+		map[string]string{"body": "A message whose existing window must be removed."}, http.StatusCreated), &message))
+	if message.ID == "" || message.DeletedAt != nil {
+		t.Fatalf("the message was not created live: %+v", message)
+	}
+	tx := begin(t, f, pgx.ReadCommitted)
+	written, err := refs.WriteItemWindows(t.Context(), tx, refs.ItemMessage, message.ID)
+	must(t, err)
+	if !written {
+		t.Fatal("the message's windows were not written")
+	}
+	must(t, tx.Commit(t.Context()))
+	drain(t, w, f)
+	windows := number(t, f, `select count(*) from embedding_queue where kind='message_block'
+		and id like $1 and text_snapshot ~ '[^[:space:]]'`, "message/"+message.ID+"#%")
+	const messageCount = `select coalesce(sum(items), 0)::bigint from search_upkeep_counts where kind='message_block'`
+	if counted := number(t, f, messageCount); windows == 0 || counted != windows {
+		t.Fatalf("the live message has %d pending windows and %d counted windows, want the same nonzero count", windows, counted)
+	}
+	data := f.request(t, http.MethodDelete, "/api/v1/messages/"+message.ID, nil, http.StatusOK)
+	var deleted model.Message
+	must(t, json.Unmarshal(data, &deleted))
+	if deleted.ID != message.ID || deleted.DeletedAt == nil || deleted.Body != "" {
+		t.Fatalf("the message delete did not tombstone %s: %+v", message.ID, deleted)
+	}
+	const eventTransaction = `select xmin::text from events where type=$1 and payload->>'id'=$2`
+	if n := number(t, f, `select count(*) from events where type='message.deleted' and payload->>'id'=$1`, message.ID); n != 1 {
+		t.Fatalf("the message delete wrote %d matching events, want 1", n)
+	}
+	deletionXID := textAt(t, f, eventTransaction, "message.deleted", message.ID)
+	if n := number(t, f, `select coalesce(sum(items), 0)::bigint from search_upkeep_marks
+		where source='window' and kind='message_block' and xid::text=$1`, deletionXID); n != -windows {
+		t.Fatalf("the message delete marked %d removed windows in transaction %s, want %d", n, deletionXID, -windows)
+	}
+	if n := number(t, f, `select count(*) from (`+upkeepRows+`) u where u.xmin::text=$1`, deletionXID); n != 0 {
+		t.Fatalf("the message delete wrote %d upkeep rows in its own transaction %s", n, deletionXID)
+	}
+	if n := number(t, f, messageCount); n != windows {
+		t.Fatalf("the message delete changed the window count to %d before the worker ran, want %d", n, windows)
+	}
+	if n := number(t, f, `select count(*) from (
+		select kind, id from embeddings union all select kind, id from embedding_queue
+	) e where kind='message_block' and id like $1`, "message/"+message.ID+"#%"); n != 0 {
+		t.Fatalf("the message delete left %d windows", n)
+	}
+	drain(t, w, f)
+	if n := number(t, f, messageCount); n != 0 {
+		t.Fatalf("the worker left %d counted windows for the deleted message, want 0", n)
+	}
+	if n := number(t, f, `select count(*) from search_upkeep_counts
+		where kind='message_block' and xmin::text<>$1`, deletionXID); n == 0 {
+		t.Fatal("the worker did not apply the message's window deletion in another transaction")
+	}
+	requireItemState(t, f, nil)
+	requireHeadCounts(t, f)
+
+	const versionCount = `select count(*) from artifact_versions where artifact_id=$1`
+	const pendingCount = `select count(*) from doc_settlements_pending where artifact_id=$1`
+	const documentCount = `select coalesce(sum(items), 0)::bigint from search_upkeep_counts where kind='document_version'`
+	pendDocument := func(markdown string) int {
+		t.Helper()
+		versions := number(t, f, versionCount, issue.PrimaryArtifactID)
+		before := currentText(t, f, issue.Key)
+		tx := begin(t, f, pgx.ReadCommitted)
+		ctx, ledger := f.documents.Join(t.Context(), tx)
+		defer ledger.Discard()
+		_, err := f.documents.ReplaceText(ctx, issue.PrimaryArtifactID, markdown, model.Actor{Kind: "user", ID: "alice"}, nil)
+		must(t, err)
+		must(t, ledger.Commit(t.Context()))
+		if got, pending := number(t, f, versionCount, issue.PrimaryArtifactID), number(t, f, pendingCount, issue.PrimaryArtifactID); got != versions || pending != 1 {
+			t.Fatalf("the pending edit left %d versions and %d pending settlements, want %d and 1", got, pending, versions)
+		}
+		if after := currentText(t, f, issue.Key); after != before {
+			t.Fatalf("the pending edit changed the settled issue text from %q to %q", before, after)
+		}
+		return versions
+	}
+	requireVersionUpkeep := func(label, xid, queuedBefore string, versionsBefore, countedBefore int) {
+		t.Helper()
+		if n := number(t, f, versionCount, issue.PrimaryArtifactID); n != versionsBefore+1 {
+			t.Fatalf("%s left %d document versions, want %d", label, n, versionsBefore+1)
+		}
+		versionID := textAt(t, f, `select id::text from artifact_versions where artifact_id=$1 order by number desc limit 1`, issue.PrimaryArtifactID)
+		if got := textAt(t, f, `select xmin::text from artifact_versions where id=$1`, versionID); got != xid {
+			t.Fatalf("%s wrote version %s in transaction %s, want %s", label, versionID, got, xid)
+		}
+		if n := number(t, f, `select count(*) from search_upkeep_marks where source='issue_text'
+			and key=$1 and version_id=$2 and xid::text=$3`, issue.Key, versionID, xid); n != 1 {
+			t.Fatalf("%s left %d issue-text marks for version %s in transaction %s, want 1", label, n, versionID, xid)
+		}
+		if n := number(t, f, `select coalesce(sum(items), 0)::bigint from search_upkeep_marks
+			where source='count' and kind='document_version' and xid::text=$1`, xid); n != 1 {
+			t.Fatalf("%s marked %d new document versions in transaction %s, want 1", label, n, xid)
+		}
+		if n := number(t, f, `select count(*) from (`+upkeepRows+`) u where u.xmin::text=$1`, xid); n != 0 {
+			t.Fatalf("%s wrote %d upkeep rows in its own transaction %s", label, n, xid)
+		}
+		requireQueue(t, f, issue.Key, queuedBefore)
+		if n := number(t, f, documentCount); n != countedBefore {
+			t.Fatalf("%s changed the document count to %d before the worker ran, want %d", label, n, countedBefore)
+		}
+		if n := number(t, f, `select count(*) from search_upkeep_enqueues where write_xid::text=$1`, xid); n != 0 {
+			t.Fatalf("%s applied %d enqueues before the worker ran", label, n)
+		}
+		drain(t, w, f)
+		requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
+		if n := number(t, f, `select count(*) from search_upkeep_enqueues
+			where write_xid::text=$1 and kind='issue' and id=$2 and content_hash=$3
+				and outcome='queued' and xmin::text<>$1`, xid, issue.Key, hash(currentText(t, f, issue.Key))); n != 1 {
+			t.Fatalf("%s applied %d matching enqueues in another transaction, want 1", label, n)
+		}
+		if got := textAt(t, f, `select xmin::text from embedding_queue where kind='issue' and id=$1`, issue.Key); got == xid {
+			t.Fatalf("%s queued its new text in its own transaction %s", label, xid)
+		}
+		if n := number(t, f, documentCount); n != countedBefore+1 {
+			t.Fatalf("%s left %d counted document versions after the worker ran, want %d", label, n, countedBefore+1)
+		}
+		requireItemState(t, f, nil)
+		requireHeadCounts(t, f)
+	}
+
+	queuedBefore := currentText(t, f, issue.Key)
+	countedBefore := number(t, f, documentCount)
+	versionsBefore := pendDocument("A primary document awaiting the anchored ask.\n")
+	var anchored model.Ask
+	must(t, json.Unmarshal(f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": "Keep the pending primary text?",
+		"anchor":   map[string]string{"artifact": "spec", "quote": "A primary document awaiting the anchored ask."},
+	}, http.StatusCreated), &anchored))
+	if anchored.ID == "" || anchored.State != "open" || anchored.Anchor == nil || anchored.Anchor.ArtifactID != issue.PrimaryArtifactID {
+		t.Fatalf("the anchored ask was not created on the pending primary document: %+v", anchored)
+	}
+	if n := number(t, f, `select count(*) from events where type='ask.opened' and payload->>'id'=$1`, anchored.ID); n != 1 {
+		t.Fatalf("the anchored ask wrote %d matching opening events, want 1", n)
+	}
+	creationXID := textAt(t, f, eventTransaction, "ask.opened", anchored.ID)
+	if text := currentText(t, f, issue.Key); text == queuedBefore || !strings.Contains(text, "A primary document awaiting the anchored ask.") {
+		t.Fatalf("the anchored ask did not snapshot the pending text: %q", text)
+	}
+	requireVersionUpkeep("the anchored ask's snapshot", creationXID, queuedBefore, versionsBefore, countedBefore)
+
+	const blockID = "after-commit-answer"
+	f.upload(t, issue.Key, "spec.md", "A primary document with an ask block.\n\n"+
+		":::ask{#"+blockID+" urgency=\"med\" multiple=\"false\"}\nShould the pending edit stay?\n:::\n")
+	must(t, f.documents.SettleIssueDocuments(t.Context(), issue.Key))
+	drain(t, w, f)
+	var asking struct{ Ask model.Ask }
+	askID := textAt(t, f, `select id::text from asks where block_artifact_id=$1 and block_id=$2`, issue.PrimaryArtifactID, blockID)
+	must(t, json.Unmarshal(f.request(t, http.MethodGet, "/api/v1/asks/"+askID, nil, http.StatusOK), &asking))
+	if asking.Ask.ID != askID || asking.Ask.State != "open" || asking.Ask.BlockID == nil || *asking.Ask.BlockID != blockID {
+		t.Fatalf("the document did not index the open block ask: %+v", asking.Ask)
+	}
+	markdown, _, err := f.documents.TextWithBlocks(t.Context(), issue.PrimaryArtifactID)
+	must(t, err)
+	queuedBefore = currentText(t, f, issue.Key)
+	countedBefore = number(t, f, documentCount)
+	versionsBefore = pendDocument(markdown + "\nText pending when the ask is answered.\n")
+	var answered model.Ask
+	must(t, json.Unmarshal(f.request(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
+		"text": "Keep the pending edit.", "expected_edited_at": asking.Ask.EditedAt,
+	}, http.StatusOK), &answered))
+	if answered.ID != askID || answered.State != "answered" || answered.Answer == nil ||
+		answered.Answer.Text == nil || *answered.Answer.Text != "Keep the pending edit." {
+		t.Fatalf("the answer did not transition the pending document's ask: %+v", answered)
+	}
+	if n := number(t, f, `select count(*) from asks where id=$1 and state='answered' and answer->>'text'=$2`,
+		askID, "Keep the pending edit."); n != 1 {
+		t.Fatal("the answer transition was not persisted")
+	}
+	if n := number(t, f, `select count(*) from events where type='ask.answered' and payload->>'id'=$1`, askID); n != 1 {
+		t.Fatalf("the answer wrote %d matching events, want 1", n)
+	}
+	answerXID := textAt(t, f, eventTransaction, "ask.answered", askID)
+	if got, pending := number(t, f, versionCount, issue.PrimaryArtifactID), number(t, f, pendingCount, issue.PrimaryArtifactID); got != versionsBefore || pending != 1 {
+		t.Fatalf("the API answer left %d versions and %d pending settlements, want %d and 1", got, pending, versionsBefore)
+	}
+	if n := number(t, f, `select count(*) from (`+upkeepRows+`) u where u.xmin::text=$1`, answerXID); n != 0 {
+		t.Fatalf("the API answer wrote %d upkeep rows in its own transaction %s", n, answerXID)
+	}
+	requireQueue(t, f, issue.Key, queuedBefore)
+	if n := number(t, f, documentCount); n != countedBefore {
+		t.Fatalf("the API answer changed the document count to %d before settlement, want %d", n, countedBefore)
+	}
+	must(t, f.documents.SettleIssueDocuments(t.Context(), issue.Key))
+	if n := number(t, f, pendingCount, issue.PrimaryArtifactID); n != 0 {
+		t.Fatalf("the answered document still owes %d settlements, want 0", n)
+	}
+	settlementXID := textAt(t, f, `select xmin::text from artifact_versions where artifact_id=$1 order by number desc limit 1`, issue.PrimaryArtifactID)
+	if settlementXID == answerXID {
+		t.Fatalf("the deferred settlement reused the API answer's transaction %s", answerXID)
+	}
+	if n := number(t, f, `select count(*) from events where type='artifact.version' and payload->>'artifact_id'=$1
+		and (payload->'version'->>'number')::int=(select max(number) from artifact_versions where artifact_id=$1)
+		and xmin::text=$2`, issue.PrimaryArtifactID, settlementXID); n != 1 {
+		t.Fatalf("the answered document's settlement wrote %d matching version events in transaction %s, want 1", n, settlementXID)
+	}
+	if text := currentText(t, f, issue.Key); !strings.Contains(text, "Text pending when the ask is answered.") ||
+		!strings.Contains(text, `state="answered"`) || !strings.Contains(text, `answered_by="alice"`) {
+		t.Fatalf("the settlement did not version both the pending edit and the answer: %q", text)
+	}
+	requireVersionUpkeep("the answered document's deferred settlement", settlementXID, queuedBefore, versionsBefore, countedBefore)
 }
 
 func TestTruncateReclassifiesIssuesFromSourceText(t *testing.T) {

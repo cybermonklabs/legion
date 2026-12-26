@@ -334,14 +334,39 @@ func TestNoWriteOfTheQueueWritesAVectorRow(t *testing.T) {
 				t.Fatalf("failure: %d stored, %d failed, blocked %t, throttled %t, %v", n, failed, blocked, throttled, err)
 			}
 			assertUnchanged("a failed call and its retry")
-			if _, err := (CountsDeps{Store: db}).recountUpkeep(t.Context()); err != nil {
-				t.Fatal(err)
+			mustExec(t, db.Pool, `insert into search_upkeep_counts (kind, model, matched, dead, items)
+				select 'component', '', false, false, count(*) + 17 from components
+				on conflict (kind, model, matched, dead) do update set items = excluded.items`)
+			coverageDrift := func() int64 {
+				t.Helper()
+				var drift int64
+				if err := db.Pool.QueryRow(t.Context(), `select
+					(select items from search_upkeep_counts where kind = 'component' and model = '' and not matched and not dead)
+					- (select count(*) from components)`).Scan(&drift); err != nil {
+					t.Fatal(err)
+				}
+				return drift
 			}
-			assertUnchanged("recount")
+			if drift := coverageDrift(); drift != 17 {
+				t.Fatalf("coverage repair fixture has drift %d, want 17", drift)
+			}
+			active, err := (CountsDeps{Store: db}).recountUpkeep(t.Context())
+			if err != nil || !active {
+				t.Fatalf("coverage repair returned active=%t, %v", active, err)
+			}
+			if drift := coverageDrift(); drift != 0 {
+				t.Fatalf("coverage repair left count drift %d", drift)
+			}
+			assertUnchanged("repairing coverage count drift without changing text")
 			if _, err := db.FillEmbeddingProjectKeys(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			assertUnchanged("project-key fill")
+			mustExec(t, db.Pool, `create table vector_row_updates(kind text, id text);
+				create function witness_vector_row_update() returns trigger language plpgsql as $$
+				begin insert into vector_row_updates values (new.kind, new.id); return new; end $$;
+				create trigger witness_vector_row_update after update on embeddings
+				for each row execute function witness_vector_row_update()`)
 			mustExec(t, db.Pool, `update embedding_queue set confirmed_failures=$1,next_attempt_at=now() where id='NOWR-2'`, retry.DeadLetterAttempts-1)
 			rows, _, err := scanPending(t.Context(), deps, nil, scanStart)
 			if err != nil || len(rows) != 1 {
@@ -349,6 +374,19 @@ func TestNoWriteOfTheQueueWritesAVectorRow(t *testing.T) {
 			}
 			if _, failed := retryRows(t.Context(), deps, rows, true); failed {
 				t.Fatal("dead mark: the retry was not written")
+			}
+			wantUpdates := 0
+			if schema == "expand" {
+				wantUpdates = 1
+			}
+			var updates, targetUpdates int
+			if err := db.Pool.QueryRow(t.Context(), `select count(*),
+				count(*) filter (where kind = 'issue' and id = 'NOWR-2') from vector_row_updates`).Scan(&updates, &targetUpdates); err != nil {
+				t.Fatal(err)
+			}
+			if updates != wantUpdates || targetUpdates != wantUpdates {
+				t.Fatalf("dead mark wrote %d vector-row versions, %d for its item; want %d for its item only",
+					updates, targetUpdates, wantUpdates)
 			}
 			if schema == "contract" {
 				assertUnchanged("dead mark")
