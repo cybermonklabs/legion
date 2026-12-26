@@ -1,0 +1,181 @@
+"""Controls for the comparison: the positive control, each negative control, and UNKNOWN."""
+
+import copy
+import unittest
+
+from inventory import compare
+
+ADDS = '["b/x.test.ts","adds"]'
+
+
+def inventory(conditional=False):
+    shard = {"label": "//p:api_test_shard_7", "runner": "go", "status": "complete", "tests": [
+        {"name": "TestC", "kind": "top", "evidence": ["list", "run", "source"]},
+        {"name": "TestC/sub1", "kind": "sub", "evidence": ["run", "source"]},
+    ]}
+    if conditional:
+        shard["tests"][0]["conditional"] = {
+            "runs_when": "needs DISPATCH_X", "configuration": ["DISPATCH_X"],
+            "evidence": ["declared:s.sh:7"]}
+    return {
+        "schema": "legion.inventory.v1", "commit": "c0ffee", "status": "complete", "unknown": [],
+        "targets": [
+            shard,
+            {"label": "//p:api_part_test", "runner": "go", "status": "complete", "tests": [
+                {"name": "TestD", "kind": "top", "evidence": ["list", "run", "source"]}]},
+            {"label": "//b:bun_test", "runner": "bun", "status": "complete", "tests": [
+                {"name": ADDS, "kind": "case", "evidence": ["run", "source"]}]},
+        ],
+    }
+
+
+def target(label, tests, cached=False):
+    return {"label": label, "status": "PASSED", "cached": cached, "runs": 1,
+            "tests": [{"name": name, "result": result} for name, result in tests]}
+
+
+def observations(targets, run="inv-1", unknown=()):
+    return {"schema": "legion.inventory.observations.v1", "run": run, "commit": "c0ffee",
+            "targets": targets, "unknown": list(unknown)}
+
+
+def full():
+    return observations([
+        target("//p:api_test_shard_7", [("TestC", "pass"), ("TestC/sub1", "pass")]),
+        target("//p:api_part_test", [("TestD", "pass")]),
+        target("//b:bun_test", [(ADDS, "pass")]),
+    ])
+
+
+def kinds(document):
+    return {finding["kind"] for finding in document["findings"]}
+
+
+class PositiveControlTests(unittest.TestCase):
+    def test_full_observations_pass(self):
+        document = compare.compare(inventory(), [full()])
+        self.assertEqual(document["verdict"], "pass")
+        self.assertEqual(compare.code(document["verdict"]), 0)
+        self.assertEqual(document["findings"], [])
+
+
+class OmittedShardTests(unittest.TestCase):
+    def test_a_missing_shard_target_is_incomplete(self):
+        observed = full()
+        observed["targets"] = [entry for entry in observed["targets"]
+                               if entry["label"] != "//p:api_test_shard_7"]
+        document = compare.compare(inventory(), [observed])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertEqual(compare.code(document["verdict"]), 2)
+        finding, = [f for f in document["findings"] if f["kind"] == "target-not-observed"]
+        self.assertEqual(finding["label"], "//p:api_test_shard_7")
+
+
+class OmittedPartTests(unittest.TestCase):
+    def test_a_missing_part_target_is_incomplete(self):
+        observed = full()
+        observed["targets"] = [entry for entry in observed["targets"]
+                               if entry["label"] != "//p:api_part_test"]
+        document = compare.compare(inventory(), [observed])
+        self.assertEqual(document["verdict"], "incomplete")
+        finding, = [f for f in document["findings"] if f["kind"] == "target-not-observed"]
+        self.assertEqual(finding["label"], "//p:api_part_test")
+
+
+class FilteredOutOfBothRunsTests(unittest.TestCase):
+    def test_two_agreeing_runs_that_both_lack_a_test_are_incomplete(self):
+        first = observations([
+            target("//p:api_test_shard_7", [("TestC", "pass")]),
+            target("//p:api_part_test", [("TestD", "pass")]),
+            target("//b:bun_test", [(ADDS, "pass")]),
+        ], run="run-a")
+        second = copy.deepcopy(first)
+        second["run"] = "run-b"
+        document = compare.compare(inventory(), [first, second])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertEqual(compare.code(document["verdict"]), 2)
+        missing = [f for f in document["findings"] if f["kind"] == "test-not-observed"]
+        self.assertEqual({f["detail"].split(":")[0] for f in missing}, {"TestC/sub1"})
+        self.assertEqual({f["run"] for f in missing}, {"run-a", "run-b"})
+
+
+class UnexpectedTestTests(unittest.TestCase):
+    def test_a_test_the_inventory_does_not_expect_fails(self):
+        observed = full()
+        observed["targets"][1]["tests"].append({"name": "TestGhost", "result": "pass"})
+        document = compare.compare(inventory(), [observed])
+        self.assertEqual(document["verdict"], "fail")
+        self.assertEqual(compare.code(document["verdict"]), 1)
+        self.assertIn("unexpected-test", kinds(document))
+
+
+class DoubleResultTests(unittest.TestCase):
+    def test_one_test_reported_twice_with_different_results_fails(self):
+        observed = full()
+        observed["targets"][1]["tests"].append({"name": "TestD", "result": "fail"})
+        document = compare.compare(inventory(), [observed])
+        self.assertEqual(document["verdict"], "fail")
+        self.assertIn("double-result", kinds(document))
+
+
+class UndeclaredSkipTests(unittest.TestCase):
+    def test_a_skip_with_no_conditional_fails(self):
+        observed = full()
+        observed["targets"][0]["tests"][0] = {"name": "TestC", "result": "skip"}
+        document = compare.compare(inventory(), [observed])
+        self.assertEqual(document["verdict"], "fail")
+        self.assertIn("undeclared-skip", kinds(document))
+
+    def test_a_skip_with_a_conditional_passes_and_is_reported(self):
+        observed = full()
+        observed["targets"][0]["tests"][0] = {"name": "TestC", "result": "skip"}
+        document = compare.compare(inventory(conditional=True), [observed])
+        self.assertEqual(document["verdict"], "pass")
+        self.assertEqual(document["summary"]["skipped"], 1)
+
+
+class CachedResultTests(unittest.TestCase):
+    def test_a_cached_result_is_incomplete_when_freshness_is_required(self):
+        observed = full()
+        observed["targets"][0]["cached"] = True
+        document = compare.compare(inventory(), [observed], require_uncached=True)
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn("cached-result", kinds(document))
+
+    def test_a_cached_result_passes_when_freshness_is_not_required(self):
+        observed = full()
+        observed["targets"][0]["cached"] = True
+        document = compare.compare(inventory(), [observed])
+        self.assertEqual(document["verdict"], "pass")
+
+
+class UnknownInventoryTests(unittest.TestCase):
+    def test_an_unknown_inventory_is_incomplete(self):
+        broken = inventory()
+        broken["status"] = "unknown"
+        document = compare.compare(broken, [full()])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn("inventory-unknown", kinds(document))
+
+    def test_a_target_with_no_test_is_incomplete(self):
+        broken = inventory()
+        broken["targets"][1]["tests"] = []
+        document = compare.compare(broken, [full()])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn("inventory-empty", kinds(document))
+
+    def test_no_observation_file_is_incomplete(self):
+        document = compare.compare(inventory(), [])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn("observation-unknown", kinds(document))
+
+    def test_an_observation_that_read_nothing_is_incomplete(self):
+        observed = full()
+        observed["unknown"] = ["//p:api_test_shard_7: its BEP names no test action"]
+        document = compare.compare(inventory(), [observed])
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertIn("observation-unknown", kinds(document))
+
+
+if __name__ == "__main__":
+    unittest.main()

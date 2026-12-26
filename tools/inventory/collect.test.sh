@@ -1,0 +1,360 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source_root=$(cd "$script_dir/../.." && pwd)
+# shellcheck source=bazel/sh/test-lib.sh
+source "$source_root/bazel/sh/test-lib.sh"
+
+work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/inventory-collect.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+root=$work/repo
+stubs=$work/bin
+export STUB_BIN=$work/bazel-bin
+export STUB_TESTLOGS=$work/testlogs
+export STUB_BAZEL_LOG=$work/bazel-command.log
+export STUB_INNER_LOG=$work/inner.log
+export STUB_CLI_LOG=$work/cli.log
+mkdir -p "$root/tools/inventory" "$root/bazel/casecap" "$stubs" "$STUB_BIN"
+
+cp "$script_dir/collect.sh" "$root/tools/inventory/collect.sh"
+cp "$source_root/bazel/bazel_patterns.py" "$root/bazel/bazel_patterns.py"
+cp "$source_root/bazel/casecap/graph.py" "$root/bazel/casecap/graph.py"
+git -C "$root" init -q
+git -C "$root" -c user.email=inventory@example.invalid -c user.name=inventory \
+  commit -q --allow-empty -m fixture
+
+rule() {
+  python3 -c '
+import json, sys
+name, kind = sys.argv[1], sys.argv[2]
+attrs, outputs = [], []
+for word in sys.argv[3:]:
+    key, _, value = word.partition("=")
+    if key == "out":
+        outputs.append(value)
+    elif key == "env":
+        pairs = [pair.split(":", 1) for pair in value.split(",")]
+        attrs.append({"name": "env", "type": "STRING_DICT",
+                      "stringDictValue": [{"key": k, "value": v} for k, v in pairs]})
+    elif key == "test" or key == "service":
+        attrs.append({"name": key, "type": "LABEL", "stringValue": value})
+    else:
+        attrs.append({"name": key, "type": "STRING_LIST", "stringListValue": value.split(",")})
+print(json.dumps({"type": "RULE", "rule": {
+    "name": name, "ruleClass": kind, "attribute": attrs, "ruleOutput": outputs}}))
+' "$@"
+}
+
+{
+  rule //demo:alpha_test sh_test env=DEMO_ENV:from-graph,LEGION_SOURCE:'$(rootpath //demo:alpha.txt)'
+  rule //demo:alpha_test_inner go_test_binary out=//demo:alpha_test_inner_/alpha_test_inner
+  rule //demo:beta_test timed_service_test service=//demo:beta_test_service
+  rule //demo:beta_test_service service_test_binary test=//demo:beta_test_run env=DEMO_SHARDED:yes
+  rule //demo:beta_test_run sh_binary
+  rule //demo:beta_test_inner go_test_binary out=//demo:beta_test_inner_/beta_test_inner
+  rule //bazel/casecap/census:census go_binary out=//bazel/casecap/census:census_/census
+  rule //tools/inventory/cases:cases go_binary out=//tools/inventory/cases:cases_/cases
+} > "$root/rules.jsonl"
+
+cat > "$stubs/bazel" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$STUB_BAZEL_LOG"
+command=$1
+shift
+case $command in
+  info)
+    case ${*: -1} in
+      bazel-testlogs) printf '%s\n' "$STUB_TESTLOGS" ;;
+      bazel-bin) printf '%s\n' "$STUB_BIN" ;;
+      *) echo "stub bazel: no info key ${*: -1}" >&2; exit 1 ;;
+    esac
+    ;;
+  build) ;;
+  test)
+    labels=()
+    for argument in "$@"; do
+      case $argument in
+        --build_event_json_file=*) printf '{"id":{"started":{}},"started":{"uuid":"stub-invocation"}}\n' > "${argument#*=}" ;;
+        --*) ;;
+        *) labels+=("$argument") ;;
+      esac
+    done
+    for label in "${labels[@]}"; do
+      package=${label#//}
+      package=${package%%:*}
+      name=${label##*:}
+      directory=$STUB_TESTLOGS/$package/$name
+      [ "$STUB_FAULT" != nothing ] || continue
+      [ "$STUB_FAULT$label" != "missing-report//demo:beta_test" ] || continue
+      mkdir -p "$directory/test.outputs"
+      printf '<testsuites><testsuite name="%s"/></testsuites>\n' "$label" > "$directory/test.xml"
+      case $name in
+        alpha_test)
+          printf 'TestOne\nTestTwo\n' > "$directory/test.outputs/declared-tests.txt"
+          ;;
+        beta_test)
+          python3 - "$directory/test.outputs/outputs.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as archive:
+    archive.writestr("declared-tests.txt", "TestOne\nTestTwo\n")
+    archive.writestr("shard-tests.txt", "TestOne\n")
+PY
+          ;;
+      esac
+    done
+    ;;
+  query) echo "stub bazel: the collector asked a query though it was given saved rules" >&2; exit 1 ;;
+  *) echo "stub bazel: unexpected command $command" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$stubs/bazel"
+
+inner() {
+  local path=$1 failing=$2
+  mkdir -p "$(dirname "$path")"
+  cat > "$path" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "\$PWD \$* GO_TEST_WRAP=\${GO_TEST_WRAP-unset} GORACE=\${GORACE-unset} shards=\${TEST_TOTAL_SHARDS-unset} index=\${TEST_SHARD_INDEX-unset} DEMO_ENV=\${DEMO_ENV-unset} DEMO_SHARDED=\${DEMO_SHARDED-unset} LEGION_SOURCE=\${LEGION_SOURCE-unset}" >> "\$STUB_INNER_LOG"
+if [ "$failing" = yes ] && [ "\$STUB_FAULT" = listing-fails ]; then
+  echo "the stub test binary refused to list its tests" >&2
+  exit 3
+fi
+if [ "\${TEST_TOTAL_SHARDS:-0}" = 2 ]; then
+  printf 'TestOne\n'
+else
+  printf 'TestOne\nTestTwo\n'
+fi
+STUB
+  chmod +x "$path"
+}
+
+inner "$STUB_BIN/demo/alpha_test.runfiles/_main/demo/alpha_test_inner_/alpha_test_inner" no
+inner "$STUB_BIN/demo/beta_test.runfiles/_main/demo/beta_test_inner_/beta_test_inner" yes
+
+census() {
+  local path=$1
+  mkdir -p "$(dirname "$path")"
+  cat > "$path" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+while IFS= read -r request; do
+  printf '%s\n' "$request"
+done
+STUB
+  chmod +x "$path"
+}
+
+census "$STUB_BIN/bazel/casecap/census/census_/census"
+census "$STUB_BIN/tools/inventory/cases/cases_/cases"
+
+cat > "$root/tools/inventory/cli.py" <<'STUB'
+import json
+import sys
+
+
+def options(words):
+    flags, rest, index = {}, [], 0
+    while index < len(words):
+        if words[index].startswith("--"):
+            flags.setdefault(words[index][2:], []).append(words[index + 1])
+            index += 2
+        else:
+            rest.append(words[index])
+            index += 1
+    return flags, rest
+
+
+def save(path, document):
+    with open(path, "w") as handle:
+        json.dump(document, handle, sort_keys=True, indent=2)
+        handle.write("\n")
+
+
+def go_target(label, binary, shard, shards):
+    return {"label": label, "runner": "go", "binary": binary, "unknown": [],
+            "variant": {"Label": label, "Files": [label.split(":")[1] + ".go"], "Tags": [],
+                        "Arch": "amd64", "Run": "", "Skip": "", "ExactTag": "",
+                        "Shard": shard, "Shards": shards, "Race": True}}
+
+
+def plan(fault):
+    if fault == "nothing":
+        return {"schema": "legion.inventory.plan.v1", "targets": [], "excluded": [],
+                "unknown": ["the fixture plan names no target"]}
+    targets = [go_target("//demo:alpha_test", "//demo:alpha_test_inner", 0, 1),
+               go_target("//demo:beta_test", "//demo:beta_test_inner", 0, 2)]
+    if fault == "bun":
+        targets.append({"label": "//demo:gamma_test", "runner": "bun", "unknown": [],
+                        "bun": {"directory": "demo", "files": ["demo/gamma.test.ts"]}})
+    return {"schema": "legion.inventory.plan.v1", "targets": targets, "excluded": [], "unknown": []}
+
+
+def inventory(flags, fault):
+    targets = []
+    for entry in json.load(open(flags["plan"][0]))["targets"]:
+        listed = entry["label"].translate({ord(c): "_" for c in "/:"})
+        try:
+            with open(f"{flags['lists'][0]}/{listed}.txt") as handle:
+                names = handle.read().split()
+        except OSError:
+            names = []
+        targets.append({"label": entry["label"], "runner": entry["runner"],
+                        "status": "complete" if names else "unknown",
+                        "tests": [{"name": name, "kind": "top"} for name in names],
+                        "unknown": [] if names else ["no list"]})
+    status = "complete" if targets and all(t["status"] == "complete" for t in targets) else "unknown"
+    return {"schema": "legion.inventory.v1", "commit": (flags.get("commit") or [None])[0],
+            "status": status, "targets": targets, "unknown": []}
+
+
+def main():
+    command, (flags, _) = sys.argv[1], options(sys.argv[2:])
+    fault = __import__("os").environ["STUB_FAULT"]
+    with open(__import__("os").environ["STUB_CLI_LOG"], "a") as log:
+        log.write(" ".join(sys.argv[1:]) + "\n")
+    if command == "plan":
+        save(flags["out"][0], plan(fault))
+        return 0
+    if command == "build":
+        document = inventory(flags, fault)
+        save(flags["out"][0], document)
+        return 0 if document["status"] == "complete" else 2
+    if command == "observe":
+        save(flags["out"][0], {"schema": "legion.inventory.observations.v1",
+                               "run": (flags.get("run-id") or ["stub-invocation"])[0],
+                               "commit": None, "targets": [], "unknown": []})
+        return 0
+    raise SystemExit(f"stub cli.py: unexpected command {command}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+STUB
+
+collect() {
+  local fault=$1 want=$2 status=0
+  shift 2
+  rm -rf "$work/out-$fault" "$STUB_TESTLOGS" "$STUB_BAZEL_LOG" "$STUB_INNER_LOG" "$STUB_CLI_LOG"
+  STUB_FAULT=$fault PATH=$stubs:$PATH \
+    "$root/tools/inventory/collect.sh" --out "$work/out-$fault" --rules "$root/rules.jsonl" "$@" \
+    > "$work/$fault.log" 2>&1 || status=$?
+  check "$fault: exit $want" "$(is "$status" "$want")"
+  [ "$status" = "$want" ] || cat "$work/$fault.log" >&2
+}
+
+out=$work/out-complete
+collect complete 0 --test-arg -test.v --run-id fixture-run //demo:alpha_test //demo:beta_test
+
+for file in rules.jsonl plan.json bep.json bazel-test.log labels.tsv unknown.txt \
+  census.jsonl cases.jsonl bun-rows.json inventory.json observations.json \
+  testlogs/demo/alpha_test/test.xml testlogs/demo/beta_test/test.xml \
+  lists/__demo_alpha_test.txt lists/__demo_beta_test.txt shard-lists/__demo_beta_test.txt \
+  run-lists/__demo_alpha_test.txt run-lists/__demo_beta_test.txt \
+  run-lists/__demo_beta_test.shard.txt; do
+  check "complete: writes $file" "$(test -f "$out/$file" && echo true || echo false)"
+done
+
+check "complete: no unknown item" "$(is "$(wc -c < "$out/unknown.txt")" 0)"
+check "complete: the labels map names each label" \
+  "$(is "$(LC_ALL=C sort "$out/labels.tsv")" "$(printf '__demo_alpha_test\t//demo:alpha_test\n__demo_beta_test\t//demo:beta_test')")"
+check "complete: the unsharded listing holds every test" \
+  "$(is "$(cat "$out/lists/__demo_alpha_test.txt")" "$(printf 'TestOne\nTestTwo')")"
+check "complete: the sharded listing holds the shard's tests" \
+  "$(is "$(cat "$out/shard-lists/__demo_beta_test.txt")" TestOne)"
+check "complete: the undeclared outputs of a directory are copied" \
+  "$(is "$(cat "$out/run-lists/__demo_alpha_test.txt")" "$(printf 'TestOne\nTestTwo')")"
+check "complete: the undeclared outputs of an archive are copied" \
+  "$(is "$(cat "$out/run-lists/__demo_beta_test.shard.txt")" TestOne)"
+check "complete: a request is written for each Go target" \
+  "$(is "$(wc -l < "$out/census.jsonl")" 2)"
+check "complete: the cases scan reads the same requests" \
+  "$(is "$(wc -l < "$out/cases.jsonl")" 2)"
+check "complete: no bun target gives no bun row" "$(is "$(cat "$out/bun-rows.json")" '{}')"
+
+log=$(cat "$STUB_BAZEL_LOG")
+check "complete: the run is uncached" "$(contains "$log" '--nocache_test_results')"
+check "complete: the run uses the CI configuration" "$(contains "$log" '--config=ci')"
+check "complete: the run writes the build event file" \
+  "$(contains "$log" "--build_event_json_file=$out/bep.json")"
+check "complete: the run does not convert build event paths" \
+  "$(contains "$log" '--nobuild_event_json_file_path_conversion')"
+check "complete: --test-arg reaches the run" "$(contains "$log" '--test_arg=-test.v')"
+
+inner_log=$(cat "$STUB_INNER_LOG")
+check "complete: the listing runs in the runfiles tree" \
+  "$(contains "$inner_log" "$STUB_BIN/demo/alpha_test.runfiles/_main ")"
+check "complete: the listing asks for the runnable tests" \
+  "$(contains "$inner_log" '-test.list ^(Test|Fuzz|Example)')"
+check "complete: the listing turns off the rules_go wrapper" "$(contains "$inner_log" 'GO_TEST_WRAP=0')"
+check "complete: the listing sets the race exit option" "$(contains "$inner_log" 'atexit_sleep_ms=0')"
+check "complete: the listing carries the target's own environment" \
+  "$(contains "$inner_log" 'DEMO_ENV=from-graph')"
+check "complete: the listing carries the environment of the run rule" \
+  "$(contains "$inner_log" 'DEMO_SHARDED=yes')"
+check "complete: a path in the environment is expanded" \
+  "$(contains "$inner_log" 'LEGION_SOURCE=demo/alpha.txt')"
+check "complete: the unsharded listing hides Bazel's shard variables" \
+  "$(contains "$inner_log" 'shards=unset index=unset')"
+check "complete: the sharded listing sets the shard as the wrapper does" \
+  "$(contains "$inner_log" 'shards=2 index=0')"
+
+cli_log=$(cat "$STUB_CLI_LOG")
+check "complete: the plan is made from the saved rules" "$(contains "$cli_log" "plan --rules $out/rules.jsonl")"
+check "complete: the inventory reads every gathered file" \
+  "$(contains "$cli_log" "build .*--census $out/census.jsonl.*--lists $out/lists")"
+check "complete: the inventory reads the hand-written list" \
+  "$(contains "$cli_log" '--hand tools/inventory/unreported-cases.tsv')"
+check "complete: the observations read the build event file" \
+  "$(contains "$cli_log" "observe .*--bep $out/bep.json")"
+check "complete: the run identifier reaches the observations" "$(contains "$cli_log" '--run-id fixture-run')"
+
+summary=$(cat "$work/complete.log")
+check "complete: the summary counts the tests of each label" \
+  "$(contains "$summary" '//demo:alpha_test.*2')"
+
+collect missing-report 2 //demo:alpha_test //demo:beta_test
+check "missing-report: the label with no report is named" \
+  "$(contains "$(cat "$work/out-missing-report/unknown.txt")" '//demo:beta_test')"
+check "missing-report: the run says which items are unknown" \
+  "$(contains "$(cat "$work/missing-report.log")" '//demo:beta_test')"
+check "missing-report: the report that exists is still copied" \
+  "$(test -f "$work/out-missing-report/testlogs/demo/alpha_test/test.xml" && echo true || echo false)"
+
+collect listing-fails 2 //demo:alpha_test //demo:beta_test
+check "listing-fails: the failing listing is named with its message" \
+  "$(contains "$(cat "$work/out-listing-fails/unknown.txt")" 'the stub test binary refused to list its tests')"
+check "listing-fails: the other listing is still written" \
+  "$(test -s "$work/out-listing-fails/lists/__demo_alpha_test.txt" && echo true || echo false)"
+check "listing-fails: the inventory is still built" \
+  "$(test -f "$work/out-listing-fails/inventory.json" && echo true || echo false)"
+
+collect nothing 2 //demo:alpha_test
+check "nothing: the run says it gathered nothing" \
+  "$(contains "$(cat "$work/nothing.log")" 'gathered nothing')"
+
+collect bun 2 //demo:alpha_test //demo:beta_test //demo:gamma_test
+check "bun: the unreadable bun scan is named" \
+  "$(contains "$(cat "$work/out-bun/unknown.txt")" 'demo/gamma.test.ts')"
+check "bun: the Go listings are still written" \
+  "$(test -s "$work/out-bun/lists/__demo_alpha_test.txt" && echo true || echo false)"
+
+rm -rf "$work/out-equals" "$STUB_TESTLOGS" "$STUB_BAZEL_LOG" "$STUB_INNER_LOG" "$STUB_CLI_LOG"
+equals_status=0
+STUB_FAULT=complete PATH=$stubs:$PATH \
+  "$root/tools/inventory/collect.sh" "--out=$work/out-equals" "--rules=$root/rules.jsonl" \
+  --test-arg=-test.v --run-id=fixture-run //demo:alpha_test //demo:beta_test \
+  > "$work/equals.log" 2>&1 || equals_status=$?
+check "one-word flags: exit 0" "$(is "$equals_status" 0)"
+[ "$equals_status" = 0 ] || cat "$work/equals.log" >&2
+check "one-word flags: the inventory is written" \
+  "$(test -f "$work/out-equals/inventory.json" && echo true || echo false)"
+check "one-word flags: --test-arg reaches the run" \
+  "$(contains "$(cat "$STUB_BAZEL_LOG")" '--test_arg=-test.v')"
+check "one-word flags: the run identifier reaches the observations" \
+  "$(contains "$(cat "$STUB_CLI_LOG")" '--run-id fixture-run')"
+
+summary collect.test.sh

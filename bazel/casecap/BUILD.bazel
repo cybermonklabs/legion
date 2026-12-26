@@ -4,8 +4,16 @@ load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 exports_files(
-    ["graph.py"],
-    visibility = ["//bazel:__pkg__"],
+    [
+        "bun_timeouts.py",
+        "go_census.py",
+        "graph.py",
+        "stale.py",
+    ],
+    visibility = [
+        "//bazel:__pkg__",
+        "//tools/inventory:__pkg__",
+    ],
 )
 
 go_library(
