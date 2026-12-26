@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -68,6 +69,8 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	applicationName    string
+	hasApplicationName bool
 }
 
 func WithPoolBudget(budget int) OpenOption {
@@ -81,6 +84,15 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
+	}
+}
+
+// WithApplicationName selects the root connection identity after DSN, environment and service
+// expansion. An empty value clears that identity; later explicitly named connections keep theirs.
+func WithApplicationName(application string) OpenOption {
+	return func(options *openOptions) {
+		options.applicationName = application
+		options.hasApplicationName = true
 	}
 }
 
@@ -102,10 +114,10 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	return open(ctx, databaseURL, sizes, options)
 }
 
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
+func open(ctx context.Context, databaseURL string, sizes PoolSizes, options openOptions) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -123,9 +135,17 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		return nil, err
 	}
 	config.MaxConns = sizes.Shared
-	if maxConnIdleTime > 0 {
-		config.MaxConnIdleTime = maxConnIdleTime
-		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
+	if idle := options.maxConnIdleTime; idle > 0 {
+		config.MaxConnIdleTime = idle
+		config.HealthCheckPeriod = max(idle/5, time.Second)
+	}
+	if options.hasApplicationName {
+		for name := range config.ConnConfig.RuntimeParams {
+			if strings.EqualFold(name, "application_name") {
+				delete(config.ConnConfig.RuntimeParams, name)
+			}
+		}
+		config.ConnConfig.RuntimeParams["application_name"] = options.applicationName
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)

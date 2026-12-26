@@ -1,5 +1,11 @@
 # Dispatch store
 
+`Open` leaves the supplied connection identity unchanged unless its caller selects `WithApplicationName`.
+That option replaces case-equivalent application-name parameters once, after DSN, environment and service expansion and before the root pool connects.
+An explicit empty value clears the root name; omitting the option leaves aliases and defaults untouched.
+The original connection string and opaque `options` remain unchanged.
+Copied pools inherit that root identity unless they select a name of their own; later pool, direct-connection and transaction-local names remain authoritative.
+
 **Name a new migration for the UTC instant it was created.**
 Use `migrations/<UTC timestamp>_<name>.up.sql`, with the timestamp in `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`).
 Every numbered file keeps the number it merged with, and the numbered series closed at `0161_delivery_run_warnings.up.sql`, recorded in `migrationid`.

@@ -25,6 +25,12 @@ body: |-
   `ask.edited` and `block.invalid` events the edit causes, as its version does, where it named the
   first read's editor; where another writer had stamped the ids first, the settlement now also
   stores that edit and names its editor on the version that holds it.
+  Dispatch test processes can select their root PostgreSQL identity through the gated
+  `DISPATCH_TEST_APPLICATION_NAME` setting, and `dispatch-seed` accepts `--application-name`.
+  Both apply the explicit name after DSN, environment and service expansion without rewriting
+  connection strings or opaque startup options. An omitted override keeps the supplied
+  configuration, an explicit empty override clears the root name, and later deliberately named
+  connections retain their identities. The seed refuses an explicit identity together with `--plan`.
 time: 2026-12-21T23:52:59Z
 custom:
   Issue: INFRA-8087

@@ -1543,32 +1543,12 @@ type dispatchOptions struct {
 	Without         []string
 }
 
-func namedApplication(t *testing.T, env map[string]string, databaseURL, application string) map[string]string {
-	t.Helper()
+func namedApplication(env map[string]string, application string) map[string]string {
 	named := maps.Clone(env)
 	if named == nil {
 		named = map[string]string{}
 	}
-	if configured, ok := named["DATABASE_URL"]; ok {
-		databaseURL = configured
-	}
-	connection, err := url.Parse(databaseURL)
-	if err != nil {
-		t.Fatal("the test database's connection string does not parse as a URL")
-	}
-	var kept []string
-	for _, pair := range strings.Split(connection.RawQuery, "&") {
-		if pair == "" {
-			continue
-		}
-		key, _, _ := strings.Cut(pair, "=")
-		if name, err := url.PathUnescape(strings.Trim(key, " ")); err == nil && strings.EqualFold(name, "application_name") {
-			continue
-		}
-		kept = append(kept, pair)
-	}
-	connection.RawQuery = strings.Join(append(kept, "application_name="+strings.ReplaceAll(url.QueryEscape(application), "+", "%20")), "&")
-	named["DATABASE_URL"] = connection.String()
+	named["DISPATCH_TEST_APPLICATION_NAME"] = application
 	return named
 }
 
@@ -2080,4 +2060,119 @@ func latestVersion(t *testing.T, database *store.Store, artifactID string) (int,
 		t.Fatalf("read the document's latest version: %v", err)
 	}
 	return number, markdown, authors
+}
+
+func TestDispatchChildSelectsApplicationNameAfterConnectionExpansion(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		query       string
+		service     bool
+		application string
+		omit        bool
+	}{
+		{"literal hash and later alias", "dispatch.identity_probe=before#after&Application_Name=late-name&connect_timeout=9", false, "dispatch-child-identity", false},
+		{"case escaped and raw-space aliases", "Application_Name=first&%61pplication_name=second& application_NAME =third", false, "dispatch-child-identity", false},
+		{"opaque options assign application name", "options=-c%20application_name%3Doptions-name%20-c%20lock_timeout%3D0", false, "dispatch-child-identity", false},
+		{"explicit service alias", "service=identity", true, "dispatch-child-identity", false},
+		{"inherited service alias", "", true, "dispatch-child-identity", false},
+		{"omitted identity", "application_name=dsn-name", false, "dsn-name", true},
+		{"explicit empty identity", "application_name=dsn-name", false, "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			dsn := database.Pool.Config().ConnString()
+			env := map[string]string{}
+			if row.service {
+				env["PGSERVICEFILE"] = writeFile(t, "pg_service.conf", "[identity]\nApplication_Name=service-name\noptions=-c application_name=options-name\n")
+				if row.query == "" {
+					env["PGSERVICE"] = "identity"
+				}
+			}
+			if row.query != "" {
+				separator := "?"
+				if strings.Contains(dsn, "?") {
+					separator = "&"
+				}
+				dsn += separator + row.query
+			}
+			env["DATABASE_URL"] = dsn
+			env["PGAPPNAME"] = "environment-name"
+			named := env
+			if !row.omit {
+				named = namedApplication(env, row.application)
+			}
+			if named["DATABASE_URL"] != dsn || env["DISPATCH_TEST_APPLICATION_NAME"] != "" {
+				t.Fatal("selecting the child identity changed the supplied DSN or environment")
+			}
+			holder, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(context.Background())
+			if _, err := holder.Exec(t.Context(), `lock table schema_migrations in access exclusive mode`); err != nil {
+				t.Fatal(err)
+			}
+			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: named})
+			testwait.Until(t, "the named child backend to wait at the held migration table", func() (uint32, bool) {
+				select {
+				case <-process.Exited:
+					t.Fatalf("the child exited before reaching the migration table:\n%s", process.Output)
+				default:
+				}
+				rows, err := database.Pool.Query(t.Context(), `select pid from pg_stat_activity where datname = current_database() and application_name = $1`, row.application)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, pid := range pids {
+					queued, err := storetest.QueuedBehind(t.Context(), holder, pid)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if queued {
+						return pid, true
+					}
+				}
+				return 0, false
+			})
+			if err := process.Cmd.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			process.WaitExit(t, "the identity proof killed its held child")
+		})
+	}
+}
+
+func TestDispatchChildApplicationNameHonorsFinalWithoutAndEmptyDatabaseURL(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		env     map[string]string
+		without []string
+		want    string
+	}{
+		{"without removes identity before gate", map[string]string{"DISPATCH_TEST_APPLICATION_NAME": "hidden-identity", "DISPATCH_TEST_HOOKS": ""}, []string{"DISPATCH_TEST_APPLICATION_NAME", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}, ""},
+		{"present empty database URL wins", map[string]string{"DATABASE_URL": "", "DISPATCH_TEST_APPLICATION_NAME": "hidden-identity"}, nil, "DATABASE_URL"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			if row.want == "" {
+				row.env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-value"
+				row.want = "DISPATCH_PARENT_STATUS_RULE_PROJECTS"
+			}
+			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: row.env, Without: row.without})
+			process.WaitExit(t, "the final child environment refuses startup")
+			output := process.Output.String()
+			if process.Cmd.ProcessState.ExitCode() != 1 || !strings.Contains(output, row.want) {
+				t.Fatalf("child did not refuse %s:\n%s", row.want, output)
+			}
+			if strings.Contains(output, "hidden-identity") || strings.Contains(output, "DISPATCH_TEST_APPLICATION_NAME") {
+				t.Fatalf("the removed or unneeded identity changed the refusal:\n%s", output)
+			}
+		})
+	}
 }

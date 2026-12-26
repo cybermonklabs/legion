@@ -68,6 +68,8 @@ var _ = declareSettingGroup(settingGroup{
 				" Each process with test hooks uses a separate PostgreSQL connection to receive test requests from " +
 				"its peers. A hook has a v1 path and a v2 path. For v2, remove `/api/v1` and `/_test` from its v1 " +
 				"path, then prefix `/api/v2/_test`. The v1 path stops serving when v1 ends."},
+		{Name: "DISPATCH_TEST_APPLICATION_NAME", Default: "the supplied DSN, service and PostgreSQL environment", Required: "no",
+			Description: "Root PostgreSQL application name for a test process, selected after connection settings expand without rewriting `DATABASE_URL` or `options`. A present empty value clears the root name; unset preserves the supplied configuration. Later explicitly named pools, direct connections and transactions keep their own names. Requires `DISPATCH_TEST_HOOKS=1`, even for an empty value; never set it in a deployment."},
 		{Name: "DISPATCH_TEST_CUTOVER_HOLD_DIR", Required: "no",
 			Description: "Absolute directory for the delivery-rank proof's pre-commit hold. The announcer writes `arrived` after making the cutover and waits for `release` before commit. Requires a testhooks build and `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_RUM_INTAKE_ORIGIN", Required: "no",

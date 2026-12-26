@@ -37,7 +37,7 @@
 //
 // Usage:
 //
-//	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
+//	go run ./cmd/dispatch-seed --database-url <url> [--application-name <name>] [--profile expert-press] [--scale <f>] [--no-migrate]
 //	go run ./cmd/dispatch-seed --plan [--profile expert-press] [--scale <f>]
 //
 // --plan prints the counts of searchable items as JSON without reading or writing a database.
@@ -78,6 +78,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
+	applicationName := flags.String("application-name", "", "root Postgres application name; omitted keeps the connection settings, explicitly empty clears it")
 	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
 	scale := flags.Float64("scale", 1, fmt.Sprintf("multiplier on the selected corpus, from %g to %g; 0.01 seeds about 200 issues in the default corpus", minScale, maxScale))
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
@@ -95,10 +96,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
 		return 2
 	}
+	var application *string
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "application-name" {
+			application = applicationName
+		}
+	})
 	if *plan {
 		forbidden := false
 		flags.Visit(func(f *flag.Flag) {
-			if f.Name == "database-url" || f.Name == "no-migrate" {
+			if f.Name == "database-url" || f.Name == "no-migrate" || f.Name == "application-name" {
 				fmt.Fprintf(stderr, "dispatch-seed: --%s cannot be used with --plan\n", f.Name)
 				forbidden = true
 			}
@@ -136,7 +143,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate,
+	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, ApplicationName: application, Profile: *profile, Scale: *scale, Migrate: !*noMigrate,
 		InboxReader: login, Out: stdout}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
@@ -144,15 +151,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// Options are one run of the seed: the database it fills, how much of the full data set it writes
-// (Scale), whether it brings the database to the current schema itself, and where it reports.
+// Options are one seed run. A nil ApplicationName preserves the expanded connection settings;
+// a nonnil value selects the root name, including an explicitly empty name.
 type Options struct {
-	DatabaseURL string
-	Profile     string
-	Scale       float64
-	Migrate     bool
-	Out         io.Writer
-	InboxReader string
+	DatabaseURL     string
+	ApplicationName *string
+	Profile         string
+	Scale           float64
+	Migrate         bool
+	Out             io.Writer
+	InboxReader     string
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -180,7 +188,11 @@ func Seed(ctx context.Context, options Options) error {
 	if out == nil {
 		out = io.Discard
 	}
-	database, err := store.Open(ctx, options.DatabaseURL)
+	var opts []store.OpenOption
+	if options.ApplicationName != nil {
+		opts = append(opts, store.WithApplicationName(*options.ApplicationName))
+	}
+	database, err := store.Open(ctx, options.DatabaseURL, opts...)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}

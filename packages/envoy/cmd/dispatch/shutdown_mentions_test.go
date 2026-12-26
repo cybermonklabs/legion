@@ -353,8 +353,8 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	database := storetest.Open(t)
 	options := dispatchOptions{SigningKey: "rolling-update-mentions-key", Env: map[string]string{"ENVOY_URL": listener.url}}
 	oldOptions, successorOptions := options, options
-	oldOptions.Env = namedApplication(t, options.Env, database.Pool.Config().ConnString(), rollingOldApplication)
-	successorOptions.Env = namedApplication(t, options.Env, database.Pool.Config().ConnString(), rollingSuccessorApplication)
+	oldOptions.Env = namedApplication(options.Env, rollingOldApplication)
+	successorOptions.Env = namedApplication(options.Env, rollingSuccessorApplication)
 	old := startDispatchProcessWith(t, database.Pool.Config().ConnString(), oldOptions)
 	old.waitHealthy(t)
 	successor := startDispatchProcessWith(t, database.Pool.Config().ConnString(), successorOptions)

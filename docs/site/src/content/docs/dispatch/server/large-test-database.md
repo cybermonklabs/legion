@@ -19,10 +19,14 @@ Before timing an admission move, run an untimed settling pass and preserve its r
 
 ```sh
 cd packages/envoy
-go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
+go run ./cmd/dispatch-seed --database-url <url> [--application-name <name>] [--profile expert-press] [--scale <f>] [--no-migrate]
 ```
 
 `--database-url` is required.
+`--application-name` optionally selects the root PostgreSQL application name after the executable expands the supplied DSN, service and inherited environment.
+It does not rewrite the DSN or opaque `options`, and later intentionally named connections, including the seed's vacuum connection, keep their own names.
+Omit the flag to preserve the supplied configuration; `--application-name=` explicitly clears the root name.
+An explicitly supplied flag, including an empty one, cannot be used with `--plan`.
 `--scale` defaults to 1, takes a value from 0.0001 to 1000, and multiplies the selected profile's row counts.
 A scale outside that range is refused with exit status 2 before any row is written.
 Each count rounds separately and small runs keep the minimum rows needed by their fixture.

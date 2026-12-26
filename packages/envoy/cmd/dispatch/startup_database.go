@@ -32,6 +32,9 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	if boot.PoolIdle > 0 {
 		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
 	}
+	if boot.ApplicationName != nil {
+		opts = append(opts, store.WithApplicationName(*boot.ApplicationName))
+	}
 	database, err := store.Open(ctx, boot.DatabaseURL, opts...)
 	if err != nil {
 		return nil, err

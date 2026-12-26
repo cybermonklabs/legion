@@ -3031,7 +3031,7 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 	requireNoKeywordFillCursorLockWait(t, database, holder, "after the reads returned", keywordFillReadsApplication)
 
 	databaseURL := databaseURLOf(t, database)
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Env: namedApplication(t, quickSearchFillEnv, databaseURL, keywordFillBootApplication)})
+	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Env: namedApplication(quickSearchFillEnv, keywordFillBootApplication)})
 	process.waitHealthy(t)
 	awaitRegistryAdmission(t, database, process)
 	want := keywordFillDeferredLine + ` search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error="ERROR: canceling statement due to lock timeout (SQLSTATE ` + pgerrcode.LockNotAvailable + `)"`

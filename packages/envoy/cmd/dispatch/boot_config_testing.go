@@ -26,6 +26,13 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	if boot.TestHooksEnabled {
 		boot.SafeDeleteHooks = &safedeletehooks.Switches{}
 	}
+	if application, set := env.lookup("DISPATCH_TEST_APPLICATION_NAME"); set {
+		if !boot.TestHooksEnabled {
+			problems.invalid("DISPATCH_TEST_APPLICATION_NAME", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_APPLICATION_NAME"))
+		} else {
+			boot.ApplicationName = &application
+		}
+	}
 	for _, setting := range []struct {
 		name   string
 		target *time.Duration

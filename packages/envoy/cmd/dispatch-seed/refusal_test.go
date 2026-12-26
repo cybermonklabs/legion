@@ -162,6 +162,19 @@ func TestRunPlanRefusesNoMigrate(t *testing.T) {
 	}
 }
 
+func TestRunPlanRefusesAnExplicitApplicationName(t *testing.T) {
+	for _, value := range []string{"hidden-identity", ""} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"--plan", "--application-name=" + value}, &stdout, &stderr)
+		message := stderr.String()
+		if code != 2 || stdout.Len() != 0 || !strings.Contains(message, "--application-name") ||
+			!strings.Contains(message, "--plan") || !strings.Contains(message, "cannot") ||
+			strings.Contains(message, "hidden-identity") || strings.Contains(message, "is no flag") {
+			t.Fatalf("run = %d, stdout %q, stderr %q; want a credential-free flag conflict", code, stdout.String(), stderr.String())
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestRunPlanPrintsEveryKindAndTheirSum(t *testing.T) {
 	t.Setenv("DATABASE_URL", "not a Postgres DSN")

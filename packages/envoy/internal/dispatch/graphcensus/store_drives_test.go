@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -509,25 +510,90 @@ var seedStatementSpace = regexp.MustCompile(`\s+`)
 
 const seedApplication = "graphcensus-seed-run"
 
-func seedDatabaseURL(t *testing.T, databaseURL string) string {
-	t.Helper()
-	named, err := url.Parse(databaseURL)
-	if err != nil {
-		t.Fatal("the test database's connection string does not parse as a URL")
+//nolint:paralleltest // the plain seed child inherits this test's PostgreSQL service environment.
+func TestSeedChildSelectsApplicationNameAfterConnectionExpansion(t *testing.T) {
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed"})
+	for _, row := range []struct {
+		name        string
+		query       string
+		service     bool
+		inherited   bool
+		application string
+		omit        bool
+	}{
+		{"literal hash and later alias", "dispatch.identity_probe=before#after&Application_Name=late-name&connect_timeout=9", false, false, "seed-child-identity", false},
+		{"case escaped and raw-space aliases", "Application_Name=first&%61pplication_name=second& application_NAME =third", false, false, "seed-child-identity", false},
+		{"opaque options assign application name", "options=-c%20application_name%3Doptions-name%20-c%20lock_timeout%3D0", false, false, "seed-child-identity", false},
+		{"explicit service alias", "service=identity", true, false, "seed-child-identity", false},
+		{"inherited service alias", "", true, true, "seed-child-identity", false},
+		{"omitted identity", "application_name=dsn-name", false, false, "dsn-name", true},
+		{"explicit empty identity", "application_name=dsn-name", false, false, "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			dsn := database.Pool.Config().ConnString()
+			if row.query != "" {
+				separator := "?"
+				if strings.Contains(dsn, "?") {
+					separator = "&"
+				}
+				dsn += separator + row.query
+			}
+			if row.service {
+				serviceFile := filepath.Join(t.TempDir(), "pg_service.conf")
+				if err := os.WriteFile(serviceFile, []byte("[identity]\nApplication_Name=service-name\noptions=-c application_name=options-name\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PGSERVICEFILE", serviceFile)
+				if row.inherited {
+					t.Setenv("PGSERVICE", "identity")
+				}
+			}
+			t.Setenv("PGAPPNAME", "environment-name")
+			holder, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(context.Background())
+			if _, err := holder.Exec(t.Context(), `lock table projects in access exclusive mode`); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--database-url", dsn, "--scale", seedScale, "--no-migrate"}
+			if !row.omit {
+				args = append(args, "--application-name", row.application)
+			}
+			process := cmdtest.Start(t, "dispatch-seed", exec.Command(binary, args...))
+			testwait.Until(t, "the named seed child to wait at its first projects read", func() (uint32, bool) {
+				select {
+				case <-process.Exited:
+					t.Fatalf("the seed exited before reaching the projects read:\n%s", process.Output)
+				default:
+				}
+				rows, err := database.Pool.Query(t.Context(), `select pid from pg_stat_activity where datname = current_database() and application_name = $1 and query = 'select count(*) from "projects"'`, row.application)
+				if err != nil {
+					t.Fatal(err)
+				}
+				pids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, pid := range pids {
+					queued, err := storetest.QueuedBehind(t.Context(), holder, pid)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if queued {
+						return pid, true
+					}
+				}
+				return 0, false
+			})
+			if err := process.Cmd.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			process.WaitExit(t, "the identity proof killed its held seed")
+		})
 	}
-	var kept []string
-	for _, pair := range strings.Split(named.RawQuery, "&") {
-		if pair == "" {
-			continue
-		}
-		key, _, _ := strings.Cut(pair, "=")
-		if name, err := url.PathUnescape(strings.Trim(key, " ")); err == nil && strings.EqualFold(name, "application_name") {
-			continue
-		}
-		kept = append(kept, pair)
-	}
-	named.RawQuery = strings.Join(append(kept, "application_name="+seedApplication), "&")
-	return named.String()
 }
 
 // seedRunDrives are the seed's three sites, each a drive of its own over one run of the seed on
@@ -621,7 +687,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 		Drive: func(t *testing.T) {
 			t.Helper()
 			process = cmdtest.Start(t, "dispatch-seed", exec.Command(binary,
-				"--database-url", seedDatabaseURL(t, database.Pool.Config().ConnString()), "--scale", seedScale, "--no-migrate"))
+				"--database-url", database.Pool.Config().ConnString(), "--application-name", seedApplication, "--scale", seedScale, "--no-migrate"))
 			queuedAt(t, asks, "asks", "insert into asks")
 		},
 		// The issues' nodes, which the seed writes before their documents, each document's node,

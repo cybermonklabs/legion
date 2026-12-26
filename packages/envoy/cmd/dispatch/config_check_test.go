@@ -235,6 +235,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_HORIZON_STALL_AFTER":          {"invalid-secret", nil},
 	"DISPATCH_TEST_HORIZON_WARN_EVERY":           {"invalid-secret", nil},
 	"DISPATCH_TEST_EDIT_NOTICE_QUIET":            {"invalid-secret", nil},
+	"DISPATCH_TEST_APPLICATION_NAME":             {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_ROSTER_UNCACHED":              {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_EMBEDDER_OFF":                 {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_CREATE_STAGED":                {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},

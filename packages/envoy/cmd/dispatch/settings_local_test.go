@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -156,6 +158,48 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				}
 			}
 		})
+	},
+	"DISPATCH_TEST_APPLICATION_NAME": func(t *testing.T) {
+		const name = "DISPATCH_TEST_APPLICATION_NAME"
+		refusedWith(t, map[string]string{name: "hidden-identity"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		refusedWith(t, map[string]string{name: ""}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		base := storetest.Open(t)
+		dsn := base.Pool.Config().ConnString()
+		separator := "?"
+		if strings.Contains(dsn, "?") {
+			separator = "&"
+		}
+		dsn += separator + "application_name=dsn-name"
+		for _, row := range []struct {
+			env  map[string]string
+			want string
+		}{
+			{map[string]string{"DATABASE_URL": dsn}, "dsn-name"},
+			{map[string]string{"DATABASE_URL": dsn, "DISPATCH_TEST_HOOKS": "1", name: "child-name"}, "child-name"},
+			{map[string]string{"DATABASE_URL": dsn, "DISPATCH_TEST_HOOKS": "1", name: ""}, ""},
+		} {
+			database, err := openServerStore(t.Context(), resolveWith(t, row.env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var application string
+			err = database.Pool.QueryRow(t.Context(), `select current_setting('application_name')`).Scan(&application)
+			database.Pool.Close()
+			if err != nil || application != row.want {
+				t.Fatalf("server root backend = %q, %v; want %q", application, err, row.want)
+			}
+		}
+		for _, dsn := range []string{"host=127.0.0.1 port=1 pool_max_conns=4", "postgres://127.0.0.1:1/none?%20Application_Name=not-an-alias"} {
+			application := "child-name"
+			database, err := openServerStore(t.Context(), bootConfig{DatabaseURL: dsn, ApplicationName: &application})
+			if err == nil {
+				database.Pool.Close()
+				t.Fatal("an identity override bypassed the DSN guard")
+			}
+			if !strings.Contains(err.Error(), store.DSNSetting) {
+				t.Fatalf("DSN guard did not name its setting: %v", err)
+			}
+		}
 	},
 	"DISPATCH_TEST_CUTOVER_HOLD_DIR": func(t *testing.T) {
 		const name = "DISPATCH_TEST_CUTOVER_HOLD_DIR"

@@ -25,6 +25,7 @@ import (
 
 type bootConfig struct {
 	DatabaseURL                   string
+	ApplicationName               *string
 	ConnectionBudget              connectionBudget
 	MigrateStep                   bool
 	AgentTokens                   *auth.SharedAgentTokens
