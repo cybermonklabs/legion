@@ -37,9 +37,11 @@ cedar-policy/cedar-spec, revision `031ba9512ee863f709a3497b19133da7186c64ab`, di
 
 cedar-spec pins Lean 4.36.0. This project pins 4.37.0, the toolchain Perennial pins, so that the
 Cedar semantics and the Goose translation of this package's Go are checked in one project rather
-than two with an unchecked link between them. Under 4.37.0 one upstream proof script fails, and
-`upstream.patch` repairs that script and nothing else; `upstream-base.sha256` records the bytes it
-was written against and `apply-upstream-patch.sh` refuses to apply to anything else.
+than two with an unchecked link between them. `upstream.patch` edits seven cedar-spec files for
+that. It adds `import Batteries.Tactic.Init` to each, and in
+`Cedar/Thm/Authorization/Authorizer.lean` it also replaces the body of the proof of
+`asEntityUID_of_uid` with `rfl`. `upstream-base.sha256` records the bytes it was written against
+and `apply-upstream-patch.sh` refuses to apply to anything else.
 
 `axiom-equality-control.sh` runs two comparisons, apart, because they answer different questions.
 **`verify.sh` does not run it**, so a passing `verify.sh` is no evidence for either; the results
@@ -120,10 +122,11 @@ translated, so the list is in the lock beside the filter and not in a script.
 `verify.sh` runs everything this project claims, on one tree, in one run: the toolchain from its
 pins, the translation check, the build, the check again over what the build consumed, the
 controls, and the two axiom gates. The runner passes `IN` and `OUT`, the prefixes it stages the
-inputs under and reads the logs back from. `summary.txt` carries each phase and its exit code, a
-digest of every file of the tree, and the count of failures. It exits 0 only when every required
-phase passed and every output a phase must leave is there, and it publishes the logs on every
-path out, a failure included.
+inputs under and reads the logs back from. `summary.txt` carries each phase and its exit code, the
+number of files in the tree, the tree's git id, and the count of failures. `tree-listing.txt`
+carries a digest of every file of the tree. The run exits 0 only when every required phase passed
+and every output a phase must leave is there, and it publishes the logs on every path out, a
+failure included.
 
 By hand, in such a project directory, the same steps are:
 
