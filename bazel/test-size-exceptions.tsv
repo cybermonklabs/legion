@@ -1044,14 +1044,14 @@
 //packages/envoy/internal/textcheck:textcheck_test	medium	long	900
 //packages/envoy/internal/topology/realhub:realhub_test	medium	moderate	300
 //packages/envoy/listenerwire/native:native_test	medium	moderate	-
+//packages/envoy/loadtest:loadtest_background_test	medium	moderate	300	//packages/envoy/loadtest:loadtest_pg_wire_test
 //packages/envoy/loadtest:loadtest_copy_metadata_test	medium	moderate	-
+//packages/envoy/loadtest:loadtest_copy_multiply_test	medium	moderate	-	//packages/envoy/loadtest:loadtest_ref_seed_test
+//packages/envoy/loadtest:loadtest_copy_scrub_test	medium	moderate	300	//packages/envoy/loadtest:loadtest_pacing_test
+//packages/envoy/loadtest:loadtest_copy_served_test	medium	moderate	-	//packages/envoy/loadtest:loadtest_replay_archive_test
 //packages/envoy/loadtest:loadtest_dashboard_stream_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_measurements_test	medium	moderate	-
-//packages/envoy/loadtest:loadtest_pacing_test	medium	moderate	-
-//packages/envoy/loadtest:loadtest_pg_wire_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_poll_workload_test	medium	moderate	-
-//packages/envoy/loadtest:loadtest_ref_seed_test	medium	moderate	-
-//packages/envoy/loadtest:loadtest_replay_archive_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_restart_test	medium	moderate	-
 //packages/envoy/loadtest:vm_test	small	short	60
 //packages/envoy/modelreplay/deliverypromise:deliverypromise_test	medium	moderate	-

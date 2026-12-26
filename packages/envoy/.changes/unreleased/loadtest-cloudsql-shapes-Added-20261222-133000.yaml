@@ -178,8 +178,9 @@ body: |-
   Restore tests reuse immutable dump bytes while keeping private databases, directories and
   manifests, and copy preparation batches trigger operations and source-table key creation
   without changing transaction or checkpoint boundaries.
-  Independent background and private-copy scenarios run through shared compiled test binaries
-  in separate required targets, with every original case and the 60-second ceilings preserved.
+  The copy, private-copy scrub and background tests whose migrated template and seeded fixture
+  fill a 60-second budget run as medium tests with the moderate timeout, each in one target, and
+  four fast loadtest tests give up their medium budgets for them and run as small tests.
   Go test name checks distinguish declared source subsets without hiding real overlap, and
   retain conservative checks when source membership cannot be established.
 time: 2026-12-22T13:30:00Z
