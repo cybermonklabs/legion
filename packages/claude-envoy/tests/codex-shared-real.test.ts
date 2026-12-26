@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import {
   appendFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   writeFileSync,
 } from "node:fs"
@@ -45,12 +47,12 @@ const {
   LEGION_TEST_CODEX_SHARED_CASE: activeCase,
   LEGION_TEST_CODEX_SHARED_BINARY: codex,
   LEGION_TEST_CODEX_SHARED_OLD_BINARY: oldCodex,
-  LEGION_TEST_CODEX_SHARED_SOURCE: source,
   LEGION_TEST_CODEX_SHARED_NO_TRUST: noTrust,
+  LEGION_TEST_CODEX_SHARED_PLUGIN: prebuiltPlugin,
   DISPATCH_TEST_DATABASE_URL: database,
   PATH = "",
 } = process.env
-const packageRoot = source ?? resolve(import.meta.dir, "..")
+const packageRoot = resolve(import.meta.dir, "..")
 const tmux = hostTool("tmux") ?? "tmux"
 const work = temporaryDirectory("codex-shared")
 const envoyWork = useEnvoyStackDirectory()
@@ -1268,13 +1270,23 @@ async function setup() {
   market = join(work, "market")
   const plugin = join(market, "plugins", "codex-envoy")
   mkdirSync(join(market, ".agents", "plugins"), { recursive: true })
-  const build = Bun.spawnSync([process.execPath, "scripts/build.ts", "--codex-out", plugin], {
-    cwd: packageRoot,
-    env: { ...NO_TRANSPILER_CACHE, PATH },
-    stderr: "pipe",
-    stdout: "pipe",
-  })
-  if (build.exitCode !== 0) throw new Error(`plugin build failed: ${build.stderr.toString()}`)
+  if (prebuiltPlugin) {
+    if (statSync(prebuiltPlugin, { throwIfNoEntry: false })?.isDirectory() !== true) {
+      throw new Error(
+        `LEGION_TEST_CODEX_SHARED_PLUGIN=${JSON.stringify(prebuiltPlugin)} names no directory`,
+      )
+    }
+    // cpSync copies a link as a link, and wrapBundle would then rewrite the build it leads to.
+    cpSync(realpathSync(prebuiltPlugin), plugin, { recursive: true })
+  } else {
+    const build = Bun.spawnSync([process.execPath, "scripts/build.ts", "--codex-out", plugin], {
+      cwd: packageRoot,
+      env: { ...NO_TRANSPILER_CACHE, PATH },
+      stderr: "pipe",
+      stdout: "pipe",
+    })
+    if (build.exitCode !== 0) throw new Error(`plugin build failed: ${build.stderr.toString()}`)
+  }
   writeFileSync(
     join(market, ".agents", "plugins", "marketplace.json"),
     JSON.stringify({

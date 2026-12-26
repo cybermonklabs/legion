@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The real-Codex check (`scripts/check-codex-shared.sh`) builds the Envoy and Dispatch stacks and
+  the plugin before any case starts, and hands them to each case, so a case's 480 s setup no
+  longer counts a compile or a plugin build.
+time: 2026-12-20T13:29:59Z
+custom:
+  Issue: pr11193

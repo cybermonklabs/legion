@@ -62,6 +62,41 @@ if [[ -n $plugin_ref ]]; then
   printf 'Plugin source commit %s\n' "$commit"
 fi
 
+stack_bin=${LEGION_ENVOY_STACK_BIN:-}
+if [[ -z $stack_bin ]]; then
+  if ! stack_bin=$(cd "$repo/packages/envoy-client" && bun -e '
+    import { checkoutBinaries } from "./test/envoy-stack.ts";
+    process.stdout.write(await checkoutBinaries({
+      bin: process.argv[1],
+      packages: [
+        "./internal/testnats/cmd/natsd",
+        "./internal/testnats/cmd/fixturebuckets",
+        "./cmd/listener",
+        "./cmd/dispatch",
+      ],
+      stack: "shared Codex check",
+      binaries: "natsd, fixturebuckets, the listener and the Dispatch server",
+    }));
+  ' "$scratch/stack-bin" 2>"$scratch/stack-build.log"); then
+    cat "$scratch/stack-build.log" >&2
+    die 'the build of the Envoy and Dispatch stacks failed'
+  fi
+fi
+
+plugin_dir=$scratch/plugin
+if [[ -n ${LEGION_TEST_CODEX_SHARED_PLUGIN:-} ]]; then
+  echo "check-codex-shared.sh: using the plugin built from $source, not LEGION_TEST_CODEX_SHARED_PLUGIN=$LEGION_TEST_CODEX_SHARED_PLUGIN" >&2
+fi
+# A version manager's shim of bun (mise's) finds its version through HOME, which env -i clears.
+bun_bin=$(cd "$source" && bun -e 'process.stdout.write(process.execPath)') ||
+  die "bun does not print its own path in $source"
+if ! (cd "$source" && env -i PATH="$PATH" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
+  "$bun_bin" scripts/build.ts --codex-out "$plugin_dir") >"$scratch/plugin-build.log" 2>&1; then
+  cat "$scratch/plugin-build.log" >&2
+  echo "FAIL $case_name: the plugin build from $source failed"
+  exit 1
+fi
+
 install_codex() {
   local version=$1 npm_pin native_pin prefix=$scratch/codex-$1 recorded binary
   case $version in
@@ -132,8 +167,9 @@ run_case() {
     LEGION_TEST_CODEX_SHARED_CASE=$2 \
     LEGION_TEST_CODEX_SHARED_BINARY=$binary \
     LEGION_TEST_CODEX_SHARED_OLD_BINARY=$old_binary \
-    LEGION_TEST_CODEX_SHARED_SOURCE=$source \
     LEGION_TEST_CODEX_SHARED_NO_TRUST=$no_trust \
+    LEGION_ENVOY_STACK_BIN=$stack_bin \
+    LEGION_TEST_CODEX_SHARED_PLUGIN=$plugin_dir \
       bun test --timeout=480000 --preload @legion/test-fixtures/row-deadline \
         tests/codex-shared-real.test.ts \
         --test-name-pattern " $2$"
