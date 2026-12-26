@@ -226,6 +226,7 @@ var validNoticeKinds = []NoticeKind{
 	AgentDecisionNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
+	RefreshHeldNotice,
 	"task-stopped", "plan-not-taken",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace", "worker-restarts-stopped",
@@ -239,6 +240,7 @@ var validNoticeKinds = []NoticeKind{
 }
 
 const DesignGateOverdueNotice NoticeKind = "design-gate-overdue"
+const RefreshHeldNotice NoticeKind = "refresh-held"
 
 var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 
