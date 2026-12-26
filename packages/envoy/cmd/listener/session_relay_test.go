@@ -2130,7 +2130,7 @@ func TestSessionConsumerRelaySubjectIsNotStored(t *testing.T) {
 
 func TestSessionConsumerFramesStoredWhileTheOwnerWasDownArriveAfterItsRestart(t *testing.T) {
 	t.Parallel()
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := heldRequestWaitListenerBinary(t)
 	uri := testnats.URL(t)
 	const machineID = "relay-owner"
 	listener := startListenerProcess(t, binary, uri, machineID)
@@ -2894,7 +2894,7 @@ func TestAHandOverReturnsFramesSentAtTheSameInstantInStreamOrder(t *testing.T) {
 
 func TestSessionConsumerOwnershipMovesWithTheSessionToOneRelayer(t *testing.T) {
 	t.Parallel()
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := heldRequestWaitListenerBinary(t)
 	uri := testnats.URL(t)
 	first := startListenerProcess(t, binary, uri, "relay-first")
 	second := startListenerProcess(t, binary, uri, "relay-second")

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -44,17 +45,37 @@ func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 
 const multiprocessSigningKey = "multiprocess-signing-key"
 
+const fleetBuildC1 = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+
+func stampedDispatchFixture(t *testing.T) string {
+	t.Helper()
+	return cmdtest.BuildStamped(t, "envoy-dispatch-c1", fleetBuildC1, serverTag)
+}
+
 type dispatchPair struct {
 	a, b       *dispatchProcess
 	database   *store.Store
 	natsServer *testnats.Server
 	nats       string
+	binary     string
 	proxies    map[*dispatchProcess]*testnats.Proxy
 }
 
 func newPair(t *testing.T) *dispatchPair {
 	t.Helper()
 	return newPairOn(t, storetest.Open(t))
+}
+
+func newRollingPair(t *testing.T, binary string) *dispatchPair {
+	t.Helper()
+	pair := newPair(t)
+	pair.binary = binary
+	_, js := streamCheckBus(t, pair.nats)
+	durable := bus.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
+	}
+	return pair
 }
 
 func newPairOn(t *testing.T, database *store.Store) *dispatchPair {
