@@ -213,7 +213,7 @@ func (s *server) completionPushes(ctx context.Context, tx pgx.Tx, p completionPo
 	if err != nil {
 		return false, err
 	}
-	return p.plan.PreparesAt(p.task, place, given) == place.Position, nil
+	return p.plan.PreparesStartedStepAt(p.task, place, given) == place.Position, nil
 }
 
 func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *record.Issue, completing claim.Token, served *supervise.Claim) (completionPosition, error) {

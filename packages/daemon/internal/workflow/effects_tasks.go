@@ -53,10 +53,14 @@ func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan
 		return text, nil
 	}
 	w := Walk{Stored: true, Task: taskID, Branch: row.BranchOf(issue.Key), Steps: steps, Needs: row.Needs}
+	recorded := givenPull
 	givenPull = givenPull.WithCurrent(own)
 	told, err := planToldOf(issue, stored, taskID, place, givenPull)
 	if err != nil {
 		return "", err
+	}
+	if place.Kind == record.PlaceStep && recorded.Known {
+		told.preparesAt = stored.PreparesStartedStepAt(taskID, place, recorded)
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, own)
 	told.hasOwnPull = givenPull.Number > 0

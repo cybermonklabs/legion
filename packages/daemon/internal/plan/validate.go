@@ -63,7 +63,7 @@ const (
 	noImplementer
 	readsBeforeImplementer
 	implementationAfter
-	reviewAfterPreparation
+	selfCheckAtPreparation
 	joinOff
 	joinRole
 	noTaskBlock
@@ -101,7 +101,7 @@ var causeWords = [causes]string{
 	noImplementer:          "tasks with no step implementer that need no task",
 	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
 	implementationAfter:    "steps of the type implementation after the step implementer",
-	reviewAfterPreparation: "tasks that prepare a branch without a later review step",
+	selfCheckAtPreparation: "tasks that assign every check to the agent that prepares their branch",
 	joinOff:                "joins of steps",
 	joinRole:               "joins of a step of a role but the tester and the reviewer",
 	noTaskBlock:            "plans with no task block",
@@ -677,9 +677,7 @@ func Supported(p Plan, d Deployment) []Refusal {
 	roles := RolesOf(p, d)
 	for _, task := range p.Tasks {
 		taskReasons(task, roles, &found)
-		if len(task.Needs) > 1 || slices.Contains(merging, task.ID) {
-			preparedTaskReviewReasons(task, roles, &found)
-		}
+		preparedTaskCheckReasons(task, roles, &found)
 	}
 	return found.refusals()
 }

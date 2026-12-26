@@ -655,6 +655,16 @@ func TestATaskThatNeedsAnotherTaskMayHaveNoImplementer(t *testing.T) {
 		{name: "the spec's example plan", plan: planOf(t, 1, stepsNeeding("a", "implementer reviewer"), stepsNeeding("b", "implementer reviewer"),
 			stepsNeeding("c", "implementer:cd reviewer:r", "b"), stepsNeeding("d", "implementer:cd reviewer:r", "a", "c"),
 			stepsNeeding("e", "tester", "d"))},
+		{name: "a tester checks the task it needs", plan: planOf(t, 1, stepsNeeding("d", "implementer reviewer"),
+			stepsNeeding("e", "tester", "d"))},
+		{name: "the agent that joins its inputs is its only checker", plan: definingRole(
+			planOf(t, 1, stepsNeeding("a", "implementer reviewer"), stepsNeeding("c", "implementer reviewer"),
+				stepsNeeding("join", "reviewer:prep auditor:prep", "a", "c")), "auditor", TypeReview), want: []Refusal{
+			{Task: "join", Reason: "task join assigns every test and review to the agent that prepares its branch. Assign a test or review of the prepared work to a different agent."},
+		}},
+		{name: "a different agent checks the joined inputs", plan: definingRole(
+			planOf(t, 1, stepsNeeding("a", "implementer reviewer"), stepsNeeding("c", "implementer reviewer"),
+				stepsNeeding("join", "reviewer:prep auditor", "a", "c")), "auditor", TypeReview)},
 		{name: "a review and the owner's acceptance of the task it needs", plan: planOf(t, 1, stepsNeeding("a", "implementer"),
 			stepsNeeding("b", "reviewer acceptance:owner", "a"))},
 		{name: "a task that needs no task and has no implementer", plan: oneTask("a", "tester reviewer acceptance:owner"), want: []Refusal{

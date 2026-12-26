@@ -1709,6 +1709,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "task a of LEGION-208 was stopped by its owner, the architect legion-legion-legion-208-architect"},
 		{Kind: "plan-not-taken", Role: claim.RoleArchitect,
 			Reason: "The first step of LEGION-209 took no plan of an earlier owner: version 1 of document 6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80, given by legion-legion-legion-208-architect. It runs the default steps. To run a plan it did not take, give it again with register_plan as your own."},
+		{Kind: "task-preparation-wait", Role: claim.RoleArchitect,
+			Reason: "Task join needs a step that can prepare its branch, added before the review at step 2. In the plan, insert a non-review step that prepares the branch immediately before step 2 of task join. Register the new plan version."},
 		{Kind: "pr-closed-others-open", Role: claim.RoleArchitect,
 			Reason: "acme/widgets#41 of LEGION-208 was closed without a merge. These pull requests of LEGION-208 are still open: acme/gadgets#7."},
 		{Kind: "pr-holds-close", Role: claim.RoleArchitect,

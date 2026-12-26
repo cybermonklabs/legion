@@ -802,20 +802,21 @@ func TestRegisterPlanTakesADependentReviewerWithNoImplementer(t *testing.T) {
 	}
 }
 
-func TestRegisterPlanRequiresAReviewStepAfterPreparation(t *testing.T) {
+func TestRegisterPlanRefusesAJoinWhenItsPreparerIsItsOnlyChecker(t *testing.T) {
 	t.Parallel()
-	for _, steps := range []string{"reviewer", "reviewer tester", "tester"} {
+	for _, steps := range []string{"reviewer:prep", "reviewer:prep tester:prep", "tester:prep"} {
 		t.Run(steps, func(t *testing.T) {
 			t.Parallel()
 			w := newPlanWorld(t, true)
 			w.givesWithSlug()
-			upstream := taskBlock("a", "implementer reviewer")
-			w.h.handoffs.givePlan(childDoc, 1, upstream, needing(taskBlock("b", steps), childRef("a")))
+			a, c := taskBlock("a", "implementer reviewer"), taskBlock("c", "implementer reviewer")
+			needs := childRef("a") + " " + childRef("c")
+			w.h.handoffs.givePlan(childDoc, 1, a, c, needing(taskBlock("b", steps), needs))
 			assertPlanRefused(t, registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1),
-				PlanReason{Task: "b", Reason: "task b needs a review step after the step that prepares its branch. After step 1, add `reviewer` or the name of a role defined in a `plan_role` block with `type=\"review\"`."})
-			w.h.handoffs.givePlan(childDoc, 2, roleBlock("auditor", plan.TypeReview), upstream, needing(taskBlock("b", steps+" auditor"), childRef("a")))
-			if got := w.registeredAdded(t, w.root, 2); !slices.Equal(got, []string{"a", "b"}) {
-				t.Fatalf("the plan with a later review added %v, want a and b", got)
+				PlanReason{Task: "b", Reason: "task b assigns every test and review to the agent that prepares its branch. Assign a test or review of the prepared work to a different agent."})
+			w.h.handoffs.givePlan(childDoc, 2, roleBlock("auditor", plan.TypeReview), a, c, needing(taskBlock("b", steps+" auditor"), needs))
+			if got := w.registeredAdded(t, w.root, 2); !slices.Equal(got, []string{"a", "b", "c"}) {
+				t.Fatalf("the plan with a different agent to review added %v, want a, b and c", got)
 			}
 		})
 	}

@@ -19,7 +19,7 @@ import (
 )
 
 func AttestingStep(step PlanStep) bool {
-	return step.Role != "acceptance" && !step.PlanAgent().Owner() && (step.Type == plan.TypeTesting || step.Type == plan.TypeReview)
+	return (plan.Step{Role: step.Role, Key: step.AgentKey}).Attests(step.Type)
 }
 
 func (p *StoredPlan) ReviewPreparesForLaterReview(task string, place TaskPlace) bool {

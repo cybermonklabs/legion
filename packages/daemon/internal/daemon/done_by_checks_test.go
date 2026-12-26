@@ -1546,8 +1546,12 @@ func TestANextChangesStartLeavesLaterBranchCommitsAlone(t *testing.T) {
 	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned the change"}, phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
 	start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead)
-	if task := r.taskOf(implementer); !strings.Contains(task.Message, start) {
+	task := r.taskOf(implementer)
+	if !strings.Contains(task.Message, start) {
 		t.Fatalf("the implementer's first task of the next change does not name `%s`: %q", start, task.Message)
+	}
+	if strings.Contains(task.Message, "legion working-copy --branch "+branch+" --from ") {
+		t.Fatalf("the implementer's first task of the next change still offers first-change preparation: %q", task.Message)
 	}
 	if head := r.standIn.head(branch); head != later {
 		t.Fatalf("%s on GitHub at the next change's first task stands at %s, want %s, the commit after its merged head", branch, head, later)

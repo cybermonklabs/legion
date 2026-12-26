@@ -441,6 +441,9 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 		if err != nil {
 			return Standing{}, err
 		}
+		if given != nil && given.Known {
+			told.preparesAt = s.plan.PreparesStartedStepAt(w.Task, place, *given)
+		}
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, pull.row)
 	told.hasOwnPull = snapshot.Number > 0
@@ -780,14 +783,19 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 		at.branchInputs = inputRevisions(needs, told.inputs)
 		return at, nil
 	}
-	if len(needs) == 0 {
-		at.offer = workingCopyOffer(issue, branch, name, "", "")
-	} else if first := needs[0]; told.inputs[first] != "" || told.inputRefs[first] != "" {
-		at.offer = workingCopyOffer(issue, branch, name, told.inputs[first], told.inputRefs[first])
+	nextChange := nextChangeStartOnBranch(issue, branch) != nil
+	if !nextChange {
+		if len(needs) == 0 {
+			at.offer = workingCopyOffer(issue, branch, name, "", "")
+		} else if told.inputs[needs[0]] != "" || told.inputRefs[needs[0]] != "" {
+			at.offer = workingCopyOffer(issue, branch, name, told.inputs[needs[0]], told.inputRefs[needs[0]])
+		}
 	}
-	at.branchInputs = startsFrom(needs, told.inputs, told.inputRefs)
+	at.branchInputs = startsFrom(needs, told.inputs, told.inputRefs, nextChange)
 	if at.offer != "" {
 		at.offerCopy, at.offerKind = name, branchPrepareOffer
+	}
+	if nextChange || at.offer != "" {
 		if !told.hasImplementer {
 			at.branchInputs += openPullRequestFrom(branch)
 		}
@@ -895,7 +903,7 @@ func openPullRequestFrom(branch string) string {
 	return openPullRequestIf + at + openPullRequestOpen + at + openPullRequestBase
 }
 
-func startsFrom(needs []string, inputs, refs map[string]string) string {
+func startsFrom(needs []string, inputs, refs map[string]string, nextChange bool) string {
 	if len(needs) == 0 {
 		return ""
 	}
@@ -911,7 +919,7 @@ func startsFrom(needs []string, inputs, refs map[string]string) string {
 		}
 		fmt.Fprintf(&missing, " For task %s, read its input commit with `git ls-remote --exit-code origin %s`.", id, shellprefix.Word(ref))
 	}
-	if missing.Len() != 0 {
+	if missing.Len() != 0 && !nextChange {
 		missing.WriteString(keepFirstInput)
 	}
 	return inputRevisions(needs, inputs) + missing.String() + mergeBranchInputs

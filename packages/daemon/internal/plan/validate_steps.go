@@ -99,17 +99,27 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 	}
 }
 
-func preparedTaskReviewReasons(t Task, defs map[string]RoleDef, found *reasons) {
-	if len(t.Needs) == 0 || len(t.Steps) == 0 || slices.ContainsFunc(t.Steps, func(step Step) bool {
-		return step.Role == "implementer" || defs[step.Role].Type == TypeImplementation || defs[step.Role].Type == ""
-	}) {
+func preparedTaskCheckReasons(t Task, defs map[string]RoleDef, found *reasons) {
+	if len(t.Needs) == 0 || len(t.Steps) == 0 || (len(t.Needs) == 1 && !t.Merges) ||
+		slices.ContainsFunc(t.Steps, func(step Step) bool {
+			typ := defs[step.Role].Type
+			return step.Role == "implementer" || typ == TypeImplementation || typ == ""
+		}) {
 		return
 	}
-	if !slices.ContainsFunc(t.Steps[1:], func(step Step) bool {
-		return !step.Together && step.Role != "acceptance" && defs[step.Role].Type == TypeReview
-	}) {
-		found.add(reviewAfterPreparation, t.ID, func() string {
-			return fmt.Sprintf("task %s needs a review step after the step that prepares its branch. After step 1, add `reviewer` or the name of a role defined in a `plan_role` block with `type=\"review\"`.", t.ID)
+	preparer := AgentOf(t.ID, 1, t.Steps[0]).ID()
+	hasChecker := false
+	for i, step := range t.Steps {
+		if step.Attests(defs[step.Role].Type) {
+			if AgentOf(t.ID, i+1, step).ID() != preparer {
+				return
+			}
+			hasChecker = true
+		}
+	}
+	if hasChecker {
+		found.add(selfCheckAtPreparation, t.ID, func() string {
+			return fmt.Sprintf("task %s assigns every test and review to the agent that prepares its branch. Assign a test or review of the prepared work to a different agent.", t.ID)
 		})
 	}
 }

@@ -40,6 +40,10 @@ func (s Step) String() string {
 	return s.Role + ":" + s.Key
 }
 
+func (s Step) Attests(typ Type) bool {
+	return s.Role != "acceptance" && !(Agent{Key: s.Key}).Owner() && (typ == TypeTesting || typ == TypeReview)
+}
+
 type Agent struct {
 	Key   string
 	Task  string

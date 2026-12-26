@@ -170,11 +170,7 @@ func readmissionIn(ctx context.Context, issue string) *record.Readmission {
 }
 
 func (e *Engine) startAtOf(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, givenPull record.PullRequestSnapshot) (*record.StartAt, error) {
-	issue := s.issue
-	if !record.OnNextChange(issue) || (s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key)) {
-		return nil, nil
-	}
-	at := nextChangeStartAt(issue)
+	at := nextChangeStartOnBranch(s.issue, s.walk.Branch)
 	if at == nil {
 		return at, nil
 	}
@@ -192,7 +188,7 @@ func (e *Engine) startAtOf(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	if s.walk.Place.Position != s.plan.PreparesAt(s.walk.Task, s.walk.Place, givenPull) {
 		return nil, nil
 	}
-	at.PreparesBranch = true
+	at.PreparesBranch = role != claim.RoleImplementer || s.walk.Version.Source != record.PlanSourceDefault
 	return at, nil
 }
 

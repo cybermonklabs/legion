@@ -139,7 +139,11 @@ func preparationOfRun(ctx context.Context, tx pgx.Tx, records record.Store, plan
 	if err != nil {
 		return "", err
 	}
-	if planned.PreparesAt(task, place, given) != place.Position {
+	preparesAt := planned.PreparesAt(task, place, given)
+	if run.Mark == record.RunOpen {
+		preparesAt = planned.PreparesStartedStepAt(task, place, given)
+	}
+	if preparesAt != place.Position {
 		return "", nil
 	}
 	return row.BranchOf(run.Ref.Issue()), nil

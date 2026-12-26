@@ -421,6 +421,13 @@ func (p *StoredPlan) PreparesAt(task string, place TaskPlace, givenPull PullRequ
 	return at
 }
 
+func (p *StoredPlan) PreparesStartedStepAt(task string, place TaskPlace, givenPull PullRequestSnapshot) int {
+	if givenPull.Known && givenPull.Number == 0 && p.PreparationBarred(task, place) {
+		return place.Position
+	}
+	return p.PreparesAt(task, place, givenPull)
+}
+
 func (p *StoredPlan) branchPreparationAt(task string, place TaskPlace) (at int, requiresMissingPull bool) {
 	if p == nil {
 		return 0, false
@@ -459,7 +466,7 @@ func (p *StoredPlan) PreparationBarred(task string, place TaskPlace) bool {
 		return false
 	}
 	step, ok := StepAt(p.Steps[task], place)
-	return ok && step.Type == plan.TypeReview && !step.Together &&
+	return ok && step.Type == plan.TypeReview && AttestingStep(step) && !step.Together &&
 		p.PreparesAt(task, place, PullRequestSnapshot{Known: true}) == 1
 }
 

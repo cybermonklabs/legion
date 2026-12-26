@@ -144,7 +144,7 @@ func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store,
 				}
 				switch {
 				case branch == claim.IssueBranch(issue.Key) && !record.OnNextChange(*issue) &&
-					stored.PreparesAt(taskID, place, given) == place.Position && (own == nil || own.Branch != branch):
+					stored.PreparesStartedStepAt(taskID, place, given) == place.Position && (own == nil || own.Branch != branch):
 					own, err = records.PullRequestRowOnBranch(ctx, tx, issue.Key, branch)
 				case !given.Known && stepplan.RunsAs(string(run.Role)) == phase.Step:
 					own, err = records.PullRequestRowOfTask(ctx, tx, active.ID)

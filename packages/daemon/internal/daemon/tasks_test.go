@@ -322,6 +322,9 @@ func TestAMigratedLaterReviewerWaitsForPreparationOrReadsItsBoundPullRequest(t *
 				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the architect to receive the preparation wait", func() bool {
 					return slices.ContainsFunc(r.architectNotices(r.key, "task-preparation-wait"), func(notice listenerPublish) bool { return notice.Payload == want })
 				})
+				if status, body := r.d.request(http.MethodGet, "/healthz", nil, false); status != http.StatusOK {
+					t.Fatalf("the daemon's health after the preparation wait = %d %s, want HTTP 200", status, body)
+				}
 				return
 			}
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the migrated reviewer's step-2 run to open", func() bool {

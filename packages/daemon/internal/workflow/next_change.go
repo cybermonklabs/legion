@@ -636,6 +636,13 @@ func (e *Engine) joinReasons(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		issue.NextChange, issue.Key, bulleted(reasonLines(reasons)))})
 }
 
+func nextChangeStartOnBranch(issue record.Issue, branch string) *record.StartAt {
+	if branch != "" && branch != claim.IssueBranch(issue.Key) {
+		return nil
+	}
+	return nextChangeStartAt(issue)
+}
+
 func nextChangeStartAt(issue record.Issue) *record.StartAt {
 	if !record.OnNextChange(issue) || !issue.NextChangeStart.Merged() {
 		return nil
