@@ -257,6 +257,10 @@ func (m *Manager) Token(ctx context.Context, role AppRole, owner string) (Lease,
 	return m.lease(ctx, request)
 }
 
+// ErrNoRepositoryScope is answered where a credential source cannot narrow a lease to one
+// repository. A caller that asked for a narrowed write takes the refusal; it is never widened.
+var ErrNoRepositoryScope = errors.New("this credential source mints no repository-scoped token")
+
 // RepositoryWriteTokens mints a write lease limited to the named repository.
 type RepositoryWriteTokens interface {
 	RepositoryWriteToken(context.Context, AppRole, ghrepo.Repository) (Lease, error)
@@ -430,6 +434,14 @@ func (m *Manager) mint(ctx context.Context, request mintRequest) (Lease, error) 
 		return Lease{}, err
 	}
 	if app.TokenCommand != "" {
+		// A token command receives the owner, the read-only flag and the lease role, and no
+		// repository: it cannot mint a lease narrowed to one. Refusing here keeps a request that
+		// asked for a repository-scoped write from being served an owner-wide token, which is
+		// what a stopped reviewer's approval must never write with.
+		if !request.repository.IsZero() {
+			return Lease{}, fmt.Errorf("%w: the %s App mints through a token command, which is given no repository",
+				ErrNoRepositoryScope, request.role)
+		}
 		return m.mintFromCommand(ctx, app, request)
 	}
 	installation, err := m.installation(ctx, request.role, app, request.owner)
