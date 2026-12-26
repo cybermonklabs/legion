@@ -135,6 +135,12 @@ type Report struct {
 	// not block. It is recorded because the members it would have supplied are principals of this
 	// comparison and are now absent from it: a census that enumerated fewer principals, saying so.
 	UnreadGroups []string `json:"unread_groups,omitempty"`
+	// AppOperationKindsNotCompared names each principal kind the App-operations route compares no
+	// case of, because that route's admission refuses a caller of that kind before any policy is
+	// asked (appOperationCallerKinds). It is not a comparison and not a pass: it is the gate
+	// saying which kinds its own cases say nothing about, so that the per-kind counts beside it
+	// are read as the counts of the kinds a caller can be.
+	AppOperationKindsNotCompared []string `json:"app_operation_kinds_not_compared,omitempty"`
 }
 
 func (r *Report) RejectOwners(problems []policy.OwnerProblem) {
@@ -176,8 +182,9 @@ func (r Report) Summary() ([]byte, error) {
 		"owner_controls":  r.OwnerControls,
 		"tokens":          r.Tokens,
 		"unknown":         r.Unknown, "unread_groups": r.UnreadGroups,
-		"configuration_differences": r.ConfigurationDifferences,
-		"duration_ms":               r.Duration.Milliseconds(), "exit_code": r.ExitCode(),
+		"app_operation_kinds_not_compared": r.AppOperationKindsNotCompared,
+		"configuration_differences":        r.ConfigurationDifferences,
+		"duration_ms":                      r.Duration.Milliseconds(), "exit_code": r.ExitCode(),
 	})
 }
 

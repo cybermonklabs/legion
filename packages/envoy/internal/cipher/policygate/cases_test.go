@@ -161,6 +161,9 @@ func TestRecordsModeBlocksOnlyOnAGroupTheComparisonUses(t *testing.T) {
 	if !slices.Contains(report.UnreadGroups, "group:"+gateTeamGroup) {
 		t.Fatalf("a group the gate read no member of was recorded nowhere: %+v", report.UnreadGroups)
 	}
+	if slices.Contains(report.UnreadGroups, "group:"+gateOwnerGroup) {
+		t.Fatalf("a group the comparison consults was listed as one that does not block: %+v", report.UnreadGroups)
+	}
 	if report.ExitCode() != 3 {
 		t.Fatalf("a nonempty database with a required unknown must exit 3, got %d", report.ExitCode())
 	}
@@ -232,5 +235,20 @@ func TestAnUnreadParityGroupAloneDoesNotBlock(t *testing.T) {
 	}
 	if !slices.Contains(report.UnreadGroups, "group:"+gateTeamGroup) {
 		t.Fatalf("it must still be recorded: %+v", report.UnreadGroups)
+	}
+}
+
+// The control witness's owner group must be one no input and no converted policy names, so the
+// wrapper that answers for it answers for no group the deployment configured. A group a converted
+// policy names reaches that choice through the one union readGroups reads: dropping those names,
+// as a nil argument would, leaves the witness holding the base address itself.
+func TestTheControlWitnessAvoidsAGroupOnlyAConvertedPolicyNames(t *testing.T) {
+	in := requestFixture(t, "FIRST_APP")
+	out, witness, _, err := addControlWitness(t.Context(), in, nil, []string{record.GroupPrefix + controlGroupBase})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner := out.Owners[witness]; owner == "" || owner == record.GroupPrefix+controlGroupBase {
+		t.Fatalf("the control witness %s owns %q; want a group no converted policy names", witness, owner)
 	}
 }

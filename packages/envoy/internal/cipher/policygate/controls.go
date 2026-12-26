@@ -656,13 +656,8 @@ func (g controlGroups) Members(name string) ([]string, bool) {
 // non-App owner's group is still one this must not take, so that loop stays unfiltered here.
 func controlGroupAddress(base Inputs, policyGroups []string) string {
 	named := map[string]bool{}
-	for _, group := range comparedGroups(base, policyGroups) {
+	for _, group := range readableGroups(base, comparedGroups(base, policyGroups)) {
 		named[group] = true
-	}
-	if base.Set != nil {
-		for _, group := range base.Set.GroupNames() {
-			named[group] = true
-		}
 	}
 	for _, owner := range base.Owners {
 		if group, ok := record.GroupOf(policy.CanonicalConversionOwner(owner)); ok {

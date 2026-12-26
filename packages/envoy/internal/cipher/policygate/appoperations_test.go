@@ -1,28 +1,16 @@
 package policygate
 
 import (
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/cipher/identity/google"
-	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const boundProfile = "FIRST_APP.app-operations.dispatch"
@@ -123,7 +111,7 @@ func TestAppOperationChecksFixedRefusals(t *testing.T) {
 	in.Legacy.AppOperations = map[string]config.AppOperationBinding{"legion-daemond": {Source: "FIRST_APP", AppID: "321"}}
 	in.APIAccounts = map[string][]string{"legion-daemond": {"ns:daemon"}}
 	r := operationReport(t, in, nil)
-	if r.ExitCode() != 0 || r.Sources[appOperationsRoute] != 45 {
+	if r.ExitCode() != 0 || r.Sources[appOperationsRoute] != 27 {
 		t.Fatalf("fixed refusals disagree or did not run: %+v", r)
 	}
 }
@@ -149,25 +137,33 @@ func TestAppOperationChecksConfiguredUnboundAccount(t *testing.T) {
 	}
 }
 
-// Just outside the route stands one principal of each kind the converter can write, and the route
-// refuses each where it looks its caller up, before the handler reads a body or a binding. The
-// gate still asks the converted policy about each, so a permit naming one is reported rather than
-// left behind the refusal that comes first.
-func TestAppOperationComparesAnOutsiderOfEachKind(t *testing.T) {
+// Just outside the route stands one principal of each kind a caller can be, and the route refuses
+// it where it looks its caller up, before the handler reads a body or a binding. The gate still
+// asks the converted policy about each, so a permit naming one is reported rather than left
+// behind the refusal that comes first. A kind no caller can be is named in the report and
+// compared nowhere: the route's admission refuses it, which the route's own test drives.
+func TestAppOperationComparesAnOutsiderOfEachCallerKind(t *testing.T) {
 	in := operationFixture(t, "321")
 	base := operationReport(t, in, nil)
 	if base.ExitCode() != 0 {
 		t.Fatalf("baseline: %+v", base)
 	}
-	if want := Count(len(boot.AccountForms())); base.Sources["app-operations outsider rules"] != want {
-		t.Fatalf("outsider workloads cover %d of the %d account forms this build reads: %+v", base.Sources["app-operations outsider rules"], want, base.Sources)
+	if want := Count(len(boot.AccountForms())); base.Sources["app-operations outsider forms"] != want {
+		t.Fatalf("outsider workloads cover %d of the %d account forms this build reads: %+v", base.Sources["app-operations outsider forms"], want, base.Sources)
 	}
-	kinds := map[string]bool{}
-	for _, p := range operationOutsiders(t, in) {
-		kinds[p.kind] = true
-		if base.Sources["app-operations outsiders/"+p.kind] == 0 {
-			t.Fatalf("no case compared for an outsider %s: %+v", p.kind, base.Sources)
+	for kind, callable := range appOperationCallerKinds {
+		switch {
+		case callable:
+			if base.Sources["app-operations outsiders/"+kind] == 0 {
+				t.Fatalf("no case compared for an outsider %s: %+v", kind, base.Sources)
+			}
+		case !slices.Contains(base.AppOperationKindsNotCompared, kind):
+			t.Fatalf("no caller can be of kind %s and the report does not name it: %+v", kind, base.AppOperationKindsNotCompared)
+		case base.Sources["app-operations outsiders/"+kind] != 0:
+			t.Fatalf("no caller can be of kind %s and it carries a case count: %+v", kind, base.Sources)
 		}
+	}
+	for _, p := range operationOutsiders(t, in) {
 		widened := operationReport(t, in, plantAppOperationPermit(p.account))
 		if widened.ExitCode() != 1 || !slices.ContainsFunc(widened.Differences, func(d Difference) bool {
 			return d.Gate == appOperationsRoute && d.Case.Principal == p.account && d.Case.Variant == outsiderVariant(p.kind) &&
@@ -176,52 +172,70 @@ func TestAppOperationComparesAnOutsiderOfEachKind(t *testing.T) {
 			t.Fatalf("a policy admitting the outsider %s %s went unreported: exit %d, %+v", p.kind, p.account, widened.ExitCode(), widened.Differences)
 		}
 	}
-	for _, kind := range principalKinds {
-		if !kinds[kind] {
-			t.Fatalf("no outsider principal of kind %s: %v", kind, kinds)
+	// A principal of a kind no caller can be is asked about nowhere, so a permit naming the
+	// Workload spelling a decision would have read it as changes nothing here. The widenings
+	// above are the control that this run does report a permit on a principal it compares.
+	names := gateOutsiders(principalPopulations(in, decisionRows(t, in)))
+	for kind, callable := range appOperationCallerKinds {
+		if callable {
+			continue
 		}
-	}
-	// The near miss: the same permit for a principal no case compares leaves the run quiet, so
-	// each difference above is its outsider's own and not the plant's.
-	if quiet := operationReport(t, in, plantAppOperationPermit("policy-gate:named-by-no-case")); quiet.ExitCode() != 0 || len(quiet.Differences) != 0 {
-		t.Fatalf("a permit naming no compared principal was reported: %+v", quiet)
+		holder := policyPrincipal{kind: kind, name: names[kind]}.requester().Holder
+		if quiet := operationReport(t, in, plantAppOperationPermit(holder)); quiet.ExitCode() != 0 || len(quiet.Differences) != 0 {
+			t.Fatalf("a permit naming the %s outsider %s was compared here: %+v", kind, holder, quiet.Differences)
+		}
 	}
 }
 
-// A kind the census names and this route compares no case of must fail something. The route's own
-// case count cannot show it, since a kind that contributes nothing lowers what the route expects
-// and what it counts alike, so the kinds themselves are counted.
+// A kind nothing refused must fail something. The route's own case count cannot show it, since a
+// kind that contributes nothing lowers what the route expects and what it counts alike, so the
+// kinds themselves are held: one the gate has no finding about blocks the run, and one a caller
+// can be whose outsider is missing is a difference.
 func TestAppOperationReportsAKindItComparesNothingOf(t *testing.T) {
 	in := operationFixture(t, "321")
 	kinds := principalKinds
 	t.Cleanup(func() { principalKinds = kinds })
 	principalKinds = append(slices.Clone(kinds), "Fleet")
 	r := operationReport(t, in, nil)
-	if !slices.ContainsFunc(r.Differences, func(d Difference) bool {
-		return d.Gate == appOperationsRoute && d.Case.Principal == "Fleet" && d.After == "no case compared"
-	}) {
-		t.Fatalf("a kind with no outsider passed the route: exit %d, %+v", r.ExitCode(), r.Differences)
-	}
-	if !slices.ContainsFunc(r.Unknown, func(u string) bool { return strings.Contains(u, "Fleet") }) {
-		t.Fatalf("the outsider the gate could name none of was not reported as a missing population: %v", r.Unknown)
+	if r.ExitCode() == 0 || !slices.ContainsFunc(r.Unknown, func(u string) bool { return strings.Contains(u, "Fleet") }) {
+		t.Fatalf("a kind the gate has no finding about passed the route: exit %d, %v", r.ExitCode(), r.Unknown)
 	}
 	principalKinds = kinds
 	if quiet := operationReport(t, in, nil); quiet.ExitCode() != 0 {
-		t.Fatalf("the kinds the gate does name must pass: %+v", quiet)
+		t.Fatalf("the kinds the gate does hold must pass: %+v", quiet)
+	}
+	accounts := appOutsiderAccounts
+	t.Cleanup(func() { appOutsiderAccounts = accounts })
+	appOutsiderAccounts = nil
+	none := operationReport(t, in, nil)
+	if !slices.ContainsFunc(none.Differences, func(d Difference) bool {
+		return d.Gate == appOperationsRoute && d.Case.Principal == "Workload" && d.After == "no case compared"
+	}) {
+		t.Fatalf("a caller kind with no outsider compared passed the route: exit %d, %+v", none.ExitCode(), none.Differences)
 	}
 }
 
-// The determination this route's per-kind cases rest on, read from the serving path: an account is
-// a ServiceAccount subject or a Google service account and nothing else, so a person's login and a
-// service's name are accounts of no form and BROKER_API_ACCOUNTS can never name them, which is
-// where the route refuses a caller of those kinds — before it reads a body or a binding.
+// The finding this route's per-kind cases rest on, read from the serving path: an account is a
+// ServiceAccount subject or a Google service account and nothing else, so a person's login and a
+// service's name are accounts of no form and BROKER_API_ACCOUNTS can never name them. That is why
+// the route's admission refuses a caller of those kinds, and why this gate compares none. The
+// route's own refusal of each is driven in api/app_operations_test.go.
 func TestAppOperationOutsidersAreSpellingsTheCallerLookupDecides(t *testing.T) {
 	in := operationFixture(t, "321")
 	for _, p := range operationOutsiders(t, in) {
-		_, err := config.ParseAccount("BROKER_API_ACCOUNTS", p.account, p.account)
-		if appOperationCallerKinds[p.kind] != (err == nil) {
-			t.Fatalf("outsider %s of kind %s: the account parser answered %v, and an App-operation caller of that kind is %t",
-				p.account, p.kind, err, appOperationCallerKinds[p.kind])
+		if _, err := config.ParseAccount("BROKER_API_ACCOUNTS", p.account, p.account); err != nil {
+			t.Fatalf("the outsider %s of kind %s is an account this route's caller lookup could never hold: %v", p.account, p.kind, err)
+		}
+	}
+	names := gateOutsiders(principalPopulations(in, decisionRows(t, in)))
+	for kind, callable := range appOperationCallerKinds {
+		if callable {
+			continue
+		}
+		for _, spelling := range appOutsiderSpellings(kind, names[kind]) {
+			if _, err := config.ParseAccount("BROKER_API_ACCOUNTS", spelling, spelling); err == nil {
+				t.Fatalf("the %s spelling %s is an account BROKER_API_ACCOUNTS can name, so a caller can be of that kind", kind, spelling)
+			}
 		}
 	}
 	// The control, in both directions: the same parser reads the account a listed caller holds,
@@ -530,114 +544,5 @@ func TestOnlyACredentialOnlyRowExcusesAnOmittedBinding(t *testing.T) {
 				t.Fatalf("excused %t, want %t: %+v", excused, tc.want, report.Differences)
 			}
 		})
-	}
-}
-
-// The refusal itself, driven through the route. This rig binds no App-operations executor, so a
-// request that reached the handler answers 503 APP_OPERATIONS_UNBOUND: a 403 ACCOUNT_NOT_LISTED
-// is the caller lookup refusing first, before the body, the caller's operation table and the
-// binding. It wires no service login and no machine login either, and still answers, because the
-// route reads nothing but the accounts BROKER_API_ACCOUNTS names. The listed caller at the end is
-// the control that answers the other way: it reaches the handler, so a 403 above is this route's
-// own refusal of that caller and not a rig that refuses everything.
-func TestAppOperationRouteRefusesAnOutsiderOfEachKindBeforeItsBinding(t *testing.T) {
-	const audience = "policy-gate-app-operations"
-	const listedAccount = "system:serviceaccount:example-ns:example-dispatch"
-	// The account a service runs as, which is the credential a service presents to any route.
-	const serviceAccount = "system:serviceaccount:example-ns:example-service"
-	cluster := oidctest.New(t)
-	clusterKey := cluster.PublishKey(t, "policy-gate-pod-key")
-	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: cluster.URL()}}, WaitArm: testwait.BoundArm(t)})
-	if err != nil {
-		t.Fatalf("kubernetes.New: %v", err)
-	}
-	directory := oidctest.New(t)
-	directoryKey := directory.PublishKey(t, "policy-gate-google-key")
-	keys, err := oidc.NewKeys(t.Context(), directory.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
-	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
-	}
-	machines, err := google.New(google.Config{Issuer: directory.URL(), Keys: keys, Audience: audience})
-	if err != nil {
-		t.Fatalf("google.New: %v", err)
-	}
-	dispatch, known := api.AccountFor("dispatch")
-	if !known {
-		t.Fatal("this broker knows no caller named dispatch")
-	}
-	mux := http.NewServeMux()
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	api.Register(mux, api.Deps{
-		PublicURL:   server.URL,
-		APIAccounts: map[identity.Account]api.Account{{Kind: kubernetes.Kind, Address: listedAccount}: dispatch},
-		Callers:     []identity.CallerVerifier{pods.CallerVerifier([]string{audience}), machines.CallerVerifier([]string{audience})},
-		Proof:       &proof.Verifier{Skew: time.Minute},
-	})
-	// A Kubernetes caller's account is the subject its token names; a Google caller's is the
-	// verified email, which is how a person's own token would reach this route.
-	podToken := func(subject string) string {
-		claims := cluster.Claims(subject, audience)
-		claims["iat"], claims["exp"] = time.Now().Add(-time.Second).Unix(), time.Now().Add(time.Hour).Unix()
-		return cluster.Mint(t, clusterKey, claims)
-	}
-	googleToken := func(address string) string {
-		claims := directory.Claims("sub-"+address, audience)
-		claims["iat"], claims["exp"] = time.Now().Add(-time.Second).Unix(), time.Now().Add(time.Hour).Unix()
-		claims["email"], claims["email_verified"] = address, true
-		return directory.Mint(t, directoryKey, claims)
-	}
-	ask := func(token string) (int, string) {
-		t.Helper()
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/v1/github/app-operations",
-			strings.NewReader(`{"operation":"`+wire.AppOperationGetApp+`"}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Authorization", "Bearer "+token)
-		request.Header.Set("Content-Type", "application/json")
-		answered, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatalf("POST /v1/github/app-operations: %v", err)
-		}
-		defer answered.Body.Close()
-		body, err := io.ReadAll(answered.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return answered.StatusCode, string(body)
-	}
-	type caller struct{ kind, what, token string }
-	var callers []caller
-	for _, p := range operationOutsiders(t, operationFixture(t, "321")) {
-		switch p.kind {
-		case "Person":
-			// The gate's person in no group, presenting the credential a person holds.
-			callers = append(callers, caller{p.kind, "a person's own Google identity token", googleToken(strings.TrimPrefix(p.account, "person:"))})
-		case "Service":
-			callers = append(callers, caller{p.kind, "the token of the account a service runs as", podToken(serviceAccount)})
-		default:
-			if address, tagged := strings.CutPrefix(p.account, "google:"); tagged {
-				callers = append(callers, caller{p.kind, "a Google identity token for " + address, googleToken(address)})
-				continue
-			}
-			callers = append(callers, caller{p.kind, "a ServiceAccount token for " + p.account, podToken(p.account)})
-		}
-	}
-	kinds := map[string]bool{}
-	for _, c := range callers {
-		kinds[c.kind] = true
-		status, body := ask(c.token)
-		if status != http.StatusForbidden || !strings.Contains(body, "ACCOUNT_NOT_LISTED") {
-			t.Fatalf("%s: %s answered %d %s, want 403 ACCOUNT_NOT_LISTED before the binding", c.kind, c.what, status, body)
-		}
-	}
-	for _, kind := range principalKinds {
-		if !kinds[kind] {
-			t.Fatalf("no outsider of kind %s reached the route: %v", kind, kinds)
-		}
-	}
-	if status, body := ask(podToken(listedAccount)); status != http.StatusServiceUnavailable || !strings.Contains(body, "APP_OPERATIONS_UNBOUND") {
-		t.Fatalf("the listed caller answered %d %s, want the handler's 503 APP_OPERATIONS_UNBOUND", status, body)
 	}
 }

@@ -26,7 +26,8 @@ type gateGroupReader interface {
 // names, the owner table's, the App secrets' owner and requester paths, the persons group and the
 // rosters'. readGroups blocks on these when it cannot read them, and controlGroupAddress avoids
 // them when it picks the witness's owner group. One derivation, so the two cannot drift apart:
-// they were computed twice by rules that already differed.
+// they were computed twice by rules that already differed. The result is sorted and holds each
+// group once, which readableGroups and readGroups' searches of it read it as.
 func comparedGroups(in Inputs, policyGroups []string) []string {
 	var compared []string
 	for _, name := range policyGroups {
@@ -64,6 +65,19 @@ func comparedGroups(in Inputs, policyGroups []string) []string {
 	return slices.Compact(compared)
 }
 
+// readableGroups is every group this gate reads: the ones its comparison consults (compared) and
+// the ones the applied set names, sorted and each once. readGroups reads them, and
+// controlGroupAddress avoids them when it picks the witness's owner group, from this one
+// derivation rather than from two that can drift.
+func readableGroups(in Inputs, compared []string) []string {
+	names := slices.Clone(compared)
+	if in.Set != nil {
+		names = append(names, in.Set.GroupNames()...)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // readGroups reads every group the serving broker reads, so that the gate's reader holds what
 // Current's reload holds. A group the comparison consults is reported as unknown when it cannot
 // be read, and blocks. A group that only a secret of another kind names is read for that parity
@@ -72,9 +86,7 @@ func comparedGroups(in Inputs, policyGroups []string) []string {
 // now absent from it.
 func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *Report) []string {
 	compared := comparedGroups(in, policyGroups)
-	names := append(slices.Clone(compared), in.Set.GroupNames()...)
-	slices.Sort(names)
-	names = slices.Compact(names)
+	names := readableGroups(in, compared)
 	reader, ok := in.Groups.(gateGroupReader)
 	if !ok {
 		// With no directory the gate reads no membership at all, so a group a comparison
@@ -232,10 +244,11 @@ func principalPopulations(in Inputs, rows policyrev.Rows) (people, services, wor
 }
 
 // gateOutsiders names one principal of each kind (principalKinds) that no input and no converted
-// policy names: the person in no group, the unlisted service and the workload no rule of the
-// inputs holds. Every comparison takes its outsiders from here, so a kind's outsider is the same
-// principal wherever it is compared, and a kind this names none of is one a comparison reports
-// rather than invents a principal for.
+// policy names: the person in no group, the unlisted service and the workload no input holds. The
+// decisions gate compares all three. The App-operations gate takes the person and the service
+// from here, to hold each to what its route's admission does with that kind's spelling, and
+// builds its own workload outsiders from the account forms its caller lookup reads
+// (appOutsiders), so the workload named here is the decisions gate's alone.
 func gateOutsiders(people, services, workloads map[string]bool) map[string]string {
 	return map[string]string{
 		"Person":   unusedPrincipal("policy-gate-outsider@example.invalid", people),
