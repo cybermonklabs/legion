@@ -193,23 +193,39 @@ func (l *stepRecordsLive) reviewAcrossOutage() {
 	}
 	l.waitPhase(phase.Reviewing)
 	if row := l.phaseOf(claim.RoleReviewer); row.HandoffRecord != "" || row.Completed() {
-		t.Fatalf("the reviewer row after the refused handoff = %+v, want no handoff or completion", row)
+		t.Fatalf("after the refused handoff the reviewer has handoff ID %q and completion %t, want neither", row.HandoffRecord, row.Completed())
 	}
 
 	l.dispatch.start()
 	if reports := l.reviewHandoffs(); len(reports) != 0 {
-		t.Fatalf("Dispatch holds review handoffs after the refused write: %+v, want none", reports)
+		t.Fatalf("Dispatch lists %d review handoffs after the refused write, want none", len(reports))
 	}
 	l.note("the offline handoff was refused 502 DISPATCH_WRITE_FAILED, the issue stayed reviewing, and Dispatch held no review handoff on restart")
 	l.finish(reviewer, "", req, phase.Reviewing)
 	saved := l.phaseOf(claim.RoleReviewer)
 	reports := l.reviewHandoffs()
-	if len(reports) != 1 || saved.HandoffRecord == "" || reports[0].ID != saved.HandoffRecord ||
-		reports[0].Version != saved.HandoffVersion || reports[0].Version != 1 || reports[0].Body != req.Report ||
-		reports[0].StepSession != reviewer.session || saved.HandoffCommit != stepRecordsHead || !saved.Completed() {
-		t.Fatalf("reviewer row %+v and Dispatch handoffs %+v, want one matching version 1 at %s from %s",
-			saved, reports, stepRecordsHead, reviewer.session)
+	if len(reports) != 1 {
+		t.Fatalf("Dispatch lists %d review handoffs after the retry, want one", len(reports))
 	}
+	listed := reports[0]
+	if saved.HandoffRecord == "" || listed.ID != saved.HandoffRecord ||
+		listed.Version != saved.HandoffVersion || listed.Version != 1 || listed.StepSession != reviewer.session ||
+		saved.HandoffCommit != stepRecordsHead || !saved.Completed() {
+		t.Fatalf("Dispatch lists handoff %s version %d for %s, want the reviewer's saved ID %s version 1 for %s, completed at head %s",
+			listed.ID, listed.Version, listed.StepSession, saved.HandoffRecord, reviewer.session, stepRecordsHead)
+	}
+	l.note("Dispatch's issue handoff list contains exactly one review handoff, ID %s version %d for %s", listed.ID, listed.Version, listed.StepSession)
+	var detail handoffRecord
+	if err := l.personRead("/api/v1/handoffs/"+saved.HandoffRecord, &detail); err != nil {
+		t.Fatalf("read Dispatch review handoff %s by ID: %v", saved.HandoffRecord, err)
+	}
+	if detail.ID != listed.ID || detail.Version != listed.Version || detail.StepSession != listed.StepSession ||
+		detail.IssueKey != l.key || detail.Phase != "review" || detail.Body != req.Report {
+		t.Fatalf("Dispatch handoff detail gives ID %s version %d for %s on %s in %s, report bytes match: %t. Want ID %s version %d for %s on %s in review with the submitted report",
+			detail.ID, detail.Version, detail.StepSession, detail.IssueKey, detail.Phase, detail.Body == req.Report,
+			listed.ID, listed.Version, listed.StepSession, l.key)
+	}
+	l.note("Dispatch's handoff read by ID %s matched the listed version and session and returned the submitted report byte for byte", detail.ID)
 	var mark string
 	if err := l.st.Pool().QueryRow(t.Context(), `select run from step_starts where issue = $1 and record->>'id' = $2`,
 		l.key, stepID).Scan(&mark); err != nil || mark != string(record.RunOpen) {
