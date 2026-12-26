@@ -2053,10 +2053,13 @@ In the build's `scripts` list, use an entry like this:
 To compare `main` with `head`, add `packages/envoy/scripts/search-latency-compare.sh`
 to the `head` build's `scripts` list with `["{main_tree}"]` as its `args`.
 The Job runs it as the evaluation account on the same copy and sets `DISPATCH_BENCH_DATABASE_URL`.
-It runs `TestSearchLatencyOnCorpus` from each, alternately, for five rounds by default, prints
+The script alternates the restored-corpus benchmark from each checkout for five rounds by default, prints
 every run's p50 and p95, and exits 1 when this checkout's median p95 is more than 10% above the
 base's. A copy answers in whatever time the machine and its load allow, so the bound is relative,
 never a fixed number of milliseconds.
+
+The API shard's `TestSearchLatencyOnCorpus` uses its own seeded test database instead.
+It samples the same queries without needing a corpus export and does not stand in for the comparison on production data.
 
 See the [copy-run script entry](../../../scripts/search-measure/README.md#run-spec).
 
