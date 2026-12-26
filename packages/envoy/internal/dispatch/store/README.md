@@ -147,13 +147,23 @@ SQL statements and calls that execute SQL belong in the file owner's store packa
 A store may write only its module's tables, and each call's SQL must be readable as a constant.
 A package explicitly named in a table record's `readers` may hold read-only SQL for that table.
 `github.com/jackc/pgx/v5` imports belong in store packages, except in the `platform` module.
-Existing violations stay on per-package lists under `internal/dispatch/tables/baseline/`, which may only shrink.
+Existing violations stay on per-package lists under `internal/dispatch/tables/baseline/`, with schema-function writes in `_functions.txt`.
+CI permits only smaller counts and write sets, moves of listed functions, declarations and pgx imports, the first lines of a new rule, changes of table ownership, and the numbered additions below the cutoff.
 
-After removing or moving listed sites, lower the list from `packages/envoy`:
+After removing listed sites, lower the list from `packages/envoy`:
 
 ```sh
 go run ./internal/dispatch/tables/cmd/sqllint -baseline
 ```
+
+After moving a listed function to another package or receiver, regenerate each affected rule's lines:
+
+```sh
+go run ./internal/dispatch/tables/cmd/sqllint -baseline-init <rule>
+```
+
+The refusal prints the affected rule.
+CI still compares the regenerated lines with the base so totals, per-function counts and written tables cannot grow.
 
 A pull request whose number is below the base's `internal/dispatch/tables/baseline/_cutoff.txt` may record sites in files it adds or changes.
 Write the files' paths from the repository root to a file, one per line, and give that file and the pull request number to the command:
@@ -175,8 +185,15 @@ Files the base already holds at or above the version cutoff also need an owner.
 `//packages/envoy:edited_migrations` runs added files with owner lines as their owners' login roles against a private PostgreSQL 18 schema.
 An owner may read and reference another owner's table and install its own trigger on it, but may not change another owner's objects.
 The check also reads deferred SQL in function bodies and expressions, refuses `CREATE RULE` and every `CASCADE` drop, and checks each new object's recorded owner.
+The command loads the base through `pgmigrate.PlanRun` and `ExecBaseline`, then assigns objects using `tables/records` and `tables/owners`.
+Catalog expression dependencies and deferred-body reads check paths an empty database does not execute.
+With no added file, the command starts no database.
 
-A migration that drops, renames, replaces or changes the type of a table or column (other than attaching the old table as a partition of its replacement) is a contraction.
+`edited-migrations --contractions` prints the base and head schemas and each added file's contractions as JSON.
+`edited-migrations --schema-snapshot <repository-root>` loads that repository's full migration set and prints its schema without owner setup.
+Both modes leave diagnostics on standard error.
+
+A migration that drops, renames, replaces or changes the type of a non-partition table or its column (other than attaching the old table as a partition of its replacement) is a contraction.
 Every contraction requires `-- contract: legion-envoy-v<version>`, where `<version>` is no newer than `PREVIOUS_RELEASE_TAG` in `packages/envoy/scripts/dispatch-build-pins.txt`.
 A Squawk exception stays statement-local with `-- squawk-ignore <rule>` beside the statement.
 File-wide `-- squawk-ignore-file` directives are refused.

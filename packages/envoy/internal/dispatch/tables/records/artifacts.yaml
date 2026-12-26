@@ -25,6 +25,12 @@ triggers:
   - name: artifacts_ref_key
     function: artifacts_ref_key
     owner: documents
+  - name: artifacts_scope_marks
+    function: artifacts_scope_marks
+    owner: posts
+    writes:
+      - comment_list_marks
+      - comment_watermarks
   - name: artifacts_search_items_queue
     function: search_items_queue_by_id
     owner: search
@@ -88,9 +94,15 @@ triggers:
 functions:
   - artifacts_question_revisions
   - artifacts_ref_key
+  - artifacts_scope_marks
   - backlink_mark_artifacts
   - backlink_mark_pending
   - backlink_mark_truncate
+  - comment_list_mark
+  - comment_list_mark_below
+  - comment_list_mark_document
+  - comment_list_mark_scope
+  - comment_quoted_item
   - issue_embedding_spec
   - issue_embedding_text
   - meaning_vectors_owner_changed

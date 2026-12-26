@@ -16,6 +16,7 @@ dynamic func NewestPullRequestHead sites=1 writes=
 dynamic func OpenP0Keys sites=1 writes=
 dynamic func ReadDaysDeploys sites=1 writes=
 dynamic func RecordProductionDeploys sites=1 writes=
+dynamic func SharedPullRequestHeadRepo sites=1 writes=
 dynamic func WindowReconcile.answerApprovalCheckAsks sites=1 writes=
 dynamic func WindowReconcile.answerState sites=1 writes=
 dynamic func WindowReconcile.headRow sites=1 writes=
@@ -52,7 +53,7 @@ dynamic func storeAttributionInputs sites=1 writes=
 dynamic func upsertHeadRow sites=1 writes=
 dynamic func upsertPullRequestHeadInTx sites=1 writes=
 dynamic func writeWindowFacts sites=1 writes=
-import package . sites=35 writes=
+import package . sites=36 writes=
 owner func Reconcile.moveParentRow sites=1 writes=check_states_owed
 owner func markOpenHeadsOwed sites=1 writes=check_states_owed
 place decl ResolveSessionTitlesQuery sites=1 writes=
@@ -199,6 +200,7 @@ place func RecordReconcileSuccess sites=1 writes=delivery_settings
 place func RepeatedDeploy sites=1 writes=
 place func ResolveSessionTitles sites=1 writes=
 place func RunTracked sites=1 writes=
+place func SharedPullRequestHeadRepo sites=1 writes=
 place func StartBackfillProgress sites=1 writes=delivery_reconcile_progress
 place func StoreGoneAttributionInputs sites=1 writes=delivery_pull_requests
 place func StoredRunAttempt sites=1 writes=
@@ -274,7 +276,7 @@ place func goneHeadRepository sites=2 writes=
 place func headForRefresh sites=2 writes=
 place func headIssueBefore sites=1 writes=
 place func heldWindowRun sites=1 writes=
-place func invalidateWindowReadiness sites=6 writes=pull_request_window_facts
+place func invalidateWindowReadiness sites=7 writes=pull_request_window_facts
 place func journalWindowCheckRuns sites=1 writes=
 place func legacyWindowCheckRunEvents sites=1 writes=
 place func linkedPullRequestTerms sites=1 writes=
@@ -295,6 +297,7 @@ place func listUnattributedPullRequests sites=1 writes=
 place func listUnrecordedShipped sites=2 writes=
 place func listWindowRuns sites=1 writes=
 place func liveCheckIssues sites=2 writes=
+place func lockChecksFacts sites=1 writes=pull_request_window_facts
 place func lockDeployProgram sites=1 writes=
 place func lockMergedHeadCI sites=1 writes=
 place func lockReadinessChecks sites=1 writes=

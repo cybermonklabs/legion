@@ -66,6 +66,7 @@ owner decl sweepExpiredWriteCounts sites=1 writes=embeddings_write_counts
 owner decl upsertSearchItemsQuery sites=1 writes=search_items
 owner decl versionCountFillStatement sites=1 writes=artifact_version_counts
 owner decl writeCountsTriggerSet sites=3 writes=embeddings
+owner func DrainSearchItemsQueueIn sites=2 writes=search_items,search_items_queue
 owner func EndGitHubAuthority sites=3 writes=github_connections,github_reader_proofs,github_repository_generations
 owner func GitHubConnections.ClaimLink sites=1 writes=github_pending_links
 owner func GitHubConnections.CompleteLink sites=3 writes=github_connections,github_pending_links
@@ -83,7 +84,6 @@ owner func GitHubSnippets.Release sites=1 writes=github_read_claims
 owner func MachineLoginRevocations.Claim sites=1 writes=machine_login_revocations
 owner func MachineLoginRevocations.Settle sites=1 writes=machine_login_revocations
 owner func RecordMachineLoginRevocation sites=1 writes=machine_login_revocations
-owner func Store.DrainSearchItemsQueue sites=2 writes=search_items,search_items_queue
 owner func Store.ExtractFileTexts sites=2 writes=file_text
 owner func Store.FillMeaningVectorsBatch sites=1 writes=meaning_vectors,meaning_vectors_fill
 owner func Store.ReopenStaleBM25CountsFill sites=1 writes=search_items_bm25_terms_fill

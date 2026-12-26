@@ -94,7 +94,7 @@ dynamic func markItemBlocksOwed sites=1 writes=
 dynamic func markStaleExcerptsBatch sites=2 writes=
 dynamic func messagePrefixCandidates sites=1 writes=
 dynamic func messageShortIDCandidates sites=1 writes=
-dynamic func pendingScope sites=2 writes=
+dynamic func pendingScope sites=3 writes=
 dynamic func planAskIfOwed sites=1 writes=
 dynamic func queueSettleSourceOwed sites=1 writes=
 dynamic func queueStamp sites=3 writes=
@@ -264,6 +264,7 @@ place func blockPublications sites=1 writes=
 place func blockShortIDCandidates sites=1 writes=
 place func citedBlocks sites=1 writes=
 place func commentScope sites=1 writes=
+place func commentScopes sites=1 writes=
 place func copiedQuestions sites=1 writes=
 place func documentQuestions sites=1 writes=
 place func documentRefs sites=1 writes=

@@ -194,18 +194,6 @@
 // or marks a baseline dump to skip. The script refuses control characters in added
 // file names before invoking Squawk. The repository's .squawk.toml owns the lint rules.
 //
-// Dispatch's added forward migrations also run in a private PostgreSQL 18. The command loads the
-// base schema through PlanRun and ExecBaseline, assigns objects to the owners in tables/records
-// and tables/owners, and runs each added file through its owner's login. Each added file needs
-// -- owner: <owner> on line 1, or line 2 after -- pgmigrate:non-transactional. A run whose pull
-// request number is below the base cutoff may omit it only below the migration version cutoff.
-// Baselines are excluded. Stored SQL and catalog expression dependencies close the paths an
-// empty database does not execute. With no added file the command starts no server.
-//
-// --contractions prints a JSON report of the base and head schemas and each added file's
-// contractions. --schema-snapshot <repository-root> loads that root's full migration set and
-// prints its schema without owner setup. Both modes leave diagnostics on standard error.
-//
 // # Limits of identity checking and the versions command
 //
 // A release cannot accept later text that it has never seen. It can refuse a database a later

@@ -67,6 +67,12 @@ triggers:
     owner: graph
     writes:
       - refs_grammar_owed
+  - name: asks_scope_marks
+    function: asks_scope_marks
+    owner: posts
+    writes:
+      - comment_list_marks
+      - comment_watermarks
   - name: asks_search
     function: asks_search
     owner: asks
@@ -110,10 +116,15 @@ functions:
   - asks_normalize_approval_documents
   - asks_normalize_approved_carries_version
   - asks_question_revisions
+  - asks_scope_marks
   - asks_search
   - asks_search_term_queue
   - asks_written_version
   - block_grammar_owe
+  - comment_list_mark
+  - comment_list_mark_below
+  - comment_list_mark_scope
+  - comment_quoted_item
   - item_blocks_owe
   - meaning_vectors_owner_changed
   - meaning_vectors_queue_owner_if_source

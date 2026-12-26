@@ -11,7 +11,7 @@ dynamic func seedRun.writeArchitecture sites=1 writes=
 dynamic func seedRun.writeComments sites=1 writes=
 dynamic func seedRun.writeEmbeddings sites=3 writes=
 dynamic func transitionAsk sites=1 writes=
-import package . sites=13 writes=
+import package . sites=14 writes=
 owner decl meaningVectorCopies sites=1 writes=meaning_vectors,meaning_vectors_owner_repairs
 owner decl recordExcerptsBeforeFreshness sites=1 writes=refs
 owner decl recordExcerptsBeforeOwed sites=1 writes=reference_excerpt_freshness,refs
@@ -93,7 +93,7 @@ place func seedRun.settleEventCounters sites=5 writes=artifacts,issues,projects
 place func seedRun.settleOwedWork sites=1 writes=block_grammar_owed
 place func seedRun.settleSearchItems sites=1 writes=
 place func seedRun.settleTaskProgressOwed sites=1 writes=task_progress_owed
-place func seedRun.vacuum sites=2 writes=
+place func seedRun.vacuum sites=1 writes=
 place func seedRun.writeArchitecture sites=6 writes=architecture_snapshots,architecture_sources,component_depends,components
 place func seedRun.writeAsks sites=3 writes=ask_followers,asks,events
 place func seedRun.writeComments sites=1 writes=

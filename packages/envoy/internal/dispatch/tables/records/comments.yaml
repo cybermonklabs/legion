@@ -46,6 +46,12 @@ triggers:
     owner: graph
     writes:
       - refs_grammar_owed
+  - name: comments_scope_marks
+    function: comments_scope_marks
+    owner: posts
+    writes:
+      - comment_list_marks
+      - comment_watermarks
   - name: comments_search
     function: comments_search
     owner: posts
@@ -91,7 +97,11 @@ triggers:
 functions:
   - block_grammar_owe
   - comment_list_mark
+  - comment_list_mark_below
+  - comment_list_mark_scope
+  - comment_quoted_item
   - comments_question_revisions
+  - comments_scope_marks
   - comments_search
   - comments_search_term_queue
   - comments_watermark

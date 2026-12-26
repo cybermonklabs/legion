@@ -10,7 +10,15 @@ triggers:
 functions:
   - comment_watermarks_guard
 written_by:
+  - artifacts_scope_marks
+  - asks_scope_marks
   - comment_list_mark
+  - comment_list_mark_below
+  - comment_list_mark_document
+  - comment_list_mark_scope
   - comment_side_table_watermark
   - comment_watermark_bump
+  - comments_scope_marks
   - comments_watermark
+  - graph_nodes_scope_marks
+  - messages_scope_marks

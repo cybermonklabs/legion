@@ -51,6 +51,17 @@ func WriteTargets(node proto.Message) ([]*pg.RangeVar, bool) {
 	return nil, true
 }
 
+// CheckDropBehavior refuses PostgreSQL's cascading drop behavior, not foreign-key actions.
+func CheckDropBehavior(tree protoreflect.Message) error {
+	field := tree.Descriptor().Fields().ByName("behavior")
+	if field != nil && field.Kind() == protoreflect.EnumKind &&
+		field.Enum().FullName() == pg.DropBehavior_DROP_CASCADE.Descriptor().FullName() &&
+		tree.Get(field).Enum() == pg.DropBehavior_DROP_CASCADE.Number() {
+		return fmt.Errorf("a drop with cascade is not allowed: name each object")
+	}
+	return nil
+}
+
 // Walk visits each populated message, including nested statements and expressions.
 func Walk(tree protoreflect.Message, visit func(protoreflect.Message) error) error {
 	if err := visit(tree); err != nil {

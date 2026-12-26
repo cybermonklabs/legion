@@ -1,4 +1,4 @@
-import package . sites=5 writes=
+import package . sites=6 writes=
 place decl instanceLock sites=1 writes=
 place decl interactionNodeTaken sites=1 writes=
 place decl personLock sites=1 writes=
@@ -6,13 +6,17 @@ place decl tryPersonLock sites=1 writes=
 place func Claim sites=5 writes=going_runs
 place func Create sites=5 writes=going_run_grants,going_runs
 place func Frames sites=1 writes=
+place func LockOwned sites=1 writes=
+place func ParkPlan sites=1 writes=
 place func Read sites=1 writes=
 place func ReadContext sites=1 writes=
 place func ReadLease sites=1 writes=
+place func RecordPlanReview sites=1 writes=going_run_steps
 place func Recover sites=1 writes=
 place func ReleaseInstance sites=2 writes=going_runs
 place func Renew sites=2 writes=going_runs
 place func ReserveDecision sites=1 writes=going_runs
+place func ResumePlan sites=2 writes=going_runs
 place func Step sites=1 writes=going_run_steps,going_runs
 place func Stop sites=1 writes=
 place func Sweep sites=1 writes=

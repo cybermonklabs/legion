@@ -41,6 +41,12 @@ triggers:
     owner: graph
     writes:
       - refs_grammar_owed
+  - name: messages_scope_marks
+    function: messages_scope_marks
+    owner: posts
+    writes:
+      - comment_list_marks
+      - comment_watermarks
   - name: messages_search
     function: messages_search
     owner: posts
@@ -67,10 +73,15 @@ triggers:
       - user_threads
 functions:
   - block_grammar_owe
+  - comment_list_mark
+  - comment_list_mark_below
+  - comment_list_mark_scope
+  - comment_quoted_item
   - item_blocks_owe
   - meaning_vectors_owner_changed
   - meaning_vectors_queue_owner_if_source
   - meaning_vectors_sync_owner
+  - messages_scope_marks
   - messages_search
   - messages_search_items_queue
   - messages_search_term_queue

@@ -126,7 +126,8 @@ func (s *scratchServer) load(ctx context.Context, set []pgmigrate.Migration) err
 			if err := (pgmigrate.Locking{}).ExecBaseline(ctx, tx, *baseline, nil); err != nil {
 				return err
 			}
-			return pgmigrate.RecordBaseline(ctx, tx, versionTable, set, *baseline)
+			_, err := pgmigrate.RecordBaseline(ctx, tx, versionTable, set, *baseline)
+			return err
 		}); err != nil {
 			return err
 		}
