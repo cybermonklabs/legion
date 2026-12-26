@@ -224,8 +224,9 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
     route_status_reason: "unreachable",
   };
   await page.route(
-    (url: URL) => url.pathname === `/api/v1/issues/${issue.key}`,
+    (url) => url.pathname === `/api/v1/issues/${issue.key}`,
     async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
       const response = await route.fetch();
       const body = (await response.json()) as Record<string, unknown>;
       await route.fulfill({ json: { ...body, ...unknownReach }, response });

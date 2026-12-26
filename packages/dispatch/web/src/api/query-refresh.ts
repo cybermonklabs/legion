@@ -23,6 +23,10 @@ export function isGitHubQuery(query: Pick<Query, "meta">): boolean {
   return query.meta?.github === true;
 }
 
+export function isSourceBindingQuery(query: Pick<Query, "meta">): boolean {
+  return query.meta?.sourceBinding === true;
+}
+
 /** Whether a query's last answer was a 404: the record it reads does not exist. A refresh that
  *  only the event creating that record could change asks it no further (`RefreshTarget.when`). */
 export function answeredNotFound(query: Pick<Query, "state">): boolean {
@@ -399,12 +403,6 @@ export function refreshOnFocus(queryClient: QueryClient, queryKey: QueryKey, del
   if (state.owed.has(hash)) driveAfter(state, queryClient, hash, delay);
 }
 
-/**
- * Refreshes the queries `targets` reach, or, with no targets, every query the app holds but the
- * live-owned ones and GitHub reads (the whole-cache refresh after an incomplete replay), through
- * the rules above. The queries a component reports on screen (`queryScreenState`) come first, then
- * the rest, each part in the order it was reached.
- */
 export function refreshQueries(queryClient: QueryClient, targets?: readonly RefreshTarget[]): void {
   const state = schedulerFor(queryClient);
   const cache = queryClient.getQueryCache();
@@ -418,6 +416,9 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
       // GitHub query's own interval while the page is shown read it, rather than every incomplete
       // replay.
       if (isGitHubQuery(query)) {
+        continue;
+      }
+      if (isSourceBindingQuery(query)) {
         continue;
       }
       reached.set(query, true);

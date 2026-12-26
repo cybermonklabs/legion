@@ -257,18 +257,10 @@ function questionMap(document: string): ReferenceQuestions {
 }
 
 test("a document's delete and restore read again its own question map and each source map naming it, and leave another document's alone", () => {
-  const own = questionsQuery({ id: "artifact-3", issue: undefined, kind: "artifact" }).queryKey;
-  const comment = questionsQuery({ id: "comment-1", issue: "CORE-1", kind: "comment" }).queryKey;
-  const otherDocument = questionsQuery({
-    id: "artifact-4",
-    issue: undefined,
-    kind: "artifact",
-  }).queryKey;
-  const otherComment = questionsQuery({
-    id: "comment-9",
-    issue: "CORE-1",
-    kind: "comment",
-  }).queryKey;
+  const own = questionsQuery({ id: "artifact-3", kind: "artifact" }).queryKey;
+  const comment = questionsQuery({ id: "comment-1", kind: "comment" }).queryKey;
+  const otherDocument = questionsQuery({ id: "artifact-4", kind: "artifact" }).queryKey;
+  const otherComment = questionsQuery({ id: "comment-9", kind: "comment" }).queryKey;
   const reads = [
     [own, questionMap("artifact-3")],
     [comment, questionMap("artifact-3")],
@@ -293,14 +285,10 @@ test("a document's restore reads again a comment's question map that answered 41
     deleted
       ? Promise.reject(new ApiError(410, { code: "ARTIFACT_DELETED", error: "deleted" }))
       : Promise.resolve(questionMap(document));
-  const comment = questionsQuery({ id: "comment-1", issue: "CORE-1", kind: "comment" }).queryKey;
-  const own = questionsQuery({ id: "artifact-3", issue: undefined, kind: "artifact" }).queryKey;
-  const otherDocument = questionsQuery({
-    id: "artifact-4",
-    issue: undefined,
-    kind: "artifact",
-  }).queryKey;
-  const noDocument = questionsQuery({ id: "comment-9", issue: "CORE-1", kind: "comment" }).queryKey;
+  const comment = questionsQuery({ id: "comment-1", kind: "comment" }).queryKey;
+  const own = questionsQuery({ id: "artifact-3", kind: "artifact" }).queryKey;
+  const otherDocument = questionsQuery({ id: "artifact-4", kind: "artifact" }).queryKey;
+  const noDocument = questionsQuery({ id: "comment-9", kind: "comment" }).queryKey;
   const answers: readonly (readonly [QueryKey, () => Promise<ReferenceQuestions>])[] = [
     [comment, whileDeleted("artifact-3")],
     [own, whileDeleted("artifact-3")],
@@ -331,7 +319,7 @@ test("a document's restore reads again a comment's question map that answered 41
   expect([...reached].sort()).toEqual([JSON.stringify(comment), JSON.stringify(own)].sort());
   const document = queryClient.getQueryData<ReferenceQuestions>(comment)?.document;
   expect(document).toBe("artifact-3");
-  const documentMap = questionsQuery({ id: document ?? "", issue: undefined, kind: "artifact" });
+  const documentMap = questionsQuery({ id: document ?? "", kind: "artifact" });
   expect(questionReferences(queryClient.getQueryData(documentMap.queryKey))).toEqual({
     "launch-date": "dispatch://CORE-1/ask/ask-1",
   });
@@ -512,4 +500,68 @@ test("a document's delete and restore refresh another issue's references read th
       reads.map(([queryKey]) => JSON.stringify(queryKey))
     );
   }
+});
+
+test("a remote document removal refreshes closed reference counts and opened pages", () => {
+  const counts = ["issue", "CORE-2", "references"];
+  const page = ["issue", "CORE-2", "references", "out"];
+  const summary = ["issue", "CORE-2", "summary"];
+  const reads = [
+    [counts, { referenced_by_count: 0, references_count: 1, truncated: false }],
+    [
+      page,
+      {
+        pageParams: [0],
+        pages: [
+          {
+            items: [
+              {
+                also_references: false,
+                row: {
+                  kinds: ["mentions"],
+                  name: "Launch notes",
+                  node: { id: "artifact-3", kind: "artifact" },
+                  via: { id: "comment-1", kind: "comment" },
+                },
+              },
+            ],
+            limit: 50,
+            offset: 0,
+            total: 1,
+          },
+        ],
+      },
+    ],
+    [summary, {}],
+  ] as const;
+  expect(staleAfter(wayBackEvent("artifact.removed", "CORE-1"), reads)).toEqual([
+    JSON.stringify(counts),
+    JSON.stringify(page),
+  ]);
+});
+
+test("a citation refreshes the cited issue's detail forms, reference counts and opened pages without refreshing unrelated references", () => {
+  const shared = ["issue", "CORE-2"];
+  const stored = ["issue", "CORE-2", "page", "stored"];
+  const storedOrLive = ["issue", "CORE-2", "page", "stored_or_live"];
+  const counts = ["issue", "CORE-2", "references"];
+  const outgoing = ["issue", "CORE-2", "references", "out"];
+  const incoming = ["issue", "CORE-2", "references", "in"];
+  const unrelated = ["issue", "CORE-3", "references", "in"];
+  const summary = ["issue", "CORE-2", "summary"];
+  const reads = [shared, stored, storedOrLive, counts, outgoing, incoming, unrelated, summary].map(
+    (queryKey) => [queryKey, {}] as const
+  );
+  const event = {
+    ...wayBackEvent("artifact.restored"),
+    payload: {
+      id: "message-1",
+      references_changed: [{ id: "CORE-2", kind: "issue" }],
+    },
+    type: "message.created",
+  } as unknown as DispatchEvent;
+
+  expect(staleAfter(event, reads)).toEqual(
+    [shared, stored, storedOrLive, counts, outgoing, incoming].map((key) => JSON.stringify(key))
+  );
 });

@@ -356,6 +356,8 @@ func (w *driveWorld) seed(t *testing.T) {
 		run{"step", "implementer", 2, new(at(5)), new(at(20)), "passed"},
 	)
 	closeIssue(t, w.rig.handler, finished)
+	w.values["pullRequestIssue"] = finished
+	writePullRequestHeads(t, w.raw, pullRequestHead{repo: "acme/finished-work", number: 1, state: "closed", issue: finished})
 
 	putStepOK(t, w.rig.handler, issue.Key, uuid.NewString(), implementerStart(daemonActor))
 	w.values["phase"] = "planning"

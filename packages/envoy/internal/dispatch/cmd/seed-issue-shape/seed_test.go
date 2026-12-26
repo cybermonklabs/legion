@@ -125,6 +125,7 @@ func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
 	if err != nil {
 		t.Fatalf("open the database: %v", err)
 	}
+	storetest.WithTestDeadline(t, database)
 	defer database.Pool.Close()
 	if through {
 		if err := database.MigrateThrough(ctx, version); err != nil {

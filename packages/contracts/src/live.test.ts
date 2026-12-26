@@ -98,7 +98,9 @@ const EVENTS_RESUME_KEYS = allOf<keyof EventsLiveResume>()(["since"]);
 const AGENT_EVENTS = allOf<LiveAgentFrame["event"]>()(["responder", "replay", "frame"]);
 const RESPONDER_KEYS = allOf<keyof AgentStreamResponder>()(["v", "responding"]);
 const ENDED_REASONS = allOf<LiveEnded["reason"]>()(["behind", "dropped"]);
-const EVENT_KEYS = allOf<keyof DispatchEvent>()([
+const EVENT_KEYS = allOf<
+  Exclude<keyof DispatchEvent, "question_document" | "ask_question_document">
+>()([
   "id",
   "issue_key",
   "artifact_id",

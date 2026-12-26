@@ -88,7 +88,7 @@ import {
   transcriptFiles,
   transcriptsOf,
 } from "./run-files";
-import { runFields } from "./run-names";
+import { runFields } from "./run-names/run-names";
 import {
   CellLine,
   ControllerP0Captured,

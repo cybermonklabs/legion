@@ -140,10 +140,11 @@ export function namedByR8(
     case `${issue}/handoffs`:
     case `${issue}/legion`:
     case `${issue}/decisions`:
-    case `${issue}/results`:
     case `${issue}/coverage`:
     case `${issue}/summary`:
       return query === "";
+    case `${issue}/results`:
+      return query === "comparisons=none&results=standing";
     case `${issue}/asks`:
       return query === "state=open";
     case "/api/v1/me/replies":

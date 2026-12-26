@@ -10,10 +10,11 @@ no Go server, Postgres or fake in the run. Each such file declares its `test` wi
 `stubbed(seed)` (`e2e/stub/stub-test.ts`). Its projects launch Chromium, WebKit and Firefox, so
 both commands need all three engines installed: `bun run e2e:install`.
 
-The recorder and replay use Playwright's native HAR support for `/api/v1/**`,
-`/api/v2/projects/{key}/issues`, `/api/github/**` and `/auth/whoami`.
+The recorder captures complete responses in memory through Playwright's routing API.
+It records `/api/v1/**`, GET `/api/v2/projects/{key}/issues`, `/api/github/**` and `/auth/whoami`.
+It sends token mints and `/api/v2` writes to the real server without recording them.
+Replay uses Playwright's native `routeFromHAR` with the same URL filter and method policy in `e2e/stub/recording.ts`.
 The Board reads its columns and counts through the paged v2 project-issues route.
-Both modes use the same route filter in `e2e/stub/stub-test.ts`.
 Before navigating away, a row must wait for the data its next assertion needs to finish loading.
 
 A stubbed row asserts what the browser does with a fixed answer. Four kinds of claim stay on the

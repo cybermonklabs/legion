@@ -10,7 +10,7 @@ init=$dir/data.init
 log=${LEGION_TESTPG_LOG:-$dir/server.log}
 superuser=$(id -un)
 
-max_connections=1135
+max_connections=1151
 
 die() {
 	printf '%s: %s\n' "$name" "$*" >&2
@@ -52,6 +52,10 @@ parse_dsn() {
 		rest=${1#postgresql://}
 		[ "$rest" != "$1" ] || die "DSN $1 is no postgres:// URL"
 	fi
+	query=
+	case $rest in
+	*\?*) query=${rest#*\?} ;;
+	esac
 	rest=${rest%%\?*}
 	case $rest in
 	*@*) ;;
@@ -76,16 +80,53 @@ parse_dsn() {
 	if [ "$port" = "$rest" ]; then
 		port=5432
 	fi
-	case $host in
-	127.0.0.1 | localhost) ;;
-	*) die "DSN names host $host, which is no loopback address: a test database is this pod's own" ;;
-	esac
+	socket_only=
+	if [ -z "$rest" ]; then
+		socket_query "$query"
+	else
+		case $host in
+		127.0.0.1 | localhost) ;;
+		*) die "DSN names host $host, which is no loopback address: a test database is this pod's own" ;;
+		esac
+	fi
 	case $port in
 	'' | *[!0-9]*) die "DSN names port $port, which is no number" ;;
 	esac
 	case $database in
 	'' | *[!A-Za-z0-9_]*) die "DSN names database $database, which is no plain identifier" ;;
 	esac
+	if [ -n "$socket_only" ]; then
+		probe_host=$sockets
+		listen="''"
+		where="$sockets/.s.PGSQL.$port"
+	else
+		probe_host=127.0.0.1
+		listen=127.0.0.1
+		where=127.0.0.1:$port
+	fi
+}
+
+# libpq treats query parameters as connection settings. Reject all but the cluster's own socket
+# directory and port so hostaddr cannot redirect a hostless DSN to another server.
+socket_query() {
+	socket_only=1
+	given=
+	remaining=$1
+	while [ -n "$remaining" ]; do
+		pair=${remaining%%&*}
+		if [ "$pair" = "$remaining" ]; then
+			remaining=
+		else
+			remaining=${remaining#*&}
+		fi
+		case $pair in
+		host=*) given=$(printf '%s\n' "${pair#host=}" | sed 's/%2[Ff]/\//g') ;;
+		port=*) port=${pair#port=} ;;
+		*) die "DSN with no host names ${pair%%=*} in its query, which this script does not take: libpq would read it as a setting of the connection" ;;
+		esac
+	done
+	[ "$given" = "$sockets" ] ||
+		die "DSN with no host names the socket directory ${given:-none}, which is not this cluster's own $sockets: a DSN with no host is served on that directory alone"
 }
 
 need_dsn() {
@@ -95,15 +136,15 @@ need_dsn() {
 }
 
 serving() {
-	PGCONNECT_TIMEOUT=5 psql -X -w -tAq "$LEGION_TEST_PG_DSN" -c 'select 1' > /dev/null 2>&1
+	[ "$(PGCONNECT_TIMEOUT=5 psql -X -w -tAq "$LEGION_TEST_PG_DSN" -c "select has_parameter_privilege('deadlock_timeout', 'SET')" 2> /dev/null)" = t ]
 }
 
 listening() {
-	pg_isready -q -h 127.0.0.1 -p "$port"
+	pg_isready -q -h "$probe_host" -p "$port"
 }
 
 answering() {
-	pg_isready -q -h 127.0.0.1 -p "$port" || [ $? -ne 2 ]
+	pg_isready -q -h "$probe_host" -p "$port" || [ $? -ne 2 ]
 }
 
 ownmnt=$(readlink "/proc/$$/ns/mnt" 2> /dev/null) || ownmnt=
@@ -185,11 +226,17 @@ start() {
 			rm -rf -- "$data" || die "removing $data, which holds no cluster, failed"
 			mv -- "$init" "$data" || die "moving the new cluster in $init to $data failed"
 		fi
-		printf '%s\n' \
-			"local all  $superuser  trust" \
-			"host  all  $superuser  all  reject" \
-			"host  all  all  127.0.0.1/32 trust" \
-			"host  all  all  0.0.0.0/0 reject" > "$data/pg_hba.conf" ||
+		# A start interrupted after initdb may leave its trust-all pg_hba.conf behind, so replace
+		# it before every launch. The superuser must remain socket-only. A socket-only cluster
+		# also needs its DSN's user admitted locally.
+		{
+			printf '%s\n' "local all  $superuser  trust"
+			[ -z "$socket_only" ] || printf '%s\n' "local all  $user  trust"
+			printf '%s\n' \
+				"host  all  $superuser  all  reject" \
+				"host  all  all  127.0.0.1/32 trust" \
+				"host  all  all  0.0.0.0/0 reject"
+		} > "$data/pg_hba.conf" ||
 			die "writing $data/pg_hba.conf failed"
 		if [ -f "$data/postmaster.pid" ] || [ -e "$sockets/.s.PGSQL.$port.lock" ]; then
 			if ! answering; then
@@ -200,7 +247,7 @@ start() {
 		fi
 		# shellcheck disable=SC2094 # pg_ctl writes $log through --log and this append; it reads none
 		start_command "$bin/pg_ctl" --pgdata "$data" --log "$log" --wait --timeout 120 \
-			--options "-p $port -k $sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
+			--options "-p $port -k $sockets -c listen_addresses=$listen -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=$max_connections -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0 -c max_wal_size=512MB -c min_wal_size=64MB -c wal_keep_size=0 -c log_connections=all -c log_disconnections=on" \
 			start >> "$log" 2>&1 ||
 			die "pg_ctl start failed; $log holds its output"
 	fi
@@ -218,6 +265,8 @@ start() {
 		die "grant pg_monitor to $user failed; $log holds its output"
 	super -d postgres -c "grant set on parameter session_replication_role to $user" >> "$log" 2>&1 ||
 		die "grant set on parameter session_replication_role to $user failed; $log holds its output"
+	super -d postgres -c "grant set on parameter deadlock_timeout to $user" >> "$log" 2>&1 ||
+		die "grant set on parameter deadlock_timeout to $user failed; $log holds its output"
 	super -d template1 -c "grant usage on schema pg_toast to $user" >> "$log" 2>&1 ||
 		die "grant usage on schema pg_toast to $user in template1 failed; $log holds its output"
 	if [ "$database" != postgres ]; then
@@ -240,7 +289,7 @@ locked() {
 ensure() {
 	need_dsn
 	serving && {
-		echo "$name: a server already serves 127.0.0.1:$port"
+		echo "$name: a server already serves $where"
 		return 0
 	}
 	locked start-locked

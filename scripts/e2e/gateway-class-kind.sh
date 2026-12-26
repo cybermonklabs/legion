@@ -63,7 +63,7 @@ worker_image() {
   local head
   head=$(git -C "$root" rev-parse HEAD)
   kind_sandbox_worker_image "$head" ||
-    fail "ghcr.io/cybermonklabs/legion-worker has no sha-${head:0:12}; set LEGION_E2E_IMAGE to the worker image of $head, by digest, or run worker-image.yaml on it"
+    fail "No worker image for $head. Run release.yaml on a non-main ref at that commit, then wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
 }
 
 copy_checkout() {

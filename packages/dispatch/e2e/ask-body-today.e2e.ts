@@ -1276,9 +1276,9 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   ]);
   const project = data.key.split("-")[0];
   const issuePage = new Set([
-    issue,
     `${issue}?referenced_by_count=stored_or_live&artifacts=documents&versions=latest`,
     `${issue}/asks?state=all`,
+    `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
     `${issue}/comments`,
     `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
     `${api}/me/state`,
@@ -1289,7 +1289,6 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     specArtifact,
     `${specArtifact}/text`,
     `${specArtifact}/blocks`,
-    `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
     `${issue}/coverage`,
     `${issue}/decisions?view=spec-marks`,
     `${api}/me/documents/${data.specArtifactId}/read`,

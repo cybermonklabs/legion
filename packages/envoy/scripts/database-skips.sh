@@ -9,7 +9,6 @@ github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub TestFailedTar
 github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the formal-models job builds and runs it with
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestModelAgreesOnHostShapes needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestTheModelRefusesAHostlessEntry needs AIRLOCK_MODEL, as FuzzAirlock does
-github.com/sjawhar/envoy/internal/dispatch/api TestSearchLatencyOnCorpus needs DISPATCH_BENCH_DATABASE_URL, a restored corpus copy: api_test skips it by name and only api_corpus_measurement_test (manual, ci-excluded) runs it; the line stays as the expected skip that the fixtures of database-skips-report.test.sh and go-test-checks.test.sh hold
 github.com/sjawhar/envoy/internal/dispatch/api TestPrioritiesReadTimeOnTheClock is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
@@ -18,7 +17,8 @@ github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList
 github.com/sjawhar/envoy/internal/dispatch/api TestAnAppendWaitsAtMostOneFillBatchWithThePairStored is a measurement of minutes, run only with DISPATCH_APPEND_COST=1, which CI leaves unset (api_norace_test reads this line; api_test skips the test, which its race binary does not compile)
 github.com/sjawhar/envoy/internal/dispatch/api TestTheBaseServersWritesAreCountedAfterRedeploy needs DISPATCH_BASE_BINARY, the Dispatch server binary of the base the backlink count kept in the background stands on, which CI does not build
 github.com/sjawhar/envoy/internal/dispatch/api TestEveryReadAnswersAsTheBaseServerButItsCount needs DISPATCH_BASE_BINARY, as TestTheBaseServersWritesAreCountedAfterRedeploy does
-github.com/sjawhar/envoy/internal/dispatch/refs TestTheBacklinkFillChild is a subprocess helper, which TestFillOrder/n-slots-two-processes and TestTheFillHoldsAtMostNPassesAcrossProcesses start with DISPATCH_TEST_BACKLINK_FILL_CHILD set'
+github.com/sjawhar/envoy/internal/dispatch/refs TestTheBacklinkFillChild is a subprocess helper, which TestFillOrder/n-slots-two-processes and TestTheFillHoldsAtMostNPassesAcrossProcesses start with DISPATCH_TEST_BACKLINK_FILL_CHILD set
+github.com/sjawhar/envoy/internal/dispatch/api TestRecordTheResultsCIParityURLs records the ci.url values of testdata/results_ci_parity.json, run only with DISPATCH_RECORD_GOLDENS=1 at ciParityURLBase, which CI leaves unset'
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

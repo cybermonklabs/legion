@@ -6,6 +6,11 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 bazel_dep(name = "hermetic_cc_toolchain", version = "4.3.0")
+single_version_override(
+    module_name = "hermetic_cc_toolchain",
+    patch_strip = 1,
+    patches = ["//bazel/patches:hermetic_cc_toolchain-zig-0.17.1.patch"],
+)
 
 zig_toolchains = use_extension("@hermetic_cc_toolchain//toolchain:ext.bzl", "toolchains")
 use_repo(zig_toolchains, "zig_sdk")
@@ -88,13 +93,6 @@ go_module_proxy_repository(
     ],
 )
 
-downloader_registry = use_repo_rule("//.github/actions/setup-bazel:downloader-registry.bzl", "downloader_registry")
-
-downloader_registry(
-    name = "downloader_config_registry",
-    bazel_version = "//:.bazelversion",
-)
-
 go_module_proxy_repository(
     name = "go_module_proxy_served",
     srcs = [
@@ -112,8 +110,24 @@ go_module_proxy_repository(
     name = "go_module_proxy_graph",
     srcs = ["@@//:go_work"],
     graph = True,
-    skeleton = "@@//bazel/go:workspace_import_skeleton",
-    worker_drops = "@@//bazel/go:worker_workspace_drops",
+)
+
+pinned_go_module_proxy = use_repo_rule("//bazel/go:module_proxy.bzl", "pinned_go_module_proxy")
+
+pinned_go_module_proxy(
+    name = "nats_config_reloader_proxy",
+    srcs = [
+        "//tools:pinned/nats-server-config-reloader/go.mod",
+        "//tools:pinned/nats-server-config-reloader/go.sum",
+    ],
+)
+
+pinned_go_module_proxy(
+    name = "pmdoc_head_proxy",
+    srcs = [
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go.sum",
+    ],
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
@@ -167,6 +181,7 @@ use_repo(
     "com_github_aws_smithy_go",
     "com_github_bazelbuild_buildtools",
     "com_github_blang_semver",
+    "com_github_coder_acp_go_sdk",
     "com_github_coreos_go_oidc_v3",
     "com_github_docker_docker",
     "com_github_docker_go_connections",
@@ -235,11 +250,16 @@ use_repo(
     "io_k8s_apimachinery",
     "io_k8s_client_go",
     "io_opentelemetry_go_otel",
+    "io_opentelemetry_go_otel_exporters_otlp_otlptrace_otlptracehttp",
+    "io_opentelemetry_go_otel_sdk",
+    "io_opentelemetry_go_otel_trace",
+    "io_opentelemetry_go_proto_otlp",
     "org_golang_google_api",
     "org_golang_google_grpc",
     "org_golang_google_protobuf",
     "org_golang_x_crypto",
     "org_golang_x_exp",
+    "org_golang_x_image",
     "org_golang_x_mod",
     "org_golang_x_net",
     "org_golang_x_oauth2",
@@ -335,7 +355,11 @@ use_repo(webkit, "playwright_webkit_linux_amd64")
 
 bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
-bun_checkout(name = "bun_checkout")
+bun_checkout(
+    name = "bun_checkout",
+    # Extracting the pinned archive is cheaper than checking every output blob in the remote cache.
+    remote_cache_store = False,
+)
 
 bun_checkout(
     name = "codegraph_plugin_checkout",
@@ -347,7 +371,7 @@ bun_checkout(
     install = "@codegraph_cli_deps//:package.json",
 )
 
-proof_sdk_fetch_repository = use_repo_rule("//.github/scripts:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
+proof_sdk_fetch_repository = use_repo_rule("//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
 
 proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
 
@@ -356,6 +380,13 @@ quality_npm_cache = use_repo_rule("//tools/quality/internal/tools:npm_cache.bzl"
 quality_npm_cache(name = "quality_npm_cache")
 
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
+
+deb_package(
+    name = "dispatch_script_shells",
+    executables = {"bash": "usr/bin/bash"},
+    lock = "//bazel/deb:dispatch-script-shells.lock.json",
+    static_executables = ["usr/bin/busybox"],
+)
 
 deb_package(
     name = "bubblewrap",
@@ -391,12 +422,26 @@ deb_package(
     lock = "//bazel/deb:tmux.lock.json",
 )
 
+deb_package(
+    name = "wget",
+    executables = {"wget": "usr/bin/wget"},
+    lock = "//bazel/deb:wget.lock.json",
+)
+
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
     name = "daemon_migrations_base",
     archive = True,
     paths = ["packages/daemon/internal/store/migrations/"],
+)
+
+change_base(
+    name = "design_lint_base",
+    paths = [
+        "packages/dispatch/web/src/",
+        "packages/proof-editor/src/",
+    ],
 )
 
 change_base(
@@ -413,11 +458,6 @@ change_base(
         "packages/envoy/internal/dispatch/store/migrations/",
         "packages/envoy/internal/dispatch/telemetry/schema/",
     ],
-)
-
-change_base(
-    name = "ci_images_base",
-    paths = [".github/ci-images.yaml"],
 )
 
 change_base(
@@ -458,12 +498,15 @@ change_base(
     ],
 )
 
+pinned_go_module_proxy(
+    name = "pmdoc_base_proxy",
+    base_module = "packages/envoy",
+    base_state = "@pmdoc_base_modules//:state",
+)
+
 change_base(
     name = "sleep_rule_base",
-    paths = [
-        "packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json",
-        ".github/biome/bun-sleep-allowlist.json",
-    ],
+    paths = ["packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json"],
 )
 
 testsleep_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:base.bzl", "testsleep_base")
@@ -494,6 +537,12 @@ deb_package(
     name = "zsh",
     executables = {"zsh": "bin/zsh"},
     lock = "//bazel/deb:zsh.lock.json",
+)
+
+deb_package(
+    name = "zstd",
+    executables = {"zstd": "usr/bin/zstd"},
+    lock = "//bazel/deb:zstd.lock.json",
 )
 
 dispatch_build_pins = use_repo_rule("//bazel:dispatch_pins.bzl", "dispatch_build_pins")
@@ -542,7 +591,7 @@ dispatch_release_sources.release(
 )
 dispatch_release_sources.release(
     name = "dispatch_owner_source",
-    commit = "4bb561fdbb395fface52f7d130aee2ffe2c73d7d",
+    commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
     include_pi_shared = True,
 )
 use_repo(

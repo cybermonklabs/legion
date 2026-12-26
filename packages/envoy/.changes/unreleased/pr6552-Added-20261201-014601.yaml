@@ -55,9 +55,9 @@ body: |-
   sweep leaves it as it leaves an issue another worker holds and counts it in the line of its end.
   Each process logs and records once a minute the age of
   its oldest unacknowledged mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens
-  one connection more for the sweep's lease and one for the socket's relay, 138 in all. On
+  one connection more for the sweep's lease and one for the socket's relay, 140 in all. On
   `envoy-infra:gcp:Dispatch`'s default database tier, 500 connections less PostgreSQL's 3 reserved slots leave 497, which admit
-  three app pods holding connections at once (414) and refuse four (552), as at 136 a pod: a
+  three app pods holding connections at once (420) and refuse four (560), as at 138 a pod: a
   deployment that holds four or more at once, a roll's surge pod and its terminating pods counted
   in, sets `databaseTier` for that count.
   The count's definition hashes the code that turns a reader into the credential its statement

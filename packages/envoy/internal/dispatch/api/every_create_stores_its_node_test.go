@@ -298,6 +298,8 @@ var postCalls = map[string]postCall{
 
 	"POST /api/v1/issues/{key}/claim":                                      noObject,
 	"POST /api/v1/issues/{key}/results":                                    noObject,
+	"POST /api/v1/issues/{key}/result-carries":                             noObject,
+	"POST /api/v1/issues/{key}/result-carries/dry-run":                     noObject,
 	"POST /api/v1/issues/{key}/results/dry-run":                            noObject,
 	"POST /api/v1/issues/{key}/handoffs/{phase}":                           noObject,
 	"POST /api/v1/results/{id}/retract":                                    noObject,
@@ -339,7 +341,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/comments/{id}/deliveries":                                noObject,
 	"POST /api/v1/comments/{id}/reject":                                    noObject,
 	"POST /api/v1/messages/{id}/deliveries":                                noObject,
-	"POST /api/v1/going/requests":                                          noObject,
 	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept":               noObject,
 	"POST /api/v1/agents/{session_id}/stream/_test/publish":                noObject,
 	"POST /api/v1/me/agent-tokens":                                         noObject,

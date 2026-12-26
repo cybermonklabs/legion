@@ -7732,12 +7732,14 @@ for (const address of ["collaborators", "activity"] as const) {
       async (page, issue) => {
         await page.setViewportSize(PHONE);
         const readPath = `/api/v1/issues/${issue.key}`;
-        const first = await holdFirstRequest(page, new RegExp(`${readPath}(?:\\?.*)?$`), {
-          method: "GET",
-        });
+        const { held: outlineIssueRead } = await holdFirstRequest(
+          page,
+          new RegExp(`${readPath}\\?referenced_by_count=stored$`),
+          { method: "GET" }
+        );
         await page.goto(`/issues/${issue.key}/${address}`);
         await expect(issuePage(page)).toHaveCount(1);
-        const held = await first.held;
+        const held = await outlineIssueRead;
         expect(new URL(held.request().url()).pathname, "the held read names another issue").toBe(
           readPath
         );
@@ -7788,8 +7790,7 @@ for (const address of ["collaborators", "activity"] as const) {
           const offsets = await scrollOffsets(page);
           const before = await offsets();
           const answered = page.waitForResponse(
-            (response) =>
-              new URL(response.url()).pathname === readPath && response.request().method() === "GET"
+            (response) => response.request() === held.request()
           );
           await held.continue();
           const response = await answered;

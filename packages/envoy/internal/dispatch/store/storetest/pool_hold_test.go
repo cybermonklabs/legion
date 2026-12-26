@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -137,7 +138,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		defer close(done)
 		Empty(stopsOnFatal{T: t, failed: failed, returned: done})
 	}()
-	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin / 2)))
+	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin() / 2)))
 	defer giveUp.Stop()
 	select {
 	case <-done:
@@ -242,7 +243,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldC
 		defer close(done)
 		Empty(stopsOnFatal{T: t, failed: failure, returned: done})
 	}()
-	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin / 2)))
+	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin() / 2)))
 	defer giveUp.Stop()
 	select {
 	case <-done:
@@ -268,3 +269,90 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldC
 }
 
 var adminWait = regexp.MustCompile(`wait for an admin connection \(waited (\S+) of a (\S+) bound\): `)
+
+func TestACleanupHangGuardLeavesTimeBeforeTheSameBinaryDeadline(t *testing.T) {
+	t.Parallel()
+	end := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	guard := hangGuardAt(end)
+	deadline := testwait.DeadlineGivingUpAt(end)
+	spare := deadline.Sub(guard)
+	for _, row := range []struct {
+		name  string
+		began time.Time
+		want  time.Time
+	}{
+		{"well before the guard", guard.Add(-2 * spare), guard},
+		{"just before the guard", guard.Add(-spare / 2), guard.Add(spare / 4)},
+		{"at the guard", guard, guard.Add(spare / 2)},
+		{"past the guard", guard.Add(spare / 2), guard.Add(3 * spare / 4)},
+		{"at the binary deadline", deadline, deadline},
+		{"past the binary deadline", deadline.Add(time.Second), deadline},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := cleanupHangGuardAt(end, row.began); !got.Equal(row.want) {
+				t.Fatalf("cleanup guard = %s, want %s", got, row.want)
+			}
+		})
+	}
+}
+
+type cleanupAtDeadline struct {
+	testing.TB
+	deadline time.Time
+	cleanup  func()
+}
+
+func (c *cleanupAtDeadline) Deadline() (time.Time, bool) { return c.deadline, true }
+
+func (c *cleanupAtDeadline) Cleanup(cleanup func()) { c.cleanup = cleanup }
+
+func TestAPoolCleanupPastTheHangGuardClosesIdleConnectionsAndReportsHeldOnes(t *testing.T) {
+	t.Parallel()
+	database := Open(t)
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held=%t", held), func(t *testing.T) {
+			config := database.Pool.Config()
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			opened, err := pgxpool.NewWithConfig(t.Context(), config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, opened.Close)
+			connection, err := opened.Acquire(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if held {
+				testcleanup.Add(t, connection.Release)
+			} else {
+				connection.Release()
+			}
+			const what = "the pool whose cleanup starts past the hang guard"
+			deadline := time.Now().Add(2 * time.Second)
+			failure := fatalOf(t, func(tb testing.TB) {
+				cleanup := &cleanupAtDeadline{TB: tb, deadline: deadline}
+				end, _ := testdb.ConnectEnd(cleanup)
+				if !time.Now().After(hangGuardAt(end)) {
+					tb.Fatal("the cleanup did not start past the hang guard, so this row proves nothing")
+				}
+				closeThroughTheSharedWait(cleanup, what, store.NewPool(opened))
+				cleanup.cleanup()
+			})
+			if !held {
+				if failure != "" {
+					t.Fatalf("closing an idle pool failed: %s", failure)
+				}
+				if stat := opened.Stat(); stat.TotalConns() != 0 {
+					t.Fatalf("the cleanup returned with %d connections still in its pool", stat.TotalConns())
+				}
+			} else {
+				if !strings.Contains(failure, what) || !strings.Contains(failure, "did not close") {
+					t.Fatalf("the cleanup of a pool with a held connection answered %q, want a failure naming the pool", failure)
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("the cleanup reported the held connection after the binary deadline %s", deadline)
+				}
+			}
+		})
+	}
+}

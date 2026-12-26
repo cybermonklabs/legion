@@ -147,6 +147,7 @@ function landingClient(comments: Comment[], asks: Ask[] = []): QueryClient {
   queryClient.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, asks);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), comments);
+  queryClient.setQueryData(["comments", issue.key], comments);
   return queryClient;
 }
 
@@ -1311,9 +1312,12 @@ async function closeFixture(
   const viewport = closeViewport();
   const client = landingClient([comment]);
   if (filtered) {
-    client.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
-      { ...comment, anchor: { ...comment.anchor, block_id: "block-1" } },
-    ]);
+    const blockComments = [{ ...comment, anchor: { ...comment.anchor, block_id: "block-1" } }];
+    client.setQueryData(
+      issueMarginCommentsKey(issue.key, issue.primary_artifact_id),
+      blockComments
+    );
+    client.setQueryData(["comments", issue.key], blockComments);
   }
   if (projectDocument) {
     client.setQueryData(["artifact-ref", "CORE/spec"], { ...specArtifact, issue_key: null });
@@ -1326,6 +1330,7 @@ async function closeFixture(
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(["issue", "CORE-2"], { ...issue, key: "CORE-2" });
   client.setQueryData(issueMarginCommentsKey("CORE-2", issue.primary_artifact_id), []);
+  client.setQueryData(["comments", "CORE-2"], []);
   client.setQueryData(["asks", "CORE-2"], []);
   client.setQueryData(issueDocumentAsksQuery("CORE-2", specArtifact.id).queryKey, []);
   const controls: CloseControls = {};

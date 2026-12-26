@@ -292,6 +292,7 @@ type fakeStore struct {
 	homes           map[string]string
 	unretired       map[claim.Token]bool
 	claims          []supervise.Claim
+	claimsRead      func(context.Context) error
 	shownTrees      map[string]bool
 	agents          map[string]map[claim.Agent]claim.Role
 	planErr         error
@@ -418,6 +419,10 @@ func (s *fakeStore) PlanAgents(_ context.Context, _, issue string) (map[claim.Ag
 	return maps.Clone(s.agents[issue]), nil
 }
 
+func (*fakeStore) RunningTaskBranches(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
 func (s *fakeStore) planReadCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -442,11 +447,26 @@ func (s *fakeStore) ClaimUnretired(_ context.Context, token claim.Token) (bool, 
 	return s.unretired[token], nil
 }
 
-func (s *fakeStore) IssueClaims(_ context.Context, project, issue string) ([]supervise.Claim, error) {
+func (s *fakeStore) IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.read = append(s.read, fmt.Sprintf("IssueClaims(%s, %s)", project, issue))
+	if s.claimsRead != nil {
+		if err := s.claimsRead(ctx); err != nil {
+			return nil, err
+		}
+	}
 	return issueClaimsOf(s.claims, project, issue), nil
+}
+
+func (s *fakeStore) failIssueClaims(err error) {
+	s.onIssueClaims(func(context.Context) error { return err })
+}
+
+func (s *fakeStore) onIssueClaims(read func(context.Context) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.claimsRead = read
 }
 
 func (s *fakeStore) IssuesClaims(_ context.Context, project string, issues []string) ([]supervise.Claim, error) {
@@ -608,12 +628,13 @@ type rig struct {
 	now       atomic.Pointer[time.Time]
 	store     *fakeStore
 
-	mu      sync.Mutex
-	actions []action
-	feeds   *breakableFeeds
-	uids    atomic.Int64
-	watchMu sync.Mutex
-	watches map[string]int
+	mu          sync.Mutex
+	actions     []action
+	feeds       *breakableFeeds
+	uids        atomic.Int64
+	watchMu     sync.Mutex
+	watches     map[string]int
+	watchOpened chan struct{}
 
 	hold            atomic.Bool
 	autoStart       atomic.Bool
@@ -647,6 +668,7 @@ type rig struct {
 	readsWorkspace        bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
+	launcherStops         func(claim.Token, shimwire.LauncherStop)
 	cacheDial             func(ctx context.Context, network, address string) (net.Conn, error)
 	marks                 *markTransport
 }
@@ -721,6 +743,10 @@ func withWorkspaceReading(read func(shimwire.WorkspaceWork) shimwire.WorkspaceWo
 
 func withHeldStops(release <-chan struct{}) rigOption {
 	return func(g *rig, _ *Options) { g.heldStops = release }
+}
+
+func withLauncherStops(stopped func(claim.Token, shimwire.LauncherStop)) rigOption {
+	return func(g *rig, _ *Options) { g.launcherStops = stopped }
 }
 
 func testLaunchers() *launchers { return volumeLaunchers(nil) }
@@ -997,6 +1023,8 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 var informerResources = []string{"sandboxes", "pods", "services"}
 
 func (g *rig) countWatches(fakes ...*k8stesting.Fake) {
+	g.watches = make(map[string]int)
+	g.watchOpened = make(chan struct{})
 	for _, fake := range fakes {
 		rest := slices.Clone(fake.WatchReactionChain)
 		fake.PrependWatchReactor("*", func(a k8stesting.Action) (bool, watch.Interface, error) {
@@ -1010,9 +1038,8 @@ func (g *rig) countWatches(fakes ...*k8stesting.Fake) {
 				}
 				if err == nil {
 					g.watchMu.Lock()
-					if g.watches == nil {
-						g.watches = map[string]int{}
-					}
+					close(g.watchOpened)
+					g.watchOpened = make(chan struct{})
 					g.watches[a.GetResource().Resource]++
 					g.watchMu.Unlock()
 				}
@@ -1031,10 +1058,18 @@ func (g *rig) openedWatches() map[string]int {
 
 func (g *rig) awaitWatches(before map[string]int) {
 	g.t.Helper()
-	testwait.Eventually(g.t, "the runtime's informers to open their watches", func() bool {
-		now := g.openedWatches()
-		return !slices.ContainsFunc(informerResources, func(resource string) bool { return now[resource] <= before[resource] })
-	})
+	for {
+		g.watchMu.Lock()
+		ready := !slices.ContainsFunc(informerResources, func(resource string) bool {
+			return g.watches[resource] <= before[resource]
+		})
+		opened := g.watchOpened
+		g.watchMu.Unlock()
+		if ready {
+			return
+		}
+		testwait.Receive(g.t, "the runtime's informers to open their watches", opened)
+	}
 }
 
 func (g *rig) startWatched(start func() error) {
@@ -1218,6 +1253,8 @@ func (g *rig) control(changed <-chan struct{}) {
 		select {
 		case <-g.ctx.Done():
 			return
+		case <-changed:
+			settled = false
 		case <-tick.C:
 		}
 		pass := g.started.Add(1)
@@ -1731,6 +1768,8 @@ func answerGeneration(command shimwire.Frame, running *uint64) (answers []shimwi
 			state.LastExit = &shimwire.LauncherExit{Generation: stopped, Code: 143, Signal: "terminated"}
 		}
 		return []shimwire.Frame{shimwire.LauncherStopResult{ID: command.ID, OK: true}, state}, false
+	case shimwire.LauncherRefreshGitHub:
+		return []shimwire.Frame{shimwire.LauncherRefreshGitHubResult{ID: command.ID, OK: true}}, false
 	}
 	return nil, false
 }
@@ -1747,7 +1786,11 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		CredentialWait: !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
-	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	}()
 	go func() {
 		writer := shimwire.NewWriter(client)
 		_ = writer.WriteFrame(launcherFirstState(running))
@@ -1775,7 +1818,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 			holdStart := g.holdStart
 			g.commandsMu.Unlock()
 			switch command := frame.(type) {
-			case shimwire.LauncherStart, shimwire.LauncherStop:
+			case shimwire.LauncherStart, shimwire.LauncherStop, shimwire.LauncherRefreshGitHub:
 				if _, start := frame.(shimwire.LauncherStart); start && holdStart != nil {
 					select {
 					case <-holdStart:
@@ -1785,6 +1828,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 				if _, stop := frame.(shimwire.LauncherStop); stop && g.heldStops != nil {
 					<-g.heldStops
+				}
+				if stop, ok := frame.(shimwire.LauncherStop); ok && g.launcherStops != nil {
+					g.launcherStops(token, stop)
 				}
 				answers, _ := answerGeneration(frame, &running)
 				for _, answer := range answers {
@@ -1815,22 +1861,13 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 			}
 		}
 	}()
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		select {
-		case <-session.ready:
-			return
-		case <-time.After(5 * time.Millisecond):
-		}
-		session.mu.Lock()
-		closed := session.closed
-		session.mu.Unlock()
-		if closed {
-			return
-		}
-		if time.Now().After(deadline) {
-			g.t.Errorf("the fake launcher of %s sent its first state, and the runtime had not read it 10s later", token)
-			return
-		}
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-session.ready:
+	case <-served:
+	case <-timer.C:
+		g.t.Errorf("the fake launcher of %s sent its first state, and the runtime had not read it 10s later", token)
 	}
 }
 

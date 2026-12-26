@@ -129,22 +129,25 @@ async function requireOneCookieKey(url: string): Promise<void> {
   }
 }
 
-export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
-  buildChromiumNetlinkLibrary();
-  const stub = stubSelection({
-    argv: process.argv,
-    env: process.env,
-    processes: harnessProcessCount,
-    projects: stubProjectNames,
-  });
-  if (stub.onlyStub) return;
-  const bus = busRunOf(config.filteredProjects.map((project) => project.name));
-  if (config.workers > 1) refuseStackConflicts(config.workers);
-  if (process.env.DISPATCH_E2E_REUSE_SERVERS === "1") return openCliTranspilerCache();
+export const prepareLayoutAfterSharding =
+  process.env.DISPATCH_E2E_LAYOUT_SHARD === "1" && !process.argv.includes("--list");
 
-  await refuseMissingBrowsers(config.filteredProjects);
+export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
   const count = config.workers;
-  const stacks = await startStacks(count, { bus: bus || githubEventsRun });
+  const bus = busRunOf(config.filteredProjects.map((project) => project.name));
+  if (count > 1) refuseStackConflicts(count);
+  if (process.env.DISPATCH_E2E_REUSE_SERVERS === "1") return;
+  await refuseMissingBrowsers(config.filteredProjects);
+  const databaseTemplate = prepareLayoutAfterSharding
+    ? process.env.DISPATCH_E2E_LAYOUT_PG_TEMPLATE
+    : undefined;
+  if (prepareLayoutAfterSharding && !databaseTemplate) {
+    throw new Error("the layout shard needs the prebuilt PostgreSQL template");
+  }
+  const stacks = await startStacks(count, {
+    bus: bus || githubEventsRun,
+    databaseTemplate,
+  });
   process.env[stacksVariable] = JSON.stringify(stacks.map((stack) => stack.env));
 
   for (const stack of stacks) await checkStack(stack, count);
@@ -154,5 +157,17 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
   await settleCorpusStacks(stacks, process.env);
+}
+
+export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
+  buildChromiumNetlinkLibrary();
+  const stub = stubSelection({
+    argv: process.argv,
+    env: process.env,
+    processes: harnessProcessCount,
+    projects: stubProjectNames,
+  });
+  if (stub.onlyStub) return;
+  if (!prepareLayoutAfterSharding) await prepareBrowserStacks(config);
   return openCliTranspilerCache();
 }

@@ -41,7 +41,7 @@ test("a reconnect admitted read-only before the issue read names the reload @web
     const release = Promise.withResolvers<void>();
     let hold = false;
     await page.route(
-      (url: URL) => url.pathname === `/api/v1/issues/${issue.key}`,
+      (url) => url.pathname === `/api/v1/issues/${issue.key}`,
       async (route) => {
         if (route.request().method() !== "GET" || !hold) return route.fallback();
         const response = await route.fetch();
