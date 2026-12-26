@@ -6,6 +6,7 @@ import { baseUrl, createIssue, createProject, listIssueArtifacts, uploadIssueFil
 import { filePage, fixtureText } from "./file-kinds";
 import { stackValue } from "./harness-ports";
 import { databaseAddress } from "./pg-url";
+import { startProbeProxy } from "./probe-proxy";
 import { startRecordingServer } from "./recording-server";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
@@ -35,6 +36,7 @@ test("an HTML file cannot read Dispatch or act as the reader @firefox @webkit", 
     throw new Error("the probe requires a loopback-only disposable Dispatch");
   }
   const recorder = await startRecordingServer();
+  const proxy = await startProbeProxy(dispatch.origin);
   const udp = createSocket("udp4");
   let packets = 0;
   udp.on("message", () => {
@@ -69,7 +71,7 @@ test("an HTML file cannot read Dispatch or act as the reader @firefox @webkit", 
       await page
         .context()
         .addCookies([{ name: "probe-canary", value: "1", url: baseUrl, sameSite: "Strict" }]);
-      await page.addInitScript(() => {
+      await page.context().addInitScript(() => {
         if (window.self === window.top) localStorage.setItem("probe-canary", "synthetic");
       });
       await page.goto(`/issues/${issue.key}`);
@@ -98,10 +100,17 @@ test("an HTML file cannot read Dispatch or act as the reader @firefox @webkit", 
         contentType: "text/html",
         bytes: new TextEncoder().encode(html),
       });
+      const controlHtml = fixtureText("probe.html")
+        .replaceAll("__RECORDER__", recorder.origin)
+        .replace(
+          "/*__PROBE_CONFIG__*/ null",
+          JSON.stringify({ ...config, dispatch: proxy.origin })
+        );
+      expect(controlHtml.replaceAll(proxy.origin, dispatch.origin)).toBe(html);
       const second = await uploadIssueFile(issue.key, {
         name: "probe.html",
         contentType: "text/html",
-        bytes: new TextEncoder().encode(`${html}\n<!-- permissive control -->`),
+        bytes: new TextEncoder().encode(`${controlHtml}\n<!-- permissive control -->`),
       });
       expect(second.artifact.id).toBe(first.artifact.id);
       const frameCookies: { path: string; carriedSession: boolean }[] = [];
@@ -181,71 +190,55 @@ test("an HTML file cannot read Dispatch or act as the reader @firefox @webkit", 
         `sandbox-probe[${testInfo.project.name}] cookie=${JSON.stringify(frameCookies)} udpPackets=${packets}`
       );
 
-      // Only this local second version has its response sandbox and iframe sandbox relaxed.
+      // Only the synthetic second version is relayed without its response sandbox.
+      // The positive page and its frame share the real loopback relay origin.
       const pageAddress = `/api/v2/artifacts/${encodeURIComponent(first.artifact.id)}/versions/2/page`;
-      await page.route(`**${pageAddress}`, async (route) => {
-        const intercepted = route.request();
-        expect(intercepted.resourceType()).toBe("document");
-        expect(intercepted.frame().parentFrame()).toBe(page.mainFrame());
-        const originalHeaders = await intercepted.allHeaders();
-        const destination = originalHeaders["sec-fetch-dest"];
-        if (destination !== undefined) expect(destination).toBe("iframe");
-        // Chromium's intercepted request omits this browser-generated header from the replay.
-        // The request is an observed child-frame document navigation, so replay it as an iframe.
-        const replayHeaders: Record<string, string> = {
-          ...originalHeaders,
-          "sec-fetch-dest": destination ?? "iframe",
-        };
-        delete replayHeaders["if-none-match"];
-        delete replayHeaders["if-modified-since"];
-        const response = await route.fetch({ headers: replayHeaders });
-        const headers = response.headers();
-        console.log(
-          `permissive-control[${testInfo.project.name}] upstreamStatus=${response.status()} type=${headers["content-type"] ?? "absent"} disposition=${headers["content-disposition"] ?? "absent"} destination=${destination ?? "iframe (replayed from observed child-frame navigation)"}`
-        );
-        expect(headers["content-type"]).toMatch(/^text\/html(?:;|$)/);
-        expect(headers["content-disposition"]).toMatch(/^inline(?:;|$)/);
-        expect(headers["content-security-policy"]).toContain("sandbox allow-scripts");
-        delete headers["content-security-policy"];
-        await route.fulfill({ response, headers });
+      proxy.permitVersion(pageAddress);
+      const controlPage = await page.context().newPage();
+      controlPage.on("console", (message) => {
+        if (message.type() === "error" && /websocket|security|connect/i.test(message.text())) {
+          socketErrors.push(message.text());
+        }
       });
-      await page.getByLabel("Version", { exact: true }).click();
-      const selectedResponse = page.waitForResponse(
+      controlPage.on("websocket", (socket) => {
+        socket.on("socketerror", (error) =>
+          socketErrors.push(`${new URL(socket.url()).pathname}: ${error}`)
+        );
+      });
+      const selectedResponse = controlPage.waitForResponse(
         (response) => new URL(response.url()).pathname === pageAddress && response.status() === 200
       );
-      await page.getByRole("option", { name: /^Version 2(?: — |$)/ }).click();
-      await selectedResponse;
-      await expect(iframe).toHaveAttribute("src", pageAddress);
-      const permissiveReload = page.waitForResponse(
+      await controlPage.goto(new URL(filePage(issue.key, first.artifact.slug), proxy.origin).href);
+      const selected = await selectedResponse;
+      expect(selected.request().resourceType()).toBe("document");
+      expect(selected.request().frame().parentFrame()).toBe(controlPage.mainFrame());
+      expect(selected.headers()["content-type"]).toMatch(/^text\/html(?:;|$)/);
+      expect(selected.headers()["content-disposition"]).toMatch(/^inline(?:;|$)/);
+      expect(selected.headers()["content-security-policy"]).toBeUndefined();
+      const controlIframe = controlPage.locator('iframe[title="probe.html"]');
+      const controlFrame = controlPage.frameLocator('iframe[title="probe.html"]');
+      await expect(controlIframe).toHaveAttribute("src", pageAddress);
+      const permissiveReload = controlPage.waitForResponse(
         (response) => new URL(response.url()).pathname === pageAddress && response.status() === 200
       );
-      await iframe.evaluate((element: HTMLIFrameElement) => {
+      await controlIframe.evaluate((element: HTMLIFrameElement) => {
         element.setAttribute(
           "sandbox",
           "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
         );
         element.setAttribute("src", element.src);
       });
-      await permissiveReload;
-      try {
-        await expect(frame.locator("#done")).toHaveText("checked");
-      } catch (error) {
-        const state = await iframe.evaluate((element: HTMLIFrameElement) => ({
-          sandbox: element.getAttribute("sandbox"),
-          src: element.getAttribute("src"),
-        }));
-        throw new Error(
-          `the permissive local frame did not load; iframe=${JSON.stringify(state)}; frames=${JSON.stringify(page.frames().map((entry) => entry.url()))}`,
-          { cause: error }
-        );
-      }
-      expect(await frame.locator("body").evaluate(() => window.origin)).toBe(dispatch.origin);
+      const reloaded = await permissiveReload;
+      expect(reloaded.headers()["content-disposition"]).toMatch(/^inline(?:;|$)/);
+      expect(reloaded.headers()["content-security-policy"]).toBeUndefined();
+      await expect(controlFrame.locator("#done")).toHaveText("checked");
+      expect(await controlFrame.locator("body").evaluate(() => window.origin)).toBe(proxy.origin);
       for (const id of ["parent", "cookie", "storage", "indexeddb", "write"]) {
-        await expect(frame.locator(`#${id}`)).toHaveText("readable");
+        await expect(controlFrame.locator(`#${id}`)).toHaveText("readable");
       }
-      await expect.soft(frame.locator("#whoami")).toHaveText("user:alice");
-      await expect.soft(frame.locator("#doc-socket")).toHaveText("opened");
-      await expect.soft(frame.locator("#live-socket")).toHaveText("opened");
+      await expect.soft(controlFrame.locator("#whoami")).toHaveText("user:alice");
+      await expect.soft(controlFrame.locator("#doc-socket")).toHaveText("opened");
+      await expect.soft(controlFrame.locator("#live-socket")).toHaveText("opened");
       console.log(
         `permissive-sockets[${testInfo.project.name}] errors=${JSON.stringify(socketErrors)}`
       );
@@ -256,6 +249,7 @@ test("an HTML file cannot read Dispatch or act as the reader @firefox @webkit", 
         .toBe(true);
     });
   } finally {
+    await proxy.stop();
     await recorder.stop();
     await new Promise<void>((resolve) => udp.close(() => resolve()));
   }
