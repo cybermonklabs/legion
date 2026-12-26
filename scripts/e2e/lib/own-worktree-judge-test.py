@@ -258,6 +258,44 @@ class PlacedTest(unittest.TestCase):
         self.assertEqual(self.failures(early), {'codegraph-read'})
 
 
+    def test_one_session_reading_twice_fails_and_two_sessions_do_not(self):
+        # The owner's question of receipt C: two query tokens in placed. Two complete invocations
+        # sharing a generation and a pid are one session reading twice, which must fail; two that
+        # differ in generation are the leftover and the joiner, which is the positive shape.
+        twice = placed('kubernetes')
+        twice['codegraph'] = {**read_query(),
+                              'runs': [codegraph_run(judged=False, invocation='2-23-1798253155789238756'),
+                                       codegraph_run(invocation='2-23-1798253219299521403', started='2026-12-25T10:23:00Z')],
+                              'generation': 3}
+        for ran in twice['codegraph']['runs']:
+            ran['generation'], ran['pid'] = 2, 23
+        twice['codegraph']['generation'] = 2
+        self.assertEqual(self.failures(twice), {'codegraph-read'})
+        # The same pair of tokens, one per session: the leftover's and the joiner's.
+        apart = placed('kubernetes')
+        apart['codegraph'] = {**read_query(),
+                              'runs': [codegraph_run(generation=2, pid=23, judged=False, invocation='2-23-1798253155789238756'),
+                                       codegraph_run(invocation='3-24-1798253219299521403', pid=24, started='2026-12-25T10:23:00Z')]}
+        self.assertEqual(self.failures(apart), set())
+        # Two completed reads of one session with a cut-off invocation beside them: the narrowing
+        # that keeps a cut-off read from counting must not hide the repeat.
+        beside = placed('kubernetes')
+        beside['codegraph'] = {**read_query(), 'generation': 2,
+                               'runs': [codegraph_run(generation=2, pid=23, judged=False, invocation='2-23-1798253155789238756'),
+                                        codegraph_run(generation=2, pid=23, exit=-1, judged=False, invocation='2-23-1798253190000000000'),
+                                        codegraph_run(generation=2, pid=23, invocation='2-23-1798253219299521403', started='2026-12-25T10:23:00Z')]}
+        self.assertEqual(self.failures(beside), {'codegraph-read'})
+        # A forked child reads under its parent's generation with a pid of its own, which is a
+        # session of its own rather than its parent's second read. RigRunnable met this shape in
+        # Git 2.56.1's detached maintenance, where parent and child exit under one identifier: a key
+        # of generation alone would red the fork, and a key of pid alone would miss a repeat.
+        forked = placed('kubernetes')
+        forked['codegraph'] = {**read_query(), 'generation': 2,
+                               'runs': [codegraph_run(generation=2, pid=23, judged=False, invocation='2-23-1798253155789238756'),
+                                        codegraph_run(generation=2, pid=24, invocation='2-24-1798253219299521403', started='2026-12-25T10:23:00Z')]}
+        self.assertEqual(self.failures(forked), set())
+
+
 class RefusedTest(unittest.TestCase):
     ANSWER = ('PLAN_REFUSED: Legion refused this plan and recorded nothing: '
               'task d asks for a pod of its own, and this deployment runs no pods')
@@ -342,16 +380,17 @@ class CommandLineTest(unittest.TestCase):
         # answer came from nowhere the record holds, which is absent evidence rather than a bad read.
         row = placed('kubernetes')
         row['codegraph'] = {**read_query(),
-                            'runs': [codegraph_run(exit=-1, judged=False, invocation='3-100-1798253155789238756'),
+                            'runs': [codegraph_run(generation=2, pid=23, exit=-1, judged=False, invocation='2-23-1798253155789238756'),
                                      codegraph_run(exit=-1, judged=False, started='2026-12-25T10:23:00Z')]}
         answer = self.run_judge(row, 'placed')
         self.assertEqual(answer.returncode, 1)
         self.assertIn('no invocation of the joiner recorded an exit', answer.stdout)
-        # One cut off and one complete: the complete one is judged and the arm is clean.
+        # One cut off and one complete, and they are different sessions: the leftover the relaunch
+        # replaced, cut off mid-action, beside the joiner's own completed read.
         row['codegraph'] = {**read_query(),
-                            'runs': [codegraph_run(), codegraph_run(exit=-1, judged=False,
+                            'runs': [codegraph_run(), codegraph_run(generation=2, pid=23, exit=-1, judged=False,
                                                                     started='2026-12-25T10:23:00Z',
-                                                                    invocation='3-100-1798253155789238756')]}
+                                                                    invocation='2-23-1798253155789238756')]}
         self.assertEqual(self.run_judge(row, 'placed').stdout.strip(), 'PASS arm: all observations hold')
 
     def test_a_joiner_that_never_saw_the_lease_free_fails_and_says_so(self):
