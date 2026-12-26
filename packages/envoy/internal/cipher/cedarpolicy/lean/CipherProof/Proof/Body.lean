@@ -1,6 +1,12 @@
+/-
+The body of the view loop of `compile`, for one row: it stores the key and the view, runs the
+guard, and either `continue`s or inserts the policy.
+-/
+
 module
 
 public import CipherProof.Proof.Guard
+public import CipherProof.Proof.Tree
 
 @[expose] public section
 
@@ -47,15 +53,17 @@ def viewBodyExpr (view key p id : Expr) : Expr :=
 def viewBody (view_ptr key_ptr p_ptr id_ptr : Loc) : GoFunc :=
   func.mk BAnon "$key" (viewBodyExpr (Val #view_ptr) (Val #key_ptr) (Val #p_ptr) (Val #id_ptr))
 
-/-- What the body reads and writes. `T` is what `tree` needs, and `tl` is the pointer it answers. -/
-def bodyOwns (view_ptr key_ptr p_ptr id_ptr tl pol : Loc) (id : GoPolicyID)
-    (scopes : GoInterface × GoInterface) (T : IProp GF) : IProp GF :=
+/-- What the body reads and writes: the two range variables, the row's id, the row's policy `pv`
+at `p_ptr`, and the syntax tree `tl` of the cedar policy it holds, of which `scopes` are the action
+and resource scopes. -/
+def bodyOwns (view_ptr key_ptr p_ptr id_ptr tl : Loc)
+    (pv : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy) (id : GoPolicyID)
+    (scopes : GoInterface × GoInterface) : IProp GF :=
   iprop(isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy ∗
     (∃ w : Loc, view_ptr ↦ w) ∗ (∃ w : GoResourceKey, key_ptr ↦ w) ∗ id_ptr ↦ id ∗
-    structFieldRef github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy go!"cedar" p_ptr ↦ pol ∗
+    p_ptr ↦ pv ∗ structFieldRef github_com.cedar_policy.cedar_go.Policy go!"ast" pv.cedar' ↦ tl ∗
     structFieldRef github_com.cedar_policy.cedar_go.x.exp.ast.Policy go!"Action" tl ↦ scopes.1 ∗
-    structFieldRef github_com.cedar_policy.cedar_go.x.exp.ast.Policy go!"Resource" tl ↦ scopes.2 ∗
-    T)
+    structFieldRef github_com.cedar_policy.cedar_go.x.exp.ast.Policy go!"Resource" tl ↦ scopes.2)
 
 /-- `cedar.PolicyID` is an alias of `types.PolicyID`, and what is known of the type is stated of
 the second name. -/
@@ -73,28 +81,30 @@ instance safeMapKey_policyID (id : GoPolicyID) :
     wp_auto
     iapply HΦ
 
-theorem wp_view_body (view_ptr key_ptr p_ptr id_ptr tl pol : Loc) (id : GoPolicyID)
-    (scopes : GoInterface × GoInterface) (T : IProp GF)
+/-- One run of the body at key `k`: the view gets the row's policy when `GoKeeps` holds at `k`, and
+keeps what it had when it does not. Everything the body borrowed comes back. -/
+theorem wp_view_body (view_ptr key_ptr p_ptr id_ptr tl : Loc)
+    (pv : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy) (id : GoPolicyID)
+    (scopes : GoInterface × GoInterface)
     (h₁ : ScopeTyped scopes.1) (h₂ : ScopeTyped scopes.2)
-    (htree : ∀ Ψ : val → IProp GF, ⊢ T -∗ (T -∗ Ψ #tl) -∗
-      WP (App (Val #(methods github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Policy.ty.PointerType
-        go!"tree" #p_ptr)) (Val #())) {{ Ψ }})
     (k : GoResourceKey) (v : Loc) (m : GMap GoPolicyID Loc) (Q : IProp GF) (Ψ : val → IProp GF) :
-    ⊢ (∀ m' : GMap GoPolicyID Loc, ⌜viewStepped k scopes id pol m' m⌝ -∗ v ↦$ m' -∗
-        bodyOwns view_ptr key_ptr p_ptr id_ptr tl pol id scopes T -∗ Q) -∗
-      (v ↦$ m : IProp GF) -∗ bodyOwns view_ptr key_ptr p_ptr id_ptr tl pol id scopes T -∗
+    ⊢ (∀ m' : GMap GoPolicyID Loc, ⌜viewStepped k scopes id pv.cedar' m' m⌝ -∗ v ↦$ m' -∗
+        bodyOwns view_ptr key_ptr p_ptr id_ptr tl pv id scopes -∗ Q) -∗
+      (v ↦$ m : IProp GF) -∗ bodyOwns view_ptr key_ptr p_ptr id_ptr tl pv id scopes -∗
       WP (App (App (Val #(viewBody view_ptr key_ptr p_ptr id_ptr)) (Val #k)) (Val #v))
         {{ r, forMapPostcondition Q Ψ r }} := by
   simp only [bodyOwns]
-  iintro HQ Hv ⟨#Hinit, ⟨%w, view⟩, ⟨%w', key⟩, id, cedar, action, resource, HT⟩
+  iintro HQ Hv ⟨#Hinit, ⟨%w, view⟩, ⟨%w', key⟩, id, p, ast, action, resource⟩
   unfold viewBody viewBodyExpr
   wp_auto
-  wp_apply (htree _) $$ HT
-  iintro HT
+  wp_apply (wp_Policy_tree p_ptr pv tl (DFrac.own 1) (DFrac.own 1)) $$ [p ast]
+  · iframe
+  iintro ⟨p, ast⟩
   wp_auto
   wp_apply (wp_scopeCanMatch_go scopes.1 k.action' h₁) $$ Hinit
   iintro %r₁ %hr₁
-  have skip (hno : ¬ GoKeeps k scopes) : viewStepped k scopes id pol m m := Or.inr ⟨hno, rfl⟩
+  have skip (hno : ¬ GoKeeps k scopes) : viewStepped k scopes id pv.cedar' m m :=
+    Or.inr ⟨hno, rfl⟩
   cases r₁ with
   | false =>
     have hno : ¬ GoKeeps k scopes := fun h => by
@@ -111,8 +121,9 @@ theorem wp_view_body (view_ptr key_ptr p_ptr id_ptr tl pol : Loc) (id : GoPolicy
     iframe
   | true =>
     wp_auto
-    wp_apply (htree _) $$ HT
-    iintro HT
+    wp_apply (wp_Policy_tree p_ptr pv tl (DFrac.own 1) (DFrac.own 1)) $$ [p ast]
+    · iframe
+    iintro ⟨p, ast⟩
     wp_auto
     wp_apply (wp_scopeCanMatch_go scopes.2 k.resource' h₂) $$ Hinit
     iintro %r₂ %hr₂
@@ -133,7 +144,7 @@ theorem wp_view_body (view_ptr key_ptr p_ptr id_ptr tl pol : Loc) (id : GoPolicy
     | true =>
       have hyes : GoKeeps k scopes := ⟨hr₁.mp rfl, hr₂.mp rfl⟩
       wp_auto
-      wp_apply (wp_mapInsert github_com.cedar_policy.cedar_go.PolicyID.ty v m id pol) $$ Hv
+      wp_apply (wp_mapInsert github_com.cedar_policy.cedar_go.PolicyID.ty v m id pv.cedar') $$ Hv
       iintro Hv
       wp_auto
       unfold forMapPostcondition
@@ -141,7 +152,7 @@ theorem wp_view_body (view_ptr key_ptr p_ptr id_ptr tl pol : Loc) (id : GoPolicy
       ileft
       isplitr
       · ipureintro; rfl
-      iapply HQ $$ %(GMap.insert id pol m) [] Hv
+      iapply HQ $$ %(GMap.insert id pv.cedar' m) [] Hv
       · ipureintro; exact Or.inl ⟨hyes, rfl⟩
       iframe Hinit
       iframe

@@ -66,6 +66,18 @@ Perennial does not carry: cedar-go's root, the three envoy packages `compile`'s 
 reaches, and `cmp`. Each is translated with no function body or with bodies that read no
 package-level variable, so each fact is `True`, in dependency order as above. -/
 
+/-! `internal/eval` does have package-level variables in the Go, its error values. No function of it
+is translated, so nothing here can read one. A proof about a function that does needs a real fact
+in place of `True`. The root package imports it for the type of a field of `Policy`. -/
+
+instance cedarGoEval_isPkgInit_inst :
+    IsPkgInit (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.internal.eval :=
+  define_is_pkg_init iprop(True)
+
+instance cedarGoEval_get_isPkgInit_wf_inst :
+    GetIsPkgInitWf (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.internal.eval :=
+  build_get_is_pkg_init_wf
+
 instance cedarGo_isPkgInit_inst :
     IsPkgInit (IProp GF) pkg_id.github_com.cedar_policy.cedar_go :=
   define_is_pkg_init iprop(True)
