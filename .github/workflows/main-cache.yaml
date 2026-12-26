@@ -445,6 +445,14 @@ jobs:
           bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
             --build_event_json_file="$BEP_DIR/build.json" \
             --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
+          # The Go workspace guard needs its medium timeout even on pull requests.
+          guard_status=0
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] &&
+            grep -qxE '(@{0,2}//bazel/go:check_go_work_sum|//\.\.\.)' "$selected"; then
+            bazel test "${bazel_flags[@]}" //bazel/go:check_go_work_sum --build_tests_only \
+              --test_tag_filters=-manual --test_timeout=60,300,900,4200 \
+              --build_event_json_file="$BEP_DIR/go-work-sum-bep.json" || guard_status=$?
+          fi
           status=0
           bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
             --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
@@ -453,6 +461,7 @@ jobs:
           # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
           # the complete selection above.
           if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+          exit "$guard_status"
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
