@@ -496,6 +496,21 @@ describe("searchAnswer: an answer whose reachable rows outnumber its total", () 
   });
 });
 
+test("searchAnswer keeps meaning and reranking notices separate", () => {
+  const search: SearchResponse = {
+    ...fakeSearchResponse([hit], { took_ms: 9 }),
+    degraded: SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+    rerank_fallback: "timed_out",
+  };
+  const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+  expect(text).toContain("Searched by keyword only: meaning search was unavailable");
+  expect(text).toContain("Kept the original result order: reranking timed out.");
+  expect(details).toMatchObject({
+    degraded: SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+    rerank_fallback: "timed_out",
+  });
+});
+
 describe("searchAnswer: a broadened answer", () => {
   test("says no item met the operators, under the count, and carries broadened in the details", () => {
     const search: SearchResponse = {

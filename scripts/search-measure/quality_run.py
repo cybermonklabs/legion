@@ -256,7 +256,7 @@ class _SearchDispatch(ReadOnlyDispatch):
             results, candidate_receipt = result_hook(parameters["q"], parameters.get("project"), results)
         receipt = {
             "at": at, "status": status, "took_ms": body.get("took_ms"), "wall_ms": wall_ms,
-            "degraded": body.get("degraded"), "error": error_name,
+            "degraded": body.get("degraded"), "rerank_fallback": body.get("rerank_fallback"), "error": error_name,
         }
         if candidate_receipt is not None:
             receipt["candidate"] = candidate_receipt

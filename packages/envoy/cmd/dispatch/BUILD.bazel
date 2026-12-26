@@ -153,6 +153,7 @@ go_library(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/rerank",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/safedeletehooks",

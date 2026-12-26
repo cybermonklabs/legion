@@ -1,16 +1,19 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -100,6 +103,60 @@ func TestStatusCommentSearchExclusionAloneKeepsOrdinaryText(t *testing.T) {
 			if answer.Total != 1 || answer.Reachable != 1 || len(answer.Results) != 1 ||
 				answer.Results[0].ID != tc.id || !strings.Contains(answer.Results[0].Snippet, tc.snippet) {
 				t.Fatalf("want the one comment whose visible text meets %q: %s", tc.query, response.Body)
+			}
+		})
+	}
+}
+
+func TestStatusCommentRerankerReceivesVisibleText(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Parent of a status change", nil)
+	hidden := rig.issue(t, privateTestProject, "Child of a status change", nil)
+	body := "Dispatch reopened " + hidden + " because " + parent + ".\n\n- " + hidden +
+		" moved from `triage` to `done` (`include_children`)"
+	id := storeLegacyStatusComment(t, rig, parent, body)
+	rig.makePrivate(t)
+
+	var sent []rerank.Input
+	rig.served.deps.SearchReranking = SearchReranking{
+		Timeout: time.Second,
+		Client: rerankForTest(func(_ context.Context, _ string, inputs []rerank.Input) ([]int, error) {
+			sent = slices.Clone(inputs)
+			return []int{0}, nil
+		}),
+	}
+	const path = "/api/v1/search/results?q=reopened&kind=comment"
+	for _, row := range []struct {
+		name string
+		sees bool
+	}{
+		{"authorized", true},
+		{"restricted", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			sent = nil
+			var response *httptest.ResponseRecorder
+			if row.sees {
+				response = rig.asPerson(t, http.MethodGet, path, nil)
+			} else {
+				response = rig.send(t, scopedToken, http.MethodGet, path, nil)
+			}
+			requireTaken(t, "search present comments", response, http.StatusOK)
+			answer := decodeBody[displaymodel.SearchResponse](t, response)
+			if answer.RerankFallback != "" || len(answer.Results) != 1 || answer.Results[0].ID != id {
+				t.Fatalf("want the reranked status comment: %s", response.Body)
+			}
+			want := "an issue because " + parent
+			if row.sees {
+				want = hidden + " because " + parent
+			}
+			if snippet := answer.Results[0].Snippet; !strings.Contains(snippet, want) || strings.Contains(snippet, hidden) != row.sees {
+				t.Fatalf("status comment snippet %q, want %q with private key visible=%t", snippet, want, row.sees)
+			}
+			if len(sent) != 1 || sent[0].Kind != "comment" || sent[0].OwnerKey != parent ||
+				!strings.Contains(sent[0].Text, want) || strings.Contains(sent[0].Text, hidden) != row.sees {
+				t.Fatalf("provider inputs %+v, want the status comment with %q and private key visible=%t", sent, want, row.sees)
 			}
 		})
 	}

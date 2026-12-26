@@ -124,6 +124,17 @@ class MeasureTest(unittest.TestCase):
                 self.assertNotIn(DOCUMENT_QUERY.split()[0], json.dumps(row))
                 self.assertEqual(self.server.requests.count(SEARCH_PATH), searches)
 
+    def test_a_full_search_row_says_when_the_server_kept_the_fused_order(self):
+        for fallback in (None, "timed_out", "failed"):
+            with self.subTest(fallback=fallback):
+                answer = {"results": [{"kind": "issue", "id": "ACME-1"}], "total": 1, "took_ms": 120}
+                if fallback:
+                    answer["rerank_fallback"] = fallback
+                self.server.routes[SEARCH_PATH] = (200, answer)
+                row = self.measure([case("document")], "--mode", "full")["document"]
+                self.assertEqual(row["rank"], 1)
+                self.assertEqual(row["rerank_fallback"], fallback)
+
     def test_authenticated_reads_follow_only_same_origin_redirects(self):
         other = self.start_server({})
         self.server.routes["/same"] = (302, {"location": DOCUMENT_PATH})

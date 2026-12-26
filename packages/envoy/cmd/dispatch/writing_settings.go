@@ -312,13 +312,13 @@ func signInHasNoReader(env settingValues, embedderPlace string, testHooksEnabled
 	var unread string
 	switch {
 	case embedderPlace != "" && embedderPlace != embed.PlaceAzure:
-		unread = "DISPATCH_EMBEDDER is not azure and no model group's kind is azure: the shared Azure sign-in is read by an azure embedder and by each azure model group"
+		unread = "DISPATCH_EMBEDDER is not azure, no model group's kind is azure, and DISPATCH_RERANKER is not azure: no Azure service reads the shared sign-in"
 	case embedderPlace == "":
 		if _, keySet := azureEmbedKey(env); keySet {
-			unread = "a refused embedder setting leaves the embedder's place open and no model group's kind is azure: DISPATCH_EMBEDDER=azure takes the sign-in or " + azureKeyNames + " alone, and no other place reads it"
+			unread = "a refused embedder setting leaves the embedder's place open and no other Azure service reads the shared sign-in: DISPATCH_EMBEDDER=azure takes the sign-in or " + azureKeyNames + " alone"
 		}
 	}
-	if unread == "" || modelGroupsReadSignIn(env, testHooksEnabled, problems.firstOnly) {
+	if unread == "" || strings.TrimSpace(env.get(rerankerSetting)) == "azure" || modelGroupsReadSignIn(env, testHooksEnabled, problems.firstOnly) {
 		return
 	}
 	if set := readAzureSignIn(env).set; len(set) > 0 {

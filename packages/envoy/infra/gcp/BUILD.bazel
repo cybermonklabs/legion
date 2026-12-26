@@ -147,6 +147,7 @@ go_test(
         "dispatch_public_origin_test.go",
         "dispatch_rbac_security_group_test.go",
         "dispatch_regional_network_test.go",
+        "dispatch_rerank_test.go",
         "dispatch_sandbox_test.go",
         "dispatch_seed_uid_test.go",
         "dispatch_served_origins_test.go",

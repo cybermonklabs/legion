@@ -321,7 +321,8 @@ def _score(args):
     failure_counts = {label: group_failure_counts(query_set, side.failed_queries) for label, side in scored.items()}
     for label in runs:
         side = scored[label]
-        print(f"{label}: degraded {side.degraded}, failed {side.failed}")
+        print(f"{label}: degraded {side.degraded}, not reranked (rerank_fallback) {side.rerank_fallback}, "
+              f"failed {side.failed}")
         failures = query_half_summary(query_set, side.failed_queries.keys())
         print(f"  Failed queries, tuning: {', '.join(failures['tuning']) or 'none'}")
         if query_set.half == "all":

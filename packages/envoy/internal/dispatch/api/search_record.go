@@ -32,6 +32,7 @@ const (
 	searchStepBM25Read        = "bm25_read"
 	searchStepStatement       = "statement"
 	searchStepKeywordFallback = "keyword_fallback"
+	searchStepRerank          = "rerank"
 	searchStepPostMarks       = "post_marks"
 	searchStepAsksAtCut       = "asks_at_cut"
 	searchStepDisplay         = "display"

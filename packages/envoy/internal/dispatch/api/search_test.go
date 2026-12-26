@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -93,6 +94,56 @@ func searchResponseOn(t *testing.T, handler http.Handler, path, query string) di
 func searchResponse(t *testing.T, handler http.Handler, query string) displaymodel.SearchResponse {
 	t.Helper()
 	return searchResponseOn(t, handler, "/api/v1/search", query)
+}
+
+func TestSearchWithoutRerankerMatchesBaseline(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	first := createInteractionIssue(t, handler, "PARITY", "Cormorant roster", "").Key
+	second := createInteractionIssue(t, handler, "PARITYT", "Cormorant inventory", "").Key
+	query := url.Values{"q": {"cormorant roster"}, "kind": {"issue"}}.Encode()
+
+	for _, row := range []struct {
+		name, path, query, results string
+		want                       []string
+	}{
+		{"v1", "/api/v1/search", query, "results", []string{first, second}},
+		{"v1-results", "/api/v1/search/results", query, "results", []string{first, second}},
+		{"v2", "/api/v2/search-results", query, "items", []string{first, second}},
+		{"v2-offset", "/api/v2/search-results", query + "&limit=1&offset=1", "items", []string{second}},
+		{"keywords", "/api/v1/search/results", query + "&keywords_only=true", "results", []string{first, second}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := searchRequestOn(t, handler, row.path, row.query)
+			if response.Code != http.StatusOK {
+				t.Fatalf("search status %d: %s", response.Code, response.Body.String())
+			}
+			body := decodeBody[map[string]json.RawMessage](t, response)
+			var hits []struct{ ID string }
+			if err := json.Unmarshal(body[row.results], &hits); err != nil {
+				t.Fatal(err)
+			}
+			var ids []string
+			for _, hit := range hits {
+				ids = append(ids, hit.ID)
+			}
+			if !slices.Equal(ids, row.want) || string(body["total"]) != "2" || body["rerank_fallback"] != nil {
+				t.Fatalf("search returned %s; want total 2, order %v and no rerank fallback", response.Body.String(), row.want)
+			}
+			delete(body, "search_id")
+			delete(body, "took_ms")
+			canonical, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("SEARCH_BASELINE %s %s", row.name, canonical)
+		})
+	}
+
+	bad := searchRequestOn(t, handler, "/api/v2/search-results", "q=x")
+	if bad.Code != http.StatusBadRequest {
+		t.Fatalf("one-letter query returned %d: %s", bad.Code, bad.Body.String())
+	}
 }
 
 func TestSearchFindsEveryKindWithSnippetsAndHrefs(t *testing.T) {

@@ -80,7 +80,7 @@ func createSixIssuesNaming(t *testing.T, handler http.Handler, project, word str
 	}
 }
 
-func searchPage(t *testing.T, handler http.Handler, target string, want int) (string, []displaymodel.SearchResult) {
+func requestSearchPage(t *testing.T, handler http.Handler, target string, want int) (string, []displaymodel.SearchResult) {
 	t.Helper()
 	response := serveSearch(handler, searchAs(target, "alice", ""))
 	id := searchIDOf(t, target, response)
@@ -95,8 +95,8 @@ func TestAnOpenedHitIsStoredOnlyForTheCallersOwnSearchAtItsRank(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createSixIssuesNaming(t, handler, "OPENED", "Lanternwick")
-	search, hits := searchPage(t, handler, "/api/v1/search?q=lanternwick&limit=3", 3)
-	later, laterHits := searchPage(t, handler, "/api/v1/search?q=lanternwick&offset=3&limit=3", 1)
+	search, hits := requestSearchPage(t, handler, "/api/v1/search?q=lanternwick&limit=3", 3)
+	later, laterHits := requestSearchPage(t, handler, "/api/v1/search?q=lanternwick&offset=3&limit=3", 1)
 	served.detached.Wait()
 
 	opened := openHit(t, handler, "/api/v1", search, "alice", uuid.NewString(), openedHitOf(hits[1], 2))
@@ -148,7 +148,7 @@ func TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createSixIssuesNaming(t, handler, "EARLY", "Lanternwick")
 	release := holdLock(t, database, "lock table search_records in share mode")
-	search, hits := searchPage(t, handler, "/api/v1/search?q=lanternwick&limit=3", 1)
+	search, hits := requestSearchPage(t, handler, "/api/v1/search?q=lanternwick&limit=3", 1)
 	awaitLockWaiters(t, database, 1)
 	body := openedHitOf(hits[0], 1)
 
