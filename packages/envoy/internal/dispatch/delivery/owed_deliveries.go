@@ -96,15 +96,10 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 }
 
 func expireOwedDeliveries(ctx context.Context, pool *store.Pool, cutoff time.Time, log *slog.Logger) error {
-	expired, err := deliverystore.ExpireOwedDeliveries(ctx, pool, cutoff, owedDeliveryBatch)
-	if err != nil {
-		return err
-	}
-	for _, delivery := range expired {
+	return deliverystore.ExpireOwedDeliveries(ctx, pool, cutoff, owedDeliveryBatch, func(delivery deliverydata.ExpiredOwedDelivery) {
 		log.Error("dispatch delivery: owed envelope expired with its work still owed",
 			"delivery_guid", delivery.GUID, "subject", delivery.Subject, "owed_since", delivery.Since, "last_error", delivery.LastError)
-	}
-	return nil
+	})
 }
 
 type owedFailure struct {

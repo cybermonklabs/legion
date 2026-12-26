@@ -778,7 +778,7 @@ func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Poo
 	if len(repos) == 0 {
 		return nil
 	}
-	if err := deliverystore.LeaveHeadsUnread(store.WithoutAttempt(ctx), pool, repos, numbers); err != nil {
+	if err := deliverystore.LeaveHeadsUnreadApart(ctx, pool, repos, numbers); err != nil {
 		return fmt.Errorf("leave the heads of %d linked pull requests unread: %w", len(repos), err)
 	}
 	return nil
@@ -839,10 +839,10 @@ func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Poo
 		return nil
 	}
 	repos, numbers := []string{read.head.Repo}, []int64{int64(read.head.Number)}
-	unread := deliverystore.LeaveHeadsUnread(store.WithoutAttempt(ctx), pool, repos, numbers)
+	unread := deliverystore.LeaveHeadsUnreadApart(ctx, pool, repos, numbers)
 	var owed error
 	if len(a.mergeWindow) != 0 {
-		owed = deliverystore.OweLinkedReads(store.WithoutAttempt(ctx), pool, repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+		owed = deliverystore.OweLinkedReadsApart(ctx, pool, repos, numbers, a.mergeWindow, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 	}
 	return errors.Join(errors.Join(err, unread), owed)
 }

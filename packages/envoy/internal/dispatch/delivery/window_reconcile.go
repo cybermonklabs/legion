@@ -523,16 +523,12 @@ func (r *WindowReconcile) answerApprovalCheckAsks(ctx context.Context, repo stri
 func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowPassCost, cause string, repos ...string) error {
 	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	marked, err := deliverystore.MarkWindowApprovalsUnread(writeCtx, r.pool,
+	return deliverystore.MarkWindowApprovalsUnread(writeCtx, r.pool,
+		func(pull deliverydata.PullRequestKey) {
+			cost.leftUnread(pull.Repo, pull.Number, cause, mergewindow.UnreadReviews)
+		},
 		repos, windowNames(mergewindow.UnreadReviews), windowNames(), mergewindow.UnreadReviews,
 		windowCauses(cause, mergewindow.UnreadReviews), windowStoredCause(cause))
-	if err != nil {
-		return err
-	}
-	for _, pull := range marked {
-		cost.leftUnread(pull.Repo, pull.Number, cause, mergewindow.UnreadReviews)
-	}
-	return nil
 }
 
 // Pass reads each repository, then repairs stale mergeability with what time is left, within one

@@ -36,13 +36,21 @@ func SaveOwedEnvelope(ctx context.Context, db any, guid, subject, payload, kind,
 	return tag.RowsAffected() != 0, err
 }
 
-// ExpireOwedDeliveries removes and returns a bounded batch of expired envelopes.
-func ExpireOwedDeliveries(ctx context.Context, db any, cutoff time.Time, limit int) ([]deliverydata.ExpiredOwedDelivery, error) {
+// ExpireOwedDeliveries removes a bounded batch of expired envelopes and hands expired each one as it is
+// read, so a read that then fails still reports the envelopes it removed.
+func ExpireOwedDeliveries(ctx context.Context, db any, cutoff time.Time, limit int, expired func(deliverydata.ExpiredOwedDelivery)) error {
 	rows, err := store.RunOn(db).QueryStatement(ctx, expireOwedDeliveries, cutoff, limit)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return pgx.CollectRows(rows, pgx.RowToStructByPos[deliverydata.ExpiredOwedDelivery])
+	_, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
+		delivery, err := pgx.RowToStructByPos[deliverydata.ExpiredOwedDelivery](row)
+		if err == nil {
+			expired(delivery)
+		}
+		return struct{}{}, err
+	})
+	return err
 }
 
 // OwedDeliveries returns envelopes ready to replay and explicitly retained failures.

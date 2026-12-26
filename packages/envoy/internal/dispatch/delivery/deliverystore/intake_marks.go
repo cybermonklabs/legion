@@ -27,14 +27,15 @@ func RecordCIRecordWrite(ctx context.Context, db any, debt CheckDebt, repo strin
 	if maxAge > 0 {
 		expires = pgtype.Timestamptz{Time: created.Add(maxAge), Valid: true}
 	}
+	if !owe {
+		_, err := store.RunOn(db).ExecStatement(ctx, recordWatchExpiry, repo, number, sha, expires)
+		return err
+	}
 	return Do(ctx, db, func(tx pgx.Tx) error {
 		if _, err := recordWatchExpiry.Exec(ctx, tx, repo, number, sha, expires); err != nil {
 			return err
 		}
-		if owe {
-			return debt.RecordedPullRequest(ctx, tx, repo, number)
-		}
-		return nil
+		return debt.RecordedPullRequest(ctx, tx, repo, number)
 	})
 }
 

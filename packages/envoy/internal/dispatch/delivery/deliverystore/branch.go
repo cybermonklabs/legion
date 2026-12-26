@@ -78,7 +78,7 @@ func ReadCommitHolds(ctx context.Context, db any, repo, commit, merge string) (b
 
 // WriteCommitHolds records an immutable commit-containment answer in a detached transaction.
 func WriteCommitHolds(ctx context.Context, pool *store.Pool, repo, commit, merge string, holds bool, now time.Time) error {
-	return Do(store.WithoutAttempt(ctx), pool, func(tx pgx.Tx) error {
+	return doApart(ctx, pool, func(tx pgx.Tx) error {
 		_, err := writeCommitHoldsStatement.Exec(ctx, tx, repo, commit, merge, holds, now)
 		return err
 	})
@@ -86,13 +86,13 @@ func WriteCommitHolds(ctx context.Context, pool *store.Pool, repo, commit, merge
 
 // RecordCommitPullAnswered records discovery separately from the caller's write attempt.
 func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repo, sha string, notBefore, now time.Time, renamed bool, settledFor time.Duration) error {
-	if err := Do(store.WithoutAttempt(ctx), pool, func(tx pgx.Tx) error {
+	if err := doApart(ctx, pool, func(tx pgx.Tx) error {
 		_, err := recordCommitPullAnsweredStatement.Exec(ctx, tx, repo, sha, notBefore, renamed, now.Add(settledFor))
 		return err
 	}); err != nil {
 		return fmt.Errorf("record the answered read of %s at %s: %w", repo, sha, err)
 	}
-	if err := Do(store.WithoutAttempt(ctx), pool, func(tx pgx.Tx) error {
+	if err := doApart(ctx, pool, func(tx pgx.Tx) error {
 		_, err := sweepCommitPullAnswersStatement.Exec(ctx, tx, now)
 		return err
 	}); err != nil {

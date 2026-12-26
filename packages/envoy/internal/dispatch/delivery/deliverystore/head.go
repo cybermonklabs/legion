@@ -325,7 +325,7 @@ func scanHeadKey(row pgx.CollectableRow) (deliverydata.HeadRecord, error) {
 
 // StampHeadChecked stamps a refused discovery independently of the caller's write attempt.
 func StampHeadChecked(ctx context.Context, pool *store.Pool, repo string, number int, now time.Time, rule int) error {
-	return Do(store.WithoutAttempt(ctx), pool, func(tx pgx.Tx) error {
+	return doApart(ctx, pool, func(tx pgx.Tx) error {
 		_, err := stampHeadCheckedStatement.Exec(ctx, tx, repo, number, now, rule)
 		return err
 	})
@@ -333,16 +333,21 @@ func StampHeadChecked(ctx context.Context, pool *store.Pool, repo string, number
 
 // StampRefusedWindowHead also preserves a delayed unowned open-head read.
 func StampRefusedWindowHead(ctx context.Context, pool *store.Pool, repo string, number int, now time.Time, rule int, retry time.Duration, channel string) error {
-	return Do(store.WithoutAttempt(ctx), pool, func(tx pgx.Tx) error {
+	return doApart(ctx, pool, func(tx pgx.Tx) error {
 		_, err := stampRefusedWindowHeadStatement.Exec(ctx, tx, repo, number, now, rule, retry, channel)
 		return err
 	})
 }
 
-// LeaveHeadsUnread invalidates the attribution read of the named pull requests.
-func LeaveHeadsUnread(ctx context.Context, db any, repos []string, numbers []int64) error {
-	_, err := store.RunOn(db).ExecStatement(ctx, leaveHeadsUnreadStatement, repos, numbers)
+// LeaveHeadsUnread invalidates the attribution read of the named pull requests in the caller's transaction.
+func LeaveHeadsUnread(ctx context.Context, tx pgx.Tx, repos []string, numbers []int64) error {
+	_, err := leaveHeadsUnreadStatement.Exec(ctx, tx, repos, numbers)
 	return err
+}
+
+// LeaveHeadsUnreadApart invalidates it independently of the caller's write attempt.
+func LeaveHeadsUnreadApart(ctx context.Context, pool *store.Pool, repos []string, numbers []int64) error {
+	return doApart(ctx, pool, func(tx pgx.Tx) error { return LeaveHeadsUnread(ctx, tx, repos, numbers) })
 }
 
 // QueueLinkedReads owes the configured repositories' reads in the caller's write phase.
@@ -350,10 +355,15 @@ func QueueLinkedReads(batch *store.WriteBatch, repos []string, numbers []int64, 
 	linkedReadsOwedStatement.QueueWrite(batch, "owe the merge window the reads of the linked pull requests", repos, numbers, window, refresh, channel)
 }
 
-// OweLinkedReads owes reads in an existing transaction or an operation's own transaction.
-func OweLinkedReads(ctx context.Context, db any, repos []string, numbers []int64, window []string, refresh, channel string) error {
-	_, err := store.RunOn(db).ExecStatement(ctx, linkedReadsOwedStatement, repos, numbers, window, refresh, channel)
+// OweLinkedReads owes the reads in the caller's transaction.
+func OweLinkedReads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int64, window []string, refresh, channel string) error {
+	_, err := linkedReadsOwedStatement.Exec(ctx, tx, repos, numbers, window, refresh, channel)
 	return err
+}
+
+// OweLinkedReadsApart owes them independently of the caller's write attempt.
+func OweLinkedReadsApart(ctx context.Context, pool *store.Pool, repos []string, numbers []int64, window []string, refresh, channel string) error {
+	return doApart(ctx, pool, func(tx pgx.Tx) error { return OweLinkedReads(ctx, tx, repos, numbers, window, refresh, channel) })
 }
 
 // LeaveClosedHeadsUnread invalidates open heads named by branch deletion or merge evidence.

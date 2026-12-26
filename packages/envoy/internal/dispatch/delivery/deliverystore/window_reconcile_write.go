@@ -142,17 +142,25 @@ func AnswerWindowApprovalAsks(ctx context.Context, db any, args ...any) ([]int, 
 		return number, err
 	})
 }
-func MarkWindowApprovalsUnread(ctx context.Context, db any, args ...any) ([]deliverydata.PullRequestKey, error) {
+
+// MarkWindowApprovalsUnread hands marked each pull request as it is read, so a read that then fails
+// still reports the ones before it.
+func MarkWindowApprovalsUnread(ctx context.Context, db any, marked func(deliverydata.PullRequestKey), args ...any) error {
 	rows, err := store.RunOn(db).QueryStatement(ctx, windowApprovalsMarkUnread, args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.PullRequestKey, error) {
-		var p deliverydata.PullRequestKey
-		err := row.Scan(&p.Repo, &p.Number)
-		return p, err
+	_, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
+		var pull deliverydata.PullRequestKey
+		err := row.Scan(&pull.Repo, &pull.Number)
+		if err == nil {
+			marked(pull)
+		}
+		return struct{}{}, err
 	})
+	return err
 }
+
 func MarkWindowReviewsUnread(ctx context.Context, db any, args ...any) error {
 	_, err := store.RunOn(db).ExecStatement(ctx, windowReviewsMarkUnread, args...)
 	return err
