@@ -124,6 +124,7 @@ func enrollTestPasskey(t *testing.T, database *Store, passkeys *PgPasskeys, emai
 
 func TestPasskeyLinksReplaceOnlyTheEmailsUnusedLinks(t *testing.T) {
 	t.Parallel()
+	t.Fatal("planted: proves this database test runs rather than skips")
 	database := openTestStore(t)
 	passkeys := NewPgPasskeys(database.Pool)
 	const email = "person@example.com"
