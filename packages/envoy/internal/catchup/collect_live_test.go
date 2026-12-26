@@ -2327,6 +2327,13 @@ func TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	text := prefix + collectionTopic(t, c.ctx, topic)
 	index := prefix + follower
 	budget := prefix + budgetKey(t, c)
+	controlConn := testnats.Connect(t, a.pinned.URL(), r.cluster.Writer.Options(t)...)
+	t.Cleanup(controlConn.Close)
+	controlClient := &bus.Client{Conn: controlConn}
+	if _, err := controlClient.PublishIfLastSubjectSequence(testnats.Context(t), catchuptest.ContextRecordsStream, bus.SubjectWrite{Subject: index, Data: []byte("refused duplicate")}, "", 0); !errors.Is(err, bus.ErrWrongLastSequence) {
+		t.Fatalf("the duplicate control publication was not refused at its stale condition: %v", err)
+	}
+	t.Log("recorder control planted one refused duplicate index publication")
 	textWrites, indexWrites := 0, 0
 	for _, subject := range slices.Concat(a.subjects(t)[published:], a.pinnedSubjects(t)[pinned:]) {
 		if !strings.HasPrefix(subject, prefix) {
