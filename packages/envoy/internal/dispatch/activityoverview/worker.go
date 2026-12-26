@@ -34,7 +34,12 @@ func Run(ctx context.Context, tables *Tables, wake <-chan struct{}) {
 		MinGap: PassGap,
 		Pass: func(ctx context.Context) time.Time {
 			next := time.Now().Add(LivenessInterval)
-			pass.run(ctx)
+			if backlog := pass.run(ctx); backlog {
+				// The batch came back full, so more changed than one pass carries. The next pass
+				// is due at once rather than at the timed tick: the batch bounds the work of a
+				// pass, and it must not become a wait for the clock.
+				return time.Now()
+			}
 			return next
 		},
 	})
@@ -47,7 +52,7 @@ type pass struct {
 
 // run fills the rows once. A pass that fails leaves the rows of the pass before it and says why,
 // so the figures state their age instead of showing nothing, and the next wake tries again.
-func (p *pass) run(ctx context.Context) {
+func (p *pass) run(ctx context.Context) (backlog bool) {
 	passCtx, cancel := context.WithTimeout(ctx, PassTimeout)
 	defer cancel()
 	// The pass this worker read before it tried, which fences the failure write below: a mark
@@ -56,10 +61,10 @@ func (p *pass) run(ctx context.Context) {
 	if read != nil {
 		saw = Source{Missing: true}
 	}
-	changed, err := p.tables.fill(passCtx, time.Now().UTC())
+	changed, backlog, err := p.tables.fill(passCtx, time.Now().UTC())
 	switch {
 	case ctx.Err() != nil:
-		return
+		return false
 	case err != nil:
 		if !p.behind {
 			slog.Error(passFailedLine, "timeout", PassTimeout.String(), "error", err)
@@ -74,7 +79,8 @@ func (p *pass) run(ctx context.Context) {
 		}
 		p.behind = false
 		if changed > 0 {
-			slog.Info("dispatch: the Overview's issue rows changed", "rows", changed)
+			slog.Info("dispatch: the Overview's issue rows changed", "rows", changed, "backlog", backlog)
 		}
 	}
+	return backlog
 }

@@ -166,8 +166,14 @@ func (t *Tables) blockedIssues(ctx context.Context, selection Selection) (map[st
 	ctx, cancel := context.WithTimeout(ctx, passTimeout)
 	defer cancel()
 	all, sees := selection.sees()
-	rows, err := t.queryer().Query(ctx, `select issue_key from activity_overview_issue
-		where project_key = $1 and filed_at < $2 and blocked
+	rows, err := t.queryer().Query(ctx, `select issue_key from activity_overview_issue a
+		where project_key = $1 and filed_at < $2
+			-- read, not stored: a link changes without its issue changing (store.go's counts)
+			and exists (
+			select 1 from issue_links l join issues t on t.key = l.target_key
+			where l.issue_key = a.issue_key and l.kind = 'blocked_by'
+				and (t.status is null or t.status not in ('done', 'canceled', 'duplicate', 'rejected'))
+		)
 			-- the caller's access, inside the selection
 			and ($3::boolean or project_key = any($4::text[]))`,
 		selection.Project, selection.To, all, sees)

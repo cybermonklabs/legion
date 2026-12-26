@@ -46,7 +46,7 @@ func (s *ShouldMoveReader) read(ctx context.Context, selection Selection) (shoul
 	all, sees := selection.sees()
 	var oldest *time.Time
 	if err := s.Tables.queryer().QueryRow(ctx,
-		`select min(changed_at_source) from activity_overview_issue where project_key = $1
+		`select min(changed_at_source) from activity_overview_issue a where project_key = $1
 			-- the caller's access, inside the selection and before min() aggregates
 			and ($2::boolean or project_key = any($3::text[]))`,
 		selection.Project, all, sees).Scan(&oldest); err != nil {
@@ -63,8 +63,14 @@ func (s *ShouldMoveReader) read(ctx context.Context, selection Selection) (shoul
 	var card ShouldMove
 	err := s.Tables.queryer().QueryRow(ctx, `select
 			count(*) filter (where changed_at_source <= $3), count(*)
-		from activity_overview_issue
-		where project_key = $1 and filed_at < $2 and state = 'open' and not blocked and not claimed
+		from activity_overview_issue a
+		where project_key = $1 and filed_at < $2 and state = 'open' and not claimed
+			-- read, not stored: a link changes without its issue changing (store.go's counts)
+			and not exists (
+			select 1 from issue_links l join issues t on t.key = l.target_key
+			where l.issue_key = a.issue_key and l.kind = 'blocked_by'
+				and (t.status is null or t.status not in ('done', 'canceled', 'duplicate', 'rejected'))
+		)
 			and priority is not null and priority <= $4
 			-- the caller's access, inside the selection and before the two counts aggregate
 			and ($5::boolean or project_key = any($6::text[]))`,
