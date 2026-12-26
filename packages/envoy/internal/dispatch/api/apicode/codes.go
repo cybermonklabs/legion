@@ -159,17 +159,20 @@ var (
 	BrokerTokenRateLimited = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
 	// BrokerUnavailable means the broker supplied no token judgment. brokerTokenActor carries
 	// a broker-provided wait in Retry-After, rounded up to whole seconds; otherwise none.
-	BrokerUnavailable   = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
-	CheckAmbiguous      = both("CHECK_AMBIGUOUS", http.StatusConflict)
-	CheckContended      = both("CHECK_CONTENDED", http.StatusConflict)
-	CheckProvedByCI     = both("CHECK_PROVED_BY_CI", http.StatusConflict)
-	ClaimContended      = both("CLAIM_CONTENDED", http.StatusConflict)
-	CommentIDInput      = both("COMMENT_ID_INPUT", http.StatusBadRequest)
-	CommentNotFound     = both("COMMENT_NOT_FOUND", http.StatusNotFound)
-	ComponentsInput     = both("COMPONENTS_INPUT", http.StatusBadRequest)
-	DatabaseUnavailable = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
-	DecisionBlockInBody = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
-	DecisionChanged     = both("DECISION_CHANGED", http.StatusConflict)
+	BrokerUnavailable           = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
+	CheckAmbiguous              = both("CHECK_AMBIGUOUS", http.StatusConflict)
+	CheckContended              = both("CHECK_CONTENDED", http.StatusConflict)
+	CarrySourceHasNoPass        = both("CARRY_SOURCE_HAS_NO_PASS", http.StatusConflict)
+	CarrySourceNotInPullRequest = both("CARRY_SOURCE_NOT_IN_PULL_REQUEST", http.StatusConflict)
+	CheckCannotBeCarried        = both("CHECK_CANNOT_BE_CARRIED", http.StatusConflict)
+	CheckProvedByCI             = both("CHECK_PROVED_BY_CI", http.StatusConflict)
+	ClaimContended              = both("CLAIM_CONTENDED", http.StatusConflict)
+	CommentIDInput              = both("COMMENT_ID_INPUT", http.StatusBadRequest)
+	CommentNotFound             = both("COMMENT_NOT_FOUND", http.StatusNotFound)
+	ComponentsInput             = both("COMPONENTS_INPUT", http.StatusBadRequest)
+	DatabaseUnavailable         = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
+	DecisionBlockInBody         = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
+	DecisionChanged             = both("DECISION_CHANGED", http.StatusConflict)
 	// DecisionsAreNodes refuses an upload or a create of a decisions document on an issue, and a
 	// write of new text to an issue's decisions document once it is retired (api's
 	// decisionsAreNodes): a decision is a `decision` block of the spec. It stays for good.
@@ -403,6 +406,14 @@ var (
 	IssueChanged   = both("ISSUE_CHANGED", http.StatusConflict)
 	IssueClaimed   = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed    = both("ISSUE_CLOSED", http.StatusConflict)
+	// IssueChecksNotPassing refuses a close while a merged issue has a check that does not pass.
+	IssueChecksNotPassing = both("ISSUE_CHECKS_NOT_PASSING", http.StatusConflict)
+	// IssueChecksUnreadable asks the client to retry when failed reads are the only reason to refuse the close.
+	IssueChecksUnreadable = both("ISSUE_CHECKS_UNREADABLE", http.StatusServiceUnavailable)
+	// IssueChecksChanged asks for a retry when the stored inputs to the close keep changing.
+	IssueChecksChanged = both("ISSUE_CHECKS_CHANGED", http.StatusServiceUnavailable)
+	// IssueCloseBasisChanged asks the caller to save a change of comparison basis separately.
+	IssueCloseBasisChanged = both("ISSUE_CLOSE_BASIS_CHANGED", http.StatusConflict)
 	// IssueNotFound also answers a caller that cannot see an issue, as AskNotFound (NotFound under
 	// /api/v1) and ThreadNotFound answer one that cannot see an ask: the status, body and headers
 	// of a row that does not exist, with nothing written (withinSeenTarget in api's
@@ -439,6 +450,7 @@ var (
 	// (storedAnswer).
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
+	KeyNotReceiving          = both("KEY_NOT_RECEIVING", http.StatusNotFound)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
 	LegionLabelNotPermitted  = both("LEGION_LABEL_NOT_PERMITTED", http.StatusForbidden)
 	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
@@ -499,11 +511,14 @@ var (
 	// browser: a confirmed box sign-in's token on any route whose declaration carries
 	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
 	// decides a credential request or mints or changes a personal token).
-	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
-	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
-	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
-	PausePointInput       = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
-	PlanApprovedByReview  = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
+	BrowserSignInRequired    = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
+	PushOff                  = both("PUSH_OFF", http.StatusNotFound)
+	PushEndpointRefused      = both("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest)
+	PushSubscriptionNotFound = both("PUSH_SUBSCRIPTION_NOT_FOUND", http.StatusNotFound)
+	PauseArmed               = both("PAUSE_ARMED", http.StatusConflict)
+	PauseNotArmed            = both("PAUSE_NOT_ARMED", http.StatusNotFound)
+	PausePointInput          = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
+	PlanApprovedByReview     = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
 	// PodViewUnavailable refuses a configured pod view that cannot read its bindings or series.
 	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable)
 	PossibleDuplicate  = both("POSSIBLE_DUPLICATE", http.StatusConflict)
@@ -574,6 +589,7 @@ var (
 	ReplyForbidden        = both("REPLY_FORBIDDEN", http.StatusForbidden)
 	RequestBodyUnreadable = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest)
 	RequestTooLarge       = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge)
+	TreeNodeTooLarge      = v2Only("TREE_NODE_TOO_LARGE", http.StatusRequestEntityTooLarge)
 	// RestoreNotAvailable refuses every restore of a document, of a deleted one and of a live one
 	// alike, with nothing written, while the restore is withheld: a page of the release before the
 	// delete mark still holding edits typed before a delete would send them into the restored
@@ -860,6 +876,8 @@ var (
 	// AccessAccountRequired refuses an access answer to a caller that is no verified service
 	// account DISPATCH_ACCESS_ACCOUNTS names.
 	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden)
+	PrivacyStoreRequired  = both("PRIVACY_STORE_REQUIRED", http.StatusForbidden)
+	PrivacyRevisionStale  = both("PRIVACY_REVISION_STALE", http.StatusConflict)
 	// TokenProjectsInput refuses a personal token's list of projects: more than the most a token
 	// lists, a project the minting credential does not see or no project holds, or a list on a
 	// read-only token.
@@ -988,7 +1006,9 @@ var (
 	// PositionInvalid refuses a log's after beyond its last written position, or an after or
 	// before that does not match the format of the log's position field. /api/v2 alone uses
 	// this code and the message names the parameter and position field.
-	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	PositionInvalid           = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	ParentApprovalNeedsPerson = v2Only("PARENT_APPROVAL_NEEDS_PERSON", http.StatusConflict)
+	ParentApproverRequired    = v2Only("PARENT_APPROVER_REQUIRED", http.StatusForbidden)
 	// PreconditionRequired is a write that takes effect only over the state its caller read, and
 	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
 	// with `*` (the api package's ifMatchMissingRefusal).
@@ -1015,6 +1035,8 @@ var (
 	GoingRunNotEnded         = v2Only("GOING_RUN_NOT_ENDED", http.StatusConflict)
 	GoingRunNotFound         = v2Only("GOING_RUN_NOT_FOUND", http.StatusNotFound)
 	GoingPlanNotFound        = v2Only("GOING_PLAN_NOT_FOUND", http.StatusNotFound)
+	GoingPlanChanged         = v2Only("GOING_PLAN_CHANGED", http.StatusConflict)
+	GoingPlanReviewInput     = v2Only("GOING_PLAN_REVIEW_INPUT", http.StatusBadRequest)
 	GoingRunNotLatest        = v2Only("GOING_RUN_NOT_LATEST", http.StatusConflict)
 	GoingRunQueueFull        = v2Only("GOING_RUN_QUEUE_FULL", http.StatusTooManyRequests)
 	GoingRunReadersFull      = v2Only("GOING_RUN_READERS_FULL", http.StatusTooManyRequests)

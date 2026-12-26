@@ -20,8 +20,10 @@ type connWatch struct {
 }
 
 func (c *Client) watchConnection() connWatch {
-	changed := c.ConnectionChanged()
-	conn := c.Connection()
+	return c.watchConnectionOn(c.ConnectionChanged(), c.Connection())
+}
+
+func (c *Client) watchConnectionOn(changed <-chan struct{}, conn *nats.Conn) connWatch {
 	if conn == nil {
 		return connWatch{client: c, changed: changed}
 	}
@@ -30,8 +32,35 @@ func (c *Client) watchConnection() connWatch {
 	return watch
 }
 
-func (c *Client) watchConnectionWithin(ctx context.Context) (connWatch, bool) {
-	return readWithin(ctx, c.watchConnection)
+func (c *Client) watchConnectionWithin(ctx context.Context) (connWatch, error) {
+	if !c.lockHeld(ctx) {
+		watch, read := readWithin(ctx, c.watchConnection)
+		if !read {
+			return connWatch{}, reconnectWaitEnded(ctx)
+		}
+		return watch, nil
+	}
+	changed, conn := c.ConnectionChanged(), c.Connection()
+	watch, read := readHeldWithin(ctx, true, conn, func() connWatch { return c.watchConnectionOn(changed, conn) })
+	if !read {
+		return connWatch{}, c.unreadBeforeSend(ctx, conn)
+	}
+	return watch, nil
+}
+
+func reportsConnected(conn *nats.Conn) bool {
+	life := followed(conn)
+	return life != nil && life.reportsUp()
+}
+
+func (c *Client) unreadBeforeSend(ctx context.Context, conn *nats.Conn) error {
+	if err := ctx.Err(); err != nil {
+		if c.lockHeld(ctx) && reportsConnected(conn) {
+			return err
+		}
+		return reconnectWaitEnded(ctx)
+	}
+	return c.lostOrClosed(nil, true)
 }
 
 func (w *connWatch) lost() bool {
@@ -192,7 +221,7 @@ func RequestUnsent(err error) bool {
 }
 
 func (c *Client) connForRequest(ctx context.Context) error {
-	if (c.lossAtOnce || LockHeld(ctx)) && !c.stopped() {
+	if c.lockHeld(ctx) && !c.stopped() {
 		c.mu.Lock()
 		conn, awaiting := c.Conn, c.awaitingConnection
 		c.mu.Unlock()
@@ -204,6 +233,38 @@ func (c *Client) connForRequest(ctx context.Context) error {
 		}
 	}
 	return c.ensureConnWithContext(ctx)
+}
+
+func (c *Client) lockHeld(ctx context.Context) bool {
+	return (c != nil && c.lossAtOnce) || LockHeld(ctx)
+}
+
+func readHeldWithin[T any](ctx context.Context, held bool, conn *nats.Conn, read func() T) (value T, answered bool) {
+	if !held {
+		return readWithin(ctx, read)
+	}
+	answer := make(chan T, 1)
+	go func() { answer <- read() }()
+	budget := time.NewTimer(ConnLockWait)
+	defer budget.Stop()
+	for {
+		select {
+		case value = <-answer:
+			return value, true
+		case <-ctx.Done():
+			return value, false
+		case <-budget.C:
+			select {
+			case value = <-answer:
+				return value, true
+			default:
+			}
+			if !reportsConnected(conn) {
+				return value, false
+			}
+			budget.Reset(ConnLockWait)
+		}
+	}
 }
 
 type lockHeldKey struct{}
@@ -310,7 +371,7 @@ func sentNothingWhileDown(ctx context.Context, err error) bool {
 }
 
 func (c *Client) unsentAtLoss(ctx context.Context, conn *nats.Conn, subject string) error {
-	if closed, read := readWithin(ctx, conn.IsClosed); read && closed {
+	if closed, read := readHeldWithin(ctx, c.lockHeld(ctx), conn, conn.IsClosed); read && closed {
 		return fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, true))
 	}
 	return Reconnecting(nats.ErrConnectionReconnecting)

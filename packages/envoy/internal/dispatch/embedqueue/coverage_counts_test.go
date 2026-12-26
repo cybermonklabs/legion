@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1444,9 +1444,6 @@ var countsHolds = []struct{ group, kind string }{
 	{"a not-indexed group", "component"},
 }
 
-// countsBaseWrite is the head of the statement each of the fold (foldDeltas), the recount and the
-// fill (recountStatement) writes the base rows with, the statement that queues behind a hold on a
-// base row.
 const countsBaseWrite = "insert into search_coverage_counts (kind, model, matched, dead, items)"
 
 // requireCountsBesideLiveWrites holds R7f for one of the three statements that write the base
@@ -1458,10 +1455,7 @@ const countsBaseWrite = "insert into search_coverage_counts (kind, model, matche
 // (countsHolds), which a third transaction holds - locked for update, or for the fill, which finds
 // no base row, inserted and not committed - and which no writer's commit needs, since a write
 // inserts delta rows and never touches the base. The second writer commits while the statement
-// waits, then the hold ends. After the next fold, the counts equal main's statement's. run runs on
-// a pool of its own, whose tracer names the backend running its write of the base (countsBaseWrite)
-// while it runs (storetest.RunningStatements), so the wait is for run's own statement to queue
-// behind the hold.
+// waits, then the hold ends. After the next fold, the counts equal main's statement's.
 func requireCountsBesideLiveWrites(t *testing.T, fill bool, run func(CountsDeps, context.Context) error) {
 	t.Helper()
 	for _, held := range countsHolds {
@@ -1593,9 +1587,7 @@ const countsLockWaits = `
 // waits for the lock, and pg_locks names the first's backend as what it waits on. Once the hold
 // ends both end, the counts equal main's statement's, and pg_locks holds the counts lock for no
 // session, the two pooled connections that ran them still open: the lock ended with each
-// transaction. The first runs on a pool of its own, whose tracer names the backend running its
-// write of the base (countsBaseWrite) while it runs (storetest.RunningStatements): the wait is for
-// that backend to queue behind the hold, and it is the backend the second must wait on.
+// transaction.
 func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 	t.Parallel()
 	ops := map[string]func(CountsDeps, context.Context) error{"fold": CountsDeps.fold, "recount": CountsDeps.recount}
@@ -1803,11 +1795,7 @@ func TestTheFillBacksOffExponentiallyWithFullJitter(t *testing.T) {
 // its own bound, T (coverageRecountTimeout) on the loop's clock, in the middle of its first
 // statement: the test holds search_coverage_issues, which that statement (staleIssueKeys) reads
 // and no fold does, and once the statement waits on the hold it moves the loop's clock to the
-// recount's deadline. It ends the hold after the eighth failure. The statement the wait watches is
-// the one each recount runs now, named on the loop's pool by the backend running it
-// (storetest.RunningStatements): an earlier recount's find has returned its error to the loop by
-// the time the next recount starts, so its backend, which may wait on the hold yet, never stands
-// for the next one's.
+// recount's deadline. It ends the hold after the eighth failure.
 func TestAFailedRecountBacksOffAsTheFillDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

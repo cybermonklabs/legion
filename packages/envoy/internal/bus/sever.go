@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 	"weak"
 
@@ -128,9 +129,24 @@ type severableConn struct {
 	net.Conn
 	socket net.Conn
 
+	// first is read only by Read, which nats.go calls from one goroutine at a time; info is
+	// written once, from first, and read by a HubGate.
+	first firstLine
+	info  atomic.Pointer[serverINFO]
+
 	mu          sync.Mutex
 	writeFailed bool
 	marked      bool
+}
+
+func (c *severableConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if !c.first.done && n > 0 {
+		if info := c.first.add(b[:n]); info != nil {
+			c.info.Store(info)
+		}
+	}
+	return n, err
 }
 
 func (c *severableConn) Write(b []byte) (int, error) {

@@ -200,7 +200,7 @@ if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
     fi
     model_env+=("$name=$value")
   done
-elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
+elif [[ -n "${FAKE_MODEL_PORT:-}" && "${DISPATCH_E2E_MODELS:-}" != real ]]; then
   model_env=(
     DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
     DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
@@ -209,6 +209,35 @@ elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
     DISPATCH_TEST_DEFINE_BOUND="${DISPATCH_TEST_DEFINE_BOUND:-150s}"
   )
 fi
+
+case "${DISPATCH_E2E_MODELS:-}" in
+  "") ;;
+  fake)
+    : "${FAKE_MODEL_PORT:?fake command bar needs the stand-in model}"
+    model_env+=(
+      DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
+      DISPATCH_COMMAND_BAR_MODEL_KIND=anthropic
+      DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT=stand-in-command-bar
+      DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE=1000000
+    )
+    ;;
+  real)
+    : "${DISPATCH_COMMAND_BAR_MODEL_KIND:?real command bar needs a model kind}"
+    : "${DISPATCH_COMMAND_BAR_MODEL_ENDPOINT:?real command bar needs a model endpoint}"
+    : "${DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT:?real command bar needs a model deployment}"
+    : "${DISPATCH_COMMAND_BAR_MODEL_KEY_FILE:?real command bar needs a model key file}"
+    : "${DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE:?real command bar needs a token quota}"
+    mapfile -t model_names < <(compgen -e DISPATCH_COMMAND_BAR_MODEL_)
+    for name in "${model_names[@]}"; do
+      value="${!name}"
+      if [ "$name" = DISPATCH_COMMAND_BAR_MODEL_KEY_FILE ] && [[ "$value" != /* ]]; then
+        value="$PWD/$value"
+      fi
+      model_env+=("$name=$value")
+    done
+    ;;
+  *) printf 'DISPATCH_E2E_MODELS must be fake, real, or unset\n' >&2; exit 2 ;;
+esac
 
 server_variable=DISPATCH_E2E_SERVER_BIN
 server_bin="${DISPATCH_E2E_SERVER_BIN:-}"
@@ -299,6 +328,9 @@ else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi
 
+push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
+push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
+
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -333,6 +365,10 @@ fi
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
 [ "${#github_link_secret_env[@]}" -eq 0 ] || export "${github_link_secret_env[@]}"
+if [ -n "$push_key" ]; then
+  export DISPATCH_PUSH_VAPID_KEY="$push_key"
+  export DISPATCH_PUSH_ENDPOINT_ORIGINS="$push_origins"
+fi
 if [ -n "$rum_application_id" ]; then
   export DISPATCH_RUM_APPLICATION_ID="$rum_application_id"
   export DISPATCH_RUM_CLIENT_TOKEN="$rum_client_token"

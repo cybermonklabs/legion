@@ -100,7 +100,6 @@ func coverageOptions(options dispatchOptions) dispatchOptions {
 	return options
 }
 
-// A retry after a timeout is still the same recount, so either attempt's backend identifies it.
 func requireHeld(t *testing.T, database *store.Store, hold pgx.Tx, what string) {
 	t.Helper()
 	statement := embedqueue.RecountStatementOf("component")

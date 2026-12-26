@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -23,8 +23,12 @@ import (
 type logBuffer = logtest.Buffer
 
 func routeLines(logged *logBuffer, route string) []string {
+	return routeLinesIn(logged.String(), route)
+}
+
+func routeLinesIn(written, route string) []string {
 	var lines []string
-	for _, line := range strings.Split(logged.String(), "\n") {
+	for _, line := range strings.Split(written, "\n") {
 		if strings.Contains(line, `msg="`+accesslog.Message+`"`) && strings.Contains(line, " route="+route+" ") {
 			lines = append(lines, line)
 		}

@@ -1,7 +1,7 @@
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_GROUPS")
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
@@ -56,6 +56,12 @@ _INBOX_SEND_TESTS = [
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
 filegroup(
+    name = "design_lint_sources",
+    srcs = glob(["web/src/**"]),
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "web_unit_closure_srcs",
     testonly = True,
     srcs = glob(
@@ -105,6 +111,10 @@ web_test_shards(
         _WEB_TEST_PATTERNS,
         exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
     ),
+    small = [
+        "web/src/components/list",
+        "web/src/features/push",
+    ],
 )
 
 test_suite(
@@ -122,7 +132,7 @@ web_test_shard(
     srcs = [":web_unit_closure_srcs"],
     bun_args = [
         "--timeout",
-        "410000",
+        "60000",
     ],
     files = [_SIGN_OUT_TEST],
 )
@@ -140,19 +150,39 @@ bun_test(
     script = "test:harness",
 )
 
+_STUB_ENGINE_TESTS = [
+    "e2e/stub-engine-tools.test.ts",
+    "e2e/stub-engines.test.ts",
+]
+
+bun_test(
+    name = "stub_engines_test",
+    size = "small",
+    srcs = _STUB_ENGINE_TESTS,
+    bun_args = _STUB_ENGINE_TESTS,
+    data = _LANE_DATA + [
+        "//packages/contracts:dist",
+        "//packages/contracts:reads_dispatch_harness",
+    ],
+    overlay = API_GENERATED,
+    script = "test:harness",
+    tools = ["node"],
+)
+
 bun_test(
     name = "release_smoke_test",
-    size = "medium",
+    size = "small",
     srcs = ["e2e/release-smoke.test.ts"],
     bun_args = ["e2e/release-smoke.test.ts"],
     data = [
         "e2e/acceptance/release-smoke.sh",
         "e2e/acceptance/with-harness.sh",
-        "//.github/scripts:reads_dispatch_harness",
+        "//:.github/scripts/repo-paths.sh",
         "//packages/envoy/scripts:reads_dispatch",
         "//packages/test-fixtures:srcs",
     ],
     script = "test:harness",
+    tools = ["tar"],
 )
 
 bun_test(
@@ -244,14 +274,15 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "--bun",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "-p",
         "web/tsconfig.scripts.json",
         "--noEmit",
     ],
     data = _TYPECHECK_WEB_DATA + [":typecheck_declarations"],
     overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -373,11 +404,69 @@ bun_build(
 )
 
 filegroup(
-    name = "build_inputs",
-    srcs = _BUILD_DATA,
-    visibility = [
-        "//docs/site:__pkg__",
-    ],
+    name = "docs_screenshot_inputs",
+    srcs = [
+        "e2e/agents.ts",
+        "e2e/api.ts",
+        "e2e/build-retirement.ts",
+        "e2e/configurations.ts",
+        "e2e/delivery-seed.ts",
+        "e2e/expect-timeout.ts",
+        "e2e/fake-broker.ts",
+        "e2e/fake-broker-account-token",
+        "e2e/fake-broker-exchange.ts",
+        "e2e/fake-broker-helpers.ts",
+        "e2e/fake-broker-launcher.ts",
+        "e2e/fake-broker-pane.ts",
+        "e2e/fake-broker-token.ts",
+        "e2e/fake-embedder-helpers.ts",
+        "e2e/fake-envoy.ts",
+        "e2e/fake-envoy-publish.ts",
+        "e2e/fake-github.ts",
+        "e2e/fake-github-helpers.ts",
+        "e2e/fake-github-oauth.ts",
+        "e2e/fake-listener-account-token",
+        "e2e/fake-model.ts",
+        "e2e/fake-model-helpers.ts",
+        "e2e/filters.ts",
+        "e2e/harness-broker.ts",
+        "e2e/harness-embedder.ts",
+        "e2e/harness-github-events.ts",
+        "e2e/harness-listeners.ts",
+        "e2e/harness-ports.ts",
+        "e2e/harness-processes.ts",
+        "e2e/harness-real-broker.ts",
+        "e2e/harness-reaper.ts",
+        "e2e/harness-signin.ts",
+        "e2e/harness-start.ts",
+        "e2e/http-relay.ts",
+        "e2e/keyed-writes.ts",
+        "e2e/local-instance-support.ts",
+        "e2e/loopback-listener.ts",
+        "e2e/measure.ts",
+        "e2e/migration-tables.ts",
+        "e2e/one-pixel-png.ts",
+        "e2e/pg-url.ts",
+        "e2e/plain-http-origin.ts",
+        "e2e/plain-http-proxy.ts",
+        "e2e/playwright-argv.ts",
+        "e2e/process-control.ts",
+        "e2e/psql.ts",
+        "e2e/reset.ts",
+        "e2e/run-server.sh",
+        "e2e/seed.ts",
+        "e2e/session-ids.ts",
+        "e2e/settled.ts",
+        "e2e/testdata/github-provider/graphql/private-not-visible-to-token.live.json",
+        "e2e/testdata/github-provider/graphql/public-text-at-branch.live.json",
+        "e2e/tools/dispatch-browser-built-inputs.sh",
+        "e2e/verified-identity.ts",
+        "e2e/workspace.ts",
+        "web/src/api/paths.ts",
+        "web/src/components/control-names.ts",
+        "web/src/lib/issue-key.ts",
+    ] + E2E_READS["e2e/harness-reaper.ts"] + E2E_READS["e2e/verified-identity.ts"] + glob(["e2e/testdata/github-provider/oauth/*.json"]),
+    visibility = ["//docs/site:__pkg__"],
 )
 
 _E2E_UNREAD = [
@@ -488,8 +577,8 @@ filegroup(
         ":e2e_data",
         ":e2e_shared_inputs",
         ":web_dist",
-        "//.github/scripts:dispatch-browser-built-inputs.sh",
         "//:go_work",
+        "//packages/dispatch:e2e/tools/dispatch-browser-built-inputs.sh",
         "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -500,7 +589,7 @@ filegroup(
 )
 
 _BUILT_OPTIONS = [
-    "../../.github/scripts/dispatch-browser-built-inputs.sh",
+    "e2e/tools/dispatch-browser-built-inputs.sh",
     "--web-dist",
     "$(rlocationpath :web_dist)",
     "--binaries",
@@ -511,17 +600,11 @@ _BUILT = _BUILT_OPTIONS + ["--"]
 
 _BUILT_DATA = [
     ":web_dist",
-    "//.github/scripts:dispatch-browser-built-inputs.sh",
+    "//packages/dispatch:e2e/tools/dispatch-browser-built-inputs.sh",
     "//packages/envoy:dispatch_e2e_binaries",
 ]
 
 _VERIFIED_GITHUB_BUILT_DATA = _BUILT_DATA + ["//packages/envoy:dispatch_e2e_verified_github_binaries"]
-
-_RUN_IDENTITY = "../../.github/scripts/dispatch-browser-run-identity.sh"
-
-_RUN_IDENTITY_DATA = "//.github/scripts:dispatch-browser-run-identity.sh"
-
-_CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 
 _HOST_BROWSER_BEFORE = "cd packages/dispatch && bun run build:contracts\n"
 
@@ -533,9 +616,14 @@ _HOST_BROWSER_TOOLS = [
 
 _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
 
+_STUB_ENGINE_SPEC = "e2e/stub-engines.stub.e2e.ts"
+
 _ALL_BROWSER_SPECS = glob(
     ["e2e/**/*.e2e.ts"],
-    exclude = E2E_CLOCK_SPECS + E2E_OTHER_STEP_SPECS + ["e2e/**/*.multiprocess.e2e.ts"],
+    exclude = E2E_CLOCK_SPECS + E2E_OTHER_STEP_SPECS + [
+        _STUB_ENGINE_SPEC,
+        "e2e/**/*.multiprocess.e2e.ts",
+    ],
 )
 
 _STUB_BROWSER_SPECS = [
@@ -666,17 +754,14 @@ filegroup(
     name = "e2e_group_command",
     testonly = True,
     srcs = [
-        _RUN_IDENTITY_DATA,
         "e2e/run-browser-shard.sh",
         "e2e/tools/module-timing-preload.cjs",
         ":e2e_data",
-        "//:dispatch_browser_runtime_inputs",
-        "//.github/scripts:dispatch-browser-samples.sh",
-        "//.github/scripts:dispatch-browser-shard-by-name.sh",
-        "//.github/scripts:dispatch-browser-shard-record.sh",
-        "//.github/scripts:dispatch-browser-shard-suite.sh",
         "//packages/contracts:dispatch_openapi_document",
         "//packages/contracts:dist",
+        "//packages/dispatch:e2e/tools/dispatch-browser-samples.sh",
+        "//packages/dispatch:e2e/tools/dispatch-browser-shard-record.sh",
+        "//packages/dispatch:e2e/tools/dispatch-browser-shard-suite.sh",
         "//scripts/e2e/lib:process-tree.sh",
     ],
 )
@@ -685,7 +770,7 @@ _REAL_BROWSER_DATA = [
     "e2e/fake-broker-account-token",
     "e2e/fake-listener-account-token",
     "e2e/run-server.sh",
-    "//.github/scripts:dispatch-browser-wait-for-store.sh",
+    "//packages/dispatch:e2e/tools/dispatch-browser-wait-for-store.sh",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
     "//packages/envoy/internal/tests3:one-collection.sh",
     "//scripts/e2e/lib:held-port.py",
@@ -698,10 +783,9 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         name = "e2e_full_shard_%d" % group["number"],
         size = "medium",
         command = [
-            _RUN_IDENTITY,
             "e2e/run-browser-shard.sh",
         ] + (_BUILT if group["mode"] == "real" else []) + [
-            "../../.github/scripts/dispatch-browser-shard-suite.sh",
+            "e2e/tools/dispatch-browser-shard-suite.sh",
             "--target",
             str(group["number"]),
             group["mode"],
@@ -734,12 +818,11 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
         } if group["mode"] == "real" else {}),
-        env_inherit = _CI_IDENTITY + [
+        env_inherit = [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
             "DISPATCH_E2E_PG_CONNECTIONS",
             "LANG",
             "LC_ALL",
-            "PLAYWRIGHT_BROWSERS_PATH",
         ],
         overlay = ":e2e_%s_closure" % group["id"],
         tags = [
@@ -748,8 +831,14 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             "e2e-lane:full",
             "e2e-shard:%d" % group["number"],
             "exclusive-if-local",
+            "x86_64",
         ],
-        tools = ["node"] + (["postgresql"] if group["mode"] == "real" else []),
+        tools = ["node"] + ([
+            "playwright_all",
+            "postgresql_server",
+            "weed",
+            "wget",
+        ] if group["mode"] == "real" else ["playwright_chromium"]),
     )
     for group in _BROWSER_GROUPS_RUN
 ]
@@ -774,8 +863,82 @@ test_suite(
     )
 ]
 
+_STUB_ENGINE_SPECS = {
+    "stub-firefox": [_STUB_ENGINE_SPEC],
+    "stub-webkit": [_STUB_ENGINE_SPEC],
+    "stub-webkit-iphone": [
+        _STUB_ENGINE_SPEC,
+        "e2e/nav.stub.e2e.ts",
+    ],
+}
+
+[
+    e2e_import_closure(
+        name = project.replace("-", "_") + "_closure",
+        testonly = True,
+        srcs = [":e2e_closure_srcs"],
+        reads = {path: modules for path, modules in _E2E_READERS.items() if path != "e2e/shard-weights.json"},
+        specs = specs,
+        stack = "stub",
+    )
+    for project, specs in _STUB_ENGINE_SPECS.items()
+]
+
+filegroup(
+    name = "e2e_stub_command",
+    testonly = True,
+    srcs = [
+        "e2e/run-browser-shard.sh",
+        "e2e/stub-browser-run.sh",
+        ":e2e_data",
+        "//packages/contracts:dispatch_openapi_document",
+        "//packages/contracts:dist",
+    ],
+)
+
+[
+    bun_script_test(
+        name = "e2e_" + project.replace("-", "_"),
+        size = "small",
+        command = [
+            "e2e/run-browser-shard.sh",
+            "bash",
+            "e2e/stub-browser-run.sh",
+            "$(rlocationpath :web_dist)",
+            project,
+        ] + specs,
+        data = [
+            ":e2e_stub_command",
+            ":web_dist",
+        ] + specs + glob([
+            "e2e/__recordings__/%s/%s/**" % (
+                project,
+                spec[4:-len(".stub.e2e.ts")],
+            )
+            for spec in specs
+        ]),
+        directory = "packages/dispatch",
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+        },
+        overlay = ":" + project.replace("-", "_") + "_closure",
+        tags = [
+            "browser",
+            "e2e-project:" + project,
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = [
+            "node",
+            "playwright_firefox" if project == "stub-firefox" else "playwright_webkit",
+        ],
+    )
+    for project, specs in _STUB_ENGINE_SPECS.items()
+]
+
 _SEALED_BROWSER_DATA = _BUILT_DATA + [
-    _RUN_IDENTITY_DATA,
     ":e2e_harness_data",
     "e2e/name-files.hosts",
     "e2e/name-files.resolv.conf",
@@ -783,7 +946,7 @@ _SEALED_BROWSER_DATA = _BUILT_DATA + [
     "e2e/sealed-browser-run.sh",
 ]
 
-_SEALED_BROWSER_ENV = _CI_IDENTITY + [
+_SEALED_BROWSER_ENV = [
     "LANG",
     "LC_ALL",
 ]
@@ -793,8 +956,7 @@ bun_script_test(
     timeout = "long",
     before = _HOST_BROWSER_BEFORE,
     command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
         "$(rlocationpath :web_dist)",
         "--binaries",
@@ -811,6 +973,7 @@ bun_script_test(
         "cpu:16",
         "e2e-project:chromium-alone",
         "exclusive-if-local",
+        "requires-userns",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -821,8 +984,7 @@ bun_script_test(
     size = "small",
     before = _HOST_BROWSER_BEFORE,
     command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
         "$(rlocationpath :web_dist)",
         "--binaries",
@@ -839,6 +1001,7 @@ bun_script_test(
         "cpu:16",
         "e2e-project:chromium-bus",
         "exclusive-if-local",
+        "requires-userns",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
@@ -849,8 +1012,7 @@ bun_script_test(
     timeout = "moderate",
     before = _HOST_BROWSER_BEFORE,
     command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
         "$(rlocationpath :web_dist)",
         "--binaries",
@@ -859,18 +1021,21 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "firefox-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + ["//:dispatch_browser_runtime_inputs"],
+    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
-    env_inherit = _SEALED_BROWSER_ENV + ["PLAYWRIGHT_BROWSERS_PATH"],
+    env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
         "browser",
         "cpu:16",
         "e2e-project:firefox-alone",
         "exclusive-if-local",
+        "requires-userns",
+        "x86_64",
     ],
     tools = [
         "node",
+        "playwright_firefox",
         "postgresql_server",
     ],
 )
@@ -880,8 +1045,7 @@ bun_script_test(
     timeout = "moderate",
     before = _HOST_BROWSER_BEFORE,
     command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
         "$(rlocationpath :web_dist)",
         "--binaries",
@@ -890,18 +1054,21 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "webkit-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + ["//:dispatch_browser_runtime_inputs"],
+    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
-    env_inherit = _SEALED_BROWSER_ENV + ["PLAYWRIGHT_BROWSERS_PATH"],
+    env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
         "browser",
         "cpu:16",
         "e2e-project:webkit-alone",
         "exclusive-if-local",
+        "requires-userns",
+        "x86_64",
     ],
     tools = [
         "node",
+        "playwright_webkit",
         "postgresql_server",
     ],
 )
@@ -911,8 +1078,7 @@ bun_script_test(
     timeout = "eternal",
     before = _HOST_BROWSER_BEFORE,
     command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
         "$(rlocationpath :web_dist)",
         "--binaries",
@@ -921,16 +1087,12 @@ bun_script_test(
         "e2e/multiprocess-witness-run.sh",
     ],
     data = _BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
         "e2e/concurrent-witness.multiprocess.e2e.ts",
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
     env = _WITNESS_SERVER_ENV,
-    env_inherit = _CI_IDENTITY + [
-        "LANG",
-        "LC_ALL",
-    ],
+    env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
         "cpu:16",
@@ -945,8 +1107,7 @@ bun_script_test(
     size = "small",
     before = _HOST_BROWSER_BEFORE,
     command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
         "$(rlocationpath :web_dist)",
         "--binaries",
@@ -962,18 +1123,18 @@ bun_script_test(
     tags = [
         "cpu:16",
         "exclusive-if-local",
+        "requires-userns",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
 )
 
 _MULTIPROCESS_DATA = _BUILT_DATA + [
-    _RUN_IDENTITY_DATA,
     ":e2e_harness_data",
     "//packages/contracts:dist",
 ]
 
-_MULTIPROCESS_RUNFILES = {
+_BUILT_RUNFILES = {
     "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
@@ -994,6 +1155,34 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
         "e2e/two-builds.multiprocess.e2e.ts",
         "e2e/verification-ci.multiprocess.e2e.ts",
     ],
+)
+
+bun_script_test(
+    name = "e2e_going_agent",
+    size = "small",
+    before = _HOST_BROWSER_BEFORE,
+    command = _BUILT + ["e2e/going-card-ci.sh"],
+    data = _BUILT_DATA + [
+        "e2e/going-agent-answer.e2e.ts",
+        "e2e/going-answer.e2e.ts",
+        "e2e/going-card-ci.sh",
+        ":e2e_harness_data",
+    ],
+    directory = "packages/dispatch",
+    env_inherit = [
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS,
 )
 
 _MULTIPROCESS_PHASES = [
@@ -1040,10 +1229,10 @@ _MULTIPROCESS_PHASES = [
     bun_script_test(
         name = "e2e_multiprocess_" + phase,
         size = "small",
-        command = [_RUN_IDENTITY] + _BUILT + ["e2e/multiprocess-run.sh"] + args,
+        command = _BUILT + ["e2e/multiprocess-run.sh"] + args,
         data = _MULTIPROCESS_DATA + ["e2e/multiprocess-run.sh"] + inputs,
         directory = "packages/dispatch",
-        env = _MULTIPROCESS_RUNFILES | ({
+        env = _BUILT_RUNFILES | ({
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
         } if phase.startswith("two_builds_") else {}),
         env_inherit = _SEALED_BROWSER_ENV,
@@ -1066,8 +1255,7 @@ bun_script_test(
     name = "e2e_verified_github",
     before = _HOST_BROWSER_BEFORE,
     command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
         "$(rlocationpath :web_dist)",
         "--binaries",
@@ -1078,7 +1266,6 @@ bun_script_test(
         "e2e/verified-github-run.sh",
     ],
     data = _VERIFIED_GITHUB_BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
         "e2e/github-account-link.multiprocess.e2e.ts",
         "e2e/github-line-snippets.e2e.ts",
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
@@ -1087,7 +1274,7 @@ bun_script_test(
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY + [
+    env_inherit = [
         "LANG",
         "LC_ALL",
     ],
@@ -1104,14 +1291,14 @@ bun_script_test(
 bun_script_test(
     name = "e2e_cross_build_previous",
     size = "small",
-    command = [_RUN_IDENTITY] + _BUILT + ["e2e/cross-build-run.sh"],
+    command = _BUILT + ["e2e/cross-build-run.sh"],
     data = _MULTIPROCESS_DATA + [
         "e2e/cross-build.multiprocess.e2e.ts",
         "e2e/cross-build-run.sh",
         _MULTIPROCESS_RELEASE,
     ],
     directory = "packages/dispatch",
-    env = _MULTIPROCESS_RUNFILES | {
+    env = _BUILT_RUNFILES | {
         "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
         "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
     },
@@ -1119,7 +1306,6 @@ bun_script_test(
     overlay = API_GENERATED,
     tags = [
         "cpu:2",
-        "merge-group-placement",
         "release-comparison",
         "x86_64",
     ],
@@ -1131,8 +1317,7 @@ bun_script_test(
     size = "medium",
     before = _HOST_BROWSER_BEFORE,
     command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
         "$(rlocationpath :web_dist)",
         "--binaries",
@@ -1144,7 +1329,6 @@ bun_script_test(
         "--project=chromium",
     ],
     data = _VERIFIED_GITHUB_BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
         "e2e/github-bodies.multiprocess.e2e.ts",
         "e2e/github-bodies-run.sh",
         ":e2e_harness_data",
@@ -1152,10 +1336,7 @@ bun_script_test(
     ],
     deadline = 59,
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY + [
-        "LANG",
-        "LC_ALL",
-    ],
+    env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
         "cpu:16",
@@ -1180,8 +1361,7 @@ bun_script_test(
     size = "medium",
     before = _HOST_BROWSER_BEFORE,
     command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
         "$(rlocationpath :web_dist)",
         "--binaries",
@@ -1191,7 +1371,6 @@ bun_script_test(
         "$(rlocationpath :e2e_visual_runtime)",
     ],
     data = _BUILT_DATA + [
-        _RUN_IDENTITY_DATA,
         "e2e/visual.e2e.ts",
         "e2e/visual-sandbox.sh",
         ":e2e_harness_data",
@@ -1199,10 +1378,7 @@ bun_script_test(
     ] + glob(["e2e/__screenshots__/**"]),
     deadline = 210,
     directory = "packages/dispatch",
-    env_inherit = _CI_IDENTITY + [
-        "LANG",
-        "LC_ALL",
-    ],
+    env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
         "cpu:16",
@@ -1216,82 +1392,75 @@ bun_script_test(
     ],
 )
 
+genrule(
+    name = "layout_postgres_template",
+    srcs = [
+        ":web_dist",
+        "//packages/envoy:dispatch_e2e_binaries",
+    ],
+    outs = ["layout-postgres.tar"],
+    cmd = " ".join([
+        "bash $(location e2e/build-layout-postgres.sh)",
+        '"$(location //bazel/postgres:bin_postgres)"',
+        '"$(location //packages/envoy:dispatch_e2e_binaries)/dispatch"',
+        '"$(location :web_dist)"',
+        '"$@"',
+    ]),
+    tools = [
+        "e2e/build-layout-postgres.sh",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+    ],
+)
+
 _LAYOUT_DATA = _BUILT_DATA + [
-    _RUN_IDENTITY_DATA,
     "e2e/layout-shard-run.sh",
     ":e2e_harness_data",
+    ":layout_postgres_template",
+    "//packages/contracts:dist",
 ] + E2E_LAYOUT_SPECS
 
-bun_script_test(
-    name = "e2e_layout_shard_1",
-    size = "medium",
-    before = _HOST_BROWSER_BEFORE,
-    command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "--",
-        "e2e/layout-shard-run.sh",
-        "--shard=1/2",
-        "--project=chromium-layout",
-    ],
-    data = _LAYOUT_DATA,
-    deadline = 285,
-    directory = "packages/dispatch",
-    env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
-    tags = [
-        "browser",
-        "cpu:16",
-        "e2e-lane:layout",
-        "e2e-shard:1",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS,
-)
+_LAYOUT_SHARDS = 26
 
-bun_script_test(
-    name = "e2e_layout_shard_2",
-    size = "medium",
-    before = _HOST_BROWSER_BEFORE,
-    command = [
-        "../../.github/scripts/dispatch-browser-run-identity.sh",
-        "../../.github/scripts/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "--",
-        "e2e/layout-shard-run.sh",
-        "--shard=2/2",
-        "--project=chromium-layout",
-    ],
-    data = _LAYOUT_DATA,
-    deadline = 285,
-    directory = "packages/dispatch",
-    env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
-    tags = [
-        "browser",
-        "cpu:16",
-        "e2e-lane:layout",
-        "e2e-shard:2",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS,
-)
+[
+    bun_script_test(
+        name = "e2e_layout_shard_%d" % shard,
+        size = "small",
+        command = _BUILT + [
+            "e2e/layout-shard-run.sh",
+            "--shard=%d/%d" % (shard, _LAYOUT_SHARDS),
+            "--project=chromium-layout",
+        ],
+        data = _LAYOUT_DATA,
+        deadline = 59,
+        directory = "packages/dispatch",
+        env = _BUILT_RUNFILES | {
+            "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
+        },
+        env_inherit = _SEALED_BROWSER_ENV,
+        overlay = API_GENERATED,
+        tags = [
+            "browser",
+            "cpu:16",
+            "e2e-lane:layout",
+            "e2e-shard:%d" % shard,
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS + ["tar"],
+    )
+    for shard in range(
+        1,
+        _LAYOUT_SHARDS + 1,
+    )
+]
 
 test_suite(
     name = "e2e_layout",
-    tests = [
-        ":e2e_layout_shard_1",
-        ":e2e_layout_shard_2",
-    ],
+    tests = [":e2e_layout_shard_%d" % shard for shard in range(
+        1,
+        _LAYOUT_SHARDS + 1,
+    )],
 )
 
 filegroup(
@@ -1310,8 +1479,8 @@ filegroup(
         ],
     ) + [
         "package.json",
-        "scripts/shell-quote.ts",
         "tsconfig.json",
+        "//packages/envoy-client:srcs",
         "//packages/proof-editor:srcs",
         "//packages/test-fixtures:srcs",
     ],
@@ -1325,15 +1494,6 @@ exports_files(
         "package.json",
     ],
     visibility = ["//visibility:public"],
-)
-
-filegroup(
-    name = "browser_target_rows_reader",
-    srcs = [
-        "e2e/leg-rows.ts",
-        "e2e/tools/dispatch-browser-target-rows.ts",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
 )
 
 all_files()
@@ -1351,12 +1511,28 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_github_scripts",
-    srcs = glob([
-        "web/src/**/*.ts",
-        "web/src/**/*.tsx",
-    ]),
-    visibility = ["//.github/scripts:__pkg__"],
+    name = "verification_results_proof",
+    srcs = glob(
+        [
+            "e2e/fake-github*.ts",
+            "e2e/harness-*.ts",
+            "e2e/testdata/github-provider/**/*.json",
+        ],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "e2e/configurations.ts",
+        "e2e/fake-envoy.ts",
+        "e2e/fake-envoy-publish.ts",
+        "e2e/loopback-listener.ts",
+        "e2e/playwright-argv.ts",
+        "package.json",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    ["e2e/fake-listener-account-token"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(
@@ -1394,20 +1570,4 @@ exports_files(
         "web/src/features/refs/ReferencedBy.tsx",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
-)
-
-# keep
-exports_files(
-    [
-        "e2e/playwright.merge.config.cjs",
-        "e2e/visual-run.sh",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
-harness_test(
-    name = "pod_test",
-    size = "small",
-    src = "e2e/tools/job/pod.test.sh",
-    data = ["e2e/tools/job/pod.sh"],
 )

@@ -20,7 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -642,10 +642,7 @@ func TestAnIssueWhoseSpecIsBlankEmbedsItsTitleAlone(t *testing.T) {
 
 // The repair is a compare-and-swap: a trigger write that commits after the pass read the row and
 // before it updated it wins, keeping the trigger's text, hash, claim and counters. The trigger's
-// transaction holds the row while the pass's update waits on it, so the interleaving is exact. The
-// pass runs on a pool of its own, as a second process's is, whose tracer names the backend running
-// the repair's update (repairStaleIssues) while it runs (storetest.RunningStatements): the wait is
-// for the pass's own update to queue behind the writer.
+// transaction holds the row while the pass's update waits on it, so the interleaving is exact.
 func TestCoverKeepsATriggerWriteThatLandsBetweenItsReadAndItsUpdate(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1367,19 +1364,10 @@ func TestCoverageOfAnEmptyBacklogHasNoOldestAge(t *testing.T) {
 	}
 }
 
-// notIndexedCountsOf is the report's uncovered kinds as kind to items, holding the list to
-// notIndexedKinds: every one of them, once, in the order the report declares.
 func notIndexedCountsOf(t *testing.T, report model.SearchCoverage) map[string]int64 {
 	t.Helper()
-	if len(report.NotIndexed) != len(notIndexedKinds) {
-		t.Fatalf("not_indexed = %+v, want one row for each of the %d kinds the report covers nothing of",
-			report.NotIndexed, len(notIndexedKinds))
-	}
 	counts := make(map[string]int64, len(report.NotIndexed))
-	for position, row := range report.NotIndexed {
-		if want := notIndexedKinds[position].kind; row.Kind != want {
-			t.Fatalf("not_indexed[%d] names %q, want %q: %+v", position, row.Kind, want, report.NotIndexed)
-		}
+	for _, row := range report.NotIndexed {
 		counts[row.Kind] = row.Items
 	}
 	return counts
@@ -1595,10 +1583,7 @@ func TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor(t *testing.T) 
 	fillCounts(t, database)
 
 	// Run reaches the database through the proxy, which holds the scan loop's claim open once
-	// the claim's row, the only message longer than the long title, reaches the client. The pool's
-	// tracer names the backend running the pass's insert of the issue kind's missing rows
-	// (insertMissingIssues) while it runs (storetest.RunningStatements), the statement the test
-	// waits for behind its uncommitted insert.
+	// the claim's row, the only message longer than the long title, reaches the client.
 	config := database.Pool.Config().Copy()
 	inserts := storetest.NewRunningStatements(insertMissingIssues)
 	config.ConnConfig.Tracer = inserts

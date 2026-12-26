@@ -126,7 +126,10 @@ Where neither sign-in serves the work, a person mints a personal token:
    as well. An agent that reaches Dispatch at an address people cannot open, such as a Legion pod's
    in-cluster one, also needs `DISPATCH_PUBLIC_URL`, Dispatch's dashboard as people open it: every
    link the `dispatch` command prints points there, and a pasted dashboard link on either address
-   resolves.
+   resolves. Beside the `dispatch` command's token files (`DISPATCH_BROKER_TOKEN_FILE` and
+   `DISPATCH_BROKER_DPOP_KEY_FILE`), the origin of `DISPATCH_PUBLIC_URL` is also the one each proof
+   names when `DISPATCH_URL` is a Kubernetes Service name (a host that ends in
+   `.svc.cluster.local`), and any other `DISPATCH_URL` off that origin stops the command at start.
 
    The same file holds the agent's `envoy` section, the listener its session connects to.
 
@@ -498,6 +501,14 @@ stop. While you hold it, a person's answers, comments and messages on the issue 
 working on it; do not work it in parallel. Move the issue's status as the work moves, with
 `dispatch issue-update`. When an issue, or an issue above it, carries the `legion` label, Legion
 moves its status, and an agent never writes it.
+
+An issue with a merged pull request stays open until every check in its Verification document
+passes, including checks that run after the merge. Use `dispatch results --issue <KEY>` to see
+which checks do not pass. If Dispatch could not read the checks that do not pass and there is no
+other reason to refuse the close, retry it. Close the issue after all checks pass, or edit the
+Verification document to remove any check that no longer applies. An issue with no merged pull
+request closes as before. See [Statuses](/legion/dispatch/issues-and-projects/#statuses) for the refusal
+codes.
 
 ## References
 

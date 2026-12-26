@@ -46,7 +46,8 @@
         "result",
         "design_gate",
         "group_started",
-        "group_ended"
+        "group_ended",
+        "peer_read_decision"
       ],
       "type": "string"
     },
@@ -55,6 +56,10 @@
     },
     "number": {
       "type": "integer"
+    },
+    "peer_read_until": {
+      "format": "date-time",
+      "type": "string"
     },
     "source": {
       "enum": [

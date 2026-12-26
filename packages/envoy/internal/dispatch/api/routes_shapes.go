@@ -150,7 +150,11 @@ type eventLogQuery struct {
 }
 
 type issueReferencesQuery struct {
-	Versions string `query:"versions"`
+	Versions  string `query:"versions"`
+	Counts    string `query:"counts" enum:"only"`
+	Direction string `query:"direction" enum:"out,in"`
+	Limit     int    `query:"limit"`
+	Offset    int    `query:"offset"`
 }
 
 type referenceTargetsQuery struct {
@@ -158,11 +162,12 @@ type referenceTargetsQuery struct {
 }
 
 type referencesQuery struct {
-	To    string `query:"to"`
-	From  string `query:"from"`
-	Kind  string `query:"kind"`
-	Since int64  `query:"since"`
-	View  string `query:"view" enum:"node"`
+	To             string `query:"to"`
+	From           string `query:"from"`
+	Kind           string `query:"kind"`
+	DependencyKind string `query:"dependency_kind" enum:"build,runtime"`
+	Since          int64  `query:"since"`
+	View           string `query:"view" enum:"node"`
 }
 
 type referenceQuestionsQuery struct {

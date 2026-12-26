@@ -363,12 +363,16 @@ func TestTwoJobsWritesOfOneRunListingItsJobsInOppositeOrdersNeverDeadlock(t *tes
 
 	firstWrite, secondWrite := storetest.NewRunningStatements(runJobsWrite), storetest.NewRunningStatements(runJobsWrite)
 	firstPool, secondPool := storetest.Traced(t, pool, firstWrite, nil), storetest.Traced(t, pool, secondWrite, nil)
-	first := goTimed(func() error { return UpsertRunJobs(ctx, firstPool, "acme/widgets", 813, nil, forward, ListedAfterEnd(nil)) })
+	first := goTimed(func() error {
+		return UpsertRunJobs(ctx, firstPool, "acme/widgets", 813, nil, forward, ListedAfterEnd(nil))
+	})
 	firstPID, firstEarly, early := storetest.WaitForRunningQueuedBehind(t, gate, firstWrite, first)
 	if early {
 		t.Fatalf("the first jobs write answered (%v) before its first job's update queued behind the pause", firstEarly.err)
 	}
-	second := goTimed(func() error { return UpsertRunJobs(ctx, secondPool, "acme/widgets", 813, nil, reversed, ListedAfterEnd(nil)) })
+	second := goTimed(func() error {
+		return UpsertRunJobs(ctx, secondPool, "acme/widgets", 813, nil, reversed, ListedAfterEnd(nil))
+	})
 	secondPID, secondEarly, early := storetest.WaitForRunningQueuedBehind(t, gate, secondWrite, second)
 	if early {
 		t.Fatalf("the jobs write in the opposite order answered (%v) before it queued behind the first write", secondEarly.err)

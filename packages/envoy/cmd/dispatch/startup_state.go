@@ -122,6 +122,7 @@ type startupState struct {
 	waitIntakes      func()
 	waitFill         func()
 	waitCounts       func()
+	waitPush         func()
 	waitShares       func()
 	waitCancel       func()
 	stopGitHubRate   func()
@@ -146,6 +147,8 @@ type startupLeases struct {
 	redeliver               duty.Leases
 	ciReconcile             duty.Leases
 	windowReconcile         duty.Leases
+	windowReadinessRepair   duty.Leases
+	windowReadinessSweep    duty.Leases
 	mergeWindow             duty.Leases
 	ciVerify                duty.Leases
 	architectureImport      duty.Leases
@@ -163,6 +166,7 @@ type startupLeases struct {
 	legionIntake            delivery.DurableLeases
 	ciIntake                delivery.DurableLeases
 	textVersions            *pgxpool.Pool
+	pushSender              *pgxpool.Pool
 }
 
 type startupWakes struct {
@@ -179,6 +183,7 @@ type startupWakes struct {
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
+	pushEvents, pushReleased                          <-chan struct{}
 	searchItemsEvents                                 <-chan struct{}
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}

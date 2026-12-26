@@ -34,10 +34,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -1543,7 +1543,6 @@ type dispatchOptions struct {
 	Without         []string
 }
 
-// PGAPPNAME applies only when the DSN and the transaction do not provide an application_name.
 func namedApplication(env map[string]string, application string) map[string]string {
 	named := maps.Clone(env)
 	if named == nil {
@@ -1610,6 +1609,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 			_, js := streamCheckBus(t, options.NATSURL)
 			if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
 				t.Fatalf("provision private-projects bucket: %v", err)
+			}
+			if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+				t.Fatalf("provision CI evidence streams: %v", err)
 			}
 		}
 	}

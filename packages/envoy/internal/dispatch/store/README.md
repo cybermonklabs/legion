@@ -9,7 +9,7 @@ Give each migration's own `.up.sql` a header comment that describes it, as `0129
 This README sits beside the directory because the directory is embedded with `all:`.
 Both readers, `pgmigrate.LoadBuilt` at boot and `pgmigrate.Load` in the store's tests, refuse a set holding anything but `<version>_<name>.up.sql` or `.down.sql`.
 
-`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order, or the boot does with `DISPATCH_MIGRATE_STEP` off (`Store.Migrate` and `migrateSet` in `store.go`); a database that records no version starts from the baseline and then applies the files it does not name in version order, but for six optional index migrations, which a step-off boot builds once it serves (below, "An empty database starts from the baseline").
+`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order (`Store.Migrate` and `migrateSet` in `store.go`), and so does the boot with `DISPATCH_MIGRATE_STEP` off, but for the optional index migrations (`deferredIndexVersion`), which it builds once it serves; a database that records no version starts from the baseline and then applies the files it does not name in version order (below, "An empty database starts from the baseline").
 A release's migrate run must fit in what is left of its Job's deadline after the pod's start and any earlier attempt, and data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: the paragraph below that begins "Under `DISPATCH_MIGRATE_STEP=on`" gives the bound and where that work runs.
 Dispatch creates the table under its advisory lock so that any two runs at once, of one kind or of two (`envoy-dispatch migrate`, a step-off boot, or a database subcommand that migrates), do not race to create it.
 It records each version once even if that version merges below one already applied (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`).
@@ -26,7 +26,9 @@ The widening rewrites the version table.
 The auto-deployer's `schema_applied` and `schema_changed` compare the recorded set rather than just its maximum when deciding whether to roll back.
 
 `TestTheAddedAndMergedMigrationsAgreeInBothOrders` (`apply_order_test.go`) holds each pull request to the order rule above in CI.
-It reads the base the run's tree lands onto, the migrations of the change base `LEGION_BASE_SHA` that CI's test legs pass (`.github/scripts/with-legion-base.sh`), which the repository `@dispatch_migrations_base` holds as bytes (`bazel/change_base.bzl`), and the head, the migrations the test binary embeds; it logs each set's file count and digest, and pairs each migration the head adds with each migration of the base above it.
+It compares the migrations embedded in the test binary with the migrations at `LEGION_BASE_SHA`.
+CI stages those base files once and passes them to Bazel via `LEGION_BASE_SNAPSHOTS`; see [`bazel/change_base.bzl`](../../../../../bazel/change_base.bzl) for a local Bazel invocation.
+The test logs each set's file count and digest, and pairs each migration the head adds with each migration of the base above it.
 Its key holds the two sets of migrations and no commit, so a new base with the same migrations leaves its result cached.
 `DISPATCH_MIGRATION_BASE` and `DISPATCH_MIGRATION_HEAD` are for a person's run by hand: each, only where it is set, names a commit whose migrations the test reads with git in place of the base's or the head's.
 CI never sets them, and the Bazel target inherits neither.
@@ -135,7 +137,7 @@ With `ON_ERROR_STOP`, psql stops at the failed statement and the file's open tra
 **A cold migration of the whole set stays under 20 s.**
 `//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` times `Store.Migrate` of an empty database through the whole set in the race-built test binary of `cmd/coldmigration`, on a PostgreSQL 18 of its own, and fails above 20 s; the delivery target is at most 12 s.
 It runs in `test-arm64` on `ubuntu-24.04-arm`, the class of the store's tests, which build their templates from such a migration, alone in its leg.
-As an `external` test it runs again, never from a cached result, in every run that selects it and runs its legs; whether a pull request's run runs them is its gate's decision (`.github/ci-notes/ci-job-targets.md`, "The pull-request gate").
+As an `external` test it runs again, never from a cached result, in every run that selects it and runs its legs; whether a pull request's run runs them is its gate's decision.
 Its `test.log` prints the binary's embedded build information, the text `go version -m` reads, with `-race=true`, then the count of migrations, the time and the bound.
 
 **An empty database starts from the baseline.**
@@ -145,7 +147,7 @@ A database whose `schema_migrations` records no version runs the baseline's stat
 Once that transaction commits, the runner vacuums each table the transaction updated or deleted rows of, under the migration key, with `INDEX_CLEANUP ON` and no `ANALYZE`: for this baseline, `embeddings_rate_limit`, `graph_nodes`, `graph_tuples` and `search_items_fill`, whose varying cells its `UPDATE` statements compute again.
 A row an `UPDATE` sets anew by an update that is not HOT, one that changes an indexed column or finds no room on the row's page, leaves a dead version, which pruning makes a dead item that only a vacuum that also vacuums the table's indexes frees; once the table grows, a plain `VACUUM` skips index vacuuming while such items sit on fewer than 2% of its pages, and a page that holds one is not set all-visible.
 A vacuum the run does not complete after the baseline's commit, because it or one before it failed, the process stopped or the run was cancelled, or the commit's answer was lost, is not done again: the next run finds versions recorded and runs no baseline, so the dead items stay until a vacuum of the table with index cleanup frees them; a failed vacuum fails the run.
-After the vacuum, the run applies, in version order, each file the baseline does not name, including a file merged later with a lower version; a run through `Store.MigrateForServing` leaves the six optional index migrations (`deferredIndexVersion`) to the background runner below.
+After the vacuum, the run applies, in version order, each file the baseline does not name, including a file merged later with a lower version; a run through `Store.MigrateForServing` leaves the optional index migrations (`deferredIndexVersion`) to the background runner below.
 Every other database never runs the baseline's statements: it applies each file it lacks, as before, and records the baseline once it records every file the baseline names.
 A run of exactly the versions a caller lists (`Store.MigrateVersions`, `cmd/dispatch-migrate`) starts from the baseline only where the list holds the baseline, every file it names and each older baseline, since the baseline records all of them; a copy of a database that records no baseline row applies the files one by one.
 The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
@@ -164,8 +166,12 @@ That section also owns the shared retry budget and selective lock-watch semantic
 The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` on a server that has it, to 0 on a session that the key's release resets (`vacuumRewritten` in `store.go`).
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
-The Dispatch server starts serving before building the optional unread and dismissed thread indexes, the Legion facts tree-walk index, the build announcer's indexes of unpublished announcements and of heartbeats, and the task progress loop's index of stamps by rule.
-Thread reads can use the narrower indexes, the tree walk can scan the project's rows, and the announcer's and the task progress loop's reads can scan their tables, until the new indexes are valid.
+The runner takes the exclusive lock for `20261223223505_document_block_position` with `NOWAIT`.
+If a transaction holds `document_blocks`, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
+The recorded SQL and schema stay unchanged.
+
+The Dispatch server starts serving before building the optional indexes that `deferredIndexVersion` names.
+Until each is valid, the reads it serves use a narrower index or scan their table.
 The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
 It logs the session, redacted query and transaction age of a lock holder while waiting.
 It keeps one `CREATE INDEX CONCURRENTLY` running until PostgreSQL finishes or the process stops: restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
@@ -309,47 +315,16 @@ The machinery tables are read as they stand now.
 For a `CutReadTables` entry, content must be restricted to the cut.
 Access predicates use current grants so an earlier cut cannot restore access the caller has lost.
 
-**Thirteen indexes on `events` serve the reads at a cut.**
-Each index is a migration of its own, marked `-- pgmigrate:non-transactional`, holding one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
+**Each index on `events` built for a read at a cut is a migration of its own.**
+It is marked `-- pgmigrate:non-transactional` and holds one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
 The build takes `SHARE UPDATE EXCLUSIVE` on `events`, which no ordinary read or write of `events` waits on.
-Each header names the read that it serves and the size of the index on a copy of production's event log; the headers of `events_issue_parent` and `events_issue_blocked_by` give instead the size and the build time of the index on the database `cmd/dispatch-seed` writes at `--scale 1`, since neither was measured on production.
+Its header names the read that it serves, and the size of the index where it was measured.
 The predicate of each partial index that serves a shadow matches the shadow's list of types because the planner uses a partial index only when the read's condition implies its predicate.
 `asof.TestEachEventIndexNamesTheTypesItsShadowReads` compares the type list of each index whose predicate is `type in (…)` or `type not in (…)` with its shadow's list.
-`events_created_at` has no predicate, and the predicates of `events_artifact_renamed` and `events_repo_project` each name one type.
-`asof.TestTheShadowsUseTheirIndexes` checks that each of the thirteen indexes appears in the plan of the read it serves.
+`asof.TestTheShadowsUseTheirIndexes` checks that representative reads at a cut use these indexes in their plans.
 A build that fails leaves an invalid index, which the planner does not use, and the next boot drops it and builds it again.
 Reads at a cut stay correct until then, and slower.
-
-- `20261120004315_events_issue_state`, `(issue_key, seq desc) include (created_at)` over `asof.IssueStateTypes`: the newest state of each issue at the cut (the `issues` shadow).
-
-- [`20261205233000_events_issue_parent`](migrations/20261205233000_events_issue_parent.up.sql): candidates for an issue's children and children count at a cut.
-
-- [`20261205233001_events_issue_blocked_by`](migrations/20261205233001_events_issue_blocked_by.up.sql): candidates for the issues an issue blocks at a cut.
-
-- [`20261120004316_events_ask_state`](migrations/20261120004316_events_ask_state.up.sql): ask state and ask-event reads at a cut.
-
-- `20261120004317_events_created_at`, `(created_at, id)`: the largest id of the events at the cut, at which a page of `GET /api/v1/events/log` at the cut ends (`asof.NewestEventIDStatement`).
-
-- `20261120140001_events_issue_claim`, `(issue_key, seq desc) include (created_at)` over `asof.IssueClaimTypes`: the claim of an issue at the cut (the `issues` shadow).
-
-- `20261120140002_events_issue_activity`, `(issue_key, created_at) include (seq)` over each type but `asof.IssueStateTypes`, of the events that name an issue: the `updated_at` and the `last_seq` of an issue at the cut (the `issues` shadow).
-  Its predicate also holds `issue_key is not null`, which the shadow's `e.issue_key = i.key` implies and a read with no condition on an issue's key does not, so a present read that names an event type but no issue cannot read the whole index (the migration's comment says how one did).
-
-- `20261120140003_events_comment_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.CommentStateTypes`: the events of a comment at or before the cut and its first edit or delete after it (the `comments` shadow), and the creating event of an ask's reply (the `asks` and `ask_followers` shadows).
-
-- `20261120140004_events_message_state`, the same key over the message types: the `edited_at` and the body of a message at the cut (the `messages` shadow).
-
-- `20261120140005_events_repo_project`, `(created_at)` over `settings.repo_project.updated`, serves no read in this release.
-  The index stays with the table `repo_projects`, which this release still holds.
-  The release that drops `repo_projects` can also drop the index.
-
-- `20261120140006_events_ask_follower`, `((payload->>'ask_id'), id) include (created_at)` over `asof.AskFollowerTypes`: the follows and unfollows of an ask at the cut (the `ask_followers` shadow).
-
-- `20261120140007_events_artifact_renamed`, `((payload->'artifact'->>'id'), id)` over `artifact.renamed`: the name of a document at the cut, the `previous_name` of its first rename after the cut (the `artifacts` shadow).
-
-- `20261130142333_events_artifact_deleted`, `((payload->'artifact'->>'id'), id)` over `asof.ArtifactDeletedTypes`: the deleted mark of a document at the cut, the time and the actor of its newest `artifact.removed` at or before the cut where no `artifact.restored` follows it (the `artifact_deletions` shadow).
-
-- `20261120140008_events_project_setting`, `(project_key, seq desc) include (created_at)` over the project setting types: the default assignee and the gated steps of a project at the cut (the `projects` shadow).
+`20261120140005_events_repo_project` serves no read: it stays with the table `repo_projects`, and the release that drops that table can also drop the index.
 
 **The display-tree fill and retention** (`texttreefill.Run`, lease `text-tree-fill`) run once an hour.
 
@@ -445,11 +420,7 @@ A change of a stored `artifact_versions.search` changes the `search` of each `'v
 
 A past-time keyword search with no status, author or updated_since filter, and whose query has a word to rank by, ranks posts by their keyword rank before reading their issues at the cut (`searchAsOfBoundedPosts`).
 To keep deleted posts out of that ranking without fetching the matched posts' rows, it anti-joins on `id` with `deleted_at is not null`.
-Two concurrent partial indexes serve those anti-joins:
-
-- `20261124162630_comments_deleted`, `(id)` on `comments` where `deleted_at is not null`.
-
-- `20261124162631_messages_deleted`, `(id)` on `messages` where `deleted_at is not null`.
+A concurrent partial index `(id) where deleted_at is not null` on `comments` and one on `messages` serve the anti-join.
 
 `Store.TextVersionsAt(ctx, cut)` answers the relation only for a cut at or before the reach.
 For a later cut it answers `*TextVersionsNotReachedError`, whose `Error()` names the reach and the cut.
@@ -500,6 +471,22 @@ Both writers take one transaction-scoped advisory lock before they read, so a ro
 A fill batch reads at most `SearchItemsFillBatch` items: a pass starts at one item and each kind at one item again, and the size doubles after a batch that held that lock under half of `SearchItemsFillBatchTarget` and scales down by the target over the time held after a batch past it, since a worker batch waits behind the fill batch that holds it.
 [Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md) says how a search of the present reads the table through its bm25, GIN and btree indexes (`../api/search_bm25.go`), when it refuses until the fill is recorded done, and what it answers while any of those indexes is still being built.
 
+**The file text table holds the text of each uploaded file's latest version.**
+Migration `20261224024523_file_text` creates `file_text`, one row for each artifact of kind `file` that an issue or a project owns and that has a version, keyed by the artifact with a foreign key that its delete cascades to.
+A file an agent session owns has no row: search reads the files of issues and projects alone (INFRA-9261's decision d-scope).
+A row names the version it is about (`number`), its `state`, `pending`, `text` or `not_text`, the file text in state `text` alone, `owed_at`, when the row last became owed, and `claimed_at`, when an extractor last claimed it.
+A file is text when all of its bytes are valid UTF-8 and none is NUL, whatever type its client declared, and its file text is its first 1 MiB cut back to the last whole character (`filetext.Text`, `filetext.ReadText`).
+The extractor opens a file store's object through a function its caller passes (`store.FileObjectOpener`), so this package links none of the file store's S3 and Cloud Storage clients: `packages/envoy/infra`, a module of its own, builds it with no workspace.
+A read that fails leaves the row owed, and after its nth failed read (`failures`) the extractor reads it again after 2^(n-1) minutes (1, 2, 4 and so on), at most a day, so a file whose bytes it can never read costs about a read a day; its first failure is logged as an error and each later one as a warning, and a new version starts the count again.
+A file that becomes a document (a role name's upload, api's storeArtifact) loses its row in the same write, so the table holds a row for each artifact of kind `file` alone; a release before this one does not delete it during a roll, so a reader of the table still requires `kind = 'file'`.
+The text is never put in `artifact_versions.markdown`, which other readers take as a document's.
+Migration `20261224024627`'s trigger on `artifact_versions` marks the row `pending` at each new version of a file, from either build of a roll, only where that version is at least the one the row names, and clears its text and its claim and sets `owed_at` to its transaction's time; the same migration marks `pending` the latest version of each file stored before it, owed at the time that version was created (`artifact_versions.created_at`).
+Two writers then write the result, each only `where number = <its version> and state = 'pending'` (`store.WriteFileText`), so a result read from an older version's bytes never lands over a newer version:
+an upload of this build writes it after its version's insert, in that transaction, from the bytes it holds (`api`'s `storeArtifact`);
+and the extractor (`Store.ExtractFileTexts`, which `api.RunFileTextExtractor` runs every second in every process) claims up to `FileTextBatch` owed rows in one short statement, reads each version's bytes as serving the version reads them, from its row and otherwise from the file store by its hash, with no transaction open and no connection held during the read, and writes the result.
+A batch claims the rows owed latest first (`owed_at desc`, then key order, through the partial index `file_text_pending`), so a version the release before inserts during the first deploy's backfill waits for one batch, not for every file stored before the migration, and the backfill reads those files newest first.
+A claim keeps every other batch off the row for a minute, with `for update skip locked` between two batches at once, so two processes read no file twice within a minute, and a batch takes a row a stopped process left once its claim is a minute old; a row whose bytes could not be read stays `pending` and is claimed again only after its backoff (above).
+
 **An ask's inbound count is kept across requests, and a read answers it only where it is exact.**
 Migration `20261221015400_backlink_counts` creates `backlink_counts`, `backlink_marks`, `backlink_pending` and `backlink_count_epochs`, and `20261221015401` to `20261221015412` put four marking triggers on each of the twelve tables the count reads, one migration per table; its header gives the design.
 A write marks, in its own transaction, each ask whose links its rows name (`backlink_marks`), and leaves a pending row for a change found only through other rows (`backlink_pending`), which the worker turns into marks after the commit.
@@ -517,7 +504,7 @@ The worker stores nothing while the triggers and the functions they and the coun
 Rolled back past the release that added them, the triggers stay and write marks no worker takes.
 
 **The search indexes are built after the migrations, not by one.**
-The eleven indexes a search of the present reads on `search_items`, the nine `bm25` indexes, the GIN index `search_items_search` and the btree index `search_items_kind_written_at`, are a list in Go (`search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
+The indexes a search of the present reads on `search_items` are a list in Go (`search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
 Built by the migration runner they held the boot:
 at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
 And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds for the whole scan of the table (`src/access/build.c`), so Postgres holds every interrupt until the scan ends:
@@ -535,7 +522,7 @@ Under `DISPATCH_MIGRATE_STEP=on` a serving process builds none before it is read
 `store.BuildSearchIndexes` runs on one connection of the shared pool, which it closes rather than give back.
 There it first tries a session-level advisory lock of its own, `store.SearchIndexLockKey` (`SRCHIDXB`), and builds nothing where another session holds it.
 Then, one index at a time in the list's order, it skips an index the catalog reads valid, ready and live (`pg_index`), and builds any other through the migration runner's own concurrent build (`pgmigrate.Locking.ExecNonTransactional`).
-The list's order is the order a search of the present gets the indexes back in, cheapest first: the btree index of each kind's newest items, the three name indexes, the asks', the messages', the issues', the comments' and the documents' text indexes, the GIN index, and last the `bm25` index over every kind's text.
+The list's order is the order a search of the present gets the indexes back in: the cheapest first, and last the `bm25` index over every kind's text.
 No two builds run at once: each takes `SHARE UPDATE EXCLUSIVE`, which conflicts with itself.
 Each build has the runner's build settings (`statement_timeout` and `transaction_timeout` at 0 among them, whatever a role or database default says), each lock wait bounded at 5 minutes, and an `INVALID` index of the same name dropped first with `DROP INDEX CONCURRENTLY`, the leftover of a build that failed.
 It logs `dispatch: building a search index` and `dispatch: built a search index` with how long the build took, and frees the lock before it closes the connection.

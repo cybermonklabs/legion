@@ -11,19 +11,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// storedClaims is every claim a token session's Extra map holds, by the key it is stored
-// under: the inventory TestEveryClaimFieldHasARoundTripRow holds Claims' serialized fields and its
-// own rows to.
 var storedClaims = []string{
 	"session", "person", "service", "machine", "project_scope", "projects", "project",
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
 	"introspectors", "person_pod", "sandbox_uid",
+	"actor_uid", "owner", "binding_generation",
 }
 
-// claimRow is one round trip of the claims boundary: typed claims as a writer holds them, and
-// stored, the JSON object a row of the store holds for them, as the broker has always stored it.
-// claims are the keys the row is there to show.
 type claimRow struct {
 	name   string
 	claims []string
@@ -31,15 +26,12 @@ type claimRow struct {
 	stored string
 }
 
-// exampleRun is a result entry's run, every field in the form ParseCIRun reads.
 var exampleRun = oauthwire.CIRun{
 	Repository: "example-org/example-repo", WorkflowRef: "example-org/example-repo/.github/workflows/ci-results.yaml@refs/heads/main",
 	JobWorkflowSHA: "89abcdef0123456789abcdef0123456789abcdef", Ref: "refs/heads/topic", SHA: "0123456789abcdef0123456789abcdef01234567",
 	EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
 }
 
-// claimRows are the round trips: each kind of session the broker writes, with every claim held
-// set and empty where a writer stores it empty, and each claim a session does not hold missing.
 func claimRows() []claimRow {
 	personScopes, noScopes := []string{oauthwire.ScopePerson}, []string{}
 	return []claimRow{{
@@ -48,6 +40,12 @@ func claimRows() []claimRow {
 		typed: oauthwire.Claims{Session: "implementer-g1", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeNamed,
 			Projects: []string{"ACME"}, LegacyProject: "ACME"},
 		stored: `{"session":"implementer-g1","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME"}`,
+	}, {
+		name:   "an actor token with a registered owner and generation",
+		claims: []string{"actor_uid", "owner", "binding_generation"},
+		typed: oauthwire.Claims{Session: "pilot-session", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeNamed,
+			Projects: []string{"ACME"}, LegacyProject: "ACME", ActorUID: "actor-uid", Owner: "theorem-session", BindingGeneration: 3},
+		stored: `{"session":"pilot-session","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME","actor_uid":"actor-uid","owner":"theorem-session","binding_generation":3}`,
 	}, {
 		name:   "a read entry's token: an empty person and an empty list are held, not missing",
 		claims: []string{"person", "service", "projects"},
@@ -148,17 +146,6 @@ func claimRows() []claimRow {
 	}}
 }
 
-// TestEveryClaimFieldHasARoundTripRow: each of Claims' serialized fields has a row below.
-// Each row's claims are written through the one writer
-// (Claims.Extra), encoded as a row of the store encodes them, decoded as JSON decodes numbers by
-// default, and read through the one reader (ReadClaims): the stored object is the one the broker
-// has always stored, projects a joined string and times a number, and the claims read back equal
-// the claims written, projects a []string and times an int64, with every missing claim missing and
-// every empty one empty. The writer's own map reads back the same before any JSON, and Claims'
-// JSON encoding is that same stored object. Then each claim stored as a type the broker never
-// writes is refused by name, the projects claim as a list among them.
-//
-// Control: drop one claim from WriteExtra or from ReadClaims; its rows fail.
 func TestEveryClaimFieldHasARoundTripRow(t *testing.T) {
 	var tags []string
 	fields := reflect.TypeFor[oauthwire.Claims]()
@@ -237,13 +224,11 @@ func TestEveryClaimFieldHasARoundTripRow(t *testing.T) {
 	}
 }
 
-// malformedClaim is a claim stored as a value the broker never writes for it.
 type malformedClaim struct {
 	claim, why string
 	value      any
 }
 
-// malformedClaims are stored values of types their writers never store.
 func malformedClaims() []malformedClaim {
 	return []malformedClaim{
 		{"session", "a number", 7.0},
@@ -273,10 +258,12 @@ func malformedClaims() []malformedClaim {
 		{"introspectors", "a list rather than joined names", []any{"kubernetes:system:serviceaccount:example:dispatch"}},
 		{"introspectors", "a JSON null, which no writer stores and a bound row must not read past", nil},
 		{"person_pod", "a string rather than a Boolean", "true"},
+		{"actor_uid", "a number", 1.0},
+		{"owner", "a list", []any{"theorem-session"}},
+		{"binding_generation", "a fraction", 1.5},
 	}
 }
 
-// decodeObject is raw decoded as a row's stored claims are: a JSON object, numbers as float64.
 func decodeObject(t *testing.T, raw []byte) map[string]any {
 	t.Helper()
 	var object map[string]any

@@ -28,9 +28,9 @@ import (
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -72,6 +72,7 @@ type AppContext struct {
 	SignIn                         *oidc.CodeFlow
 	SignInRule                     identity.SignInRule
 	GitHubLink                     GitHubLink
+	gitHubFacts                    githubapi.Facts
 	principals                     auth.PrincipalStore
 	InsecureCookie                 bool
 	apiDeps                        api.Deps
@@ -110,12 +111,15 @@ type AppContextOptions struct {
 	CIStamps                     api.CIStamps
 	Admins                       []string
 	AccessAccounts               []api.ServiceSubject
+	PrivacyStores                api.PrivacyStores
 	NewIssueLabel                string
 	NewIssueSession              string
 	SpecForm                     *api.SpecForm
 	ServerURL                    string
 	ServedOrigins                []string
 	FormerOrigins                []string
+	PushPublicKey                string
+	PushEndpointOrigins          []string
 	InsecureCookie               bool
 	EnvoyURL                     string
 	EnvoyToken                   string
@@ -151,6 +155,7 @@ type AppContextOptions struct {
 	SessionMoveConsumers         []api.ServiceSubject
 	ExclusionRosterReaders       map[string]string
 	SearchHedgeAfter             time.Duration
+	SearchAddedIssues            bool
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
 	PodView                      api.PodReader
@@ -181,6 +186,10 @@ type AppContextOptions struct {
 	Telemetry                    *telemetry.Reader
 	TrustedProxyRanges           []netip.Prefix
 	ConversationFrameOrigins     []string
+	// GitHubFacts is what the GitHub proxy answers from instead of GitHub: the pull requests and
+	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
+	// answer.
+	GitHubFacts githubapi.Facts
 }
 
 // BuildAppContext bundles the shared HTTP-handler state.
@@ -234,6 +243,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		CIStamps:                     opts.CIStamps,
 		Admins:                       opts.Admins,
 		AccessAccounts:               opts.AccessAccounts,
+		PrivacyStores:                opts.PrivacyStores,
 		NewIssueLabel:                opts.NewIssueLabel,
 		NewIssueSession:              opts.NewIssueSession,
 		SpecForm:                     opts.SpecForm,
@@ -241,6 +251,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ServedOrigins:                opts.ServedOrigins,
 		FormerOrigins:                opts.FormerOrigins,
 		WhoamiOrigins:                hosts.origins,
+		PushPublicKey:                opts.PushPublicKey,
+		PushEndpointOrigins:          opts.PushEndpointOrigins,
 		EnvoyURL:                     opts.EnvoyURL,
 		EnvoyToken:                   opts.EnvoyToken,
 		EnvoyAccountTokenFile:        opts.EnvoyAccountTokenFile,
@@ -277,6 +289,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SessionMoveConsumers:         opts.SessionMoveConsumers,
 		ExclusionRosterReaders:       opts.ExclusionRosterReaders,
 		SearchHedgeAfter:             opts.SearchHedgeAfter,
+		SearchAddedIssues:            opts.SearchAddedIssues,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
 		Files:                        opts.Files,
 		PodView:                      opts.PodView,
@@ -340,6 +353,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SignIn:            opts.SignIn,
 		SignInRule:        opts.SignInRule,
 		GitHubLink:        opts.GitHubLink,
+		gitHubFacts:       opts.GitHubFacts,
 		principals:        principals,
 		InsecureCookie:    opts.InsecureCookie,
 		devSignInHost:     devSignInHost,
@@ -409,7 +423,7 @@ type router struct {
 	assets        *assetCache
 	eventHead     func(context.Context) (int64, error)
 	pagePolicies  pagePolicies
-	pageLogin     func(http.ResponseWriter, *http.Request) (login string, signIn, ok bool)
+	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
 	cspReportRate *rate.Limiter
 	apiV1Ending   apiV1Ending
 }
@@ -624,6 +638,7 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 
 type whoamiAnswer struct {
 	EventHead    string   `json:"event_head"`
+	Former       bool     `json:"former,omitempty"`
 	Kind         string   `json:"kind"`
 	Login        string   `json:"login"`
 	Origins      []string `json:"origins,omitempty"`
@@ -631,11 +646,16 @@ type whoamiAnswer struct {
 }
 
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
-	email, signIn, ok := r.pageLogin(w, req)
+	former := r.ctx.hosts.atFormer(req)
+	var formerHostOrigins []string
+	if former {
+		formerHostOrigins = r.ctx.hosts.origins[:1]
+	}
+	email, signIn, ok := r.pageLogin(w, req, formerHostOrigins)
 	if !ok {
 		return
 	}
-	answer := whoamiAnswer{Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
+	answer := whoamiAnswer{Former: former, Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
 	if signIn {
 		principal, verified, err := r.principalOf(req, email)
 		if err != nil {
@@ -671,7 +691,9 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	if database := r.ctx.apiDeps.Store; database != nil {
 		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
-			slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", err)
+			if !accesslog.ClosedByClient(w, err) {
+				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", docs.LoggedFault(err))
+			}
 			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
 			return
 		}
@@ -680,13 +702,13 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
-	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
+	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, r.ctx.gitHubFacts)
 }
 
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
-		identity.WriteError(w, err)
+		writeSignInRefusal(w, req, err)
 		return "", false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, login)

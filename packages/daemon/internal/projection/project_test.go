@@ -42,7 +42,6 @@ type projectionStore struct {
 	assignments    map[string][]record.Assignment
 	planTasks      []record.PlanTask
 	taskActs       map[string]map[string]record.RunningStep
-	branchRefusals []record.BranchRefusal
 	runs           storedRunSet
 }
 
@@ -56,10 +55,6 @@ func (s projectionStore) PlanTasksOf(context.Context, pgx.Tx, string) ([]record.
 
 func (s projectionStore) TaskActsOf(context.Context, pgx.Tx, string) (map[string]map[string]record.RunningStep, error) {
 	return s.taskActs, nil
-}
-
-func (s projectionStore) BranchRefusals(context.Context, pgx.Tx, string) ([]record.BranchRefusal, error) {
-	return s.branchRefusals, nil
 }
 
 func (s projectionStore) Assignments(context.Context, pgx.Tx, string) (map[string][]record.Assignment, error) {
@@ -239,7 +234,7 @@ func (s projectionStore) AncestorsOf(_ context.Context, _ pgx.Tx, project string
 func (s projectionStore) GatesRestingOn(_ context.Context, _ pgx.Tx, ancestors ...string) ([]record.DesignGate, error) {
 	var resting []record.DesignGate
 	for _, issue := range slices.Sorted(maps.Keys(s.gates)) {
-		for _, step := range record.DesignSteps {
+		for _, step := range record.DesignSteps() {
 			gate, held := s.gates[issue][step]
 			if held && slices.ContainsFunc(ancestors, gate.RestsOnIssue) {
 				resting = append(resting, gate)
@@ -1347,8 +1342,6 @@ func TestProjectShowsTheFailureRecordAndTheHeldPhase(t *testing.T) {
 	}
 }
 
-// LEGION-216 has a nonzero invalidation stamp, not a GitHub answer. The view must not
-// expose that stamp as stateReadAt.
 func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	read := projectedAt.Add(-20 * time.Minute)
 	updated := projectedAt.Add(-3 * time.Hour)
@@ -1362,24 +1355,24 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	approved := func() *record.ReviewDecision {
 		return &record.ReviewDecision{State: "approved", Body: "ship it", Head: "h2"}
 	}
-	behind := func(key string, number int) *record.PullRequest {
+	draftHead := func(key string, number int) *record.PullRequest {
 		return &record.PullRequest{Issue: key, Repo: "acme/widgets", Number: number, HeadSHA: "h2",
-			State: record.PullRequestOpen, MergeState: record.MergeStateBehind, StateReadAt: read, HeadUpdatedAt: updated,
+			State: record.PullRequestOpen, MergeState: record.MergeStateDraft, StateReadAt: read, HeadUpdatedAt: updated,
 			CheckRuns: []record.AttemptRun{{Name: "unit", ID: 11, Head: "h2"}, {Name: "lint", ID: 12, Head: "h2"},
 				{Name: "e2e", ID: 13, Head: "h1"}}}
 	}
 	told := approved()
-	told.ToldStuckHead, told.ToldStuckState = "h2", record.MergeStateBehind
-	merged := behind("LEGION-213", 47)
+	told.ToldStuckHead, told.ToldStuckState = "h2", record.MergeStateDraft
+	merged := draftHead("LEGION-213", 47)
 	merged.State = record.PullRequestMerged
-	mergeable := behind("LEGION-212", 46)
-	mergeable.MergeState = record.MergeStateClean
-	concluded := behind("LEGION-215", 49)
+	mergeable := draftHead("LEGION-212", 46)
+	mergeable.MergeState = record.MergeStateBehind
+	concluded := draftHead("LEGION-215", 49)
 	concluded.Mergeability, concluded.MergeState = record.MergeabilityMergeable, record.MergeStateBlocked
 	concluded.ReviewsRequested, concluded.HeadChecks, concluded.EvidenceReadAt = new(0), record.HeadChecksConcluded, concluded.StateReadAt
-	premigration := behind("LEGION-214", 48)
+	premigration := draftHead("LEGION-214", 48)
 	premigration.StateReadAt = time.Time{}
-	invalidated := behind("LEGION-216", 50)
+	invalidated := draftHead("LEGION-216", 50)
 	invalidated.MergeState = record.MergeStateUnread
 	invalidated.MergeReadFence, invalidated.StateReadAt = read, time.Time{}
 	store := projectionStore{
@@ -1403,9 +1396,9 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 			"LEGION-208": {Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, HeadSHA: "h2",
 				State: record.PullRequestOpen, MergeState: record.MergeStateUnread, HeadUpdatedAt: updated,
 				CheckRuns: []record.AttemptRun{{Name: "unit", ID: 9, Head: "h1"}}},
-			"LEGION-209": behind("LEGION-209", 43),
-			"LEGION-210": behind("LEGION-210", 44),
-			"LEGION-211": behind("LEGION-211", 45),
+			"LEGION-209": draftHead("LEGION-209", 43),
+			"LEGION-210": draftHead("LEGION-210", 44),
+			"LEGION-211": draftHead("LEGION-211", 45),
 			"LEGION-212": mergeable,
 			"LEGION-213": merged,
 			"LEGION-214": premigration,
@@ -1422,13 +1415,13 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 		t.Fatalf("LEGION-208's mergeWait = %+v, want %+v: the round waits for GitHub's first answer about the head, which no read has given and no CI settlement has brought a run for",
 			wait, waiting)
 	}
-	stuck := &api.MergeWaitView{WaitsOn: "h2", MergeState: "behind", StateReadAt: &read, HeadUpdatedAt: &updated,
-		CheckRuns: 2, ToldHead: "h2", ToldState: "behind"}
+	stuck := &api.MergeWaitView{WaitsOn: "h2", MergeState: "draft", StateReadAt: &read, HeadUpdatedAt: &updated,
+		CheckRuns: 2, ToldHead: "h2", ToldState: "draft"}
 	if wait := got.Issues["LEGION-209"].MergeWait; !reflect.DeepEqual(wait, stuck) {
 		t.Fatalf("LEGION-209's mergeWait = %+v, want %+v: the stuck round carries the state read, when it was read, the head's own two check runs and the marks it was told by",
 			wait, stuck)
 	}
-	unstamped := &api.MergeWaitView{WaitsOn: "h2", MergeState: "behind", HeadUpdatedAt: &updated, CheckRuns: 2}
+	unstamped := &api.MergeWaitView{WaitsOn: "h2", MergeState: "draft", HeadUpdatedAt: &updated, CheckRuns: 2}
 	if wait := got.Issues["LEGION-214"].MergeWait; !reflect.DeepEqual(wait, unstamped) {
 		t.Fatalf("LEGION-214's mergeWait = %+v, want %+v: a row written before the migration holds the state GitHub gave with no moment of the read, and the view carries that state without a stateReadAt",
 			wait, unstamped)
@@ -1462,14 +1455,14 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			const key = "LEGION-216"
-			draft := behind(key, 52)
+			draft := draftHead(key, 52)
 			draft.Repo, draft.HeadSHA, draft.Linked, draft.Draft = "acme/deploy", "draft-head", true, true
 			draft.HeadUpdatedAt = updated.Add(2 * time.Hour)
 			draft.ReviewDecision = &record.ReviewDecision{State: "approved", Head: draft.HeadSHA}
 			rows := []record.PullRequest{*draft}
 			var own *record.PullRequest
 			if tc.own {
-				own = behind(key, 50)
+				own = draftHead(key, 50)
 				own.Draft, own.Linked = tc.ownDraft, tc.ownDraft
 				if tc.ready {
 					own.MergeState = record.MergeStateClean
@@ -1479,7 +1472,7 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 				rows = append(rows, setOwn)
 			}
 			if tc.ready {
-				ready := behind(key, 51)
+				ready := draftHead(key, 51)
 				ready.Repo, ready.HeadSHA, ready.Linked = "acme/deploy", "ready-head", true
 				ready.HeadUpdatedAt = updated.Add(time.Hour)
 				ready.ReviewDecision = &record.ReviewDecision{State: "approved", Head: ready.HeadSHA}

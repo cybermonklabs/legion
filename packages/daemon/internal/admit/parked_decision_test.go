@@ -379,10 +379,15 @@ func TestARetriedRowTellsTheArchitectEachKeptDecisionOnce(t *testing.T) {
 		and payload->>'op' = 'start' and payload->>'role' = 'architect'`).Scan(&id); err != nil {
 		t.Fatalf("read the architect start row: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $2, last_error = $3,
-		lease_token = '', lease_until = null where id = $1`, id, fixedNow, "a delivery is already pending"); err != nil {
-		t.Fatalf("leave the architect start row for its backoff: %v", err)
+	row, claimed := keptClaim(t, pool, id)
+	if !claimed {
+		t.Fatalf("the lane could not claim the architect start %d", id)
 	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().RetryOutbox(ctx, tx, id, row.LeaseToken, fixedNow, "a delivery is already pending", nil); err != nil {
+			t.Fatalf("leave the architect start row for its backoff: %v", err)
+		}
+	})
 	apply(t, pool, admission, "another-pass", intake.DispatchIssue{Key: "LEGION-OTHER", ResolvedRepo: "acme/widgets",
 		Seq: 1, Type: "issue.updated", Status: "todo", Title: "not Legion's", Rank: "Z"}, admission.engine)
 

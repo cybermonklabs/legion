@@ -445,9 +445,6 @@ func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
 
 	t.Run("after waiting for the change log lock", func(t *testing.T) {
 		recordPending(t, ctx, pool, "LATE", 1)
-		// The drain runs on a pool of its own, so the backend queued behind the gate in its statement
-		// (drainStatement) is its own. The pool is opened before the gate, so it closes after the
-		// gate's cleanup has let the drain go.
 		drain := storetest.NewRunningStatements(drainStatement)
 		drainPool := storetest.Traced(t, pool, drain, nil)
 		gate := takeChangeLock(t, ctx, pool)
@@ -509,9 +506,6 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 		jobs[i] = DeliveryRunJob{Repo: "acme/widgets", RunID: 811, Name: fmt.Sprintf("job-%d", i), StartedAt: &started, CompletedAt: &finished, Conclusion: &success}
 	}
 
-	// The jobs write runs on a pool of its own, so the backend queued behind the gate in its
-	// statement (runJobsWrite) is its own. The pool is opened before the gate, so it closes after
-	// the gate's cleanup has let the write go.
 	jobsWrite := storetest.NewRunningStatements(runJobsWrite)
 	jobsPool := storetest.Traced(t, pool, jobsWrite, nil)
 	gate := takeChangeLock(t, ctx, pool)
@@ -576,9 +570,6 @@ func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequ
 		Author: "octocat", CreatedAt: &created, MergedAt: &merged, IssueKey: &issue,
 	}
 
-	// Each write runs on a pool of its own, so each backend queued behind the gate in the write's
-	// statement (deployedMark, pullRequestWrite) is that write's. The pools are opened before the
-	// gate, so they close after the gate's cleanup has let the writes go.
 	deployedWrite, retitleWrite := storetest.NewRunningStatements(deployedMark), storetest.NewRunningStatements(pullRequestWrite)
 	deployedPool, retitlePool := storetest.Traced(t, pool, deployedWrite, nil), storetest.Traced(t, pool, retitleWrite, nil)
 	gate := takeChangeLock(t, ctx, pool)
@@ -647,8 +638,6 @@ func TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock(t *testing.T) {
 	if _, err := gate.Exec(ctx, `lock table delivery_pull_requests in access exclusive mode`); err != nil {
 		t.Fatalf("hold the pull requests from every read: %v", err)
 	}
-	// The create runs on a pool of its own, so the backend queued behind the gate in its read of
-	// the pull requests' sessions (sessionsRead) is its own.
 	createWrite := storetest.NewRunningStatements(sessionsRead)
 	createPool := storetest.Traced(t, pool, createWrite, nil)
 	create := goTimed(func() error {
@@ -711,11 +700,6 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 		t.Fatalf("create the group: %v", err)
 	}
 
-	// Each write runs on a pool of its own, so each backend queued behind the gate in the write's
-	// statement is that write's: the update's change log lock (lockChangesStatement), the run
-	// write's insert (runInsert) and the second create's session groups' lock (sessionGroupsLock).
-	// The pools are opened before the gate, so they close after the gate's cleanup has let the
-	// writes go.
 	updateWrite, runWrite, secondWrite := storetest.NewRunningStatements(lockChangesStatement), storetest.NewRunningStatements(runInsert), storetest.NewRunningStatements(sessionGroupsLock)
 	updatePool, runPool, secondPool := storetest.Traced(t, pool, updateWrite, nil), storetest.Traced(t, pool, runWrite, nil), storetest.Traced(t, pool, secondWrite, nil)
 	gate := takeChangeLock(t, ctx, pool)

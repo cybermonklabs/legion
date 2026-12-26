@@ -26,7 +26,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -499,7 +499,23 @@ func componentRows(t *testing.T, database *store.Store) []string {
 	return got
 }
 
-const validAPI = "---\ntitle: HTTP API\nparent: server\ndepends_on: [store]\npaths: [internal/api]\n---\nThe API.\n"
+func componentEdges(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select from_id || '->' || to_id || ' ' || coalesce(kind, 'null') from component_depends
+		where project_key = 'CORE' order by from_id, to_id
+	`)
+	if err != nil {
+		t.Fatalf("read component_depends: %v", err)
+	}
+	edges, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read component_depends: %v", err)
+	}
+	return edges
+}
+
+const validAPI = "---\ntitle: HTTP API\nparent: server\ndepends_on: {store: build}\npaths: [internal/api]\n---\nThe API.\n"
 
 func validFiles() map[string]string {
 	return map[string]string{
@@ -531,11 +547,8 @@ func TestSyncProjectsComponentsDependenciesAndSnapshot(t *testing.T) {
 		t.Fatalf("components = %#v\nwant %#v", got, want)
 	}
 
-	var dependencies string
-	if err := database.Pool.QueryRow(ctx, `
-		select string_agg(from_id || '->' || to_id, ',' order by from_id, to_id) from component_depends
-	`).Scan(&dependencies); err != nil || dependencies != "api->store" {
-		t.Fatalf("dependencies = %q err %v", dependencies, err)
+	if got := componentEdges(t, database); !reflect.DeepEqual(got, []string{"api->store build"}) {
+		t.Fatalf("dependencies = %#v, want api's one edge to store with its kind, build", got)
 	}
 
 	var files map[string]string
@@ -550,6 +563,39 @@ func TestSyncProjectsComponentsDependenciesAndSnapshot(t *testing.T) {
 
 	if got := projectEvents(t, database); !reflect.DeepEqual(got, []string{"architecture.synced " + commitOne}) {
 		t.Fatalf("events = %#v", got)
+	}
+}
+
+func TestImportKeepsTheRuntimeEdgeWhenBuildEdgesChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	notesWith := func(aDependsOn string) map[string]string {
+		return map[string]string{
+			"a.md": "---\ntitle: A\ndepends_on: " + aDependsOn + "\n---\nA.\n",
+			"b.md": "---\ntitle: B\n---\nB.\n",
+			"c.md": "---\ntitle: C\n---\nC.\n",
+			"r.md": "---\ntitle: R\n---\nR.\n",
+		}
+	}
+	fake := &fakeSource{t: t, files: notesWith("{b: build, r: runtime}")}
+	importer, database := newImporterFixture(t, fake)
+	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("import A: %v", err)
+	}
+	if got, want := componentEdges(t, database), []string{"a->b build", "a->r runtime"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("edges after A = %#v\nwant %#v", got, want)
+	}
+
+	fake.commit, fake.files = commitTwo, notesWith("{c: build, r: runtime}")
+	source, err := importer.Sync(ctx, "CORE", archRepo)
+	if err != nil {
+		t.Fatalf("import B: %v", err)
+	}
+	if source.LastCommit == nil || *source.LastCommit != commitTwo || source.LastError != nil {
+		t.Fatalf("source after B = %+v, want it at %s with no error", source, commitTwo)
+	}
+	if got, want := componentEdges(t, database), []string{"a->c build", "a->r runtime"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("edges after B = %#v\nwant %#v", got, want)
 	}
 }
 
@@ -638,6 +684,84 @@ func TestSyncMovedHeadWithUnchangedTreeRecordsTheCommitOnly(t *testing.T) {
 		"architecture.synced " + commitOne, "architecture.synced " + commitThree,
 	}) {
 		t.Fatalf("events = %#v", got)
+	}
+}
+
+// A source whose rows a build from before kinds wrote, each edge with no kind, is read and parsed
+// again at its next sync, even at the commit and the tree it last imported: its notes there are in
+// the old list form, so the sync is refused, records a last_error naming the note and each edge,
+// and keeps the rows as they were. Commit B, whose notes carry kinds, then projects every edge with
+// its kind and clears the error.
+//
+// Negative control, run once as a temporary edit: without the test of edges with no kind in
+// syncOnce, the sync at A only touches the source and records no error.
+func TestALegacySourceIsRefusedUntilItsNotesCarryKinds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	legacy := map[string]string{
+		"a.md": "---\ntitle: A\ndepends_on: [b, r]\n---\nA.\n",
+		"b.md": "---\ntitle: B\n---\nB.\n",
+		"r.md": "---\ntitle: R\n---\nR.\n",
+	}
+	fake := &fakeSource{t: t, files: legacy}
+	importer, database := newImporterFixture(t, fake)
+	var sourceID, snapshotID int64
+	if err := database.Pool.QueryRow(ctx, `
+		update architecture_sources set last_sync_at = now(), last_commit = $1, last_tree_sha = $2
+		where project_key = 'CORE' and repo = $3 returning id`,
+		commitOne, archTreeSHA(commitOne, legacy, fake.treeShaFollowsCommit), archRepo).Scan(&sourceID); err != nil {
+		t.Fatalf("record commit A on the source: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		insert into architecture_snapshots (project_key, commit, files) values ('CORE', $1, '{}') returning id`,
+		commitOne).Scan(&snapshotID); err != nil {
+		t.Fatalf("record A's snapshot: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into components (project_key, id, title, prose, snapshot_id, source_id)
+		select 'CORE', id, upper(id), upper(id) || '.', $1, $2 from unnest(array['a', 'b', 'r']) id`,
+		snapshotID, sourceID); err != nil {
+		t.Fatalf("project A's components: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into component_depends (project_key, from_id, to_id) values ('CORE', 'a', 'b'), ('CORE', 'a', 'r')`); err != nil {
+		t.Fatalf("project A's edges with three columns: %v", err)
+	}
+	legacyEdges := []string{"a->b null", "a->r null"}
+
+	source, err := importer.Sync(ctx, "CORE", archRepo)
+	if err == nil || !strings.Contains(err.Error(), `a.md: depends_on edge "b" has no kind`) {
+		t.Fatalf("sync at A: err %v, want the parse's refusal of a.md's edge to b, which has no kind", err)
+	}
+	if _, blobs := fake.reads(); blobs == 0 {
+		t.Fatal("the sync at A read no note: it took the unchanged-head shortcut over edges with no kind")
+	}
+	if source.LastError == nil || source.LastCommit == nil || *source.LastCommit != commitOne {
+		t.Fatalf("source after the sync at A = %+v, want it still at %s with an error", source, commitOne)
+	}
+	for _, edge := range []string{"b", "r"} {
+		if want := `a.md: depends_on edge "` + edge + `" has no kind`; !strings.Contains(*source.LastError, want) {
+			t.Errorf("last_error after the sync at A = %q, want it to name %q", *source.LastError, want)
+		}
+	}
+	if got := componentEdges(t, database); !reflect.DeepEqual(got, legacyEdges) {
+		t.Fatalf("edges after the refused sync = %#v, want A's rows as they were, %#v", got, legacyEdges)
+	}
+
+	fake.commit, fake.files = commitTwo, map[string]string{
+		"a.md": "---\ntitle: A\ndepends_on: {b: build, r: runtime}\n---\nA.\n",
+		"b.md": legacy["b.md"],
+		"r.md": legacy["r.md"],
+	}
+	source, err = importer.Sync(ctx, "CORE", archRepo)
+	if err != nil {
+		t.Fatalf("sync at B: %v", err)
+	}
+	if source.LastError != nil || source.LastCommit == nil || *source.LastCommit != commitTwo {
+		t.Fatalf("source after the sync at B = %+v, want it at %s with no error", source, commitTwo)
+	}
+	if got, want := componentEdges(t, database), []string{"a->b build", "a->r runtime"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("edges after B = %#v\nwant %#v", got, want)
 	}
 }
 
@@ -1021,7 +1145,7 @@ func TestSyncRejectsAFrontMatterNulOnTheRow(t *testing.T) {
 	}{
 		{"title", `title: "Ser\0ver"`, "server.md: front matter title must be valid UTF-8 text without NUL characters", false},
 		{"parent", `parent: "a\x00pi"`, "server.md: front matter parent must be valid UTF-8 text without NUL characters", false},
-		{"depends_on", `depends_on: ["st\u0000ore"]`, "server.md: front matter depends_on must be valid UTF-8 text without NUL characters", false},
+		{"depends_on", `depends_on: {"st\u0000ore": build}`, "server.md: front matter depends_on must be valid UTF-8 text without NUL characters", false},
 		{"paths", `paths: ["src/\0x"]`, "server.md: front matter paths must be valid UTF-8 text without NUL characters", false},
 		{"key", `"\0": value`, "server.md: front matter", true},
 	} {
@@ -1235,14 +1359,17 @@ func TestTheScheduleListsEnabledSourcesInProjectAndSourceOrder(t *testing.T) {
 func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	importer, database := newImporterFixture(t, &fakeSource{t: t, files: validFiles()})
+	files := validFiles()
+	files["server.md"] = "---\ntitle: Server\ndepends_on: {store: runtime}\n---\nThe server.\n"
+	importer, database := newImporterFixture(t, &fakeSource{t: t, files: files})
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
+	attachToCore(t, database, "api")
 
 	rows, err := database.Pool.Query(ctx, `
-		select from_kind, from_id, kind, to_kind, to_id, source_seq is null
-		from graph_edges where from_kind = 'component' order by kind, from_id
+		select from_kind, from_id, kind, to_kind, to_id, source_seq is null, coalesce(dependency_kind, 'null')
+		from graph_edges where 'component' in (from_kind, to_kind) order by kind, from_id
 	`)
 	if err != nil {
 		t.Fatalf("read graph_edges: %v", err)
@@ -1250,25 +1377,34 @@ func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 	defer rows.Close()
 	var got []string
 	for rows.Next() {
-		var fromKind, fromID, kind, toKind, toID string
+		var fromKind, fromID, kind, toKind, toID, dependencyKind string
 		var structural bool
-		if err := rows.Scan(&fromKind, &fromID, &kind, &toKind, &toID, &structural); err != nil {
+		if err := rows.Scan(&fromKind, &fromID, &kind, &toKind, &toID, &structural, &dependencyKind); err != nil {
 			t.Fatalf("scan edge: %v", err)
 		}
 		if !structural {
 			t.Errorf("%s edge carries a source_seq; component edges are projection rows", kind)
 		}
-		got = append(got, fmt.Sprintf("%s %s %s %s %s", fromKind, fromID, kind, toKind, toID))
+		got = append(got, fmt.Sprintf("%s %s %s %s %s %s", fromKind, fromID, kind, toKind, toID, dependencyKind))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate graph_edges: %v", err)
 	}
 	want := []string{
-		"component CORE/api depends_on component CORE/store",
-		"component CORE/api part_of component CORE/server",
+		"issue CORE-1 affects component CORE/api null",
+		"component CORE/api depends_on component CORE/store build",
+		"component CORE/server depends_on component CORE/store runtime",
+		"component CORE/api part_of component CORE/server null",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("component edges = %#v\nwant %#v", got, want)
+	}
+	var kindedElsewhere int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from graph_edges
+		where dependency_kind is not null and not (from_kind = 'component' and kind = 'depends_on')
+	`).Scan(&kindedElsewhere); err != nil || kindedElsewhere != 0 {
+		t.Fatalf("graph_edges rows with a dependency_kind outside the component depends_on arm = %d err %v, want 0", kindedElsewhere, err)
 	}
 
 	var refRows int
@@ -1312,6 +1448,28 @@ func componentFacts(t *testing.T, database *store.Store) map[string]componentFac
 		t.Fatalf("iterate component_facts: %v", err)
 	}
 	return facts
+}
+
+func mainComponentDigest(component notes.Component) string {
+	paths := component.Paths
+	if paths == nil {
+		paths = []string{}
+	}
+	dependsOn := make([]string, 0, len(component.DependsOn))
+	for _, dependency := range component.DependsOn {
+		dependsOn = append(dependsOn, dependency.ID)
+	}
+	sort.Strings(dependsOn)
+	encoded, _ := json.Marshal(struct {
+		Title     string   `json:"title"`
+		Prose     string   `json:"prose"`
+		Parent    string   `json:"parent"`
+		External  bool     `json:"external"`
+		Paths     []string `json:"paths"`
+		DependsOn []string `json:"depends_on"`
+	}{component.Title, component.Prose, component.Parent, component.External, paths, dependsOn})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }
 
 func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
@@ -1403,6 +1561,67 @@ func TestComponentFactsRecordWhenAComponentWasMadeAndChanged(t *testing.T) {
 	if afterE["web"].Digest == afterB["web"].Digest {
 		t.Fatalf("web's digest after E = %q, want a new one", afterE["web"].Digest)
 	}
+
+	withAPI := func(dependsOn string) map[string]string {
+		files := tree("The web, once more.\n")
+		files["api.md"] = "---\ntitle: API\ndepends_on: " + dependsOn + "\n---\nThe API.\n"
+		return files
+	}
+	typed := withAPI("{platform: build, web: runtime}")
+	importF := importAt(strings.Repeat("7", 40), typed)
+	afterF := componentFacts(t, database)
+	check("after F", map[string]componentFact{
+		"platform": afterE["platform"],
+		"web":      afterE["web"],
+		"api":      {stamp(&importF), stamp(&importF), afterF["api"].Digest},
+	})
+
+	set := make(map[string][]byte, len(typed))
+	for name, content := range typed {
+		set[name] = []byte(content)
+	}
+	parsed, err := notes.Parse(set)
+	if err != nil {
+		t.Fatalf("parse F's notes: %v", err)
+	}
+	for _, component := range parsed.Components {
+		mains := mainComponentDigest(component)
+		if edged := len(component.DependsOn) > 0; edged == (mains == afterF[component.ID].Digest) {
+			t.Fatalf("%s, with %d edge(s), digests %q under main's formula and %q under this build's; want them alike exactly when it has no edge",
+				component.ID, len(component.DependsOn), mains, afterF[component.ID].Digest)
+		}
+		if _, err := database.Pool.Exec(ctx,
+			`update component_facts set digest = $2 where project_key = 'CORE' and id = $1`, component.ID, mains); err != nil {
+			t.Fatalf("store main's digest of %s: %v", component.ID, err)
+		}
+	}
+	importG := importAt(strings.Repeat("8", 40), typed)
+	if !importG.After(importF) {
+		t.Fatalf("import G at %s is not after import F at %s", importG, importF)
+	}
+	check("after G", map[string]componentFact{
+		"platform": afterE["platform"],
+		"web":      afterE["web"],
+		"api":      {stamp(&importF), stamp(&importG), afterF["api"].Digest},
+	})
+
+	importH := importAt(strings.Repeat("9", 40), withAPI("{platform: build, web: build}"))
+	afterH := componentFacts(t, database)
+	if afterH["api"].Digest == afterF["api"].Digest {
+		t.Fatalf("api's digest after H = %q, want a new one: only an edge's kind changed", afterH["api"].Digest)
+	}
+	check("after H", map[string]componentFact{
+		"platform": afterE["platform"],
+		"web":      afterE["web"],
+		"api":      {stamp(&importF), stamp(&importH), afterH["api"].Digest},
+	})
+
+	reordered := withAPI("{web: build, platform: build}")
+	importAt(strings.Repeat("a", 40), reordered)
+	check("after I", afterH)
+	reordered["web.md"] = "---\ntitle: Web\nparent: platform\ndepends_on: {}\n---\nThe web, once more.\n"
+	importAt(strings.Repeat("d", 40), reordered)
+	check("after J", afterH)
 }
 
 func TestSyncDeadlineIsRecordedOnTheRow(t *testing.T) {
@@ -1535,7 +1754,7 @@ func infraFiles() map[string]string {
 	return map[string]string{
 		"infra.md":     "---\ntitle: Infrastructure\n---\nThe cluster.\n",
 		"infra-db.md":  "---\ntitle: Database\nparent: infra\n---\nThe database.\n",
-		"infra-dns.md": "---\ntitle: DNS\ndepends_on: [infra-db]\n---\nNames.\n",
+		"infra-dns.md": "---\ntitle: DNS\ndepends_on: {infra-db: build}\n---\nNames.\n",
 	}
 }
 

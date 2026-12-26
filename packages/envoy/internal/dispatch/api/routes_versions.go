@@ -218,6 +218,7 @@ type routeRow struct {
 	ProjectOf               projectPath
 	AdminsReach             bool
 	AccessAccountsReach     bool
+	PrivacyStoresReach      bool
 	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
 	SessionPath string
 	IDs         *idRoute
@@ -232,17 +233,19 @@ type routeRow struct {
 
 	BodyLimit routeBodyLimit
 	// spooled (refuseUploadToAClosedIssue).
-	RefusesClosedOwner   bool
-	NoRequestKey         bool
-	NoSession            bool
-	ProjectScopedCallers bool
-	Replay               keyedReplay
-	Reread               keyedReread
-	Resumes              bool
-	RefuseKey            func(http.ResponseWriter, *http.Request, error, json.RawMessage)
-	KeyedFor             func(*http.Request) (keyedRoute, bool)
-	AnswerHoldsSecret    bool
-	DocumentOwner        documentOwnerKind
+	RefusesClosedOwner     bool
+	NoRequestKey           bool
+	NoSession              bool
+	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
+	AuthorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	ProjectScopedCallers   bool
+	Replay                 keyedReplay
+	Reread                 keyedReread
+	Resumes                bool
+	RefuseKey              func(http.ResponseWriter, *http.Request, error, json.RawMessage)
+	KeyedFor               func(*http.Request) (keyedRoute, bool)
+	AnswerHoldsSecret      bool
+	DocumentOwner          documentOwnerKind
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {
@@ -316,6 +319,9 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	row.Reread = keyedRereads[name]
 	row.AnswerHoldsSecret = answerHoldsSecret[name]
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
+	if declaration.ResolvesQueryIDPrefix {
+		row.Refusals = []apicode.Refusal{refPrefixAmbiguousRefusal}
+	}
 	return apiRoute{routeRow: row, Version: apiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope}
 }
 

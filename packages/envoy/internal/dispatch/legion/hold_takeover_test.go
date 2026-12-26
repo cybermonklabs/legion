@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/multitracer"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -296,8 +296,6 @@ func TestATakeOverWhileAMessageHoldsTheStartingReadKeepsTheFloorAboutElevenMinut
 	away := len(rig.logRecords(heldLine))
 	clamped := rig.withholdOf(holder)
 	var back atomic.Bool
-	// The redelivery reads INFRA's setting for share (lockPosition), and the take-over's settings
-	// read lists every setting (ListSettings).
 	redelivery := storetest.NewRunningStatements(`from legion_settings where project = $1 for share`)
 	lister := storetest.NewRunningStatements(`from legion_settings order by project`)
 	pool := storetest.Traced(t, rig.database.Pool, multitracer.New(redelivery, lister), nil)

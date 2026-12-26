@@ -27,7 +27,7 @@ import {
   unlistedShotReads,
   unlistedShotViews,
 } from "./visual-guard";
-import { reviewSessions } from "./workspace";
+import { reviewSessionsSeenAt } from "./workspace";
 
 const SCHEMES = ["light", "dark"] as const;
 
@@ -45,7 +45,7 @@ const SKIP_REASON =
 
 test.beforeAll(async () => {
   if (seedPath === undefined) return;
-  await setLiveSessions(reviewSessions);
+  await setLiveSessions(reviewSessionsSeenAt(Date.parse(readVisualSeed(seedPath).seededAt)));
 });
 
 function readVisualSeed(path: string): VisualSeed {
@@ -88,6 +88,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
       await page.emulateMedia({ colorScheme });
       await waitForRouteSettled(page, route, listedRequests(page));
       const screenshotOptions = {
+        caret: "initial" as const,
         mask: [
           page
             .locator("header")
@@ -100,6 +101,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
         stylePath: TIME_PAINT,
         threshold: 0,
         maxDiffPixels: 20,
+        timeout: 0,
       };
       const name = `${route.name}-${colorScheme}.png`;
       if (touchViewport === null) {

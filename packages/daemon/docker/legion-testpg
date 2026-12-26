@@ -10,7 +10,7 @@ init=$dir/data.init
 log=${LEGION_TESTPG_LOG:-$dir/server.log}
 superuser=$(id -un)
 
-max_connections=1063
+max_connections=1087
 
 die() {
 	printf '%s: %s\n' "$name" "$*" >&2
@@ -95,7 +95,7 @@ need_dsn() {
 }
 
 serving() {
-	PGCONNECT_TIMEOUT=5 psql -X -w -tAq "$LEGION_TEST_PG_DSN" -c 'select 1' > /dev/null 2>&1
+	[ "$(PGCONNECT_TIMEOUT=5 psql -X -w -tAq "$LEGION_TEST_PG_DSN" -c "select has_parameter_privilege('deadlock_timeout', 'SET')" 2> /dev/null)" = t ]
 }
 
 listening() {
@@ -218,6 +218,8 @@ start() {
 		die "grant pg_monitor to $user failed; $log holds its output"
 	super -d postgres -c "grant set on parameter session_replication_role to $user" >> "$log" 2>&1 ||
 		die "grant set on parameter session_replication_role to $user failed; $log holds its output"
+	super -d postgres -c "grant set on parameter deadlock_timeout to $user" >> "$log" 2>&1 ||
+		die "grant set on parameter deadlock_timeout to $user failed; $log holds its output"
 	super -d template1 -c "grant usage on schema pg_toast to $user" >> "$log" 2>&1 ||
 		die "grant usage on schema pg_toast to $user in template1 failed; $log holds its output"
 	if [ "$database" != postgres ]; then

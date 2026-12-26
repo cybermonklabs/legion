@@ -68,6 +68,15 @@ func (c Contracts) BelowResumeInCWD(pod PodContract) bool {
 	return c.belowCapability(pod, c.ResumeInCWD)
 }
 
+func (r *Runtime) anotherContract(s *sandbox, key podShapeKey) bool {
+	raw, recorded := s.Spec.PodTemplate.Metadata.Annotations[contractAnnotation]
+	if !recorded {
+		return podImageDrift(s, r.podShapes[key])
+	}
+	made, err := strconv.Atoi(raw)
+	return err != nil || made != r.contracts.Daemon
+}
+
 func (c Contracts) ReviewRolesGap(pod PodContract, role claim.Role) (runtime.DriftReason, bool) {
 	if role == claim.RoleReviewer || !c.belowCapability(pod, c.ReviewRoles) {
 		return runtime.DriftReason{}, false
@@ -119,7 +128,7 @@ func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, 
 }
 
 func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return PodContract{}, false
 	}

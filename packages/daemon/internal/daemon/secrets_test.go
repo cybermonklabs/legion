@@ -149,12 +149,6 @@ func TestBootsPruneTakesTheGhDirectoriesOfClaimsWithNoProcess(t *testing.T) {
 	}
 }
 
-// A tmux pane's agent-secrets directory under dispatch_token_broker,
-// `<state_dir>/secrets/<claim>-agent_secrets` (runtime.AgentSecretsDir: the pane's key and the
-// record of its registration at the secrets broker), is one of its claim's secret files, as the gh
-// directory is: the claim's write with no process takes it whole, boot's prune takes a claim's with
-// no process, and both keep a live claim's, whose pane's `dispatch` proves every trade with that
-// key and whose registration a restarted daemon reads back from that record.
 func TestTheClaimPrunesTakeAPanesAgentSecretsDirectoryWithItsClaim(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()

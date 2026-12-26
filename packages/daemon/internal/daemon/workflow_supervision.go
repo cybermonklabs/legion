@@ -25,13 +25,16 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 
 func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState) {
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
-	if err := w.applyTerminal(ctx, c, state); err != nil {
-		w.log.Error("apply supervision terminal fact", "claim", c.Token, "state", state, "error", err)
-		select {
-		case w.failed <- err:
-		default:
-		}
+	f := terminalFact(c, state)
+	if w.heldBack(f) {
+		return
 	}
+	err := w.applyLive(ctx, f, func(ctx context.Context) error { return w.applyTerminal(ctx, c, state) })
+	w.settleLive(ctx, terminalUnappliedLine, terminalFactFailedAlert, f, err)
+}
+
+func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Claim, state supervise.ClaimState, cause error) {
+	w.factUnapplied(ctx, terminalUnappliedLine, terminalFactFailedAlert, terminalFact(c, state), cause)
 }
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
@@ -204,6 +207,20 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
 		}
 	}()
+}
+
+func (s *supervision) promptAnswersReached(ctx context.Context, c supervise.Claim, reason string) (bool, error) {
+	if c.Issue == "" || s.plan.enqueue == nil {
+		s.log.Warn("supervise: a pending task keeps failing with an answer, and this daemon has no owner of its issue to tell",
+			"claim", c.Token, "issue", c.Issue, "reason", reason)
+		return false, nil
+	}
+	written, err := s.plan.enqueue(ctx, c.Issue, record.Notice{Kind: stallBackstopNotice, Role: c.Role, Reason: reason})
+	if err == nil && !written {
+		s.log.Warn("supervise: a pending task of a claim of another project's issue keeps failing with an answer; no owner is told",
+			"claim", c.Token, "issue", c.Issue, "reason", reason)
+	}
+	return written, err
 }
 
 func (w *workflowRuntime) releaseReadied(ctx context.Context) {

@@ -20,12 +20,12 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/census"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/envconf"
@@ -54,6 +54,7 @@ type listenerDeps struct {
 	legionAgents                 *legionAgentRegistry
 	handoff                      *legionHandoff
 	keepRoleWithoutSourceSession bool
+	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
@@ -196,6 +197,19 @@ func storeRequestWaitOr(bound time.Duration) time.Duration {
 		return wait
 	}
 	return bound
+}
+
+var sessionPullExpiresBuild string
+
+func sessionPullExpiresOptions() []bus.ConnectOption {
+	if sessionPullExpiresBuild == "" {
+		return nil
+	}
+	expires, err := time.ParseDuration(sessionPullExpiresBuild)
+	if err != nil || expires <= 0 {
+		panic("main.sessionPullExpiresBuild is " + strconv.Quote(sessionPullExpiresBuild) + ", which is no positive duration")
+	}
+	return []bus.ConnectOption{bus.WithPullExpires(expires)}
 }
 
 func warnIgnoredEnv(logger *logging.Logger, name string, reason string) {
@@ -662,24 +676,26 @@ func dependencyUnavailable(dependency string, err error) string {
 
 type webhookRoute struct {
 	path    string
-	handler func(webhook.Publisher, webhook.CILane, *cistore.Store, webhook.MergeStateObserver) http.Handler
+	handler func(webhook.Publisher, webhook.CILane, *cistore.Store, webhook.MergeStateObserver, func(context.Context, string) (bool, error), ...webhook.GitHubOption) http.Handler
 }
 
 const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 
-func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter, opts ...webhook.HandlerOption) []webhookRoute {
+func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter, copySizes *metrics.Histogram, opts ...webhook.HandlerOption) []webhookRoute {
 	bodies := bodybudget.NewBodyBudget(cfg.BodyBudget, refused)
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
-		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver) http.Handler {
+		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), copyOpts ...webhook.GitHubOption) http.Handler {
 			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies,
-				webhook.WithCILane(lane, ciLane), webhook.WithCICopies(github.CICopies), webhook.WithStatusApp(github.MergeWindowAppID),
-				webhook.WithMergeState(mergeState),
-				webhook.WithBodies(github.Bodies))
+				append([]webhook.GitHubOption{
+					webhook.WithCILane(lane, ciLane), webhook.WithStatusApp(github.MergeWindowAppID),
+					webhook.WithMergeState(mergeState), webhook.WithCISessionFollowers(followers),
+					webhook.WithBodies(github.Bodies), webhook.WithCICopySizeHistogram(copySizes),
+				}, copyOpts...)...)
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {
-		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.Publisher, _ webhook.CILane, _ *cistore.Store, _ webhook.MergeStateObserver) http.Handler {
+		routes = append(routes, webhookRoute{"/webhook/slack", func(publisher webhook.Publisher, _ webhook.CILane, _ *cistore.Store, _ webhook.MergeStateObserver, _ func(context.Context, string) (bool, error), _ ...webhook.GitHubOption) http.Handler {
 			return webhook.SlackHandler(slack.Secret, publisher, bodies, opts...)
 		}})
 	}
@@ -709,10 +725,10 @@ func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server
 
 const listenerIdleTimeout = 650 * time.Second
 
-func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver) {
+func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), copyOpts ...webhook.GitHubOption) {
 	routes := http.NewServeMux()
 	for _, hook := range hooks {
-		routes.Handle(hook.path, hook.handler(publisher, lane, ciStore, mergeState))
+		routes.Handle(hook.path, hook.handler(publisher, lane, ciStore, mergeState, followers, copyOpts...))
 	}
 	gate.open(routes)
 }
@@ -900,6 +916,11 @@ func main() {
 	}
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
+	legionKeys, err := legionKeyPolicyFrom(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	logger.Info("listener legion key policy", slog.String("legion_key_policy", string(legionKeys)))
 	apiToken := os.Getenv("ENVOY_API_TOKEN")
 	oidcIssuer, oidcAudience, err := resolveListenerOIDCConfig(os.Getenv)
 	if err != nil {
@@ -1035,6 +1056,7 @@ func main() {
 	roleReceipts := met.NewCounter("envoy_role_receipts_total", "Receipts sent to the sender session of a role message, a Legion daemon's under its own session, once the holder's session answered the frame done to its relay, by result: stored, refused for good and not sent again, or not_stored at the frame's twentieth delivery")
 	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for (an outbox copy, a copy of its delivery of a post, or a copy kept for a time Dispatch asked; never a Legion daemon's copy) that a walk dropped at the end of its keep window, for a refused delivery mode, or at a terminal key conflict; by result: stored, or refused for good and not sent again")
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
+	handoversPending := newHandoversPending(met)
 	roleKeptSweepWalked := met.NewCounter("envoy_role_kept_sweep_walked_total", "Kept role copies the kept-role sweep's walks read, one stream read each, from where the last completed pass left off through the newest kept copy at walk start")
 	roleKeptSweepPasses := met.NewCounter("envoy_role_kept_sweep_passes_total", "Completed passes of the kept-role sweep: one for each pass whose bounded walk read to its end and whose context did not end, the passes that move where the next walk starts and set envoy_role_kept_sweep_hold_age_seconds. A pass whose walk failed or whose context ended counts none, though the copies its walk read count on envoy_role_kept_sweep_walked_total, so a completed pass can be told from a walk that only read copies")
 	roleKeptSweepHoldAge := met.NewGauge("envoy_role_kept_sweep_hold_age_seconds", "Age in seconds, by the listener's clock, of the kept role copy the kept-role sweep's next walk starts at because a role's lane holds it unfinished (copies past its cursor, or a head read that did not answer); 0 when no copy holds the walk. Set by each completed pass")
@@ -1060,7 +1082,8 @@ func main() {
 	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
 	hooks := webhookRoutes(webhookCfg,
 		met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"),
-		met.NewCounter(webhookCILaneMetric, "GitHub workflow_job and workflow_run deliveries the webhook route took with ENVOY_CI_LANE on, by event, action and result: stored, duplicate or marker (stored on ENVOY_CI_EVENTS, answered 2xx), refused (a delivery id that is no GUID, answered 422), in_process (an earlier publish of the delivery stores it, answered 503) or failed (the stream confirmed no copy, answered 503; after a lost acknowledgement it may hold one)"))
+		met.NewCounter(webhookCILaneMetric, "GitHub workflow_job and workflow_run deliveries the webhook route took with ENVOY_CI_LANE on, by event, action and result: stored, duplicate or marker (stored on ENVOY_CI_EVENTS, answered 2xx), refused (a delivery id that is no GUID, answered 422), in_process (an earlier publish of the delivery stores it, answered 503) or failed (the stream confirmed no copy, answered 503; after a lost acknowledgement it may hold one)"),
+		met.NewHistogram("envoy_github_ci_copy_stored_bytes", "File-store size in bytes of newly acknowledged CI copies and oversize markers, by family and kind.", []float64{512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576}))
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)
 	}
@@ -1121,6 +1144,13 @@ func main() {
 	var ciStore *cistore.Store
 	var ciLane webhook.CILane
 	var renames ghrename.Renames
+	if webhookCfg.GitHub == nil {
+		configured, err := ghrename.Parse(os.Getenv("ENVOY_GITHUB_REPOSITORY_RENAMES"))
+		if err != nil {
+			log.Fatalf("ENVOY_GITHUB_REPOSITORY_RENAMES: %v", err)
+		}
+		renames = configured
+	}
 	if webhookCfg.GitHub != nil {
 		renames = webhookCfg.GitHub.RepositoryRenames
 		verify, verifyErr := ciVerifySetting(os.Getenv(ciVerifyEnv))
@@ -1162,9 +1192,9 @@ func main() {
 		line, attributes := ciCopiesLine(webhookCfg.GitHub)
 		logger.Info(line, attributes...)
 		if webhookCfg.GitHub.Bodies {
-			logger.Info(webhook.BodiesEnvVar + "=on: each non-CI envelope on GitHub's lane carries GitHub's body (github_body), or its marker (github_body_omitted) for a body too large")
+			logger.Info(webhook.BodiesEnvVar + "=on: pull request, review and push envelopes carry a GitHub body projection (github_body), or a marker (github_body_omitted) if it does not fit")
 		} else {
-			logger.Info(webhook.BodiesEnvVar + " unset: no envelope on GitHub's lane carries GitHub's body")
+			logger.Info(webhook.BodiesEnvVar + " unset: GitHub body projections are disabled")
 		}
 	} else {
 		logger.Info("CI store not opened: no GitHub webhook route, so this listener records and settles no checks")
@@ -1184,8 +1214,11 @@ func main() {
 		mergeStateReady = &mergeStateReadiness{}
 		mergeStateObserver = mergeStateReady
 	}
-	openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver)
-	logger.Info("envoy-listener webhooks open (NATS connected)")
+	copiesEnabled := webhookCfg.GitHub != nil && webhookCfg.GitHub.CICopies
+	if !copiesEnabled {
+		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, nil)
+		logger.Info("envoy-listener webhooks open (NATS connected)")
+	}
 
 	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
 		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
@@ -1202,6 +1235,17 @@ func main() {
 			slog.String("error", err.Error()))
 	}
 	cacheReadyCancel()
+	if copiesEnabled {
+		epoch := &ciCopyEpoch{logger: logger}
+		if err := epoch.bind(starting, client.Conn); err != nil {
+			log.Fatalf("open the CI copy stream identity: %v", err)
+		}
+		client.AddReconnectHook(epoch.bind)
+		openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore, mergeStateObserver, func(ctx context.Context, subject string) (bool, error) {
+			return registry.CaughtUpInterest(ctx, subject, renames.FormerTopic(subject))
+		}, webhook.WithCICopies(true, epoch.Load, epoch.Refresh))
+		logger.Info("envoy-listener webhooks open (NATS connected)")
+	}
 
 	sessionLiveWindow, sessionGoneHorizon, err := envconf.SessionWindows(logger.Slog(), os.LookupEnv)
 	if err != nil {
@@ -1317,6 +1361,7 @@ func main() {
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		edge:                  edge,
+		repositoryRenames:     renames,
 		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
 		sessions:              sessions,
@@ -1335,6 +1380,7 @@ func main() {
 		roleReceipts:          roleReceipts,
 		roleKeptExpiryNotices: roleKeptExpiryNotices,
 		roleKeptUndecodable:   roleKeptUndecodable,
+		handoversPending:      handoversPending,
 		roleKeptSweepWalked:   roleKeptSweepWalked,
 		roleKeptSweepPasses:   roleKeptSweepPasses,
 		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
@@ -1377,6 +1423,7 @@ func main() {
 	rewrites := newSessionRewrites(sessions, clock.Real(), checkCounters.SessionConsumerRepairRewrites, logger)
 	delivery.rewrites = rewrites
 	delivery.registrationCallBudget = storeRequestWait()
+	serveInterestRowHeld(met, delivery)
 	delivery.consumerCounts = deliverySeries.consumers
 	delivery.outcomes = deliverySeries.outcomes
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
@@ -1421,6 +1468,7 @@ func main() {
 	var repositories *edgeRepositories
 	if len(cfg.EdgeProjects) > 0 {
 		repositories = newEdgeRepositories(brokerConfig.BrokerURL, brokerConfig.account(), cfg.EdgeProjects, newEdgeWithheldCounter(met), logger)
+		repositories.renames = renames
 		relays.repositories = repositories
 		sockets.repositories = repositories
 		repositories.refresh(context.Background())
@@ -1501,6 +1549,7 @@ func main() {
 		registrationBudget:   storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
+		legionKeyPolicy:              legionKeys,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 
@@ -1594,6 +1643,10 @@ func main() {
 
 	kvLoopsDone = append(kvLoopsDone, startSessionConsumerSweep(kvLoopsCtx, clock.Real(), delivery, ready, consumerSweep, sessions,
 		sessionConsumerSweepInterval, sweepPhase(sweepPhaseSeed("session consumer sweep"), sessionConsumerSweepInterval)))
+
+	kvLoopsDone = append(kvLoopsDone, startSweep(kvLoopsCtx, clock.Real(), interestRowRecheckInterval,
+		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),
+		func(ctx context.Context) { delivery.recheckHeldRows(ctx, registry, sessions) }))
 
 	kvLoopsDone = append(kvLoopsDone, registry.StartInterestMarkerCollector(kvLoopsCtx, client.JS, 5*time.Minute))
 

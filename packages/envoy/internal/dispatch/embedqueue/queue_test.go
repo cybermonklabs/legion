@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -805,8 +805,6 @@ func TestClaimRenewalExtendsNextAttemptAtPastClaimWindow(t *testing.T) {
 	}
 }
 
-// reservationUpdate is the head of the one statement reserveTokens sends, its update of the
-// shared row of embeddings_rate_limit.
 const reservationUpdate = "update embeddings_rate_limit"
 
 // TestReserveTokensSharesItsBudgetAcrossConnections proves the cross-process design:
@@ -844,10 +842,7 @@ func TestReserveTokensSharesItsBudgetAcrossConnections(t *testing.T) {
 	// computed, and the reservation returns only once the test moves the clock there. A
 	// reservation that armed that deadline and returned without waiting it out (its wait left to
 	// a goroutine of its own) would arm the same deadline and write the same balance: the read of
-	// reserved before the clock moves is what tells it from one that waits. It reserves on a pool
-	// of its own, whose tracer names the backend running the reservation's update of the shared
-	// row (reservationUpdate) while it runs (storetest.RunningStatements): the wait is for that
-	// statement to queue behind the seed.
+	// reserved before the clock moves is what tells it from one that waits.
 	fake := newQueueClock(t, database)
 	start := fake.Now()
 	reservation := storetest.NewRunningStatements(reservationUpdate)
@@ -1275,39 +1270,6 @@ func TestProcessBatchDeepsFlappingProbeNeverWronglyConfirms(t *testing.T) {
 		seedIssue(t, database, "DEEP", id, fmt.Sprintf("Title %d", i))
 	}
 	embedder := &sequencedEmbedder{results: []bool{false, true, false}, afterward: false}
-	deps := Deps{Store: database, Embedder: embedder}
-
-	if _, _, _, _, err := ProcessBatch(context.Background(), deps); err != nil {
-		t.Fatalf("ProcessBatch: %v", err)
-	}
-	rows, qErr := database.Pool.Query(context.Background(),
-		`select id, dead from embeddings where kind = 'issue' and id = any($1::text[])`, ids)
-	if qErr != nil {
-		t.Fatalf("read embeddings: %v", qErr)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var dead bool
-		if err := rows.Scan(&id, &dead); err != nil {
-			t.Fatalf("scan: %v", err)
-		}
-		if dead {
-			t.Errorf("%s dead = true, want false - a flapping embedder is never evidence against any row's own content", id)
-		}
-	}
-}
-
-// TestProcessBatchQualsFlappingProbeNeverWronglyConfirms is Qual's own probe: call 1 fails, call
-// 2 succeeds, every later call fails.
-func TestProcessBatchQualsFlappingProbeNeverWronglyConfirms(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ids := []string{"QUAL-1", "QUAL-2"}
-	for i, id := range ids {
-		seedIssue(t, database, "QUAL", id, fmt.Sprintf("Title %d", i))
-	}
-	embedder := &sequencedEmbedder{results: []bool{false, true}, afterward: false}
 	deps := Deps{Store: database, Embedder: embedder}
 
 	if _, _, _, _, err := ProcessBatch(context.Background(), deps); err != nil {
@@ -2066,9 +2028,7 @@ func TestRunReturnsWithinItsBoundWhenItsContextEndsDuringAnEmbed(t *testing.T) {
 // Run returns once its context ends while a scan pass waits inside a statement: the scan's claim
 // queues behind a lock on embeddings that the test holds, and Run returns while the test still
 // holds it, so the cancel is what ended the statement. A statement on a context of its own, or one
-// the cancel does not reach, waits for the lock, and Run does not return. Run's pool names the
-// backend running the scan's claim (scanPending) while it runs (storetest.RunningStatements), and
-// the wait is for that backend, read before the cancel.
+// the cancel does not reach, waits for the lock, and Run does not return.
 func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

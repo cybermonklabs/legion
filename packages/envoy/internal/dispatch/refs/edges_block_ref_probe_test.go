@@ -19,8 +19,10 @@ import (
 )
 
 const (
-	blockRefProbeBefore = "20261126050007_graph_edges_store_class_last"
-	viewBefore          = "graph_edges_before"
+	blockRefProbeBefore      = "20261126050007_graph_edges_store_class_last"
+	blockRefProbeRestatement = "20261218043224_graph_edges_block_ref_probe_by_source"
+	kindsRestatement         = "20261222162113_component_depends_kind"
+	viewBefore               = "graph_edges_before"
 )
 
 const (
@@ -30,7 +32,7 @@ const (
 	probeOtherTargets   = 3500
 )
 
-const edgeRowsOpening = "select " + EdgesTag + " kind, other_kind, other_id, created_at, source_seq, at_block from ("
+const edgeRowsOpening = "select " + EdgesTag + " kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind from ("
 
 func TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource(t *testing.T) {
 	t.Parallel()
@@ -178,18 +180,58 @@ func seedBlockRefProbe(t *testing.T, ctx context.Context, pool *store.Pool) stri
 
 func createViewBefore(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	migration, err := fs.ReadFile(store.Migrations(), "migrations/"+blockRefProbeBefore+".up.sql")
-	if err != nil {
-		t.Fatalf("read %s: %v", blockRefProbeBefore, err)
-	}
-	const statement = "create or replace view graph_edges "
-	_, view, found := strings.Cut(string(migration), statement)
-	if !found {
-		t.Fatalf("%s states no %q", blockRefProbeBefore, statement)
-	}
-	if _, err := pool.Exec(ctx, "create view "+viewBefore+" "+view); err != nil {
+	if _, err := pool.Exec(ctx, "create view "+viewBefore+" "+viewBeforeText(t)); err != nil {
 		t.Fatalf("create graph_edges as %s states it: %v", blockRefProbeBefore, err)
 	}
+}
+
+const graphEdgesStatement = "create or replace view graph_edges "
+
+func viewText(t *testing.T, name string) string {
+	t.Helper()
+	text, err := fs.ReadFile(store.Migrations(), "migrations/"+name+".up.sql")
+	if err != nil {
+		t.Fatalf("read migration %s: %v", name, err)
+	}
+	_, view, found := strings.Cut(string(text), graphEdgesStatement)
+	if !found {
+		t.Fatalf("%s states no %q", name, graphEdgesStatement)
+	}
+	return view
+}
+
+func viewBeforeText(t *testing.T) string {
+	t.Helper()
+	before := statementLines(viewText(t, blockRefProbeBefore))
+	after := statementLines(viewText(t, blockRefProbeRestatement))
+	start := 0
+	for start < len(before) && start < len(after) && before[start] == after[start] {
+		start++
+	}
+	end := 0
+	for end < len(before)-start && end < len(after)-start && before[len(before)-1-end] == after[len(after)-1-end] {
+		end++
+	}
+	probeBefore := strings.Join(before[start:len(before)-end], "\n")
+	probeAfter := strings.Join(after[start:len(after)-end], "\n")
+	if probeAfter == "" {
+		t.Fatalf("%s and %s state graph_edges alike, so neither has a probe of its own", blockRefProbeBefore, blockRefProbeRestatement)
+	}
+	kinds := strings.Join(statementLines(viewText(t, kindsRestatement)), "\n")
+	if count := strings.Count(kinds, probeAfter); count != 1 {
+		t.Fatalf("%s holds %s's block_ref probe %d times, not once:\n%s", kindsRestatement, blockRefProbeRestatement, count, probeAfter)
+	}
+	return strings.Replace(kinds, probeAfter, probeBefore, 1)
+}
+
+func statementLines(view string) []string {
+	var lines []string
+	for _, line := range strings.Split(view, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 func statementRows(t *testing.T, ctx context.Context, pool *store.Pool, statement explaintest.Statement) []string {

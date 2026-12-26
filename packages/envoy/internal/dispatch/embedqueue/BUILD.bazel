@@ -32,7 +32,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/embedqueue",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/model",
@@ -78,6 +78,7 @@ go_test(
         "-test.skip",
         anchored(ALONE + MEASUREMENTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_test.tsv",
     data = glob(["testdata/**"]) + [
         "//:files_docs_all",  # keep
         "//docs/site:all_files",  # keep
@@ -94,8 +95,8 @@ go_test(
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embed/embedtest",
@@ -127,6 +128,7 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_alone_test.tsv",
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     deadline = 600,
     package_test_files = False,
@@ -146,6 +148,7 @@ go_test_part(
         "-test.run",
         anchored(MEASUREMENTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_measurements_test.tsv",
     env_inherit = [
         "COVERAGE_SCALE_SERVE",
         "DISPATCH_COVERAGE_SCALES",

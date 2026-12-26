@@ -305,7 +305,6 @@ const (
 	rollingSuccessorApplication = "dispatch-rolling-successor"
 )
 
-// These background passes can otherwise queue on the same owner-lock statement as the comment.
 var rollingQuietLeases = []string{docs.BlockIndexLease, docs.RefsFormsLease, docs.EditNoticesLease}
 
 func holdLeases(t *testing.T, database *store.Store, names ...string) (release func()) {
@@ -366,7 +365,6 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	inFlight := old.mention(t, key, "In flight at SIGTERM.", "session:s1")
 	listener.awaitSends(t, old, 1)
 	queued := old.mention(t, key, "Queued behind it.", "session:s1")
-	// Taken before the issue's lock, so a pass that already locked the issue has ended.
 	releaseLeases := holdLeases(t, database, rollingQuietLeases...)
 	holder := lockIssue(t, database, key)
 	type posted struct {
@@ -383,20 +381,6 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 			t.Logf("the old process's output:\n%s", old.Output.String())
 		}
 	})
-	// The comment's backend: the old process's, waiting on the issue's lock in the owner-lock
-	// statement a comment's write sends first (lockCommentOwner in
-	// internal/dispatch/api/comment_create.go). Nothing else of the old process can wait there now.
-	// A settlement sends that statement too, but names its transaction
-	// docs.SettlementApplicationName while it runs, and the successor's backends carry its own name.
-	// The loops that can take the issue's owner lock in that statement with no request of the row's
-	// are held off (rollingQuietLeases). The others cannot reach this issue now: the delivery sweep
-	// locks the owner of an attempt only once it is owed, undeliverable or superseded, and these are
-	// seconds old and claimed; the mention sender only once the listener answers, which it holds;
-	// the reference excerpts only for a document that holds a mention, which the issue's spec does
-	// not; the issue ask repair and the decision step only for an issue holding asks, which it does
-	// not; the task progress pass tries its locks and never waits; the pull request and deploy
-	// loops only for an issue with a pull request or a deploy, which it has none of; and the outbox
-	// and the GitHub App's loops do not run in a process with no NATS and no App.
 	storetest.WaitForSessionBehind(t, database, holder, rollingOldApplication, store.OwnerLockStatement)
 	releaseLeases()
 

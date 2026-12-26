@@ -29,10 +29,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -186,6 +186,8 @@ type testServerOptions struct {
 	searchItemsWorkerRuns    bool
 	servedOrigins            []string
 	formerOrigins            []string
+	pushPublicKey            string
+	pushEndpointOrigins      []string
 	store                    *store.Store
 	ciStamps                 CIStamps
 	telemetry                *telemetry.Reader
@@ -203,6 +205,7 @@ type testServerOptions struct {
 	oidc                     ServiceTokenVerifier
 	admins                   []string
 	accessAccounts           []ServiceSubject
+	privacyStores            PrivacyStores
 	brokerTokens             func(*store.Store) *ciphertoken.Verifier
 	agentSecretsURL          string
 	identity                 identity.Identity
@@ -221,12 +224,12 @@ type testServerOptions struct {
 	embedder                 embed.Embedder
 	answerer                 Answerer
 	answerModel              string
-	goingFrozenSearch        *GoingFrozenSearch
 	files                    files.Store
 	largeFileStorage         string
 	lifetime                 context.Context
 	clock                    clock.Clock
 	credentialCheck          time.Duration
+	noCompactionQueue        bool
 	pageWaits                interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
@@ -250,6 +253,7 @@ type testServerOptions struct {
 	issueMapWalkLimit            int
 	inboxStatementBound          time.Duration
 	searchHedgeAfter             time.Duration
+	searchAddedIssues            bool
 	slotWait                     time.Duration
 	cutStatementBound            time.Duration
 	claimWalkStatement           string
@@ -419,7 +423,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
+		NoCompactionQueue: options.noCompactionQueue,
+		SafeDeleteHooks:   safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
@@ -458,6 +463,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		NewIssueSession:          options.newIssueSession,
 		SpecForm:                 specFormOn(t, options.specRoots, origins, documentService),
 		ServerURL:                testServerURL,
+		PushPublicKey:            options.pushPublicKey,
+		PushEndpointOrigins:      options.pushEndpointOrigins,
 		ServedOrigins:            options.servedOrigins,
 		FormerOrigins:            options.formerOrigins,
 		Docs:                     documentService,
@@ -482,6 +489,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		OIDC:                     options.oidc,
 		Admins:                   options.admins,
 		AccessAccounts:           options.accessAccounts,
+		PrivacyStores:            options.privacyStores,
 		BrokerTokens:             brokerTokens,
 		AgentSecretsURL:          options.agentSecretsURL,
 		AgentSecretsTokenFile:    agentSecretsTokenFile,
@@ -490,7 +498,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Embedder:                 options.embedder,
 		Answerer:                 options.answerer,
 		AnswerModel:              options.answerModel,
-		GoingFrozenSearch:        options.goingFrozenSearch,
 		Files:                    options.files,
 		PodView:                  options.podView,
 		LargeFileStorage:         options.largeFileStorage,
@@ -508,6 +515,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		SessionMoveConsumers:     options.sessionMoveConsumers,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
+		SearchAddedIssues:        options.searchAddedIssues,
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
@@ -2536,15 +2544,6 @@ func TestArtifactUploadSummaryCreatesNamedVersions(t *testing.T) {
 				t.Fatalf("upload version = %#v, want named version with summary", upload.Version)
 			}
 		})
-	}
-}
-
-func TestQuiesceDocumentsHookIsGatedByTestHooksEnabled(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("quiesce hook without TestHooksEnabled: status=%d, want %d", response.Code, http.StatusNotFound)
 	}
 }
 

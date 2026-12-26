@@ -440,11 +440,8 @@ func TestNoMergeabilityReadMovesTheIssue(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := seedConflictIssue(t, tc.at, tc.status, settledGreen("lint"))
-			read := conflictingRead(&record.BaseRules{Required: []string{"ci"}})
+			read := conflictingRead()
 			read.Mergeable, read.MergeState = tc.mergeable, tc.mergeState
-			if tc.mergeable != record.MergeabilityConflicting {
-				read.Rules = nil
-			}
 			applyRefusingNothing(t, pool, readsAfter(0), read)
 			applyRefusingNothing(t, pool, readsAfter(conflictConfirmWait), read)
 			if got, status := issuePhase(t, pool), recordedStatus(t, pool, "LEGION-208"); got != tc.at || status != tc.status {
@@ -459,17 +456,21 @@ func TestNoMergeabilityReadMovesTheIssue(t *testing.T) {
 	}
 }
 
-func TestEveryConflictingReadDecidesAndTheAskItselfStopsTheRepeat(t *testing.T) {
+func TestAnAlreadyConfirmedConflictNeedsNoSecondRead(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", record.PullRequest{ConflictingHead: conflictHead})
-	applyRefusingNothing(t, pool, readsAfter(0), conflictingRead(&record.BaseRules{}))
+	applyRefusingNothing(t, pool, readsAfter(0), conflictingRead())
 	if due := conflictConfirms(t, pool); len(due) != 0 {
 		t.Fatalf("second reads due at %v, want none: the record already held the conflict", due)
 	}
-	askedOnce(t, pool, phase.Merging, "retro", record.ConflictMergeNext, "")
-
-	applyRefusingNothing(t, pool, readsAfter(time.Minute), conflictingRead(&record.BaseRules{}))
-	askedOnce(t, pool, phase.Merging, "retro", record.ConflictMergeNext, "")
+	applyRefusingNothing(t, pool, readsAfter(time.Minute), conflictingRead())
+	if due := conflictConfirms(t, pool); len(due) != 0 {
+		t.Fatalf("after another conflicting read, second reads due at %v, want none", due)
+	}
+	pr := recordedPR(t, pool, "LEGION-208")
+	assertRoleMessages(t, pool, pr.Issue, []record.RoleMessage{{
+		Role: treeRoleToken(t, pr.Issue, claim.RoleMerger), Body: record.ConflictNotice(&pr),
+	}})
 }
 
 func settledAt(head string, generation int64, failing ...string) intake.Fact {

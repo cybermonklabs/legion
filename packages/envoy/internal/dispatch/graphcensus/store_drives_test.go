@@ -507,14 +507,8 @@ const seedScale = "0.0002"
 // seedStatementSpace is a run of whitespace in a statement, which the seed's waits fold.
 var seedStatementSpace = regexp.MustCompile(`\s+`)
 
-// seedApplication is the application_name of every connection the seed's run opens on its
-// database URL (seedDatabaseURL), by which the test tells the seed's backends from every other
-// backend of the database. It holds no character a URL's query escapes: pgconn reads a `+` there
-// as itself, not as a space, so an escaped name would not be the one pg_stat_activity shows.
 const seedApplication = "graphcensus-seed-run"
 
-// seedDatabaseURL is database's URL with every connection opened on it named seedApplication. Its
-// failure names nothing of the URL, which holds the database's password.
 func seedDatabaseURL(t *testing.T, database *store.Store) string {
 	t.Helper()
 	named, err := url.Parse(database.Pool.Config().ConnString())
@@ -564,8 +558,8 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 		}
 		return tx
 	}
-	// queuedAt waits for a backend of the seed (seedApplication) to queue behind holder, and fails
-	// if the seed exits first or waits at any statement but one that starts as statement does.
+	// queuedAt waits for the seed to queue behind holder, and fails if it exits first or waits at
+	// any statement but one that starts as statement does.
 	queuedAt := func(t *testing.T, holder pgx.Tx, table, statement string) {
 		t.Helper()
 		queue := testwait.Until(t, "the seed to queue behind the hold on "+table, func() (seedQueue, bool) {
@@ -716,8 +710,8 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 }
 
 // seedQueue is one read of the wait for the seed to queue behind a hold (seedRunDrives' queuedAt):
-// the seed's backends, the one of them queued behind the hold (0 for none), and the seed's output,
-// the buffer itself, which only the wait's give-up copies.
+// how many backends wait behind the hold, and the seed's output, the buffer itself, which only the
+// wait's give-up copies.
 type seedQueue struct {
 	backends []uint32
 	queued   uint32

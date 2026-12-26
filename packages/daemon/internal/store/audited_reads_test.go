@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// The standalone forms of these reads open read-only (TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID);
-// inside a caller's write they join it, whose access mode a read-only join would refuse.
 func TestAuditedReadsJoinTheCallerWriteTransaction(t *testing.T) {
 	t.Parallel()
 	sent := &sentStatements{}

@@ -245,7 +245,4 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 	}
 }
 
-// ownerLockCall is the call every owner lock of the store sends, in each of its modes
-// (store.OwnerLockStatement and its shared and try forms): the statement a drain queues at behind
-// an owner lock an edit holds.
 const ownerLockCall = "public.owner_lock("

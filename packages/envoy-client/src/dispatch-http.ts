@@ -18,6 +18,7 @@ import type {
   ArtifactVersionText,
   AskRead,
   AskWithTrees,
+  CarryCheckResultInput,
   CheckResultDryRun,
   CheckResultRecorded,
   CheckResultRetraction,
@@ -57,6 +58,7 @@ import type {
   EditArtifactResponse,
   EditAskInput,
   FileRoundTripInput,
+  GraphEdge,
   GraphEdgeKind,
   GraphReferences,
   Handoff,
@@ -99,6 +101,7 @@ import type {
   ProjectPlans,
   RecordCheckResultInput,
   RelatedCheckInput,
+  RequestKeyReceived,
   ResolveAskInput,
   RiskInput,
   RiskWritten,
@@ -647,6 +650,7 @@ export interface SearchOptions {
 
 export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: string }) & {
   readonly kind?: readonly GraphEdgeKind[];
+  readonly dependencyKind?: NonNullable<GraphEdge["dependency_kind"]>;
   readonly since?: number;
 };
 
@@ -1943,6 +1947,26 @@ export class DispatchClient {
     }
   }
 
+  async carryResult(
+    issue: string,
+    input: CarryCheckResultInput
+  ): Promise<WithWriteRecipients<CheckResultRecorded>> {
+    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "result-carries"];
+    return this.#write("POST", path, WRITE_ROWS.carryResult, input);
+  }
+
+  async dryRunCarryResult(issue: string, input: CarryCheckResultInput): Promise<CheckResultDryRun> {
+    const path = [
+      "api",
+      "v1",
+      "issues",
+      await this.#resolveIssue(issue),
+      "result-carries",
+      "dry-run",
+    ];
+    return this.#writingNothing(path, WRITE_ROWS.dryRunCarryResult, input);
+  }
+
   async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueCheckResults> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read), "results"],
@@ -2740,6 +2764,7 @@ export class DispatchClient {
       ...(query.kind === undefined || query.kind.length === 0
         ? {}
         : { kind: query.kind.join(",") }),
+      ...(query.dependencyKind === undefined ? {} : { dependency_kind: query.dependencyKind }),
       ...(query.since === undefined ? {} : { since: query.since }),
     });
   }
@@ -3396,6 +3421,7 @@ export class DispatchClient {
           body,
           silenceMs,
           limit,
+          credential,
           via?.init
         );
       } catch (error) {
@@ -3590,6 +3616,7 @@ export class DispatchClient {
     body: EncodedBody | undefined,
     silenceMs: number,
     limit: AbortSignal,
+    credential: RequestCredential,
     transport?: ProxyTransport["init"]
   ): Promise<Response> {
     const cut = new AbortController();
@@ -3597,24 +3624,94 @@ export class DispatchClient {
     const armSilence = this.writeRetry.armSilence ?? armTimer;
     let disarm = armSilence(silenceMs, silent);
     let answered = false;
-    const progress = (): void => {
-      if (answered) return;
+    let movedAt = this.#now();
+    const moved = (at?: number): void => {
+      const now = this.#now();
+      const when = at ?? now;
+      if (answered || when < movedAt) return;
+      movedAt = when;
       disarm();
-      disarm = armSilence(silenceMs, silent);
+      disarm = armSilence(Math.max(0, when + silenceMs - now), silent);
     };
+    const signal = AbortSignal.any([limit, cut.signal]);
+    const sent = body === undefined ? { headers } : attemptBody(body, headers, moved);
+    const key = headers[IDEMPOTENCY_KEY_HEADER];
+    const stopAsking =
+      sent.body instanceof ReadableStream && key !== undefined
+        ? this.#askReceived(key, silenceMs, signal, credential, transport, () => movedAt, moved)
+        : () => {};
     try {
-      return await this.#fetch(url, {
-        method,
-        signal: AbortSignal.any([limit, cut.signal]),
-        ...transport,
-        ...(body === undefined ? { headers } : attemptBody(body, headers, progress)),
-      });
+      return await this.#fetch(url, { method, signal, ...transport, ...sent });
     } catch (error) {
       if (cut.signal.aborted && !limit.aborted) throw cut.signal.reason;
       throw error;
     } finally {
       answered = true;
       disarm();
+      stopAsking();
+    }
+  }
+
+  #askReceived(
+    key: string,
+    silenceMs: number,
+    attempt: AbortSignal,
+    credential: RequestCredential,
+    transport: ProxyTransport["init"] | undefined,
+    movedAt: () => number,
+    moved: (at: number) => void
+  ): () => void {
+    const stop = new AbortController();
+    const asking = AbortSignal.any([attempt, stop.signal]);
+    const everyMs = silenceMs / 4;
+    const url = this.#url(["api", "v1", "request-keys", key, "received"]);
+    void (async () => {
+      let earlier: { readonly received: number; readonly at: number } | undefined;
+      for (;;) {
+        try {
+          await pauseFor(everyMs, asking);
+        } catch {
+          return;
+        }
+        if (this.#now() - movedAt() < everyMs) continue;
+        const at = this.#now();
+        const received = await this.#received(
+          url,
+          credential,
+          transport,
+          AbortSignal.any([asking, AbortSignal.timeout(everyMs)])
+        );
+        if (asking.aborted) return;
+        if (received === undefined) continue;
+        if (earlier !== undefined && received > earlier.received) moved(earlier.at);
+        earlier = { received, at };
+      }
+    })();
+    return () => stop.abort();
+  }
+
+  async #received(
+    url: string,
+    credential: RequestCredential,
+    transport: ProxyTransport["init"] | undefined,
+    signal: AbortSignal
+  ): Promise<number | undefined> {
+    try {
+      const presented = await credential.headers("GET", url, undefined, signal);
+      this.#sent.note(presented);
+      const response = await this.#fetch(url, {
+        headers: requestHeaders({ Accept: "application/json" }, presented, this.#userAgent),
+        signal,
+        ...transport,
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        return undefined;
+      }
+      const answer = (await response.json()) as RequestKeyReceived;
+      return answer.received;
+    } catch {
+      return undefined;
     }
   }
 

@@ -80,8 +80,6 @@ func waitingBehind(holder string) string {
 `
 }
 
-// waitingBehindHolder is waitingBehind for the current transaction: every backend queued behind a
-// lock it owns.
 var waitingBehindHolder = waitingBehind("pg_backend_pid()")
 
 func WaitForLockWaiters(t testing.TB, holder pgx.Tx, want int) int {
@@ -103,7 +101,6 @@ func LockWaiters(ctx context.Context, holder pgx.Tx) (int, error) {
 	return count, nil
 }
 
-// pg_stat_activity otherwise keeps the holder transaction's first snapshot.
 func LockWaitersFrom(ctx context.Context, holder pgx.Tx, application string, more ...string) (int, error) {
 	if _, err := holder.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
 		return 0, fmt.Errorf("clear the transaction's snapshot of pg_stat_activity: %w", err)
@@ -141,12 +138,6 @@ func WaitForQueuedBehind[T any](t testing.TB, holder pgx.Tx, pid uint32, answere
 		func() (string, error) { return LockWaitsOf(ctx, holder, pid) })
 }
 
-// WaitForEachQueuedBehind waits until the backend pid and every backend of more queue behind a lock
-// holder's transaction owns, directly or behind an earlier waiter (QueuedBehind), polling through
-// holder's own connection: the backends of the calls under test, each the one connection its call
-// runs on (SingleConnection), so no other backend queued behind the same lock ends the wait. It
-// fails the test if they have not all queued by the wait's bound, naming each that had not at the
-// last try and the locks it waited for (LockWaitsOf).
 func WaitForEachQueuedBehind(t testing.TB, holder pgx.Tx, pid uint32, more ...uint32) {
 	t.Helper()
 	ctx := context.Background()
@@ -171,12 +162,6 @@ func WaitForEachQueuedBehind(t testing.TB, holder pgx.Tx, pid uint32, more ...ui
 	})
 }
 
-// WaitForQueuedBehindBackend waits until the backend pid, the one connection a call under test
-// runs on, queues behind a lock the backend holderPID owns (QueuedBehindBackend), reading through
-// database's pool. It returns the call's answer and true if the call answers on answered before
-// its backend has queued: such a call never waited on the lock, and the caller fails with what it
-// answered. It fails the test if neither ever happens, naming the locks the call's backend waited
-// for at the last try and the backends that blocked each, as WaitForQueuedBehind does.
 func WaitForQueuedBehindBackend[T any](t testing.TB, database *store.Store, holderPID, pid uint32, answered <-chan T) (T, bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -191,9 +176,6 @@ func WaitForQueuedBehindBackend[T any](t testing.TB, database *store.Store, hold
 		})
 }
 
-// waitForQueued is the wait WaitForQueuedBehind and WaitForQueuedBehindBackend share: queued reads
-// whether the call's backend pid has queued behind holder, and waits names the locks pid waits for
-// while it has not.
 func waitForQueued[T any](t testing.TB, what, holder string, pid uint32, answered <-chan T, queued func() (bool, error), waits func() (string, error)) (T, bool) {
 	t.Helper()
 	var answer T

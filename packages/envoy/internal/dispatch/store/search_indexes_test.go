@@ -20,7 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -298,8 +298,6 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 	store.locking.Clock = fake
 	ctx := context.Background()
 	own := store.Pool.Config().ConnConfig
-	// The test's own connections are not the store's, so the tracer of the build's backend
-	// (builds) is left off them.
 	own.Tracer = nil
 	own.RuntimeParams["application_name"] = testOwnConnections
 	connectOwn := func() *pgx.Conn {

@@ -135,8 +135,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   An abort of `goOutput`'s `signal` sends go SIGINT and waits for go to exit, so a stopped stack start waits for its build to stop.
   This rule covers the helpers in dispatch, envoy-client and pi-legion, and the tests in `scripts/e2e/lib`, independently of the Go directories above.
   One exception is `packages/dispatch/e2e/harness-bus.ts`, which starts `flock` rather than go to serialize its natsd build across runs of one checkout.
-  The other is a go command under a part's bound, which runs through `spawnWithin` or `spawnWithinAsync` (`packages/test-fixtures/src/row-clock.ts`).
+  Another is a go command under a part's bound, which runs through `spawnWithin` or `spawnWithinAsync` (`packages/test-fixtures/src/row-clock.ts`).
   Their bound kills go, and the failure that names the part carries the last 64 KiB of what go wrote on standard error before the kill.
+  The third is `packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`, whose runs set `quiet`: go's standard error then reaches only what the run answers and the error a failure throws.
+  `quiet` fits a caller whose own standard error is part of what it answers, such as the skill-scenario rig's panes, and gives up what this rule is for: a download that stalls shows nothing until go exits.
 
 - A test that starts the Envoy listener as a process takes `packages/envoy/internal/listenertest`: `Binary` builds it through `cmdtest.BuildCommand` with the tags and `-X` assignments the test gives, and `Start` starts it on a port the test holds (`cmdtest.HoldPort`, `ENVOY_LISTEN_FD`), with its log, signal and wait.
   No listener creates a bucket it copies, so `Start` first gives the server every one (`Provision`, as `envoy-infra buckets` does before a deployment's first listener), and `Options.Unprovisioned` starts the listener on the server as the test left it.
@@ -176,6 +178,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The check reads nothing of it: it skips a route connection from a pod IP, and counts a pod IP's refused route login only when the mesh is split (`infra/routes/log.go`, `routeConnections`).
   The route check's first row has a stray log in at each server's route port and requires the check to stay clean.
 
+- The Bazel service runner holds Linux TCP ports with bound sockets that do not listen, so a service that sets `SO_REUSEADDR` can bind without a release in between.
+  The hold covers all local addresses: ClickHouse Keeper's Raft listener binds a wildcard even when its clients dial loopback.
+  The tool that builds migrated ClickHouse state keeps the same holds through both server starts.
+  When the Redpanda Connect reader shares the test's network, it binds loopback, so the fixture holds only that address until the reader answers `/ping`.
+
 - A port another process binds, such as the host side of a port Docker publishes, is chosen by the kernel on that address (`testport.LoopbackPorts`).
   Docker asked for port 0 picks from its own record of what it has published there.
   The probe is released before the bind, so a start a taken port refuses (`testport.AddressInUse`) is tried again on a fresh address and port.
@@ -183,7 +190,9 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   So it starts a container again, up to three starts (`testport.RetryAddressInUse`), when Docker refuses the publish as in use, and writes each refusal to the test's output.
 
 - Three listeners keep their own addresses, each for its own reason.
-  `internal/smoke`'s NATS container keeps Docker's default binding: the listener container reaches it over the Docker network, and the test process reaches its published port before the listener starts, to provision the buckets the listener copies (`startSmokeNATS`), and from `TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503`, which creates and narrows the stream there before the listener starts, then subscribes there and reads the stream to see that a refused send leaves nothing.
+  Only the release workflow's `internal/smoke` suite starts a NATS container.
+  The listener reaches it by its Docker network address while the test provisions buckets through its published port.
+  The Bazel suite takes its address from the declared JetStream service on loopback.
   `infra/core`'s `nats_monitor_test.go` server keeps the address its start script binds, which is what that test checks.
   `infra/host/heldportwrapper`'s test address accepts no connection, so a stranger changes nothing it checks.
   A test closes every client it opens before its server, and registers the close as soon as the connect succeeds, so a setup that fails closes it too: a client left open, a bus client among them, keeps dialing its server's address after its test has ended, and reaches the test server of any binary that later gets that port.

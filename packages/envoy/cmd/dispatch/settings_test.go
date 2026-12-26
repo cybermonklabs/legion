@@ -19,8 +19,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -429,7 +429,11 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 		built.SigningKey = testSigningKey
 	}
 	if built.People == nil {
-		built.People = peoplestore.NewPgPeopleStore(nil, built.SigningKey, nil)
+		database := built.Store
+		if database == nil {
+			database = storetest.Open(t)
+		}
+		built.People = peoplestore.NewPgPeopleStore(database.Pool, built.SigningKey, nil)
 	}
 	if built.Sessions == nil {
 		built.Sessions = currentSessions{}

@@ -8,6 +8,9 @@ import {
 import { linkFor } from "./dispatch-commands/links";
 import { messageFor } from "./errors";
 
+export const DECISION_SUPPORT_LINE =
+  "Before asking a person, run skill://dispatch-decision-support.";
+
 export interface RelatedCheckContext {
   readonly project: string;
   readonly text: string;

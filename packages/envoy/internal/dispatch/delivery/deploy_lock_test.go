@@ -55,7 +55,6 @@ func finishesWithoutWaiting(t *testing.T, holder pgx.Tx, pool *store.Pool, what 
 	go func() { done <- write(writer) }()
 	pid, err, finished := storetest.WaitForRunningQueuedBehind(t, holder, writing, done)
 	if !finished {
-		// Let the write go: its pool closes before the holder's cleanup runs, and waits for it.
 		_ = holder.Rollback(context.Background())
 		t.Fatalf("%s waits on a lock the test holds, on backend %d", what, pid)
 	}
@@ -64,10 +63,6 @@ func finishesWithoutWaiting(t *testing.T, holder pgx.Tx, pool *store.Pool, what 
 	}
 }
 
-// advisoryLockStatements is a tracer for a deploy write's pool (storetest.Traced) that names the
-// backend running a statement that takes an advisory lock, the locks this file's tests hold: an
-// owner lock (store.LockOwners' public.owner_lock) or an advisory lock taken by hand, a program's
-// deploy lock (lockDeployProgram) among them.
 func advisoryLockStatements() *storetest.RunningStatements {
 	return storetest.NewRunningStatementsWhere(func(sql string, _ []any) bool {
 		return strings.Contains(sql, "public.owner_lock(") || strings.Contains(sql, "pg_advisory_xact_lock")
@@ -131,9 +126,6 @@ func TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut(t *testing.T) {
 	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
 		t.Fatal(err)
 	}
-	// The fan-out runs on a pool of its own, opened before the holder so that it closes after the
-	// holder's cleanup has let the fan-out go: the backend queued behind the holder at an owner lock
-	// (advisoryLockStatements) is the batch's.
 	fanOut := advisoryLockStatements()
 	fanOutPool := storetest.Traced(t, pool, fanOut, nil)
 	holder := holdIssueOwnerLock(t, ctx, pool, issues[0])
@@ -197,8 +189,6 @@ func TestTwoProgramsOfOneRepositoryRecordTheirDeploysTogether(t *testing.T) {
 		_, _, err := RecordDeploy(ctx, writer, events.NewBroker(), routeDeploy("worker", 1))
 		return err
 	})
-	// The deploy of the held program runs on a pool of its own, so the backend queued behind the
-	// holder at its program's lock (advisoryLockStatements) is its own.
 	held := advisoryLockStatements()
 	heldPool := storetest.Traced(t, pool, held, nil)
 	same := make(chan error, 1)

@@ -819,6 +819,12 @@ func (s *server) storeArtifact(
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		// A file that becomes a document has no file text: search reads its Markdown from here
+		// (file_text holds a row for each artifact of kind file alone).
+		if err := queueExec(ledger, `delete from file_text where artifact_id = $1`, artifact.ID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		artifact.Kind, artifact.Role = kind, *role
 		converted = true
 	} else if input.blank {
@@ -883,6 +889,19 @@ func (s *server) storeArtifact(
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		// A file's text is written here, from the bytes the upload holds, after the insert whose
+		// trigger owes it (migration 20261224024627) and in the same transaction, so a reader of
+		// file_text never waits on the extractor (store.ExtractFileTexts) for this build's uploads;
+		// the extractor reads the versions the release before this one inserts. An image has none,
+		// and so has a file an agent's conversation owns, whose version the trigger owes nothing:
+		// search reads the files of issues and projects alone.
+		if kind == "file" && target.Session == "" {
+			state, text := store.FileTextColumns(input.content)
+			if err := queueExec(ledger, store.WriteFileText, artifact.ID, version.Number, state, text); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
@@ -1826,6 +1845,12 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
+	mutation := goingMutation(r.Context())
+	documentCtx, err = mutation.guardDocument(documentCtx, artifact)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
@@ -1892,19 +1917,10 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 			r.Context(), tx, routeName(r.Context()), *artifact.IssueKey, actor, adviceAsks{}, *status, "", len(edit.AddedAskBlocks) > 0,
 		)
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	release()
 	var version *model.Version
 	if written != nil {
 		version = &written.Version
 	}
-	if edit.Applied > 0 {
-		s.deps.Docs.ScheduleSettlement(artifact.ID)
-	}
-	s.publish(r.Context(), appendedEvents(published...)...)
 	unchanged := edit.Unchanged
 	if unchanged == nil {
 		unchanged = []int{}
@@ -1912,13 +1928,33 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	responsePayload := editArtifactResponse{
 		Applied:         edit.Applied,
 		Changed:         edit.Changed,
-		LostOps:         lostOps(ledger, artifact.ID),
 		Token:           edit.Token,
 		UnchangedOps:    unchanged,
 		Version:         version,
 		Written:         edit.Written,
 		UnguardedBlocks: edit.UnguardedBlocks,
 	}
+	var keep func(context.Context, pgx.Tx) error
+	if mutation != nil {
+		if version == nil {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		keep = func(ctx context.Context, tx pgx.Tx) error {
+			mutation.answerBody = goingValue(responsePayload)
+			return mutation.keep(ctx, tx, nil, http.StatusOK)
+		}
+	}
+	if err := ledger.CommitReading(r.Context(), keep); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	release()
+	if edit.Applied > 0 {
+		s.deps.Docs.ScheduleSettlement(artifact.ID)
+	}
+	s.publish(r.Context(), appendedEvents(published...)...)
+	responsePayload.LostOps = lostOps(ledger, artifact.ID)
 	blocks := &editBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
 		DecisionBlockChecks: s.decisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor,

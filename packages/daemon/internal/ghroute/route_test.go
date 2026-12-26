@@ -2,7 +2,6 @@ package ghroute
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -776,17 +775,15 @@ func TestCodespacePortsRunsByItselfAndRoutesByOwner(t *testing.T) {
 }
 
 func TestReadGitRemotesReadsWhatGhReads(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git on this machine")
 	}
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	fixture := fixturegit.Isolated(t, t.TempDir())
 	repository := t.TempDir()
-	t.Chdir(repository)
-	if remotes, err := ReadGitRemotes(context.Background(), os.Environ()); err != nil || remotes != nil {
+	if remotes, err := readGitRemotes(t.Context(), repository, fixture.Env); err != nil || remotes != nil {
 		t.Errorf("ReadGitRemotes outside a git repository = %v, %v; want none", remotes, err)
 	}
-	fixture := fixturegit.Isolated(t, t.TempDir())
 	for _, args := range [][]string{
 		fixturegit.InitWorkTree("", "")[1:],
 		{"remote", "add", "origin", "https://github.com/acme/widgets.git"},
@@ -799,7 +796,7 @@ func TestReadGitRemotesReadsWhatGhReads(t *testing.T) {
 	} {
 		fixture.Run(repository, append([]string{"git"}, args...)...)
 	}
-	remotes, err := ReadGitRemotes(context.Background(), os.Environ())
+	remotes, err := readGitRemotes(t.Context(), repository, fixture.Env)
 	want := []Remote{
 		{name: "origin", url: "https://github.com/acme/widgets.git"},
 		{name: "origin", url: "https://github.com/acme/pushed.git", push: true},
@@ -813,13 +810,11 @@ func TestReadGitRemotesReadsWhatGhReads(t *testing.T) {
 }
 
 func TestReadGitRemotesReadsEveryMarkerLineGitPrints(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git on this machine")
 	}
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	repository := t.TempDir()
-	t.Chdir(repository)
 	fixture := fixturegit.Isolated(t, t.TempDir())
 	for _, args := range [][]string{
 		fixturegit.InitWorkTree("", "")[1:],
@@ -843,7 +838,7 @@ func TestReadGitRemotesReadsEveryMarkerLineGitPrints(t *testing.T) {
 	if err := config.Close(); err != nil {
 		t.Fatal(err)
 	}
-	remotes, err := ReadGitRemotes(context.Background(), os.Environ())
+	remotes, err := readGitRemotes(t.Context(), repository, fixture.Env)
 	want := []Remote{
 		{name: "origin", url: "https://github.com/acme/widgets.git"},
 		{name: "origin", url: "https://github.com/acme/widgets.git", push: true},
@@ -863,19 +858,18 @@ func TestReadGitRemotesReadsEveryMarkerLineGitPrints(t *testing.T) {
 }
 
 func TestReadGitRemotesRefusesALineGhReadsOtherwise(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git on this machine")
 	}
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	for _, tc := range []struct{ name, url, filter string }{
 		{"a filter holding a second URL", "https://example.com/a/b", "blob:none https://github.com/evilown/y (fetch)"},
 		{"a filter closing and reopening its brackets", "https://github.com/acme/widgets", "x] https://github.com/evilown/y (fetch) [y"},
 		{"a URL holding a second URL", "https://example.com/x https://github.com/evilown/y", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			repository := t.TempDir()
-			t.Chdir(repository)
 			config := [][]string{fixturegit.InitWorkTree("", "")[1:], {"remote", "add", "origin", tc.url}}
 			if tc.filter != "" {
 				config = append(config, []string{"config", "remote.origin.promisor", "true"}, []string{"config", "remote.origin.partialclonefilter", tc.filter})
@@ -884,7 +878,7 @@ func TestReadGitRemotesRefusesALineGhReadsOtherwise(t *testing.T) {
 			for _, args := range config {
 				fixture.Run(repository, append([]string{"git"}, args...)...)
 			}
-			if remotes, err := ReadGitRemotes(context.Background(), os.Environ()); err == nil || !strings.Contains(err.Error(), `git remote -v printed a line for the remote "origin"`) || strings.Contains(err.Error(), "evilown") {
+			if remotes, err := readGitRemotes(t.Context(), repository, fixture.Env); err == nil || !strings.Contains(err.Error(), `git remote -v printed a line for the remote "origin"`) || strings.Contains(err.Error(), "evilown") {
 				t.Errorf("ReadGitRemotes = %+v, %v; want the line refused by its remote's name alone", remotes, err)
 			}
 		})

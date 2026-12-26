@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { act, cleanup, type RenderResult, render, waitFor } from "@testing-library/react";
 
 import { api } from "../../../api/client";
 import type { ArtifactBlock, Comment, IssueAskRow, IssueDecisions } from "../../../api/types";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { answeredAsk } from "../../inbox/ask-card-fixture";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { presetPath } from "../issue-address";
 import { framesByHand, TWO_THREADS } from "../outline-fixtures";
 import { EMPTY_STATE_LINES, STATE_LINES } from "../page-words";
@@ -40,6 +41,10 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const stub of stubs) stub.mockRestore();
+});
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
 });
 
 async function emptyLineOf(view: RenderResult): Promise<string | null | undefined> {

@@ -245,6 +245,4 @@ func TestAWriteWaitsOutAResetThatHasDeletedTheCursorsAndWritesNothingAfterIt(t *
 	run.requireNoCursorAboveItsLog(t, "after the write that waited out the reset,")
 }
 
-// cursorTable names the statements a pass's write sends on the cursor table: its lock of the table
-// (lockCursors), its read of the rows and its upsert of them (advanceCursors).
 const cursorTable = "issue_facts_cursor"

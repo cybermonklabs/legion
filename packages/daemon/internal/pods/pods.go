@@ -55,7 +55,6 @@ type IdleClaim struct {
 	RowEntry               int64
 	RowCompleted           bool
 	WaitStanding           bool
-	MergeForwardHeld       bool
 	MergedInMerging        bool
 	LastStartRow           int64
 	LastTurnAt             time.Time

@@ -29,6 +29,7 @@ const (
 
 var goingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_review", "a review records an approval or a changes request in a person's name"},
+	{"dispatch_parent_approve", "a parent approval records the parent architect's own decision"},
 	{"dispatch_answer", "an answer records a person's answer to an ask in their name"},
 	{"dispatch_settle", "dispatch_settle, written by a person's credential, records that the person settled a proposal, which is the person's own call"},
 	{"dispatch_state", "dispatch_state moves a node out of settled, which undoes a settle, or into gone, which is final"},
@@ -235,6 +236,10 @@ var goingToolRoutes = map[string][]goingtools.Route{
 		{
 			Method: http.MethodPost, Pattern: "/api/v1/results/{id}/retract",
 			Path: map[string]string{"id": "retract"},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/result-carries",
+			Path: map[string]string{"key": "issue"}, WhenArgument: "carried_from",
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/results",
@@ -597,9 +602,9 @@ func (e GoingArgumentError) Error() string {
 // takes. Every action of the catalogue writes, so every request Do sends names the caller's Run,
 // where it has one.
 //
-// On the /api/v2 catalogue an argument that picks among an action's rows (WhenArgument) is sent
-// to none of them: the row it picked, its method and its fixed body, already says what the
-// argument said. The /api/v1 rows are sent every argument their
+// On the /api/v2 catalogue an argument that picks a fixed value among an action's rows is not
+// sent: the row it picked, its method and its fixed body, already says what the argument said.
+// An argument whose presence picks the row goes in its body. The /api/v1 rows are sent every argument their
 // path does not take, as they always were.
 //
 // remove_external_link is CLI-only: that command reads, filters and fences the remaining set.
@@ -631,7 +636,7 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	}
 	if c.Catalogue.version == apiV2 {
 		for _, row := range entry.Routes {
-			if row.whenArgument != "" {
+			if row.whenArgument != "" && row.whenValue != nil {
 				unsent[row.whenArgument] = true
 			}
 		}
@@ -685,8 +690,11 @@ func checkGoingOneOf(action string, arguments map[string]any) string {
 
 func chooseGoingRoute(entry GoingAction, arguments map[string]any, session string) (GoingRoute, string, bool) {
 	for _, route := range entry.Routes {
-		if route.whenArgument != "" && arguments[route.whenArgument] != route.whenValue {
-			continue
+		if route.whenArgument != "" {
+			value, present := arguments[route.whenArgument]
+			if !present || value == nil || (route.whenValue != nil && value != route.whenValue) {
+				continue
+			}
 		}
 		path, filled := route.Pattern, true
 		for placeholder, argument := range route.path {
@@ -728,8 +736,10 @@ func goingNoRouteReason(entry GoingAction) string {
 		if len(named) > 0 {
 			want += " needs " + strings.Join(named, ", ")
 		}
-		if route.whenArgument != "" {
+		if route.whenValue != nil {
 			want += fmt.Sprintf(" with %s %v", route.whenArgument, route.whenValue)
+		} else if route.whenArgument != "" {
+			want += " with " + route.whenArgument
 		}
 		wants = append(wants, want)
 	}

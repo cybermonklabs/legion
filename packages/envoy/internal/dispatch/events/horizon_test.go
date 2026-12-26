@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -706,8 +706,6 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 	horizon := newHeldHorizon(db)
 	answered := safeInBackground(ctx, horizon)
 	awaitObservationAtGate(t, gate, observation, answered, "inside its read of the event writers")
-	// A prepared transaction's name is the server's, not the database's, and so is a transaction
-	// id: a name made from the writer's id is one no other test's prepared transaction has.
 	gid := fmt.Sprintf("horizon-test-%d", writerXid)
 	if _, err := writer.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatalf("prepare the event writer's transaction: %v", err)
@@ -1888,8 +1886,9 @@ func TestHorizonAnObservationOnTheDatabaseRunsPastItsCallersCancellation(t *test
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
+	observation := storetest.NewRunningStatements(pausedObservationStatement)
+	db := &pausedHorizonDB{Pool: storetest.Traced(t, database.Pool, observation, nil)}
 	gate := holdObservationGate(ctx, t, database)
-	db := &pausedHorizonDB{Pool: database.Pool}
 	db.armed.Store(true)
 	horizon := newHeldHorizon(db)
 	parked := make(chan struct{}, 1)
@@ -1898,7 +1897,7 @@ func TestHorizonAnObservationOnTheDatabaseRunsPastItsCallersCancellation(t *test
 		_, _, err := horizon.observe(ctx, 0, &ownRuns{})
 		return err
 	})
-	awaitObservationAtGate(ctx, t, database, "between its two reads")
+	awaitObservationAtGate(t, gate, observation, nil, "between its two reads")
 	joined := make(chan observeAnswer, 1)
 	go observeInto(ctx, horizon, 0, joined)
 	testwait.Receive(t, "the other caller to park on the observation at the gate", parked)

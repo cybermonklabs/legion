@@ -10,6 +10,7 @@ import {
   expectRemindedOfNothing,
   NEVER,
   OWES_NOTHING,
+  PANE_ROW_GUARD_MS,
   QUICK_LIMITS,
   SETTLED_WITH_NO_WAKE,
   STALL_WORK,
@@ -19,7 +20,6 @@ import {
   userText,
 } from "../test/phase-stall-pane";
 
-const TWO_LIFE_GUARD_MS = 360_000;
 const { skip, setup, stallPane } = usePhaseStallPane();
 
 function relaunched(cause: string): string {
@@ -70,7 +70,7 @@ const ROLE_MESSAGE_WAKE =
 test.skipIf(skip)(
   "a finished role relaunched over its transcript is reminded of nothing",
   async () => {
-    useRowGuard(TWO_LIFE_GUARD_MS);
+    useRowGuard(PANE_ROW_GUARD_MS);
     const record: StallRecord = { phase: "planning", completionPhase: "planning" };
     const pane = await stallPane(
       setup(),
@@ -102,13 +102,13 @@ test.skipIf(skip)(
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
-  TWO_LIFE_GUARD_MS
+  60_000
 );
 
 test.skipIf(skip)(
   "a role that answered an update round in a phase that is not current runs in the replacement process with no reminder, and its architect gets no notice",
   async () => {
-    useRowGuard(TWO_LIFE_GUARD_MS);
+    useRowGuard(PANE_ROW_GUARD_MS);
     const pane = await stallPane(
       setup(),
       [
@@ -148,7 +148,7 @@ test.skipIf(skip)(
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
-  TWO_LIFE_GUARD_MS
+  60_000
 );
 
 test.skipIf(skip)(

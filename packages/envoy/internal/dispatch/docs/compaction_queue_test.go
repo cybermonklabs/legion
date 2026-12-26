@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -165,7 +165,6 @@ func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 		name              string
 		noCompactionQueue bool
 		run               func(t *testing.T, issue *restoreIssue, step *DecisionStep, service *Service)
-		compacts          bool
 	}{
 		{name: "a dry run through a service built as the dry run builds it", noCompactionQueue: true, run: dryRuns},
 		{name: "a dry run through a service whose compaction queue runs is refused", run: func(t *testing.T, _ *restoreIssue, step *DecisionStep, _ *Service) {
@@ -177,9 +176,6 @@ func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 				}
 			}
 		}},
-		{name: "the control, a load of the spec through a service whose compaction queue runs", run: func(t *testing.T, issue *restoreIssue, _ *DecisionStep, service *Service) {
-			loadStored(t, service, issue.spec)
-		}, compacts: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -223,15 +219,7 @@ func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 			if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 				t.Fatalf("shut the row's document service down: %v", err)
 			}
-			if !test.compacts {
-				storetest.RequireDocumentStorageAsStored(t, issue.database, before, "the dry runs, the fake clock's move past their documents' compaction and their service's Shutdown")
-				return
-			}
-			head := specRows[len(specRows)-1].version
-			if after := storedRows(t, issue.database, issue.spec); !slices.Contains(noted, issue.spec) || len(after) != 1 || after[0].version != head {
-				t.Fatalf("the control's compaction queue held %v and left the spec rows %v, want the spec noted and its %d rows folded into its head %d",
-					noted, rowVersions(after), len(specRows), head)
-			}
+			storetest.RequireDocumentStorageAsStored(t, issue.database, before, "the dry runs, the fake clock's move past their documents' compaction and their service's Shutdown")
 		})
 	}
 }

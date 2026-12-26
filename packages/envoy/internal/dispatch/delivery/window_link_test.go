@@ -357,7 +357,7 @@ func TestALinkThatOvertakesTheWindowsReadIsReadAgain(t *testing.T) {
 	pool := r.pool
 	linkPull(t, ctx, pool, "LINK-2", twenty)
 
-	tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+	tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(tracer.release) })
 	t.Cleanup(release)
 	r.pool = storetest.Traced(t, pool, tracer, nil)
@@ -461,7 +461,7 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 			requireVerdicts(t, "the title's LINK-3 attribution before the link", windowVerdicts(t, ctx, pool),
 				map[string]string{"head-20": "failure Held by #30", "head-30": windowFree(30)})
 
-			tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+			tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 			release := sync.OnceFunc(func() { close(tracer.release) })
 			t.Cleanup(release)
 			traced := storetest.Traced(t, pool, tracer, nil)
@@ -564,8 +564,6 @@ func TestAnEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
 	fake.mu.Lock()
 	fake.rest[20] = linkTestPull(20, "LINK-3: the work")
 	fake.mu.Unlock()
-	// Opened before the holder, the intake's pool closes after the holder's cleanup has let the
-	// event go.
 	eventWrite := storetest.NewRunningStatements(headRowStatements)
 	eventPool := storetest.Traced(t, pool, eventWrite, nil)
 	holder, err := pool.Begin(ctx)
@@ -670,7 +668,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	attributor := NewAttributor()
 	linkPull(t, ctx, pool, "LINK-2", url)
 
-	tracer := &pauseAfterQuery{sql: attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+	tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(tracer.release) })
 	t.Cleanup(release)
 	traced := storetest.Traced(t, pool, tracer, nil)
@@ -807,7 +805,7 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 			requireVerdicts(t, "before the links", windowVerdicts(t, ctx, pool), row.before)
 
 			linkPull(t, ctx, pool, row.overtaken, qURL)
-			tracer := &pauseAfterQuery{sql: r.attributor.candidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+			tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 			release := sync.OnceFunc(func() { close(tracer.release) })
 			t.Cleanup(release)
 			r.pool = storetest.Traced(t, pool, tracer, nil)

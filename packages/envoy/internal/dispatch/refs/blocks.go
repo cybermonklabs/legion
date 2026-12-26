@@ -366,10 +366,11 @@ type BlockIndexing struct {
 	// its kinds held by its blocks, the typed-node pass's own ties (PlanDecisionNodes,
 	// PlanOpenedAskTies). Every other row of the document is left as it stands.
 	scope *pairScope
-	// placedIDs and placedParents are the blocks the pass places, in document order, and the
-	// block each sits in, nil for one the document holds: what the parents' projection writes.
-	placedIDs     []string
-	placedParents []*string
+	// These parallel slices project the blocks placed by this indexing pass:
+	// their authored position and their parent, nil for a top-level block.
+	placedIDs       []string
+	placedParents   []*string
+	placedPositions []int32
 	// moved is what Moved answers: first the targets of the links the version inserts, deletes,
 	// retypes or rehomes, linkMoves of them, then those of the links in a block whose text it
 	// changed.
@@ -1880,7 +1881,7 @@ func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtif
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list the block links from %s to %s: %w", fromArtifact, toArtifact, err)
 	}
-	nodes, err := resolveNodes(ctx, q, who, true, ends)
+	nodes, err := resolveNodes(ctx, q, who, true, allScopes, ends)
 	if err != nil {
 		return nil, err
 	}
@@ -2182,7 +2183,7 @@ func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.Graph
 		MadeAt:        madeAt,
 		ChangedBy:     changedBy,
 		ChangedAt:     removedAt,
-		Parent:        &model.NodeParent{Kind: "artifact", ID: documentID, Ref: document.Ref},
+		Parent:        &model.NodeParent{Kind: "artifact", ID: documentID, Ref: document.Ref, NamedDocument: documentParentNamed(documentID)},
 		ParentVersion: held,
 	}
 	setStored(&node, stored)

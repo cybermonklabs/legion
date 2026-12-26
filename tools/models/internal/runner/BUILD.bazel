@@ -5,12 +5,15 @@ go_library(
     srcs = [
         "apalache.go",
         "build.go",
+        "ci_parts.go",
         "clock.go",
         "cpus.go",
+        "deplibs.go",
         "family.go",
         "fault.go",
         "fault_module.go",
         "go.go",
+        "inductive.go",
         "lanes.go",
         "limit.go",
         "owned_endpoint.go",
@@ -36,6 +39,32 @@ go_library(
     ],
 )
 
+# keep
+MODEL_RUN_PARTS = {
+    "parts": [
+        "TestCIPartsProofObligations",
+        "TestCIPartsRunOnlyTheirOwnChecks",
+        "TestCISamplePartRequiresCompletedShareAndAssignedWitness",
+    ],
+    "faults": [
+        "TestInductiveFaultBacked",
+        "TestInductiveFaultGate",
+        "TestInductiveFaultRows",
+    ],
+    "checks": [
+        "TestInductiveNeedsJava",
+        "TestInductiveServerPerCheck",
+        "TestTLCConfigHasView",
+    ],
+    "search": [
+        "TestJobStageExhaustiveRunsFaultSearches",
+        "TestTestFaultIsCaughtOnlyWhenItsPatchBreaksANamedTest",
+        "TestWitnessRunChecksInductiveHolds",
+    ],
+}
+
+MODEL_RUN_TESTS = [test for part in MODEL_RUN_PARTS.values() for test in part]  # keep
+
 go_test(
     name = "runner_test",
     size = "medium",  # keep
@@ -43,12 +72,17 @@ go_test(
         "apalache_fake_test.go",
         "apalache_test.go",
         "build_test.go",
+        "cgo_fixture_test.go",
         "cpus_test.go",
+        "deplibs_test.go",
         "family_test.go",
         "fault_module_test.go",
         "fault_test.go",
         "faults_ready_test.go",
+        "fit_clock_test.go",
         "go_limit_test.go",
+        "go_tree_test.go",
+        "inductive_test.go",
         "interrupt_report_test.go",
         "lean_test.go",
         "limit_test.go",
@@ -61,20 +95,27 @@ go_test(
         "simulate_bound_misses_test.go",
         "stages_test.go",
         "temporal_attribution_test.go",
+        "test_fault_test.go",
         "tlc_test.go",
         "workspace_test.go",
     ],
     args = [
         "-test.skip",
         anchored([
+            "TestAFailedCgoHandOffFailsEveryEntryOfItsTree",
             "TestActualNestedModelCommand",
             "TestBuildGoLeavesRunsGoTestNothingToCompile",
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
-        ]),
+            "TestLeanGoCheckCompilesAgainstLakeOutput",
+            "TestLinkedLeanBuildGoLinksTheLakeOutput",
+            "TestLinkedLeanFaultsStayWithinTheirInputs",
+        ] + MODEL_RUN_TESTS),
     ],  # keep
-    data = glob(["testdata/**"]),
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
+    data = glob(["testdata/**"]) + ["//tests/models:manifest.json"],  # keep
     deadline = 120,  # keep
     embed = [":runner"],
+    shared_inner = True,  # keep
     tools = ["go"],  # keep
     deps = [
         "//packages/envoy/testwait",
@@ -88,16 +129,49 @@ go_test(
     ],
 )
 
-# The model manifest names these files, not their enclosing packages.
+# keep
+[
+    go_test_part(
+        name = "runner_model_run_" + part + "_test",
+        size = "small",
+        timeout = "short",
+        of = "runner_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = 59,
+        shared = True,
+    )
+    for part, tests in MODEL_RUN_PARTS.items()
+]
+
 # keep
 filegroup(
     name = "manifest_source_paths",
     testonly = True,
     srcs = [
+        "//packages/daemon/internal/agentsession/driver:go_files",
+        "//packages/daemon/internal/agentsession/executor:go_files",
+        "//packages/daemon/internal/agentsession/gateway:go_files",
+        "//packages/daemon/internal/agentsession/sessionlog:go_files",
+        "//packages/daemon/internal/agentsession/toolwrap:go_files",
+        "//packages/daemon/internal/core/agentsession:go_files",
+        "//packages/daemon/internal/core/agentsession/leancopy:go_files",
+        "//packages/daemon/internal/daemon:issue_reconcile.go",
+        "//packages/daemon/internal/daemon:outbox.go",
+        "//packages/daemon/internal/intake:consume.go",
+        "//packages/daemon/internal/intake:giveup.go",
+        "//packages/daemon/internal/notify:notify.go",
+        "//packages/daemon/internal/workflow:engine_dispatch.go",
         "//packages/envoy/cmd/dispatch:merge_state.go",
         "//packages/envoy/cmd/dispatch:startup_github_loops.go",
+        "//packages/envoy/cmd/listener:api.go",
         "//packages/envoy/cmd/listener:merge_state.go",
+        "//packages/envoy/cmd/listener:role_keep.go",
+        "//packages/envoy/cmd/listener:send_role.go",
         "//packages/envoy/internal/cipher/proxyrules:manifest_paths",
+        "//packages/envoy/internal/dispatch/api:status_change.go",
         "//packages/envoy/internal/dispatch/githubapp:client.go",
         "//packages/envoy/internal/webhook:github.go",
     ],
@@ -143,10 +217,18 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
+            "TestAFailedCgoHandOffFailsEveryEntryOfItsTree",
             "TestBuildGoLeavesRunsGoTestNothingToCompile",
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
+            "TestLeanGoCheckCompilesAgainstLakeOutput",
+            "TestLinkedLeanBuildGoLinksTheLakeOutput",
+            "TestLinkedLeanFaultsStayWithinTheirInputs",
         ]),
     ],
     deadline = 180,
-    tools = ["go"],
+    tools = [
+        "cc",
+        "git",
+        "go",
+    ],
 )

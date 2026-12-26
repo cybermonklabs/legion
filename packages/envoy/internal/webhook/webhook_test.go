@@ -42,9 +42,12 @@ func (m *mockPublisher) MaxPayload(context.Context) (int64, bool) {
 	return 0, false
 }
 
-func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _ time.Duration, published func(string, bool, bool)) (uint64, error) {
-	if err := m.PublishEachWithin(ctx, item, published); err != nil {
+func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _, _ string, published func(string, bool, bool, int)) (uint64, error) {
+	if err := m.PublishEachWithin(ctx, item, nil); err != nil {
 		return 0, err
+	}
+	if published != nil {
+		published(item.Topic, false, false, 0)
 	}
 	if contracts.IsGitHubCIReceiptSubject(item.Topic) {
 		return 2, nil

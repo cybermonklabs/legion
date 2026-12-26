@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// The requesting implementer would use the same physical claim as the terminal run, even when
-// that run's planned agent was different. The issue displays the implementer's earlier phase. The
-// control is the terminal task at its retro with no run started: on a different planned agent it
-// holds no agent, so the wait comes from the run's claim.
 func TestTerminalRunOwnsTheAgentOnlyWhileItsWorkIsOpen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -284,8 +284,6 @@ func NewRunningStatementsWhere(matches func(sql string, args []any) bool) *Runni
 	return &RunningStatements{matches: matches, running: map[uint32]int{}}
 }
 
-// runningOn marks the context of a statement or a batch that r counts as running, with the pid of
-// the backend that runs it.
 type runningOn struct{ r *RunningStatements }
 
 func (r *RunningStatements) start(ctx context.Context, conn *pgx.Conn) context.Context {
