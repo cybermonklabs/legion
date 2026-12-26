@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The API test runner retains the corpus-only buffer-read measurement as an expected skip when no restored corpus is supplied. Real buffer-read comparisons still run through search-reads-compare.sh, and unrelated skips or failed measurements remain refused.'
+time: 2026-12-26T18:31:00Z
+custom:
+    Issue: pr12596
