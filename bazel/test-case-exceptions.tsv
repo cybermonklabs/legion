@@ -3767,7 +3767,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_23","go",["TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetireLookRowMatchesBeforeAndAfterEviction"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_96","go",["TestARetireLookRowMatchesBeforeAndAfterEviction"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetireTaskRowMatchesBeforeAndAfterEviction"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_95","go",["TestARetireTaskRowMatchesBeforeAndAfterEviction"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestARetiredArchitectRouteQueuesNothing"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_90","go",["TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController"]]
+//packages/daemon/internal/daemon:daemon_test	go	["TestARetiredArchitectRouteQueuesNothing"]	120	["//packages/daemon/internal/daemon:daemon_test","go",["TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetriedAgentCarriesItsNews"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_8","go",["TestARetriedAgentCarriesItsNews"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetriedReviewerOfANextChangeFailsAsOnMain"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_41","go",["TestARetriedReviewerOfANextChangeFailsAsOnMain"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry"]	120	-
