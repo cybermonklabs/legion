@@ -70,7 +70,7 @@ def agentsession_targets(catalog_reads):
             args = [
                 "--",
                 "bash",
-                _CONTROL_SCRIPT,
+                "tests/models/" + _CONTROL_SCRIPT,
                 "proof",
                 part,
                 "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
@@ -85,7 +85,7 @@ def agentsession_targets(catalog_reads):
     with_tools_test(
         name = "control_agentsession_summary_drifts",
         size = "small",
-        args = ["--", "bash", _CONTROL_SCRIPT, "summary-drifts"],
+        args = ["--", "bash", "tests/models/" + _CONTROL_SCRIPT, "summary-drifts"],
         data = [
             _CONTROL_SCRIPT,
             "agentsession/agentsession.qnt",
