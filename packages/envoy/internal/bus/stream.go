@@ -1204,9 +1204,11 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		return info.Config.Subjects, nil
 	}
 	written := func(step string, write func() error) error {
-		_, answered, err := Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, write() })
-		if !answered {
-			return fmt.Errorf("%s %s: no answer when the wait ended: %w", step, Stream, context.Cause(ctx))
+		_, err := sentAgain(ctx, logger, step, func() (struct{}, error) {
+			return struct{}{}, write()
+		})
+		if err != nil && ctx.Err() != nil {
+			return fmt.Errorf("%s %s: %w", step, Stream, err)
 		}
 		return err
 	}
@@ -1381,6 +1383,7 @@ type streamUpdate struct {
 func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
 	result := streamUpdate{from: info}
+	noLeaderLogged := false
 	for overlaps := 0; ; {
 		update, write := change(result.from)
 		if !write {
@@ -1389,11 +1392,18 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		}
 		result.sent = update
 		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return js.UpdateStream(&update) })
+		interval := bucketAppliedInterval
 		switch {
 		case !answered:
 			return result, fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx))
 		case overlapRefused(err):
 			overlaps++
+		case noLeader(err):
+			if !noLeaderLogged {
+				warnNoLeader(logger, name+" STREAM.UPDATE", err)
+			}
+			noLeaderLogged = true
+			interval = noLeaderInterval
 		case !unanswered(err):
 			return result, err
 		}
@@ -1408,7 +1418,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		case overlaps == overlapSends:
 			return result, err
 		}
-		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
+		if ended := pause(ctx, interval); ended != nil {
 			return result, fmt.Errorf("%w, and the wait ended before it was sent again: %w", err, ended)
 		}
 		result.from = again

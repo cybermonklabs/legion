@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A bus start no longer ends its program, and a keeper pass no longer gives up its step, when a
+  member answers a stream or bucket read, create or update, or a write of the notification
+  stream's role-lane migration, "JetStream system temporarily unavailable" (10008). A reconnect
+  ensure also waits for this answer instead of failing at once. The request is sent or read again
+  until a leader answers, within the step's existing guard; an error at that guard names the
+  answer.
+time: 2026-12-19T11:43:51Z
+custom:
+    Issue: pr10834
