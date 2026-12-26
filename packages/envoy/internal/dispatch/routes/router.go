@@ -1222,7 +1222,7 @@ func apiV1DeprecatedAt() time.Time {
 }
 
 // apiV1Deprecation is the Deprecation header's value for every /api/v1 answer: "@" and the
-// deprecation instant in Unix seconds, the field value RFC 8594 defines.
+// deprecation instant in Unix seconds, the field value RFC 9745 defines.
 func apiV1Deprecation() string {
 	return "@" + strconv.FormatInt(apiV1DeprecatedAt().Unix(), 10)
 }
