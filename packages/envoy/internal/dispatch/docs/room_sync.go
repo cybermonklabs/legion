@@ -337,8 +337,7 @@ func announceRoomState(ctx context.Context, tx pgx.Tx, room, processID string) e
 
 const announceDocumentRemovedStatement = `
 	with state as (
-		insert into doc_room_state (artifact_id, removed, removed_at) values ($2::uuid, true, now())
-		on conflict (artifact_id) do update set removed = true, removed_at = now()
+		select 1
 	), stale as (
 		delete from doc_room_state
 		where removed and removed_at < now() - interval '1 day' and artifact_id <> $2::uuid
