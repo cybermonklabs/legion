@@ -417,13 +417,10 @@ Sign in, then open **Settings**:
   together. Saving checks that the GitHub App can read the repository.
 - **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check
   workflows, the job whose success is a production deploy, and whose merged pull requests count.
-  Three job names are optional and feed `GET /api/v2/delivery/pipeline`
-  ([Delivery](/legion/dispatch/delivery/#a-projects-delivery-and-pipeline-tabs)):
-  the deploy workflow's staging end-to-end job and staging deploy job (each left empty when the
-  pipeline has no such step, and the route then answers no timing for it), and the PR-checks
-  workflow's roll-up job, which only reports the other jobs' result and which the failing-jobs
-  list leaves out. Saving checks that the GitHub App can read the repository. Until it is set, the
-  [Delivery](/legion/dispatch/delivery/) page shows the same form.
+  Three job names are optional: the deploy workflow's staging end-to-end job and staging deploy job
+  (each left empty when the pipeline has no such step), and the PR-checks workflow's roll-up job,
+  which only reports the other jobs' result. Saving checks that the GitHub App can read the
+  repository. [Delivery](/legion/dispatch/delivery/) says what Dispatch records from it.
   Each workflow can be entered as a file name such as `deploy.yml` or as a path such as `.github/workflows/deploy.yml`.
   Saving looks up both workflows in the deploy repository, which needs the App's Actions read permission, and stores the paths GitHub returns; a workflow GitHub cannot find refuses the save and keeps the stored settings.
   Saving keeps the stored rows and resets the freshness line until the next five-minute pass.
@@ -512,8 +509,9 @@ order:
   `pass document-search-fill`, `pass session-titles-fill`, `pass version-counts-fill` (while
   this build's receipt is missing), `pass issue-sessions-fill` (while its progress row remains or
   its table is missing, with or without a dashboard build), `pass agent-projection-fill`,
-  `pass user-agent-unread-fill` and `pass comment-anchor-artifacts-fill` (each while this build's
-  receipt is missing), `pass decisions-phase-1` (while this build's receipt is missing),
+  `pass user-agent-unread-fill`, `pass comment-anchor-artifacts-fill` and
+  `pass comment-scope-facts-fill` (each while this build's receipt is missing),
+  `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while
   this build's receipt is missing) and `pass project-owners`.
 - `assets` when this version's dashboard build or its asset links are not stored.
@@ -1392,7 +1390,7 @@ files and configuration that its servers will use:
    release passes in this order: the `document_search` fill, the `session_titles` fill, the
    `artifact_version_counts` fill, the `issue_sessions` fill, the agents projection fill
    (`agent_activity` and `agent_roster`), the `user_agent_unread` fill, the
-   `comment_anchor_artifacts` fill, the decisions step's first phase, the
+   `comment_anchor_artifacts` fill, the `comment_scope_facts` fill, the decisions step's first phase, the
    parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
    outside the anchor artifact index, zero included. After the release passes, it builds the
@@ -1445,8 +1443,8 @@ What the release passes leave, and how each one fails:
 - The `issue_sessions` fill commits batches of up to 5,000 events, keeps its cursor in
   `issue_sessions_fill` and deletes that row after its last batch. The Legion facts consumer and
   the Legion board read the table, so neither starts before the fill ends.
-- The agents projection, `user_agent_unread` and `comment_anchor_artifacts` fills fill the kept
-  values the agent, mark and comment lists read, in committed batches, for what was stored before
+- The agents projection, `user_agent_unread`, `comment_anchor_artifacts` and `comment_scope_facts`
+  fills fill the kept values the agent, mark and comment lists read, in committed batches, for what was stored before
   their triggers. Running one again writes nothing new. Each records a receipt in
   `release_pass_receipts` for this build, which readiness reads.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
@@ -1708,9 +1706,7 @@ Dispatch serves two versions of its API side by side. `/api/v2`, from the first 
 release that carries pull request #4274, is the one to call: every list answers
 `{items, total, limit, offset}`, a query key a route does not
 declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
-`GET /api/v2/delivery/measures`,
-`GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and
-`PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
+`GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
 `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
 lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`
