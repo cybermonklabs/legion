@@ -19,7 +19,12 @@ export type WorkerTask =
       readonly sessionID: string;
     }
   | { readonly kind: "clock-start" }
-  | { readonly kind: "clock-expire"; readonly barrier: string }
+  | {
+      readonly kind: "clock-expire";
+      readonly barrier: string;
+      readonly transcript: string;
+      readonly sessionID: string;
+    }
   | { readonly kind: "reset" };
 
 export type WorkerRequest = { readonly id: number } & WorkerTask;
@@ -98,16 +103,25 @@ async function answer(request: WorkerRequest): Promise<string> {
         done: Promise.withResolvers<void>(),
       };
       clock = advancing;
+      let complete = false;
+      const finish = (): void => {
+        complete = true;
+      };
+      const resolution = resolveEnvoySession(request.transcript, request.sessionID);
+      void resolution.then(finish, finish);
       try {
         barrier.addEventListener("message", () => advancing.ready.resolve(), { once: true });
         barrier.postMessage("");
         await advancing.ready.promise;
         await turn();
-        while (jest.getTimerCount() > 0) {
-          jest.advanceTimersToNextTimer();
+        for (let elapsed = 0; !complete && elapsed < 2_000; elapsed++) {
+          jest.advanceTimersByTime(1);
           await turn();
         }
-        return "";
+        if (!complete) {
+          throw new Error("The worker resolution did not settle within 2000 ms of virtual time");
+        }
+        return await resolution;
       } finally {
         barrier.close();
         clock = undefined;
