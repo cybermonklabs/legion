@@ -304,6 +304,12 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 			return intake.Result{}, err
 		}
 	}
+	// The link can have arrived before the previous issue designated this prerequisite.
+	if alias, renamed := e.cfg.RepositoryRenames.Partner(link.Repo); renamed {
+		if err := e.store.InheritPullRequestMergeDependency(ctx, tx, *link, alias); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	earlier, err := e.earlierRunCause(ctx, tx, *issue, *link, fact, recorded)
 	if err != nil {
 		return intake.Result{}, err

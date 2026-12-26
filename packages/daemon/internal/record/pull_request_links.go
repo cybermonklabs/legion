@@ -12,23 +12,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
+type incomingPullRequestLink struct {
+	Repo   string `json:"repo"`
+	Alias  string `json:"alias,omitempty"`
+	Number int    `json:"number"`
+}
+
 func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink, aliases ...ghrepo.Rename) error {
 	describe := fmt.Sprintf("replace the links of %s to pull requests", issue)
 	renames, err := ghrepo.NewRenames(aliases)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	type named struct {
-		Repo   string `json:"repo"`
-		Alias  string `json:"alias,omitempty"`
-		Number int    `json:"number"`
-	}
-	given := make([]named, len(links))
+	given := make([]incomingPullRequestLink, len(links))
 	for at, link := range links {
 		if link.Repo == "" || link.Number < 1 {
 			return fmt.Errorf("%s: a link names a repository and a pull request; it names %q#%d", describe, link.Repo, link.Number)
 		}
-		given[at] = named{Repo: link.Repo, Number: link.Number}
+		given[at] = incomingPullRequestLink{Repo: link.Repo, Number: link.Number}
 		if partner, ok := renames.Partner(link.Repo); ok {
 			given[at].Alias = partner.String()
 		}
@@ -57,20 +58,36 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 	if changed > 0 && len(given) > 0 {
 		// Read after the link upsert has locked the previous holder's row. A request that
 		// already held that lock can have designated the dependency while the upsert waited.
-		tag, err := tx.Exec(ctx, `insert into pull_request_merge_dependencies (issue, repo, number)
-			select $1, lower(given.repo), given.number
-			from jsonb_to_recordset($2::jsonb) as given(repo text, alias text, number integer)
-			where exists (select 1 from pull_request_merge_dependencies prior
-				where prior.repo in (lower(given.repo), lower(given.alias)) and prior.number = given.number)
-			on conflict (issue, repo, number) do nothing`, issue, encoded)
-		if err != nil {
-			return fmt.Errorf("%s: preserve the incoming links' merge dependencies: %w", describe, err)
+		if err := inheritPullRequestMergeDependencies(ctx, tx, issue, encoded); err != nil {
+			return err
 		}
-		noteRowsWritten(ctx, tag)
 	}
 	if changed > 0 {
 		noteRecordWrite(ctx)
 	}
+	return nil
+}
+
+func (s *Postgres) InheritPullRequestMergeDependency(ctx context.Context, tx pgx.Tx, link PullRequestLink, alias ghrepo.Repository) error {
+	encoded, err := json.Marshal([]incomingPullRequestLink{{Repo: link.Repo, Alias: alias.String(), Number: link.Number}})
+	if err != nil {
+		return fmt.Errorf("spell the linked pull request %s#%d: %w", link.Repo, link.Number, err)
+	}
+	return inheritPullRequestMergeDependencies(ctx, tx, link.Issue, encoded)
+}
+
+func inheritPullRequestMergeDependencies(ctx context.Context, tx pgx.Tx, issue string, links []byte) error {
+	tag, err := tx.Exec(ctx, `insert into pull_request_merge_dependencies (issue, repo, number)
+		select $1, lower(given.repo), given.number
+		from jsonb_to_recordset($2::jsonb) as given(repo text, alias text, number integer)
+		where exists (select 1 from pull_request_merge_dependencies prior
+			where prior.number = given.number
+				and (prior.repo = lower(given.repo) or prior.repo = lower(given.alias)))
+		on conflict (issue, repo, number) do nothing`, issue, links)
+	if err != nil {
+		return fmt.Errorf("preserve the linked merge dependencies of %s: %w", issue, err)
+	}
+	noteRowsWritten(ctx, tag)
 	return nil
 }
 

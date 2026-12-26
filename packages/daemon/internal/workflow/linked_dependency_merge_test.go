@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func TestLinkedPrerequisiteCannotDeliverATaskWithoutAnImplementer(t *testing.T) {
@@ -105,21 +106,22 @@ func TestTransferredLinkedPrerequisiteCannotDeliverTheReceivingTask(t *testing.T
 	const current, previous = "acme/widgets", "acme/old-widgets"
 	renames := ghrepo.MustRenames(ghrepo.MustRename(previous, current))
 	for _, tc := range []struct {
-		name, sourceRepo, destinationRepo string
-		wantDependency                    bool
+		name, sourceRepo, destinationRepo       string
+		wantDependency, linkedBeforeDesignation bool
 	}{
-		{"same repository name", current, current, true},
-		{"previous repository name", previous, current, true},
-		{"recipient still uses the previous name", current, previous, true},
-		{"same number in an unrelated repository", "acme/gadgets", current, false},
+		{"same repository name", current, current, true, false},
+		{"previous repository name", previous, current, true, false},
+		{"recipient still uses the previous name", current, previous, true, false},
+		{"same number in an unrelated repository", "acme/gadgets", current, false, false},
+		{"recipient links before the source designates the prerequisite", previous, current, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			linkedDependencyTransfer(t, tc.sourceRepo, tc.destinationRepo, renames, tc.wantDependency)
+			linkedDependencyTransfer(t, tc.sourceRepo, tc.destinationRepo, renames, tc.wantDependency, tc.linkedBeforeDesignation)
 		})
 	}
 }
 
-func linkedDependencyTransfer(t *testing.T, sourceRepo, repo string, renames ghrepo.Renames, wantDependency bool) {
+func linkedDependencyTransfer(t *testing.T, sourceRepo, repo string, renames ghrepo.Renames, wantDependency, linkedBeforeDesignation bool) {
 	t.Helper()
 	const source, key, task = "LEGION-209", "LEGION-208", "verify"
 	pool := migratedPool(t)
@@ -143,60 +145,92 @@ func linkedDependencyTransfer(t *testing.T, sourceRepo, repo string, renames ghr
 	pull := record.PullRequest{Issue: key, Repo: repo, Number: 42, Base: "main", Branch: "verify-input",
 		State: record.PullRequestMerged, HeadSHA: "verified-head", MergeSHA: "verified-merge", MergedAt: stepClock.Add(time.Hour),
 		Linked: true, Generation: 1}
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
-		links := []record.PullRequestLink{{Issue: source, Repo: sourceRepo, Number: 42}}
-		if err := engine.store.ReplacePullRequestLinks(ctx, tx, source, links); err != nil {
-			return err
-		}
-		if marked, err := engine.store.MarkPullRequestMergeDependency(ctx, tx, source, sourceRepo, 42); err != nil || !marked {
-			return fmt.Errorf("mark source dependency: %t, %v", marked, err)
-		}
-		if sourceRepo != repo {
-			if err := engine.store.ReplacePullRequestLinks(ctx, tx, source, nil); err != nil {
+	factCtx := engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts))
+	if err := store.TransactScoped(factCtx, testpg.ForProject(pool),
+		"record a transferred dependency", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			links := []record.PullRequestLink{{Issue: source, Repo: sourceRepo, Number: 42}}
+			if err := engine.store.ReplacePullRequestLinks(ctx, tx, source, links); err != nil {
 				return err
 			}
-		}
-		if _, err := engine.takeLinks(ctx, tx, issue, []intake.PullRequestLink{{Repo: repo, Number: 42}}, false); err != nil {
-			return err
-		}
-		markers, err := engine.store.PullRequestMergeDependencies(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		if wantDependency {
-			if len(markers) != 1 || markers[0].Repo != repo || markers[0].Number != 42 {
-				return fmt.Errorf("dependency should be recorded under its new link: %+v", markers)
+			receivingLinks := []intake.PullRequestLink{{Repo: repo, Number: 42}}
+			if linkedBeforeDesignation {
+				if _, err := engine.takeLinks(ctx, tx, issue, receivingLinks, false); err != nil {
+					return err
+				}
+				if _, err := engine.pullRequestLinkRead(ctx, tx, intake.PullRequestLinkReadDone{
+					Issue: source, Repo: sourceRepo, Number: 42, HeadRepo: sourceRepo, BaseRepo: sourceRepo,
+					Branch: pull.Branch, Base: pull.Base, HeadSHA: pull.HeadSHA, State: record.PullRequestOpen,
+				}); err != nil {
+					return err
+				}
+				row, err := engine.store.PullRequestRowByNumber(ctx, tx, sourceRepo, 42)
+				if err != nil || row == nil || row.Issue != source || row.State != record.PullRequestOpen || row.HeadSHA != pull.HeadSHA {
+					return fmt.Errorf("source link must resolve before designation: %+v, %v", row, err)
+				}
 			}
-		} else if len(markers) != 0 {
-			return fmt.Errorf("an unrelated repository's pull request number carried a dependency: %+v", markers)
-		}
-		if err := engine.store.PutPullRequest(ctx, tx, pull); err != nil {
-			return err
-		}
-		current, err := engine.store.Issue(ctx, tx, key)
-		if err != nil || current == nil {
-			return fmt.Errorf("read the receiving issue: %+v, %v", current, err)
-		}
-		stored, err := engine.store.Plan(ctx, tx, key, 1)
-		if err != nil || stored == nil {
-			return fmt.Errorf("read the receiving plan: %+v, %v", stored, err)
-		}
-		scope, found := scopeOn(*current, stored, task)
-		if !found || !scope.awaitsMerge() || stored.Implements(task) {
-			return fmt.Errorf("want the headless recipient in Merging, got %s", scope.standsAt())
-		}
-		candidate, err := engine.linkedMergeOfTask(ctx, tx, scope, &pull, false)
-		if err != nil {
-			return err
-		}
-		if wantDependency && candidate != nil {
-			return fmt.Errorf("the transferred prerequisite must not deliver the receiving task: got %+v", candidate)
-		}
-		if !wantDependency && (candidate == nil || candidate.Number != 42) {
-			return fmt.Errorf("an ordinary linked merge remains eligible: got %+v", candidate)
-		}
-		return nil
-	}); err != nil {
+			if marked, err := engine.store.MarkPullRequestMergeDependency(ctx, tx, source, sourceRepo, 42); err != nil || !marked {
+				return fmt.Errorf("mark source dependency: %t, %v", marked, err)
+			}
+			if sourceRepo != repo {
+				if _, err := engine.takeLinks(ctx, tx, original, nil, false); err != nil {
+					return err
+				}
+			}
+			if linkedBeforeDesignation {
+				if _, err := engine.pullRequestLinkRead(ctx, tx, intake.PullRequestLinkReadDone{
+					Issue: key, Repo: repo, Number: 42, HeadRepo: repo, BaseRepo: repo,
+					Branch: pull.Branch, Base: pull.Base, HeadSHA: pull.HeadSHA, State: record.PullRequestMerged,
+					MergeSHA: pull.MergeSHA, MergedAt: pull.MergedAt,
+				}); err != nil {
+					return err
+				}
+				row, err := engine.store.PullRequestRowByNumber(ctx, tx, repo, 42)
+				if err != nil || row == nil || row.Issue != key || row.State != record.PullRequestMerged {
+					return fmt.Errorf("receiver must record its delayed merge read: %+v, %v", row, err)
+				}
+			} else if _, err := engine.takeLinks(ctx, tx, issue, receivingLinks, false); err != nil {
+				return err
+			}
+			markers, err := engine.store.PullRequestMergeDependencies(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			if wantDependency {
+				if len(markers) != 1 || markers[0].Repo != repo || markers[0].Number != 42 {
+					return fmt.Errorf("dependency should be recorded under its new link: %+v", markers)
+				}
+			} else if len(markers) != 0 {
+				return fmt.Errorf("an unrelated repository's pull request number carried a dependency: %+v", markers)
+			}
+			if !linkedBeforeDesignation {
+				if err := engine.store.PutPullRequest(ctx, tx, pull); err != nil {
+					return err
+				}
+			}
+			current, err := engine.store.Issue(ctx, tx, key)
+			if err != nil || current == nil {
+				return fmt.Errorf("read the receiving issue: %+v, %v", current, err)
+			}
+			stored, err := engine.store.Plan(ctx, tx, key, 1)
+			if err != nil || stored == nil {
+				return fmt.Errorf("read the receiving plan: %+v, %v", stored, err)
+			}
+			scope, found := scopeOn(*current, stored, task)
+			if !found || !scope.awaitsMerge() || stored.Implements(task) {
+				return fmt.Errorf("want the headless recipient in Merging, got %s", scope.standsAt())
+			}
+			candidate, err := engine.linkedMergeOfTask(ctx, tx, scope, &pull, false)
+			if err != nil {
+				return err
+			}
+			if wantDependency && candidate != nil {
+				return fmt.Errorf("the transferred prerequisite must not deliver the receiving task: got %+v", candidate)
+			}
+			if !wantDependency && (candidate == nil || candidate.Number != 42) {
+				return fmt.Errorf("an ordinary linked merge remains eligible: got %+v", candidate)
+			}
+			return engine.SettleFact(ctx, tx)
+		}); err != nil {
 		t.Fatal(err)
 	}
 }
