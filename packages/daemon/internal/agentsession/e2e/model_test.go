@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -21,14 +20,16 @@ type mockModel struct {
 	record string
 }
 
-func startMockModel(t *testing.T, dir string, record bool) *mockModel {
+func (r *rig) startMockModel(record bool) *mockModel {
+	t, dir := r.t, r.dir
 	t.Helper()
 	scenario, err := filepath.Abs(filepath.Join("testdata", "scenario.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := &mockModel{}
-	logFile, err := os.Create(filepath.Join(dir, "mockmodel.log"))
+	logPath := filepath.Join(dir, "mockmodel.log")
+	logFile, err := os.Create(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,32 +39,25 @@ func startMockModel(t *testing.T, dir string, record bool) *mockModel {
 		args = append(args, "--record", m.record)
 	}
 	cmd := exec.Command(binary(t, "mockmodel"), args...)
-	cmd.Stderr = logFile
-	stdout, err := cmd.StdoutPipe()
+	stdout, writer, err := os.Pipe()
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	exited := make(chan struct{})
-	t.Cleanup(func() {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-exited:
-		case <-time.After(10 * time.Second):
-			_ = cmd.Process.Kill()
-			<-exited
-		}
 		_ = logFile.Close()
-	})
+		t.Fatal(err)
+	}
+	defer stdout.Close()
+	if deadline, ok := r.ctx.Deadline(); ok {
+		if err := stdout.SetReadDeadline(deadline); err != nil {
+			_ = writer.Close()
+			_ = logFile.Close()
+			t.Fatal(err)
+		}
+	}
+	cmd.Stdout = writer
+	cmd.Stderr = logFile
+	r.startProc("mockmodel", cmd, logPath, writer, logFile)
 	line, err := bufio.NewReader(stdout).ReadString('\n')
-	go func() {
-		_ = cmd.Wait()
-		close(exited)
-	}()
 	if err != nil {
-		t.Fatalf("the mock model printed no URL: %v", err)
+		t.Fatalf("the mock model printed no URL: %v\n%s", err, tail(logPath))
 	}
 	m.url = strings.TrimSpace(line)
 	return m

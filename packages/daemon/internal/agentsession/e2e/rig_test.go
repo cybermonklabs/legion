@@ -4,9 +4,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,6 +134,7 @@ type rig struct {
 	modelsFile        string
 	agentsDir         string
 	recordDir         string
+	extraRecordDirs   []string
 	outputDir         string
 	workDir           string
 	toolUser          string
@@ -146,12 +150,20 @@ type rig struct {
 
 	mu       sync.Mutex
 	procs    map[string]*proc
+	allProcs []*proc
 	started  int
 	sessions []uuid.UUID
 	planned  float64
 }
 
 const rigTeardown = 3 * time.Second
+
+const (
+	rigTermGrace   = 1500 * time.Millisecond
+	rigReapLimit   = 2 * time.Second
+	rigCleanupTime = 2500 * time.Millisecond
+	rigLogReadTime = 500 * time.Millisecond
+)
 
 type rigOptions struct {
 	memoryTest    bool
@@ -195,7 +207,18 @@ func newConfiguredRig(t *testing.T, m mode, opts rigOptions) *rig {
 	}
 	t.Cleanup(log.Close)
 	r.log = log
-	r.model = startMockModel(t, r.dir, !opts.memoryTest)
+	r.recordDir, err = os.MkdirTemp("/dev/shm", "legion-e2e-")
+	if err != nil {
+		t.Fatalf("make tmpfs record directory: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(r.recordDir); err != nil {
+			t.Errorf("remove tmpfs record directory: %v", err)
+		}
+	})
+	// Register last even on setup failure, so the processes stop before their services.
+	defer t.Cleanup(r.stopAll)
+	r.model = r.startMockModel(!opts.memoryTest)
 	modelURL, modelSpec := r.model.url, "vision: true"
 	if opts.wrapModel != nil {
 		modelURL = opts.wrapModel(modelURL)
@@ -234,15 +257,6 @@ roles:
 `, modelURL, token, modelSpec, r.model.url, token))
 	r.agentsDir = r.mkdir("agents")
 	r.file("agents/worker.md", "---\nname: worker\ndescription: The end-to-end tests' agent.\nmodel: mock/mock-model\n---\nYou are the harness's end-to-end test agent. Do what the mock model's scenario says.\n")
-	r.recordDir, err = os.MkdirTemp("/dev/shm", "legion-e2e-")
-	if err != nil {
-		t.Fatalf("make tmpfs record directory: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(r.recordDir); err != nil {
-			t.Errorf("remove tmpfs record directory: %v", err)
-		}
-	})
 	r.outputDir = r.mkdir("output")
 	r.workDir = r.mkdir("work")
 	r.mkdir("home")
@@ -264,7 +278,6 @@ roles:
 	}
 	r.gatewayArgs = append(r.gatewayArgs, "--operator", operator)
 	r.executorTokenFile = r.file("executor-token", "e2e-executor-token\n")
-	t.Cleanup(r.stopAll)
 	end, _ := r.ctx.Deadline()
 	r.budget = time.Until(end)
 	return r
@@ -459,6 +472,9 @@ func (r *rig) args(role string) []string {
 }
 
 func (r *rig) executorArgs(id, addr, records, output string) []string {
+	if records != r.recordDir && !slices.Contains(r.extraRecordDirs, records) {
+		r.extraRecordDirs = append(r.extraRecordDirs, records)
+	}
 	args := []string{"executor", "--postgres-dsn-file", r.dsnFile, "--executor-id", id,
 		"--executor-listen", addr, "--executor-token-file", r.executorTokenFile}
 	return append(args, r.toolArgs(records, output)...)
@@ -504,21 +520,30 @@ func (r *rig) spawnCommand(name, workDir string, args []string) *proc {
 	cmd.Dir = workDir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMPDIR=" + os.TempDir()}
 	cmd.Stdout, cmd.Stderr = out, out
-	p := &proc{role: name, cmd: cmd, log: logPath, exited: make(chan struct{})}
 	if r.idlePressure {
 		cmd.Env = append(cmd.Env, "GOGC=off", "GOMEMLIMIT=256MiB")
 	}
-	if err := cmd.Start(); err != nil {
+	return r.startProc(name, cmd, logPath, out)
+}
+
+func (r *rig) startProc(name string, cmd *exec.Cmd, logPath string, outputs ...*os.File) *proc {
+	r.t.Helper()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	err := cmd.Start()
+	for _, out := range outputs {
 		_ = out.Close()
-		r.t.Fatal(err)
 	}
+	if err != nil {
+		r.t.Fatalf("start %s: %v", name, err)
+	}
+	p := &proc{role: name, cmd: cmd, log: logPath, exited: make(chan struct{})}
 	go func() {
 		p.err = cmd.Wait()
-		_ = out.Close()
 		close(p.exited)
 	}()
 	r.mu.Lock()
 	r.procs[name] = p
+	r.allProcs = append(r.allProcs, p)
 	r.mu.Unlock()
 	return p
 }
@@ -568,54 +593,251 @@ func (r *rig) proc(role string) *proc {
 	return r.procs[role]
 }
 
+func TestRigTeardown(t *testing.T) {
+	if dsn := os.Getenv("LEGION_E2E_RIG_DIAGNOSTIC_CHILD"); dsn != "" {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		log, err := sessionlog.Open(ctx, dsn, sessionlog.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer log.Close()
+		r := &rig{t: t, ctx: ctx, dir: t.TempDir(), log: log, sessions: []uuid.UUID{uuid.New(), uuid.New()}}
+		r.file("driver.log", "fixture process evidence\n")
+		t.Error("fixture assertion before teardown")
+		cancel()
+		r.stopAll()
+		return
+	}
+
+	t.Run("shared_process_budget", func(t *testing.T) {
+		r := &rig{t: t, dir: t.TempDir(), procs: map[string]*proc{}}
+		start := func(owner *rig, role, handler string) *proc {
+			cmd := exec.Command("sh", "-c", handler+`; echo ready; read unused`)
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = in.Close() })
+			read, write, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd.Stdout = write
+			p := owner.startProc(role, cmd, "", write)
+			t.Cleanup(func() {
+				_ = p.cmd.Process.Kill()
+				<-p.exited
+			})
+			_ = read.SetReadDeadline(time.Now().Add(time.Second))
+			line, err := bufio.NewReader(read).ReadString('\n')
+			_ = read.Close()
+			if err != nil || line != "ready\n" {
+				t.Fatalf("%s did not install its SIGTERM handler: %q (%v)", role, line, err)
+			}
+			return p
+		}
+		var children []*proc
+		for _, role := range []string{"driver", "driver", "gateway", "mockmodel"} {
+			children = append(children, start(r, role, "trap '' TERM"))
+		}
+		graceful := start(r, "executor", "trap 'exit 0' TERM")
+		tools := &rig{t: t, procs: map[string]*proc{}}
+		tool := start(tools, "tool", "trap '' TERM")
+		records := r.mkdir("replacement-records")
+		r.extraRecordDirs = []string{records}
+		rec, err := json.Marshal(toolwrap.Record{PGID: tool.pid()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.mkdir("replacement-records/session")
+		r.file("replacement-records/session/call.json", string(rec))
+		// Release the broken implementation without letting the test binary time out.
+		release := time.AfterFunc(3100*time.Millisecond, func() {
+			for _, p := range children {
+				_ = p.cmd.Process.Kill()
+			}
+		})
+		defer release.Stop()
+		began := time.Now()
+		r.stopAll()
+		if elapsed := time.Since(began); elapsed >= 3*time.Second {
+			t.Errorf("rig teardown exceeded its 3s reserve: %s", elapsed)
+		} else {
+			t.Logf("rig teardown took %s", elapsed)
+		}
+		for _, p := range children {
+			select {
+			case <-p.exited:
+				if status, ok := p.cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || status.Signal() != syscall.SIGKILL {
+					t.Errorf("%s exit = %v, want SIGKILL", p.role, p.err)
+				}
+			default:
+				t.Errorf("%s was not reaped before teardown returned", p.role)
+			}
+		}
+		select {
+		case <-graceful.exited:
+			if graceful.err != nil {
+				t.Errorf("graceful executor exit: %v", graceful.err)
+			}
+		default:
+			t.Error("graceful executor was not reaped before teardown returned")
+		}
+		select {
+		case <-tool.exited:
+			if status, ok := tool.cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || status.Signal() != syscall.SIGKILL {
+				t.Errorf("recorded tool exit = %v, want SIGKILL", tool.err)
+			}
+		case <-time.After(250 * time.Millisecond):
+			t.Error("recorded tool process group survived teardown")
+		}
+	})
+
+	t.Run("blocked_diagnostic_query", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		dsn := testdb.PlainDatabase(t, "harness_teardown")
+		log, err := sessionlog.Open(ctx, dsn, sessionlog.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer log.Close()
+		if _, err := log.Migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := pgxConnect(ctx, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, "LOCK TABLE events IN ACCESS EXCLUSIVE MODE"); err != nil {
+			t.Fatal(err)
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The lock stays held until the child reports the result of its diagnostic read.
+		// A server-side timeout lets the unbounded-read control return a distinct error.
+		childDSN, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params := childDSN.Query()
+		params.Set("lock_timeout", "2s")
+		childDSN.RawQuery = params.Encode()
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestRigTeardown$", "-test.timeout=4s")
+		cmd.Env = append(os.Environ(), "LEGION_E2E_RIG_DIAGNOSTIC_CHILD="+childDSN.String())
+		out, err := cmd.CombinedOutput()
+		text := string(out)
+		exit, ok := err.(*exec.ExitError)
+		if !ok || exit.ExitCode() != 1 || !strings.Contains(text, "fixture assertion before teardown") ||
+			!strings.Contains(text, "fixture process evidence") ||
+			!strings.Contains(text, "sessionlog: range ") || !strings.Contains(text, "context deadline exceeded") ||
+			!strings.Contains(text, "1 session logs not collected") {
+			t.Fatalf("did not report a bounded diagnostic read alongside failure evidence (%v):\n%s", err, text)
+		}
+		t.Logf("failed rig reported:\n%s", text)
+	})
+}
+
 func (r *rig) stopAll() {
+	began := time.Now()
 	r.mu.Lock()
-	procs := make([]*proc, 0, len(r.procs))
-	for _, p := range r.procs {
-		procs = append(procs, p)
-	}
+	procs := slices.Clone(r.allProcs)
+	sessions := slices.Clone(r.sessions)
 	r.mu.Unlock()
+
 	for _, p := range procs {
-		_ = p.cmd.Process.Signal(syscall.SIGTERM)
+		if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			r.t.Errorf("terminate %s (pid %d): %v", p.role, p.pid(), err)
+		}
 	}
+	grace, cancel := context.WithDeadline(context.Background(), began.Add(rigTermGrace))
+	waitRigProcesses(grace, procs)
+	cancel()
+
+	// Descendants can still be in the group after its leader exits.
+	for _, p := range procs {
+		if err := syscall.Kill(-p.pid(), syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			r.t.Errorf("kill %s process group %d: %v", p.role, p.pid(), err)
+		}
+	}
+	reap, cancel := context.WithDeadline(context.Background(), began.Add(rigReapLimit))
+	waitRigProcesses(reap, procs)
+	cancel()
 	for _, p := range procs {
 		select {
 		case <-p.exited:
-		case <-time.After(10 * time.Second):
-			_ = p.cmd.Process.Signal(syscall.SIGKILL)
-			<-p.exited
+		default:
+			r.t.Errorf("teardown did not reap %s (pid %d) before its deadline", p.role, p.pid())
 		}
 	}
-	for _, rec := range r.records() {
-		killGroup(rec)
-	}
-	if r.t.Failed() {
-		entries, _ := filepath.Glob(filepath.Join(r.dir, "*.log"))
-		for _, path := range entries {
-			r.t.Logf("%s:\n%s", filepath.Base(path), tail(path))
+	// Tools can have process groups or PID namespaces of their own.
+	for _, dir := range append([]string{r.recordDir}, r.extraRecordDirs...) {
+		for _, rec := range recordsIn(dir) {
+			killGroup(rec)
 		}
-		r.mu.Lock()
-		sessions := slices.Clone(r.sessions)
-		r.mu.Unlock()
-		for _, sid := range sessions {
-			r.dumpLog(sid)
+	}
+
+	if !r.t.Failed() {
+		return
+	}
+	limit, cancel := context.WithDeadline(context.Background(), began.Add(rigCleanupTime))
+	defer cancel()
+	entries, _ := filepath.Glob(filepath.Join(r.dir, "*.log"))
+	for i, path := range entries {
+		if limit.Err() != nil {
+			r.t.Logf("teardown deadline: %d process logs not collected", len(entries)-i)
+			break
+		}
+		r.t.Logf("%s:\n%s", filepath.Base(path), tail(path))
+	}
+	diagnostics, cancel := context.WithTimeout(limit, rigLogReadTime)
+	defer cancel()
+	for i, sid := range sessions {
+		if diagnostics.Err() != nil {
+			r.t.Logf("teardown deadline: %d session logs not collected", len(sessions)-i)
+			break
+		}
+		r.dumpLog(diagnostics, sid)
+	}
+}
+
+func waitRigProcesses(ctx context.Context, procs []*proc) {
+	for _, p := range procs {
+		select {
+		case <-p.exited:
+		case <-ctx.Done():
+			return
 		}
 	}
 }
 
-func (r *rig) dumpLog(sid uuid.UUID) {
-	evs, err := r.log.Range(context.WithoutCancel(r.ctx), sid, 1, math.MaxInt64)
+func (r *rig) dumpLog(ctx context.Context, sid uuid.UUID) {
+	evs, err := r.log.Range(ctx, sid, 1, math.MaxInt64)
 	if err != nil {
 		r.t.Logf("the log of %s: %v", sid, err)
 		return
 	}
 	var b strings.Builder
-	for _, ev := range evs {
-		body := string(ev.Body)
-		if len(body) > 400 {
-			body = body[:400] + "…"
+	for i, ev := range evs {
+		if ctx.Err() != nil {
+			fmt.Fprintf(&b, "diagnostic deadline: %d events not printed\n", len(evs)-i)
+			break
 		}
-		fmt.Fprintf(&b, "%d %s %s@%d: %s\n", ev.Seq, ev.Kind, ev.Author, ev.Epoch, body)
+		body := ev.Body
+		suffix := ""
+		if len(body) > 400 {
+			body, suffix = body[:400], "…"
+		}
+		fmt.Fprintf(&b, "%d %s %s@%d: %s%s\n", ev.Seq, ev.Kind, ev.Author, ev.Epoch, body, suffix)
 	}
 	r.t.Logf("the log of %s:\n%s", sid, b.String())
 }
@@ -630,7 +852,14 @@ func killGroup(rec toolwrap.Record) {
 }
 
 func (r *rig) records() []toolwrap.Record {
-	paths, _ := filepath.Glob(filepath.Join(r.recordDir, "*", "*.json"))
+	return recordsIn(r.recordDir)
+}
+
+func recordsIn(dir string) []toolwrap.Record {
+	if dir == "" {
+		return nil
+	}
+	paths, _ := filepath.Glob(filepath.Join(dir, "*", "*.json"))
 	var out []toolwrap.Record
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
@@ -659,14 +888,22 @@ func (r *rig) record(sid uuid.UUID, call string) (toolwrap.Record, bool) {
 }
 
 func tail(path string) string {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return err.Error()
 	}
-	if len(data) > 64<<10 {
-		data = data[len(data)-64<<10:]
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err.Error()
 	}
-	return string(data)
+	const limit = 64 << 10
+	data := make([]byte, min(info.Size(), limit))
+	n, err := f.ReadAt(data, max(0, info.Size()-limit))
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err.Error()
+	}
+	return string(data[:n])
 }
 
 func (r *rig) events(sid uuid.UUID) []event.Event {
