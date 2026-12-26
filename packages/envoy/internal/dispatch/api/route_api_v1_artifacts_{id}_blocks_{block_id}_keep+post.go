@@ -20,6 +20,7 @@ var _ = declareRoute(routeDecl{
 	OAuthScopes:  routeScopeSet{model.ScopePerson, model.ScopeApprove},
 	ApproveOnly:  true,
 	ApproveState: "kept",
+	ApprovePreviousSuccessor: successorIs(http.MethodPut, "/issues/{key}/decisions/{block_id}/state"),
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.DecisionKeep{}, Request: keepDecisionInput{},
 	},

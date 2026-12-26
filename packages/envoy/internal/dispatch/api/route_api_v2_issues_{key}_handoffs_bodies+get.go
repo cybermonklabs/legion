@@ -8,6 +8,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
+type handoffBodiesV2Query struct {
+	IDs string `query:"ids" required:"true"`
+}
+
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/handoffs/bodies", Auth: authAny, Versions: onlyV2,
@@ -20,7 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 			contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes),
 		Handler:  s.getHandoffBodiesV2,
 		Resource: "bodies", Kind: kindReport,
-		Query: handoffBodiesQuery{},
+		Query: handoffBodiesV2Query{},
 		Shape: routeShape{Status: http.StatusOK, Response: handoffBodies{}},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, issueMissingRefusal,

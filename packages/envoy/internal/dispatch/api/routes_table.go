@@ -168,6 +168,7 @@ type routeDecl struct {
 	ApproveOnly         bool
 	ApproveState        string
 	ApproveApprovalAsks bool
+	ApprovePreviousSuccessor successor
 
 	Delegation      delegationWrite
 	DelegationState string

@@ -267,6 +267,17 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 		}
 		requireRefused(t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+missing+"/handoffs/bodies", nil, "alice"),
 			http.StatusBadRequest, "INVALID_QUERY")
+		native := "/api/v2/issues/" + missing + "/handoffs/bodies"
+		for _, query := range []string{"", "?ids=", "?ids=not-a-uuid", "?ids=" + planned.ID + "&ids=" + reviewed.ID} {
+			code := "INVALID_QUERY"
+			if query == "?ids=not-a-uuid" {
+				code = "HANDOFF_ID_INPUT"
+			}
+			requireRefused(t, dispatchRequest(t, handler, http.MethodGet, native+query, nil, "alice"),
+				http.StatusBadRequest, code)
+		}
+		requireRefused(t, dispatchRequest(t, handler, http.MethodGet, native+"?ids="+planned.ID, nil, "alice"),
+			http.StatusNotFound, "ISSUE_NOT_FOUND")
 	})
 
 	const summary, proof = "Shipped the **parser**.", "`go test ./...` passes."
