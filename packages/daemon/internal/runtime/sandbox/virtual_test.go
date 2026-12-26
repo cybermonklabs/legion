@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const goldenMetadataDenialLabel = "theorem.dev/metadata"
+const goldenMetadataDenialLabel = "example.com/metadata"
 
 func testVirtual() *Virtual {
 	return &Virtual{Issues: []string{testTree}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache, MetadataDenialLabel: goldenMetadataDenialLabel}

@@ -10,6 +10,9 @@ from urllib import error, parse, request
 LABEL = re.compile(r'[A-Za-z0-9_-]+\Z')
 OID = re.compile(r'[0-9a-f]{40}\Z')
 REPOSITORY = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z')
+# The probe writes to its repository, so it never accepts Legion's own, whatever
+# GITHUB_PROBE_PRODUCTION_REPOS lists; GitHub owner and repository names compare case-insensitively.
+LEGION = 'cybermonklabs/legion'
 PULL = '''query($owner:String!,$repo:String!,$number:Int!){
  repository(owner:$owner,name:$repo){nameWithOwner pullRequest(number:$number){
  id number state headRefOid baseRefName baseRef { target { oid } }
@@ -54,6 +57,7 @@ class Live:
         self.need(REPOSITORY.fullmatch(repo) and repo == candidate['repository']
                   and type(candidate['repository_id']) is int
                   and str(candidate['authorization']).startswith('https://'), 'not the authorized disposable repository')
+        self.need(repo.lower() != LEGION, f'the authorized repository is {LEGION}, which the probe never writes to')
         self.need(os.environ.get('GITHUB_PROBE_DISPOSABLE_REPO') == repo,
                   'set GITHUB_PROBE_DISPOSABLE_REPO to the authorized repository')
         exclusions_error = 'GITHUB_PROBE_PRODUCTION_REPOS must be a nonempty JSON array of owner/name values'

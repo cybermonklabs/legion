@@ -17,10 +17,10 @@ def need(ok, reason):
 
 
 class AuthorizationTest(unittest.TestCase):
-    def probe(self, values, transport):
-        candidate = {'repository': REPO, 'repository_id': 31, 'authorization': 'https://example.org/approval'}
+    def probe(self, values, transport, repo=REPO):
+        candidate = {'repository': repo, 'repository_id': 31, 'authorization': 'https://example.org/approval'}
         with patch.dict(os.environ, values, clear=True):
-            return Live(REPO, candidate, Path(), need, transport=transport)
+            return Live(repo, candidate, Path(), need, transport=transport)
 
     def test_refuses_absent_or_empty_runner_inputs_before_a_repository_read(self):
         for values in ({}, {REPO_VARIABLE: ''}, {REPO_VARIABLE: REPO},
@@ -34,6 +34,15 @@ class AuthorizationTest(unittest.TestCase):
     def test_excludes_repository_case_insensitively_with_a_transport(self):
         with self.assertRaisesRegex(ValueError, EXCLUSIONS_VARIABLE):
             self.probe({REPO_VARIABLE: REPO, EXCLUSIONS_VARIABLE: '["Example-Org/Disposable"]'}, {})
+
+    def test_never_accepts_legion_even_when_the_production_list_omits_it(self):
+        for repo in ('cybermonklabs/legion', 'CyberMonkLabs/Legion'):
+            with self.subTest(repo=repo):
+                values = {REPO_VARIABLE: repo, EXCLUSIONS_VARIABLE: '["example-org/production"]'}
+                with self.assertRaisesRegex(ValueError, 'cybermonklabs/legion'):
+                    self.probe(values, {}, repo)
+        # Control: the same inputs naming an ordinary disposable repository are accepted.
+        self.probe({REPO_VARIABLE: REPO, EXCLUSIONS_VARIABLE: '["example-org/production"]'}, {})
 
     def test_reads_the_authorized_repository_identity(self):
         values = {REPO_VARIABLE: REPO, EXCLUSIONS_VARIABLE: '["example-org/production"]'}
