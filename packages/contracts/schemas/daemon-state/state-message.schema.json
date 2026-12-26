@@ -1,0 +1,1975 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$ref": "#/definitions/StateeventMessage",
+  "title": "StateMessage",
+  "definitions": {
+    "ApiAgentSecretsSettings": {
+      "required": [
+        "url",
+        "audience",
+        "token_expiry_seconds"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "audience": {
+          "type": "string"
+        },
+        "exchange_audience": {
+          "type": "string"
+        },
+        "token_expiry_seconds": {
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiCapabilitiesSettings": {
+      "required": [
+        "decided"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "decided": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiDeploySettings": {
+      "required": [
+        "repo",
+        "workflow",
+        "step"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "repo": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        },
+        "workflow": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiExperimentSettings": {
+      "required": [
+        "name",
+        "mode",
+        "unit",
+        "variants"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "on_variant": {
+          "type": "string"
+        },
+        "roles": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "variants": {
+          "items": {
+            "$ref": "#/definitions/ApiVariantSettings"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiGatesSettings": {
+      "required": [
+        "design"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "design": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiGitHubAppSettings": {
+      "required": [
+        "app_id",
+        "installations"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "app_id": {
+          "type": "string"
+        },
+        "installations": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiGitHubAppsSettings": {
+      "required": [
+        "implement",
+        "review"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "implement": {
+          "$ref": "#/definitions/ApiGitHubAppSettings"
+        },
+        "review": {
+          "$ref": "#/definitions/ApiGitHubAppSettings"
+        }
+      },
+      "type": "object"
+    },
+    "ApiHookSettings": {
+      "required": [
+        "name",
+        "on",
+        "moves",
+        "every",
+        "roles"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "every": {
+          "type": "integer"
+        },
+        "moves": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "on": {
+          "type": "string"
+        },
+        "prompt_file": {
+          "type": "string"
+        },
+        "roles": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiKubernetesSettings": {
+      "required": [
+        "namespace",
+        "image",
+        "storage_class",
+        "issue_volume",
+        "scheduling",
+        "resources",
+        "session_store",
+        "setup",
+        "test_postgres",
+        "repository_cache",
+        "memory_guard",
+        "volume_trim",
+        "sandbox"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "agent_secrets": {
+          "$ref": "#/definitions/ApiAgentSecretsSettings"
+        },
+        "capture_session_evidence": {
+          "type": "boolean"
+        },
+        "image": {
+          "type": "string"
+        },
+        "issue_volume": {
+          "type": "string"
+        },
+        "memory_guard": {
+          "$ref": "#/definitions/ApiMemoryGuardSettings"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "plugins": {
+          "$ref": "#/definitions/ApiPluginsSettings"
+        },
+        "repository_cache": {
+          "$ref": "#/definitions/ApiRepositoryCacheSettings"
+        },
+        "resources": {
+          "$ref": "#/definitions/ApiPodResourcesSettings"
+        },
+        "sandbox": {
+          "$ref": "#/definitions/ApiSandboxSettings"
+        },
+        "scheduling": {
+          "$ref": "#/definitions/ApiSchedulingSettings"
+        },
+        "session_store": {
+          "type": "string"
+        },
+        "setup": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "storage_class": {
+          "type": "string"
+        },
+        "test_postgres": {
+          "type": "boolean"
+        },
+        "test_postgres_disk": {
+          "type": "string"
+        },
+        "volume_trim": {
+          "$ref": "#/definitions/ApiVolumeTrimSettings"
+        }
+      },
+      "type": "object"
+    },
+    "ApiMemoryGuardPodSettings": {
+      "required": [
+        "enabled",
+        "act_percent",
+        "floor_percent",
+        "wait_seconds",
+        "interval_milliseconds"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "act_percent": {
+          "type": "integer"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "floor_percent": {
+          "type": "integer"
+        },
+        "interval_milliseconds": {
+          "type": "integer"
+        },
+        "wait_seconds": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiMemoryGuardSettings": {
+      "required": [
+        "issue_pods",
+        "controller_pod"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "controller_pod": {
+          "$ref": "#/definitions/ApiMemoryGuardPodSettings"
+        },
+        "issue_pods": {
+          "$ref": "#/definitions/ApiMemoryGuardPodSettings"
+        }
+      },
+      "type": "object"
+    },
+    "ApiMemorySettings": {
+      "required": [
+        "config_files"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "config_files": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "instructions": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiMetadataSettings": {
+      "required": [
+        "workload_pool",
+        "identity_provider"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "identity_provider": {
+          "type": "string"
+        },
+        "workload_pool": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiMicroVMSettings": {
+      "required": [
+        "runtime_class",
+        "default_memory",
+        "storage_class",
+        "keep_volume"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "compute_class": {
+          "type": "string"
+        },
+        "default_memory": {
+          "type": "integer"
+        },
+        "keep_volume": {
+          "type": "boolean"
+        },
+        "metadata": {
+          "$ref": "#/definitions/ApiMetadataSettings"
+        },
+        "runtime_class": {
+          "type": "string"
+        },
+        "storage_class": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiPluginsSettings": {
+      "required": [
+        "pi_legion",
+        "pi_envoy"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "pi_envoy": {
+          "type": "string"
+        },
+        "pi_legion": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiPodResourcesSettings": {
+      "required": [
+        "issue",
+        "controller"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "controller": {
+          "$ref": "#/definitions/ApiReservationSettings"
+        },
+        "issue": {
+          "$ref": "#/definitions/ApiReservationSettings"
+        }
+      },
+      "type": "object"
+    },
+    "ApiProjectSettings": {
+      "required": [
+        "slack_channels",
+        "memory",
+        "experiments",
+        "production_check",
+        "default_steps",
+        "deploys"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "default_steps": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "deploys": {
+          "items": {
+            "$ref": "#/definitions/ApiDeploySettings"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "experiments": {
+          "items": {
+            "$ref": "#/definitions/ApiExperimentSettings"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "memory": {
+          "$ref": "#/definitions/ApiMemorySettings"
+        },
+        "production_check": {
+          "type": "string"
+        },
+        "slack_channels": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiRepositoryCacheSettings": {
+      "required": [
+        "volume",
+        "refresh_minutes",
+        "retain_hours",
+        "resources"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "refresh_minutes": {
+          "type": "integer"
+        },
+        "resources": {
+          "$ref": "#/definitions/ApiReservationSettings"
+        },
+        "retain_hours": {
+          "type": "integer"
+        },
+        "volume": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiRepositoryRenameSettings": {
+      "required": [
+        "from",
+        "to"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiReservationSettings": {
+      "required": [
+        "cpu",
+        "cpu_request",
+        "memory",
+        "memory_request",
+        "ephemeral_storage",
+        "ephemeral_storage_request"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cpu": {
+          "type": "string"
+        },
+        "cpu_request": {
+          "type": "string"
+        },
+        "ephemeral_storage": {
+          "type": "string"
+        },
+        "ephemeral_storage_request": {
+          "type": "string"
+        },
+        "memory": {
+          "type": "string"
+        },
+        "memory_request": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiRuntimeSettings": {
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kubernetes": {
+          "$ref": "#/definitions/ApiKubernetesSettings"
+        },
+        "name": {
+          "type": "string"
+        },
+        "tmux": {
+          "$ref": "#/definitions/ApiTmuxSettings"
+        }
+      },
+      "type": "object"
+    },
+    "ApiSandboxSettings": {
+      "required": [
+        "type",
+        "canary_issues"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "canary_issues": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "microvm": {
+          "$ref": "#/definitions/ApiMicroVMSettings"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiSchedulingSettings": {
+      "required": [
+        "node_selector",
+        "tolerations"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "node_selector": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "priority_class": {
+          "type": "string"
+        },
+        "tolerations": {
+          "items": {
+            "$ref": "#/definitions/ApiTolerationSettings"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiSettings": {
+      "required": [
+        "project",
+        "port",
+        "bind",
+        "state_dir",
+        "runtime",
+        "admission_cap",
+        "daemon_url",
+        "worker_stream_port",
+        "omp_launch_prefix",
+        "provider_keys",
+        "worker_boot_timeout_seconds",
+        "worker_rpc_timeout_seconds",
+        "worker_stop_timeout_seconds",
+        "tree_stop_timeout_seconds",
+        "slow_command_timeout_seconds",
+        "probe_interval_seconds",
+        "controller_wake_interval_seconds",
+        "worker_boot_registration_deadline_intervals",
+        "launch_failure_limit",
+        "prompt_failure_limit",
+        "prompt_retire_limit",
+        "worker_wakes_per_minute",
+        "worker_wake_burst",
+        "envoy_url",
+        "nats_urls",
+        "projects",
+        "gates",
+        "linger_hours",
+        "production_check_hours",
+        "pod_update_grace_minutes",
+        "stalled_tree_notice_hours",
+        "worker_silence_minutes",
+        "worker_background_hours",
+        "pod_update_max_open_rounds",
+        "pod_update_rounds_per_minute",
+        "controller",
+        "controller_turn_bound_minutes",
+        "controller_session_max_age_hours",
+        "consumer_names",
+        "capabilities",
+        "worker_backends",
+        "role_config_files",
+        "repository_renames",
+        "hooks"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "admission_cap": {
+          "type": "integer"
+        },
+        "admission_p0_bound": {
+          "type": "integer"
+        },
+        "advertise_host": {
+          "type": "string"
+        },
+        "bind": {
+          "type": "string"
+        },
+        "blocker_merge_ends_wait": {
+          "type": "boolean"
+        },
+        "capabilities": {
+          "$ref": "#/definitions/ApiCapabilitiesSettings"
+        },
+        "consumer_names": {
+          "type": "string"
+        },
+        "controller": {
+          "type": "string"
+        },
+        "controller_session_max_age_hours": {
+          "type": "number"
+        },
+        "controller_turn_bound_minutes": {
+          "type": "number"
+        },
+        "controller_wake_interval_seconds": {
+          "type": "integer"
+        },
+        "daemon_url": {
+          "type": "string"
+        },
+        "dispatch_token_broker": {
+          "type": "boolean"
+        },
+        "dispatch_url": {
+          "type": "string"
+        },
+        "envoy_url": {
+          "type": "string"
+        },
+        "gates": {
+          "$ref": "#/definitions/ApiGatesSettings"
+        },
+        "github_apps": {
+          "$ref": "#/definitions/ApiGitHubAppsSettings"
+        },
+        "goal_check_interval_minutes": {
+          "type": "number"
+        },
+        "hooks": {
+          "items": {
+            "$ref": "#/definitions/ApiHookSettings"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "instructions": {
+          "type": "string"
+        },
+        "launch_failure_limit": {
+          "type": "integer"
+        },
+        "linger_hours": {
+          "type": "number"
+        },
+        "max_fix_attempts": {
+          "const": 3,
+          "type": "integer"
+        },
+        "models": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "nats_urls": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "omp_invocation": {
+          "type": "string"
+        },
+        "omp_launch_prefix": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "plan_guidance": {
+          "type": "string"
+        },
+        "pod_update_grace_minutes": {
+          "type": "number"
+        },
+        "pod_update_max_open_rounds": {
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "pod_update_rounds_per_minute": {
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "port": {
+          "type": "integer"
+        },
+        "private_name_rules_file": {
+          "type": "string"
+        },
+        "probe_interval_seconds": {
+          "type": "integer"
+        },
+        "production_check_hours": {
+          "type": "number"
+        },
+        "project": {
+          "type": "string"
+        },
+        "projects": {
+          "additionalProperties": {
+            "$ref": "#/definitions/ApiProjectSettings"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "prompt_failure_limit": {
+          "type": "integer"
+        },
+        "prompt_retire_limit": {
+          "type": "integer"
+        },
+        "provider_keys": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "repository_renames": {
+          "items": {
+            "$ref": "#/definitions/ApiRepositoryRenameSettings"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "review_round_cap": {
+          "const": 3,
+          "type": "integer"
+        },
+        "role_config_files": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "role_types": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "runtime": {
+          "$ref": "#/definitions/ApiRuntimeSettings"
+        },
+        "slow_command_timeout_seconds": {
+          "type": "integer"
+        },
+        "stalled_tree_notice_hours": {
+          "type": "number"
+        },
+        "state_dir": {
+          "type": "string"
+        },
+        "tree_stop_timeout_seconds": {
+          "type": "integer"
+        },
+        "worker_backends": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "worker_background_hours": {
+          "type": "number"
+        },
+        "worker_boot_registration_deadline_intervals": {
+          "type": "integer"
+        },
+        "worker_boot_timeout_seconds": {
+          "type": "integer"
+        },
+        "worker_rpc_timeout_seconds": {
+          "type": "integer"
+        },
+        "worker_silence_minutes": {
+          "type": "number"
+        },
+        "worker_stall_backstop_hours": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "type": "object"
+        },
+        "worker_stop_timeout_seconds": {
+          "type": "integer"
+        },
+        "worker_stream_port": {
+          "type": "integer"
+        },
+        "worker_wake_burst": {
+          "type": "integer"
+        },
+        "worker_wakes_per_minute": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiTmuxSettings": {
+      "required": [
+        "pane_env",
+        "pi_config_files"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "pane_env": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "pi_config_files": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "take_over": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiTolerationSettings": {
+      "required": [
+        "key",
+        "operator",
+        "effect"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "effect": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiVariantSettings": {
+      "required": [
+        "name",
+        "weight",
+        "config_files"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "config_files": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "instructions": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "plan": {
+          "type": "string"
+        },
+        "weight": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiVolumeTrimSettings": {
+      "required": [
+        "enabled",
+        "high_percent",
+        "low_percent",
+        "min_age_minutes",
+        "interval_seconds"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "high_percent": {
+          "type": "integer"
+        },
+        "interval_seconds": {
+          "type": "integer"
+        },
+        "low_percent": {
+          "type": "integer"
+        },
+        "min_age_minutes": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "RecordAdmissionBlock": {
+      "required": [
+        "cap",
+        "p0Holders",
+        "active",
+        "waiting",
+        "trees",
+        "blocked",
+        "held",
+        "rank"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "blocked": {
+          "items": {
+            "$ref": "#/definitions/RecordBlockedIssue"
+          },
+          "type": "array"
+        },
+        "cap": {
+          "type": "integer"
+        },
+        "held": {
+          "items": {
+            "$ref": "#/definitions/RecordHeldIssue"
+          },
+          "type": "array"
+        },
+        "p0Holders": {
+          "type": "integer"
+        },
+        "rank": {
+          "$ref": "#/definitions/RecordAdmissionRank"
+        },
+        "trees": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "waiting": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "RecordAdmissionRank": {
+      "required": [
+        "order",
+        "readAt",
+        "unread"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "order": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "readAt": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "format": "date-time"
+        },
+        "setting": {
+          "type": "string"
+        },
+        "unread": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/RecordRankUnread",
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RecordBlockedIssue": {
+      "required": [
+        "issue",
+        "blockedBy"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "blockedBy": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cycle": {
+          "type": "string"
+        },
+        "issue": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "RecordHeldIssue": {
+      "required": [
+        "issue",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "heldBy": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "RecordRankUnread": {
+      "required": [
+        "reason",
+        "since"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "RecordWaitingOnView": {
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "answeredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "answeredBy": {
+          "type": "string"
+        },
+        "artifactId": {
+          "type": "string"
+        },
+        "ask": {
+          "type": "string"
+        },
+        "gateVersion": {
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "StateeventEvent": {
+      "required": [
+        "seq",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "admission": {
+          "$ref": "#/definitions/RecordAdmissionBlock"
+        },
+        "changes": {
+          "items": {
+            "$ref": "#/definitions/StateeventFieldChange"
+          },
+          "type": "array"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "change",
+            "admission",
+            "boot"
+          ],
+          "type": "string"
+        },
+        "schemaVersion": {
+          "type": "integer"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "settings": {
+          "$ref": "#/definitions/ApiSettings"
+        }
+      },
+      "type": "object",
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "change"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "issue",
+              "changes"
+            ],
+            "properties": {
+              "admission": false,
+              "schemaVersion": false,
+              "settings": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "admission"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "admission"
+            ],
+            "properties": {
+              "changes": false,
+              "issue": false,
+              "schemaVersion": false,
+              "settings": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "boot"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "settings",
+              "schemaVersion"
+            ],
+            "properties": {
+              "admission": false,
+              "changes": false,
+              "issue": false
+            }
+          }
+        }
+      ]
+    },
+    "StateeventFieldChange": {
+      "required": [
+        "field",
+        "old",
+        "new"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "enum": [
+            "phase",
+            "tree",
+            "slot",
+            "waitingOn",
+            "claim",
+            "stepRole",
+            "generation",
+            "designGate",
+            "inTurn"
+          ],
+          "type": "string"
+        },
+        "new": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/RecordWaitingOnView"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "enum": [
+                    "open",
+                    "closed"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          ]
+        },
+        "old": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/RecordWaitingOnView"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "enum": [
+                    "open",
+                    "closed"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          ]
+        },
+        "role": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "const": "phase"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "new": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "old": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "role": false,
+              "step": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "const": "tree"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "new": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "old": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "role": false,
+              "step": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "const": "slot"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "new": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "old": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "role": false,
+              "step": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "const": "waitingOn"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "new": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/RecordWaitingOnView"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "old": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/RecordWaitingOnView"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "role": false,
+              "step": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "const": "claim"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "role"
+            ],
+            "properties": {
+              "new": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "old": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "step": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "const": "stepRole"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "new": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "old": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "role": false,
+              "step": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "const": "generation"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "new": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "old": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "role": false,
+              "step": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "const": "designGate"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "step"
+            ],
+            "properties": {
+              "new": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "open",
+                      "closed"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "old": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "open",
+                      "closed"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "role": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "const": "inTurn"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "role"
+            ],
+            "properties": {
+              "new": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "old": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "step": false
+            }
+          }
+        }
+      ]
+    },
+    "StateeventMessage": {
+      "required": [
+        "project",
+        "run",
+        "stateId",
+        "firstSeq",
+        "seq",
+        "at",
+        "events"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "events": {
+          "items": {
+            "$ref": "#/definitions/StateeventEvent"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "firstSeq": {
+          "type": "integer"
+        },
+        "more": {
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        },
+        "run": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "stateId": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  }
+}

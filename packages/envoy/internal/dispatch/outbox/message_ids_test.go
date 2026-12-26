@@ -360,7 +360,7 @@ func TestAPrePublishedTodayFormIDDoesNotTakeDispatchsEvent(t *testing.T) {
 	scene := newLaneScene(t)
 	commitMessageIDCutoff(t, scene.database)
 	written := scene.append(t, 20, 0, 0, 0)
-	item, _, err := Envelope(written[4], "")
+	item, _, err := Envelope(written[4], "", model.ProjectPublic)
 	if err != nil {
 		t.Fatal(err)
 	}

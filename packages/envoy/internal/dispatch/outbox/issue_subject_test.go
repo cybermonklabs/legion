@@ -3,8 +3,10 @@ package outbox
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -63,7 +66,11 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 		t.Fatalf("insert the orphaned event: %v", err)
 	}
 
-	holding(t, Deps{Store: database, Publisher: client, Broker: broker}).scan(ctx, unfenced{})
+	var publisher Publisher = client
+	if os.Getenv("LEGION_TEST_SUPPRESS_PROJECT_ISSUE_SUBJECTS") == "1" {
+		publisher = suppressingPublisher{Publisher: client, subjects: storedProjectIssueSubjects(t, database)}
+	}
+	holding(t, Deps{Store: database, Publisher: publisher, Broker: broker}).scan(ctx, unfenced{})
 	if got := storedCopies(t, client, "notifications.dispatch.issue.>"); got != 7 {
 		t.Fatalf("the stream holds %d issue copies, want two each for the three issue events and one for the orphan", got)
 	}
@@ -183,4 +190,52 @@ func TestIssueSubjectsRetryOnlyTheDeniedProjectSubject(t *testing.T) {
 			}
 		}
 	}
+}
+
+func storedProjectIssueSubjects(t *testing.T, database *store.Store) map[string]bool {
+	t.Helper()
+	rows, err := database.Pool.Query(testwait.Context(t), `
+		select i.project_key, i.key, e.type
+		from events e join issues i on i.key = e.issue_key
+	`)
+	if err != nil {
+		t.Fatalf("read the issue events' stored projects: %v", err)
+	}
+	defer rows.Close()
+	subjects := map[string]bool{}
+	for rows.Next() {
+		var project, key, eventType string
+		if err := rows.Scan(&project, &key, &eventType); err != nil {
+			t.Fatalf("scan an issue event's stored project: %v", err)
+		}
+		subjects[contracts.DispatchIssueSubject(project, key, eventType)] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the issue events' stored projects: %v", err)
+	}
+	if len(subjects) == 0 {
+		t.Fatal("no issue event has a stored project, so the control would suppress nothing")
+	}
+	return subjects
+}
+
+type suppressingPublisher struct {
+	Publisher
+	subjects map[string]bool
+}
+
+func (p suppressingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+	return suppressingSender{Sender: p.Publisher.WindowUntil(deadline), subjects: p.subjects}
+}
+
+type suppressingSender struct {
+	bus.Sender
+	subjects map[string]bool
+}
+
+func (s suppressingSender) PublishAsync(item contracts.Envelope) <-chan error {
+	if s.subjects[item.Topic] {
+		return answered(nil)
+	}
+	return s.Sender.PublishAsync(item)
 }

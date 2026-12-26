@@ -1,0 +1,10 @@
+kind: Added
+custom:
+  Issue: INFRA-7332
+body: |-
+  Dispatch's base NATS grant (`natsgrant.Dispatch`, and so `core.DispatchPermissions`, each
+  rendered Dispatch user and the release's `dispatch-grant.json`) adds publication of
+  `private.*.notifications.dispatch.record.>`, the private form of a project's Legion records,
+  and no other private family. The publisher enforces that the wrapper's project token equals the
+  record subject's, which NATS cannot express. The auth service's issuer-only
+  `PrivateProjectsWrite()` addition stays outside that base artifact.

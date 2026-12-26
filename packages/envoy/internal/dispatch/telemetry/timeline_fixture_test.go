@@ -125,7 +125,7 @@ func (f *timelineFixture) record(issue, when string, payload map[string]any) {
 	f.t.Helper()
 	f.event++
 	item, _, err := outbox.Envelope(model.Event{ID: f.event, IssueKey: &issue, Project: timelineProject, Type: "step.recorded",
-		Actor: daemon, CreatedAt: f.at(when), Payload: payload}, "")
+		Actor: daemon, CreatedAt: f.at(when), Payload: payload}, "", model.ProjectPublic)
 	if err != nil {
 		f.t.Fatal(err)
 	}

@@ -94,8 +94,8 @@ type destination struct {
 const ownerTopicKey = "owner"
 
 // destinationKey names the family a subject belongs to (planChains). The outbox keeps an owner's
-// events in order within each family. All subjects under notifications.dispatch. belong to that
-// owner's topic family, including both forms of an issue's subject and every event type.
+// events in order within each family. Public Dispatch subjects and validated private records
+// belong to that owner's topic family, so both use their row's recorded message-id form.
 // Each notifications.agent.<session> subject is one family, whichever
 // route reaches it: the issue's session route, an author or follower route, a previous claimant's
 // notice. A role route's key is its holder's (destination.key). The topic family is the one key
@@ -104,6 +104,9 @@ const ownerTopicKey = "owner"
 // other key holds back that key alone (planChains, chainSend.after).
 func destinationKey(subject string) string {
 	if strings.HasPrefix(subject, dispatchTopicPrefix) {
+		return ownerTopicKey
+	}
+	if _, _, _, ok := contracts.DispatchRecordSubjectParts(subject); ok {
 		return ownerTopicKey
 	}
 	return subject

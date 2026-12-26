@@ -440,7 +440,10 @@ func golden(t *testing.T, name string, value any) {
 
 func stateGolden(t *testing.T, name string, value any) {
 	t.Helper()
-	testgolden.Check(t, apifixture.Path(name), value, *updateGolden, apifixture.StateFixturesRewrite)
+	path := apifixture.Path(name)
+	encoded := testgolden.Encode(t, path, value)
+	testgolden.Capture(t, "daemon-api/"+name, encoded)
+	testgolden.CheckText(t, path, encoded, *updateGolden, apifixture.StateFixturesRewrite)
 }
 
 func TestRegisterResponseGolden(t *testing.T) {

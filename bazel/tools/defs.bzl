@@ -134,6 +134,7 @@ TOOLS = {
     "go_sdk": struct(path = ["//bazel/tools:go"]),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
+    "go_jsonschema": struct(files = {"LEGION_GO_JSONSCHEMA": "//bazel/tools:go-jsonschema"}),
     "helm": struct(path = ["//bazel/tools:helm"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),

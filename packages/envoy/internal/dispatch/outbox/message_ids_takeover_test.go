@@ -137,7 +137,7 @@ func publishMessageIDToday(t *testing.T, scene *laneScene, written []model.Event
 	t.Helper()
 	window := scene.client.WindowUntil(nil)
 	for _, event := range written {
-		item, subjects, err := Envelope(event, "")
+		item, subjects, err := Envelope(event, "", model.ProjectPublic)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -157,7 +157,7 @@ func publishRecordedMessageIDLane(t *testing.T, scene *laneScene, written []mode
 	rows := readMessageIDRows(t, scene.database, eventMessageIDs(written))
 	window := scene.client.WindowUntil(nil)
 	for _, event := range written {
-		item, subjects, err := Envelope(event, "")
+		item, subjects, err := Envelope(event, "", model.ProjectPublic)
 		if err != nil {
 			t.Fatal(err)
 		}

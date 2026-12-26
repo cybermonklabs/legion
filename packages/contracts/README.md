@@ -15,6 +15,7 @@ Run each from this directory.
 
 - `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
   `bun run check:go` names a stale one without changing any generated files in the checkout.
+  The daemon-state models use the pinned `//bazel/tools:go-jsonschema` tool.
 
 - `bun run gen:api` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` again;
   a default developer `bun install` at the repository root runs it through the root `package.json`'s postinstall.
@@ -23,6 +24,10 @@ Run each from this directory.
 ## Generated files
 
 Change the source and regenerate; never edit these by hand.
+
+- `schemas/daemon-state/` holds the daemon's full state, observed state and state-lane message schemas.
+  From `packages/daemon`, run `go run ./cmd/legion-state-contract --out ../contracts/schemas/daemon-state`, then `bun run gen:go` here to regenerate Dispatch's selected transport models in `internal/dispatch/legion/state_wire_generated.go`.
+  Add `--check` to the exporter to compare without rewriting.
 
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
   envelope's types and format-first decoder, from `schemas/envelope.schema.json`),

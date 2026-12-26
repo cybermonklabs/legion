@@ -1,0 +1,3935 @@
+{
+  "initial": {
+    "at": "2026-11-18T16:00:01Z",
+    "state": {
+      "daemon": {
+        "project": "LEGION",
+        "schemaVersion": 20261126163320,
+        "boots": 0,
+        "firstBootAt": "0001-01-01T00:00:00Z",
+        "startedAt": "2026-11-18T16:00:00Z",
+        "stateSeq": 3,
+        "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+        "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+      },
+      "settings": {
+        "project": "LEGION",
+        "port": 13370,
+        "bind": "127.0.0.1",
+        "state_dir": "/var/lib/legion",
+        "runtime": {
+          "name": "tmux"
+        },
+        "admission_cap": 1,
+        "daemon_url": "http://127.0.0.1:13370",
+        "worker_stream_port": 13371,
+        "omp_launch_prefix": [],
+        "provider_keys": [],
+        "worker_boot_timeout_seconds": 120,
+        "worker_rpc_timeout_seconds": 5,
+        "worker_stop_timeout_seconds": 10,
+        "tree_stop_timeout_seconds": 60,
+        "slow_command_timeout_seconds": 300,
+        "probe_interval_seconds": 30,
+        "controller_wake_interval_seconds": 3600,
+        "worker_boot_registration_deadline_intervals": 3,
+        "launch_failure_limit": 3,
+        "prompt_failure_limit": 3,
+        "prompt_retire_limit": 2,
+        "worker_wakes_per_minute": 0,
+        "worker_wake_burst": 1,
+        "envoy_url": "http://envoy-listener.internal.example:9020",
+        "nats_urls": [
+          "nats://nats.internal.example:4222"
+        ],
+        "dispatch_url": "https://dispatch.internal.example",
+        "dispatch_token_broker": true,
+        "projects": {
+          "LEGION": {
+            "slack_channels": [],
+            "memory": {
+              "config_files": []
+            },
+            "experiments": [],
+            "production_check": "tester",
+            "default_steps": [
+              "planner",
+              "implementer",
+              "tester",
+              "reviewer",
+              "acceptance:owner"
+            ],
+            "deploys": []
+          }
+        },
+        "gates": {
+          "design": [
+            "spec"
+          ]
+        },
+        "github_apps": {
+          "implement": {
+            "app_id": "1001",
+            "installations": {}
+          },
+          "review": {
+            "app_id": "1002",
+            "installations": {}
+          }
+        },
+        "linger_hours": 72,
+        "production_check_hours": 336,
+        "pod_update_grace_minutes": 30,
+        "stalled_tree_notice_hours": 6,
+        "goal_check_interval_minutes": 60,
+        "worker_silence_minutes": 30,
+        "worker_background_hours": 4,
+        "pod_update_max_open_rounds": null,
+        "pod_update_rounds_per_minute": null,
+        "controller": "operator",
+        "controller_turn_bound_minutes": 90,
+        "controller_session_max_age_hours": 72,
+        "consumer_names": "fixed",
+        "capabilities": {
+          "decided": {}
+        },
+        "worker_backends": {},
+        "role_config_files": {},
+        "repository_renames": [],
+        "hooks": [
+          {
+            "name": "work-back",
+            "on": "work_back",
+            "moves": [
+              "any"
+            ],
+            "every": 5,
+            "roles": [
+              "implementer",
+              "tester",
+              "reviewer"
+            ]
+          }
+        ]
+      },
+      "admission": {
+        "cap": 1,
+        "flow": {
+          "repositories": [
+            {
+              "repo": "acme/widgets",
+              "inFlight": 0,
+              "delivered": 0,
+              "reasons": []
+            }
+          ],
+          "runs": []
+        },
+        "p0Holders": 0,
+        "p0Bound": {
+          "bound": null,
+          "configured": null
+        },
+        "active": [],
+        "waiting": [],
+        "trees": [
+          "LEGION-1"
+        ],
+        "blocked": [],
+        "held": [
+          {
+            "issue": "LEGION-1",
+            "reason": "design_gate",
+            "heldBy": [
+              "LEGION-1"
+            ]
+          }
+        ],
+        "rank": {
+          "order": [],
+          "readAt": null,
+          "unread": {
+            "reason": "No delivery rank decision has been read since the daemon started.",
+            "since": "0001-01-01T00:00:00Z"
+          }
+        }
+      },
+      "issues": {
+        "LEGION-1": {
+          "key": "LEGION-1",
+          "generation": 1,
+          "phase": "admitted",
+          "tree": "LEGION-1"
+        }
+      }
+    }
+  },
+  "commits": [
+    {
+      "name": "planning",
+      "at": "2026-11-18T17:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "e379852b258e353f929209b1a7cb744a",
+          "source": "agent",
+          "source_event_id": "21e1c0b7586d4cf1346c9f31854484af",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:4:1795021200000000",
+          "issued_at": 1795021200001,
+          "payload_summary": "LEGION state 4-4",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":4,\"seq\":4,\"at\":\"2026-11-18T17:00:00.001000Z\",\"events\":[{\"seq\":4,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":\"admitted\",\"new\":\"planning\"}]}]}",
+          "trace_id": "5f7c4040d4b39d3260eddeceafedf6ec"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 4,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [],
+          "waiting": [],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [
+            {
+              "issue": "LEGION-1",
+              "reason": "design_gate",
+              "heldBy": [
+                "LEGION-1"
+              ]
+            }
+          ],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 1,
+            "phase": "planning",
+            "tree": "LEGION-1"
+          }
+        }
+      }
+    },
+    {
+      "name": "slot granted",
+      "at": "2026-11-18T18:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "8db47578c822796e846526a346910158",
+          "source": "agent",
+          "source_event_id": "0059b1540407f863db03adf0ccc04daa",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:5:1795024800000000",
+          "issued_at": 1795024800001,
+          "payload_summary": "LEGION state 5-6",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":5,\"seq\":6,\"at\":\"2026-11-18T18:00:00.001000Z\",\"events\":[{\"seq\":5,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"slot\",\"old\":null,\"new\":0}]},{\"seq\":6,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"0001-01-01T00:00:00Z\",\"reason\":\"No delivery rank decision has been read since the daemon started.\"}},\"trees\":[\"LEGION-1\"],\"active\":[\"LEGION-1\"],\"blocked\":[],\"waiting\":[],\"p0Holders\":0}}]}",
+          "trace_id": "d93f2058595b9fd1768e7f972c5c93f4"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 6,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [
+            "LEGION-1"
+          ],
+          "waiting": [],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 1,
+            "phase": "planning",
+            "tree": "LEGION-1",
+            "slot": {
+              "index": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "claim launching",
+      "at": "2026-11-18T19:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "072804cc81ff6709a6ffa26515b7859a",
+          "source": "agent",
+          "source_event_id": "08eede6b90ea03fa1e9272beaee7c012",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:7:1795028400000000",
+          "issued_at": 1795028400001,
+          "payload_summary": "LEGION state 7-7",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":7,\"seq\":7,\"at\":\"2026-11-18T19:00:00.001000Z\",\"events\":[{\"seq\":7,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"claim\",\"role\":\"architect\",\"old\":null,\"new\":\"starting\"},{\"field\":\"inTurn\",\"role\":\"architect\",\"old\":null,\"new\":false}]}]}",
+          "trace_id": "250a2080c53d67a0fb1cbe4ceab1496a"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 7,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [
+            "LEGION-1"
+          ],
+          "waiting": [],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 1,
+            "phase": "planning",
+            "tree": "LEGION-1",
+            "slot": {
+              "index": 0
+            },
+            "architect": {
+              "state": "starting",
+              "inTurn": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "claim working",
+      "at": "2026-11-18T20:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "011ebcc41f7e07265791da9e2eb879b6",
+          "source": "agent",
+          "source_event_id": "f4df7fc1126a95645a3fa9e5831c03f3",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:8:1795032000000000",
+          "issued_at": 1795032000001,
+          "payload_summary": "LEGION state 8-8",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":8,\"seq\":8,\"at\":\"2026-11-18T20:00:00.001000Z\",\"events\":[{\"seq\":8,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"claim\",\"role\":\"architect\",\"old\":\"starting\",\"new\":\"running\"},{\"field\":\"inTurn\",\"role\":\"architect\",\"old\":false,\"new\":true}]}]}",
+          "trace_id": "a3d4cbf79968b450ffdb14fc758a7db0"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 8,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [
+            "LEGION-1"
+          ],
+          "waiting": [],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 1,
+            "phase": "planning",
+            "tree": "LEGION-1",
+            "slot": {
+              "index": 0
+            },
+            "architect": {
+              "state": "running",
+              "inTurn": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "implementing",
+      "at": "2026-11-18T21:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "c985921f56a53cad6960494858cff951",
+          "source": "agent",
+          "source_event_id": "6789c5b2ecb0599a461606d55bd5e8cd",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:9:1795035600000000",
+          "issued_at": 1795035600001,
+          "payload_summary": "LEGION state 9-9",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":9,\"seq\":9,\"at\":\"2026-11-18T21:00:00.001000Z\",\"events\":[{\"seq\":9,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":\"planning\",\"new\":\"implementing\"}]}]}",
+          "trace_id": "d364d62bac27a98a0e659f0775db6824"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 9,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [
+            "LEGION-1"
+          ],
+          "waiting": [],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 1,
+            "phase": "implementing",
+            "tree": "LEGION-1",
+            "slot": {
+              "index": 0
+            },
+            "architect": {
+              "state": "running",
+              "inTurn": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "claim idle",
+      "at": "2026-11-18T22:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "6214ee2b3043d013990dc9a953d572f6",
+          "source": "agent",
+          "source_event_id": "2707cef898e5a421dc48cf059406706e",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:10:1795039200000000",
+          "issued_at": 1795039200001,
+          "payload_summary": "LEGION state 10-10",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":10,\"seq\":10,\"at\":\"2026-11-18T22:00:00.001000Z\",\"events\":[{\"seq\":10,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"inTurn\",\"role\":\"architect\",\"old\":true,\"new\":false}]}]}",
+          "trace_id": "b3e4329741ccaeaca691f4222fa75f9f"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 10,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [
+            "LEGION-1"
+          ],
+          "waiting": [],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 1,
+            "phase": "implementing",
+            "tree": "LEGION-1",
+            "slot": {
+              "index": 0
+            },
+            "architect": {
+              "state": "running",
+              "inTurn": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "slot released",
+      "at": "2026-11-18T23:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "faa355b21f9c7a24b2d5c2fa2a64a938",
+          "source": "agent",
+          "source_event_id": "75d9e383df9f6918eca02ad7bf9e8fe2",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:11:1795042800000000",
+          "issued_at": 1795042800001,
+          "payload_summary": "LEGION state 11-12",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":11,\"seq\":12,\"at\":\"2026-11-18T23:00:00.001000Z\",\"events\":[{\"seq\":11,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"slot\",\"old\":0,\"new\":null}]},{\"seq\":12,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"0001-01-01T00:00:00Z\",\"reason\":\"No delivery rank decision has been read since the daemon started.\"}},\"trees\":[\"LEGION-1\"],\"active\":[],\"blocked\":[],\"waiting\":[\"LEGION-1\"],\"p0Holders\":0}}]}",
+          "trace_id": "8b74fad8efe8a08d6e7362cd28abbf86"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 12,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [],
+          "waiting": [
+            "LEGION-1"
+          ],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 1,
+            "phase": "implementing",
+            "tree": "LEGION-1",
+            "architect": {
+              "state": "running",
+              "inTurn": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "waiting on a person",
+      "at": "2026-11-19T00:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "5babeac05d720f346d84b863fef1bad4",
+          "source": "agent",
+          "source_event_id": "61786d64f298ea9ac125d2f626708879",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:13:1795046400000000",
+          "issued_at": 1795046400001,
+          "payload_summary": "LEGION state 13-13",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":13,\"seq\":13,\"at\":\"2026-11-19T00:00:00.001000Z\",\"events\":[{\"seq\":13,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":\"implementing\",\"new\":\"awaiting_person\"},{\"field\":\"waitingOn\",\"old\":null,\"new\":{\"ask\":\"projection-ask\",\"kind\":\"ask\",\"since\":\"2026-11-19T00:00:00Z\"}}]}]}",
+          "trace_id": "4db76e0d573064a42f266a2bd12a9cd9"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 13,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [],
+          "waiting": [
+            "LEGION-1"
+          ],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 1,
+            "phase": "awaiting_person",
+            "tree": "LEGION-1",
+            "waitingOn": {
+              "kind": "ask",
+              "ask": "projection-ask",
+              "since": "2026-11-19T00:00:00Z"
+            },
+            "architect": {
+              "state": "running",
+              "inTurn": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "person answered",
+      "at": "2026-11-19T01:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "11b2bccb666afe1bb126a894d4c567a4",
+          "source": "agent",
+          "source_event_id": "734214a0c7cab1e1b9de6d8fa9fb50df",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:14:1795050000000000",
+          "issued_at": 1795050000001,
+          "payload_summary": "LEGION state 14-14",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":14,\"seq\":14,\"at\":\"2026-11-19T01:00:00.001000Z\",\"events\":[{\"seq\":14,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"waitingOn\",\"old\":{\"ask\":\"projection-ask\",\"kind\":\"ask\",\"since\":\"2026-11-19T00:00:00Z\"},\"new\":{\"ask\":\"projection-ask\",\"kind\":\"ask\",\"since\":\"2026-11-19T00:00:00Z\",\"answeredAt\":\"2026-11-19T01:00:00Z\",\"answeredBy\":\"ask\"}}]}]}",
+          "trace_id": "9c300c0ee0b8706dfabc40b0abee14f9"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 14,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [],
+          "waiting": [
+            "LEGION-1"
+          ],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 1,
+            "phase": "awaiting_person",
+            "tree": "LEGION-1",
+            "waitingOn": {
+              "kind": "ask",
+              "ask": "projection-ask",
+              "since": "2026-11-19T00:00:00Z",
+              "answeredAt": "2026-11-19T01:00:00Z",
+              "answeredBy": "ask"
+            },
+            "architect": {
+              "state": "running",
+              "inTurn": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "slot granted again",
+      "at": "2026-11-19T02:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "0540542e81b7cbce86198845dc9a03e6",
+          "source": "agent",
+          "source_event_id": "42ba93160e360ffe6b09a299422a2c81",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:15:1795053600000000",
+          "issued_at": 1795053600001,
+          "payload_summary": "LEGION state 15-16",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":15,\"seq\":16,\"at\":\"2026-11-19T02:00:00.001000Z\",\"events\":[{\"seq\":15,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"slot\",\"old\":null,\"new\":0}]},{\"seq\":16,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"0001-01-01T00:00:00Z\",\"reason\":\"No delivery rank decision has been read since the daemon started.\"}},\"trees\":[\"LEGION-1\"],\"active\":[\"LEGION-1\"],\"blocked\":[],\"waiting\":[\"LEGION-1\"],\"p0Holders\":0}}]}",
+          "trace_id": "b95303371a2ddcbd19504ff63961f34f"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 16,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [
+            "LEGION-1"
+          ],
+          "waiting": [
+            "LEGION-1"
+          ],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 1,
+            "phase": "awaiting_person",
+            "tree": "LEGION-1",
+            "slot": {
+              "index": 0
+            },
+            "waitingOn": {
+              "kind": "ask",
+              "ask": "projection-ask",
+              "since": "2026-11-19T00:00:00Z",
+              "answeredAt": "2026-11-19T01:00:00Z",
+              "answeredBy": "ask"
+            },
+            "architect": {
+              "state": "running",
+              "inTurn": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "reviewing",
+      "at": "2026-11-19T03:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "f64a01c15ba0366e0f0936e5dfb7b14b",
+          "source": "agent",
+          "source_event_id": "4789a35d7ba193c1b5b6f93f44bebdc8",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:17:1795057200000000",
+          "issued_at": 1795057200001,
+          "payload_summary": "LEGION state 17-18",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":17,\"seq\":18,\"at\":\"2026-11-19T03:00:00.001000Z\",\"events\":[{\"seq\":17,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":\"awaiting_person\",\"new\":\"reviewing\"},{\"field\":\"waitingOn\",\"old\":{\"ask\":\"projection-ask\",\"kind\":\"ask\",\"since\":\"2026-11-19T00:00:00Z\",\"answeredAt\":\"2026-11-19T01:00:00Z\",\"answeredBy\":\"ask\"},\"new\":null}]},{\"seq\":18,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"0001-01-01T00:00:00Z\",\"reason\":\"No delivery rank decision has been read since the daemon started.\"}},\"trees\":[\"LEGION-1\"],\"active\":[\"LEGION-1\"],\"blocked\":[],\"waiting\":[],\"p0Holders\":0}}]}",
+          "trace_id": "0eab948c25bfba12785dcc4ef7510a70"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 18,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [
+            "LEGION-1"
+          ],
+          "waiting": [],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 1,
+            "phase": "reviewing",
+            "tree": "LEGION-1",
+            "slot": {
+              "index": 0
+            },
+            "architect": {
+              "state": "running",
+              "inTurn": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "one transaction keeps only its committed phase and slot",
+      "at": "2026-11-19T04:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "2ea80b58e69ad582dade78741461bd04",
+          "source": "agent",
+          "source_event_id": "ce0c78f509e1009f6fefdd475bb00437",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:19:1795060800000000",
+          "issued_at": 1795060800001,
+          "payload_summary": "LEGION state 19-22",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":19,\"seq\":22,\"at\":\"2026-11-19T04:00:00.001000Z\",\"events\":[{\"seq\":19,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":\"reviewing\",\"new\":\"implementing\"}]},{\"seq\":20,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"slot\",\"old\":0,\"new\":null}]},{\"seq\":21,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":\"implementing\",\"new\":\"testing\"}]},{\"seq\":22,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"slot\",\"old\":null,\"new\":0}]}]}",
+          "trace_id": "82c88100f63710bb69a367851f2bb4b0"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 22,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [
+            "LEGION-1"
+          ],
+          "waiting": [],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 1,
+            "phase": "testing",
+            "tree": "LEGION-1",
+            "slot": {
+              "index": 0
+            },
+            "architect": {
+              "state": "running",
+              "inTurn": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "custom checker step",
+      "at": "2026-11-19T05:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "d648d4015b77140ba442ba86461b78a5",
+          "source": "agent",
+          "source_event_id": "672de042a15347d82447622dc06fb5fe",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:23:1795064400000000",
+          "issued_at": 1795064400001,
+          "payload_summary": "LEGION state 23-23",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":23,\"seq\":23,\"at\":\"2026-11-19T05:00:00.001000Z\",\"events\":[{\"seq\":23,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":\"testing\",\"new\":\"step\"},{\"field\":\"stepRole\",\"old\":null,\"new\":\"checker\"}]}]}",
+          "trace_id": "3e48b8938f5317880a59c56c110ab641"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 23,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [
+            "LEGION-1"
+          ],
+          "waiting": [],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 1,
+            "phase": "step",
+            "stepRole": "checker",
+            "tree": "LEGION-1",
+            "slot": {
+              "index": 0
+            },
+            "architect": {
+              "state": "running",
+              "inTurn": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "generation two",
+      "at": "2026-11-19T06:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "7ea69f5715e0a6ab4a1fab91be3fd9d2",
+          "source": "agent",
+          "source_event_id": "8d8ff7d490461f93aa03a4c635f97e12",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:24:1795068000000000",
+          "issued_at": 1795068000001,
+          "payload_summary": "LEGION state 24-24",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":24,\"seq\":24,\"at\":\"2026-11-19T06:00:00.001000Z\",\"events\":[{\"seq\":24,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":\"step\",\"new\":\"testing\"},{\"field\":\"stepRole\",\"old\":\"checker\",\"new\":null},{\"field\":\"generation\",\"old\":1,\"new\":2}]}]}",
+          "trace_id": "1ddc925d86e9fa86fd79598662c30a55"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 24,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [
+            "LEGION-1"
+          ],
+          "waiting": [],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 2,
+            "phase": "testing",
+            "tree": "LEGION-1",
+            "slot": {
+              "index": 0
+            },
+            "architect": {
+              "state": "running",
+              "inTurn": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "generation three",
+      "at": "2026-11-19T07:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "2cf9758d579fe101287b26fe82aa00b1",
+          "source": "agent",
+          "source_event_id": "22e66b578b45467c5efef8d952d85264",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:25:1795071600000000",
+          "issued_at": 1795071600001,
+          "payload_summary": "LEGION state 25-25",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":25,\"seq\":25,\"at\":\"2026-11-19T07:00:00.001000Z\",\"events\":[{\"seq\":25,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"generation\",\"old\":2,\"new\":3}]}]}",
+          "trace_id": "81685799712dceb587e52bec103c3e14"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 25,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [
+            "LEGION-1"
+          ],
+          "waiting": [],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 3,
+            "phase": "testing",
+            "tree": "LEGION-1",
+            "slot": {
+              "index": 0
+            },
+            "architect": {
+              "state": "running",
+              "inTurn": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "review rework",
+      "at": "2026-11-19T08:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "b3acbf0c17fde64a0aa3c9fb50d1149c",
+          "source": "agent",
+          "source_event_id": "beb86e4d5f3632263958119d86380318",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:26:1795075200000000",
+          "issued_at": 1795075200001,
+          "payload_summary": "LEGION state 26-26",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":26,\"seq\":26,\"at\":\"2026-11-19T08:00:00.001000Z\",\"events\":[{\"seq\":26,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":\"testing\",\"new\":\"reviewing\"}]}]}",
+          "trace_id": "ae3753b53a9230a69c25e60118066d5c"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 26,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [
+              {
+                "repo": "acme/widgets",
+                "inFlight": 0,
+                "delivered": 0,
+                "reasons": []
+              }
+            ],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [
+            "LEGION-1"
+          ],
+          "waiting": [],
+          "trees": [
+            "LEGION-1"
+          ],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 3,
+            "phase": "reviewing",
+            "tree": "LEGION-1",
+            "slot": {
+              "index": 0
+            },
+            "architect": {
+              "state": "running",
+              "inTurn": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "done",
+      "at": "2026-11-19T09:00:00.001Z",
+      "messages": [
+        {
+          "event_id": "5f79fad6107a35aa0fc20a184e0fae66",
+          "source": "agent",
+          "source_event_id": "a1fa1f6c77d27b69ea6a33fd2525a0e7",
+          "topic": "notifications.legion.legion.state",
+          "dedupe_key": "legion-outbox:27:1795078800000000",
+          "issued_at": 1795078800001,
+          "payload_summary": "LEGION state 27-29",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":27,\"seq\":29,\"at\":\"2026-11-19T09:00:00.001000Z\",\"events\":[{\"seq\":27,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":\"reviewing\",\"new\":\"done\"}]},{\"seq\":28,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"slot\",\"old\":0,\"new\":null}]},{\"seq\":29,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"0001-01-01T00:00:00Z\",\"reason\":\"No delivery rank decision has been read since the daemon started.\"}},\"trees\":[],\"active\":[],\"blocked\":[],\"waiting\":[],\"p0Holders\":0}}]}",
+          "trace_id": "b8eb0c651a32bb4eca9028af10f63168"
+        }
+      ],
+      "state": {
+        "daemon": {
+          "project": "LEGION",
+          "schemaVersion": 20261126163320,
+          "boots": 0,
+          "firstBootAt": "0001-01-01T00:00:00Z",
+          "startedAt": "2026-11-18T16:00:00Z",
+          "stateSeq": 29,
+          "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+          "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+        },
+        "settings": {
+          "project": "LEGION",
+          "port": 13370,
+          "bind": "127.0.0.1",
+          "state_dir": "/var/lib/legion",
+          "runtime": {
+            "name": "tmux"
+          },
+          "admission_cap": 1,
+          "daemon_url": "http://127.0.0.1:13370",
+          "worker_stream_port": 13371,
+          "omp_launch_prefix": [],
+          "provider_keys": [],
+          "worker_boot_timeout_seconds": 120,
+          "worker_rpc_timeout_seconds": 5,
+          "worker_stop_timeout_seconds": 10,
+          "tree_stop_timeout_seconds": 60,
+          "slow_command_timeout_seconds": 300,
+          "probe_interval_seconds": 30,
+          "controller_wake_interval_seconds": 3600,
+          "worker_boot_registration_deadline_intervals": 3,
+          "launch_failure_limit": 3,
+          "prompt_failure_limit": 3,
+          "prompt_retire_limit": 2,
+          "worker_wakes_per_minute": 0,
+          "worker_wake_burst": 1,
+          "envoy_url": "http://envoy-listener.internal.example:9020",
+          "nats_urls": [
+            "nats://nats.internal.example:4222"
+          ],
+          "dispatch_url": "https://dispatch.internal.example",
+          "dispatch_token_broker": true,
+          "projects": {
+            "LEGION": {
+              "slack_channels": [],
+              "memory": {
+                "config_files": []
+              },
+              "experiments": [],
+              "production_check": "tester",
+              "default_steps": [
+                "planner",
+                "implementer",
+                "tester",
+                "reviewer",
+                "acceptance:owner"
+              ],
+              "deploys": []
+            }
+          },
+          "gates": {
+            "design": [
+              "spec"
+            ]
+          },
+          "github_apps": {
+            "implement": {
+              "app_id": "1001",
+              "installations": {}
+            },
+            "review": {
+              "app_id": "1002",
+              "installations": {}
+            }
+          },
+          "linger_hours": 72,
+          "production_check_hours": 336,
+          "pod_update_grace_minutes": 30,
+          "stalled_tree_notice_hours": 6,
+          "goal_check_interval_minutes": 60,
+          "worker_silence_minutes": 30,
+          "worker_background_hours": 4,
+          "pod_update_max_open_rounds": null,
+          "pod_update_rounds_per_minute": null,
+          "controller": "operator",
+          "controller_turn_bound_minutes": 90,
+          "controller_session_max_age_hours": 72,
+          "consumer_names": "fixed",
+          "capabilities": {
+            "decided": {}
+          },
+          "worker_backends": {},
+          "role_config_files": {},
+          "repository_renames": [],
+          "hooks": [
+            {
+              "name": "work-back",
+              "on": "work_back",
+              "moves": [
+                "any"
+              ],
+              "every": 5,
+              "roles": [
+                "implementer",
+                "tester",
+                "reviewer"
+              ]
+            }
+          ]
+        },
+        "admission": {
+          "cap": 1,
+          "flow": {
+            "repositories": [],
+            "runs": []
+          },
+          "p0Holders": 0,
+          "p0Bound": {
+            "bound": null,
+            "configured": null
+          },
+          "active": [],
+          "waiting": [],
+          "trees": [],
+          "blocked": [],
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "No delivery rank decision has been read since the daemon started.",
+              "since": "0001-01-01T00:00:00Z"
+            }
+          }
+        },
+        "issues": {
+          "LEGION-1": {
+            "key": "LEGION-1",
+            "generation": 3,
+            "phase": "done",
+            "tree": "LEGION-1",
+            "architect": {
+              "state": "running",
+              "inTurn": false
+            }
+          }
+        }
+      }
+    }
+  ],
+  "final": {
+    "daemon": {
+      "project": "LEGION",
+      "schemaVersion": 20261126163320,
+      "boots": 0,
+      "firstBootAt": "0001-01-01T00:00:00Z",
+      "startedAt": "2026-11-18T16:00:00Z",
+      "stateSeq": 29,
+      "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+      "stateRun": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80"
+    },
+    "settings": {
+      "project": "LEGION",
+      "port": 13370,
+      "bind": "127.0.0.1",
+      "state_dir": "/var/lib/legion",
+      "runtime": {
+        "name": "tmux"
+      },
+      "admission_cap": 1,
+      "daemon_url": "http://127.0.0.1:13370",
+      "worker_stream_port": 13371,
+      "omp_launch_prefix": [],
+      "provider_keys": [],
+      "worker_boot_timeout_seconds": 120,
+      "worker_rpc_timeout_seconds": 5,
+      "worker_stop_timeout_seconds": 10,
+      "tree_stop_timeout_seconds": 60,
+      "slow_command_timeout_seconds": 300,
+      "probe_interval_seconds": 30,
+      "controller_wake_interval_seconds": 3600,
+      "worker_boot_registration_deadline_intervals": 3,
+      "launch_failure_limit": 3,
+      "prompt_failure_limit": 3,
+      "prompt_retire_limit": 2,
+      "worker_wakes_per_minute": 0,
+      "worker_wake_burst": 1,
+      "envoy_url": "http://envoy-listener.internal.example:9020",
+      "nats_urls": [
+        "nats://nats.internal.example:4222"
+      ],
+      "dispatch_url": "https://dispatch.internal.example",
+      "dispatch_token_broker": true,
+      "projects": {
+        "LEGION": {
+          "slack_channels": [],
+          "memory": {
+            "config_files": []
+          },
+          "experiments": [],
+          "production_check": "tester",
+          "default_steps": [
+            "planner",
+            "implementer",
+            "tester",
+            "reviewer",
+            "acceptance:owner"
+          ],
+          "deploys": []
+        }
+      },
+      "gates": {
+        "design": [
+          "spec"
+        ]
+      },
+      "github_apps": {
+        "implement": {
+          "app_id": "1001",
+          "installations": {}
+        },
+        "review": {
+          "app_id": "1002",
+          "installations": {}
+        }
+      },
+      "linger_hours": 72,
+      "production_check_hours": 336,
+      "pod_update_grace_minutes": 30,
+      "stalled_tree_notice_hours": 6,
+      "goal_check_interval_minutes": 60,
+      "worker_silence_minutes": 30,
+      "worker_background_hours": 4,
+      "pod_update_max_open_rounds": null,
+      "pod_update_rounds_per_minute": null,
+      "controller": "operator",
+      "controller_turn_bound_minutes": 90,
+      "controller_session_max_age_hours": 72,
+      "consumer_names": "fixed",
+      "capabilities": {
+        "decided": {}
+      },
+      "worker_backends": {},
+      "role_config_files": {},
+      "repository_renames": [],
+      "hooks": [
+        {
+          "name": "work-back",
+          "on": "work_back",
+          "moves": [
+            "any"
+          ],
+          "every": 5,
+          "roles": [
+            "implementer",
+            "tester",
+            "reviewer"
+          ]
+        }
+      ]
+    },
+    "admission": {
+      "cap": 1,
+      "flow": {
+        "repositories": [],
+        "runs": []
+      },
+      "p0Holders": 0,
+      "p0Bound": {
+        "bound": null,
+        "configured": null
+      },
+      "active": [],
+      "waiting": [],
+      "trees": [],
+      "blocked": [],
+      "held": [],
+      "rank": {
+        "order": [],
+        "readAt": null,
+        "unread": {
+          "reason": "No delivery rank decision has been read since the daemon started.",
+          "since": "0001-01-01T00:00:00Z"
+        }
+      }
+    },
+    "issues": {
+      "LEGION-1": {
+        "key": "LEGION-1",
+        "generation": 3,
+        "phase": "done",
+        "tree": "LEGION-1",
+        "architect": {
+          "state": "running",
+          "inTurn": false
+        }
+      }
+    }
+  },
+  "history": [
+    {
+      "commit": 0,
+      "issue": "",
+      "field": "admission",
+      "value": {
+        "cap": 1,
+        "flow": {
+          "repositories": [
+            {
+              "repo": "acme/widgets",
+              "inFlight": 0,
+              "delivered": 0,
+              "reasons": []
+            }
+          ],
+          "runs": []
+        },
+        "p0Holders": 0,
+        "p0Bound": {
+          "bound": null,
+          "configured": null
+        },
+        "active": [],
+        "waiting": [],
+        "trees": [
+          "LEGION-1"
+        ],
+        "blocked": [],
+        "held": [
+          {
+            "issue": "LEGION-1",
+            "reason": "design_gate",
+            "heldBy": [
+              "LEGION-1"
+            ]
+          }
+        ],
+        "rank": {
+          "order": [],
+          "readAt": null,
+          "unread": {
+            "reason": "No delivery rank decision has been read since the daemon started.",
+            "since": "0001-01-01T00:00:00Z"
+          }
+        }
+      },
+      "at": "2026-11-18T16:00:01Z"
+    },
+    {
+      "commit": 0,
+      "issue": "",
+      "field": "settings",
+      "value": {
+        "project": "LEGION",
+        "port": 13370,
+        "bind": "127.0.0.1",
+        "state_dir": "/var/lib/legion",
+        "runtime": {
+          "name": "tmux"
+        },
+        "admission_cap": 1,
+        "daemon_url": "http://127.0.0.1:13370",
+        "worker_stream_port": 13371,
+        "omp_launch_prefix": [],
+        "provider_keys": [],
+        "worker_boot_timeout_seconds": 120,
+        "worker_rpc_timeout_seconds": 5,
+        "worker_stop_timeout_seconds": 10,
+        "tree_stop_timeout_seconds": 60,
+        "slow_command_timeout_seconds": 300,
+        "probe_interval_seconds": 30,
+        "controller_wake_interval_seconds": 3600,
+        "worker_boot_registration_deadline_intervals": 3,
+        "launch_failure_limit": 3,
+        "prompt_failure_limit": 3,
+        "prompt_retire_limit": 2,
+        "worker_wakes_per_minute": 0,
+        "worker_wake_burst": 1,
+        "envoy_url": "http://envoy-listener.internal.example:9020",
+        "nats_urls": [
+          "nats://nats.internal.example:4222"
+        ],
+        "dispatch_url": "https://dispatch.internal.example",
+        "dispatch_token_broker": true,
+        "projects": {
+          "LEGION": {
+            "slack_channels": [],
+            "memory": {
+              "config_files": []
+            },
+            "experiments": [],
+            "production_check": "tester",
+            "default_steps": [
+              "planner",
+              "implementer",
+              "tester",
+              "reviewer",
+              "acceptance:owner"
+            ],
+            "deploys": []
+          }
+        },
+        "gates": {
+          "design": [
+            "spec"
+          ]
+        },
+        "github_apps": {
+          "implement": {
+            "app_id": "1001",
+            "installations": {}
+          },
+          "review": {
+            "app_id": "1002",
+            "installations": {}
+          }
+        },
+        "linger_hours": 72,
+        "production_check_hours": 336,
+        "pod_update_grace_minutes": 30,
+        "stalled_tree_notice_hours": 6,
+        "goal_check_interval_minutes": 60,
+        "worker_silence_minutes": 30,
+        "worker_background_hours": 4,
+        "pod_update_max_open_rounds": null,
+        "pod_update_rounds_per_minute": null,
+        "controller": "operator",
+        "controller_turn_bound_minutes": 90,
+        "controller_session_max_age_hours": 72,
+        "consumer_names": "fixed",
+        "capabilities": {
+          "decided": {}
+        },
+        "worker_backends": {},
+        "role_config_files": {},
+        "repository_renames": [],
+        "hooks": [
+          {
+            "name": "work-back",
+            "on": "work_back",
+            "moves": [
+              "any"
+            ],
+            "every": 5,
+            "roles": [
+              "implementer",
+              "tester",
+              "reviewer"
+            ]
+          }
+        ]
+      },
+      "at": "2026-11-18T16:00:01Z"
+    },
+    {
+      "commit": 0,
+      "issue": "LEGION-1",
+      "field": "generation",
+      "value": 1,
+      "at": "2026-11-18T16:00:01Z"
+    },
+    {
+      "commit": 0,
+      "issue": "LEGION-1",
+      "field": "phase",
+      "value": "admitted",
+      "at": "2026-11-18T16:00:01Z"
+    },
+    {
+      "commit": 0,
+      "issue": "LEGION-1",
+      "field": "tree",
+      "value": "LEGION-1",
+      "at": "2026-11-18T16:00:01Z"
+    },
+    {
+      "commit": 1,
+      "issue": "LEGION-1",
+      "field": "phase",
+      "value": "planning",
+      "at": "2026-11-18T17:00:00.001Z"
+    },
+    {
+      "commit": 2,
+      "issue": "",
+      "field": "admission",
+      "value": {
+        "cap": 1,
+        "flow": {
+          "repositories": [
+            {
+              "repo": "acme/widgets",
+              "inFlight": 0,
+              "delivered": 0,
+              "reasons": []
+            }
+          ],
+          "runs": []
+        },
+        "p0Holders": 0,
+        "p0Bound": {
+          "bound": null,
+          "configured": null
+        },
+        "active": [
+          "LEGION-1"
+        ],
+        "waiting": [],
+        "trees": [
+          "LEGION-1"
+        ],
+        "blocked": [],
+        "held": [],
+        "rank": {
+          "order": [],
+          "readAt": null,
+          "unread": {
+            "reason": "No delivery rank decision has been read since the daemon started.",
+            "since": "0001-01-01T00:00:00Z"
+          }
+        }
+      },
+      "at": "2026-11-18T18:00:00.001Z"
+    },
+    {
+      "commit": 2,
+      "issue": "LEGION-1",
+      "field": "slot",
+      "value": 0,
+      "at": "2026-11-18T18:00:00.001Z"
+    },
+    {
+      "commit": 3,
+      "issue": "LEGION-1",
+      "field": "claim.architect",
+      "value": "starting",
+      "at": "2026-11-18T19:00:00.001Z"
+    },
+    {
+      "commit": 3,
+      "issue": "LEGION-1",
+      "field": "in_turn.architect",
+      "value": false,
+      "at": "2026-11-18T19:00:00.001Z"
+    },
+    {
+      "commit": 4,
+      "issue": "LEGION-1",
+      "field": "claim.architect",
+      "value": "running",
+      "at": "2026-11-18T20:00:00.001Z"
+    },
+    {
+      "commit": 4,
+      "issue": "LEGION-1",
+      "field": "in_turn.architect",
+      "value": true,
+      "at": "2026-11-18T20:00:00.001Z"
+    },
+    {
+      "commit": 5,
+      "issue": "LEGION-1",
+      "field": "phase",
+      "value": "implementing",
+      "at": "2026-11-18T21:00:00.001Z"
+    },
+    {
+      "commit": 6,
+      "issue": "LEGION-1",
+      "field": "in_turn.architect",
+      "value": false,
+      "at": "2026-11-18T22:00:00.001Z"
+    },
+    {
+      "commit": 7,
+      "issue": "",
+      "field": "admission",
+      "value": {
+        "cap": 1,
+        "flow": {
+          "repositories": [
+            {
+              "repo": "acme/widgets",
+              "inFlight": 0,
+              "delivered": 0,
+              "reasons": []
+            }
+          ],
+          "runs": []
+        },
+        "p0Holders": 0,
+        "p0Bound": {
+          "bound": null,
+          "configured": null
+        },
+        "active": [],
+        "waiting": [
+          "LEGION-1"
+        ],
+        "trees": [
+          "LEGION-1"
+        ],
+        "blocked": [],
+        "held": [],
+        "rank": {
+          "order": [],
+          "readAt": null,
+          "unread": {
+            "reason": "No delivery rank decision has been read since the daemon started.",
+            "since": "0001-01-01T00:00:00Z"
+          }
+        }
+      },
+      "at": "2026-11-18T23:00:00.001Z"
+    },
+    {
+      "commit": 7,
+      "issue": "LEGION-1",
+      "field": "slot",
+      "value": null,
+      "at": "2026-11-18T23:00:00.001Z"
+    },
+    {
+      "commit": 8,
+      "issue": "LEGION-1",
+      "field": "phase",
+      "value": "awaiting_person",
+      "at": "2026-11-19T00:00:00.001Z"
+    },
+    {
+      "commit": 8,
+      "issue": "LEGION-1",
+      "field": "waitingOn",
+      "value": {
+        "kind": "ask",
+        "ask": "projection-ask",
+        "since": "2026-11-19T00:00:00Z"
+      },
+      "at": "2026-11-19T00:00:00.001Z"
+    },
+    {
+      "commit": 9,
+      "issue": "LEGION-1",
+      "field": "waitingOn",
+      "value": {
+        "kind": "ask",
+        "ask": "projection-ask",
+        "since": "2026-11-19T00:00:00Z",
+        "answeredAt": "2026-11-19T01:00:00Z",
+        "answeredBy": "ask"
+      },
+      "at": "2026-11-19T01:00:00.001Z"
+    },
+    {
+      "commit": 10,
+      "issue": "",
+      "field": "admission",
+      "value": {
+        "cap": 1,
+        "flow": {
+          "repositories": [
+            {
+              "repo": "acme/widgets",
+              "inFlight": 0,
+              "delivered": 0,
+              "reasons": []
+            }
+          ],
+          "runs": []
+        },
+        "p0Holders": 0,
+        "p0Bound": {
+          "bound": null,
+          "configured": null
+        },
+        "active": [
+          "LEGION-1"
+        ],
+        "waiting": [
+          "LEGION-1"
+        ],
+        "trees": [
+          "LEGION-1"
+        ],
+        "blocked": [],
+        "held": [],
+        "rank": {
+          "order": [],
+          "readAt": null,
+          "unread": {
+            "reason": "No delivery rank decision has been read since the daemon started.",
+            "since": "0001-01-01T00:00:00Z"
+          }
+        }
+      },
+      "at": "2026-11-19T02:00:00.001Z"
+    },
+    {
+      "commit": 10,
+      "issue": "LEGION-1",
+      "field": "slot",
+      "value": 0,
+      "at": "2026-11-19T02:00:00.001Z"
+    },
+    {
+      "commit": 11,
+      "issue": "",
+      "field": "admission",
+      "value": {
+        "cap": 1,
+        "flow": {
+          "repositories": [
+            {
+              "repo": "acme/widgets",
+              "inFlight": 0,
+              "delivered": 0,
+              "reasons": []
+            }
+          ],
+          "runs": []
+        },
+        "p0Holders": 0,
+        "p0Bound": {
+          "bound": null,
+          "configured": null
+        },
+        "active": [
+          "LEGION-1"
+        ],
+        "waiting": [],
+        "trees": [
+          "LEGION-1"
+        ],
+        "blocked": [],
+        "held": [],
+        "rank": {
+          "order": [],
+          "readAt": null,
+          "unread": {
+            "reason": "No delivery rank decision has been read since the daemon started.",
+            "since": "0001-01-01T00:00:00Z"
+          }
+        }
+      },
+      "at": "2026-11-19T03:00:00.001Z"
+    },
+    {
+      "commit": 11,
+      "issue": "LEGION-1",
+      "field": "phase",
+      "value": "reviewing",
+      "at": "2026-11-19T03:00:00.001Z"
+    },
+    {
+      "commit": 11,
+      "issue": "LEGION-1",
+      "field": "waitingOn",
+      "value": null,
+      "at": "2026-11-19T03:00:00.001Z"
+    },
+    {
+      "commit": 12,
+      "issue": "LEGION-1",
+      "field": "phase",
+      "value": "testing",
+      "at": "2026-11-19T04:00:00.001Z"
+    },
+    {
+      "commit": 13,
+      "issue": "LEGION-1",
+      "field": "phase",
+      "value": "step",
+      "at": "2026-11-19T05:00:00.001Z"
+    },
+    {
+      "commit": 13,
+      "issue": "LEGION-1",
+      "field": "stepRole",
+      "value": "checker",
+      "at": "2026-11-19T05:00:00.001Z"
+    },
+    {
+      "commit": 14,
+      "issue": "LEGION-1",
+      "field": "generation",
+      "value": 2,
+      "at": "2026-11-19T06:00:00.001Z"
+    },
+    {
+      "commit": 14,
+      "issue": "LEGION-1",
+      "field": "phase",
+      "value": "testing",
+      "at": "2026-11-19T06:00:00.001Z"
+    },
+    {
+      "commit": 14,
+      "issue": "LEGION-1",
+      "field": "stepRole",
+      "value": null,
+      "at": "2026-11-19T06:00:00.001Z"
+    },
+    {
+      "commit": 15,
+      "issue": "LEGION-1",
+      "field": "generation",
+      "value": 3,
+      "at": "2026-11-19T07:00:00.001Z"
+    },
+    {
+      "commit": 16,
+      "issue": "LEGION-1",
+      "field": "phase",
+      "value": "reviewing",
+      "at": "2026-11-19T08:00:00.001Z"
+    },
+    {
+      "commit": 17,
+      "issue": "",
+      "field": "admission",
+      "value": {
+        "cap": 1,
+        "flow": {
+          "repositories": [],
+          "runs": []
+        },
+        "p0Holders": 0,
+        "p0Bound": {
+          "bound": null,
+          "configured": null
+        },
+        "active": [],
+        "waiting": [],
+        "trees": [],
+        "blocked": [],
+        "held": [],
+        "rank": {
+          "order": [],
+          "readAt": null,
+          "unread": {
+            "reason": "No delivery rank decision has been read since the daemon started.",
+            "since": "0001-01-01T00:00:00Z"
+          }
+        }
+      },
+      "at": "2026-11-19T09:00:00.001Z"
+    },
+    {
+      "commit": 17,
+      "issue": "LEGION-1",
+      "field": "phase",
+      "value": "done",
+      "at": "2026-11-19T09:00:00.001Z"
+    },
+    {
+      "commit": 17,
+      "issue": "LEGION-1",
+      "field": "slot",
+      "value": null,
+      "at": "2026-11-19T09:00:00.001Z"
+    }
+  ]
+}

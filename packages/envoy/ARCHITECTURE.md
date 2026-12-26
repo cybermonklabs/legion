@@ -87,6 +87,13 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
+- A Legion plan or step record has no event-log owner and keeps a separate outbox lane per record.
+  Its joined issue's stored project visibility selects exactly one physical destination: the canonical record subject for a public project, or that subject under `private.<project>.` for a private project.
+  Missing visibility is an error, never a public default; visibility is routing context and changes no event payload or owner.
+  A batch selected before a visibility change may finish on its selected subject; a later read selects the current visibility, and historical subjects are not rewritten.
+  Compatible running readers, their additive durable and typed-view migrations, and the publisher's private-record grant precede the publisher cutover.
+  Private records use the owner's recorded message-ID family without joining separate records into one ordered lane.
+
 - The outbox sends a lane's consecutive publishes to its owner's topic family as one JetStream fast batch with gaps refused, up to `DISPATCH_OUTBOX_LANE_WINDOW` sends (200 by default), so a commit of many events costs a few round trips, not one per event.
   The stream stores a batch in its order and never past a missing or refused message, and a lane has one batch in flight: the rest of a stopped batch goes again one at a time in the same pass, before the lane's next batch, so a failed send keeps the owner's order.
   A run of fewer than three sends goes one at a time, since a batch costs two round trips.
@@ -144,6 +151,11 @@ The three share one module, which pins their dependency versions, and one image;
   Dispatch writes two kinds of row there: the version row of each migration it applies, and at each boot each project's visibility, which the views every tailnet member reads keep private projects' rows out by.
   Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
   The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
+  The designated listener migrates the existing notification reader durable additively in place; its create-only ensure never replaces a deployed durable.
+  Private record publication requires compatible deployed readers and the applied typed-view migration, not merely updated declarations.
+
+- Dispatch's daemon-state transport is generated from the daemon's exported JSON Schemas; field selection belongs to the consumer and observations retain their own conversions.
+  Frozen producer fixtures are checked strictly for drift, while live decoding accepts additive members and unknown event kinds.
 
 ### The infrastructure module
 
@@ -227,6 +239,8 @@ The three share one module, which pins their dependency versions, and one image;
   Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
+  Private routing is no `TopicForms` synonym: a session consumer's filter expands canonical record interests statically into their private physical forms, independent of current visibility or authorized projects, and the relay validates the wrapper, inner record subject and carried project, issue and type before enforcing the per-message private-project gate.
+  Aggregate listener durables preserve the narrow private record filter in place and acknowledge private-prefixed copies with no fan-out.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 

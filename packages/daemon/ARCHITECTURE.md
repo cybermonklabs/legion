@@ -62,6 +62,8 @@ A fact passes through one pipeline:
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
   A contract entry can hold a key or value it adds to the state back from a caller below that entry, so an older caller reads the shape it knows.
+  The state-contract exporter reflects the full state, observed state and state-lane message from their producer types, including their custom JSON representations.
+  Dispatch selects its transport fields from those schemas without importing a daemon Go package.
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 

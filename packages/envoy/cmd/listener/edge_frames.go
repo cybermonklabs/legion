@@ -66,6 +66,15 @@ func frameAnswerUnknownVerdict() frameVerdict {
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
 func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject string, data []byte) frameVerdict {
+	if project, verdict, record := privateRecordFrame(subject, data); record {
+		if verdict.action != framePass {
+			return verdict
+		}
+		if !slices.Contains(projects, project) {
+			return frameDrops(withheldProjectNotHeld)
+		}
+		return framePasses()
+	}
 	topic, named, err := exactFrameTopic(data)
 	if err != nil {
 		return frameKeyWithheld(err)

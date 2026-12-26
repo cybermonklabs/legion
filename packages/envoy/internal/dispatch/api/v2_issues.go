@@ -40,17 +40,19 @@ const stepRecordText = "attempt its place among the issue's runs of the same tas
 
 const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
 	"carrying the record as this route answers it and changed, the fields that write set; a write that sets no " +
-	"field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
-	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
-	"moves the issue's sequence. It is quiet and notifies nobody."
+	"field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded " +
+	"for a public project, or private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded " +
+	"for a private project, with issue_key and project in the event: no issue owns it, so no issue event list " +
+	"holds it and the write never moves the issue's sequence. It is quiet and notifies nobody."
 
 const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
 	"carrying the plan as this route answers it and changed, the fields that write set. A write at the version the " +
 	"plan holds that fills missing attesters or block identities sets version and tasks. A write that sets no " +
 	"field, or one sent again, appends none. The event is published on " +
-	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
-	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
-	"notifies nobody."
+	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded for a public project, or " +
+	"private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded for a private project, " +
+	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write " +
+	"never moves the issue's sequence. It is quiet and notifies nobody."
 
 var (
 	parentLoopRefusal     = apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle}

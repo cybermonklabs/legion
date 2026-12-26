@@ -58,6 +58,10 @@ test("the outbox's topic copy and session copy of one event are one delivery, in
     dedupe_key: "dispatch-42",
   };
   const sessionCopy = { ...topicCopy, topic: "notifications.agent.S" };
+  const projectCopy = {
+    ...topicCopy,
+    topic: "notifications.dispatch.issue.TT.T-1.message.created",
+  };
   const roleForward = {
     ...topicCopy,
     topic: "notifications.role.reviewer",
@@ -74,11 +78,24 @@ test("the outbox's topic copy and session copy of one event are one delivery, in
     [topicCopy, roleForward],
     [roleForward, topicCopy],
     [topicCopy, failedMentionCopy],
+    [topicCopy, projectCopy],
+    [projectCopy, topicCopy],
     [failedMentionCopy, topicCopy],
   ]) {
     const dedupe = createDeliveryDedupe();
-    expect(dedupe.claim(first)).toBeDefined();
-    expect(dedupe.claim(second)).toBeUndefined();
+    const copies = [first, second].map((copy, index) =>
+      process.env.LEGION_TEST_DISTINCT_ISSUE_COPY_IDENTITIES === "1" &&
+      (first === projectCopy || second === projectCopy)
+        ? {
+            ...copy,
+            event_id: `dispatch-42-copy-${index}`,
+            dedupe_key: `dispatch-42-copy-${index}`,
+          }
+        : copy
+    );
+    const claims = copies.map((copy) => dedupe.claim(copy));
+    expect(claims[0]).toBeDefined();
+    expect(claims[1]).toBeUndefined();
   }
 });
 

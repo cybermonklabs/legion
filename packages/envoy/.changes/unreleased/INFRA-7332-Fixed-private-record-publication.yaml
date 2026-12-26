@@ -1,0 +1,9 @@
+kind: Fixed
+custom:
+  Issue: INFRA-7332
+body: |-
+  Route a private project's plan and step records only to its private record
+  subject. Select visibility from the stored issue's project without changing
+  event ownership, payload, dedupe identity or per-record lanes. Missing visibility
+  retries instead of falling back to public publication. Preserve recorded
+  message-ID forms, retry behavior and the selected batch's visibility boundary.

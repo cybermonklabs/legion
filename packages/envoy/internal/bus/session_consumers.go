@@ -925,6 +925,12 @@ func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 				fedBy = append(fedBy, index)
 			}
 		}
+		if private, ok := contracts.PrivateRecordFilter(subject); ok {
+			forms = append(forms, private)
+			if track {
+				fedBy = append(fedBy, index)
+			}
+		}
 	}
 	return forms, fedBy
 }

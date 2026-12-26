@@ -1,9 +1,13 @@
 import {
   AGENT_TOPIC_PREFIX,
+  dispatchRecordSubjectParts,
   LEGION_NOTICE_TOPIC_PREFIX,
   legacyTwin,
   normalizeSubscriptionTopic,
+  PRIVATE_PREFIX,
+  publicForm,
   ROLE_TOPIC_PREFIX,
+  topicForms,
   uncapturedTopicWarning,
 } from "@legion/contracts";
 import type { Interest } from "./transport";
@@ -167,4 +171,13 @@ export function replayFollowedSubjects(
 
 export function rememberedTopics(topics: readonly string[] | undefined): string[] {
   return (topics ?? []).filter((topic) => !isInboxOrRoleTopic(normalizeSubscriptionTopic(topic)));
+}
+
+// Private routing is not a topic synonym: only a validated record subject can be matched
+// against the canonical interests a session already stores.
+export function interestMatchForms(subject: string): string[] {
+  if (!subject.startsWith(PRIVATE_PREFIX) || dispatchRecordSubjectParts(subject) === undefined) {
+    return topicForms(subject);
+  }
+  return topicForms(publicForm(subject));
 }

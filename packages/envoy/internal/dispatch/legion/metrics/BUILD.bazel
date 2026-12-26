@@ -54,6 +54,7 @@ go_test(
         "plans_join_test.go",
         "population_test.go",
         "precision_test.go",
+        "projection_test.go",
         "read_bounds_test.go",
         "rework_fallback_test.go",
         "rework_test.go",
@@ -69,12 +70,16 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/metrics/metrics_test.tsv",
     data = glob(["testdata/**"]) + [
+        "//packages/contracts:fixtures/daemon-api/state-projection.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":metrics"],
     services = ["postgres"],
     deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/events",
@@ -86,8 +91,10 @@ go_test(
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",

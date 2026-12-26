@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "legion-state-contract_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/daemon/cmd/legion-state-contract",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/daemon/internal/statecontract"],
+)
+
+go_binary(
+    name = "legion-state-contract",
+    embed = [":legion-state-contract_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "legion-state-contract_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = ["main_test.go"],
+    deadline = 60,  # keep
+    embed = [":legion-state-contract_lib"],
+)

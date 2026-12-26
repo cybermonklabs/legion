@@ -38,8 +38,9 @@ type pendingEvent struct {
 }
 
 type recordIssue struct {
-	key     string
-	project string
+	key        string
+	project    string
+	visibility string
 }
 
 const recordLanePrefix = "record-event:"
@@ -115,7 +116,7 @@ var readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key,
+	       r.window_size, ri.key, ri.project_key, rp.visibility,
 	       case when m.event_id is null then ` + idFormToday.sql() + `
 	            else coalesce(m.message_id_form, ` + idFormUnset.sql() + `) end, m.message_id_value
 	from ranked r
@@ -127,6 +128,7 @@ var readBatchSQL = `
 	left join projects p on p.key = e.project_key
 	left join issues ri on e.issue_key is null and e.artifact_id is null and e.project_key is null
 	  and e.type = any($3::text[]) and ri.key = e.payload ->> 'issue'
+	left join projects rp on rp.key = ri.project_key
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
@@ -149,7 +151,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		var item pendingEvent
 		var actor, payload, refused []byte
 		var destinations []pgtype.Text
-		var owner, recordKey, recordProject *string
+		var owner, recordKey, recordProject, recordVisibility *string
 		var form int16
 		var value uuid.NullUUID
 		if err := rows.Scan(
@@ -177,6 +179,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.windowSize,
 			&recordKey,
 			&recordProject,
+			&recordVisibility,
 			&form,
 			&value,
 		); err != nil {
@@ -197,6 +200,9 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		}
 		if recordKey != nil && recordProject != nil {
 			item.record = &recordIssue{key: *recordKey, project: *recordProject}
+			if recordVisibility != nil {
+				item.record.visibility = *recordVisibility
+			}
 			item.owner = recordLanePrefix + strconv.FormatInt(item.event.ID, 10)
 		}
 		for _, destination := range destinations {

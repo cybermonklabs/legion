@@ -1,0 +1,4280 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$ref": "#/definitions/ApiState",
+  "title": "State",
+  "definitions": {
+    "ApiAdmission": {
+      "required": [
+        "cap",
+        "active",
+        "waiting",
+        "blocked"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "blocked": {
+          "items": {
+            "$ref": "#/definitions/RecordBlockedIssue"
+          },
+          "type": "array"
+        },
+        "cap": {
+          "type": "integer"
+        },
+        "flow": {
+          "$ref": "#/definitions/ApiFlowAdmission"
+        },
+        "held": {
+          "items": {
+            "$ref": "#/definitions/RecordHeldIssue"
+          },
+          "type": "array"
+        },
+        "p0Bound": {
+          "$ref": "#/definitions/ApiP0BoundView"
+        },
+        "p0Holders": {
+          "type": "integer"
+        },
+        "rank": {
+          "$ref": "#/definitions/RecordAdmissionRank"
+        },
+        "slots": {
+          "$ref": "#/definitions/RecordSlotsReading"
+        },
+        "trees": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "waiting": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ApiAgentSecretsLoginView": {
+      "required": [
+        "state"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiAgentSecretsSettings": {
+      "required": [
+        "url",
+        "audience",
+        "token_expiry_seconds"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "audience": {
+          "type": "string"
+        },
+        "exchange_audience": {
+          "type": "string"
+        },
+        "token_expiry_seconds": {
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiAgentStepView": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "position": {
+          "type": "integer"
+        },
+        "task": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiAppInstallationsView": {
+      "required": [
+        "implement",
+        "review"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "implement": {
+          "type": "boolean"
+        },
+        "review": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ApiAssignmentView": {
+      "required": [
+        "experiment",
+        "variant",
+        "mode"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "drawnAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "experiment": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "ownerPlanSelected": {
+          "type": "boolean"
+        },
+        "plan": {
+          "type": "string"
+        },
+        "variant": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiBranchRefusedView": {
+      "required": [
+        "row",
+        "write",
+        "kind",
+        "reason",
+        "at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "row": {
+          "type": "integer"
+        },
+        "write": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiBudgetsView": {
+      "required": [
+        "launchFailures",
+        "deaths",
+        "promptFailures",
+        "promptRetires"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "deaths": {
+          "type": "integer"
+        },
+        "launchFailures": {
+          "type": "integer"
+        },
+        "promptFailures": {
+          "type": "integer"
+        },
+        "promptRetires": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiCacheView": {
+      "required": [
+        "repo",
+        "sandbox",
+        "state",
+        "ready"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "integer"
+        },
+        "head": {
+          "type": "string"
+        },
+        "healthError": {
+          "type": "string"
+        },
+        "lastFetchAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "retainedUntil": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "sandbox": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiCapabilitiesSettings": {
+      "required": [
+        "decided"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "decided": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiCapabilityGap": {
+      "required": [
+        "name",
+        "detail"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiCapabilityReportView": {
+      "required": [
+        "measuredAt",
+        "incarnation",
+        "ok",
+        "open"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "incarnation": {
+          "type": "string"
+        },
+        "measuredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "ok": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "open": {
+          "items": {
+            "$ref": "#/definitions/ApiCapabilityGap"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiCapabilityState": {
+      "required": [
+        "name",
+        "status",
+        "detail"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "configLine": {
+          "type": "string"
+        },
+        "decision": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiCheckView": {
+      "required": [
+        "repo",
+        "pullRequest",
+        "mergeCommit",
+        "openedAt",
+        "looks",
+        "lookOpen",
+        "nextWakeAt",
+        "last"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "last": {
+          "type": "boolean"
+        },
+        "lastWake": {
+          "$ref": "#/definitions/ApiCheckWakeView"
+        },
+        "lookOpen": {
+          "type": "boolean"
+        },
+        "looks": {
+          "type": "integer"
+        },
+        "mergeCommit": {
+          "type": "string"
+        },
+        "nextWakeAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "openedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "pullRequest": {
+          "type": "integer"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiCheckWakeView": {
+      "required": [
+        "kind",
+        "detail",
+        "at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiClaimFailureView": {
+      "required": [
+        "cause",
+        "detail",
+        "attempts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "attempts": {
+          "$ref": "#/definitions/ApiBudgetsView"
+        },
+        "cause": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiClaimLeftView": {
+      "required": [
+        "reason",
+        "at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "holder": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiClaimView": {
+      "required": [
+        "session",
+        "state",
+        "pluginContract"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "capabilities": {
+          "$ref": "#/definitions/ApiCapabilityReportView"
+        },
+        "failure": {
+          "$ref": "#/definitions/ApiClaimFailureView"
+        },
+        "inTurn": {
+          "type": "boolean"
+        },
+        "lastDeathAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastDeathCause": {
+          "type": "string"
+        },
+        "lastReady": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastStartFailure": {
+          "type": "string"
+        },
+        "lastStartFailureAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastTurnEnd": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastTurnStart": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "launchFailureLimit": {
+          "type": "integer"
+        },
+        "launchFailures": {
+          "type": "integer"
+        },
+        "launchProfile": {
+          "type": "string"
+        },
+        "leakCheckCause": {
+          "type": "string"
+        },
+        "locator": {
+          "$ref": "#/definitions/RuntimeLocator"
+        },
+        "pendingCause": {
+          "type": "string"
+        },
+        "pendingTask": {
+          "$ref": "#/definitions/ApiPendingTaskView"
+        },
+        "pluginContract": {
+          "type": "integer"
+        },
+        "providerErrorRun": {
+          "type": "integer"
+        },
+        "registrationDeadline": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "servingGeneration": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "step": {
+          "$ref": "#/definitions/ApiStepView"
+        },
+        "updateHead": {
+          "type": "string"
+        },
+        "updateReasons": {
+          "type": "string"
+        },
+        "updateRound": {
+          "type": "string"
+        },
+        "updateState": {
+          "type": "string"
+        },
+        "wake": {
+          "$ref": "#/definitions/ApiWakeView"
+        }
+      },
+      "type": "object"
+    },
+    "ApiCloseWaitCheckView": {
+      "required": [
+        "id",
+        "when",
+        "answer",
+        "since"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "answer": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "when": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiCloseWaitDefectView": {
+      "required": [
+        "id",
+        "kind",
+        "text",
+        "since"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "check": {
+          "type": "string"
+        },
+        "head": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiCloseWaitIssueView": {
+      "required": [
+        "key",
+        "status",
+        "since"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiCloseWaitProductionView": {
+      "required": [
+        "state",
+        "generation",
+        "since"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "generation": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "merge": {
+          "type": "string"
+        },
+        "nextLookAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "openedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiCloseWaitPullRequestView": {
+      "required": [
+        "repo",
+        "number",
+        "hold",
+        "since"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "hold": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "ApiCloseWaitUnapprovedView": {
+      "required": [
+        "since"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "checks": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "ApiCloseWaitUnreadView": {
+      "required": [
+        "cause",
+        "since"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cause": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "ApiCloseWaitView": {
+      "required": [
+        "nextChanges"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "beneath": {
+          "items": {
+            "$ref": "#/definitions/ApiCloseWaitIssueView"
+          },
+          "type": "array"
+        },
+        "checks": {
+          "items": {
+            "$ref": "#/definitions/ApiCloseWaitCheckView"
+          },
+          "type": "array"
+        },
+        "defects": {
+          "items": {
+            "$ref": "#/definitions/ApiCloseWaitDefectView"
+          },
+          "type": "array"
+        },
+        "nextChanges": {
+          "type": "integer"
+        },
+        "openChildren": {
+          "items": {
+            "$ref": "#/definitions/ApiCloseWaitIssueView"
+          },
+          "type": "array"
+        },
+        "production": {
+          "$ref": "#/definitions/ApiCloseWaitProductionView"
+        },
+        "productionChecks": {
+          "items": {
+            "$ref": "#/definitions/ApiCloseWaitProductionView"
+          },
+          "type": "array"
+        },
+        "pullRequests": {
+          "items": {
+            "$ref": "#/definitions/ApiCloseWaitPullRequestView"
+          },
+          "type": "array"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "unapproved": {
+          "$ref": "#/definitions/ApiCloseWaitUnapprovedView"
+        },
+        "unread": {
+          "$ref": "#/definitions/ApiCloseWaitUnreadView"
+        }
+      },
+      "type": "object"
+    },
+    "ApiConsumerLagView": {
+      "required": [
+        "name",
+        "waiting",
+        "oldestAt",
+        "oldestAgeSeconds",
+        "lastHandledAt",
+        "stalled"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "lastHandledAt": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "format": "date-time"
+        },
+        "name": {
+          "type": "string"
+        },
+        "oldestAgeSeconds": {
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "oldestAt": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "format": "date-time"
+        },
+        "stalled": {
+          "type": "boolean"
+        },
+        "unavailable": {
+          "type": "string"
+        },
+        "waiting": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiContractView": {
+      "required": [
+        "daemon",
+        "caller"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "caller": {
+          "type": "integer"
+        },
+        "daemon": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiControllerLocator": {
+      "required": [
+        "runtime",
+        "external",
+        "sessionId",
+        "registeredAt",
+        "pluginContract"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "external": {
+          "type": "boolean"
+        },
+        "pluginContract": {
+          "type": "integer"
+        },
+        "registeredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "runtime": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiDaemonInfo": {
+      "required": [
+        "project",
+        "schemaVersion",
+        "boots",
+        "firstBootAt",
+        "startedAt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "boots": {
+          "type": "integer"
+        },
+        "firstBootAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "project": {
+          "type": "string"
+        },
+        "schemaVersion": {
+          "type": "integer"
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "stateId": {
+          "type": "string"
+        },
+        "stateRun": {
+          "type": "string"
+        },
+        "stateSeq": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiDeploySettings": {
+      "required": [
+        "repo",
+        "workflow",
+        "step"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "repo": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        },
+        "workflow": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiDispatchCredentialView": {
+      "required": [
+        "session",
+        "transitionLaunches",
+        "lastTransitionLaunchAt",
+        "liveLaunchesWithDispatchToken"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "lastTransitionLaunchAt": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "format": "date-time"
+        },
+        "liveLaunchesComplete": {
+          "type": "boolean"
+        },
+        "liveLaunchesWithDispatchToken": {
+          "type": "integer"
+        },
+        "session": {
+          "type": "string"
+        },
+        "transitionLaunches": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiExperimentSettings": {
+      "required": [
+        "name",
+        "mode",
+        "unit",
+        "variants"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "on_variant": {
+          "type": "string"
+        },
+        "roles": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "variants": {
+          "items": {
+            "$ref": "#/definitions/ApiVariantSettings"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiFlowAdmission": {
+      "required": [
+        "repositories",
+        "runs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "repositories": {
+          "items": {
+            "$ref": "#/definitions/RecordFlowReading"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/definitions/RecordFlowRun"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiGateView": {
+      "required": [
+        "artifactId",
+        "currentVersion",
+        "approvedVersion"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "approvedVersion": {
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "artifactId": {
+          "type": "string"
+        },
+        "currentVersion": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiGatedStepBasis": {
+      "required": [
+        "issue",
+        "artifactId",
+        "version"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "approvedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "approver": {
+          "type": "string"
+        },
+        "artifactId": {
+          "type": "string"
+        },
+        "askId": {
+          "type": "string"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiGatedStepView": {
+      "required": [
+        "step",
+        "approvedVersion",
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "approvedVersion": {
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "artifactId": {
+          "type": "string"
+        },
+        "basis": {
+          "$ref": "#/definitions/ApiGatedStepBasis"
+        },
+        "changesReason": {
+          "type": "string"
+        },
+        "currentVersion": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiGatesSettings": {
+      "required": [
+        "design"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "design": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiGitHubAppSettings": {
+      "required": [
+        "app_id",
+        "installations"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "app_id": {
+          "type": "string"
+        },
+        "installations": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiGitHubAppsSettings": {
+      "required": [
+        "implement",
+        "review"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "implement": {
+          "$ref": "#/definitions/ApiGitHubAppSettings"
+        },
+        "review": {
+          "$ref": "#/definitions/ApiGitHubAppSettings"
+        }
+      },
+      "type": "object"
+    },
+    "ApiGoalView": {
+      "required": [
+        "openedAt",
+        "nextCheckAt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "nextCheckAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "openedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "ApiHandoffRecordView": {
+      "required": [
+        "id",
+        "version"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiHeldOutboxRow": {
+      "required": [
+        "id",
+        "kind",
+        "issue",
+        "waitedSeconds",
+        "waitsOn"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "waitedSeconds": {
+          "type": "integer"
+        },
+        "waitsOn": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiHookSettings": {
+      "required": [
+        "name",
+        "on",
+        "moves",
+        "every",
+        "roles"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "every": {
+          "type": "integer"
+        },
+        "moves": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "on": {
+          "type": "string"
+        },
+        "prompt_file": {
+          "type": "string"
+        },
+        "roles": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiIntakeGiveUpCountView": {
+      "required": [
+        "name",
+        "open",
+        "newestSeq"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "newestSeq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "open": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiIntakeGiveUpView": {
+      "required": [
+        "id",
+        "consumer",
+        "subject",
+        "streamSeq",
+        "storedAt",
+        "eventId",
+        "deliveries",
+        "gaveUpAt",
+        "reason",
+        "lastError"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "consumer": {
+          "type": "string"
+        },
+        "deliveries": {
+          "type": "integer"
+        },
+        "eventId": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "gaveUpAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "lastError": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "storedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "streamSeq": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subject": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiIntakeGiveUpsView": {
+      "required": [
+        "consumers",
+        "newest"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "consumers": {
+          "items": {
+            "$ref": "#/definitions/ApiIntakeGiveUpCountView"
+          },
+          "type": "array"
+        },
+        "newest": {
+          "items": {
+            "$ref": "#/definitions/ApiIntakeGiveUpView"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ApiIssue": {
+      "required": [
+        "key",
+        "generation",
+        "phase",
+        "status",
+        "workers"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "ancestry": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "architect": {
+          "$ref": "#/definitions/ApiClaimView"
+        },
+        "architectStalls": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "assignments": {
+          "items": {
+            "$ref": "#/definitions/ApiAssignmentView"
+          },
+          "type": "array"
+        },
+        "branchRefused": {
+          "$ref": "#/definitions/ApiBranchRefusedView"
+        },
+        "check": {
+          "$ref": "#/definitions/ApiCheckView"
+        },
+        "claimLeft": {
+          "$ref": "#/definitions/ApiClaimLeftView"
+        },
+        "claims": {
+          "additionalProperties": {
+            "$ref": "#/definitions/ApiIssueClaimView"
+          },
+          "type": "object"
+        },
+        "closeWait": {
+          "$ref": "#/definitions/ApiCloseWaitView"
+        },
+        "completionPhase": {
+          "type": "string"
+        },
+        "completionRetroReport": {
+          "type": "boolean"
+        },
+        "defaultBranch": {
+          "type": "string"
+        },
+        "designGate": {
+          "$ref": "#/definitions/ApiGateView"
+        },
+        "entryConfirmedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "entryQueuedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "gatedSteps": {
+          "items": {
+            "$ref": "#/definitions/ApiGatedStepView"
+          },
+          "type": "array"
+        },
+        "generation": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "givenEntry": {
+          "type": "integer"
+        },
+        "goal": {
+          "$ref": "#/definitions/ApiGoalView"
+        },
+        "heldFrom": {
+          "type": "string"
+        },
+        "holdReason": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "lingerUntil": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "memoryDrawMode": {
+          "type": "string"
+        },
+        "memoryDrawnAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "memoryGroup": {
+          "type": "string"
+        },
+        "mergeWait": {
+          "$ref": "#/definitions/ApiMergeWaitView"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "phaseEntry": {
+          "type": "integer"
+        },
+        "phaseEntryRole": {
+          "type": "string"
+        },
+        "podHold": {
+          "$ref": "#/definitions/ApiPodHoldView"
+        },
+        "podReleaseRecords": {
+          "$ref": "#/definitions/ApiPodReleaseRecordsView"
+        },
+        "priority": {
+          "$ref": "#/definitions/ApiPriorityView"
+        },
+        "priorityFrom": {
+          "type": "string"
+        },
+        "productionChecks": {
+          "items": {
+            "$ref": "#/definitions/ApiCheckView"
+          },
+          "type": "array"
+        },
+        "pullRequest": {
+          "$ref": "#/definitions/ApiPullRequestView"
+        },
+        "pullRequests": {
+          "items": {
+            "$ref": "#/definitions/ApiSetPullRequestView"
+          },
+          "type": "array"
+        },
+        "quietHours": {
+          "type": "number"
+        },
+        "rank": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "repoBefore": {
+          "type": "string"
+        },
+        "repoChangePending": {
+          "type": "string"
+        },
+        "repoChangeReason": {
+          "type": "string"
+        },
+        "repoCorrectedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "resolvedPriority": {
+          "$ref": "#/definitions/ApiPriorityView"
+        },
+        "rootRank": {
+          "type": "string"
+        },
+        "slot": {
+          "$ref": "#/definitions/ApiSlotView"
+        },
+        "startWaitsForPod": {
+          "items": {
+            "$ref": "#/definitions/ApiStartWaitView"
+          },
+          "type": "array"
+        },
+        "status": {
+          "type": "string"
+        },
+        "stepRole": {
+          "type": "string"
+        },
+        "submittedReviews": {
+          "items": {
+            "$ref": "#/definitions/ApiSubmittedReviewView"
+          },
+          "type": "array"
+        },
+        "tasks": {
+          "items": {
+            "$ref": "#/definitions/ApiTaskView"
+          },
+          "type": "array"
+        },
+        "tree": {
+          "type": "string"
+        },
+        "treeMovedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "treeRuns": {
+          "type": "boolean"
+        },
+        "waitingLine": {
+          "$ref": "#/definitions/ApiWaitingLineView"
+        },
+        "waitingOn": {
+          "$ref": "#/definitions/RecordWaitingOnView"
+        },
+        "waits": {
+          "items": {
+            "$ref": "#/definitions/ApiWaitView"
+          },
+          "type": "array"
+        },
+        "why": {
+          "$ref": "#/definitions/ApiWhyView"
+        },
+        "workers": {
+          "additionalProperties": {
+            "$ref": "#/definitions/ApiPhaseView"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "ApiIssueClaimView": {
+      "required": [
+        "role",
+        "claim"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "claim": {
+          "$ref": "#/definitions/ApiClaimView"
+        },
+        "role": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiKubernetesSettings": {
+      "required": [
+        "namespace",
+        "image",
+        "storage_class",
+        "issue_volume",
+        "scheduling",
+        "resources",
+        "session_store",
+        "setup",
+        "test_postgres",
+        "repository_cache",
+        "memory_guard",
+        "volume_trim",
+        "sandbox"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "agent_secrets": {
+          "$ref": "#/definitions/ApiAgentSecretsSettings"
+        },
+        "capture_session_evidence": {
+          "type": "boolean"
+        },
+        "image": {
+          "type": "string"
+        },
+        "issue_volume": {
+          "type": "string"
+        },
+        "memory_guard": {
+          "$ref": "#/definitions/ApiMemoryGuardSettings"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "plugins": {
+          "$ref": "#/definitions/ApiPluginsSettings"
+        },
+        "repository_cache": {
+          "$ref": "#/definitions/ApiRepositoryCacheSettings"
+        },
+        "resources": {
+          "$ref": "#/definitions/ApiPodResourcesSettings"
+        },
+        "sandbox": {
+          "$ref": "#/definitions/ApiSandboxSettings"
+        },
+        "scheduling": {
+          "$ref": "#/definitions/ApiSchedulingSettings"
+        },
+        "session_store": {
+          "type": "string"
+        },
+        "setup": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "storage_class": {
+          "type": "string"
+        },
+        "test_postgres": {
+          "type": "boolean"
+        },
+        "test_postgres_disk": {
+          "type": "string"
+        },
+        "volume_trim": {
+          "$ref": "#/definitions/ApiVolumeTrimSettings"
+        }
+      },
+      "type": "object"
+    },
+    "ApiLiveRepositoryView": {
+      "required": [
+        "repo"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "apps": {
+          "$ref": "#/definitions/ApiAppInstallationsView"
+        },
+        "cache": {
+          "$ref": "#/definitions/ApiCacheView"
+        },
+        "readError": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "servedAs": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiMemoryGuardPodSettings": {
+      "required": [
+        "enabled",
+        "act_percent",
+        "floor_percent",
+        "wait_seconds",
+        "interval_milliseconds"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "act_percent": {
+          "type": "integer"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "floor_percent": {
+          "type": "integer"
+        },
+        "interval_milliseconds": {
+          "type": "integer"
+        },
+        "wait_seconds": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiMemoryGuardSettings": {
+      "required": [
+        "issue_pods",
+        "controller_pod"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "controller_pod": {
+          "$ref": "#/definitions/ApiMemoryGuardPodSettings"
+        },
+        "issue_pods": {
+          "$ref": "#/definitions/ApiMemoryGuardPodSettings"
+        }
+      },
+      "type": "object"
+    },
+    "ApiMemorySettings": {
+      "required": [
+        "config_files"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "config_files": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "instructions": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiMergeWaitView": {
+      "required": [
+        "waitsOn",
+        "checkRuns"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "checkRuns": {
+          "type": "integer"
+        },
+        "headUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "mergeState": {
+          "type": "string"
+        },
+        "stateReadAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "toldHead": {
+          "type": "string"
+        },
+        "toldState": {
+          "type": "string"
+        },
+        "waitsOn": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiMetadataSettings": {
+      "required": [
+        "workload_pool",
+        "identity_provider"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "identity_provider": {
+          "type": "string"
+        },
+        "workload_pool": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiMicroVMSettings": {
+      "required": [
+        "runtime_class",
+        "default_memory",
+        "storage_class",
+        "keep_volume"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "compute_class": {
+          "type": "string"
+        },
+        "default_memory": {
+          "type": "integer"
+        },
+        "keep_volume": {
+          "type": "boolean"
+        },
+        "metadata": {
+          "$ref": "#/definitions/ApiMetadataSettings"
+        },
+        "runtime_class": {
+          "type": "string"
+        },
+        "storage_class": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiNoReaderNoticeView": {
+      "required": [
+        "outboxId",
+        "queued",
+        "attempts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "attempts": {
+          "type": "integer"
+        },
+        "deliveredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastError": {
+          "type": "string"
+        },
+        "nextAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "outboxId": {
+          "type": "integer"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "queued": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ApiNoReaderObservationView": {
+      "required": [
+        "podUid",
+        "operation",
+        "evidence",
+        "observedAt",
+        "architectNotice",
+        "controllerNotice"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "architectNotice": {
+          "$ref": "#/definitions/ApiNoReaderNoticeView"
+        },
+        "controllerNotice": {
+          "$ref": "#/definitions/ApiNoReaderNoticeView"
+        },
+        "evidence": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "lastEvidence": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "lastReadAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "podUid": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiP0BoundLiveView": {
+      "required": [
+        "bound",
+        "setBy",
+        "setAt",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "bound": {
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "setAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "setBy": {
+          "$ref": "#/definitions/ApiPauseActorView"
+        }
+      },
+      "type": "object"
+    },
+    "ApiP0BoundView": {
+      "required": [
+        "bound",
+        "configured"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "bound": {
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "configured": {
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "live": {
+          "$ref": "#/definitions/ApiP0BoundLiveView"
+        }
+      },
+      "type": "object"
+    },
+    "ApiPauseActorView": {
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiPauseHeldView": {
+      "required": [
+        "id",
+        "kind",
+        "issue",
+        "waitedSeconds"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "claim": {
+          "type": "string"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "waitedSeconds": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiPauseStopView": {
+      "required": [
+        "claim",
+        "issue",
+        "role",
+        "askedAt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "askedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "claim": {
+          "type": "string"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiPauseView": {
+      "required": [
+        "id",
+        "since",
+        "by",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "by": {
+          "$ref": "#/definitions/ApiPauseActorView"
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endedBy": {
+          "$ref": "#/definitions/ApiPauseActorView"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "ApiPausedView": {
+      "required": [
+        "id",
+        "since",
+        "by",
+        "reason",
+        "waitsOn",
+        "held"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "by": {
+          "$ref": "#/definitions/ApiPauseActorView"
+        },
+        "held": {
+          "items": {
+            "$ref": "#/definitions/ApiPauseHeldView"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "waitsOn": {
+          "items": {
+            "$ref": "#/definitions/ApiPauseStopView"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiPendingStatusWrite": {
+      "required": [
+        "issue",
+        "payload",
+        "attempts",
+        "nextAt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "attempts": {
+          "type": "integer"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "lastError": {
+          "type": "string"
+        },
+        "nextAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "payload": {}
+      },
+      "type": "object"
+    },
+    "ApiPendingTaskView": {
+      "required": [
+        "queuedAt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "lastSendError": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "queuedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "sendFailures": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiPhaseView": {
+      "required": [
+        "claim"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "backwardMoves": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "claim": {
+          "$ref": "#/definitions/ApiClaimView"
+        },
+        "handoffCommit": {
+          "type": "string"
+        },
+        "handoffRecord": {
+          "$ref": "#/definitions/ApiHandoffRecordView"
+        },
+        "pass": {
+          "type": "integer"
+        },
+        "rounds": {
+          "const": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiPluginsSettings": {
+      "required": [
+        "pi_legion",
+        "pi_envoy"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "pi_envoy": {
+          "type": "string"
+        },
+        "pi_legion": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiPodHoldView": {
+      "required": [
+        "reason",
+        "firstAt",
+        "at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "firstAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiPodReleaseConfirmationView": {
+      "required": [
+        "id",
+        "podUid",
+        "caller",
+        "confirmedBy",
+        "reason",
+        "confirmedAt",
+        "startedRow"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "caller": {
+          "$ref": "#/definitions/ApiPauseActorView"
+        },
+        "confirmedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "confirmedBy": {
+          "type": "string"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "podUid": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "startedRow": {
+          "type": "integer"
+        },
+        "turnStart": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "usedAct": {
+          "type": "string"
+        },
+        "usedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "ApiPodReleaseRecordsView": {
+      "required": [
+        "observations",
+        "confirmations"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "confirmations": {
+          "items": {
+            "$ref": "#/definitions/ApiPodReleaseConfirmationView"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "observations": {
+          "items": {
+            "$ref": "#/definitions/ApiNoReaderObservationView"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiPodResourcesSettings": {
+      "required": [
+        "issue",
+        "controller"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "controller": {
+          "$ref": "#/definitions/ApiReservationSettings"
+        },
+        "issue": {
+          "$ref": "#/definitions/ApiReservationSettings"
+        }
+      },
+      "type": "object"
+    },
+    "ApiPriorityView": {
+      "maximum": 3,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "ApiProjectReleaseResponse": {
+      "required": [
+        "startedAt",
+        "boundAt",
+        "bound",
+        "result"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "bound": {
+          "type": "string"
+        },
+        "boundAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endedBy": {
+          "type": "string"
+        },
+        "finishedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "result": {
+          "$ref": "#/definitions/ApiProjectReleaseResult"
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "ApiProjectReleaseResult": {
+      "required": [
+        "sandboxes",
+        "claims"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "claims": {
+          "items": {
+            "$ref": "#/definitions/ApiReleasedClaim"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "failure": {
+          "type": "string"
+        },
+        "sandboxes": {
+          "items": {
+            "$ref": "#/definitions/ApiReleasedSandbox"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiProjectSettings": {
+      "required": [
+        "slack_channels",
+        "memory",
+        "experiments",
+        "production_check",
+        "default_steps",
+        "deploys"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "default_steps": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "deploys": {
+          "items": {
+            "$ref": "#/definitions/ApiDeploySettings"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "experiments": {
+          "items": {
+            "$ref": "#/definitions/ApiExperimentSettings"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "memory": {
+          "$ref": "#/definitions/ApiMemorySettings"
+        },
+        "production_check": {
+          "type": "string"
+        },
+        "slack_channels": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiPullRequestView": {
+      "required": [
+        "repo",
+        "number",
+        "head",
+        "state"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "fixAttempts": {
+          "const": 0,
+          "type": "integer"
+        },
+        "head": {
+          "type": "string"
+        },
+        "mergeState": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "reviewDecision": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiRefusedRepositoryAt152": {
+      "required": [
+        "repo",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "apps": {
+          "$ref": "#/definitions/ApiAppInstallationsView"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiReleasedAsk": {
+      "required": [
+        "token",
+        "role"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "answeredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "bound": {
+          "type": "boolean"
+        },
+        "role": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiReleasedClaim": {
+      "required": [
+        "token",
+        "role",
+        "bootStarts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "bootStarts": {
+          "type": "boolean"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "ended": {
+          "type": "string"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "token": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiReleasedSandbox": {
+      "required": [
+        "name",
+        "kind",
+        "outcome"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "asked": {
+          "items": {
+            "$ref": "#/definitions/ApiReleasedAsk"
+          },
+          "type": "array"
+        },
+        "commits": {
+          "type": "integer"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "otherImage": {
+          "type": "boolean"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "refusal": {
+          "type": "string"
+        },
+        "workingCopyChanged": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ApiRepositoriesAt152": {
+      "required": [
+        "owners",
+        "mapped",
+        "refused",
+        "withoutWebhookApp",
+        "caches"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "caches": {
+          "items": {
+            "$ref": "#/definitions/ApiCacheView"
+          },
+          "type": "array"
+        },
+        "mapped": {
+          "items": {
+            "$ref": "#/definitions/ApiServedRepositoryAt152"
+          },
+          "type": "array"
+        },
+        "owners": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "refused": {
+          "items": {
+            "$ref": "#/definitions/ApiRefusedRepositoryAt152"
+          },
+          "type": "array"
+        },
+        "withoutWebhookApp": {
+          "items": {
+            "$ref": "#/definitions/ApiWebhookAppGapView"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ApiRepositoriesView": {
+      "type": "object",
+      "anyOf": [
+        {
+          "required": [
+            "live",
+            "withoutWebhookApp",
+            "caches"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "caches": {
+              "items": {
+                "$ref": "#/definitions/ApiCacheView"
+              },
+              "type": "array"
+            },
+            "live": {
+              "items": {
+                "$ref": "#/definitions/ApiLiveRepositoryView"
+              },
+              "type": "array"
+            },
+            "withoutWebhookApp": {
+              "items": {
+                "$ref": "#/definitions/ApiWebhookAppGapView"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "$ref": "#/definitions/ApiRepositoriesAt152"
+        }
+      ]
+    },
+    "ApiRepositoryCacheSettings": {
+      "required": [
+        "volume",
+        "refresh_minutes",
+        "retain_hours",
+        "resources"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "refresh_minutes": {
+          "type": "integer"
+        },
+        "resources": {
+          "$ref": "#/definitions/ApiReservationSettings"
+        },
+        "retain_hours": {
+          "type": "integer"
+        },
+        "volume": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiRepositoryRenameSettings": {
+      "required": [
+        "from",
+        "to"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiReservationSettings": {
+      "required": [
+        "cpu",
+        "cpu_request",
+        "memory",
+        "memory_request",
+        "ephemeral_storage",
+        "ephemeral_storage_request"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cpu": {
+          "type": "string"
+        },
+        "cpu_request": {
+          "type": "string"
+        },
+        "ephemeral_storage": {
+          "type": "string"
+        },
+        "ephemeral_storage_request": {
+          "type": "string"
+        },
+        "memory": {
+          "type": "string"
+        },
+        "memory_request": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiRuntimeSettings": {
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kubernetes": {
+          "$ref": "#/definitions/ApiKubernetesSettings"
+        },
+        "name": {
+          "type": "string"
+        },
+        "tmux": {
+          "$ref": "#/definitions/ApiTmuxSettings"
+        }
+      },
+      "type": "object"
+    },
+    "ApiSandboxSettings": {
+      "required": [
+        "type",
+        "canary_issues"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "canary_issues": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "microvm": {
+          "$ref": "#/definitions/ApiMicroVMSettings"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiSchedulingSettings": {
+      "required": [
+        "node_selector",
+        "tolerations"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "node_selector": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "priority_class": {
+          "type": "string"
+        },
+        "tolerations": {
+          "items": {
+            "$ref": "#/definitions/ApiTolerationSettings"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ApiServedRepositoryAt152": {
+      "required": [
+        "repo",
+        "default"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "apps": {
+          "$ref": "#/definitions/ApiAppInstallationsView"
+        },
+        "cache": {
+          "$ref": "#/definitions/ApiCacheView"
+        },
+        "default": {
+          "type": "boolean"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiSetPullRequestView": {
+      "required": [
+        "repo",
+        "number",
+        "head",
+        "state",
+        "linked"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "head": {
+          "type": "string"
+        },
+        "linked": {
+          "type": "boolean"
+        },
+        "mergeState": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "reviewDecision": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiSettings": {
+      "required": [
+        "project",
+        "port",
+        "bind",
+        "state_dir",
+        "runtime",
+        "admission_cap",
+        "daemon_url",
+        "worker_stream_port",
+        "omp_launch_prefix",
+        "provider_keys",
+        "worker_boot_timeout_seconds",
+        "worker_rpc_timeout_seconds",
+        "worker_stop_timeout_seconds",
+        "tree_stop_timeout_seconds",
+        "slow_command_timeout_seconds",
+        "probe_interval_seconds",
+        "controller_wake_interval_seconds",
+        "worker_boot_registration_deadline_intervals",
+        "launch_failure_limit",
+        "prompt_failure_limit",
+        "prompt_retire_limit",
+        "worker_wakes_per_minute",
+        "worker_wake_burst",
+        "envoy_url",
+        "nats_urls",
+        "projects",
+        "gates",
+        "linger_hours",
+        "production_check_hours",
+        "pod_update_grace_minutes",
+        "stalled_tree_notice_hours",
+        "worker_silence_minutes",
+        "worker_background_hours",
+        "pod_update_max_open_rounds",
+        "pod_update_rounds_per_minute",
+        "controller",
+        "controller_turn_bound_minutes",
+        "controller_session_max_age_hours",
+        "consumer_names",
+        "capabilities",
+        "worker_backends",
+        "role_config_files",
+        "repository_renames",
+        "hooks"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "admission_cap": {
+          "type": "integer"
+        },
+        "admission_p0_bound": {
+          "type": "integer"
+        },
+        "advertise_host": {
+          "type": "string"
+        },
+        "bind": {
+          "type": "string"
+        },
+        "blocker_merge_ends_wait": {
+          "type": "boolean"
+        },
+        "capabilities": {
+          "$ref": "#/definitions/ApiCapabilitiesSettings"
+        },
+        "consumer_names": {
+          "type": "string"
+        },
+        "controller": {
+          "type": "string"
+        },
+        "controller_session_max_age_hours": {
+          "type": "number"
+        },
+        "controller_turn_bound_minutes": {
+          "type": "number"
+        },
+        "controller_wake_interval_seconds": {
+          "type": "integer"
+        },
+        "daemon_url": {
+          "type": "string"
+        },
+        "dispatch_token_broker": {
+          "type": "boolean"
+        },
+        "dispatch_url": {
+          "type": "string"
+        },
+        "envoy_url": {
+          "type": "string"
+        },
+        "gates": {
+          "$ref": "#/definitions/ApiGatesSettings"
+        },
+        "github_apps": {
+          "$ref": "#/definitions/ApiGitHubAppsSettings"
+        },
+        "goal_check_interval_minutes": {
+          "type": "number"
+        },
+        "hooks": {
+          "items": {
+            "$ref": "#/definitions/ApiHookSettings"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "instructions": {
+          "type": "string"
+        },
+        "launch_failure_limit": {
+          "type": "integer"
+        },
+        "linger_hours": {
+          "type": "number"
+        },
+        "max_fix_attempts": {
+          "const": 3,
+          "type": "integer"
+        },
+        "models": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "nats_urls": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "omp_invocation": {
+          "type": "string"
+        },
+        "omp_launch_prefix": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "plan_guidance": {
+          "type": "string"
+        },
+        "pod_update_grace_minutes": {
+          "type": "number"
+        },
+        "pod_update_max_open_rounds": {
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "pod_update_rounds_per_minute": {
+          "type": [
+            "null",
+            "integer"
+          ]
+        },
+        "port": {
+          "type": "integer"
+        },
+        "private_name_rules_file": {
+          "type": "string"
+        },
+        "probe_interval_seconds": {
+          "type": "integer"
+        },
+        "production_check_hours": {
+          "type": "number"
+        },
+        "project": {
+          "type": "string"
+        },
+        "projects": {
+          "additionalProperties": {
+            "$ref": "#/definitions/ApiProjectSettings"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "prompt_failure_limit": {
+          "type": "integer"
+        },
+        "prompt_retire_limit": {
+          "type": "integer"
+        },
+        "provider_keys": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "repository_renames": {
+          "items": {
+            "$ref": "#/definitions/ApiRepositoryRenameSettings"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "review_round_cap": {
+          "const": 3,
+          "type": "integer"
+        },
+        "role_config_files": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "role_types": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "runtime": {
+          "$ref": "#/definitions/ApiRuntimeSettings"
+        },
+        "slow_command_timeout_seconds": {
+          "type": "integer"
+        },
+        "stalled_tree_notice_hours": {
+          "type": "number"
+        },
+        "state_dir": {
+          "type": "string"
+        },
+        "tree_stop_timeout_seconds": {
+          "type": "integer"
+        },
+        "worker_backends": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "worker_background_hours": {
+          "type": "number"
+        },
+        "worker_boot_registration_deadline_intervals": {
+          "type": "integer"
+        },
+        "worker_boot_timeout_seconds": {
+          "type": "integer"
+        },
+        "worker_rpc_timeout_seconds": {
+          "type": "integer"
+        },
+        "worker_silence_minutes": {
+          "type": "number"
+        },
+        "worker_stall_backstop_hours": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "type": "object"
+        },
+        "worker_stop_timeout_seconds": {
+          "type": "integer"
+        },
+        "worker_stream_port": {
+          "type": "integer"
+        },
+        "worker_wake_burst": {
+          "type": "integer"
+        },
+        "worker_wakes_per_minute": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiSlotView": {
+      "required": [
+        "index",
+        "admittedAt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "admittedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "index": {
+          "type": "integer"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiStartWaitView": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "required": [
+            "role",
+            "token"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "role": {
+              "type": "string"
+            },
+            "token": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      ]
+    },
+    "ApiState": {
+      "required": [
+        "daemon",
+        "admission",
+        "issues",
+        "pendingStatusWrites",
+        "heldOutboxRows",
+        "capabilities",
+        "repositories",
+        "settings",
+        "consumers"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "admission": {
+          "$ref": "#/definitions/ApiAdmission"
+        },
+        "agentSecretsLogin": {
+          "$ref": "#/definitions/ApiAgentSecretsLoginView"
+        },
+        "capabilities": {
+          "items": {
+            "$ref": "#/definitions/ApiCapabilityState"
+          },
+          "type": "array"
+        },
+        "claimsToRefresh": {
+          "type": "integer"
+        },
+        "consumers": {
+          "items": {
+            "$ref": "#/definitions/ApiConsumerLagView"
+          },
+          "type": "array"
+        },
+        "contract": {
+          "$ref": "#/definitions/ApiContractView"
+        },
+        "controllerLocator": {
+          "$ref": "#/definitions/ApiControllerLocator"
+        },
+        "daemon": {
+          "$ref": "#/definitions/ApiDaemonInfo"
+        },
+        "dispatchCredential": {
+          "$ref": "#/definitions/ApiDispatchCredentialView"
+        },
+        "heldOutboxRows": {
+          "items": {
+            "$ref": "#/definitions/ApiHeldOutboxRow"
+          },
+          "type": "array"
+        },
+        "intakeGiveUps": {
+          "$ref": "#/definitions/ApiIntakeGiveUpsView"
+        },
+        "issues": {
+          "additionalProperties": {
+            "$ref": "#/definitions/ApiIssue"
+          },
+          "type": "object"
+        },
+        "lastPause": {
+          "$ref": "#/definitions/ApiPauseView"
+        },
+        "lowestPluginContract": {
+          "type": "integer"
+        },
+        "paused": {
+          "$ref": "#/definitions/ApiPausedView"
+        },
+        "pendingStatusWrites": {
+          "items": {
+            "$ref": "#/definitions/ApiPendingStatusWrite"
+          },
+          "type": "array"
+        },
+        "projectRelease": {
+          "$ref": "#/definitions/ApiProjectReleaseResponse"
+        },
+        "repositories": {
+          "$ref": "#/definitions/ApiRepositoriesView"
+        },
+        "settings": {
+          "$ref": "#/definitions/ApiSettings"
+        },
+        "strandedClaims": {
+          "maxItems": 0,
+          "type": "array"
+        },
+        "wakesWaiting": {
+          "items": {
+            "$ref": "#/definitions/ApiWakeWaiting"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ApiStepView": {
+      "additionalProperties": false,
+      "properties": {
+        "argsBytes": {
+          "type": "integer"
+        },
+        "argsHash": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "callId": {
+          "type": "string"
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "turnStartedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "ApiSubmittedReviewView": {
+      "required": [
+        "repo",
+        "number",
+        "reviewId",
+        "event",
+        "head",
+        "claim",
+        "session",
+        "entry",
+        "submittedAt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "claim": {
+          "type": "string"
+        },
+        "entry": {
+          "type": "integer"
+        },
+        "event": {
+          "type": "string"
+        },
+        "head": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "reviewId": {
+          "type": "integer"
+        },
+        "session": {
+          "type": "string"
+        },
+        "submittedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "ApiTaskCountsView": {
+      "required": [
+        "pass"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "pass": {
+          "type": "integer"
+        },
+        "rounds": {
+          "const": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiTaskView": {
+      "required": [
+        "id",
+        "state",
+        "needs",
+        "counts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "claim": {
+          "type": "string"
+        },
+        "counts": {
+          "$ref": "#/definitions/ApiTaskCountsView"
+        },
+        "givenEntry": {
+          "type": "integer"
+        },
+        "holdReason": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "mergeWait": {
+          "$ref": "#/definitions/ApiMergeWaitView"
+        },
+        "needs": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "phase": {
+          "type": "string"
+        },
+        "phaseEntry": {
+          "type": "integer"
+        },
+        "phaseEntryRole": {
+          "type": "string"
+        },
+        "position": {
+          "type": "integer"
+        },
+        "pullRequest": {
+          "$ref": "#/definitions/ApiPullRequestView"
+        },
+        "role": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "stoppedReason": {
+          "type": "string"
+        },
+        "wait": {
+          "type": "string"
+        },
+        "waitsFor": {
+          "$ref": "#/definitions/ApiAgentStepView"
+        }
+      },
+      "type": "object"
+    },
+    "ApiTmuxSettings": {
+      "required": [
+        "pane_env",
+        "pi_config_files"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "pane_env": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "pi_config_files": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "take_over": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiTolerationSettings": {
+      "required": [
+        "key",
+        "operator",
+        "effect"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "effect": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiVariantSettings": {
+      "required": [
+        "name",
+        "weight",
+        "config_files"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "config_files": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "instructions": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "plan": {
+          "type": "string"
+        },
+        "weight": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiVolumeTrimSettings": {
+      "required": [
+        "enabled",
+        "high_percent",
+        "low_percent",
+        "min_age_minutes",
+        "interval_seconds"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "high_percent": {
+          "type": "integer"
+        },
+        "interval_seconds": {
+          "type": "integer"
+        },
+        "low_percent": {
+          "type": "integer"
+        },
+        "min_age_minutes": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ApiWaitView": {
+      "required": [
+        "id",
+        "issue",
+        "generation",
+        "task",
+        "kind",
+        "position",
+        "attempt",
+        "claim",
+        "waitingOn",
+        "wakeAt",
+        "declaredAt",
+        "takenEntry"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "type": "integer"
+        },
+        "claim": {
+          "type": "string"
+        },
+        "declaredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "generation": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "position": {
+          "type": "integer"
+        },
+        "takenDelivery": {
+          "type": "string"
+        },
+        "takenEntry": {
+          "type": "integer"
+        },
+        "task": {
+          "type": "string"
+        },
+        "waitingOn": {
+          "type": "string"
+        },
+        "wakeAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "ApiWaitingLineView": {
+      "required": [
+        "place",
+        "length"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "holdsSlot": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "length": {
+          "type": "integer"
+        },
+        "ownRank": {
+          "type": "string"
+        },
+        "part": {
+          "type": "string"
+        },
+        "partLength": {
+          "type": "integer"
+        },
+        "partPlace": {
+          "type": "integer"
+        },
+        "place": {
+          "type": "integer"
+        },
+        "priority": {
+          "$ref": "#/definitions/ApiPriorityView"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "rootKey": {
+          "type": "string"
+        },
+        "rootRank": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "waitingOn": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiWakeView": {
+      "required": [
+        "kind",
+        "dueAt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "dueAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "kind": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiWakeWaiting": {
+      "required": [
+        "claim",
+        "issue",
+        "role",
+        "kind",
+        "dueAt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "claim": {
+          "type": "string"
+        },
+        "dueAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiWebhookAppGapView": {
+      "required": [
+        "repo",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ApiWhyView": {
+      "required": [
+        "state",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "RecordAdmissionRank": {
+      "required": [
+        "order",
+        "readAt",
+        "unread"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "order": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "readAt": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "format": "date-time"
+        },
+        "setting": {
+          "type": "string"
+        },
+        "unread": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/definitions/RecordRankUnread",
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RecordBelowFirstWaiting": {
+      "required": [
+        "count"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "type": "integer"
+        },
+        "first": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "RecordBlockedIssue": {
+      "required": [
+        "issue",
+        "blockedBy"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "blockedBy": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cycle": {
+          "type": "string"
+        },
+        "issue": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "RecordFlowReading": {
+      "required": [
+        "repo",
+        "inFlight",
+        "delivered",
+        "reasons"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "delivered": {
+          "type": "integer"
+        },
+        "inFlight": {
+          "type": "integer"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "RecordFlowRun": {
+      "required": [
+        "id",
+        "issue",
+        "repo",
+        "admittedAt",
+        "endedAt",
+        "deliveredAt",
+        "deliveryRepo"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "admittedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "deliveredAt": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "format": "date-time"
+        },
+        "deliveryRepo": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "endedAt": {
+          "type": [
+            "null",
+            "string"
+          ],
+          "format": "date-time"
+        },
+        "id": {
+          "type": "integer"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "RecordHeldIssue": {
+      "required": [
+        "issue",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "heldBy": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "issue": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "RecordRankUnread": {
+      "required": [
+        "reason",
+        "since"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "RecordSlotsReading": {
+      "required": [
+        "inUse",
+        "cap",
+        "p0",
+        "working",
+        "stopped",
+        "person",
+        "issue",
+        "idle",
+        "waitOnlyForSlot",
+        "startedWithoutSlot",
+        "line"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "belowFirstWaiting": {
+          "$ref": "#/definitions/RecordBelowFirstWaiting"
+        },
+        "cap": {
+          "type": "integer"
+        },
+        "idle": {
+          "$ref": "#/definitions/RecordStateCount"
+        },
+        "inUse": {
+          "type": "integer"
+        },
+        "issue": {
+          "$ref": "#/definitions/RecordStateCount"
+        },
+        "line": {
+          "type": "string"
+        },
+        "p0": {
+          "type": "integer"
+        },
+        "person": {
+          "$ref": "#/definitions/RecordStateCount"
+        },
+        "startedWithoutSlot": {
+          "$ref": "#/definitions/RecordStateCount"
+        },
+        "stopped": {
+          "$ref": "#/definitions/RecordStateCount"
+        },
+        "waitOnlyForSlot": {
+          "$ref": "#/definitions/RecordStateCount"
+        },
+        "working": {
+          "$ref": "#/definitions/RecordStateCount"
+        }
+      },
+      "type": "object"
+    },
+    "RecordStateCount": {
+      "required": [
+        "count"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "type": "integer"
+        },
+        "oldest": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "RecordWaitingOnView": {
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "answeredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "answeredBy": {
+          "type": "string"
+        },
+        "artifactId": {
+          "type": "string"
+        },
+        "ask": {
+          "type": "string"
+        },
+        "gateVersion": {
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "type": "object"
+    },
+    "RuntimeLocator": {
+      "required": [
+        "runtime",
+        "claim",
+        "incarnation"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "claim": {
+          "type": "string"
+        },
+        "incarnation": {
+          "type": "string"
+        },
+        "runtime": {
+          "type": "string"
+        },
+        "sandbox": {
+          "$ref": "#/definitions/RuntimeSandboxLocator"
+        },
+        "tmux": {
+          "$ref": "#/definitions/RuntimeTmuxLocator"
+        }
+      },
+      "type": "object"
+    },
+    "RuntimeSandboxLocator": {
+      "required": [
+        "namespace",
+        "name",
+        "podUid",
+        "container",
+        "generation"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "container": {
+          "type": "string"
+        },
+        "generation": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "podUid": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "RuntimeTmuxLocator": {
+      "required": [
+        "window",
+        "pane"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "pane": {
+          "type": "string"
+        },
+        "window": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  }
+}

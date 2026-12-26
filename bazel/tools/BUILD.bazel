@@ -95,6 +95,14 @@ go_module_command(
     visibility = ["//visibility:public"],
 )
 
+go_module_command(
+    name = "go-jsonschema",
+    srcs = ["//tools:pinned_go_jsonschema"],
+    package = "github.com/atombender/go-jsonschema",
+    proxy = "@go_jsonschema_proxy//:proxy",
+    visibility = ["//visibility:public"],
+)
+
 linux_tool(
     name = "actionlint",
     macos = True,

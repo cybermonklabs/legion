@@ -123,6 +123,14 @@ pinned_go_module_proxy(
 )
 
 pinned_go_module_proxy(
+    name = "go_jsonschema_proxy",
+    srcs = [
+        "//tools:pinned/go-jsonschema/go.mod",
+        "//tools:pinned/go-jsonschema/go.sum",
+    ],
+)
+
+pinned_go_module_proxy(
     name = "pmdoc_head_proxy",
     srcs = [
         "//packages/envoy:go.mod",
