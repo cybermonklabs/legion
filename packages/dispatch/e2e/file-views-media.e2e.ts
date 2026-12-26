@@ -429,6 +429,7 @@ test("a real sign-out forces an authenticated media reread without disabling HTT
   const bucket = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_BUCKET");
   if (
     process.env.PLAYWRIGHT_BASE_URL ||
+    process.env.DATABASE_URL ||
     !process.env.DISPATCH_E2E_STACKS ||
     dispatch.hostname !== "127.0.0.1" ||
     databaseHost === undefined ||
