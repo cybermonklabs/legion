@@ -1,0 +1,467 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"go/parser"
+	"go/token"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+type replacement struct {
+	old string
+	new string
+}
+
+type edit struct {
+	start int
+	end   int
+	text  string
+}
+
+type goModule struct {
+	Path     string    `json:"Path"`
+	Version  string    `json:"Version"`
+	Sum      string    `json:"Sum"`
+	GoModSum string    `json:"GoModSum"`
+	Dir      string    `json:"Dir"`
+	Main     bool      `json:"Main"`
+	Replace  *goModule `json:"Replace"`
+}
+
+type goPackage struct {
+	ImportPath   string            `json:"ImportPath"`
+	Dir          string            `json:"Dir"`
+	Standard     bool              `json:"Standard"`
+	Module       *goModule         `json:"Module"`
+	Imports      []string          `json:"Imports"`
+	ImportMap    map[string]string `json:"ImportMap"`
+	GoFiles      []string          `json:"GoFiles"`
+	CgoFiles     []string          `json:"CgoFiles"`
+	CFiles       []string          `json:"CFiles"`
+	CXXFiles     []string          `json:"CXXFiles"`
+	MFiles       []string          `json:"MFiles"`
+	HFiles       []string          `json:"HFiles"`
+	FFiles       []string          `json:"FFiles"`
+	SFiles       []string          `json:"SFiles"`
+	SwigFiles    []string          `json:"SwigFiles"`
+	SwigCXXFiles []string          `json:"SwigCXXFiles"`
+	SysoFiles    []string          `json:"SysoFiles"`
+	EmbedFiles   []string          `json:"EmbedFiles"`
+	Error        any               `json:"Error"`
+	DepsErrors   any               `json:"DepsErrors"`
+}
+
+type rawPackage struct {
+	Files   map[string]string `json:"files"`
+	Import  string            `json:"import"`
+	Imports []string          `json:"imports"`
+}
+
+type comparePackage struct {
+	Dir     string            `json:"dir"`
+	Files   map[string]string `json:"files"`
+	Imports []string          `json:"imports"`
+}
+
+type dependency struct {
+	GoModSum string `json:"GoModSum"`
+	Path     string `json:"Path"`
+	Sum      string `json:"Sum"`
+	Version  string `json:"Version"`
+}
+
+type moduleIdentity struct {
+	Path     string          `json:"path"`
+	Version  string          `json:"version"`
+	Sum      string          `json:"sum"`
+	GoModSum string          `json:"goModSum"`
+	Replace  *moduleIdentity `json:"replace,omitempty"`
+}
+
+type externalPackage struct {
+	Import  string   `json:"import"`
+	Imports []string `json:"imports"`
+	Files   []string `json:"files"`
+}
+
+type rawCensus struct {
+	Dependencies map[string]dependency `json:"dependencies"`
+	Packages     []rawPackage          `json:"packages"`
+	Roots        []string              `json:"roots"`
+}
+
+type comparisonCensus struct {
+	Dependencies map[string]moduleIdentity `json:"dependencies"`
+	External     []externalPackage        `json:"externalPackages"`
+	Packages     []comparePackage         `json:"packages"`
+	Roots        []string                 `json:"roots"`
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		fail("expected rewrite, materialize or census mode")
+	}
+	var err error
+	switch os.Args[1] {
+	case "rewrite":
+		if len(os.Args) < 4 {
+			err = fmt.Errorf("rewrite takes FROM TO SOURCE DESTINATION...")
+		} else {
+			err = rewrite(os.Args[4:], []replacement{{os.Args[2], os.Args[3]}})
+		}
+	case "materialize":
+		err = materialize(os.Args[2:])
+	case "census":
+		err = clientCensus(os.Args[2:])
+	default:
+		err = fmt.Errorf("unknown mode %q", os.Args[1])
+	}
+	if err != nil {
+		fail(err.Error())
+	}
+}
+
+func fail(message string) {
+	fmt.Fprintln(os.Stderr, "target-go:", message)
+	os.Exit(1)
+}
+
+func materialize(args []string) error {
+	if len(args) < 2 {
+		return fmt.Errorf("materialize takes DAEMON ENVOY SOURCE DESTINATION...")
+	}
+	pairs := []replacement{
+		{"github.com/sjawhar/legion/daemon", args[0]},
+		{"github.com/cybermonklabs/legion/packages/daemon", args[0]},
+	}
+	if args[1] != "" {
+		pairs = append(pairs,
+			replacement{"github.com/sjawhar/envoy", args[1]},
+			replacement{"github.com/cybermonklabs/legion/packages/envoy", args[1]},
+		)
+	}
+	return rewrite(args[2:], pairs)
+}
+
+func rewrite(args []string, pairs []replacement) error {
+	if len(args) == 0 || len(args)%2 != 0 {
+		return fmt.Errorf("rewrite requires SOURCE DESTINATION pairs")
+	}
+	for index := 0; index < len(args); index += 2 {
+		body, err := os.ReadFile(args[index])
+		if err != nil {
+			return err
+		}
+		edits, err := importEdits(args[index], body, func(imported string) (string, bool) {
+			for _, pair := range pairs {
+				if imported == pair.old || strings.HasPrefix(imported, pair.old+"/") {
+					return pair.new + strings.TrimPrefix(imported, pair.old), true
+				}
+			}
+			return "", false
+		})
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(args[index+1], apply(body, edits), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func importEdits(name string, body []byte, transform func(string) (string, bool)) ([]edit, error) {
+	files := token.NewFileSet()
+	parsed, err := parser.ParseFile(files, name, body, parser.ImportsOnly|parser.ParseComments)
+	if err != nil {
+		return nil, err
+	}
+	file := files.File(parsed.Pos())
+	var edits []edit
+	for _, spec := range parsed.Imports {
+		imported, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			return nil, err
+		}
+		rewritten, ok := transform(imported)
+		if !ok || rewritten == imported {
+			continue
+		}
+		text := "`" + rewritten + "`"
+		if spec.Path.Value[0] == '"' {
+			text = strconv.Quote(rewritten)
+		}
+		edits = append(edits, edit{file.Offset(spec.Path.Pos()), file.Offset(spec.Path.End()), text})
+	}
+	return edits, nil
+}
+
+func apply(body []byte, edits []edit) []byte {
+	if len(edits) == 0 {
+		return body
+	}
+	size := len(body)
+	for _, change := range edits {
+		size += len(change.text) - (change.end - change.start)
+	}
+	out := make([]byte, 0, size)
+	end := 0
+	for _, change := range edits {
+		out = append(out, body[end:change.start]...)
+		out = append(out, change.text...)
+		end = change.end
+	}
+	return append(out, body[end:]...)
+}
+
+func clientCensus(args []string) error {
+	if len(args) < 6 {
+		return fmt.Errorf("census takes TREE PACKAGES RAW_OUTPUT COMPARISON_OUTPUT ENVOY_PREFIX ROOT...")
+	}
+	tree, err := realPath(args[0])
+	if err != nil {
+		return err
+	}
+	packages, err := readPackages(args[1])
+	if err != nil {
+		return err
+	}
+	envoyPrefix := args[4]
+	local := map[string]string{}
+	for _, pkg := range packages {
+		if pkg.Error != nil || pkg.DepsErrors != nil {
+			return fmt.Errorf("broker-client binding: go list reported a dependency error")
+		}
+		if pkg.Standard || pkg.Module == nil {
+			continue
+		}
+		directory, err := realPath(pkg.Dir)
+		if err != nil {
+			return err
+		}
+		isEnvoy := pkg.ImportPath == envoyPrefix || strings.HasPrefix(pkg.ImportPath, envoyPrefix+"/")
+		if isEnvoy {
+			expected := filepath.Join(tree, "packages/envoy", filepath.FromSlash(strings.TrimPrefix(strings.TrimPrefix(pkg.ImportPath, envoyPrefix), "/")))
+			if directory != expected {
+				return fmt.Errorf("broker-client binding: %s resolves outside this arm's Envoy tree", pkg.ImportPath)
+			}
+		}
+		selected := pkg.Module
+		if selected.Replace != nil {
+			selected = selected.Replace
+		}
+		if pkg.Module.Main || selected.Version == "" {
+			if !inside(tree, directory) {
+				return fmt.Errorf("broker-client binding: unversioned external replacement %s", pkg.Module.Path)
+			}
+			moduleRoot := pkg.Module.Dir
+			if selected.Dir != "" {
+				moduleRoot = selected.Dir
+			}
+			moduleDirectory, err := realPath(moduleRoot)
+			if err != nil {
+				return err
+			}
+			if !inside(tree, moduleDirectory) || !inside(moduleDirectory, directory) {
+				return fmt.Errorf("broker-client binding: module outside this arm's repository tree")
+			}
+			moduleRelative, err := filepath.Rel(moduleDirectory, directory)
+			if err != nil {
+				return err
+			}
+			expectedImport := pkg.Module.Path
+			if moduleRelative != "." {
+				expectedImport += "/" + filepath.ToSlash(moduleRelative)
+			}
+			if pkg.ImportPath != expectedImport {
+				return fmt.Errorf("broker-client binding: import path %s disagrees with selected module directory", pkg.ImportPath)
+			}
+			relative, err := filepath.Rel(tree, directory)
+			if err != nil {
+				return err
+			}
+			local[pkg.ImportPath] = filepath.ToSlash(relative)
+		}
+	}
+	dependencies := map[string]dependency{}
+	raw := rawCensus{Dependencies: dependencies, Packages: []rawPackage{}, Roots: append([]string{}, args[5:]...)}
+	comparison := comparisonCensus{Dependencies: map[string]moduleIdentity{}, External: []externalPackage{}, Packages: []comparePackage{}, Roots: []string{}}
+	for _, root := range raw.Roots {
+		canonical, ok := local[root]
+		if !ok {
+			return fmt.Errorf("broker-client binding: required client root %s is absent", root)
+		}
+		comparison.Roots = append(comparison.Roots, canonical)
+	}
+	for _, pkg := range packages {
+		if pkg.Standard || pkg.Module == nil {
+			continue
+		}
+		canonical, ok := local[pkg.ImportPath]
+		if !ok {
+			selected := pkg.Module
+			if selected.Replace != nil {
+				selected = selected.Replace
+			}
+			if selected.Version == "" {
+				return fmt.Errorf("broker-client binding: unversioned external replacement %s", pkg.Module.Path)
+			}
+			dependencies[pkg.Module.Path] = dependency{selected.GoModSum, selected.Path, selected.Sum, selected.Version}
+			comparison.Dependencies[pkg.Module.Path] = identity(pkg.Module)
+			external := externalPackage{Import: pkg.ImportPath, Imports: append([]string{}, pkg.Imports...), Files: []string{}}
+			for _, names := range selectedFiles(pkg) {
+				external.Files = append(external.Files, names...)
+			}
+			sort.Strings(external.Files)
+			sort.Strings(external.Imports)
+			comparison.External = append(comparison.External, external)
+			continue
+		}
+		directory, err := realPath(pkg.Dir)
+		if err != nil {
+			return err
+		}
+		rawPackage := rawPackage{Files: map[string]string{}, Import: pkg.ImportPath, Imports: append([]string{}, pkg.Imports...)}
+		compare := comparePackage{Dir: canonical, Files: map[string]string{}, Imports: []string{}}
+		resolvedImports := map[string]bool{}
+		for _, imported := range pkg.Imports {
+			resolvedImports[imported] = true
+			if mapped, ok := local[imported]; ok {
+				compare.Imports = append(compare.Imports, "repo:"+mapped)
+			} else {
+				compare.Imports = append(compare.Imports, imported)
+			}
+		}
+		for _, names := range selectedFiles(pkg) {
+			for _, name := range names {
+				source, err := realPath(filepath.Join(directory, name))
+				if err != nil {
+					return err
+				}
+				if !inside(tree, source) {
+					return fmt.Errorf("broker-client binding: source outside this arm's repository tree")
+				}
+				body, err := os.ReadFile(source)
+				if err != nil {
+					return err
+				}
+				rawPackage.Files[name] = digest(body)
+				comparable := body
+				if strings.HasSuffix(name, ".go") {
+					edits, err := importEdits(source, body, func(imported string) (string, bool) {
+						resolved := imported
+						if mapped, ok := pkg.ImportMap[imported]; ok {
+							resolved = mapped
+						}
+						mapped, ok := local[resolved]
+						return "repo:" + mapped, ok && resolvedImports[resolved]
+					})
+					if err != nil {
+						return err
+					}
+					comparable = apply(body, edits)
+				}
+				compare.Files[name] = digest(comparable)
+			}
+		}
+		sort.Strings(rawPackage.Imports)
+		sort.Strings(compare.Imports)
+		raw.Packages = append(raw.Packages, rawPackage)
+		comparison.Packages = append(comparison.Packages, compare)
+	}
+	sort.Strings(raw.Roots)
+	sort.Strings(comparison.Roots)
+	sort.Slice(raw.Packages, func(i, j int) bool { return raw.Packages[i].Import < raw.Packages[j].Import })
+	sort.Slice(comparison.Packages, func(i, j int) bool { return comparison.Packages[i].Dir < comparison.Packages[j].Dir })
+	sort.Slice(comparison.External, func(i, j int) bool { return comparison.External[i].Import < comparison.External[j].Import })
+	if err := writeJSON(args[2], raw); err != nil {
+		return err
+	}
+	if err := writeJSON(args[3], comparison); err != nil {
+		return err
+	}
+	for _, pkg := range raw.Packages {
+		names := make([]string, 0, len(pkg.Files))
+		for name := range pkg.Files {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			fmt.Println("K9_CLIENT_SOURCE", strings.TrimSuffix(filepath.Base(args[2]), ".json"), pkg.Import, name, pkg.Files[name])
+		}
+	}
+	return nil
+}
+
+func identity(module *goModule) moduleIdentity {
+	out := moduleIdentity{Path: module.Path, Version: module.Version, Sum: module.Sum, GoModSum: module.GoModSum}
+	if module.Replace != nil {
+		replaced := identity(module.Replace)
+		out.Replace = &replaced
+	}
+	return out
+}
+
+func selectedFiles(pkg goPackage) [][]string {
+	return [][]string{pkg.GoFiles, pkg.CgoFiles, pkg.CFiles, pkg.CXXFiles, pkg.MFiles, pkg.HFiles, pkg.FFiles, pkg.SFiles, pkg.SwigFiles, pkg.SwigCXXFiles, pkg.SysoFiles, pkg.EmbedFiles}
+}
+
+func readPackages(path string) ([]goPackage, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	decoder := json.NewDecoder(file)
+	var packages []goPackage
+	for {
+		var pkg goPackage
+		if err := decoder.Decode(&pkg); err == io.EOF {
+			return packages, nil
+		} else if err != nil {
+			return nil, err
+		}
+		packages = append(packages, pkg)
+	}
+}
+
+func writeJSON(path string, value any) error {
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	encoder := json.NewEncoder(file)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(value); err != nil {
+		file.Close()
+		return err
+	}
+	return file.Close()
+}
+
+func realPath(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(resolved)
+}
+
+func inside(root, path string) bool {
+	relative, err := filepath.Rel(root, path)
+	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
+}
+
+func digest(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}

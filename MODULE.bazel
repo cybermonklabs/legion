@@ -464,6 +464,8 @@ change_base(
     name = "pmdoc_base",
     archive = True,
     paths = [
+        "go.mod",
+        "go.sum",
         "packages/envoy/checknames/",
         "packages/envoy/cievidence/",
         "packages/envoy/dispatchbody/lineending/",
@@ -493,6 +495,8 @@ change_base(
 change_base(
     name = "pmdoc_base_modules",
     paths = [
+        "go.mod",
+        "go.sum",
         "packages/envoy/go.mod",
         "packages/envoy/go.sum",
     ],

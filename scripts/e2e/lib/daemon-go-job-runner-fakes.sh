@@ -60,6 +60,9 @@ with zipfile.ZipFile(sys.argv[1], "w") as archive:
 PY
   runner_tree=$scratch/runner-tree
   mkdir -p "$runner_tree/packages/daemon/docker" "$runner_tree/.github/scripts" "$runner_tree/scripts/e2e" "$runner_tree/mod"
+  mkdir -p "$runner_tree/packages/envoy"
+  printf 'module example.test/mod\n' >"$runner_tree/mod/go.mod"
+  printf 'module example.test/mod\n' >"$runner_tree/packages/envoy/go.mod"
   printf 'ARG GO_VERSION=1.27.3\nARG GO_SHA256=%s\n' "$go_sha" >"$runner_tree/packages/daemon/docker/worker.Dockerfile"
   printf '1.4.4\n' >"$runner_tree/.bun-version"
   cat >"$runner_tree/.github/scripts/ci-tools.sh" <<'BASH'

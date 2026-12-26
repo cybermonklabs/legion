@@ -1,7 +1,7 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":differential.bzl", "pmdoc_differential_base", "pmdoc_differential_head")
 
 # Job test-x86_64: `bun run check` (gen.ts renders the corpus through the proof editor and compares
@@ -60,6 +60,35 @@ harness_test(
         "x86_64",
     ],
 )
+
+[
+    tool_harness_test(
+        name = "differential_layouts_%s_test" % mode.replace("-", "_"),
+        size = "small",
+        src = "differential-layouts.test.sh",
+        args = [mode],
+        data = [
+            "differential.sh",
+            "differential-build.sh",
+            "//bazel/sh:test-lib.sh",
+        ],
+        tags = ["block-network"],
+        tools = [
+            "git",
+            "go_sdk",
+            "go_stdlib",
+            "jq",
+            "tar",
+        ],
+    )
+    for mode in [
+        "archives",
+        "no-base",
+        "cached-base",
+        "cached-head",
+        "bad-sums",
+    ]
+]
 
 # Job test-x86_64: the comparison of pmdoc's reading with the browser editor's, run from the pmdoc
 # package in the sandbox, within a 3-minute deadline: `bash gen/differential.sh --base-build <dir>

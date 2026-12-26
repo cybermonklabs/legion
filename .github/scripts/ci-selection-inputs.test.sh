@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `ci-selection-inputs.py shared`: a change to a workflow that runs the tests, ci.yaml or
-# main-cache.yaml, selects every target, and a change to another workflow does not.
-#
-# Each case commits one change in a miniature repository and runs the real script there.
-#
-# Run from anywhere: .github/scripts/ci-selection-inputs.test.sh
-# CI runs it as the Bazel test //:ci_selection_inputs_test.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -23,6 +16,8 @@ git -C "$work" config user.email test@example.com
 git -C "$work" config user.name test
 mkdir -p "$work/.github/workflows"
 printf 'module(name = "fixture")\n' > "$work/MODULE.bazel"
+printf 'module example.invalid/repo\n\ngo 1.27.3\n\ntoolchain go1.27.4\n' > "$work/go.mod"
+printf 'unchanged\n' > "$work/unrelated.txt"
 for workflow in ci.yaml main-cache.yaml docs-site.yaml; do
   printf 'name: %s\n' "$workflow" > "$work/.github/workflows/$workflow"
 done
@@ -45,5 +40,16 @@ check "names main-cache.yaml" "$(is "$(shared_after main-cache.yaml)" .github/wo
 
 echo "case: a change to a workflow that runs no Bazel test"
 check "names nothing" "$(is "$(shared_after docs-site.yaml)" "")"
+
+echo "case: a root go.mod toolchain change"
+printf 'module example.invalid/repo\n\ngo 1.27.3\n\ntoolchain go1.27.5\n' > "$work/go.mod"
+git -C "$work" commit -q -am "change root Go toolchain"
+check "names go.mod" "$(is "$(cd "$work" && python3 -B "$script" shared "$base" HEAD)" go.mod)"
+git -C "$work" reset -q --hard "$base"
+
+echo "case: an unrelated file change"
+printf 'changed\n' > "$work/unrelated.txt"
+git -C "$work" commit -q -am "change unrelated file"
+check "names nothing" "$(is "$(cd "$work" && python3 -B "$script" shared "$base" HEAD)" "")"
 
 summary "ci-selection-inputs.py shared"

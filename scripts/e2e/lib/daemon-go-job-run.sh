@@ -107,11 +107,18 @@ daemon_go_nats_server() {
 }
 
 daemon_go_nats_build() {
-  local dir=$1 module=github.com/nats-io/nats-server/v2 stock=v2.15.4 copy older='' said='' status=0 version built from
+  local dir=$1 module=github.com/nats-io/nats-server/v2 stock=v2.15.4 copy older='' said='' status=0 version built from owner=packages/envoy
   case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
+  while [ ! -f "$owner/go.mod" ]; do
+    case $owner in
+      .) echo 'no owning go.mod for packages/envoy in the tested tree' >&2; return 1 ;;
+      */*) owner=${owner%/*} ;;
+      *) owner=. ;;
+    esac
+  done
   copy=$(mktemp -d) || return 1
-  cp packages/envoy/go.mod "$copy/go.mod" &&
-    { [ ! -f packages/envoy/go.sum ] || cp packages/envoy/go.sum "$copy/go.sum"; } &&
+  cp "$owner/go.mod" "$copy/go.mod" &&
+    { [ ! -f "$owner/go.sum" ] || cp "$owner/go.sum" "$copy/go.sum"; } &&
     older=$(go mod edit -json "$copy/go.mod" | jq -r --arg module "$module" --arg stock "$stock" '
       def release: capture("^v(?<major>[0-9]+)\\.(?<minor>[0-9]+)\\.(?<patch>[0-9]+)(?<pre>-[^+]+)?")
         | [(.major, .minor, .patch | tonumber), (if .pre == null then 1 else 0 end)];
@@ -119,13 +126,13 @@ daemon_go_nats_build() {
       | ([.Require[]? | select(.Path == $module) | .Version] | first // "none")
       | select(if . == "none" then true else release < ($stock | release) end)') &&
     { [ -z "$older" ] || go mod edit -require="$module@$stock" "$copy/go.mod"; } &&
-    said=$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod go -C packages/envoy build -modfile="$copy/go.mod" \
+    said=$(CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=mod go -C "$owner" build -modfile="$copy/go.mod" \
       -o "$dir/nats-server" "$module" 2>&1) ||
     status=$?
   rm -rf "$copy"
   if [ "$status" -ne 0 ]; then
     [ -z "$said" ] || printf '%s\n' "$said" >&2
-    echo 'the nats-server packages/envoy/go.mod names could not be built (above)' >&2
+    echo "the nats-server $owner/go.mod names could not be built (above)" >&2
     return "$status"
   fi
   if ! version=$("$dir/nats-server" --version) ||
@@ -142,7 +149,7 @@ daemon_go_nats_build() {
     [ "$older" != none ] || from='no require'
     built="$built, raised from $from to the stock $stock the daemon pool accepts"
   fi
-  printf '%s, built from packages/envoy/go.mod: %s\n' "$version" "$built"
+  printf '%s, built from %s/go.mod: %s\n' "$version" "$owner" "$built"
 }
 
 daemon_go_jj_matches() {
@@ -501,8 +508,30 @@ daemon_go_main() {
         runfiles=("LEGION_TEST_NATS_IMAGE_HELPER=$go_helper")
       fi
       mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
-      local module names pattern pg_names pg_pattern listing inventory import_path='' count_skips=true check_mode=named
-      module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
+      local package_prefix module_metadata module_dir owner_dir step_dir tree_root names pattern pg_names pg_pattern listing inventory import_path='' count_skips=true check_mode=named
+      owner_dir=$dir
+      while [ ! -f "$owner_dir/go.mod" ]; do
+        case $owner_dir in
+          .) echo "step $n: no owning go.mod for $dir in the tested tree" >&2; return 3 ;;
+          */*) owner_dir=${owner_dir%/*} ;;
+          *) owner_dir=. ;;
+        esac
+      done
+      module_metadata=$(GOWORK=off go -C "$owner_dir" list -m -json) || return 3
+      package_prefix=$(jq -er '.Path' <<<"$module_metadata") || return 3
+      module_dir=$(jq -er '.Dir' <<<"$module_metadata") || return 3
+      module_dir=$(cd "$module_dir" && pwd -P) || return 3
+      step_dir=$(cd "$dir" && pwd -P) || return 3
+      tree_root=$(pwd -P)
+      case $module_dir in
+        "$tree_root"|"$tree_root"/*) ;;
+        *) echo "step $n: owning module of $dir is outside the tested tree" >&2; return 3 ;;
+      esac
+      case $step_dir in
+        "$module_dir") ;;
+        "$module_dir"/*) package_prefix=$package_prefix/${step_dir#"$module_dir"/} ;;
+        *) echo "step $n: $dir is outside its owning module" >&2; return 3 ;;
+      esac
       go_test=(go -C "$dir" test)
       : >"$logged"
       local selection runnable_names skip_pattern
@@ -587,13 +616,13 @@ daemon_go_main() {
         ( -e packages/envoy/scripts/database-skips.sh || -L packages/envoy/scripts/database-skips.sh ) ]]; then
         count_skips=false
         if [ "$whole" = true ]; then check_mode=whole; fi
-        check=$(python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$module" "$check_mode" \
+        check=$(python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$package_prefix" "$check_mode" \
           <<<"$runnable_names" 2>>"$errors") || { cat "$errors" >&2; return 3; }
       fi
     fi
     daemon_go_publish_logs || return 3
     if [ -z "$step_script" ]; then
-      daemon_go_results "$logged" "$names" "$module" "$import_path" "$count_skips" "$ci_only" > "$out/step-$n.verdict" || return 3
+      daemon_go_results "$logged" "$names" "$package_prefix" "$import_path" "$count_skips" "$ci_only" > "$out/step-$n.verdict" || return 3
       ran=$(jq -c --slurpfile names <(printf '%s' "$names") '.tests = $names[0]' <<<"$step")
     fi
     daemon_go_step_record "$n" "$step_status" "$check" "$ran" "$ci_only" "$out" "$scratch" || return 3

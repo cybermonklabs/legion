@@ -133,22 +133,74 @@ summary_dir="$(dirname -- "$SUMMARY")"
 [ -d "$summary_dir" ] && [ -w "$summary_dir" ] || refuse "REVOCATION_CHECK_SUMMARY's directory $summary_dir is not a writable directory"
 SUMMARY="$(cd -- "$summary_dir" && pwd)/$(basename -- "$SUMMARY")"
 
-MODULE="$(sed -n 's/^module[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' "$ENVOY_DIR/go.mod")"
+envoy_import_prefix() {
+  local envoy_dir root_dir mod_file mod_path
+  envoy_dir="$(cd -- "$1" && pwd -P)" || return 1
+  root_dir="$(cd -- "$envoy_dir/../.." && pwd -P)" || return 1
+  mod_file="$(GOWORK=off go -C "$envoy_dir" env GOMOD 2>/dev/null)" || return 1
+  [ -f "$mod_file" ] || return 1
+  case "$mod_file" in
+    "$root_dir/"*) ;;
+    *) return 1 ;;
+  esac
+  mod_path="$(GOWORK=off go -C "$envoy_dir" list -m -f '{{.Path}}' 2>/dev/null)" || return 1
+  [ -n "$mod_path" ] || return 1
+  printf '%s%s\n' "$mod_path" "${envoy_dir#"${mod_file%/*}"}"
+}
+commit_cipherd_path() {
+  local commit="$1" tmp mod_rel mod_path
+  if git -C "$REPO_ROOT" cat-file -e "$commit:packages/envoy/go.mod" 2>/dev/null; then
+    mod_rel="packages/envoy/go.mod"
+  elif git -C "$REPO_ROOT" cat-file -e "$commit:go.mod" 2>/dev/null; then
+    mod_rel="go.mod"
+  else
+    return 1
+  fi
+  tmp="$(mktemp -d "$TMPDIR/revocation-mod.XXXXXX")" || return 1
+  if ! git -C "$REPO_ROOT" show "$commit:$mod_rel" >"$tmp/go.mod" 2>/dev/null ||
+    ! mod_path="$(GOWORK=off go mod edit -json "$tmp/go.mod" 2>/dev/null | jq -er '.Module.Path')" ||
+    [ -z "$mod_path" ]; then
+    rm -rf -- "$tmp"
+    return 1
+  fi
+  rm -rf -- "$tmp"
+  if [ "$mod_rel" = "packages/envoy/go.mod" ]; then
+    printf '%s/cmd/cipherd\n' "$mod_path"
+  else
+    printf '%s/packages/envoy/cmd/cipherd\n' "$mod_path"
+  fi
+}
+CANDIDATE_IMPORT_PREFIX="$(envoy_import_prefix "$ENVOY_DIR")" ||
+  refuse "Go could not determine this checkout's packages/envoy module path"
+CANDIDATE_CMD_PATH="$CANDIDATE_IMPORT_PREFIX/cmd/cipherd"
 identity_of() {
-  local info stamped revision
+  local binary="$1" expected_path="${2:-}" info cmd_path mod_path stamped revision
   RECORDED=""
   WHY=""
-  if [ ! -f "$1" ] || [ ! -x "$1" ]; then
+  if [ ! -f "$binary" ] || [ ! -x "$binary" ]; then
     WHY="is not an executable file"
     return 1
   fi
-  if ! info="$(go version -m "$1" 2>/dev/null)"; then
+  if ! info="$(go version -m "$binary" 2>/dev/null)"; then
     WHY="holds no Go build information (go version -m reads none), so it is a stub and no build of cmd/cipherd"
     return 1
   fi
-  if ! grep -Eq "^[[:space:]]+path[[:space:]]+$MODULE/cmd/cipherd[[:space:]]*\$" <<<"$info"; then
-    WHY="is a Go build of another command, not $MODULE/cmd/cipherd"
-    return 1
+  cmd_path="$(awk 'NR > 1 && $1 == "path" { print $2; exit }' <<<"$info")"
+  mod_path="$(awk 'NR > 1 && $1 == "mod" { print $2; exit }' <<<"$info")"
+  if [ -n "$expected_path" ]; then
+    if [ "$cmd_path" != "$expected_path" ]; then
+      WHY="is a Go build of ${cmd_path:-another command}, not $expected_path"
+      return 1
+    fi
+  else
+    case "$mod_path:$cmd_path" in
+      "github.com/sjawhar""/envoy:github.com/sjawhar""/envoy/cmd/cipherd" | \
+      "github.com/cybermonklabs""/legion:github.com/cybermonklabs""/legion/packages/envoy/cmd/cipherd") ;;
+      *)
+        WHY="has unsupported Go build metadata (mod ${mod_path:-none}, path ${cmd_path:-none}), not a supported cmd/cipherd module layout"
+        return 1
+        ;;
+    esac
   fi
   if grep -q 'vcs\.modified=true' <<<"$info"; then
     WHY="was built from a tree with changes (vcs.modified=true), so it is no build of the commit it names"
@@ -171,7 +223,7 @@ identity_of() {
 absolute() { printf '%s/%s\n' "$(cd -- "$(dirname -- "$1")" && pwd)" "$(basename -- "$1")"; }
 
 [[ "$CIPHER_COMMIT" =~ ^[0-9a-f]{40}$ ]] || refuse "CIPHER_COMMIT must be a full 40-character commit sha, not '$CIPHER_COMMIT'"
-identity_of "$CIPHER_BINARY" || refuse "CIPHER_BINARY $CIPHER_BINARY $WHY"
+identity_of "$CIPHER_BINARY" "$CANDIDATE_CMD_PATH" || refuse "CIPHER_BINARY $CIPHER_BINARY $WHY"
 [ "$RECORDED" = "$CIPHER_COMMIT" ] || refuse "CIPHER_BINARY records commit $RECORDED, not CIPHER_COMMIT $CIPHER_COMMIT"
 CANDIDATE_BINARY="$(absolute "$CIPHER_BINARY")"
 checkout="$(git -C "$REPO_ROOT" rev-parse HEAD)"
@@ -187,12 +239,16 @@ if [ "$NEEDS_BASELINE" = true ]; then
   done
   [[ "$CIPHER_BASELINE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || refuse "CIPHER_BASELINE_COMMIT must be a full 40-character commit sha, not '$CIPHER_BASELINE_COMMIT'"
   [ "$CIPHER_BASELINE_COMMIT" != "$CIPHER_COMMIT" ] || refuse "CIPHER_BASELINE_COMMIT is the candidate's commit $CIPHER_COMMIT, so every baseline row would compare the candidate with itself"
-  identity_of "$CIPHER_BASELINE_BINARY" || refuse "CIPHER_BASELINE_BINARY $CIPHER_BASELINE_BINARY $WHY"
+  BASELINE_CMD_PATH=""
+  if [ "$MODE" = tokens ]; then
+    git -C "$REPO_ROOT" cat-file -e "$CIPHER_BASELINE_COMMIT^{commit}" 2>/dev/null ||
+      refuse "this checkout's history has no commit $CIPHER_BASELINE_COMMIT, which the baseline's holder is built from; fetch it"
+    BASELINE_CMD_PATH="$(commit_cipherd_path "$CIPHER_BASELINE_COMMIT")" ||
+      refuse "could not derive cmd/cipherd package path from baseline commit $CIPHER_BASELINE_COMMIT"
+  fi
+  identity_of "$CIPHER_BASELINE_BINARY" "$BASELINE_CMD_PATH" || refuse "CIPHER_BASELINE_BINARY $CIPHER_BASELINE_BINARY $WHY"
   [ "$RECORDED" = "$CIPHER_BASELINE_COMMIT" ] || refuse "CIPHER_BASELINE_BINARY records commit $RECORDED, not CIPHER_BASELINE_COMMIT $CIPHER_BASELINE_COMMIT"
   BASELINE_BINARY="$(absolute "$CIPHER_BASELINE_BINARY")"
-  if [ "$MODE" = tokens ] && ! git -C "$REPO_ROOT" cat-file -e "$CIPHER_BASELINE_COMMIT^{commit}" 2>/dev/null; then
-    refuse "this checkout's history has no commit $CIPHER_BASELINE_COMMIT, which the baseline's holder is built from; fetch it"
-  fi
 fi
 echo "revocation-check: $MODE mode${CONTROL:+, control $CONTROL}: candidate $CIPHER_COMMIT ($CANDIDATE_BINARY)${BASELINE_BINARY:+, baseline $CIPHER_BASELINE_COMMIT ($BASELINE_BINARY)}" >&2
 
@@ -312,13 +368,40 @@ if [ "$MODE" = tokens ]; then
     -o "$BIN/candidate-holder" ./cmd/cipherd/testdata/released-scalar-client) ||
     stack_failed "the candidate's holder did not build from this checkout"
   mkdir "$SRC/baseline"
-  git -C "$REPO_ROOT" archive "$CIPHER_BASELINE_COMMIT" packages/envoy | tar -x -C "$SRC/baseline" ||
-    stack_failed "the baseline's source did not extract from $CIPHER_BASELINE_COMMIT"
+  baseline_paths=(packages/envoy)
+  baseline_metadata=$(git -C "$REPO_ROOT" ls-tree --name-only "$CIPHER_BASELINE_COMMIT" -- go.mod go.sum) ||
+    stack_failed "could not read the baseline's module metadata paths"
+  while IFS= read -r path; do
+    [ -z "$path" ] || baseline_paths+=("$path")
+  done <<<"$baseline_metadata"
+  git -C "$REPO_ROOT" archive "$CIPHER_BASELINE_COMMIT" "${baseline_paths[@]}" | tar -x -C "$SRC/baseline" ||
+    stack_failed "the baseline's source and module metadata did not extract from $CIPHER_BASELINE_COMMIT"
   baseline_module="$SRC/baseline/packages/envoy"
   [ ! -e "$baseline_module/cmd/released-scalar-client-probe" ] ||
     stack_failed "the baseline already has cmd/released-scalar-client-probe, where its holder is built"
   mkdir "$baseline_module/cmd/released-scalar-client-probe"
-  cp "$HOLDER_SOURCE" "$baseline_module/cmd/released-scalar-client-probe/main.go"
+  source_envoy="$(cd -- "$ENVOY_DIR" && pwd -P)" &&
+    source_root="$(cd -- "$REPO_ROOT" && pwd -P)" &&
+    source_mod="$(GOWORK=off go -C "$source_envoy" env GOMOD)" &&
+    [ -f "$source_mod" ] && [[ "$source_mod" == "$source_root/"* ]] &&
+    source_import="$(GOWORK=off go -C "$source_envoy" list -m -f '{{.Path}}')" &&
+    target_root="$(cd -- "$SRC/baseline" && pwd -P)" &&
+    target_envoy="$target_root/packages/envoy" &&
+    target_mod="$(GOWORK=off GOTOOLCHAIN=auto go -C "$target_envoy" env GOMOD)" &&
+    [ -f "$target_mod" ] && [[ "$target_mod" == "$target_root/"* ]] &&
+    target_import="$(GOWORK=off GOTOOLCHAIN=auto go -C "$target_envoy" list -m -f '{{.Path}}')" ||
+    stack_failed "Go could not read the holder's source and baseline module identities"
+  source_import+="${source_envoy#"${source_mod%/*}"}"
+  target_import+="${target_envoy#"${target_mod%/*}"}"
+  if [ "$source_import" = "$target_import" ]; then
+    cp "$HOLDER_SOURCE" "$baseline_module/cmd/released-scalar-client-probe/main.go"
+  else
+    # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/target-go.sh
+    . "$REPO_ROOT/scripts/e2e/lib/target-go.sh"
+    target_go_dir=$BIN
+    target_go_rewrite "$source_import" "$target_import" "$HOLDER_SOURCE" "$baseline_module/cmd/released-scalar-client-probe/main.go" ||
+      stack_failed "the baseline holder's imports could not be materialized"
+  fi
   (cd "$baseline_module" && GOWORK=off GOTOOLCHAIN=auto go build -trimpath \
     -ldflags "-X main.releaseCommit=$CIPHER_BASELINE_COMMIT -X main.releaseVersion=baseline" \
     -o "$BIN/baseline-holder" ./cmd/released-scalar-client-probe) ||

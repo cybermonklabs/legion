@@ -1,7 +1,9 @@
 # lib/two-tree-seed.go.txt
 
 The source of the program that seeds the late-completion fixture in the store of an older release.
-`two_tree_build` (in [the build helper](two-tree-completion.md)) copies three templates, each unchanged, into its archived tree under `packages/daemon/cmd/two-tree-seed/`: this base template as `main.go`, the native adapter selected for the release commit as `native.go`, and the engine form selected for its contract as `engine.go`.
+`two_tree_build` (in [the build helper](two-tree-completion.md)) materializes three templates into its archived tree under `packages/daemon/cmd/two-tree-seed/`: this base template as `main.go`, the native adapter selected for the release commit as `native.go`, and the engine form selected for its contract as `engine.go`.
+The selected tree's Go metadata determines the import prefix.
+Only parsed import literals change, before the materialized source is hashed; canonical templates, other strings and comments remain unchanged.
 It builds them with that release's own Go module, so the fixture uses the release's own store, record, workflow and pause APIs, never H's migrations or claim-row reader.
 Every template uses a `.txt` suffix so that H's own module build does not compile them.
 `two_tree_build` reads the release commit's daemon API contract number with `scripts/daemon-contract.sh` before it prepares the seed, and a commit with no such number fails the run there.
@@ -30,6 +32,7 @@ The seed writes no claim and no boot token: the daemon launches each pane and mi
 Before the first daemon starts, the seed creates the real initial project pause through its release's `Store.Pause` and `pause.StopRow`.
 The selected daemon loads that pause, probes its own plugins and resumes through its own operator HTTP route after the declared launch plugins are selected.
 
-In `build.json` the build records each template's path beside the SHA-256 of its unchanged copy in `seedSources`, the hash of the three copies concatenated as `seed-source`, and the built binary's hash as `seed-binary`.
+In `build.json`, each `seedSources` entry records its canonical template path, materialized file path and the materialized file's SHA-256.
+The build also records the hash of the three materialized files concatenated as `seed-source`, and the built binary's hash as `seed-binary`.
 A release whose module cannot build the program fails the run with `release-owned-seed-prerequisite`, naming the ref, and the compiler output is above that line.
 The row stays unproven; the driver has no H-schema fallback.

@@ -157,7 +157,7 @@ func validationPaths(ctx context.Context, m object, root string) ([]ReadPath, er
 		}
 		if args, _ := in.get("generate").([]any); len(args) != 0 {
 			program, _ := args[0].(string)
-			pin := generatorPins[program]
+			pin := generatorPinFor(root, program)
 			if pin.path != "" {
 				paths = append(paths, ReadPath{pin.path, "generator tool pin"})
 			}
@@ -188,34 +188,43 @@ func validationPaths(ctx context.Context, m object, root string) ([]ReadPath, er
 		if !ok || !relative(test.get("module")) || !relative(test.get("package")) {
 			return nil, errors.New("bad Go test path")
 		}
-		module := filepath.Clean(test.text("module"))
-		paths = append(paths, ReadPath{module, goModuleDirectory},
-			ReadPath{filepath.Join(module, "go.mod"), "Go module file"},
-			ReadPath{filepath.Join(module, test.text("package")), "Go package directory"})
-		if RegularFile(filepath.Join(root, module, "go.mod")) {
-			workspace, err := Workspace(ctx, root, module)
+		directory := filepath.Clean(test.text("module"))
+		owner, ownerErr := ModuleDirectory(root, directory)
+		if ownerErr != nil {
+			owner = directory
+		}
+		paths = append(paths, ReadPath{directory, goModuleDirectory},
+			ReadPath{filepath.Join(owner, "go.mod"), "Go module file"},
+			ReadPath{filepath.Join(directory, test.text("package")), "Go package directory"})
+		if ownerErr != nil {
+			continue
+		}
+		workspace, err := Workspace(ctx, root, directory)
+		if err != nil {
+			return nil, err
+		}
+		for _, local := range workspace.Directories[1:] {
+			if local == "." {
+				paths = append(paths, ReadPath{"go.mod", "Go module file"}, ReadPath{"go.sum", "Go module file"})
+			} else {
+				paths = append(paths, ReadPath{local, "Go workspace module"})
+			}
+		}
+		for _, local := range workspace.Directories {
+			pin := filepath.Join(local, "go.mod")
+			read, err := workspace.Resolve(pin)
 			if err != nil {
 				return nil, err
 			}
-			for _, local := range workspace.Directories[1:] {
-				paths = append(paths, ReadPath{local, "Go workspace module"})
+			if read != pin {
+				paths = append(paths, ReadPath{read, "Go module file"})
 			}
-			for _, local := range workspace.Directories {
-				pin := filepath.Join(local, "go.mod")
-				read, err := workspace.Resolve(pin)
-				if err != nil {
-					return nil, err
-				}
-				if read != pin {
-					paths = append(paths, ReadPath{read, "Go module file"})
-				}
-			}
-			for _, input := range workspace.Inputs {
-				paths = append(paths, ReadPath{input, "Go replacement path"})
-			}
-			for _, missing := range workspace.Missing {
-				paths = append(paths, ReadPath{missing, "Go replacement target"})
-			}
+		}
+		for _, input := range workspace.Inputs {
+			paths = append(paths, ReadPath{input, "Go replacement path"})
+		}
+		for _, missing := range workspace.Missing {
+			paths = append(paths, ReadPath{missing, "Go replacement target"})
 		}
 	}
 	return paths, nil

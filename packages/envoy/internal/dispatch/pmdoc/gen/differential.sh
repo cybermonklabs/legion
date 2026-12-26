@@ -92,7 +92,13 @@ build() {
   if [ -n "$2" ]; then
     local root=$out/$1-tree
     rm -rf "$root" && mkdir -p "$root"
-    git -C "$repo" archive "$2" packages/envoy | tar -x -C "$root"
+    local metadata
+    local -a archive_paths=(packages/envoy)
+    metadata=$(git -C "$repo" ls-tree --name-only "$2" -- go.mod go.sum)
+    while IFS= read -r path; do
+      [ -z "$path" ] || archive_paths+=("$path")
+    done <<< "$metadata"
+    git -C "$repo" archive "$2" "${archive_paths[@]}" | tar -x -C "$root"
     tree=$root/packages/envoy/internal/dispatch/pmdoc
     cp "$pmdoc/differential_test.go" "$tree/"
     if [ "${3:-}" = drop-judgment ]; then rm -f "$tree/differential_gate_test.go"; fi

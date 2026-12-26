@@ -276,6 +276,76 @@ BASH
   printf 'PASS: %s: replay-prepare metadata\n' "$1"
 )
 
+case_nats_module() (
+  local layout=$1 repo=$work/nats-$1 real_go
+  real_go=$(command -v go)
+  mkdir -p "$repo/packages/envoy/cmd" "$repo/packages/envoy/internal/testnats/cmd/fixturebuckets" \
+    "$repo/packages/envoy/loadtest" "$repo/packages/envoy/internal/dispatch/store/migrations" "$repo/natssrc" "$repo/pgbin"
+  export GOWORK=off GOTOOLCHAIN=local GOENV=off GOPROXY=off GOSUMDB=off GOFLAGS='-mod=readonly -buildvcs=false' CGO_ENABLED=0
+  export LOADTEST_SRC=$repo LOADTEST_DISPATCH_SRC=$repo LOADTEST_ROOT=$repo/stack LOADTEST_PG_BINDIR=$repo/pgbin
+  unset LOADTEST_DISPATCH_COMMIT
+  unset LOADTEST_DISPATCH_ENV LOADTEST_PG_DIRECT LOADTEST_ENVOY_RTT LOADTEST_SERVER_CPUS LOADTEST_DIE_FILE
+  unset LOADTEST_PG_PORT LOADTEST_PROXY_PORT LOADTEST_PROXY_STATS_PORT LOADTEST_NATS_PORT LOADTEST_NATS_MONITOR_PORT
+  unset LOADTEST_LISTENER_PORT LOADTEST_DISPATCH_PORT LOADTEST_PPROF_PORT LOADTEST_METRICS_PORT LOADTEST_ENVOY_PROXY_PORT
+  export LOADTEST_PORT_RANGE_FILE=$repo/ephemeral-ports
+  printf '32768 60999\n' >"$LOADTEST_PORT_RANGE_FILE"
+  case $layout in
+    nested)
+      cat >"$repo/packages/envoy/go.mod" <<'EOF'
+module github.com/sjawhar/envoy
+
+go 1.21
+
+require (
+	github.com/nats-io/nats-server/v2 v2.15.4
+)
+
+replace github.com/nats-io/nats-server/v2 => ../../natssrc
+EOF
+      ;;
+    root)
+      cat >"$repo/go.mod" <<'EOF'
+module github.com/cybermonklabs/legion
+
+go 1.21
+
+require github.com/nats-io/nats-server/v2 v2.15.4
+
+replace github.com/nats-io/nats-server/v2 => ./natssrc
+EOF
+      ;;
+    *) fail "unknown NATS fixture layout: $layout" ;;
+  esac
+  printf 'module github.com/nats-io/nats-server/v2\n\ngo 1.21\n' >"$repo/natssrc/go.mod"
+  cat >"$repo/natssrc/main.go" <<'EOF'
+package main
+
+func main() { println("fixture nats-server v2.15.4") }
+EOF
+  local package
+  for package in cmd/dispatch cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
+    mkdir -p "$repo/packages/envoy/$package"
+    printf 'package main\n\nfunc main() {}\n' >"$repo/packages/envoy/$package/main.go"
+  done
+  printf 'package main\n\nvar subcommands = []string{}\n' >"$repo/packages/envoy/cmd/dispatch/subcommands.go"
+  : >"$repo/packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql"
+  printf '#!/usr/bin/env bash\nprintf "postgres (PostgreSQL) 18.6\\n"\n' >"$repo/pgbin/postgres"
+  chmod +x "$repo/pgbin/postgres"
+  source "$here/stack.sh"
+  check_pg_bindir() { :; }
+  build_commit() { printf 'fixture\n'; }
+  build_dirty() { printf 'true\n'; }
+  mkdir -p "$PGDATA"
+  printf '18\n' >"$PGDATA/PG_VERSION"
+  local module_file checksum
+  module_file=$(GOWORK=off "$real_go" -C "$ENVOY_SRC" env GOMOD)
+  checksum=$(sha256sum <"$module_file")
+  cmd_setup
+  [[ $("$BIN/nats-server" --version 2>&1) == 'fixture nats-server v2.15.4' ]] ||
+    fail "$layout setup did not build the NATS version its module selects"
+  [[ $(sha256sum <"$module_file") == "$checksum" ]] || fail "$layout setup changed module metadata"
+)
+
 run_case() {
   local name=$1 output=$work/output status
   shift
@@ -295,10 +365,10 @@ run_case() {
 
 failed=0
 case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers) ;;
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | nats-module) ;;
   *) fail "unknown case: $1" ;;
 esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers; do
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers nats-module; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)
@@ -308,6 +378,11 @@ for name in migrate-step historical record-without-key no-metadata migrate-fails
     record-readers)
       for fixture in build-record-before-migrate-step build-record-migrate-step; do
         run_case "record-readers/$fixture" case_record_readers "$fixture"
+      done
+      ;;
+    nats-module)
+      for layout in nested root; do
+        run_case "nats-module/$layout" case_nats_module "$layout"
       done
       ;;
     *) run_case "$name" "case_${name//-/_}" ;;

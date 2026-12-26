@@ -126,8 +126,12 @@ set -euo pipefail
 printf '%s GOTOOLCHAIN=%s\n' "$*" "${GOTOOLCHAIN-}" >>"$FAKE_CALLS/go"
 case "$1 ${3:-}" in
   '-C list')
-    [[ $# == 6 && $4 == -find && $5 == -json=Dir,ImportPath && $6 == . ]]
-    jq -cn --arg dir "$(realpath "$2")" '{Dir:$dir, ImportPath:"example.test/mod"}' ;;
+    if [[ $# == 5 && $4 == -m && $5 == -json ]]; then
+      jq -cn --arg dir "$(realpath "$2")" '{Dir:$dir, Path:"example.test/mod"}'
+    else
+      [[ $# == 6 && $4 == -find && $5 == -json=Dir,ImportPath && $6 == . ]]
+      jq -cn --arg dir "$(realpath "$2")" '{Dir:$dir, ImportPath:"example.test/mod"}'
+    fi ;;
   '-C mod')
     [[ $# == 5 && $4 == edit && $5 == -json ]]
     jq -cn '{Module: {Path: "example.test/mod"}}' ;;

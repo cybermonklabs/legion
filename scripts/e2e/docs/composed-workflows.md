@@ -62,6 +62,8 @@ The handler fixture producer separately exercises the manifests at 16, at 17 and
 `producer-manifest.json` records production and harness revisions, the command, and the shared test harness's path and hash (`harness_file`, `harness_file_sha256`).
 It records these for both reader and capture runs.
 It also records the previous readers with their overlay's path, hash and build command.
+Copied Go harnesses use each selected archive's module-derived import prefix, without changing other source bytes or the chosen historical API form.
+`<role>-materialized-overlays.sha256` and `candidate-materialized-overlay.sha256` identify the installed copies separately from the canonical overlay inputs.
 The evidence holds sanitized HTTP envelopes, version blocks, CLI output, actual process logs and each case's completion record.
 Pinned captures include consistent-snapshot daemon and Dispatch database dumps and their SHA-256 records as full runtime evidence.
 Those dumps stay outside the repository.

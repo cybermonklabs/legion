@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Build selected releases, load-test stacks and comparison probes from their owning Go module
+  in both nested-module and repository-root layouts. Copied probes adapt only parsed in-tree
+  import paths; selected source, dependency checks and baseline binary identity remain checked.
+custom:
+  Issue: INFRA-7486

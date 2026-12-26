@@ -50,8 +50,9 @@ git -C "$root" archive "$base" go.work go.work.sum packages/daemon packages/envo
   fail 'could not extract the base Go workspace'
 
 build() {
-  local arm=$1 tree=$2
-  (cd -- "$tree/packages/daemon" && GOWORK="$tree/go.work" GOFLAGS= timeout 600 go build -buildvcs=false \
+  local arm=$1 tree=$2 workspace=off
+  [ ! -f "$tree/go.work" ] || workspace=$tree/go.work
+  (cd -- "$tree/packages/daemon" && GOWORK="$workspace" GOFLAGS= timeout 600 go build -buildvcs=false \
     -o "$work/bin/legion-$arm" ./cmd/legion) >"$work/build-$arm.log" 2>&1 ||
     fail "could not build $arm legion; see $work/build-$arm.log"
   sha256sum "$work/bin/legion-$arm" "$tree"/packages/daemon/internal/claudebridge/*.go >>"$work/build-inputs.txt"

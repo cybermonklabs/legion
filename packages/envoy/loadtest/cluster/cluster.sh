@@ -1741,9 +1741,14 @@ prebuilt_valid() {
 }
 
 build_at_commit() {
-  local commit=$1 pkg=$2 out=$3 source=${4:-} src rc=0
+  local commit=$1 pkg=$2 out=$3 source=${4:-} src rc=0 module_files path
+  local archive_paths=(packages/envoy)
+  module_files=$(git -C "$REPO_DIR" ls-tree --name-only "$commit" -- go.mod go.sum) || return 1
+  while IFS= read -r path; do
+    [ -z "$path" ] || archive_paths+=("$path")
+  done <<<"$module_files"
   src=$(mktemp -d "${out%/*}/.build-src.XXXXXX") || return 1
-  { git -C "$REPO_DIR" archive "$commit" packages/envoy | tar -C "$src" -xf - &&
+  { git -C "$REPO_DIR" archive "$commit" "${archive_paths[@]}" | tar -C "$src" -xf - &&
     { [ -z "$source" ] || stored_order_overlay "$src" "$commit" "$source"; } &&
     (cd -- "$src/packages/envoy" && CGO_ENABLED=0 GOWORK=off go build -buildvcs=false -o "$out" "$pkg"); } || rc=$?
   rm -rf -- "$src"

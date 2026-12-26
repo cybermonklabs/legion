@@ -104,6 +104,36 @@ func TestMissingDirectoryNamesDir(t *testing.T) {
 	f.refused("dir", "does not exist")
 }
 
+func TestRootDiscoveryFromNestedPackage(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		markers map[string]string
+		want    bool
+	}{
+		{"root module", map[string]string{"go.mod": "module example.com/root\ngo 1.23\n", "tools/models/README.md": ""}, true},
+		{"legacy workspace", map[string]string{"tools/go.mod": "module example.com/tools\ngo 1.23\n", "go.work": "go 1.23\nuse ./tools\n"}, true},
+		{"unrelated module", map[string]string{"go.mod": "module example.com/unrelated\ngo 1.23\n"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			for name, text := range tc.markers {
+				f.write(name, text)
+			}
+			f.write("packages/example/check/check_test.go", "package check\n")
+			got, err := Root(filepath.Join(f.root, "packages/example/check"))
+			if !tc.want {
+				if err == nil {
+					t.Fatalf("unrelated Go module discovered as repository root %q", got)
+				}
+				return
+			}
+			if err != nil || got != f.root {
+				t.Fatalf("Root = %q, %v; want %q", got, err, f.root)
+			}
+		})
+	}
+}
+
 func (f *fixture) add(m fields)             { f.data["models"] = append(f.data["models"].([]fields), m) }
 func depth(m fields, name string) fields    { return m["depths"].(fields)[name].(fields) }
 func (f *fixture) depth(name string) fields { return depth(f.model, name) }

@@ -229,7 +229,13 @@ def _pinned_go_module_proxy_impl(rctx):
         kind = rctx.read(state).strip()
         if kind not in ("base", "none", "unset"):
             fail("pinned_go_module_proxy: unexpected comparison state %r" % kind)
-        srcs = [state.dirname.get_child("files").get_child(rctx.attr.base_module).get_child(name) for name in ("go.mod", "go.sum")] if kind == "base" else []
+        srcs = []
+        if kind == "base":
+            files = state.dirname.get_child("files")
+            module = files.get_child(rctx.attr.base_module)
+            if not module.get_child("go.mod").exists:
+                module = files
+            srcs = [module.get_child(name) for name in ("go.mod", "go.sum")]
     else:
         if rctx.attr.base_module or sorted([src.name.split("/")[-1] for src in rctx.attr.srcs]) != ["go.mod", "go.sum"]:
             fail("pinned_go_module_proxy: srcs must be one go.mod and its go.sum")
@@ -274,7 +280,7 @@ pinned_go_module_proxy = repository_rule(
     attrs = {
         "srcs": attr.label_list(allow_files = True, doc = "The source labels of one go.mod and its go.sum."),
         "base_state": attr.label(allow_single_file = True, doc = "State file of a change_base repository, instead of srcs."),
-        "base_module": attr.string(doc = "Module directory below the change_base repository's files/; omitted where using srcs."),
+        "base_module": attr.string(doc = "Module directory below the change_base repository's files/; uses that tree's root metadata when the directory has no go.mod. Omitted where using srcs."),
         "_archiver": attr.label(default = "//bazel:change-base-archive.sh", allow_single_file = True),
         "_downloader": attr.label(default = "//bazel/go:module-proxy.sh", allow_single_file = True),
         "_pinned": attr.label(default = "//bazel/tools:go-module-pinned.sh", allow_single_file = True),

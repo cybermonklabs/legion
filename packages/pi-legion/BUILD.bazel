@@ -195,10 +195,12 @@ _PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + _SCENARIO
     "scripts/skill-scenarios/served-checkout.ts",
     "scripts/skill-scenarios/served-parsers.ts",
     "scripts/skill-scenarios/test-limit.ts",
+    "//:go_work",
     "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
     "//packages/envoy-client:srcs",
     "//packages/test-fixtures:srcs",
+    "//scripts/e2e/lib:target-go.go.txt",
 ]
 
 served_parsers(
@@ -216,7 +218,6 @@ served_parsers(
 repository_parsers(
     name = "repository_parsers",
     srcs = _PARSER_SRCS + [
-        "//:go_work",
         "//packages/envoy:pi_legion_parser_go_srcs",
     ],
 )
@@ -302,7 +303,7 @@ bun_test(
     bun_args = ["--update-timings"],
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test.tsv",
     check = "scripts/dispatch-stack-rows-check.py",
-    data = _GO_DATA + _ROW_PROGRAMS.values() + _RIG_CAP.data,
+    data = _GO_DATA + _ROW_PROGRAMS.values() + _RIG_CAP.data + ["//bazel/tools:bun-checkout.sh"],
     deadline = 300,
     env = dict(
         _ROW_PROGRAMS_ENV,
@@ -321,7 +322,7 @@ bun_test(
         "go-case-cap",
         "x86_64",
     ],
-    tools = _GO_TOOLS,
+    tools = _GO_TOOLS + ["tar"],
 )
 
 bun_test(

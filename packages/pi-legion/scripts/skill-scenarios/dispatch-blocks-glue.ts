@@ -1,5 +1,22 @@
-import { readdirSync, readFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
 import path from "node:path";
+import { goOutputSync } from "@legion/test-fixtures/go-command";
+import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import {
+  BUILD_ENVIRONMENT,
+  environmentOf,
+  envoyImportPrefix,
+  PROGRAM_ENVIRONMENT,
+  templateEnvoyImportPrefix,
+} from "./dispatch-blocks-environment";
 import {
   type ParserDeclarations,
   type ParserDocsGlue,
@@ -7,6 +24,7 @@ import {
   parserDocsGlue,
   parserGlue,
 } from "./scored-runs-contracts";
+import { PARSER_BUILD } from "./test-limit";
 
 const SOURCES = [
   ["cmd/dispatch-blocks/main.go", "dispatch-blocks.go"],
@@ -719,12 +737,16 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
   };
 }
 
-export function parserOverlay(module: string, forms: ParserBuildForms): Record<string, string> {
+export function parserOverlay(
+  module: string,
+  forms: ParserBuildForms,
+  directory: string
+): Record<string, string> {
   const placed = (at: string, source: string): [string, string] => [
     path.join(module, at),
     path.join(import.meta.dir, source),
   ];
-  return Object.fromEntries([
+  const sources = Object.fromEntries([
     ...SOURCES.map(([at, source]) => placed(at, source)),
     placed(HANDLER_ERROR_GLUE.placed, HANDLER_ERROR_GLUE.forms[forms.glue].source),
     placed(DOCS_GLUE_PLACED, DOCS_GLUE_SOURCES[forms.docsGlue].source),
@@ -744,15 +766,64 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
   ]);
+  const templates = path.resolve(import.meta.dir, "../../../envoy");
+  if (existsSync(templates) && realpathSync(module) === realpathSync(templates)) return sources;
+  const from = templateEnvoyImportPrefix(path.resolve(import.meta.dir, "../../../.."));
+  const to = envoyImportPrefix(module);
+  if (from === to) return sources;
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const tool = path.join(directory, "target-go");
+  if (!existsSync(tool)) {
+    const main = path.join(directory, "target-go-main.go");
+    copyFileSync(IMPORT_REWRITER, main);
+    goOutputSync(["build", "-trimpath", "-buildvcs=false", "-o", tool, main], {
+      cwd: directory,
+      env: {
+        ...environmentOf(BUILD_ENVIRONMENT),
+        GOWORK: "off",
+        GOFLAGS: "",
+        CGO_ENABLED: "0",
+      },
+      quiet: true,
+    });
+  }
+  const materialized = mkdtempSync(path.join(directory, "materialized-"));
+  const pairs: string[] = [];
+  const replacements = Object.fromEntries(
+    Object.entries(sources).map(([at, source]) => {
+      const output = path.join(materialized, path.basename(source));
+      pairs.push(source, output);
+      return [at, output];
+    })
+  );
+  const rewritten = spawnWithin(
+    { ...PARSER_BUILD, part: "materializing selected parser imports" },
+    [tool, "rewrite", from, to, ...pairs],
+    { cwd: directory, env: environmentOf(PROGRAM_ENVIRONMENT) }
+  );
+  if (rewritten.exitCode !== 0) {
+    throw new Error(
+      `parser import materialization from ${from} to ${to} exited ${rewritten.exitCode}: ${rewritten.stderr.toString()}`
+    );
+  }
+  return replacements;
 }
 
+export const IMPORT_REWRITER = path.resolve(
+  import.meta.dir,
+  "../../../../scripts/e2e/lib/target-go.go.txt"
+);
+
 export const SOURCE_FILES = [
-  ...SOURCES.map(([, source]) => source),
-  ...Object.values(DOCS_GLUE_SOURCES).map(({ source }) => source),
-  ...Object.values(ROLE_NAME_GLUE_SOURCES),
-  ...Object.values(UPLOAD_PRECONDITION_GLUE_SOURCES),
-  ...CHOSEN_GLUES.flatMap((glue) => Object.values(glue.forms).map(({ source }) => source)),
-].map((source) => path.join(import.meta.dir, source));
+  ...[
+    ...SOURCES.map(([, source]) => source),
+    ...Object.values(DOCS_GLUE_SOURCES).map(({ source }) => source),
+    ...Object.values(ROLE_NAME_GLUE_SOURCES),
+    ...Object.values(UPLOAD_PRECONDITION_GLUE_SOURCES),
+    ...CHOSEN_GLUES.flatMap((glue) => Object.values(glue.forms).map(({ source }) => source)),
+  ].map((source) => path.join(import.meta.dir, source)),
+  IMPORT_REWRITER,
+];
 
 function apiPackage(module: string): string {
   return path.join(module, "internal", "dispatch", "api");

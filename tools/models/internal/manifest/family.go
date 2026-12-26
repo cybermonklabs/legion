@@ -70,7 +70,7 @@ func (v validator) family(in object, kind, field string, names set) error {
 		return nil
 	}
 	if GeneratorIsTool(v.root, program) {
-		v.recordPath(filepath.Join(v.root, generatorPins[program].path))
+		v.recordPath(filepath.Join(v.root, generatorPinFor(v.root, program).path))
 		return nil
 	}
 	if _, err := v.path(program, field+".generate[0]", "", "file"); err == nil {
@@ -89,6 +89,14 @@ var generatorPins = map[string]generatorPin{
 	"go":  {"tools/go.mod", regexp.MustCompile(`(?m)^go[ \t]+[0-9]+\.[0-9]+(?:\.[0-9]+)?[ \t]*$`)},
 }
 
+func generatorPinFor(root, program string) generatorPin {
+	pin := generatorPins[program]
+	if program == "go" && !RegularFile(filepath.Join(root, pin.path)) && RegularFile(filepath.Join(root, "go.mod")) {
+		pin.path = "go.mod"
+	}
+	return pin
+}
+
 func (p generatorPin) valid(root string) bool {
 	data, err := ReadSource(filepath.Join(root, p.path))
 	return err == nil && p.pattern.Match(data)
@@ -105,7 +113,7 @@ func GeneratorIsTool(root, program string) bool {
 	if program == "quint" {
 		return quintGeneratorPinned()
 	}
-	pin := generatorPins[program]
+	pin := generatorPinFor(root, program)
 	return pin.path != "" && pin.valid(root)
 }
 

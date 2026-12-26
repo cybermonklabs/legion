@@ -51,3 +51,16 @@ func TestRunnerRefusesAModuleUnderALinkedParent(t *testing.T) {
 		})
 	}
 }
+
+func TestRootModuleRunnerRefusesLinkedWorkingDirectory(t *testing.T) {
+	s, m := rootModuleFixture(t)
+	if err := os.Symlink("packages", filepath.Join(s.Root, "pk")); err != nil {
+		t.Fatal(err)
+	}
+	m.GoTests[0].Module = "pk/example"
+	var tree string
+	row, err := s.checkGo(t.Context(), m, m.GoTests[0], "", manifest.Depth{}, false, &tree)
+	if err != nil || row.Verdict.Status != verdict.NoResult || !strings.Contains(row.Verdict.Detail, "under the symbolic link pk") || tree != "" {
+		t.Fatalf("root-module working directory below a link: %+v (%v), tree %q; want NORESULT without a scratch tree", row.Verdict, err, tree)
+	}
+}

@@ -1,6 +1,8 @@
 package testexec
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -10,6 +12,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -17,9 +20,13 @@ import (
 )
 
 func Unguarded(root string) ([]string, error) {
-	module, err := modulePath(filepath.Join(root, "go.mod"))
+	root, err := filepath.Abs(root)
 	if err != nil {
-		return nil, fmt.Errorf("read no module at %s: %w", root, err)
+		return nil, err
+	}
+	moduleRoot, module, err := owningModule(root)
+	if err != nil {
+		return nil, fmt.Errorf("read the module owning %s: %w", root, err)
 	}
 	dirs, tests := map[string][]string{}, 0
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -55,7 +62,7 @@ func Unguarded(root string) ([]string, error) {
 	}
 	var offences []string
 	for dir, paths := range dirs {
-		relative, err := filepath.Rel(root, dir)
+		relative, err := filepath.Rel(moduleRoot, dir)
 		if err != nil {
 			return nil, err
 		}
@@ -63,7 +70,9 @@ func Unguarded(root string) ([]string, error) {
 		if relative != "." {
 			importPath += "/" + filepath.ToSlash(relative)
 		}
-		found, err := unguardedInPackage(root, importPath == writerPackage, paths)
+		writer := importPath == "github.com/sjawhar/envoy/programfile" ||
+			importPath == "github.com/cybermonklabs/legion/packages/envoy/programfile"
+		found, err := unguardedInPackage(root, writer, paths)
 		if err != nil {
 			return nil, err
 		}
@@ -73,26 +82,39 @@ func Unguarded(root string) ([]string, error) {
 	return offences, nil
 }
 
-const writerPackage = "github.com/sjawhar/envoy/programfile"
-
-func modulePath(path string) (string, error) {
-	body, err := os.ReadFile(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return "", fmt.Errorf("it holds no go.mod, so it is not the root of the module whose writes the check reads: %w", err)
-	case err != nil:
-		return "", fmt.Errorf("its go.mod could not be read: %w", err)
-	}
-	for line := range strings.Lines(string(body)) {
-		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "module"); ok && rest != "" && (rest[0] == ' ' || rest[0] == '\t') {
-			spelled, _, _ := strings.Cut(rest, "//")
-			if module, err := strconv.Unquote(strings.TrimSpace(spelled)); err == nil {
-				return module, nil
-			}
-			return strings.TrimSpace(spelled), nil
+func owningModule(root string) (string, string, error) {
+	for directory := root; ; directory = filepath.Dir(directory) {
+		path := filepath.Join(directory, "go.mod")
+		if _, err := os.Stat(path); err == nil {
+			module, err := modulePath(path)
+			return directory, module, err
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", "", err
+		}
+		if parent := filepath.Dir(directory); parent == directory {
+			return "", "", fmt.Errorf("no go.mod at or above %s", root)
 		}
 	}
-	return "", fmt.Errorf("its go.mod declares no module (it has no module line), so it is not the root of a module whose writes the check reads: %s", path)
+}
+
+func modulePath(path string) (string, error) {
+	command := exec.Command("go", "mod", "edit", "-json", path)
+	command.Dir = filepath.Dir(path)
+	command.Env = append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local")
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	output, err := command.Output()
+	if err != nil {
+		return "", fmt.Errorf("read %s with go mod edit -json: %v: %s", path, err, stderr.String())
+	}
+	var metadata struct{ Module struct{ Path string } }
+	if err := json.Unmarshal(output, &metadata); err != nil {
+		return "", fmt.Errorf("read %s with go mod edit -json: %w", path, err)
+	}
+	if metadata.Module.Path == "" {
+		return "", fmt.Errorf("%s declares no module", path)
+	}
+	return metadata.Module.Path, nil
 }
 
 func unguardedInPackage(root string, writer bool, paths []string) ([]string, error) {

@@ -147,11 +147,14 @@ if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_du
 unset OMP_SESSION_SQL_DSN_FILE OMP_SESSION_SQL_DSN OMP_SESSION_STORAGE
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/target-go.sh
+. "$root/scripts/e2e/lib/target-go.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN 'this run creates and drops its own databases' ||
   refuse_input "$db_host"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/composed-workflows-builds.XXXXXXXX")
+target_go_dir=$scratch/target-go
 trap 'rm -rf -- "$scratch"' EXIT
 if [[ -z "$evidence" ]]; then evidence=$(mktemp -d "${TMPDIR:-/tmp}/composed-workflows-evidence.XXXXXXXX"); fi
 mkdir -p "$evidence"
@@ -160,11 +163,22 @@ evidence=$(cd "$evidence" && pwd -P)
   refuse_input "evidence directory already holds a run: $evidence"
 export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
+install_holds_overlay() {
+  local checkout=$1 file
+  shift
+  local -a sources=()
+  for file in "$@"; do
+    sources+=("$root/$file" "$checkout/$file")
+  done
+  target_go_materialize "$checkout" "${sources[@]}"
+}
+
 build_holds_driver() {
-  local checkout=$1 revision=$2 output=$3 tags=${4:-e2e} race=()
+  local checkout=$1 revision=$2 output=$3 tags=${4:-e2e} race=() daemon_package
   [[ "${LEGION_E2E_RACE:-}" != 1 ]] || race=(-race)
+  daemon_package=$(go -C "$checkout/packages/daemon" list -f '{{.ImportPath}}' ./internal/daemon) || return 1
   go -C "$checkout/packages/daemon" test -c -tags "$tags" "${race[@]}" \
-    -ldflags "-X github.com/sjawhar/legion/daemon/internal/daemon.obsoleteHoldsLoadedRevision=$revision" \
+    -ldflags "-X $daemon_package.obsoleteHoldsLoadedRevision=$revision" \
     -o "$output" ./internal/daemon
 }
 
@@ -339,29 +353,35 @@ if [[ -n "$holds_case" ]]; then
     fi
     sha256sum "$tarball" >"$evidence/$role-archive.sha256"
     tar -xf "$tarball" -C "$archive"
+    role_overlays=()
     if [[ "$role" == preplan ]]; then
-      cp "$root/$preplan_harness" "$archive/$preplan_harness"
+      role_overlays=("$preplan_harness")
+      install_holds_overlay "$archive" "${role_overlays[@]}"
       build_holds_driver "$archive" "$revision" "$scratch/$role/daemon.test" e2e,composed_v87_preplan_writer
     elif [[ "$role" == historical || "$role" == predecessor ]]; then
-      cp "$root/$holds_harness" "$archive/$holds_harness"
-      cp "$root/$shared_harness" "$archive/$shared_harness"
+      role_overlays=("$holds_harness" "$shared_harness")
+      install_holds_overlay "$archive" "${role_overlays[@]}"
       if [[ "$role" == historical ]]; then
-        cp "$root/$review_harness" "$archive/$review_harness"
+        install_holds_overlay "$archive" "$review_harness"
+        role_overlays+=("$review_harness")
         (cd "$archive" && bun install --frozen-lockfile --ignore-scripts)
         build_holds_driver "$archive" "$revision" "$scratch/$role/daemon.test" e2e,composed_review_hold_writer
       else
         build_holds_driver "$archive" "$revision" "$scratch/$role/daemon.test"
       fi
     else
-      cp "$root/$plan_harness" "$archive/$plan_harness"
+      role_overlays=("$plan_harness")
+      install_holds_overlay "$archive" "${role_overlays[@]}"
       tags=e2e,composed_v87_plan_writer
       if [[ "$role" == unattested ]]; then
-        cp "$root/$seal_harness" "$archive/$seal_harness"
+        install_holds_overlay "$archive" "$seal_harness"
+        role_overlays+=("$seal_harness")
         tags+=,composed_v87_seal_writer
         (cd "$archive" && bun install --frozen-lockfile --ignore-scripts)
       fi
       build_holds_driver "$archive" "$revision" "$scratch/$role/daemon.test" "$tags"
     fi
+    (cd "$archive" && sha256sum -- "${role_overlays[@]}") >"$evidence/$role-materialized-overlays.sha256"
     go -C "$archive/packages/envoy" build -o "$scratch/$role/bin/dispatch" ./cmd/dispatch
     sha256sum "$scratch/$role/daemon.test" "$scratch/$role/bin/dispatch" >"$evidence/$role-executables.sha256"
   done
@@ -383,7 +403,10 @@ if [[ -n "$holds_case" ]]; then
   tar -xf "$tarball" -C "$candidate"
   (cd "$candidate" && bun install --frozen-lockfile --ignore-scripts) >"$evidence/candidate-bun-install.log" 2>&1 ||
     refuse_input "bun install in the candidate tree failed; see $evidence/candidate-bun-install.log"
-  if [[ -n "$capture_early" ]]; then cp "$root/$chain_harness" "$candidate/$chain_harness"; fi
+  if [[ -n "$capture_early" ]]; then
+    install_holds_overlay "$candidate" "$chain_harness"
+    sha256sum "$candidate/$chain_harness" >"$evidence/candidate-materialized-overlay.sha256"
+  fi
   if [[ -z "$capture_early" ]]; then
   revision_migrations "$predecessor" |
     awk -F/ '$NF ~ /^[0-9]+_.+[.]up[.]sql$/ { split($NF, item, "_"); sub(/^0+/, "", item[1]); print item[1] }' \

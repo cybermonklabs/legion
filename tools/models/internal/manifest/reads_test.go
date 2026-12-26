@@ -66,6 +66,38 @@ func TestValidationInputsByModelGivesAGoComparisonsPathsTheirRoles(t *testing.T)
 	}
 }
 
+func TestRootModuleGoTestKeepsWorkingDirectoryAndTracksOwner(t *testing.T) {
+	f := newFixture(t)
+	test := f.addGo(f.model, "replay")
+	test["module"], test["package"] = "packages/example", "./check"
+	addComparison(f.model, "goAgrees", "replay")
+	f.write("go.mod", "module example.com/root\ngo 1.23\n")
+	f.write("packages/example/check/check_test.go", "package check\nimport \"testing\"\nfunc TestReplay(t *testing.T) {}\n")
+	f.save()
+	var checked []string
+	catalog, err := load(t.Context(), f.root, func(path string) { checked = append(checked, path) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := catalog.Models()[0].GoTests[0]
+	if got.Module != "packages/example" || got.Package != "./check" {
+		t.Fatalf("Go test working directory changed: %+v", got)
+	}
+	if !slices.Contains(checked, "go.mod") {
+		t.Fatalf("validation did not read the owning root module: %v", checked)
+	}
+	byModel, err := ValidationInputsByModel(t.Context(), f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(byModel) != 1 || !slices.Contains(byModel[0].Paths, ReadPath{"go.mod", "Go module file"}) ||
+		!slices.Contains(byModel[0].Paths, ReadPath{"packages/example/check", "Go package directory"}) {
+		t.Fatalf("validation inputs omit the module owner or declared package: %v", byModel)
+	}
+	test["package"] = "./missing"
+	f.refused("go_tests[0].package", "directory does not exist")
+}
+
 func TestAModelThatNamesNothingElseReadsItsDirectory(t *testing.T) {
 	f := newFixture(t)
 	f.model["faults"] = []fields{}

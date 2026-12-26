@@ -1,5 +1,8 @@
 # shellcheck shell=bash
 
+# shellcheck source-path=SCRIPTDIR source=target-go.sh
+. "$(dirname "${BASH_SOURCE[0]}")/target-go.sh"
+
 two_tree_resolve() {
   local root=$1 ref=$2 resolved tag=${2#refs/tags/}
   if git -C "$root" check-ref-format "refs/tags/$tag" >/dev/null 2>&1 &&
@@ -66,9 +69,10 @@ two_tree_seed_prepare() {
   form=scripts/e2e/lib/two-tree-seed-engine-$engine.go.txt
   seed_dir=$source/packages/daemon/cmd/two-tree-seed
   mkdir -p "$seed_dir" "$dest" || return 1
-  cp "$root/$base" "$seed_dir/main.go" || return 1
-  cp "$root/$adapter" "$seed_dir/native.go" || return 1
-  cp "$root/$form" "$seed_dir/engine.go" || return 1
+  target_go_materialize "$source" \
+    "$root/$base" "$seed_dir/main.go" \
+    "$root/$adapter" "$seed_dir/native.go" \
+    "$root/$form" "$seed_dir/engine.go" || return 1
   base_digest=$(sha256sum "$seed_dir/main.go" | cut -d' ' -f1) || return 1
   adapter_digest=$(sha256sum "$seed_dir/native.go" | cut -d' ' -f1) || return 1
   form_digest=$(sha256sum "$seed_dir/engine.go" | cut -d' ' -f1) || return 1
@@ -85,7 +89,7 @@ two_tree_seed_prepare() {
 }
 
 two_tree_build() {
-  local root=$1 ref=$2 commit=$3 dest=$4 source=$5 identity=$6 stamp tree contract source_contract revision seed='' seed_source='' main_basis
+  local root=$1 ref=$2 commit=$3 dest=$4 source=$5 identity=$6 stamp tree contract source_contract revision seed='' seed_source='' main_basis api_package app_package
   mkdir -p "$dest" "$identity"
   stamp=$(cd "$root" && bash scripts/daemon-contract-order.sh --stamp "$commit") || return 1
   tree=$(git -C "$root" rev-parse "$commit^{tree}") || return 1
@@ -104,12 +108,14 @@ two_tree_build() {
     printf 'client working copy based on %s; build source %s\n' "$revision" "$source" >&2
   fi
   source_contract=$(bash "$root/scripts/daemon-contract.sh" "$commit") || return 1
+  api_package=$(go -C "$source/packages/daemon" list -f '{{.ImportPath}}' ./internal/api) || return 1
   go -C "$source/packages/daemon" build -buildvcs=false \
-    -ldflags "-X main.revision=$commit -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp" \
+    -ldflags "-X main.revision=$commit -X $api_package.contractOrder=$stamp" \
     -o "$dest/legion" ./cmd/legion || return 1
   if [ -d "$source/packages/daemon/cmd/legiond" ]; then
+    app_package=$(go -C "$source/packages/daemon" list -f '{{.ImportPath}}' ./internal/app) || return 1
     go -C "$source/packages/daemon" build -buildvcs=false \
-      -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$commit -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp" \
+      -ldflags "-X $app_package.revision=$commit -X $api_package.contractOrder=$stamp" \
       -o "$dest/legiond" ./cmd/legiond || return 1
   fi
   "$dest/legion" version >"$dest/version.txt" || return 1
@@ -184,6 +190,7 @@ two_tree_prepare() {
     *) printf 'FAIL tree-identities: unknown TWO_TREE_CONTROL\n' >&2; return 2 ;;
   esac
   run=$(mktemp -d "${TMPDIR:-/tmp}/legion-two-tree.XXXXXXXX") || return 1
+  local target_go_dir=$run/target-go
   mkdir -p "$evidence"
   evidence=$(realpath -e -- "$evidence") || return 1
   client_commit=$(git -C "$root" rev-parse HEAD) || return 1
