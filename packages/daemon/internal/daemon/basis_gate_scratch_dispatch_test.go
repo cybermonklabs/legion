@@ -253,7 +253,10 @@ const reparentToldLine = "workflow: a re-parented root that ran is told it stays
 func (r *personHandoverRig) linkUnder(root, parent scratchIssue, live bool, basisVersion int) {
 	t := r.t
 	t.Helper()
-	posted := len(r.daemonPosts(root.Key))
+	posted := 0
+	if live {
+		posted = len(r.daemonPosts(root.Key))
+	}
 	r.patch(root.Key, asPerson, map[string]any{"parent": parent.Key})
 	if !live {
 		r.quiet(root.Key)
