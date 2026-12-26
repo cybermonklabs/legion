@@ -14,7 +14,8 @@
 #
 #   tools/testkeys/check/storedfresh/controls.sh <older commit> <newer commit> <program dir> <variant>
 #
-# Environment: SF_CONTROLS_OUT (default /work/out/storedfresh-controls).
+# Environment: SF_CONTROLS_OUT (default $TMPDIR/storedfresh-controls: in a build Job /work itself is
+# root's and the command runs as uid 1000, so the controls write under TMPDIR, /work/tmp there).
 set -uo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -24,8 +25,8 @@ newer=${2:?usage: controls.sh <older> <newer> <program dir> <variant>}
 program=${3:?usage: controls.sh <older> <newer> <program dir> <variant>}
 variant=${4:-plain}
 
-D=${SF_CONTROLS_OUT:-/work/out/storedfresh-controls}
-mkdir -p "$D" || exit 70
+D=${SF_CONTROLS_OUT:-${TMPDIR:-/tmp}/storedfresh-controls}
+mkdir -p "$D" || { echo "FATAL: cannot make $D; give SF_CONTROLS_OUT a directory this user can write" >&2; exit 70; }
 exec > >(tee -a "$D/controls.log") 2>&1
 say() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 slug=$(echo "${program#./}" | tr '/' '_')

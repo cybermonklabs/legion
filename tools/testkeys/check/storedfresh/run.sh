@@ -20,7 +20,9 @@
 # a pod that dies costs the programs it was holding, not the run. A later run skips the finished
 # ones, and SF_PROGRAMS can name exactly the ones that are left.
 #
-# Environment: SF_OUT (default /work/out/storedfresh), SF_COMMITS, SF_PROGRAMS, SF_JOBS,
+# Environment: SF_OUT (default $TMPDIR/storedfresh: in a build Job /work itself is root's, and the
+# command runs as uid 1000, so the run writes under TMPDIR, which the pod sets to /work/tmp),
+# SF_COMMITS, SF_PROGRAMS, SF_JOBS,
 # SF_TEST_TIMEOUT (default 20m), SF_SKIP_FULL_RUN=1 to leave the executed reference out (for a
 # smoke run only: compare.py then reports the subtest half as missing evidence).
 set -uo pipefail
@@ -30,13 +32,14 @@ root=$(cd "$here/../../../.." && pwd)
 shard=${1:?usage: run.sh <shard> <shards>}
 shards=${2:?usage: run.sh <shard> <shards>}
 
-W=${SF_OUT:-/work/out/storedfresh}
+W=${SF_OUT:-${TMPDIR:-/tmp}/storedfresh}
 COMMITS_FILE=${SF_COMMITS:-$here/commits.txt}
 PROGRAMS_FILE=${SF_PROGRAMS:-$here/programs.tsv}
 JOBS=${SF_JOBS:-4}
 TEST_TIMEOUT=${SF_TEST_TIMEOUT:-20m}
 
-mkdir -p "$W"/{results,meta,stores,inventory,logs,trees,done,bin} || exit 70
+mkdir -p "$W"/{results,meta,stores,inventory,logs,trees,done,bin} ||
+	{ echo "FATAL: cannot make $W; give SF_OUT a directory this user can write" >&2; exit 70; }
 exec > >(tee -a "$W/logs/run-$shard.log") 2>&1
 
 say() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
