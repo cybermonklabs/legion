@@ -1,10 +1,9 @@
--- Outbox topic sends need a private value and a recorded ID form so retries and takeovers use
--- the same ID. A value has no column default: an earlier build's insert must remain valueless,
--- and adding the nullable columns must not rewrite the event log. The checks are NOT VALID so
--- adding them scans no existing event. Form 1 is the bus-derived ID; form 2 needs a stored value.
--- Before this migration runs, the actual reader-grant Job must complete successfully with
--- events.message_id_value excluded from the read-only database login's grants. Successful
--- deployment-program apply alone does not prove that restriction is effective.
+-- Outbox retries and takeovers must retain the same private value and recorded ID form.
+-- Earlier builds insert only events, so their rows have no companion and keep the existing ID
+-- form. This migration changes no event column, rewrites no event and backfills no companion.
+-- Before table creation, both read logins must exclude event_message_ids.message_id_value and
+-- have no unsafe default privileges. Superseded grant executors must be unable to restore access.
+-- A completed replacement Job alone does not establish that protection.
 --
 -- A cutoff and its time belong together. The singleton starts without either, so no event uses
 -- the new form until a publisher takeover or a fleet agreement records the cutoff.
@@ -15,23 +14,25 @@
 -- earlier release reads and heartbeats it. Admission and cleanup write both rows together, and
 -- readers ignore a feature row without a live process row.
 --
--- The earlier release reads and writes its existing schema unchanged. Roll back the image
--- without running SQL to preserve retry metadata. To remove the added schema, first stop every
--- process that uses it, then run the paired down file with
--- psql -v ON_ERROR_STOP=1 --single-transaction -f 20261223233630_message_id_values.down.sql.
--- The down file discards the metadata and its migration record; a later migrate adds it again.
-
-alter table events
-  add column message_id_value uuid,
-  -- The form is a two-value enum, not a counter.
-  -- squawk-ignore prefer-bigint-over-smallint
-  add column message_id_form smallint,
-  add constraint events_message_id_form_check
-    check (message_id_form in (1, 2)) not valid,
-  add constraint events_message_id_new_value_check
-    check (message_id_form is distinct from 2 or message_id_value is not null) not valid;
+-- The duty_holds alteration precedes the companion foreign key to match the publisher's
+-- hold-before-event lock order. Creating the foreign key takes SHARE ROW EXCLUSIVE on events
+-- after the runner's preliminary SHARE UPDATE EXCLUSIVE; reads continue, and writes wait within
+-- the runner's existing lock and retry bounds. Both relation locks last until migration commit.
+--
+-- An image rollback preserves the companion, its private values and recorded forms.
+-- Manual down requires every metadata-using process stopped and takes ACCESS EXCLUSIVE on
+-- events when it drops the foreign key; it is not an online rollback route. Run the paired file
+-- with psql -v ON_ERROR_STOP=1 --single-transaction -f
+-- 20261223233630_message_id_values.down.sql. It discards metadata and the migration record.
 
 alter table duty_holds add column build_holder uuid;
+
+create table event_message_ids (
+  event_id bigint primary key references events(id) on delete cascade,
+  message_id_value uuid not null,
+  -- squawk-ignore prefer-bigint-over-smallint
+  message_id_form smallint check (message_id_form in (1, 2))
+);
 
 create table outbox_message_id_state (
   id boolean primary key default true check (id),
@@ -46,3 +47,14 @@ insert into outbox_message_id_state default values;
 create table server_process_message_id_forms (
   instance uuid primary key
 );
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (event_id, message_id_form) on event_message_ids to dispatch_reader;
+    grant select (build_holder) on duty_holds to dispatch_reader;
+    grant select (id, event_cutoff, cutoff_at) on outbox_message_id_state to dispatch_reader;
+    grant select (instance) on server_process_message_id_forms to dispatch_reader;
+  end if;
+end
+$$;

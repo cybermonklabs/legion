@@ -70,7 +70,6 @@ func commentMessageIDEvent(t *testing.T, builds *twoBuilds, writer *dispatchProc
 	return id
 }
 
-// messageIDRow is what an events row records of its topic sends' id.
 type messageIDRow struct {
 	value string
 	form  int16
@@ -80,7 +79,9 @@ func readMessageIDRow(t *testing.T, builds *twoBuilds, event int64) messageIDRow
 	t.Helper()
 	var row messageIDRow
 	if err := builds.database.Pool.QueryRow(t.Context(), `
-		select coalesce(message_id_value::text, ''), coalesce(message_id_form, 0) from events where id = $1
+		select coalesce(m.message_id_value::text, ''),
+			case when m.event_id is null then 1 else coalesce(m.message_id_form, 0) end
+		from events e left join event_message_ids m on m.event_id = e.id where e.id = $1
 	`, event).Scan(&row.value, &row.form); err != nil {
 		t.Fatal(err)
 	}
@@ -273,9 +274,9 @@ func messageIDCutoff(t *testing.T, builds *twoBuilds) *int64 {
 // topic send goes under today's form, the bus's own id: an event this tree appended and one the
 // previous build appended, which holds no stored value, are each sent by the previous build, whose
 // process is killed before its mark, and each is stored once after this tree's outbox takes the
-// hold over: that take names no build, so it records today's form on the row, and, the killed
-// process still registered, clears the cutoff. Once the previous build's processes have left, their
-// rows deleted as the registry's prune deletes a killed process's row, an event still goes under
+// hold over: that take names no build and clears the cutoff while the killed process remains
+// registered. Companion-bearing rows record today's form; companion-less rows already use it.
+// Once the previous build's registry rows have been pruned, an event still goes under
 // today's form, since no agreement ran. One agreement pass records the cutoff, and the next event
 // goes under the new form. A process of the previous build back beside this tree makes this tree's
 // next event go under today's form. Last the rollback: this tree's process is killed after the
@@ -406,7 +407,7 @@ func TestATwoBuildRollSendsEachTopicSendUnderOneID(t *testing.T) {
 	requireRollMessageIDs(t, builds, js, unmarked, "", 2, 2)
 	rolledBack := commentMessageIDEvent(t, builds, previous, issue, "The previous build serves alone again.")
 	waitForEveryEventPublished(t, builds.database)
-	requireRollMessageIDs(t, builds, js, rolledBack, "today", 0, 1)
+	requireRollMessageIDs(t, builds, js, rolledBack, "today", 1, 1)
 	if err := agreement.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}

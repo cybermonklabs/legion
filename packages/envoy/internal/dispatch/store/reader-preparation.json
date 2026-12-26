@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "required_capabilities": ["dispatch-companion-private-v1"],
+  "required_exclusions": ["event_message_ids.message_id_value"]
+}

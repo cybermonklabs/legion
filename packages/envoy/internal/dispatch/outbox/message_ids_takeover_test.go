@@ -390,7 +390,7 @@ func TestAFormsWriteOpenAcrossATakeOverEndsToday(t *testing.T) {
 	written := scene.append(t, 20, 0, 0, 0)
 	ids := eventMessageIDs(written)
 	forms := readMessageIDRows(t, scene.database, ids)
-	formsPID := backendMatching("update events e set message_id_form")
+	formsPID := backendMatching("update event_message_ids m set message_id_form")
 	first := scene.outbox.deps
 	first.Store = tracedStore(t, scene.database, backendPIDTrace{formsPID})
 	updated, release := make(chan struct{}), make(chan struct{})
@@ -414,7 +414,7 @@ func TestAFormsWriteOpenAcrossATakeOverEndsToday(t *testing.T) {
 	base := startBaseProcess(t, scene.database)
 	publishMessageIDToday(t, scene, written)
 	base.stop(t)
-	revertPID := backendMatching("update events set message_id_form")
+	revertPID := backendMatching("update event_message_ids m set message_id_form")
 	nextDeps := scene.outbox.deps
 	nextDeps.Store = tracedStore(t, scene.database, backendPIDTrace{revertPID})
 	next := New(nextDeps)
@@ -450,4 +450,51 @@ func TestAFormsWriteOpenAcrossATakeOverEndsToday(t *testing.T) {
 	}
 	scene.assertStored(t, written, "")
 	assertMessageIDHeaders(t, scene, written, idFormToday)
+}
+
+func TestARevertRechecksPublicationAfterWaitingForACompanion(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	commitMessageIDCutoff(t, scene.database)
+	written := scene.append(t, 1, 0, 0, 0)
+	id := written[0].ID
+	before := readMessageIDRows(t, scene.database, []int64{id})[id].value
+	recorder, err := scene.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recorder.Rollback(context.Background())
+	var recorderPID uint32
+	if err := recorder.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&recorderPID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recorder.Exec(t.Context(), `update event_message_ids set message_id_form = $2 where event_id = $1`, id, int16(idFormNew)); err != nil {
+		t.Fatal(err)
+	}
+	revertPID := backendMatching("update event_message_ids m set message_id_form")
+	deps := scene.outbox.deps
+	deps.Store = tracedStore(t, scene.database, backendPIDTrace{revertPID})
+	done := make(chan error, 1)
+	go func() { done <- revertAfterTake(context.Background(), deps, scene.outbox.instance) }()
+	waitFor(t, "the revert waiting for the companion write", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("the revert returned %v before the companion write ended", err)
+		default:
+		}
+		return backendWaitsOn(t, scene.database, revertPID.pid.Load(), recorderPID)
+	})
+	if _, err := recorder.Exec(t.Context(), `update events set published_at = now() where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := recorder.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the revert after publication committed", done); err != nil {
+		t.Fatal(err)
+	}
+	row := readMessageIDRows(t, scene.database, []int64{id})[id]
+	if row.form != idFormNew || row.value != before {
+		t.Fatalf("the revert changed the published event's companion to %+v, want its new form and unchanged value", row)
+	}
 }

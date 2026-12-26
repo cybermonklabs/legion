@@ -115,9 +115,12 @@ var readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, coalesce(e.message_id_form, ` + idFormUnset.sql() + `), e.message_id_value
+	       r.window_size, ri.key, ri.project_key,
+	       case when m.event_id is null then ` + idFormToday.sql() + `
+	            else coalesce(m.message_id_form, ` + idFormUnset.sql() + `) end, m.message_id_value
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
+	left join event_message_ids m on m.event_id = e.id
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id
 	left join issues ai on ai.key = ar.issue_key

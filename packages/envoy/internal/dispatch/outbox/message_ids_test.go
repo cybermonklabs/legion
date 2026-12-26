@@ -31,8 +31,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// readMessageIDRows is each row's recorded form and stored value, as the outbox's batch read takes
-// them.
 func readMessageIDRows(t *testing.T, database *store.Store, ids []int64) map[int64]formedRow {
 	t.Helper()
 	rows, err := readMessageIDForms(context.Background(), database, ids)
@@ -44,7 +42,10 @@ func readMessageIDRows(t *testing.T, database *store.Store, ids []int64) map[int
 
 func readMessageIDForms(ctx context.Context, database *store.Store, ids []int64) (map[int64]formedRow, error) {
 	rows, err := database.Pool.Query(ctx, `
-		select id, coalesce(message_id_form, `+strconv.Itoa(int(idFormUnset))+`), message_id_value from events where id = any($1::bigint[])
+		select e.id, case when m.event_id is null then `+idFormToday.sql()+`
+			else coalesce(m.message_id_form, `+idFormUnset.sql()+`) end, m.message_id_value
+		from events e left join event_message_ids m on m.event_id = e.id
+		where e.id = any($1::bigint[])
 	`, ids)
 	if err != nil {
 		return nil, err
@@ -305,9 +306,13 @@ func TestTheFormIsRecordedAtTheFirstTopicSend(t *testing.T) {
 			if c.existing != idFormUnset {
 				form = new(int16(c.existing))
 			}
-			if _, err := database.Pool.Exec(t.Context(), `
-				update events set message_id_value = case when $2 then message_id_value end, message_id_form = $3 where id = $1
-			`, event.ID, c.value, form); err != nil {
+			if c.value {
+				if _, err := database.Pool.Exec(t.Context(), `
+					update event_message_ids set message_id_form = $2 where event_id = $1
+				`, event.ID, form); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := database.Pool.Exec(t.Context(), `delete from event_message_ids where event_id = $1`, event.ID); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := database.Pool.Exec(t.Context(), `
@@ -331,8 +336,12 @@ func TestTheFormIsRecordedAtTheFirstTopicSend(t *testing.T) {
 				t.Fatalf("predictForms answered form %d, want %d", predicted[event.ID].form, c.want)
 			}
 			rows := readMessageIDRows(t, database, ids)
-			if rows[event.ID].form != c.existing {
-				t.Fatalf("predictForms left form %d on the row, want the %d it held", rows[event.ID].form, c.existing)
+			existing := c.existing
+			if !c.value {
+				existing = idFormToday
+			}
+			if rows[event.ID].form != existing {
+				t.Fatalf("predictForms left form %d on the row, want the %d it held", rows[event.ID].form, existing)
 			}
 			if mine, err := recordForms(t.Context(), box.deps, box.instance, rows); err != nil || !mine {
 				t.Fatalf("record the forms: mine=%t error=%v", mine, err)
@@ -341,6 +350,13 @@ func TestTheFormIsRecordedAtTheFirstTopicSend(t *testing.T) {
 				t.Fatalf("recordForms answered form %d, want %d", rows[event.ID].form, c.want)
 			}
 			assertMessageIDForms(t, database, ids, c.want)
+			var companions int
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from event_message_ids where event_id = $1`, event.ID).Scan(&companions); err != nil {
+				t.Fatal(err)
+			}
+			if !c.value && companions != 0 {
+				t.Fatal("the publisher created a companion for an earlier-build event")
+			}
 		})
 	}
 }

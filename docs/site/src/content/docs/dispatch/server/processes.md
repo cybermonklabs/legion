@@ -735,8 +735,13 @@ So for each surface the two builds share, this is what build N+1 may change whil
   the listener drops an envelope that holds a value it does not know and delivers it to no session (`listenerwire/envelope_generated.go`, `Envelope.Validate`).
 
 - **Message ids of the outbox's topic sends.**
-  Each send of an outbox event to its owner's topic family, and the stand-in sent in place of a refused one, goes under a `Nats-Msg-Id` whose form is recorded on the event's row at its first topic send (`events.message_id_form`), so every resend by any process that reads the row goes under the same id and the stream drops it within its 72-hour duplicate window (`contracts.DeliveryDuplicateWindow`), and stores it again after that window.
-  Today's form is the id the bus derives from the envelope; the new form is a SHA-256 of a random value stored on the row at the append (`events.message_id_value`) and the subject, which nothing without the row can compute (`internal/dispatch/outbox/message_ids.go`).
+  Each send of an outbox event to its owner's topic family, and the stand-in sent in place of a refused one, uses the form recorded at its first topic send in `event_message_ids.message_id_form`, so every resend by a process that reads that companion uses the same id within the stream's 72-hour duplicate window (`contracts.DeliveryDuplicateWindow`).
+  After that window the stream can store the event again.
+  The append creates the event and its companion's opaque `message_id_value` in one statement and caller transaction, so they commit together or neither commits.
+  An event written by an earlier build has no companion: it remains in its lane under today's form, goes by a single publish and ends the preceding window before the next window starts.
+  Only append creates companions; the outbox records and reverts forms on existing companions without changing their values.
+  Revert waits for an open recorder and rechecks the form and unpublished event after that transaction ends.
+  A failed recorder sends nothing, and a holder whose revert failed retries it before sending.
   The value is in no envelope, header, `model.Event` JSON or API read of events; the envelope's `event_id` and `dedupe_key` keep their form.
   A row takes the new form only when it holds a value, its id is above the cutoff (`outbox_message_id_state`) and the registry holds no row of a process of an earlier build, one with no `server_process_message_id_forms` row, whether its heartbeat is live or has lapsed; every other row takes today's form.
   A process whose heartbeat has lapsed can still serve and take the publisher hold, so its row counts until it deregisters or the prune deletes it: after a process of an earlier build exits without deregistering, the new form waits until the prune, which runs every minute (`processes.PruneInterval`), finds its last heartbeat older than ten minutes (`processes.PruneAge`), so up to about eleven minutes.
@@ -750,6 +755,12 @@ So for each surface the two builds share, this is what build N+1 may change whil
   One repeat no build can prevent: a row this build sent under the new form and did not mark published before an earlier build took the hold is sent again under today's form, so the stream holds it twice.
   It arises only where that process had no row in the registry when this build recorded the row's form: one started after it, as in a rollback, or one whose heartbeat stopped for longer than the prune age, so that the prune deleted its row;
   the Legion daemon drops the repeat by its owner's sequence, and a session's host by the envelope's unchanged dedupe key.
+  Deleting an event deletes its companion through the cascading foreign key; unrestricted recovery backups retain both.
+  The migration changes no existing event row.
+  It locks `duty_holds` before foreign-key creation takes `SHARE ROW EXCLUSIVE` on `events`, and retains both locks until commit under the migration runner's existing bounds.
+  Reads continue during that brief exclusion of event writers.
+  An image rollback leaves values and forms intact.
+  The paired down script is an offline operation after every process using the metadata stops, because dropping the foreign key takes `ACCESS EXCLUSIVE` on `events`.
 
 - **Settings.**
   A loop interval may change: a periodic loop records its passes per lease and period (`duty_passes`, the row `<lease>/<period_ns>`;

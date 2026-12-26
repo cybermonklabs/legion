@@ -506,7 +506,7 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 			}
 		}
 		var form *int16
-		if err := scene.database.Pool.QueryRow(t.Context(), `select message_id_form from events where id = $1`, written[0].ID).Scan(&form); err != nil || form != nil {
+		if err := scene.database.Pool.QueryRow(t.Context(), `select message_id_form from event_message_ids where event_id = $1`, written[0].ID).Scan(&form); err != nil || form != nil {
 			t.Fatalf("the first event's recorded form = %v (%v), want none: no pass of the outbox sent it", form, err)
 		}
 		scene.scan(t).await(t)
@@ -922,4 +922,102 @@ func TestARunCutsBeforeASubjectOnlyASinglePublishTakes(t *testing.T) {
 		t.Fatalf("the stream holds the lane's events %v, want each event's two sends once, in id order", all)
 	}
 	scene.assertPublishedWithoutAttempts(t, written)
+}
+
+func TestACompanionlessEventSplitsTheLaneWindows(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	commitMessageIDCutoff(t, scene.database)
+	before := scene.append(t, 3, 0, 0, 0)
+	legacy := model.Event{
+		IssueKey: new("T-1"), Project: "TT", Type: "message.created", Notify: true,
+		Actor:   model.Actor{Kind: "session", ID: "earlier-build"},
+		Payload: model.Message{ID: "lane-message-004", IssueKey: new("T-1"), Body: "lane-event-004-only"},
+	}
+	actor, err := json.Marshal(legacy.Actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(legacy.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := scene.database.Pool.QueryRow(t.Context(), `
+		with owner as (
+			update issues set last_seq = last_seq + 1 where key = 'T-1' returning last_seq
+		)
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select 'T-1', last_seq, 'message.created', $1, $2, true from owner
+		returning id, seq, created_at
+	`, actor, payload).Scan(&legacy.ID, &legacy.Seq, &legacy.CreatedAt); err != nil {
+		t.Fatal(err)
+	}
+	after := scene.append(t, 3, 4, 0, 0)
+	written := append(slices.Clone(before), legacy)
+	written = append(written, after...)
+	brokerIDs := append(eventMessageIDs(before), eventMessageIDs(after)...)
+	scene.scan(t).await(t)
+	scene.assertStored(t, written, "")
+	scene.assertPublishedWithoutAttempts(t, written)
+	for index, event := range written {
+		if event.Seq != index+1 {
+			t.Fatalf("event %d has owner sequence %d, want %d", event.ID, event.Seq, index+1)
+		}
+	}
+	calls, singles := scene.publisher.snapshot()
+	if len(calls) != 2 || len(singles) != len(laneSubjects()) {
+		t.Fatalf("got %d fast batches and %d single publishes, want two batches around the legacy event's two single publishes", len(calls), len(singles))
+	}
+	for index, call := range calls {
+		want := before
+		if index == 1 {
+			want = after
+		}
+		if len(call.items) != 2*len(want) || !call.answered || call.outcome.Err != nil || call.outcome.Stored != len(call.items) || call.overlapped {
+			t.Fatalf("batch %d has %+v, want one covered window on its side of the legacy event", index, call)
+		}
+		for itemIndex, item := range call.items {
+			if item.Item.SourceEventID != fmt.Sprint(want[itemIndex/2].ID) {
+				t.Fatalf("batch %d item %d is event %s, want event %d", index, itemIndex, item.Item.SourceEventID, want[itemIndex/2].ID)
+			}
+		}
+	}
+	for _, single := range singles {
+		if single.SourceEventID != fmt.Sprint(legacy.ID) || !slices.Contains(laneSubjects(), single.Topic) {
+			t.Fatalf("single publish %+v is not the legacy event's topic send", single)
+		}
+	}
+	legacySends := 0
+	for _, message := range streamMessages(t, scene.conn) {
+		if envelopeEventID(t, message.Data) != legacy.ID {
+			continue
+		}
+		legacySends++
+		var item contracts.Envelope
+		if err := json.Unmarshal(message.Data, &item); err != nil {
+			t.Fatal(err)
+		}
+		if got := message.Header.Get(natsgo.MsgIdHdr); got != bus.StoredMsgID(item) {
+			t.Fatalf("the legacy event on %s carries message ID %q, want today's form", message.Subject, got)
+		}
+	}
+	if legacySends != len(laneSubjects()) {
+		t.Fatalf("stored %d legacy topic sends, want %d", legacySends, len(laneSubjects()))
+	}
+	var companions, missing int
+	if err := scene.database.Pool.QueryRow(t.Context(), `select count(*) from event_message_ids where event_id = $1`, legacy.ID).Scan(&companions); err != nil {
+		t.Fatal(err)
+	}
+	if companions != 0 {
+		t.Fatal("the publisher created a companion for the legacy event")
+	}
+	if err := scene.database.Pool.QueryRow(t.Context(), `
+		select count(*) from events e left join event_message_ids m on m.event_id = e.id
+		where e.id = any($1::bigint[]) and m.message_id_value is null
+	`, brokerIDs).Scan(&missing); err != nil {
+		t.Fatal(err)
+	}
+	if missing != 0 {
+		t.Fatalf("%d committed broker events lack a companion value", missing)
+	}
 }

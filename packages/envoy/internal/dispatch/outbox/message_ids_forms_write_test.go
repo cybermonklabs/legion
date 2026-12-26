@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -88,7 +90,7 @@ func TestAFormsWriteThatSkipsOrIsRefusedSendsNothingOfItsRows(t *testing.T) {
 		ids := eventMessageIDs(written)
 		forms := readMessageIDRows(t, scene.database, ids)
 		first := scene.outbox
-		firstWrite := backendMatching("update events e set message_id_form")
+		firstWrite := backendMatching("update event_message_ids m set message_id_form")
 		firstDeps := first.deps
 		firstDeps.Store = tracedStore(t, scene.database, backendPIDTrace{firstWrite})
 		updated, release := make(chan struct{}), make(chan struct{})
@@ -105,7 +107,7 @@ func TestAFormsWriteThatSkipsOrIsRefusedSendsNothingOfItsRows(t *testing.T) {
 		}()
 		testwait.Receive(t, "the first holder's forms written and not committed", updated)
 		lapseMessageIDHold(t, scene.database, first.instance)
-		nextWrite := backendMatching("update events e set message_id_form")
+		nextWrite := backendMatching("update event_message_ids m set message_id_form")
 		nextDeps := first.deps
 		nextDeps.Store = tracedStore(t, scene.database, backendPIDTrace{nextWrite})
 		next := New(nextDeps)
@@ -180,7 +182,7 @@ func TestAFormsWriteThatSkipsOrIsRefusedSendsNothingOfItsRows(t *testing.T) {
 		written := scene.append(t, 20, 0, 0, 0)
 		forms := readMessageIDRows(t, scene.database, eventMessageIDs(written))
 		first := scene.outbox
-		firstWrite := backendMatching("update events e set message_id_form")
+		firstWrite := backendMatching("update event_message_ids m set message_id_form")
 		firstDeps := first.deps
 		firstDeps.Store = tracedStore(t, scene.database, backendPIDTrace{firstWrite})
 		updated, release := make(chan struct{}), make(chan struct{})
@@ -197,7 +199,7 @@ func TestAFormsWriteThatSkipsOrIsRefusedSendsNothingOfItsRows(t *testing.T) {
 		}()
 		testwait.Receive(t, "the first holder's forms written and not committed", updated)
 		lapseMessageIDHold(t, scene.database, first.instance)
-		nextWrite := backendMatching("update events e set message_id_form")
+		nextWrite := backendMatching("update event_message_ids m set message_id_form")
 		statements := &statementTracer{}
 		nextDeps := first.deps
 		nextDeps.Store = tracedStore(t, scene.database, messageIDTraces{statements: statements, backends: backendPIDTrace{nextWrite}})
@@ -222,8 +224,90 @@ func TestAFormsWriteThatSkipsOrIsRefusedSendsNothingOfItsRows(t *testing.T) {
 		scene.assertStored(t, written, "")
 		scene.assertPublishedWithoutAttempts(t, written)
 		assertMessageIDHeaders(t, scene, written, idFormNew)
-		if got := len(statements.matching("update events e set message_id_form")); got != 1 {
+		if got := len(statements.matching("update event_message_ids m set message_id_form")); got != 1 {
 			t.Fatalf("the next holder ran %d forms' writes, want only the one that found the rows recorded: its next pass reads the recorded forms", got)
+		}
+	})
+	t.Run("publication commits while the forms write waits", func(t *testing.T) {
+		t.Parallel()
+		scene := newLaneScene(t)
+		commitMessageIDCutoff(t, scene.database)
+		written := scene.append(t, 20, 0, 0, 0)
+		ids := eventMessageIDs(written)
+		pending, stopped, _, err := readBatch(t.Context(), scene.outbox.deps)
+		if err != nil || stopped {
+			t.Fatalf("read the batch: stopped=%t error=%v", stopped, err)
+		}
+		published, err := scene.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer published.Rollback(context.Background())
+		var publisherPID uint32
+		if err := published.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&publisherPID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := published.Exec(t.Context(), `update events set published_at = now() where id = any($1::bigint[])`, ids); err != nil {
+			t.Fatal(err)
+		}
+		recorder := backendMatching("update event_message_ids m set message_id_form")
+		deps := scene.outbox.deps
+		deps.Store = tracedStore(t, scene.database, backendPIDTrace{recorder})
+		type pass struct {
+			batch batchResult
+			err   error
+		}
+		done := make(chan pass, 1)
+		go func() {
+			batch, err := publishBatch(context.Background(), deps, unfenced{}, scene.outbox.instance, pending, false)
+			done <- pass{batch, err}
+		}()
+		waitFor(t, "the forms write waiting for publication", func() bool {
+			select {
+			case got := <-done:
+				t.Fatalf("the pass ended %+v before waiting for publication", got)
+			default:
+			}
+			return backendWaitsOn(t, scene.database, recorder.pid.Load(), publisherPID)
+		})
+		if err := published.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := testwait.Receive(t, "the pass after publication committed", done); got.err != nil || !got.batch.blocked || got.batch.sent != 0 || got.batch.fenced {
+			t.Fatalf("the pass answered %+v, want it blocked with nothing sent", got)
+		}
+		assertMessageIDForms(t, scene.database, ids, idFormUnset)
+		if messages := streamMessages(t, scene.conn); len(messages) != 0 {
+			t.Fatalf("the pass sent %d messages after publication committed", len(messages))
+		}
+	})
+	t.Run("the forms transaction is refused", func(t *testing.T) {
+		t.Parallel()
+		scene := newLaneScene(t)
+		commitMessageIDCutoff(t, scene.database)
+		written := scene.append(t, 20, 0, 0, 0)
+		if _, err := scene.database.Pool.Exec(t.Context(), `
+			alter table event_message_ids add constraint refuse_recorded_form check (message_id_form is null)
+		`); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if _, err := scene.database.Pool.Exec(context.Background(), `alter table event_message_ids drop constraint refuse_recorded_form`); err != nil {
+				t.Errorf("remove the refused-form constraint: %v", err)
+			}
+		})
+		pending, stopped, _, err := readBatch(t.Context(), scene.outbox.deps)
+		if err != nil || stopped {
+			t.Fatalf("read the batch: stopped=%t error=%v", stopped, err)
+		}
+		got, err := publishBatch(t.Context(), scene.outbox.deps, unfenced{}, scene.outbox.instance, pending, false)
+		var refused *pgconn.PgError
+		if !errors.As(err, &refused) || refused.Code != "23514" || refused.ConstraintName != "refuse_recorded_form" || got.sent != 0 {
+			t.Fatalf("the refused forms transaction answered %+v (%v), want its check violation with nothing sent", got, err)
+		}
+		assertMessageIDForms(t, scene.database, eventMessageIDs(written), idFormUnset)
+		if messages := streamMessages(t, scene.conn); len(messages) != 0 {
+			t.Fatalf("the refused forms transaction sent %d messages", len(messages))
 		}
 	})
 }

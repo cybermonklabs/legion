@@ -1,13 +1,10 @@
--- Run only after every process that uses the message ID metadata has stopped. An image rollback
--- alone keeps retry metadata; removing it loses the recorded forms and the private row values.
+-- Run only after every metadata-using process has stopped. Dropping the companion's foreign key
+-- takes ACCESS EXCLUSIVE on events, so this is not an online rollback route. An image rollback
+-- preserves the companion, its private values and recorded forms.
 -- Run with psql -v ON_ERROR_STOP=1 --single-transaction -f
 -- 20261223233630_message_id_values.down.sql so a failure leaves the schema and version unchanged.
 -- Deleting the version lets a later migrate recreate the schema with an unset cutoff.
-alter table events
-  drop constraint events_message_id_form_check,
-  drop constraint events_message_id_new_value_check,
-  drop column message_id_form,
-  drop column message_id_value;
+drop table event_message_ids;
 
 alter table duty_holds drop column build_holder;
 

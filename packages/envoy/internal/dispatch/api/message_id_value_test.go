@@ -58,7 +58,7 @@ func TestTheValueIsInNoReadOfTheEvent(t *testing.T) {
 	var valueBytes []byte
 	if err := rig.database.Pool.QueryRow(ctx, `
 		select message_id_value::text, uuid_send(message_id_value)
-		from events where id = $1
+		from event_message_ids where event_id = $1
 	`, written.ID).Scan(&value, &valueBytes); err != nil {
 		t.Fatalf("read event %d's private value from its test database: %v", written.ID, err)
 	}

@@ -84,11 +84,17 @@ The three share one module, which pins their dependency versions, and one image;
   A run of fewer than three sends goes one at a time, since a batch costs two round trips.
   The outbox sends a batch only to nats-server 2.14 or later on a stream that allows fast batches, and one send at a time otherwise.
   An event whose form an earlier pass or holder recorded goes by a single publish, never in a batch: it may be in flight, and on a stream with more than one copy a fast batch counts as stored a message whose earlier copy the stream has not committed yet.
-  Each topic send goes under the `Nats-Msg-Id` form recorded on its row at its first topic send, so a resend by any process or build that reads the row is a repeat the stream drops while the stream's 72-hour duplicate window (`contracts.DeliveryDuplicateWindow`) still holds the id, and is stored again after it.
-  A row takes a private id, a SHA-256 of a random value stored on the row and the subject, where it holds such a value, its id is above the recorded cutoff and, at its first topic send, every process of an earlier build has deregistered or been pruned from the registry of processes; every other row keeps the id the bus derives, which a build that reads no form sends under too.
+  Event append owns creation of `event_message_ids`: its opaque value and event become visible in the same caller transaction, or neither does.
+  The outbox owns only first-send form recording and take-over updates of existing companions; it never creates metadata for an earlier build's event.
+  Each topic send uses its companion's recorded form, so a resend by any process that reads it is a repeat while the stream's 72-hour duplicate window (`contracts.DeliveryDuplicateWindow`) holds the id, and is stored again after it.
+  An absent companion means today's form, already settled: its event stays in its lane, ends the preceding window and goes alone before the next window.
   The cutoff is the last event id when it is recorded: an agreement pass records it in its announcing transaction (`startup.Deps.Agreed`) only where none stands, while the publisher hold names this build and the registry holds no process of an earlier build, and the revert after a take-over of the hold records it, or clears it while the registry holds a process of an earlier build (`internal/dispatch/outbox/message_ids.go`).
   A take-over of the publisher hold from an earlier build restores the derived form on every unpublished row before it sends.
   Within the duplicate window the one resend that is no repeat is a rollback's: an earlier build sends again, under the derived form, a row a newer build sent under the private id and had not marked published, which arises only where the earlier build's process had no registry row when the newer build recorded the row's form.
+  The companion's cascading foreign key preserves event deletion and unrestricted recovery backups without a second cleanup owner.
+  Creating it briefly excludes event writers with `SHARE ROW EXCLUSIVE`, bounded by the migration runner; it takes the `duty_holds` alteration lock first, matching publisher hold-before-event order.
+  The migration takes no `ACCESS EXCLUSIVE` lock on `events`, and an image rollback keeps the metadata.
+  Dropping the companion is an offline operator action after every metadata-using process stops, because removal of its foreign key takes `ACCESS EXCLUSIVE` on `events`.
 
 - The outbox sends on a NATS connection of its own whose replies come under `natsgrant.DispatchOutboxInbox`, outside `_INBOX.`, which only Dispatch's grant names: a fast batch takes any message on its inbox as the stream's answer, so no session may publish there.
   One type of `internal/bus`, `ReplyPath`, owns that connection, its inbox and the subscription that hears the stream's answers, and gives Dispatch named operations alone, never the connection or a subscription, so the outbox's sends and Dispatch's probes read one record of whether the server takes the inbox.
@@ -259,6 +265,12 @@ The three share one module, which pins their dependency versions, and one image;
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
+
+- The Dispatch schema's `internal/dispatch/store/reader-preparation.json` declares capability `dispatch-companion-private-v1` and exclusion `event_message_ids.message_id_value`.
+  The deployment consumer resolves it from the selected image digest and verified source before registering migrations against the protected database.
+  It admits a requiring image only with matching completed primary preparation for that database and both read logins; an unclassified source receives no admission.
+  Verified legacy sources that cannot create the companion and isolated databases read no primary preparation.
+  The application owns its requirements, the readiness publisher supplies execution evidence, and the deployment component owns admission.
 
 - A restore of the role bucket `envoy_roles` runs `envoy-listener raise-holder-epochs` after the restore and before any listener serves the restored store, so no epoch answered before the restore is answered again.
 

@@ -69,7 +69,7 @@ func (f namedPersonFixture) openAsk(t *testing.T, issue string) string {
 
 func (f namedPersonFixture) writtenRows(t *testing.T) map[string]string {
 	t.Helper()
-	var issues, artifacts, asks, comments, messages, threads, events string
+	var issues, artifacts, asks, comments, messages, threads, events, eventMessageIDs string
 	if err := f.database.Pool.QueryRow(t.Context(), `
 		select
 			coalesce((select jsonb_agg(to_jsonb(i) order by i.key)::text from issues i), '[]'),
@@ -79,8 +79,9 @@ func (f namedPersonFixture) writtenRows(t *testing.T) map[string]string {
 			coalesce((select jsonb_agg(to_jsonb(m) order by m.id)::text from messages m), '[]'),
 			coalesce((select jsonb_agg(to_jsonb(u) order by u.login, u.thread_id)::text from user_threads u), '[]'),
 			coalesce((select jsonb_agg(to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
-				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] order by e.id)::text from events e), '[]')
-	`).Scan(&issues, &artifacts, &asks, &comments, &messages, &threads, &events); err != nil {
+				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] order by e.id)::text from events e), '[]'),
+			coalesce((select jsonb_agg(jsonb_build_object('event_id', m.event_id, 'message_id_value', m.message_id_value) order by m.event_id)::text from event_message_ids m), '[]')
+	`).Scan(&issues, &artifacts, &asks, &comments, &messages, &threads, &events, &eventMessageIDs); err != nil {
 		t.Fatalf("read named-person writes: %v", err)
 	}
 	if issues == "[]" || artifacts == "[]" || comments == "[]" || events == "[]" {
@@ -88,7 +89,7 @@ func (f namedPersonFixture) writtenRows(t *testing.T) map[string]string {
 	}
 	return map[string]string{
 		"issues": issues, "artifacts": artifacts, "asks": asks, "comments": comments,
-		"messages": messages, "user_threads": threads, "events": events,
+		"messages": messages, "user_threads": threads, "events": events, "event_message_ids": eventMessageIDs,
 	}
 }
 

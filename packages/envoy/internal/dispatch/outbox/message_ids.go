@@ -22,29 +22,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// idForm is the form of the Nats-Msg-Id an event's topic sends go under, recorded on its row
-// (events.message_id_form) at the event's first topic send and kept from then on, so every resend
-// of the event by any replica or build that reads the row goes under the id its first send did,
-// and the stream drops it as a repeat.
 type idForm int8
 
-// The forms' values are the ones events.message_id_form stores (its check admits 1 and 2), and the
-// outbox's statements write them from these constants.
 const (
-	// idFormUnset: no topic send of the event has been made under a recorded form yet; the column
-	// holds null, which a read coalesces to this value.
 	idFormUnset idForm = 0
-	// idFormToday: the id the bus derives for the envelope (bus.StoredMsgID), which a build
-	// without the row's form also sends under.
 	idFormToday idForm = 1
-	// idFormNew: messageID of the row's stored value and the send's subject.
-	idFormNew idForm = 2
+	idFormNew   idForm = 2
 )
 
-// sql is the form's value as a statement writes it.
 func (f idForm) sql() string { return strconv.Itoa(int(f)) }
 
-// formedRow is an event's recorded form and its stored value, uuid.Nil where the row holds none.
 type formedRow struct {
 	form  idForm
 	value uuid.UUID
@@ -138,41 +125,33 @@ func recordChainForms(ctx context.Context, deps Deps, holder uuid.UUID, events [
 	}), true, nil
 }
 
-// deciding is the one expression that decides a form, from the row's value, the state row's
-// cutoff and the registry as they stand when the statement runs: new only for a row holding a
-// value, above a recorded cutoff, while the registry holds no row of an earlier build, live or
-// lapsed. A null cutoff compares to nothing, so the row records today.
-var deciding = `case when e.message_id_value is not null
+var deciding = `case when m.message_id_value is not null
 		and e.id > (select event_cutoff from outbox_message_id_state where id)
 		and not ` + processes.EarlierMessageIDBuildRegisteredSQL + `
 		then ` + idFormNew.sql() + ` else ` + idFormToday.sql() + ` end`
 
-// recordFormsStatement records the forms of the unset rows of $3, fenced on the hold of $1 naming
-// $2 as recordBatch's fence is, but on clock_timestamp(), and answers whether the fence held with
-// each row it recorded.
 var recordFormsStatement = `
 	with hold as materialized (
 		select exists (
 			select from duty_holds where name = $1 and holder = $2 and expires_at > clock_timestamp()
 		) as mine
+	), candidates as materialized (
+		select m.event_id from event_message_ids m
+		where m.event_id = any($3::bigint[]) and m.message_id_form is null and (select mine from hold)
+		for no key update
+	), unpublished as materialized (
+		select e.id from candidates c join events e on e.id = c.event_id
+		where e.published_at is null
+		for no key update of e
 	), recorded as (
-		update events e set message_id_form = ` + deciding + `
-		where e.id = any($3::bigint[]) and e.message_id_form is null and (select mine from hold)
-		returning e.id, e.message_id_form, e.message_id_value
+		update event_message_ids m set message_id_form = ` + deciding + `
+		from unpublished e
+		where m.event_id = e.id and m.message_id_form is null
+		returning m.event_id, m.message_id_form, m.message_id_value
 	)
-	select hold.mine, recorded.id, recorded.message_id_form, recorded.message_id_value
+	select hold.mine, recorded.event_id, recorded.message_id_form, recorded.message_id_value
 	from hold left join recorded on true`
 
-// recordForms records, for each row of rows whose form is unset, the form the rule decides, in
-// one transaction inside the outbox's one-statement gate, fenced on holder's hold as recordBatch
-// is but on clock_timestamp(), since the transaction's now() is its begin. It sets each recorded
-// form in rows and answers whether the fence held. A row the update skipped although the fence
-// held was recorded by another process's write it waited on, and stays unset in rows.
-//
-// A revert after a take waits on this transaction's row locks and reads each row again once it
-// ends, so a form recorded here after the hold went elsewhere is reverted all the same; the outbox
-// pool's idle-transaction bound (store.OutboxIdleTransactionTimeout) ends such a wait for a
-// transaction whose client vanished.
 func recordForms(ctx context.Context, deps Deps, holder uuid.UUID, rows map[int64]formedRow) (bool, error) {
 	ids := make([]int64, 0, len(rows))
 	for id, row := range rows {
@@ -267,17 +246,21 @@ func RecordMessageIDCutoff(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// revertForms records today on each row of a chunk of ids that is still unpublished and whose form
-// is new or unset. The revert takes its chunks from revertRows, every unpublished row the outbox
-// can send, as readBatchSQL reads them: a pending command is never published, and with its
-// predicate an index on the unpublished events (events_outbox_owner) serves the read, where the
-// whole table would otherwise be read. It walks them through a cursor, revertChunk rows a fetch
-// whatever their form, so each statement does one chunk's work, well inside the role's statement
-// timeout (store.RoleStatementTimeout), however large the backlog.
 var revertForms = `
-	update events set message_id_form = ` + idFormToday.sql() + `
-	where id = any($1::bigint[]) and published_at is null
-		and (message_id_form = ` + idFormNew.sql() + ` or message_id_form is null)`
+	with candidates as materialized (
+		select m.event_id from event_message_ids m
+		where m.event_id = any($1::bigint[])
+			and (m.message_id_form = ` + idFormNew.sql() + ` or m.message_id_form is null)
+		for no key update
+	), unpublished as materialized (
+		select e.id from candidates c join events e on e.id = c.event_id
+		where e.published_at is null
+		for no key update of e
+	)
+	update event_message_ids m set message_id_form = ` + idFormToday.sql() + `
+	from unpublished e
+	where m.event_id = e.id
+		and (m.message_id_form = ` + idFormNew.sql() + ` or m.message_id_form is null)`
 
 const revertChunk = 1000
 

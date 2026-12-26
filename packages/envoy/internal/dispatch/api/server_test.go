@@ -800,9 +800,6 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 	return response
 }
 
-// databaseFingerprint leaves out what no request writes: duty_holds, and outbox_message_id_state and
-// an events row's message_id_form, which only the outbox and the agreement pass write. The row's
-// message_id_value stays in: it is written once, by the append, and never changes.
 func databaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -827,7 +824,9 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 		switch table {
 		case "events":
 			rows = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
-				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq', 'message_id_form'] as written from events e) t`
+				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e) t`
+		case "event_message_ids":
+			rows = `(select event_id, message_id_value from event_message_ids) t`
 		case "comment_deliveries", "message_deliveries":
 			rows = `(select to_jsonb(d) - 'claimed_at' as written from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
 		case "delivery_intents":
