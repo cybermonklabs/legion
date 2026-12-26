@@ -271,6 +271,145 @@ describe("a setup that fails after install_model_route", () => {
   });
 });
 
+test("install-plugin-profile.sh installs its supplied tarball without packing and refuses another package", () => {
+  if (realJq === null) throw new Error("the fake Oh My Pi's plugin list needs jq");
+  const co = freshDir("tarball-install-checkout");
+  const lib = path.join(co, "scripts/e2e/lib");
+  mkdirSync(lib, { recursive: true });
+  cpSync(
+    path.join(root, "scripts/e2e/lib/install-plugin-profile.sh"),
+    path.join(lib, "install-plugin-profile.sh")
+  );
+  writeFileSync(path.join(lib, "pack-plugin.sh"), "echo 'pack-plugin.sh ran' >&2\nexit 9\n");
+  for (const pkg of ["pi-envoy", "pi-legion"]) {
+    mkdirSync(path.join(co, "packages", pkg), { recursive: true });
+    writeFileSync(path.join(co, "packages", pkg, "package.json"), `{"name":"@sjawhar/${pkg}"}\n`);
+  }
+  const packed = freshDir("tarball-install-pack");
+  mkdirSync(path.join(packed, "package"));
+  const manifest = '{"name":"@sjawhar/pi-envoy","version":"1.2.3"}\n';
+  writeFileSync(path.join(packed, "package/package.json"), manifest);
+  const tarball = path.join(packed, "pi-envoy.tgz");
+  childSpawn({ ...RIG_STEP, part: "tar -czf" }, ["tar", "-czf", tarball, "-C", packed, "package"]);
+  const home = freshDir("tarball-install-home");
+  mkdirSync(path.join(home, ".omp"));
+  const omp = path.join(freshDir("tarball-install-omp"), "omp");
+  writeFileSync(
+    omp,
+    [
+      "#!/usr/bin/env bash",
+      'case "$1 $2" in',
+      '"plugin install") printf %s "$3" >"$HOME/installed" ;;',
+      `"plugin list") ${realJq} -cn --arg path "$(<"$HOME/installed")" '{npm: [{name: "@sjawhar/pi-envoy", version: "1.2.3", enabled: true, path: $path}]}' ;;`,
+      "*) exit 2 ;;",
+      "esac",
+      "",
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+  const install = (pkg: string) => {
+    const dest = path.join(freshDir("tarball-install-dest"), pkg);
+    return {
+      dest,
+      ...bash('co=$1 && shift && bash "$co/scripts/e2e/lib/install-plugin-profile.sh" "$@"', [
+        co,
+        "--package",
+        pkg,
+        "--profile",
+        "rig-tarball",
+        "--home",
+        home,
+        "--dest",
+        dest,
+        "--omp-path",
+        omp,
+        "--tarball",
+        tarball,
+      ]),
+    };
+  };
+  const installed = install("pi-envoy");
+  expect({ code: installed.code, stdout: installed.stdout }).toEqual({
+    code: 0,
+    stdout: `${installed.dest}/package.json\n`,
+  });
+  expect(installed.stderr).not.toContain("pack-plugin.sh ran");
+  expect(readFileSync(path.join(installed.dest, "package.json"), "utf8")).toBe(manifest);
+  const refused = install("pi-legion");
+  expect({ code: refused.code, refusal: refused.stderr.split("\n")[0] }).toEqual({
+    code: 2,
+    refusal: `install-plugin-profile: --tarball ${tarball} holds @sjawhar/pi-envoy, not @sjawhar/pi-legion, the npm name of packages/pi-legion`,
+  });
+  expect(existsSync(refused.dest)).toBe(false);
+});
+
+test("label-texts.sh keys changed bytes and deletion with an object-id-only Git index", () => {
+  const label = freshDir("ids-tree-key");
+  const entry = "packages/pi-legion/scripts/skill-scenarios/label-texts.sh";
+  mkdirSync(path.dirname(path.join(label, entry)), { recursive: true });
+  cpSync(path.join(import.meta.dir, "label-texts.sh"), path.join(label, entry));
+  writeFileSync(path.join(label, "tracked.txt"), "first\n");
+  const result = bash(
+    [
+      "set -euo pipefail",
+      'cd "$1"',
+      "git init -q -b main",
+      `git update-index --add --info-only tracked.txt ${entry}`,
+      `git update-ref HEAD "$(git -c user.name=copy -c user.email=copy@localhost commit-tree -m 'the copy' "$(git write-tree --missing-ok)")"`,
+      `key() { bash ${entry} key "$1"; }`,
+      'git rev-parse HEAD; key "$1"',
+      'echo second >tracked.txt; key "$1"',
+      'echo third >tracked.txt; key "$1"',
+      'echo second >tracked.txt; key "$1"',
+      'rm tracked.txt; key "$1"',
+    ].join("\n"),
+    [label]
+  );
+  expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+  const [head, clean, second, third, again, gone] = result.stdout.trimEnd().split("\n");
+  expect(clean).toBe(head);
+  for (const changed of [second, third, again, gone])
+    expect(changed).toMatch(new RegExp(`^${head}-[0-9a-f]{12}$`));
+  expect(again).toBe(second);
+  expect(new Set([second, third, gone]).size).toBe(3);
+});
+
+test("label-texts.sh keys a retargeted or dangling tracked symlink by its link text", () => {
+  const label = freshDir("symlink-tree-key");
+  const entry = "packages/pi-legion/scripts/skill-scenarios/label-texts.sh";
+  mkdirSync(path.dirname(path.join(label, entry)), { recursive: true });
+  cpSync(path.join(import.meta.dir, "label-texts.sh"), path.join(label, entry));
+  for (const target of ["target-a", "target-b", "target-c"])
+    writeFileSync(path.join(label, target), "same contents\n");
+  symlinkSync("target-a", path.join(label, "tracked-link"));
+  const result = bash(
+    [
+      "set -euo pipefail",
+      'cd "$1"',
+      "git init -q -b main",
+      `git add target-a target-b target-c tracked-link ${entry}`,
+      "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'",
+      `key() { bash ${entry} key "$1"; }`,
+      'git rev-parse HEAD; key "$1"',
+      'ln -sfn target-b tracked-link; key "$1"',
+      'ln -sfn target-c tracked-link; key "$1"',
+      'ln -sfn target-b tracked-link; key "$1"',
+      'ln -sfn missing-a tracked-link; key "$1"',
+      'ln -sfn missing-b tracked-link; key "$1"',
+    ].join("\n"),
+    [label]
+  );
+  expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+  const [head, clean, linkB, linkC, linkBAgain, missingA, missingB] = result.stdout
+    .trimEnd()
+    .split("\n");
+  expect(clean).toBe(head);
+  for (const changed of [linkB, linkC, linkBAgain, missingA, missingB])
+    expect(changed).toMatch(new RegExp(`^${head}-[0-9a-f]{12}$`));
+  expect(linkBAgain).toBe(linkB);
+  expect(new Set([linkB, linkC, missingA, missingB]).size).toBe(4);
+});
+
 describe("safe_url", () => {
   const pgUrl = path.join(root, "packages/envoy/scripts/lib/pg-url.sh");
   test("safe_url drops the password of a URL and keeps the rest", () => {

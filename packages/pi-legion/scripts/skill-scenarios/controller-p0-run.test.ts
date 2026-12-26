@@ -64,6 +64,7 @@ const prebuilt = Object.fromEntries(
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
+    "SKILL_SCENARIOS_PREBUILT_PLUGINS",
   ].map((name) => {
     const value = process.env[name];
     return [
@@ -88,7 +89,7 @@ function treeKey(): string {
 }
 
 const givenPrebuilt = Boolean(process.env.TEST_SRCDIR) || Object.values(prebuilt).some(Boolean);
-let prebuiltTree = givenPrebuilt ? treeKey() : undefined;
+let prebuiltTree = process.env.TEST_SRCDIR ? treeKey() : process.env.SKILL_SCENARIOS_PREBUILT_KEY;
 
 const COLD_BUILD_ROOM = 12;
 
@@ -163,6 +164,10 @@ const rigBuilds: readonly RigBuild[] = [
 ];
 
 beforeAll(async () => {
+  if (givenPrebuilt && !prebuiltTree)
+    throw new Error(
+      "SKILL_SCENARIOS_PREBUILT_* require SKILL_SCENARIOS_PREBUILT_KEY to name the tree they were built from (label-texts.sh key <checkout>)"
+    );
   if (missing.length > 0 || givenPrebuilt) return;
   const key = treeKey();
   const programs = path.join(workRoot, "programs");

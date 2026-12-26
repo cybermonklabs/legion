@@ -217,7 +217,12 @@ export const askFields = /* @__PURE__ */ lazySchema("askFields", () => ({
 }));
 
 export const AskSchema = /* @__PURE__ */ lazySchema("AskSchema", () =>
-  z.strictObject(askFields).readonly()
+  z
+    .strictObject({
+      ...askFields,
+      question_document: z.string().nullable().optional(),
+    })
+    .readonly()
 );
 
 export type Ask = Omit<

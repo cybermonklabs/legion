@@ -6,6 +6,11 @@ body: |-
   read as an array. The Dispatch API, envelope, Legion API, claim recovery and handoff schemas that
   no session's start reads now use `lazySchema`, so a bundle that never names one drops it and a
   process that never parses one never builds it.
+  `@legion/contracts/going` exposes Going constants and event types without schemas or CLI specs.
+  `dispatch-api-constants` exports the shared Stop no-answer cause tuple and synchronous
+  `readAgentInterruptNoAnswerCause` reader; the existing cause schema uses the same tuple.
+  Dispatch reads these schema-free subpaths instead of evaluating the contracts barrels.
+  Its browser entry no longer imports Zod or configures its schema compiler.
 time: 2026-12-10T03:56:51Z
 custom:
     Issue: INFRA-8725

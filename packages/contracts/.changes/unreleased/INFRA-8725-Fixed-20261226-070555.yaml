@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `AskSchema` preserves an HTTP read's optional, nullable `question_document`; written ask
+  events still refuse that reader-only field.
+time: 2026-12-26T07:05:55Z
+custom:
+    Issue: INFRA-8725
