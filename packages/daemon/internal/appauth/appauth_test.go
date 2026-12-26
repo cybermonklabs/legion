@@ -170,6 +170,7 @@ func TestMergeQueueMintRequiresExactlyTheNamedRepository(t *testing.T) {
 		{"additional repository", minted("wide", "selected", "acme/widgets", "acme/gadgets"), false},
 		{"another repository", minted("wrong", "selected", "acme/gadgets"), false},
 		{"another owner", minted("wrong-owner", "selected", "other/widgets"), false},
+		{"no owner in response", strings.ReplaceAll(minted("name-only", "selected", "acme/widgets"), `"full_name":"acme/widgets"`, `"name":"widgets"`), false},
 		{"installation scope", minted("wide", "all", "acme/widgets"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -182,7 +183,7 @@ func TestMergeQueueMintRequiresExactlyTheNamedRepository(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			m := &Manager{baseURL: server.URL, client: server.Client(), now: time.Now}
-			lease, err := m.exchange(t.Context(), "12345", "test-app-identity", "1", permissions, "acme/widgets")
+			lease, err := m.exchange(t.Context(), "12345", "test-app-identity", "1", permissions, ghrepo.MustParse("acme/widgets"), true)
 			if tc.want && (err != nil || lease.Token != "scoped") {
 				t.Fatalf("exact scope refused: %v", err)
 			}
@@ -197,9 +198,10 @@ func TestMergeQueueTokensHaveTheirOwnRepositoryCacheEntries(t *testing.T) {
 	t.Parallel()
 	expires := time.Now().Add(time.Hour)
 	m := &Manager{now: time.Now, leases: map[scope]Lease{
-		{owner: "acme", role: Review}:                        {Token: "installation-wide", ExpiresAt: expires},
-		{owner: "acme", role: Review, repository: "widgets"}: {Token: "widgets-only", ExpiresAt: expires},
-		{owner: "acme", role: Review, repository: "gadgets"}: {Token: "gadgets-only", ExpiresAt: expires},
+		{owner: "acme", role: Review}:                                               {Token: "installation-wide", ExpiresAt: expires},
+		{owner: "acme", role: Review, repository: "acme/widgets"}:                   {Token: "reviewer-token", ExpiresAt: expires},
+		{owner: "acme", role: Review, repository: "acme/widgets", mergeQueue: true}: {Token: "widgets-only", ExpiresAt: expires},
+		{owner: "acme", role: Review, repository: "acme/gadgets", mergeQueue: true}: {Token: "gadgets-only", ExpiresAt: expires},
 	}}
 	for _, name := range []string{"widgets", "gadgets"} {
 		lease, err := m.MergeQueueToken(t.Context(), ghrepo.MustParse("acme/"+name))
@@ -2442,5 +2444,79 @@ func TestAnInflightMintCannotRestoreAReplacedInstallation(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("the mint did not finish after the original exchange was released")
+	}
+}
+
+func TestRepositoryTokenUsesTheExistingGitHubExchange(t *testing.T) {
+	t.Parallel()
+	_, privatePEM := testAppKey(t)
+	now := time.Now()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/app/installations/77":
+			fmt.Fprint(w, installationGranting("77", grantedEverythingAsked))
+		case "/app/installations/77/access_tokens":
+			var body struct {
+				Repositories []string          `json:"repositories"`
+				Permissions  map[string]string `json:"permissions"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode mint: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			switch {
+			case len(body.Repositories) == 0:
+				fmt.Fprint(w, mintedFor("ordinary-token", now.Add(time.Hour), body.Permissions, "source", "other"))
+			case slices.Equal(body.Repositories, []string{"source"}):
+				fmt.Fprint(w, mintedFor("source-token", now.Add(time.Hour), body.Permissions, "source"))
+			case slices.Equal(body.Repositories, []string{"other"}):
+				fmt.Fprint(w, mintedFor("wide-answer", now.Add(time.Hour), body.Permissions, "source", "other"))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		case "/app":
+			fmt.Fprint(w, `{"slug":"legion-implementer"}`)
+		case "/users/legion-implementer[bot]":
+			fmt.Fprint(w, `{"id":100000001}`)
+		case "/repos/acme/source", "/repos/acme/other":
+			if r.Header.Get("Authorization") != "token source-token" || r.URL.Path != "/repos/acme/source" {
+				w.WriteHeader(http.StatusNotFound)
+			}
+		default:
+			t.Errorf("unexpected GitHub route %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	manager := New(config.GitHubApps{Implement: config.GitHubApp{
+		AppID: "12345", PrivateKey: privatePEM, Installations: map[string]string{"acme": "77"},
+	}}, Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
+	defer manager.Close()
+	if old, err := manager.Token(t.Context(), Implement, "acme"); err != nil || old.Token != "ordinary-token" {
+		t.Fatalf("ordinary lease was not populated before the narrowed mint: %v", err)
+	}
+	role := RepositoryLeaseRole{App: Implement, Profile: "implementer"}
+	source, err := manager.RepositoryToken(t.Context(), role, ghrepo.MustParse("acme/source"))
+	if err != nil || source.Token == "" {
+		t.Fatalf("source lease: %v", err)
+	}
+	for path, want := range map[string]int{"/repos/acme/source": http.StatusOK, "/repos/acme/other": http.StatusNotFound} {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokenHeaders(request, source.Token)
+		answer, err := server.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer.Body.Close()
+		if answer.StatusCode != want {
+			t.Errorf("the source worker's token gets %d for %s, want %d", answer.StatusCode, path, want)
+		}
+	}
+	if other, err := manager.RepositoryToken(t.Context(), role, ghrepo.MustParse("acme/other")); err == nil || other.Token != "" {
+		t.Fatal("a mint that answered with two repositories released a worker token")
 	}
 }

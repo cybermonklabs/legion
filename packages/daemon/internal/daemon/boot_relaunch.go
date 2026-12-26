@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -104,7 +105,7 @@ func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.To
 		}
 		return releaseSettled
 	}
-	released, err := m.ReleaseUncertainLaunch(ctx)
+	released, err := m.ReleaseUnfinishedLaunch(ctx)
 	if err != nil {
 		if s.supervisor.decisionFailed(token, "release of an uncertain launch", err,
 			"supervise: release an uncertain launch; retrying at the next orphan sweep") {
@@ -127,16 +128,45 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	}
 	c := m.View().Claim
 	exact, err := st.HasTaskClaim(ctx, c.Token)
-	if err != nil || !exact || c.State != supervise.StateLaunchUncertain && c.State != supervise.StateFailed {
+	if err != nil || !exact || !c.UnfinishedLaunch() && (c.State != supervise.StateFailed || c.Locator != nil) {
 		return exact, err
 	}
 	finder, ok := s.runtime.(runtime.TaskProcessFinder)
 	if !ok {
 		return true, fmt.Errorf("the runtime cannot locate an unfinished task process of %s", c.Token)
 	}
-	loc, found, err := finder.FindTaskProcess(ctx, c.Token, c.Generation)
+	launches, err := st.TaskClaimLaunches(ctx, c.Token)
 	if err != nil {
 		return true, err
+	}
+	loc, found, readErr := finder.FindTaskProcess(ctx, c.Token, c.Generation)
+	for _, launch := range launches {
+		if launch.ProcessGeneration != c.Generation || !isOutsideTaskLaunch(launch) || launch.ProcessLocator == nil {
+			continue
+		}
+		expected := *launch.ProcessLocator
+		if readErr == nil && found && loc.Claim == expected.Claim && loc.Incarnation == expected.Incarnation {
+			return true, m.AdoptTaskProcess(ctx, c.Generation, expected)
+		}
+		if reader, ok := s.runtime.(runtime.TaskScopeEndReader); ok {
+			ended, err := reader.TaskScopeEnd(ctx, expected, c.Generation)
+			if err != nil {
+				return true, errors.Join(readErr, err)
+			}
+			if ended {
+				if err := st.RecordObservedTaskExit(ctx, launch, runtime.Observation{
+					Locator: expected, Kind: runtime.Gone, At: s.supervisor.deps.Clock.Now(),
+				}); err != nil {
+					return true, err
+				}
+				_, err = m.ReleaseUnfinishedLaunch(ctx)
+				return true, err
+			}
+		}
+		return true, errors.Join(readErr, fmt.Errorf("the launcher has not reported the bound outside process %s/%s", expected.Claim, expected.Incarnation))
+	}
+	if readErr != nil {
+		return true, readErr
 	}
 	if found {
 		return true, m.AdoptTaskProcess(ctx, c.Generation, loc)
@@ -144,7 +174,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if err := st.ClearUnstartedTaskProcess(ctx, c.Token, c.Generation); err != nil {
 		return true, err
 	}
-	_, err = m.ReleaseUncertainLaunch(ctx)
+	_, err = m.ReleaseUnfinishedLaunch(ctx)
 	return true, err
 }
 
@@ -166,7 +196,7 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 	}
 	v := m.View()
 	c := v.Claim
-	if !c.DeathCharged || c.Locator == nil || !slices.Contains(supervise.LiveStates(), c.State) || c.SuspensionHeld || v.WakeWaiting != nil {
+	if !c.DeathCharged || c.Locator == nil || !slices.Contains(supervise.LiveStates(), c.State) || v.WakeWaiting != nil {
 		return nil, false
 	}
 	return &bootRelaunch{token: token, m: m, release: releaseQueued, death: true, generation: c.Generation}, true

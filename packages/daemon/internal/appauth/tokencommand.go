@@ -128,10 +128,11 @@ func Pending(err error) bool {
 }
 
 type releasedInstallation struct {
-	owner     string
-	id        string
-	token     string
-	expiresAt time.Time
+	owner       string
+	id          string
+	token       string
+	expiresAt   time.Time
+	permissions json.RawMessage
 }
 
 type commandRun struct {
@@ -221,12 +222,20 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 	if request.read {
 		readOnlyValue = "1"
 	}
+	target := request.owner
+	if !request.repository.IsZero() {
+		target = request.repository.String()
+	}
+	role := request.leaseRole
+	if request.mergeQueue {
+		role = "linked-merge-queue"
+	}
 	command.Env = append(slices.DeleteFunc(runtime.WithoutNATSSeeds(os.Environ()), func(entry string) bool {
 		return strings.HasPrefix(entry, tokenCommandNamespace)
-	}), TokenCommandOwner+"="+request.owner, TokenCommandReadOnly+"="+readOnlyValue,
-		TokenCommandRole+"="+request.leaseRole)
-	if request.repository != "" {
-		command.Env = append(command.Env, TokenCommandRepository+"="+request.owner+"/"+request.repository)
+	}), TokenCommandOwner+"="+target, TokenCommandReadOnly+"="+readOnlyValue,
+		TokenCommandRole+"="+role)
+	if !request.repository.IsZero() {
+		command.Env = append(command.Env, TokenCommandRepository+"="+request.repository.String())
 	}
 	stdout := &boundedBuffer{limit: releaseLimit, overflow: cancel}
 	var stderr bytes.Buffer
@@ -367,6 +376,7 @@ func parseRelease(output []byte, field string, now time.Time) (map[string]releas
 			InstallationID json.RawMessage `json:"installation_id"`
 			Token          string          `json:"token"`
 			ExpiresAt      string          `json:"expires_at"`
+			Permissions    json.RawMessage `json:"permissions"`
 		} `json:"installations"`
 	}
 	if json.Unmarshal(bytes.TrimSpace(output), &release) != nil || release.Installations == nil {
@@ -388,7 +398,9 @@ func parseRelease(output []byte, field string, now time.Time) (map[string]releas
 		if !expiresAt.After(now) {
 			return nil, fmt.Errorf("%s released %s's installation with a token that expired at %s", field, owner, expiresAt.Format(time.RFC3339))
 		}
-		installations[strings.ToLower(owner)] = releasedInstallation{owner: owner, id: id, token: entry.Token, expiresAt: expiresAt}
+		installations[strings.ToLower(owner)] = releasedInstallation{
+			owner: owner, id: id, token: entry.Token, expiresAt: expiresAt, permissions: entry.Permissions,
+		}
 	}
 	return installations, nil
 }
@@ -431,21 +443,18 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 	if !ok {
 		return Lease{}, notInstalled
 	}
-	if request.repository != "" {
-		expected := owner + "/" + request.repository
-		client := githubrest.Client{Token: installation.token, API: m.baseURL}
-		var scope struct {
-			Total        *int `json:"total_count"`
-			Repositories []struct {
-				FullName string `json:"full_name"`
-			} `json:"repositories"`
+	if request.mergeQueue {
+		var token mintedToken
+		if json.Unmarshal(installation.permissions, &token.Permissions) != nil || token.narrowedTo(request.permissions) != nil {
+			return Lease{}, fmt.Errorf("%w: the token command did not confirm the merge queue permission limit", ErrNarrowingRefused)
 		}
-		if err := client.Get(ctx, "/installation/repositories?per_page=2", &scope); err != nil {
-			return Lease{}, fmt.Errorf("could not verify the merge queue token's repository scope: %w", err)
+	}
+	if repo := request.repository; !repo.IsZero() {
+		if len(installations) != 1 {
+			return Lease{}, fmt.Errorf("%w: the command did not release exactly one installation for %s", ErrNarrowingRefused, repo)
 		}
-		if scope.Total == nil || *scope.Total != 1 || len(scope.Repositories) != 1 ||
-			!strings.EqualFold(scope.Repositories[0].FullName, expected) {
-			return Lease{}, fmt.Errorf("the token command did not release a token limited to %s", expected)
+		if err := m.verifyRepositoryToken(ctx, installation.token, repo); err != nil {
+			return Lease{}, err
 		}
 	}
 	identity, err := m.tokenIdentity(ctx, role, app.AppID, installation.token)
@@ -453,6 +462,37 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 		return Lease{}, err
 	}
 	return Lease{Token: installation.token, ExpiresAt: installation.expiresAt, Minted: m.now(), Identity: identity, Installation: installation.id}, nil
+}
+
+func (m *Manager) verifyRepositoryToken(ctx context.Context, token string, repo ghrepo.Repository) error {
+	what := "verify the token command's repository scope for " + repo.String()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, m.baseURL+"/installation/repositories?per_page=2", nil)
+	if err != nil {
+		return err
+	}
+	tokenHeaders(request, token)
+	response, err := m.client.Do(request)
+	if err != nil {
+		return &TransientError{Err: fmt.Errorf("%s: %w", what, err)}
+	}
+	if response.StatusCode != http.StatusOK {
+		return m.transient(response, refusalBody(response), fmt.Errorf("%s: HTTP %d", what, response.StatusCode))
+	}
+	body, err := readBody(response, what, responseBound)
+	if err != nil {
+		return err
+	}
+	var result struct {
+		Total        int `json:"total_count"`
+		Repositories []struct {
+			Name string `json:"full_name"`
+		} `json:"repositories"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil || result.Total != 1 || len(result.Repositories) != 1 ||
+		!strings.EqualFold(result.Repositories[0].Name, repo.String()) {
+		return fmt.Errorf("%w: GitHub did not confirm access to %s alone", ErrNarrowingRefused, repo)
+	}
+	return nil
 }
 
 func (m *Manager) anyInstallation(ctx context.Context, role AppRole, app config.GitHubApp) (releasedInstallation, error) {

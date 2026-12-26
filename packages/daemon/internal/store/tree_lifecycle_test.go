@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -300,21 +301,25 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	if err != nil || first.TreeEpoch != 1 {
 		t.Fatalf("first claim = %+v, err %v", first, err)
 	}
+	first.State, first.Generation = supervise.StateLaunching, 1
+	if _, err := store.PutClaim(ctx, first); err != nil {
+		t.Fatal(err)
+	}
 	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
 	if err != nil || !reserved {
 		t.Fatalf("reserve = reserved %t, err %v", reserved, err)
 	}
 	releaser := &countingReleaser{}
 	err = store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser)
-	if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), string(c.Token)+":queued") || releaser.calls != 0 {
-		t.Fatalf("cleanup with a queued claim = %v after %d releases; want a wait naming it and no release", err, releaser.calls)
+	if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), string(c.Token)+":launching") || releaser.calls != 0 {
+		t.Fatalf("cleanup with a launching claim = %v after %d releases; want a wait naming it and no release", err, releaser.calls)
 	}
-	first.State = supervise.StateRetired
-	if err := store.PutClaim(ctx, first); err != nil {
+	first.State = supervise.StateQueued
+	if _, err := store.PutClaim(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser); err != nil || releaser.calls != 1 {
-		t.Fatalf("cleanup once every claim retired = %v after %d releases; want one release and a confirmation", err, releaser.calls)
+		t.Fatalf("cleanup once every claim's session ended = %v after %d releases; want one release and a confirmation", err, releaser.calls)
 	}
 	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser); !errors.Is(err, treelifecycle.ErrLifecycleClosed) || releaser.calls != 1 {
 		t.Fatalf("cleanup of a confirmed reservation = %v after %d releases; want the confirmed cleanup's answer and no second release", err, releaser.calls)
@@ -328,6 +333,49 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	second, err := store.AdmitClaim(ctx, c)
 	if err != nil || second.TreeEpoch != 2 {
 		t.Fatalf("reactivated claim = %+v, err %v", second, err)
+	}
+}
+
+func TestAdmissionMovesOnlyARetryToItsIssuesCurrentTree(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	for _, tree := range []string{rootIssue, childIssue} {
+		if _, err := store.OpenTreeLifecycle(ctx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open lifecycle of %s: %v", tree, err)
+		}
+	}
+	putRunIssue(t, store, record.Issue{Key: childIssue, Tree: childIssue, Project: "LEGION", Title: "child", Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1, HandedOver: true})
+	stored := func(token claim.Token) string {
+		t.Helper()
+		c, held, err := store.ReadClaim(ctx, token)
+		if err != nil || !held {
+			t.Fatalf("read claim %s = held %t, err %v", token, held, err)
+		}
+		return c.Tree
+	}
+	c := supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion", Tree: rootIssue, Issue: childIssue,
+		Role: claim.RoleImplementer, State: supervise.StateQueued}
+	fresh, err := store.AdmitClaim(ctx, c)
+	if err != nil || fresh.Tree != rootIssue || stored(c.Token) != rootIssue {
+		t.Fatalf("a new claim admitted in %s = %+v, err %v; want it kept in the tree it was given", rootIssue, fresh, err)
+	}
+	revived, err := store.AdmitClaim(ctx, fresh)
+	if err != nil || revived.Tree != rootIssue || stored(c.Token) != rootIssue {
+		t.Fatalf("the same never-launched claim admitted again = %+v, err %v; want it kept in %s", revived, err, rootIssue)
+	}
+	retry := revived
+	retry.Generation = 1
+	moved, err := store.AdmitClaim(ctx, retry)
+	if err != nil || moved.Tree != childIssue || moved.TreeEpoch != 1 || stored(c.Token) != childIssue {
+		t.Fatalf("a launched queued claim re-admitted after its issue moved = %+v, err %v; want it in %s at epoch 1", moved, err, childIssue)
+	}
+	failed := supervise.Claim{Token: claim.Token("legion-legion-legion-209-tester"), Project: "legion", Tree: rootIssue, Issue: childIssue,
+		Role: claim.RoleTester, State: supervise.StateFailed}
+	retried, err := store.AdmitClaim(ctx, failed)
+	if err != nil || retried.Tree != childIssue || stored(failed.Token) != childIssue {
+		t.Fatalf("a failed claim re-admitted after its issue moved = %+v, err %v; want it in %s", retried, err, childIssue)
 	}
 }
 
@@ -583,6 +631,41 @@ func TestIssueSandboxHomeReadsNoRecordAnotherProjectKeepsOfTheIssue(t *testing.T
 				t.Errorf("OTHER's IssueSandboxHome of %s = %q, %v; want %s from its own record", other, got, err, other)
 			}
 		})
+	}
+}
+
+func TestRunningTaskBranchesReadsOnlyTheCurrentIssuesRunningSecondaryBranches(t *testing.T) {
+	t.Parallel()
+	f := newPlanFixture(t, `
+insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+	('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'implementing', 2, 'in_progress', 'A', 1),
+	('LEGION-209', 'LEGION-208', 'LEGION', 'child', 'implementing', 2, 'in_progress', 'B', 1);
+insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
+	('LEGION-208', 1, 1, 'owner', 'plan', 'architect', now()),
+	('LEGION-208', 2, 1, 'owner', 'plan', 'architect', now()),
+	('LEGION-209', 2, 1, 'owner', 'plan', 'architect', now());
+insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, branch) values
+	('LEGION-208', 1, 'old', 1, 'old run', 'running', 'step', 1, 'legion/LEGION-208.old'),
+	('LEGION-208', 2, 'sdk', 1, 'sdk', 'running', 'step', 1, 'legion/LEGION-208.sdk'),
+	('LEGION-208', 2, 'docs', 1, 'docs', 'running', 'step', 1, 'legion/LEGION-208.docs.2'),
+	('LEGION-208', 2, 'own', 1, 'issue branch', 'running', 'step', 1, 'legion/LEGION-208'),
+	('LEGION-208', 2, 'blank', 1, 'no branch', 'running', 'step', 1, ''),
+	('LEGION-208', 2, 'finished', 1, 'finished', 'done', '', 0, 'legion/LEGION-208.finished'),
+	('LEGION-209', 2, 'child', 1, 'child work', 'running', 'step', 1, 'legion/LEGION-209.child');
+`)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		project, issue string
+		want           []string
+	}{
+		{"legion", "LEGION-208", []string{"legion/LEGION-208.docs.2", "legion/LEGION-208.sdk"}},
+		{"legion", "LEGION-209", []string{"legion/LEGION-209.child"}},
+		{"other", "LEGION-208", nil},
+	} {
+		got, err := f.st.RunningTaskBranches(ctx, tc.project, tc.issue)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("running task branches for %s/%s = %q, %v, want %q", tc.project, tc.issue, got, err, tc.want)
+		}
 	}
 }
 

@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 func runFixtureTx(t *testing.T) pgx.Tx {
@@ -191,7 +190,7 @@ func (phaseRowsStore) MergeRunPullRequestRow(context.Context, pgx.Tx, string) (*
 	return nil, nil
 }
 
-func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
+func TestTheRolesRowNowFollowsItsLatestRun(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
 	store := phaseRowsStore{rows: []PhaseRow{
@@ -203,13 +202,9 @@ func TestTheIdleClaimsReadTheRolesRowNow(t *testing.T) {
 		entryRun(t, tx, "INFRA-12", 3, claim.RoleTester, 3),
 		entryRun(t, tx, "INFRA-12", 2, claim.RoleTester, 2),
 	}}
-	claims := []pods.IdleClaim{{Token: "legion-legion-infra-12-tester", Role: claim.RoleTester}}
-	if err := FillIdleClaims(context.Background(), store, nil, "INFRA-12", 1, pods.StepStanding{Phase: phase.Testing}, claims); err != nil {
-		t.Fatalf("FillIdleClaims: %v", err)
-	}
-	if got := claims[0]; got.RowEntry != 3 || got.RowCompleted || got.MergedInMerging {
-		t.Fatalf("the tester's claim reads entry %d, completed %t, merged %t; want the uncompleted testing row at entry 3, with no merge",
-			got.RowEntry, got.RowCompleted, got.MergedInMerging)
+	row, run, found := RoleRowNowRun(store.rows, store.runs, "INFRA-12", claim.RoleTester)
+	if !found || run.Entry.Entry != 3 || row.Completed() {
+		t.Fatalf("the tester's row = %+v, run = %+v, found %t; want entry 3, not completed", row, run, found)
 	}
 }
 
@@ -232,7 +227,7 @@ func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
 			named:     `{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing","entry":2,"claim":"` + string(keyed) + `"}`,
 			unnamed:   `{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing","entry":2}`,
 			claimOf:   func(p OutboxPayload) claim.Token { return p.(SuperviseRequest).Claim },
-			roundTrip: SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: keyed},
+			roundTrip: SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: keyed},
 		},
 		{
 			name:      "a release's workspace check",
@@ -249,14 +244,6 @@ func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
 			unnamed:   `{"role":"tester","round":"r1","text":"Push."}`,
 			claimOf:   func(p OutboxPayload) claim.Token { return p.(UpdateAsk).Claim },
 			roundTrip: UpdateAsk{Role: claim.RoleTester, Round: "r1", Text: "Push.", Claim: keyed},
-		},
-		{
-			name:      "the controller's provider-errors notice",
-			kind:      OutboxKindControllerNotice,
-			named:     `{"kind":"provider-errors","role":"tester","reason":"` + reason + `","claim":"` + string(keyed) + `"}`,
-			unnamed:   `{"kind":"provider-errors","role":"tester","reason":"` + reason + `"}`,
-			claimOf:   func(p OutboxPayload) claim.Token { return p.(ControllerNotice).Claim },
-			roundTrip: ControllerNotice{Kind: ProviderErrorsNotice, Role: claim.RoleTester, Claim: keyed, Reason: reason},
 		},
 		{
 			name:      "a phase-ended message",
@@ -305,7 +292,7 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 		naming func(claim.Token) OutboxPayload
 	}{
 		{"a supervise request", func(named claim.Token) OutboxPayload {
-			return SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: named}
+			return SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Claim: named}
 		}},
 		{"a release's workspace check", func(named claim.Token) OutboxPayload {
 			return IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 1, TreeGeneration: 1, Role: claim.RoleTester, Claim: named}
@@ -315,9 +302,6 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 		}},
 		{"a hook prompt", func(named claim.Token) OutboxPayload {
 			return HookPrompt{Hook: "back", Role: claim.RoleTester, Claim: named, From: phase.Testing, To: phase.Implementing, Count: 1, Prompt: "Read it."}
-		}},
-		{"the controller's provider-errors notice", func(named claim.Token) OutboxPayload {
-			return ControllerNotice{Kind: ProviderErrorsNotice, Role: claim.RoleTester, Claim: named, Reason: "6 turns in a row ended in a provider error"}
 		}},
 		{"a phase-ended message", func(named claim.Token) OutboxPayload {
 			return PhaseEnded{Role: claim.RoleTester, Claim: named, From: phase.Testing, To: phase.AwaitingChildren,

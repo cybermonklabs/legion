@@ -167,7 +167,15 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			numbers = append(numbers, launch.Placement.PullRequest)
 		}
 	}
-	rows, err := q.Query(ctx, taskPullEvidenceQuery, w.Issue, repositories, numbers)
+	var assignedMergerRepos []string
+	var assignedMergerPulls []int
+	for _, task := range w.Plan.Tasks {
+		if task.Role == "merger" && task.Repository != "" && task.PullRequest > 0 {
+			assignedMergerRepos = append(assignedMergerRepos, strings.ToLower(task.Repository))
+			assignedMergerPulls = append(assignedMergerPulls, task.PullRequest)
+		}
+	}
+	rows, err := q.Query(ctx, taskPullEvidenceQuery, w.Issue, repositories, numbers, assignedMergerRepos, assignedMergerPulls)
 	if err != nil {
 		return err
 	}
@@ -184,13 +192,20 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 }
 
 const taskPullEvidenceQuery = `
-	with subjects as (
+	with known_subjects as (
 		select b.repo, b.number, b.original_author, b.original_branch, true as bound
 		from workflow_task_pull_requests b where b.issue_key = $1
 		union all
 		select distinct r.repo, r.number, null::text, null::text, false
 		from unnest($2::text[], $3::integer[]) r(repo, number)
 		where not exists (select from workflow_task_pull_requests b where b.repo = r.repo and b.number = r.number)
+	), subjects as (
+		select repo, number, original_author, original_branch, bound, false as needs_issue from known_subjects
+		union all
+		select distinct r.repo, r.number, null::text, null::text, false, true
+		from unnest($4::text[], $5::integer[]) r(repo, number)
+		where not exists (select from known_subjects s where s.repo = r.repo and s.number = r.number)
+		  and not exists (select from workflow_task_pull_requests b where b.repo = r.repo and b.number = r.number)
 	)
 	select h.repo, h.number, case when s.bound and not proof.own then '' else h.head_sha end,
 	       coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
@@ -208,7 +223,7 @@ const taskPullEvidenceQuery = `
 	) h` + taskPullRepositoryJoins + `
 	cross join lateral (select (` + taskPullRepositoryProof + `) is true as own) proof
 	left join merge_window_repositories r on r.repo = lower(h.repo)
-	where s.bound or h.attribution_complete and (h.issue_key = $1 or h.issue_key is null)
+	where s.bound or h.attribution_complete and (h.issue_key = $1 or not s.needs_issue and h.issue_key is null)
 	order by h.repo, h.number`
 
 func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer) error {

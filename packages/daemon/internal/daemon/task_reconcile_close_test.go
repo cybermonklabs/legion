@@ -107,6 +107,10 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	}{
 		{"unselected", func(s *dispatch.WorkflowSnapshot) { s.Plan = nil }},
 		{"empty plan", func(s *dispatch.WorkflowSnapshot) { s.Plan.Tasks = nil }},
+		{"bare empty owner plan", func(s *dispatch.WorkflowSnapshot) {
+			s.Plan = &dispatch.WorkflowPlan{ID: "owner-plan", Source: "owner", Tasks: []dispatch.WorkflowTask{}}
+			s.Tasks = nil
+		}},
 		{"only cancelled work", func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].Cancelled, s.Tasks[1].Cancelled = true, true }},
 		{"unstarted", func(s *dispatch.WorkflowSnapshot) { s.Tasks[0].Attempt = "" }},
 		{"active", func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].Report, s.Attempts[0].PassStands = nil, false }},
@@ -169,5 +173,25 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 		if _, err := uuid.Parse(request.RequestID); err != nil {
 			t.Fatalf("close request has invalid ID %q: %v", request.RequestID, err)
 		}
+	}
+	cancelled := settled()
+	cancelled.Plan = &dispatch.WorkflowPlan{ID: "owner-plan", Source: "owner", ArtifactID: new("plan-document"),
+		Version: new(2), Tasks: []dispatch.WorkflowTask{}}
+	cancelled.Tasks = []dispatch.WorkflowTaskSlot{
+		{ID: "implement", Key: "code", Cancelled: true, CancelReason: new("the protected delivery stands")},
+		{ID: "test", Key: "test", Cancelled: true, CancelReason: new("agreed checks are still required")},
+	}
+	cancelled.Attempts = nil
+	cancelled.Revision = 15
+	if err := read(cancelled, 15, http.StatusConflict, "CLOSE_CHECK_PENDING"); err != nil || len(requests()) != 5 {
+		t.Fatalf("all tasks cancelled with an agreed pending check: error %v, close requests %+v, want Dispatch to reconsider", err, requests())
+	}
+	cancelled.Revision = 16
+	if err := read(cancelled, 16, http.StatusOK, ""); err != nil {
+		t.Fatal(err)
+	}
+	got = requests()
+	if len(got) != 6 || got[4].ExpectedRevision != 15 || got[5].ExpectedRevision != 16 || got[4].RequestID == got[5].RequestID {
+		t.Fatalf("close requests after all tasks were cancelled = %+v, want one at each of the new evidence revisions", got)
 	}
 }

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -128,7 +129,7 @@ func roleApps(read planRoleReader) appauth.RoleApps {
 		if role == claim.RoleRetro {
 			return appauth.Planned{Defines: true, Type: stepplan.TypeReview}, nil
 		}
-		if task, exact := taskLaunchFrom(ctx); exact && task.Snapshot.Issue == issue {
+		if task, exact := taskLaunchFrom(ctx); exact && cmp.Or(task.WorkerIssue, task.Snapshot.Issue) == issue {
 			d := task.Definition
 			if d.Role == string(role) && d.RolePrompt != nil {
 				return appauth.Planned{Defines: true, Type: stepplan.Type(d.Type)}, nil

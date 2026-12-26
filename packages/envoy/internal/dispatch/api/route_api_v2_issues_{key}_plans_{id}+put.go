@@ -15,6 +15,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
 			"A task's child_issue binds the existing child named in the plan document. " +
 			"The taking daemon relays the current plan_attempt and the holder's proven architect_session. " +
+			"To remove a task that holds unmerged work, transfer its original slot with transfers: [{task, binding}], " +
+			"or cancel it with cancellations: [{task, reason}] and an archive for its exact repository and revision. " +
+			"Each transfer names a task removed by the edit and its new binding, which keeps the original execution definition. " +
 			"To select new text for an imported positional plan, send the selected previous_version, " +
 			"the same artifact_id, a higher version and an empty tasks list. Task structure stays fixed. " +
 			"Text edits check current plan custody on every delivery, including retries with an Idempotency-Key. " +

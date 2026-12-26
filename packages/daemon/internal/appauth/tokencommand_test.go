@@ -1286,3 +1286,78 @@ func TestTokenModeAnEnrollmentPendingLimitIsTransient(t *testing.T) {
 		t.Fatalf("Token on PENDING_REQUEST_LIMIT = %v, want a transient approval wait", err)
 	}
 }
+
+func TestRepositoryTokenRejectsACommandThatIgnoresItsTarget(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	github := &fakeTokenGitHub{slug: "implement", appID: "12345", repos: []string{"acme/source", "acme/other"}}
+	server := github.serve(t)
+	for _, row := range []struct {
+		name  string
+		repos []string
+	}{
+		{"installation-wide result", []string{"acme/source", "acme/other"}},
+		{"source-only result", []string{"acme/source"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			github.mu.Lock()
+			github.repos = row.repos
+			github.mu.Unlock()
+			command := fmt.Sprintf(`test "$LEGION_GITHUB_OWNER" = acme/source && test "$LEGION_GITHUB_ROLE" = implementer && printf '%%s' '{"installations":{"acme":{"installation_id":77,"token":"ghs_fixture","expires_at":%q}}}'`, now.Add(time.Hour).Format(time.RFC3339))
+			manager := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", TokenCommand: command}}, Options{
+				BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now },
+			})
+			defer manager.Close()
+			lease, err := manager.RepositoryToken(t.Context(), RepositoryLeaseRole{App: Implement, Profile: "implementer"}, ghrepo.MustParse("acme/source"))
+			if len(row.repos) == 1 {
+				if err != nil || lease.Token == "" {
+					t.Fatalf("the command did not release the exact repository: %v", err)
+				}
+			} else if err == nil || lease.Token != "" {
+				t.Fatal("the installation-wide command result reached the worker")
+			}
+		})
+	}
+}
+
+func TestMergeQueueCommandRequiresItsNarrowPermissionSet(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	github := &fakeTokenGitHub{slug: "reviewer", appID: "12345", repos: []string{"acme/source"}}
+	server := github.serve(t)
+	const exact = `"contents":"write","pull_requests":"write","workflows":"write","metadata":"read"`
+	for _, tc := range []struct {
+		name        string
+		permissions string
+		allowed     bool
+	}{
+		{"exact scoped permissions", `,"permissions":{` + exact + `}`, true},
+		{"same repository with wider permissions", `,"permissions":{` + exact + `,"actions":"write"}`, false},
+		{"same repository with no permissions reported", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			roleFile := filepath.Join(t.TempDir(), "role")
+			release := fmt.Sprintf(`{"installations":{"acme":{"installation_id":77,"token":"ghs_fixture","expires_at":%q%s}}}`,
+				now.Add(time.Hour).Format(time.RFC3339), tc.permissions)
+			command := `printf '%s' "$LEGION_GITHUB_ROLE" > ` + shellprefix.Literal(roleFile) + ` && printf '%s' ` + shellprefix.Literal(release)
+			manager := New(config.GitHubApps{Review: config.GitHubApp{AppID: "12345", TokenCommand: command}}, Options{
+				BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now },
+			})
+			t.Cleanup(manager.Close)
+			lease, err := manager.MergeQueueToken(t.Context(), ghrepo.MustParse("acme/source"))
+			if !tc.allowed {
+				if !errors.Is(err, ErrNarrowingRefused) || lease.Token != "" {
+					t.Fatalf("repository restriction alone released the queue token: %v", err)
+				}
+				return
+			}
+			if err != nil || lease.Token == "" {
+				t.Fatalf("the command's scoped queue lease was refused: %v", err)
+			}
+			role, err := os.ReadFile(roleFile)
+			if err != nil || string(role) != "linked-merge-queue" {
+				t.Fatalf("queue command role = %q, %v", role, err)
+			}
+		})
+	}
+}

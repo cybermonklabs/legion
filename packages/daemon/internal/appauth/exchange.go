@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 )
 
@@ -28,8 +29,20 @@ type mintedToken struct {
 	Permissions         map[string]string `json:"permissions"`
 	RepositorySelection string            `json:"repository_selection"`
 	Repositories        []struct {
+		Name     string `json:"name"`
 		FullName string `json:"full_name"`
 	} `json:"repositories"`
+}
+
+func (t mintedToken) selectsRepository(repo ghrepo.Repository, requireFullName bool) bool {
+	if t.RepositorySelection != "selected" || len(t.Repositories) != 1 {
+		return false
+	}
+	selected := t.Repositories[0]
+	if requireFullName || selected.FullName != "" {
+		return strings.EqualFold(selected.FullName, repo.String())
+	}
+	return strings.EqualFold(selected.Name, repo.Name())
 }
 
 func (t mintedToken) narrowedTo(permissions map[string]string) error {
@@ -57,13 +70,12 @@ func askedFor(permissions map[string]string) string {
 
 const TokenMintCaller = "token_mint"
 
-func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string, permissions map[string]string, repository string) (Lease, error) {
-	requestBody := accessTokensBody{Permissions: permissions}
-	if repository != "" {
-		_, name, _ := strings.Cut(repository, "/")
-		requestBody.Repositories = []string{name}
+func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string, permissions map[string]string, repo ghrepo.Repository, requireFullName bool) (Lease, error) {
+	grant := accessTokensBody{Permissions: permissions}
+	if !repo.IsZero() {
+		grant.Repositories = []string{repo.Name()}
 	}
-	encoded, err := json.Marshal(requestBody)
+	encoded, err := json.Marshal(grant)
 	if err != nil {
 		return Lease{}, err
 	}
@@ -112,9 +124,8 @@ func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string,
 	if err := payload.narrowedTo(permissions); err != nil {
 		return Lease{}, err
 	}
-	if repository != "" && (payload.RepositorySelection != "selected" || len(payload.Repositories) != 1 ||
-		!strings.EqualFold(payload.Repositories[0].FullName, repository)) {
-		return Lease{}, fmt.Errorf("GitHub did not confirm a token limited to repository %s", repository)
+	if !repo.IsZero() && !payload.selectsRepository(repo, requireFullName) {
+		return Lease{}, fmt.Errorf("%w: the GitHub App exchange did not restrict the token to %s", ErrNarrowingRefused, repo)
 	}
 	m.register(payload.Token, installation)
 	return Lease{Token: payload.Token, ExpiresAt: expiresAt, Minted: m.now(), Installation: installation}, nil

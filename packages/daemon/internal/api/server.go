@@ -105,7 +105,6 @@ type Options struct {
 	PromptAgents         []string
 	CapabilityReported   func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	RoleHoldersChanged   func(ctx context.Context, c supervise.Claim) error
-	ReleaseRecords       ReleaseRecordStore
 	ClaimActivity        ClaimActivityStore
 	GateRegistrationRead func(ctx context.Context, issue string)
 	Acceptance           AcceptanceJudge
@@ -124,10 +123,6 @@ type TreeLifecycles interface {
 		created func(ctx context.Context, tx pgx.Tx) error) (treelifecycle.Lifecycle, error)
 	ReserveOperatorTreeCleanup(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error)
 	CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser store.TreeReleaser) error
-}
-
-type ReleaseRecordStore interface {
-	PodReleaseRecords(ctx context.Context, project string, since time.Time) (store.PodReleaseRecords, error)
 }
 
 type ClaimActivityStore interface {
@@ -201,7 +196,6 @@ type server struct {
 	promptAgents              []string
 	capabilityReported        func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	roleHoldersChanged        func(ctx context.Context, c supervise.Claim) error
-	releaseRecordStore        ReleaseRecordStore
 	claimActivity             ClaimActivityStore
 	gateRead                  func(ctx context.Context, issue string)
 	statusWriteRead           func(ctx context.Context, route, issue string)
@@ -223,8 +217,6 @@ type server struct {
 	projectRelease            ProjectRelease
 	log                       *slog.Logger
 	otherViews                otherViewWarnings
-	beforeForgetSessionHandle func()
-	beforeFreshSessionResume  func()
 }
 
 func NewServer(bind string, port int, opts Options) *http.Server {
@@ -306,7 +298,6 @@ func newServer(opts Options) *server {
 		promptAgents:             opts.PromptAgents,
 		capabilityReported:       opts.CapabilityReported,
 		roleHoldersChanged:       opts.RoleHoldersChanged,
-		releaseRecordStore:       opts.ReleaseRecords,
 		claimActivity:            opts.ClaimActivity,
 		gateRead:                 opts.GateRegistrationRead,
 		statusWriteRead:          opts.StatusWriteRead,
@@ -386,7 +377,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/task", s.claimTask},
 		{"POST /legion/v1/claims/wait", s.wait},
 		{"POST /legion/v1/claims/wait-news", s.waitNews},
-		{"POST /legion/v1/claims/release-records", s.releaseRecords},
+		{"POST /legion/v1/claims/release-records", s.removedReleaseRecordsRoute},
 		{"POST /legion/v1/repositories/visibility", s.repositoryVisibility},
 		{"POST /legion/v1/grants", s.grant},
 		{"POST /legion/v1/controller/secret", s.controllerSecret},
@@ -400,8 +391,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/compact", s.claimCompact},
 		{"POST /legion/v1/agents/stop", s.stopAgent},
 		{"POST /legion/v1/agents/retry", s.retryAgent},
-		{"POST /legion/v1/agents/suspend", s.suspendAgent},
-		{"POST /legion/v1/agents/resume", s.resumeAgent},
+		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},
+		{"POST /legion/v1/agents/resume", s.removedSuspensionRoute},
 		{"POST /legion/v1/gates/register", s.gateRegister},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST " + taskTakePath, s.takeTask},
@@ -431,12 +422,12 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/claims", s.operator(s.spawn)},
 		{"GET /legion/v1/operator/claims", s.operator(s.list)},
 		{"POST /legion/v1/operator/claims/{token}/deliver", s.operator(s.claimRequest("deliver", s.deliverEvent, s.startedStatus))},
-		{"POST /legion/v1/operator/claims/{token}/suspend", s.operator(s.claimRequest("suspend", suspendEvent, s.answeredStatus))},
-		{"POST /legion/v1/operator/claims/{token}/resume", s.operator(s.claimRequest("resume", s.resumeEvent, s.startedStatus))},
+		{"POST /legion/v1/operator/claims/{token}/suspend", s.removedSuspensionRoute},
+		{"POST /legion/v1/operator/claims/{token}/resume", s.removedSuspensionRoute},
 		{"POST /legion/v1/operator/claims/{token}/stop", s.operator(s.claimRequest("stop", stopEvent, s.answeredStatus))},
 		{"POST /legion/v1/operator/claims/{token}/retry", s.operator(s.retryClaim)},
 		{"POST /legion/v1/operator/claims/{token}/compact", s.operator(s.compactClaim)},
-		{"POST /legion/v1/operator/claims/{token}/forget-session", s.operator(s.forgetSession)},
+		{"POST /legion/v1/operator/claims/{token}/forget-session", s.removedSuspensionRoute},
 		{"POST /legion/v1/operator/claims/{token}/release-names", s.operator(s.releaseNames)},
 		{"POST /legion/v1/operator/claims/{token}/close", s.operator(s.closeTree)},
 		{"POST /legion/v1/operator/intake/replay", s.operator(s.operatorIntakeReplay)},

@@ -14,6 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Submit a report for a launch and its binding_id. The worker's credential must prove the bound session. " +
 			"Only the issue's own proven daemon supplies session, when forwarding that worker's report. " +
 			"Send a summary and the verdict, commit, return_to and failed_tasks where the role calls for them. " +
+			"A new report summary follows the item block limits and cannot contain an ask block. " +
 			"A task may report its result pull request with the exact commit. " +
 			"A planner, implementer, tester or reviewer must send its handoff in body as one JSON object written as text; other roles send no body. " +
 			"Dispatch writes an accepted receipt, any handoff, and one workflow.report.accepted event together. " +
@@ -24,6 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 		BodyLimit: handoffBodyLimit, Scope: scopeProject, ProjectOf: projectPathIssue, NoCommand: "program-only:run-report",
 		Replay: replayRecovered(s, s.replayRunReport),
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal,
-			runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal},
+			runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal,
+			valuePastBoundRefusal, bodyDecisionBlockRefusal},
 	}
 })

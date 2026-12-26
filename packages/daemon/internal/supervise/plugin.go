@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -31,8 +32,7 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 	}
 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
 	if m.claim.State == StateWorking && !controller {
-		m.holdStaleRelaunch(trigger)
-		return nil
+		return m.holdStaleRelaunch(ctx, trigger)
 	}
 	if !controller && m.refreshCredit == nil {
 		c := m.admitRefresh()
@@ -46,30 +46,46 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 	return m.relaunchStale(ctx, WakePluginRefresh, trigger)
 }
 
-func (m *Machine) holdStaleRelaunch(trigger string) {
+type heldPluginRefresh struct {
+	trigger  string
+	since    time.Time
+	recorded bool
+}
+
+func (m *Machine) holdStaleRelaunch(ctx context.Context, trigger string) error {
 	if m.staleRelaunch == nil {
 		m.log.Info("supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end",
 			"incarnation", m.claim.Locator.Incarnation, "pluginContract", m.claim.PluginContract,
 			"daemonApiVersion", m.deps.PluginContract, "trigger", trigger)
+		m.staleRelaunch = &heldPluginRefresh{since: m.deps.Clock.Now().UTC()}
 	}
-	m.staleRelaunch = &trigger
+	held := m.staleRelaunch
+	held.trigger = trigger
+	if held.recorded || m.deps.RefreshHeld == nil {
+		return nil
+	}
+	writing, cancel := m.bounded(ctx)
+	defer cancel()
+	if err := m.deps.RefreshHeld(writing, m.current(), m.deps.PluginContract, held.since); err != nil {
+		return err
+	}
+	held.recorded = true
+	return nil
 }
 
 func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger string) error {
-	if m.held == nil {
-		if task, err := m.taskProcessHeld(ctx); task || err != nil {
-			if err != nil {
-				return err
-			}
-			if err := m.endTaskProcessForRecovery(ctx, endStalePlugin); err != nil {
-				return err
-			}
-			m.claim.PluginRelaunchFor = m.deps.PluginContract
-			return m.suspendEndedTaskProcess(ctx)
-		}
-		if err := m.checkLaunch(ctx); err != nil {
+	if task, err := m.taskProcessHeld(ctx); task || err != nil {
+		if err != nil {
 			return err
 		}
+		if err := m.endTaskProcessForRecovery(ctx, endStalePlugin); err != nil {
+			return err
+		}
+		m.claim.PluginRelaunchFor = m.deps.PluginContract
+		return m.queueEndedTaskProcess(ctx)
+	}
+	if err := m.checkLaunch(ctx); err != nil {
+		return err
 	}
 	m.log.Warn("supervise: the process speaks another plugin contract; relaunching it onto the current plugin",
 		"incarnation", m.claim.Locator.Incarnation, "pluginContract", m.claim.PluginContract,
@@ -129,7 +145,7 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 		return m.endCurrentPluginRound(ctx)
 	}
 	if !InstallsPlugin(m.claim, m.deps.NoPluginInstall) {
-		m.log.Warn("supervise: this claim's launch installs no plugin, so no relaunch can move its contract; the registration stands, and the pod its issue gets after its idle release brings the new image",
+		m.log.Warn("supervise: this claim's launch installs no plugin, so no relaunch can move its contract; the registration stands, and a new image reaches the issue when its pod is next made",
 			"pluginContract", got, "daemonApiVersion", m.deps.PluginContract)
 		return nil
 	}
@@ -232,14 +248,17 @@ func (m *Machine) gatePluginTask(p Delivery) bool {
 	if !m.claim.NeedsPluginContract(p.MinPluginContract) {
 		return false
 	}
-	if m.floorHeld == p.ID || m.claim.UpdateRound != "" {
+	if m.floorHeld == p.ID {
 		return true
 	}
 	m.floorHeld = p.ID
 	if why := m.floorHoldReason(p.MinPluginContract); why != "" {
 		m.log.Warn("supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent",
 			"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract, "why", why)
+		return true
 	}
+	m.log.Info("supervise: a plugin floor holds the pending task back from this session's older plugin; it goes with the relaunch that brings a plugin at the floor",
+		"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract)
 	return true
 }
 

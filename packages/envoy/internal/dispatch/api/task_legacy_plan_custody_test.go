@@ -36,6 +36,19 @@ func TestOutsidePlanTakeRespectsActiveLegacyArchitect(t *testing.T) {
 	if current := read(); current.PlanCustody == nil || current.PlanCustody.Attempt != "" || len(current.Attempts) != 0 {
 		t.Fatalf("refused takeover materialized a plan grant: %+v", current.TaskWorkflow)
 	}
+	// Model the rollout window after the holder is recorded and before its daemon proof arrives.
+	seedExec(t, source.database, "hold the existing architect's daemon proof pending", `update issue_role_session_holders
+		set daemon_proven = false where issue_key = $1 and session = $2`, source.issue.Key, "session-original-source-architect")
+	wantStatus(t, "the existing source holder keeps its plan while proof is pending", source.call(t, http.MethodPost, planPath+"/take", other.daemon,
+		outsideTaskTakeBody(other.issue.Key, otherTeam, initial.PlanCustody.ReadinessRevision, "acme/source", "planner")), http.StatusConflict)
+	if current := read(); current.PlanCustody == nil || current.PlanCustody.Attempt != "" || len(current.Attempts) != 0 {
+		t.Fatalf("the pending proof changed plan custody: %+v", current.TaskWorkflow)
+	}
+	wantStatus(t, "complete the same holder's daemon proof",
+		source.call(t, http.MethodPut, "/role-holder-session-set", source.daemon, map[string]any{
+			"holders": []map[string]any{{"role": "architect", "session": "session-original-source-architect"}},
+		}), http.StatusOK)
+
 	wantStatus(t, "independent outside work can still be taken",
 		source.call(t, http.MethodPost, "/tasks/work/take", other.daemon,
 			outsideTaskTakeBody(other.issue.Key, otherTeam, source.revision(t, "work"), "acme/source", "implementer")), http.StatusOK)

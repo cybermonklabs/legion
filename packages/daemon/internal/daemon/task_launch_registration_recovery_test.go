@@ -143,7 +143,7 @@ func TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacem
 		t.Fatalf("fired %d registration checks, want one for the confirmed process end", n)
 	}
 	c, found, err = st.ReadClaim(ctx, first.Claim)
-	if err != nil || !found || c.State != supervise.StateSuspended || c.ProcessEndedAt().IsZero() ||
+	if err != nil || !found || c.State != supervise.StateQueued || c.ProcessEndedAt().IsZero() ||
 		c.ProcessEnded.Generation != first.ProcessGeneration || c.ProcessEnded.Incarnation != first.ProcessLocator.Incarnation || c.Budgets.LaunchFailures != 1 {
 		t.Fatalf("registration recovery did not durably end the same process and charge once: %+v, found %t, %v", c, found, err)
 	}
@@ -246,7 +246,7 @@ func TestFailedTaskLaunchNotifiesItsArchitect(t *testing.T) {
 	if _, _, err := createPinnedForTest(t, architects, ctx, supervise.Claim{
 		Token: architect, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleArchitect,
 		State: supervise.StateWorking, Session: architectSession,
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatalf("create the working architect: %v", err)
 	}
 	listener := newNoticeListener()
@@ -368,8 +368,9 @@ func TestAStalePluginEndsTheExactTaskProcessBeforeRequestingAnotherLaunch(t *tes
 		t.Fatal("registration with an old plugin succeeded")
 	}
 	c, found, err := st.ReadClaim(ctx, launch.Claim)
-	if err != nil || !found || c.State != supervise.StateSuspended || c.ProcessEndedAt().IsZero() ||
-		c.ProcessEnded.Generation != launch.ProcessGeneration || c.PluginRelaunchFor != r.sup.deps.PluginContract ||
+	if err != nil || !found || c.State != supervise.StateQueued || c.ProcessEndedAt().IsZero() ||
+		c.ProcessEnded.Generation != launch.ProcessGeneration || c.ProcessEnded.Incarnation != launch.ProcessLocator.Incarnation ||
+		c.PluginRelaunchFor != r.sup.deps.PluginContract ||
 		c.Budgets.LaunchFailures != 0 || len(r.rt.CallsOf("Spawn")) != 1 {
 		t.Fatalf("old plugin recovery = %+v, found %t, %v; want the exact process ended, with its replacement still subject to Dispatch", c, found, err)
 	}

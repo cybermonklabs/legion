@@ -29,6 +29,121 @@ func (w *TaskWorkflow) testingDecisionFinal(a *TaskAttempt) bool {
 	}))
 }
 
+type protectedTestDelivery struct {
+	Repository, Head, Base, Merge string
+	Number                        int
+}
+
+type protectedTestInput struct {
+	Attempt, Receipt string
+	Attests          bool
+}
+
+type protectedTestEvidence struct {
+	Delivery       protectedTestDelivery
+	Finalization   string
+	Serial         int64
+	Agent, Session string
+	Inputs         []protectedTestInput
+}
+
+func (w *TaskWorkflow) protectedTestBasis(a *TaskAttempt) (protectedTestEvidence, *TaskAttempt) {
+	launch := a.LatestLaunch()
+	if a.storedDecision != "pass" || a.CheckSerial <= 0 || a.Report == nil || launch == nil ||
+		launch.Placement == nil || launch.Retired || launch.Agent == "" ||
+		!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) ||
+		w.TaskResultAttempt(w.Slot(a.TaskKey)) != a {
+		return protectedTestEvidence{}, nil
+	}
+	placement := launch.Placement
+	head := TestedHead(placement, a.Report.Commit)
+	if head == "" || placement.Revision != "" && placement.Revision != head {
+		return protectedTestEvidence{}, nil
+	}
+	basis := protectedTestEvidence{Serial: a.CheckSerial, Agent: launch.Agent, Session: launch.Session}
+	var delivered *TaskAttempt
+	for _, edge := range a.Inputs {
+		input := w.Attempt(edge.Attempt)
+		if input == nil || input.Report == nil || w.TaskResultAttempt(w.Slot(input.TaskKey)) != input {
+			return protectedTestEvidence{}, nil
+		}
+		basis.Inputs = append(basis.Inputs, protectedTestInput{Attempt: edge.Attempt, Receipt: input.Report.ID, Attests: edge.Attests})
+		if !edge.Attests {
+			continue
+		}
+		pull := w.ReportedPull(input)
+		if !input.Definition.ProducesWork() || !input.Delivered || !w.IndependentOf(a, input) ||
+			pull == nil || pull.State != "merged" || pull.Merge == "" || !pull.Protected ||
+			pull.Head != head || !strings.EqualFold(pull.Repository, placement.Repository) ||
+			placement.PullRequest > 0 && placement.PullRequest != pull.Number {
+			return protectedTestEvidence{}, nil
+		}
+		merge := protectedTestDelivery{Repository: strings.ToLower(pull.Repository), Head: pull.Head,
+			Base: pull.Base, Merge: pull.Merge, Number: pull.Number}
+		if delivered != nil && merge != basis.Delivery {
+			return protectedTestEvidence{}, nil
+		}
+		basis.Delivery, delivered = merge, input
+	}
+	return basis, delivered
+}
+
+func (w *TaskWorkflow) protectedTestPassStands(a *TaskAttempt) bool {
+	saved := a.protectedTestEvidence
+	if saved == nil || saved.Finalization == "" || w.checkSet(saved.Delivery.Repository, saved.Delivery.Head) != nil {
+		return false
+	}
+	basis, delivered := w.protectedTestBasis(a)
+	return delivered != nil && basis.Delivery == saved.Delivery && basis.Serial == saved.Serial &&
+		basis.Agent == saved.Agent && basis.Session == saved.Session && slices.Equal(basis.Inputs, saved.Inputs)
+}
+
+// RetainProtectedTestEvidence keeps a standing test only when settlement removes
+// the exact check set of a protected delivery. A newly published set supersedes
+// that evidence, even if it names the same head.
+func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.Tx, keepsSet func(repo, head string) bool) error {
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		if !a.Definition.Testing() || a.Report == nil {
+			continue
+		}
+		if saved := a.protectedTestEvidence; saved != nil {
+			if keepsSet(saved.Delivery.Repository, saved.Delivery.Head) {
+				if _, err := tx.Exec(ctx, `update workflow_run_reports set protected_test_evidence = null
+					where issue_key = $1 and id = $2`, w.Issue, a.Report.ID); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if !a.PassStands {
+			continue
+		}
+		basis, delivered := w.protectedTestBasis(a)
+		if delivered == nil || keepsSet(basis.Delivery.Repository, basis.Delivery.Head) {
+			continue
+		}
+		set := w.checkSet(basis.Delivery.Repository, basis.Delivery.Head)
+		if set == nil || !set.Current || set.Serial != basis.Serial || !slices.Contains(set.pullRequests, basis.Delivery.Number) {
+			continue
+		}
+		reader := &dependencyResultsReader{q: tx}
+		delivery, err := reader.protectedTaskFinalization(ctx, w, delivered)
+		if err != nil {
+			return err
+		}
+		if delivery == nil {
+			continue
+		}
+		basis.Finalization = delivery.Evidence
+		if _, err := tx.Exec(ctx, `update workflow_run_reports set protected_test_evidence = $3
+			where issue_key = $1 and id = $2`, w.Issue, a.Report.ID, basis); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedHead func(repo, head string) bool) ([]string, error) {
 	var changed []string
 	for i := range w.Attempts {

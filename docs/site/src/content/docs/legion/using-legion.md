@@ -166,15 +166,14 @@ Each look that finds the deploy missing says when it wants to look again.
 The named time, the check's bound and the retry of an unreported look start looks.
 The checking session stays reachable between looks, including after the issue closes or its tree starts lingering.
 Role-topic messages, direct Envoy messages and human comments or answers routed by Dispatch reach that session.
-After ordinary idle release frees its unused pod, a message resumes the same saved session without a controller resume.
-It changes no look, next-look time, bound or verdict.
+Its pod stays while it waits.
+Such a message changes no look, next-look time, bound or verdict.
 On its last look a requirement still unobserved is `pending`, which closes the check as not run and leaves the issue open; after that, each result recorded for a check without a pass brings it back once more.
 After the close the tree lingers for three days (`linger_hours`, 72 by default) in case the work
 resumes: its sessions are kept, and under Kubernetes its pods and their disks go at the close, and
 a re-admission makes them afresh.
 An issue whose retro after the close is open keeps its pod past the close, until the retro ends.
-An open production check keeps its session and schedule, not otherwise-unused compute.
-Normal workspace checks, other active roles, project pause and independent holds still apply.
+An open production check keeps its checker's session live and the issue's pod with it.
 When its last check closes, the issue's ordinary close removes any remaining pod.
 
 ## Stop, park or rerun
@@ -199,15 +198,14 @@ When its last check closes, the issue's ordinary close removes any remaining pod
 - **To close it without a change**, tell the architect at the design gate that no change is needed;
   it closes the issue with that reason. You can also close the issue yourself from the dashboard.
 
-Dispatch alone commits an issue's status. The daemon writes `in_progress` when it starts a `todo`
-issue, and when the issue's work is done, or its architect calls `close_root`, it asks Dispatch's
-verified close: Dispatch closes the issue only once its pull requests have merged into their
-protected bases, its checks pass, and no child, defect or ask of it is open, and the daemon leaves
-the workflow when Dispatch's close reaches it. Where Dispatch refuses, the architect gets the
-reason. The daemon writes no `testing`, `needs_review` or `retro` and sets no status back: a
-status that a session or you write on a running issue stands, and the run goes on, unless the
-status takes the issue out of the workflow (`done`, `backlog`, `icebox` or `triage`), which stops
-it. `backlog` or `icebox` is how you stop the work.
+Dispatch commits the issue status. On admission the daemon requests `in_progress`. When the
+issue's work is done, or its architect calls `close_root`, the daemon asks Dispatch for verified
+close. Dispatch checks delivery, results and open children, defects and asks. If Dispatch refuses
+the close, the architect gets the reason.
+
+An authorized status change stands. Moving a running issue to `done`, `backlog`, `icebox` or
+`triage` stops its workflow. The controller can pause verification with `backlog` or `icebox`
+without discarding the agreed checks. Set the issue to `todo` to resume verification.
 
 ## What each status means
 
@@ -217,8 +215,8 @@ it. `backlog` or `icebox` is how you stop the work.
 | `icebox` | a person or the controller | Parked for the long term. Legion does not run it. |
 | `backlog` | a person, the controller, or the architect that owns a child | Should not run now: a person asked for that, for example while it waits on a decision or a deploy. A root also goes here when its work is done, folded into another issue or no longer needed. The architect that owns a child writes `backlog` on it only when a person asked for that, or as the first step of a restart (`backlog`, then `rerun_child`), and it closes a child whose work is done, folded or no longer needed with `done`. Legion does not run it. |
 | `todo` | a person, the controller, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A child in `todo` waits in the same line for a slot of its own, and shows `todo` only until its first phase: the move into its first step sets it to `in_progress`. |
-| `in_progress` | the daemon | The architect or one or more of the issue's tasks can be working. |
-| `testing` | the daemon | Testing or verification is in progress. |
-| `needs_review` | the daemon | Review or architect acceptance is in progress. |
-| `retro` | the daemon | The issue has work at the merge or retro stage. The retro can continue after close. |
+| `in_progress` | Legion on admission, or an authorized status writer | The architect or one or more of the issue's tasks can be working. |
+| `testing` | an authorized status writer | Testing or verification. Read the task records for current work. |
+| `needs_review` | an authorized status writer | Review or acceptance. Read the task records for current work. |
+| `retro` | an authorized status writer | Merge or retro. The retro can continue after close. |
 | `done` | Dispatch or an authorized closer | Read the closure record for the outcome. Verified close records current delivery and passing checks. Manual close and cancellation create neither. |

@@ -272,40 +272,57 @@ func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[s
 	}
 	writeV87Receipt(t, filepath.Join(os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE"), "v87-human-question.json"),
 		map[string]string{"issue": waiting.Key, "ask": openAsk, "session": ownerSession})
-	for _, state := range supervise.States() {
-		if slices.Contains(presentStates, string(state)) {
-			continue
-		}
-		name := claim.Agent("fixture-" + strings.ReplaceAll(string(state), "_", "-"))
-		token, err := claim.AgentToken(r.project, done.Key, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		c := supervise.Claim{Token: token, Project: r.project, Issue: done.Key, Tree: done.Key,
-			Role: claim.RoleImplementer, State: state, Generation: 1}
-		switch state {
-		case supervise.StateRegistered, supervise.StateReady, supervise.StateWorking, supervise.StateIdle,
-			supervise.StateSuspended, supervise.StateFailed, supervise.StateRetired:
-			c.Session = "ses_fixture_" + string(state)
-			c.SessionFile = handoffSessionFile(c.Session)
-		}
-		switch state {
-		case supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
-			c.Locator = &runtime.Locator{Runtime: "tmux", Claim: token, Incarnation: "fixture-" + string(state),
-				Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
-		case supervise.StateSuspended:
-			c.SuspendedBy = supervise.SuspendedByOperator
-		}
-		if err := r.st.PutClaim(ctx, c); err != nil {
-			t.Fatalf("earlier claim store refused state %s: %v", state, err)
-		}
-	}
+	seedV87HistoricalClaims(t, r.st, r.project, done.Key, presentStates)
 	written := map[string]string{"open-child": child.Key, "already-done": done.Key, "admitted": admitted.Key, "waiting-person": waiting.Key}
 	writeV87Receipt(t, filepath.Join(os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE"), "v87-early-unpaused-writers.json"), map[string]any{
 		"writer": obsoleteHoldsLoadedRevision, "wrote": map[string]bool{"already-done": wroteDone, "admitted": wroteAdmitted,
 			"waiting-person": wroteWaiting, "open-child": present["open-child"] == ""},
 	})
 	return written
+}
+
+func seedV87HistoricalClaims(t *testing.T, st *store.Store, project, issue string, presentStates []string) {
+	t.Helper()
+	for _, state := range []string{"queued", "launch_uncertain", "launching", "shim_connected", "registered", "ready", "working", "idle", "suspended", "failed", "retired"} {
+		if slices.Contains(presentStates, state) {
+			continue
+		}
+		name := claim.Agent("fixture-" + strings.ReplaceAll(state, "_", "-"))
+		token, err := claim.AgentToken(project, issue, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var session, sessionFile, suspendedBy string
+		switch state {
+		case "registered", "ready", "working", "idle", "suspended", "failed", "retired":
+			session = "ses_fixture_" + state
+			sessionFile = handoffSessionFile(session)
+		}
+		var locator []byte
+		switch state {
+		case "shim_connected", "registered", "ready", "working", "idle":
+			locator, err = json.Marshal(runtime.Locator{Runtime: "tmux", Claim: token, Incarnation: "fixture-" + state,
+				Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}})
+			if err != nil {
+				t.Fatalf("encode the earlier claim locator for %s: %v", state, err)
+			}
+		case "suspended":
+			suspendedBy = "operator"
+		}
+		if _, err := st.Pool().Exec(t.Context(), `with launched as (
+			insert into claim_launches (claim, generation)
+			select $1::text, 1 where $6::jsonb is not null
+		)
+		insert into claims (token, project, tree, issue, role, generation, session, session_file, locator, state, suspended_by,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak, starting_since, stopped_at, retired_at_write_mark)
+		values ($1, $2, $3, $3, 'implementer', 1, $4, $5, $6, $7, $8, 0, 0, 0, 0,
+			case when $7 in ('queued', 'launch_uncertain', 'launching', 'shim_connected', 'registered') then now() end,
+			case when $7 in ('suspended', 'retired') then now() end,
+			case when $7 = 'retired' then nextval('outbox_write_mark_seq') else 0 end)`,
+			token, project, issue, session, sessionFile, locator, state, suspendedBy); err != nil {
+			t.Fatalf("earlier claim store refused state %s: %v", state, err)
+		}
+	}
 }
 
 func waitV87SealLaunch(t *testing.T, r *ownerStepsRig, issue string, token claim.Token, allowResume bool) {

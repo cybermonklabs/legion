@@ -208,6 +208,116 @@ func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 		graphTask("wait"))), http.StatusOK)
 	wantStatus(t, "select the foreign qualified task consumer after the source report", tour.serve(qualified.selection(t, uuid.NewString(), 2,
 		graphTask("wait", source.need("work")))), http.StatusOK)
+	client := runTaskDependencyOutbox(t, tour)
+	recipients := map[string]string{parent: project, blocker: foreign, qualified.issue.Key: foreign}
+	assertTaskDependencyReceipts(t, tour, client.JS(), reported, recipients)
+
+	after = eventHead(t, tour.database)
+	planID := uuid.NewString()
+	selectPlan := func() {
+		t.Helper()
+		wantStatus(t, "select a new source plan", tour.serve(source.selection(t, planID, 2, graphTask("work"))), http.StatusOK)
+	}
+	selectPlan()
+	recorded := dependencyEventAfter(t, tour, source.issue.Key, model.PlanRecordedEventType, after)
+	assertTaskDependencyReceipts(t, tour, client.JS(), recorded, recipients)
+	selectPlan()
+	if again := dependencyEventAfter(t, tour, source.issue.Key, model.PlanRecordedEventType, after); again != recorded {
+		t.Fatalf("replaying the plan write created a new source event %d after %d", again, recorded)
+	}
+
+	wantStatus(t, "select a qualified whole-issue need", tour.serve(qualified.selection(t, uuid.NewString(), 3,
+		graphTask("wait", "dispatch://"+source.issue.Key))), http.StatusOK)
+	if err := pgx.BeginFunc(t.Context(), tour.database.Pool, func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, tour.served.deps.Events, project, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	}); err != nil {
+		t.Fatalf("make the source project private after selection: %v", err)
+	}
+	finalization := finalizeTaskDependencySource(t, tour, source.issue.Key)
+	assertTaskDependencyReceipts(t, tour, client.JS(), finalization.ID, recipients)
+}
+
+func TestRemovedDependencyNotifiesTheRetainedPlanHolder(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	producer := newDependencyPlanIssue(t, tour, "target", "retained")
+	waiting := newDependencyPlanIssue(t, tour, "wait")
+	setDefaultRepository(t, tour.handler, legionProjectOf(waiting.issue.Key), "acme/source")
+	wantStatus(t, "bind the original target", tour.serve(waiting.selection(t, uuid.NewString(), 2,
+		graphTask("wait", producer.need("target")))), http.StatusOK)
+	holder, team := activeTaskTeam(t, tour)
+	before := readDependencyWorkflow(t, waiting.taskWorkflowRig)
+	start := eventHead(t, tour.database)
+	take := outsideTaskTakeBody(holder.issue.Key, team, before.PlanCustody.ReadinessRevision, "acme/source", "planner")
+	grant := decodeBody[taskTakeResult](t, wantStatus(t, "take the waiting issue's existing plan", waiting.call(t, http.MethodPost,
+		"/tasks/@plan/take", holder.daemon, take), http.StatusOK))
+	if grant.Attempt == "" || grant.TeamRun != team {
+		t.Fatalf("the foreign plan grant does not identify the taking team: %+v", grant)
+	}
+	client := runTaskDependencyOutbox(t, tour)
+	taken := dependencyEventAfter(t, tour, waiting.issue.Key, report.TaskChangedEvent, start)
+	assertTaskDependencyReceipts(t, tour, client.JS(), taken, map[string]string{holder.issue.Key: legionProjectOf(holder.issue.Key)})
+	replayed := decodeBody[taskTakeResult](t, wantStatus(t, "replay the plan take", waiting.call(t, http.MethodPost,
+		"/tasks/@plan/take", holder.daemon, take), http.StatusOK))
+	if replayed != grant {
+		t.Fatalf("replayed plan grant = %+v, want %+v", replayed, grant)
+	}
+	held := readDependencyWorkflow(t, waiting.taskWorkflowRig).PlanCustody
+	if held.Attempt != grant.Attempt || held.LaunchReady {
+		t.Fatalf("expected the retained plan grant without planner launch eligibility: %+v", held)
+	}
+	observation := withFields(takeTaskBody(team, uuid.NewString(), held.ReadinessRevision), map[string]any{
+		"team_issue": holder.issue.Key, "architect_session": take["architect_session"], "held_attempt": grant.Attempt,
+	})
+	observed := decodeBody[taskTakeResult](t, wantStatus(t, "observe the held plan grant", waiting.call(t, http.MethodPost,
+		"/tasks/@plan/take", holder.daemon, observation), http.StatusOK))
+	if observed != grant {
+		t.Fatalf("observed plan grant = %+v, want %+v", observed, grant)
+	}
+	if replay := dependencyEventAfter(t, tour, waiting.issue.Key, report.TaskChangedEvent, start); replay != taken {
+		t.Fatalf("replaying grant %s produced another wake source %d", grant.Attempt, replay)
+	}
+
+	planID := uuid.NewString()
+	for range 2 {
+		wantStatus(t, "remove the target", tour.serve(producer.selection(t, planID, 2, graphTask("retained"))), http.StatusOK)
+	}
+	var targets []string
+	if err := tour.database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(d.target order by e.id), '{}')
+		from events e join delivery_intents d on d.event_id = e.id
+		where e.issue_key = $1 and e.type = 'comment.created' and e.id > $2
+		  and e.payload->>'body' like '%' || $3 || '%'
+	`, waiting.issue.Key, taken, producer.need("target")).Scan(&targets); err != nil {
+		t.Fatal(err)
+	}
+	want := "role:" + legionRoleTokenOf(holder.issue.Key, "architect")
+	if len(targets) != 1 || targets[0] != want {
+		t.Fatalf("the removal left durable notice targets %v, want only the original grant holder's architect %s", targets, want)
+	}
+	current := readDependencyWorkflow(t, waiting.taskWorkflowRig)
+	if current.PlanCustody.Attempt != grant.Attempt || len(current.Tasks) != 1 || current.Tasks[0].Ready {
+		t.Fatalf("target removal changed retained custody or released the waiting task: %+v", current.TaskWorkflow)
+	}
+}
+
+func dependencyEventAfter(t *testing.T, tour *routeTour, issue, kind string, after int64) int64 {
+	t.Helper()
+	var ids []int64
+	if err := tour.database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(id order by id), '{}') from events where issue_key = $1 and type = $2 and id > $3
+	`, issue, kind, after).Scan(&ids); err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 {
+		t.Fatalf("found %d committed %s events for %s after %d, want one (%v)", len(ids), kind, issue, after, ids)
+	}
+	return ids[0]
+}
+
+func runTaskDependencyOutbox(t *testing.T, tour *routeTour) *bus.Client {
+	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect to the test notification stream: %v", err)
@@ -229,20 +339,7 @@ func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
 		cancel()
 		testwait.Receive(t, "the task dependency outbox to stop", stopped)
 	})
-
-	recipients := map[string]string{parent: project, blocker: foreign, qualified.issue.Key: foreign}
-	assertTaskDependencyReceipts(t, tour, client.JS(), reported, recipients)
-
-	wantStatus(t, "select a qualified whole-issue need", tour.serve(qualified.selection(t, uuid.NewString(), 3,
-		graphTask("wait", "dispatch://"+source.issue.Key))), http.StatusOK)
-	if err := pgx.BeginFunc(t.Context(), tour.database.Pool, func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(t.Context(), tx, tour.served.deps.Events, project, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
-		return err
-	}); err != nil {
-		t.Fatalf("make the source project private after selection: %v", err)
-	}
-	finalization := finalizeTaskDependencySource(t, tour, source.issue.Key)
-	assertTaskDependencyReceipts(t, tour, client.JS(), finalization.ID, recipients)
+	return client
 }
 
 func finalizeTaskDependencySource(t *testing.T, tour *routeTour, child string) model.Event {

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  GitHub installation-token releases include the permissions reported for each token.
+  A consumer can check that a broker release meets its permission limit.
+time: 2026-12-26T06:31:04Z
+custom:
+    Issue: INFRA-3570

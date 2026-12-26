@@ -27,9 +27,10 @@ import (
 var testAppKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
 
 type mintedInstallation struct {
-	InstallationID int64     `json:"installation_id"`
-	Token          string    `json:"token"`
-	ExpiresAt      time.Time `json:"expires_at"`
+	InstallationID int64             `json:"installation_id"`
+	Token          string            `json:"token"`
+	ExpiresAt      time.Time         `json:"expires_at"`
+	Permissions    map[string]string `json:"permissions"`
 }
 
 type mintedGitHubApp struct {

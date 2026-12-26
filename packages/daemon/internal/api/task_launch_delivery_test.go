@@ -28,7 +28,7 @@ func (a *taskDeliveryAuthority) TaskLaunchEligible(_ context.Context, launch cla
 func TestTaskDeliveryNeedsDurableProcessAndSessionCustody(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	h := newPauseHarness(t, pauseCapable())
+	h := newPauseHarness(t)
 	seedIssueAt(t, h.harness, "LEGION-208", phase.Testing)
 	worker := newLiveClaim(t, h.harness, "LEGION-208", claim.RoleTester)
 	m := machineOf(t, worker)

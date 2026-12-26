@@ -30,6 +30,7 @@ type GitHubApp struct {
 	Listings       *InstallationListings
 	KMS            *KMS
 	KMSKeyVersions map[string]string
+	Log            *slog.Logger
 }
 
 type githubInstallation struct {
@@ -69,9 +70,10 @@ type GitHubInstallationsRelease struct {
 
 // GitHubInstallationRelease is one account's token and identity in a release document.
 type GitHubInstallationRelease struct {
-	InstallationID int64     `json:"installation_id"`
-	Token          string    `json:"token"`
-	ExpiresAt      time.Time `json:"expires_at"`
+	InstallationID int64             `json:"installation_id"`
+	Token          string            `json:"token"`
+	ExpiresAt      time.Time         `json:"expires_at"`
+	Permissions    map[string]string `json:"permissions,omitempty"`
 }
 
 // Encode writes the public installation-token document, including its token and expiry fields.
@@ -299,11 +301,11 @@ func skipJSONValue(decoder *json.Decoder) error {
 
 func (m GitHubApp) giveBackUnusable(ctx context.Context, mint *mintRetry, appID string, installationID int64, token string, why error) {
 	if token == "" {
-		slog.Warn(unrevokableMessage, "app", appID, "installation", installationID, "error", why)
+		m.logger().Warn(unrevokableMessage, "app", appID, "installation", installationID, "error", why)
 		return
 	}
 	if revokeErr := m.revokeInstallationToken(ctx, mint, token); revokeErr != nil {
-		slog.Warn(revokedUnusableMessage, "app", appID, "installation", installationID, "error", revokeErr)
+		m.logger().Warn(revokedUnusableMessage, "app", appID, "installation", installationID, "error", revokeErr)
 	}
 }
 
@@ -314,7 +316,7 @@ func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted
 			continue
 		}
 		if err := m.revokeInstallationToken(ctx, mint, installation.Token); err != nil {
-			slog.Warn(revokedUnreleasedMessage, slices.Concat(named, []any{"installation", installation.InstallationID, "expires_at", installation.ExpiresAt, "error", err})...)
+			m.logger().Warn(revokedUnreleasedMessage, slices.Concat(named, []any{"installation", installation.InstallationID, "expires_at", installation.ExpiresAt, "error", err})...)
 		}
 	}
 }
@@ -441,14 +443,14 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 		}
 		if req.Check {
 			if revokeErr := m.revokeToken(ctx, mint, token.Token); revokeErr != nil {
-				slog.Warn(revokedCheckMessage, "app", appID, "installation", one.installation.ID, "expires_at", token.ExpiresAt, "error", revokeErr)
+				m.logger().Warn(revokedCheckMessage, "app", appID, "installation", one.installation.ID, "expires_at", token.ExpiresAt, "error", revokeErr)
 			}
 			token.Token = ""
 		}
 		if err := heldBy(token, one.repositories, one.asked); err != nil {
 			if !req.Check {
 				if revokeErr := m.revokeInstallationToken(ctx, mint, token.Token); revokeErr != nil {
-					slog.Warn(revokedWiderMessage, "app", appID, "installation", one.installation.ID, "expires_at", token.ExpiresAt, "error", revokeErr)
+					m.logger().Warn(revokedWiderMessage, "app", appID, "installation", one.installation.ID, "expires_at", token.ExpiresAt, "error", revokeErr)
 				}
 			}
 			return Minted{}, fmt.Errorf("%w: github app %s: installation %d: %w", ErrMintUpstream, appID, one.installation.ID, err)
@@ -457,6 +459,7 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 			InstallationID: one.installation.ID,
 			Token:          token.Token,
 			ExpiresAt:      token.ExpiresAt,
+			Permissions:    token.Permissions,
 		}
 		if !token.ExpiresAt.IsZero() && (expires.IsZero() || token.ExpiresAt.Before(expires)) {
 			expires = token.ExpiresAt
@@ -611,6 +614,13 @@ func (m GitHubApp) now() time.Time {
 		return m.Now()
 	}
 	return time.Now()
+}
+
+func (m GitHubApp) logger() *slog.Logger {
+	if m.Log == nil {
+		return slog.Default()
+	}
+	return m.Log
 }
 
 // Metadata is what Mint would mint for req, without minting it: the installations Mint would mint

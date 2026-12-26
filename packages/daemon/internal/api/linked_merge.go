@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -14,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -64,7 +64,7 @@ func (s *server) mergeLinkedPullRequest(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	repo, err := ghrepo.Parse("repo", req.Repo)
-	if err != nil || req.PullRequest < 1 || !reviewround.IsHead(req.Head) {
+	if err != nil || req.PullRequest < 1 || len(req.Head) != 40 || !commitid.Valid(req.Head) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_DEPENDENCY", "name a repository, a positive pull request number, and a full head commit ID")
 		return
 	}

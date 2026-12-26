@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -71,9 +72,11 @@ func (g *Guard) Serve(logf func(format string, args ...any)) (stop func(), err e
 	}, nil
 }
 
-// EndScope runs after the shim stopped creating children. A subreaper adopts
-// descendants that detached, including ones with a new session or environment.
+// EndScope seals child starts and reaps descendants, including detached ones.
 func (g *Guard) EndScope(ctx context.Context) error {
+	g.mu.Lock()
+	g.sealed = true
+	g.mu.Unlock()
 	exits := make(chan os.Signal, 1)
 	signal.Notify(exits, syscall.SIGCHLD)
 	defer signal.Stop(exits)
@@ -149,4 +152,107 @@ func (g *Guard) pass() ([]int, error) {
 		}
 	}
 	return reaped, nil
+}
+
+func (g *Guard) KillChildren(ctx context.Context) error {
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	tasks := g.proc + "/" + strconv.Itoa(os.Getpid()) + "/task"
+	var failed []error
+	seen := map[string]bool{}
+	fail := func(err error) {
+		if !seen[err.Error()] {
+			seen[err.Error()] = true
+			failed = append(failed, err)
+		}
+	}
+	for {
+		err := unix.Waitid(unix.P_ALL, 0, nil, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
+		if errors.Is(err, unix.ECHILD) {
+			return nil
+		}
+		if err != nil && !errors.Is(err, unix.EINTR) {
+			fail(err)
+		}
+		killEachChild(g.proc, tasks, fail)
+		select {
+		case <-ctx.Done():
+			fail(ctx.Err())
+			return errors.Join(failed...)
+		case <-tick.C:
+		}
+	}
+}
+
+func killEachChild(proc, tasks string, fail func(error)) {
+	threads, err := os.ReadDir(tasks)
+	if err != nil {
+		fail(err)
+		return
+	}
+	for _, thread := range threads {
+		children, err := os.ReadFile(tasks + "/" + thread.Name() + "/children")
+		if errors.Is(err, os.ErrNotExist) {
+			killEachProcessThatIsAChild(proc, fail)
+			return
+		}
+		if err != nil {
+			fail(err)
+			continue
+		}
+		for _, word := range strings.Fields(string(children)) {
+			pid, err := strconv.Atoi(word)
+			if err != nil {
+				fail(err)
+				continue
+			}
+			if err := killChild(pid); err != nil {
+				fail(fmt.Errorf("kill worker child %d: %w", pid, err))
+			}
+		}
+	}
+}
+
+func killEachProcessThatIsAChild(proc string, fail func(error)) {
+	entries, err := os.ReadDir(proc)
+	if err != nil {
+		fail(err)
+		return
+	}
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		if err := killChild(pid); err != nil {
+			fail(fmt.Errorf("kill worker child %d: %w", pid, err))
+		}
+	}
+}
+
+func killChild(pid int) error {
+	fd, err := unix.PidfdOpen(pid, 0)
+	if errors.Is(err, unix.ESRCH) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	var exited unix.Siginfo
+	err = unix.Waitid(unix.P_PIDFD, fd, &exited, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
+	if errors.Is(err, unix.ECHILD) || errors.Is(err, unix.ESRCH) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if exited.Signo == int32(unix.SIGCHLD) {
+		return nil
+	}
+	err = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
+	if errors.Is(err, unix.ESRCH) {
+		return nil
+	}
+	return err
 }

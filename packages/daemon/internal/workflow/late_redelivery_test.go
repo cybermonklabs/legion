@@ -196,7 +196,7 @@ func TestAReviewDeliveredAfterALaterOneKeepsTheLaterState(t *testing.T) {
 		olderID int64
 		olderAt time.Time
 	}{
-		{"earlier timestamp wins over a larger ID", 13, submitted.Add(-time.Hour)},
+		{"earlier timestamp loses despite a larger ID", 13, submitted.Add(-time.Hour)},
 		{"lower ID breaks a timestamp tie", 11, submitted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,8 +205,12 @@ func TestAReviewDeliveredAfterALaterOneKeepsTheLaterState(t *testing.T) {
 			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			apply("newest-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
 				CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
-			if got := pullRequestAt(t, pool); got.decision != "approved" {
-				t.Fatalf("after the newest review the round's decision is %q, want approved", got.decision)
+			pr := pullRequestsOf(t, pool, "LEGION-208")[42]
+			if pr.ReviewSeen.ID != 12 || !pr.ReviewSeen.SubmittedAt.Equal(submitted) {
+				t.Fatalf("the latest review observation = %+v, want review 12 at %s", pr.ReviewSeen, submitted)
+			}
+			if got := pullRequestAt(t, pool); got.decision != "" {
+				t.Fatalf("the GitHub approval set the round's decision to %q without a current task report", got.decision)
 			}
 			lateChangesNothing(t, pool, apply, "late-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: tc.olderID, SubmittedAt: tc.olderAt,
 				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})

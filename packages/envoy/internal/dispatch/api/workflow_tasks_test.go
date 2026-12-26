@@ -545,7 +545,7 @@ func TestTaskReleaseRequiresExactPostCloseLaunchProof(t *testing.T) {
 	team := uuid.NewString()
 	attempt := rig.take(t, "work", team)
 	worker := rig.worker(t, "session-0123456789abcdef")
-	rig.confirm(t, attempt, team, worker)
+	binding := rig.confirm(t, attempt, team, worker)
 	launch := "/runs/" + attempt + "/launches/1?task=work"
 	wantStatus(t, "the current launch is eligible before release", rig.call(t, http.MethodGet, launch, worker, nil), http.StatusOK)
 	closePath := "/tasks/work/release/close"
@@ -553,30 +553,86 @@ func TestTaskReleaseRequiresExactPostCloseLaunchProof(t *testing.T) {
 	closeBody := map[string]any{"team_run": team, "attempt": attempt}
 	keeperID := uuid.NewString()
 	type release struct {
-		ID string `json:"release_id"`
+		ID       string                    `json:"release_id"`
+		Launches []workflowstore.LaunchEnd `json:"launches"`
 	}
 	closed := decodeBody[release](t, wantStatus(t, "close custody with the durable operation's release ID",
 		rig.call(t, http.MethodPost, closePath, rig.daemon, withFields(closeBody, map[string]any{"release_id": keeperID})), http.StatusOK))
 	repeated := decodeBody[release](t, wantStatus(t, "repeat close", rig.call(t, http.MethodPost, closePath, rig.daemon, closeBody), http.StatusOK))
-	if closed.ID != keeperID || closed != repeated {
+	wantCensus := []workflowstore.LaunchEnd{{Attempt: attempt, Number: 1}}
+	if closed.ID != keeperID || repeated.ID != keeperID || !slices.Equal(closed.Launches, wantCensus) ||
+		!slices.Equal(repeated.Launches, wantCensus) {
 		t.Fatalf("close returned %+v then %+v, want one release", closed, repeated)
 	}
 	competing := decodeBody[release](t, wantStatus(t, "a different command cannot replace the standing close",
 		rig.call(t, http.MethodPost, closePath, rig.daemon, withFields(closeBody, map[string]any{"release_id": uuid.NewString()})), http.StatusOK))
-	if competing != closed {
+	if competing.ID != closed.ID || !slices.Equal(competing.Launches, closed.Launches) {
 		t.Fatalf("a competing command replaced the standing close: before %+v, after %+v", closed, competing)
 	}
 	wantStatus(t, "the old launch cannot receive work after close", rig.call(t, http.MethodGet, launch, worker, nil), http.StatusConflict)
+	echo := map[string]any{"team_run": team, "release_id": closed.ID, "ended": closed.Launches}
+	wantStatus(t, "the close response alone contains no process-end proof", rig.call(t, http.MethodPost, openPath, rig.daemon, echo), http.StatusConflict)
+	wantStatus(t, "a person must attest the executing daemon and processes have stopped", rig.call(t, http.MethodPost, openPath, tourPerson("alice"), echo), http.StatusConflict)
+	wantStatus(t, "a worker cannot attest a team stop", rig.call(t, http.MethodPost, openPath, worker,
+		withFields(echo, map[string]any{"verified_team_stop": true})), http.StatusForbidden)
 	proof := map[string]any{"team_run": team, "release_id": closed.ID, "ended": []any{}}
 	wantStatus(t, "the proof omits the task's confirmed launch", rig.call(t, http.MethodPost, openPath, rig.daemon, proof), http.StatusConflict)
-	proof["ended"] = []map[string]any{{"attempt": attempt, "number": 1}}
+	proof["ended"] = []map[string]any{{"attempt": attempt, "number": 1, "binding_id": uuid.NewString()}}
+	wantStatus(t, "a different binding does not prove this launch", rig.call(t, http.MethodPost, openPath, rig.daemon, proof), http.StatusConflict)
+	proof["ended"] = []map[string]any{{"attempt": attempt, "number": 1, "binding_id": binding}}
 	stale := withFields(proof, map[string]any{"release_id": uuid.NewString()})
 	wantStatus(t, "the proof names a different close", rig.call(t, http.MethodPost, openPath, rig.daemon, stale), http.StatusConflict)
 	wantStatus(t, "the exact post-close proof opens the task", rig.call(t, http.MethodPost, openPath, rig.daemon, proof), http.StatusOK)
-	if next := rig.take(t, "work", team); next == attempt {
+	wantStatus(t, "an exact Open retry returns the completed release", rig.call(t, http.MethodPost, openPath, rig.daemon, proof), http.StatusOK)
+	next := rig.take(t, "work", team)
+	if next == attempt {
 		t.Fatalf("the same team obtained the retired attempt %s", attempt)
 	}
 	wantStatus(t, "the old launch stays ineligible after the same team takes again", rig.call(t, http.MethodGet, launch, worker, nil), http.StatusConflict)
+	rig.confirm(t, next, team, worker)
+	legacy := decodeBody[release](t, wantStatus(t, "close the second grant", rig.call(t, http.MethodPost, closePath, rig.daemon,
+		map[string]any{"team_run": team, "attempt": next}), http.StatusOK))
+	if len(legacy.Launches) != 1 {
+		t.Fatalf("manual release census = %+v, want one confirmed launch", legacy)
+	}
+	wantStatus(t, "the person can attest the exact stopped team without a worker binding", rig.call(t, http.MethodPost, openPath, tourPerson("alice"),
+		map[string]any{"team_run": team, "release_id": legacy.ID, "ended": legacy.Launches, "verified_team_stop": true}), http.StatusOK)
+	untaken := "/tasks/" + url.PathEscape(taskSlotIn(t, *readDependencyWorkflow(t, rig).TaskWorkflow, "work").Key) + "/release/"
+	muted := decodeBody[release](t, wantStatus(t, "close the now untaken selected task", rig.call(t, http.MethodPost, untaken+"close", rig.daemon, map[string]any{}), http.StatusOK))
+	wantStatus(t, "the former held team cannot open the later untaken close", rig.call(t, http.MethodPost, untaken+"open", rig.daemon,
+		map[string]any{"team_run": team, "release_id": muted.ID, "ended": []any{}}), http.StatusConflict)
+	wantStatus(t, "the source can open the untaken close", rig.call(t, http.MethodPost, untaken+"open", rig.daemon,
+		map[string]any{"release_id": muted.ID, "ended": []any{}}), http.StatusOK)
+}
+
+func TestTaskReleaseRequiresPersonProofAfterOrdinaryLaunchRetirement(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	team := uuid.NewString()
+	attempt := rig.take(t, "work", team)
+	worker := rig.worker(t, "session-0123456789abcdef")
+	rig.confirm(t, attempt, team, worker)
+	path := "/runs/" + attempt + "/launches/1"
+	wantStatus(t, "retire the launch through ordinary process exit", rig.call(t, http.MethodDelete, path, rig.daemon, nil), http.StatusOK)
+	person := tourPerson("alice")
+	closed := decodeBody[struct {
+		ID       string           `json:"release_id"`
+		Launches []map[string]any `json:"launches"`
+	}](t, wantStatus(t, "close the held task", rig.call(t, http.MethodPost, "/tasks/work/release/close", person,
+		map[string]any{"team_run": team, "attempt": attempt}), http.StatusOK))
+	if closed.ID == "" || closed.Launches == nil || len(closed.Launches) != 0 {
+		t.Fatalf("expected an empty confirmed-launch census following ordinary retirement, got %+v", closed)
+	}
+	wantStatus(t, "ordinary retirement cannot prove the ended launch named by a legacy Open",
+		rig.call(t, http.MethodPost, "/tasks/work/release/open", rig.daemon, map[string]any{
+			"team_run": team, "release_id": closed.ID, "ended": []map[string]any{{"attempt": attempt, "number": 1}},
+		}), http.StatusConflict)
+	body := map[string]any{"team_run": team, "release_id": closed.ID, "ended": closed.Launches}
+	wantStatus(t, "retirement alone says nothing about detached task processes", rig.call(t, http.MethodPost,
+		"/tasks/work/release/open", person, body), http.StatusConflict)
+	body["verified_team_stop"] = true
+	wantStatus(t, "a person can attest the stopped team after ordinary retirement", rig.call(t, http.MethodPost,
+		"/tasks/work/release/open", person, body), http.StatusOK)
 }
 
 func TestUntakenTaskStaysMutedUntilTheExactOpen(t *testing.T) {
@@ -616,6 +672,8 @@ func TestUntakenTaskStaysMutedUntilTheExactOpen(t *testing.T) {
 	wantStatus(t, "an unbound worker cannot open the exact release", rig.call(t, http.MethodPost, openPath, worker, proof), http.StatusForbidden)
 	wantStatus(t, "a different project's daemon cannot open an untaken source task",
 		rig.call(t, http.MethodPost, openPath, foreign.daemon, proof), http.StatusForbidden)
+	wantStatus(t, "an untaken release does not accept a held-team stop attestation",
+		rig.call(t, http.MethodPost, openPath, tourPerson("alice"), withFields(proof, map[string]any{"verified_team_stop": true})), http.StatusBadRequest)
 	wantStatus(t, "the exact explicitly authorized open restores readiness", rig.call(t, http.MethodPost, openPath, rig.daemon, proof), http.StatusOK)
 	if slot := taskSlotIn(t, rig.workflow(t), "work"); slot.ClosedAt != nil || !slot.Ready || slot.Attempt != "" {
 		t.Fatalf("explicit open did not restore untaken readiness: %+v", slot)
@@ -681,7 +739,8 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 func TestTaskConfirmationRefusesReadinessLostAfterTake(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"},
-		map[string]any{"id": "review", "role": "reviewer", "needs": []string{"work"}, "attests": []string{"work"}})
+		map[string]any{"id": "review", "role": "reviewer", "needs": []string{"work"}, "attests": []string{"work"}},
+		map[string]any{"id": "rejection", "role": "reviewer", "needs": []string{"work"}, "attests": []string{"work"}})
 	team := uuid.NewString()
 	work := rig.take(t, "work", team)
 	worker := rig.worker(t, "session-0123456789abcdef")
@@ -689,7 +748,12 @@ func TestTaskConfirmationRefusesReadinessLostAfterTake(t *testing.T) {
 	wantStatus(t, "a producer makes the review ready", rig.submit(t, work, binding, worker,
 		report.Facts{Summary: "Finished", Commit: taskWorkflowHead, Body: "{}"}), http.StatusOK)
 	review := rig.take(t, "review", team)
-	revision := rig.launchRevision(t, review)
+	rejection := rig.take(t, "rejection", team)
+	rejector := rig.worker(t, "session-reject-retained-work")
+	rejectionBinding := uuid.NewString()
+	rejectionLaunch := "/runs/" + rejection + "/launches/1"
+	rejectionProof := map[string]any{"team_run": team, "session": rejector.Token, "binding_id": rejectionBinding,
+		"readiness_revision": rig.launchRevision(t, rejection)}
 	type release struct {
 		ID string `json:"release_id"`
 	}
@@ -698,15 +762,28 @@ func TestTaskConfirmationRefusesReadinessLostAfterTake(t *testing.T) {
 	rig.requireLaunchReady(t, review, true)
 	wantStatus(t, "release the selected producer after proving its exact launch ended", rig.call(t, http.MethodPost,
 		"/tasks/work/release/open", rig.daemon, map[string]any{
-			"team_run": team, "release_id": closed.ID, "ended": []map[string]any{{"attempt": work, "number": 1}},
+			"team_run": team, "release_id": closed.ID, "ended": []map[string]any{{"attempt": work, "number": 1, "binding_id": binding}},
 		}), http.StatusOK)
+	rig.requireLaunchReady(t, review, true)
+	revision := rig.launchRevision(t, review)
+	wantStatus(t, "a confirmation saved before the producer release is stale",
+		rig.call(t, http.MethodPut, rejectionLaunch, rig.daemon, rejectionProof), http.StatusConflict)
+	rejectionProof["readiness_revision"] = rig.launchRevision(t, rejection)
+	wantStatus(t, "the current confirmation can check the retained producer result",
+		rig.call(t, http.MethodPut, rejectionLaunch, rig.daemon, rejectionProof), http.StatusOK)
+	rejected := decodeBody[report.Receipt](t, wantStatus(t, "reject the original unmerged result after its custody was released",
+		rig.submit(t, rejection, rejectionBinding, rejector,
+			report.Facts{Summary: "Rework the original result", Commit: taskWorkflowHead, Verdict: "fail", Body: "{}"}), http.StatusOK))
+	if rejected.Status != report.Accepted || rejected.Verdict != "fail" || !rejected.ForLaunch(rig.issue.Key, rejection, 1, rejector.Token) {
+		t.Fatalf("expected the verified rejection on its exact launch, got %+v", rejected)
+	}
 	rig.requireLaunchReady(t, review, false)
 	newRevision := rig.launchRevision(t, review)
 	if newRevision <= revision {
 		t.Fatalf("review readiness revision = %d, want greater than %d", newRevision, revision)
 	}
 	for _, revision := range []int64{revision, newRevision} {
-		wantStatus(t, "refuse launch of the review after the producer's evidence was released", rig.call(t, http.MethodPut,
+		wantStatus(t, "refuse launch after the original producer's evidence was rejected", rig.call(t, http.MethodPut,
 			"/runs/"+review+"/launches/1", rig.daemon, map[string]any{
 				"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(), "readiness_revision": revision,
 			}), http.StatusConflict)

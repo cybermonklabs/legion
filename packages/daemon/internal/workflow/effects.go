@@ -289,28 +289,6 @@ func refusedLingering(issue record.Issue, request string) intake.Result {
 	return refused("TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s of %s changed nothing", issue.Tree, request, issue.Key))
 }
 
-func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reason string) error {
-	targets, err := e.claimTargets(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	found := false
-	for _, target := range targets {
-		if target.role != role {
-			continue
-		}
-		found = true
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role,
-			Claim: target.token, Generation: issue.Generation, Reason: reason}); err != nil {
-			return err
-		}
-	}
-	if found {
-		return nil
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason})
-}
-
 func (e *Engine) endSlotBinding(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {
 	if issue.SlotBinding == nil {
 		return nil

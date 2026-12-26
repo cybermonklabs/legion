@@ -524,6 +524,14 @@ func (r *Runtime) slotsDrift(ctx context.Context, issue string, agents map[claim
 	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "slots " + runtime.JoinRoles(built) + ", now " + runtime.JoinRoles(now)}}, nil
 }
 
+func (r *Runtime) TaskPodPlacement(_ context.Context, issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack, error) {
+	pod, err := r.livePodOf(issue)
+	if err != nil || pod == nil {
+		return "", runtime.PodLack{}, err
+	}
+	return string(pod.UID), podLack(pod, slot, role), nil
+}
+
 func (r *Runtime) PodLacks(issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
 	pod, _ := r.livePodOf(issue)
 	if pod == nil {

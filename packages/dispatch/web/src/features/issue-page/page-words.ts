@@ -575,6 +575,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
 
 export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   about: "about",
+  agent: "agent",
   answer: "answer",
   answered_at: "answered at",
   answered_by: "answered by",
@@ -588,6 +589,7 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   decided_by: "decided by",
   difference: "difference",
   docs: "documents",
+  fixes_defect: "fixes defect",
   from_ask: "from question",
   invalid: "problem",
   issue: "source workflow",
@@ -610,6 +612,7 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
   pull_request: "pull request",
   removes: "removes",
   replaced: "replaced",
+  role: "role",
   run: "run",
   runner: "runner",
   selected: "selected",
