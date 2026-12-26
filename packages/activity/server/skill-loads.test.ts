@@ -119,7 +119,7 @@ test("attributes a mixed native read list to its own result headers and failure 
     resultKind: "output" as const,
     members: {
       listHash: listed("skill://a", "skill://b", "skill://c"),
-      loaded: ["Skill file: /skills/a/SKILL.md"],
+      loaded: ["Skill file: /skills/a/SKILL.md", "Could not read skill://b"],
       failed: ["skill://b"],
     },
   };

@@ -97,9 +97,16 @@ function skillsRoute(model: SurfaceDependencies["model"], store: SurfaceDependen
     readsStore: true,
     schema: sessionSkillsSchema,
     summary: "Read observed skill loads for a scoped session and its subagents.",
-    parameters: sessionParameters,
+    parameters: [
+      ...sessionParameters,
+      {
+        name: "period",
+        description: "Use before to read evidence from before the selected window.",
+      },
+    ],
     async handle(context) {
       const target = sessionTarget(context);
+      const period = param(context.url, "period", z.literal("before"), false);
       const isIssue = context.selection.scope.kind !== "experiments";
       const { from, to, observedAt, receipt, mapped, selectedRole } = withSelection(
         model,
@@ -149,7 +156,8 @@ function skillsRoute(model: SurfaceDependencies["model"], store: SurfaceDependen
       const result = await readSessionSkills(
         store,
         { ...cut, selectedRole: selectedRole ?? visit?.role ?? null },
-        context.signal
+        context.signal,
+        period === "before" ? "before" : "window"
       );
       if (model.current()?.id !== receipt.generation) throw staleGeneration();
       return { receipt, ...result };

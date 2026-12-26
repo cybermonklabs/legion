@@ -32,7 +32,7 @@ The skill URI is available when the reader used a URI.
 The filesystem path is unknown in that case.
 
 `read` accepts semicolon lists and recorded comma or whitespace lists of local paths. The path-list notice must match the requested operands before a member can be Loaded or Failed. A comma between line ranges stays part of the selector.
-The detector uses the full local file header or an explicit error for the requested operand. A guide-relative reference header cannot certify a main guide, even when the reference is named `SKILL.md`.
+The detector uses the full local file header or an explicit error for the requested operand. Skill URLs use the captured order. Reference files take their own result slots, and a partial sequence of headers needs a named result to anchor it.
 Missing or conflicting member evidence stays Unknown, even when the overall call succeeded.
 
 The shell grammar accepts a single invocation such as `cat -- a/{x,y}/SKILL.md a/README.md`.
@@ -56,7 +56,7 @@ An `exec` code cell is excluded because its success can mask failure in its `exe
 | Completion and explicit success, plus zero exit status and usable output for a supported shell reader | Loaded, even when no offer inventory was captured |
 | A single-file read with a recorded error, including a file error in its matched tool result | Failed |
 | Missing completion, result, exit status or usable shell output, a partial reader, or an unattributed failure in a bundle or a command with a `cd` prefix | Unknown with the associated reason |
-| An explicit inventory entry with no matching read and a different successful guide read on the same host and in the same session during the selected window | Not observed |
+| An explicit inventory entry with no matching read and a different successful guide read on the same host and in the same session, using retained evidence up to the end of the selected window | Not observed |
 
 Activity matches a tool result by host, session, call ID, transcript file and result line.
 If no line was recorded, it uses the result only when that call and transcript file have one matching result.
@@ -77,6 +77,9 @@ An empty block is a known empty list.
 A digest, a prose tag mention, malformed JSON or a missing, nested or malformed block gives unknown offer coverage.
 
 The tab lists the union of observed offers in committed captures before the end of the selected window.
+The tab lists earlier reads separately and uses them with the in-window reads to check offers from the start of the session through the end of the window.
+Both checks exclude calls started at or after the end of the window and apply transcript resets and the selected generation's commit cutoff. An earlier attempt whose result arrived at or after the window end stays Unknown.
+If the earlier lookup fails, the tab keeps the in-window reads and leaves unmatched offers unknown.
 The captured inventory shows which guides were listed, including when the list was empty.
 A guide absent from a captured inventory has no recorded offer.
 When a guide has no matching read, missing offer evidence or a missing successful comparison read leaves its read status unknown.

@@ -133,6 +133,14 @@ export function SkillsPanel({
     queryKey: [path, selection, params],
     queryFn: ({ signal }) => readActivity(path, sessionSkillsSchema, selection, signal, params),
   });
+  const priorParams = { ...params, period: "before" };
+  const priorQuery = useQuery({
+    queryKey: [path, selection, priorParams],
+    queryFn: ({ signal }) =>
+      readActivity(path, sessionSkillsSchema, selection, signal, priorParams),
+    enabled: query.isSuccess,
+    retry: false,
+  });
   if (query.isPending) return <p role="status">Loading skill reads…</p>;
   if (query.error) {
     const stale = isStaleGeneration(query.error);
@@ -148,6 +156,7 @@ export function SkillsPanel({
     );
   }
   const { treeObserved, sessions } = query.data;
+  const priorBySession = new Map(priorQuery.data?.sessions.map((row) => [row.sessionId, row]));
   return (
     <div className="space-y-4">
       <p className="ins-note">Evidence for this session tree and the selected time window.</p>
@@ -166,7 +175,15 @@ export function SkillsPanel({
           offered,
           appended,
         }) => {
-          const unread = unmatchedSkillOffers(offered ?? [], reads, !appended);
+          const prior = priorBySession.get(sessionId);
+          const priorReads = prior?.reads ?? [];
+          const historyChecked = prior !== undefined && prior.callsObserved !== null;
+          const transcriptGrew = appended || prior?.appended;
+          const unread = unmatchedSkillOffers(
+            offered ?? [],
+            [...reads, ...priorReads],
+            historyChecked && !transcriptGrew
+          );
           const notObserved = unread[0]?.state === "not_observed";
           const selected = sessionId === session;
           const subagent = !selected || (depth === null ? parentSession !== null : depth > 0);
@@ -189,7 +206,14 @@ export function SkillsPanel({
               {subagent && parentSession && (
                 <p className="ins-note break-all">Parent session {parentSession}</p>
               )}
-              {appended && (
+              {!historyChecked && callsObserved !== null && (
+                <p className="ins-note">
+                  {priorQuery.isPending
+                    ? "Checking reads before this window…"
+                    : "Earlier reads could not be checked."}
+                </p>
+              )}
+              {transcriptGrew && (
                 <p className="ins-note">
                   This transcript grew after the selected generation. Confirmed reads are shown.
                   Unmatched offers stay unknown until the newer records are included.
@@ -237,10 +261,12 @@ export function SkillsPanel({
                 <details>
                   <summary>
                     {notObserved
-                      ? "Not observed · offered with no recorded read"
-                      : appended
-                        ? "Unknown · transcript grew after this generation"
-                        : "Unknown · offered with no successful read to compare"}{" "}
+                      ? "Not observed · offered with no recorded read through the end of this window"
+                      : !historyChecked
+                        ? "Unknown · earlier reads unverified"
+                        : transcriptGrew
+                          ? "Unknown · transcript grew after this generation"
+                          : "Unknown · offered with no successful read to compare"}{" "}
                     ({unread.length})
                   </summary>
                   <ul>
@@ -250,32 +276,41 @@ export function SkillsPanel({
                   </ul>
                 </details>
               )}
-              <ol className="event-list">
-                {reads.map((read) => (
-                  <li key={read.id}>
-                    <p className="break-all">
-                      <strong className={tones[read.state]}>{labels[read.state]}</strong> ·{" "}
-                      {read.name}
-                    </p>
-                    <p className="ins-note break-all">
-                      <code>
-                        {read.file ??
-                          (read.method === "skill-uri"
-                            ? `skill://${read.name}`
-                            : "File path unverified")}
-                      </code>
-                    </p>
-                    {read.reason && <p>{reasons[read.reason]}</p>}
-                    <time className="ins-note" dateTime={read.at}>
-                      {stamp(read.at)} UTC
-                    </time>
-                  </li>
-                ))}
-              </ol>
+              {priorReads.length > 0 && (
+                <details>
+                  <summary>Reads before this window ({priorReads.length})</summary>
+                  <SkillReadList reads={priorReads} />
+                </details>
+              )}
+              <SkillReadList reads={reads} />
             </section>
           );
         }
       )}
     </div>
+  );
+}
+
+function SkillReadList({ reads }: { reads: readonly SkillRead[] }) {
+  return (
+    <ol className="event-list">
+      {reads.map((read) => (
+        <li key={read.id}>
+          <p className="break-all">
+            <strong className={tones[read.state]}>{labels[read.state]}</strong> · {read.name}
+          </p>
+          <p className="ins-note break-all">
+            <code>
+              {read.file ??
+                (read.method === "skill-uri" ? `skill://${read.name}` : "File path unverified")}
+            </code>
+          </p>
+          {read.reason && <p>{reasons[read.reason]}</p>}
+          <time className="ins-note" dateTime={read.at}>
+            {stamp(read.at)} UTC
+          </time>
+        </li>
+      ))}
+    </ol>
   );
 }

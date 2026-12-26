@@ -125,11 +125,14 @@ async function* readSkillRows<T>(
 }
 
 const sessionScope = "host = {host:String} AND session_id IN {sessions:Array(String)}";
-const callWindow = `started_at >= ${lower} AND started_at < ${upper}`;
-const callScope = `${sessionScope} AND ${callWindow}`;
-
-/** Select candidate keys before reading arguments and pair them with the latest committed outcome. */
-export const skillCallsQuery = `WITH
+function skillEvidenceQuery(beforeWindow: boolean) {
+  const timeScope = beforeWindow
+    ? `started_at < ${lower}`
+    : `started_at >= ${lower} AND started_at < ${upper}`;
+  const callScope = `${sessionScope} AND ${timeScope}`;
+  const receiptScope = beforeWindow ? "" : `AND (m.ts IS NULL OR m.ts >= ${lower})`;
+  // Both periods resolve revisions and result lines with exactly the same rules.
+  return `WITH
   loads AS (SELECT batch, loaded_at FROM transcripts.loads FINAL WHERE host = {host:String}),
   committed AS (SELECT batch FROM loads WHERE loaded_at < ${observed}),
   file_resets AS (
@@ -144,11 +147,12 @@ export const skillCallsQuery = `WITH
   call_counts AS (
     SELECT session_id, countIf(batch IN (SELECT batch FROM committed)) AS callsObserved,
       toUInt8(countIf(batch NOT IN (SELECT batch FROM committed)) > 0) AS appended
-    FROM current_calls GROUP BY session_id
+    FROM current_calls ${beforeWindow ? "WHERE batch NOT IN (SELECT batch FROM committed)" : ""}
+    GROUP BY session_id
   ),
   candidate_keys AS (
     SELECT session_id, host, call_id FROM transcripts.tool_calls
-    PREWHERE ${sessionScope} AND (${callWindow} OR started_at IS NULL)
+    PREWHERE ${sessionScope} AND (${timeScope} OR started_at IS NULL)
       AND tool IN ('read', 'Read', 'Skill', 'bash', 'Bash', 'shell', 'exec_command')
     WHERE tool = 'Skill' OR position(command, 'skill:') > 0 OR position(command, 'SKILL.md') > 0
       OR position(command, concat(char(92), 'u')) > 0
@@ -165,7 +169,7 @@ export const skillCallsQuery = `WITH
     WHERE (c.session_id, c.host, c.call_id) IN (SELECT session_id, host, call_id FROM candidate_keys)
       AND c.batch IN (SELECT batch FROM committed) AND c.batch >= ifNull(reset_batch, 0)
     GROUP BY c.session_id, c.call_id
-    HAVING at >= ${lower} AND at < ${upper}
+    HAVING ${beforeWindow ? `at < ${lower}` : `at >= ${lower} AND at < ${upper}`}
   ),
   result_lines AS (
     SELECT m.session_id AS session_id, assumeNotNull(m.tool_call_id) AS call_id,
@@ -177,16 +181,16 @@ export const skillCallsQuery = `WITH
         match(m.text, '(?i)^[[:space:]]*backgrounded as job '), 'launch',
         match(m.text, '[^[:space:]]'), 'output', NULL)),
         if(startsWith(m.text, 'Note: interpreted as '),
-          extractAll(m.text, '(?m)^\\[((?:Skill file: )?(?:[^\\r\\n\\]]*/)?[A-Za-z0-9_.-]+/SKILL[.]md)(?:#[0-9A-Fa-f]+)?\\][[:blank:]]*$'), []),
+          extractAll(m.text, '(?m)^\\[(Skill file: [^\\r\\n\\]]+|Could not read skill://[^\\r\\n\\]]+?|(?:[^\\r\\n\\]]*/)?[A-Za-z0-9_.-]+/SKILL[.]md)(?:: |(?:#[0-9A-Fa-f]+)?\\][[:blank:]]*$)'), []),
         if(startsWith(m.text, 'Note: interpreted as '),
-          extractAll(m.text, '(?m)^\\[Could not read ([A-Za-z0-9_./,:+~ -]+?): '), []),
+          extractAll(m.text, '(?m)^\\[Could not read ([A-Za-z0-9_./,:+%~ -]+?): '), []),
         if(startsWith(m.text, 'Note: interpreted as '),
           hex(SHA256(extract(m.text, '(?s)^Note: interpreted as ([0-9]+ paths: .*?)(?:\\r?\\n\\r?\\n|$)'))), '')
       ), m.batch) AS receipt
     FROM transcripts.messages AS m
     LEFT ANY JOIN file_resets USING (host, session_id, raw_file)
     WHERE m.host = {host:String} AND m.session_id IN {sessions:Array(String)}
-      AND m.kind = 'tool_result' AND (m.ts IS NULL OR m.ts >= ${lower})
+      AND m.kind = 'tool_result' ${receiptScope}
       AND (m.session_id, m.host, m.tool_call_id) IN (SELECT session_id, host, call_id FROM candidate_keys)
       AND m.batch IN (SELECT batch FROM committed) AND m.batch >= ifNull(reset_batch, 0)
     GROUP BY m.session_id, m.tool_call_id, m.raw_file, m.raw_line
@@ -214,6 +218,10 @@ SELECT if(empty(counts.session_id), reads.session_id, counts.session_id) AS sess
   reads.candidates AS candidates, toUInt8(0) AS changed,
   CAST(NULL AS Nullable(String)) AS payload, counts.appended AS appended
 FROM call_counts AS counts FULL JOIN read_candidates AS reads ON counts.session_id = reads.session_id
+${
+  beforeWindow
+    ? ""
+    : `
 UNION ALL
 SELECT session_id, toUInt64(0), [], toUInt8(0), toNullable(payload), toUInt8(0)
 FROM transcripts.system_prompts AS p FINAL
@@ -222,6 +230,8 @@ WHERE p.host = {host:String} AND p.session_id IN {sessions:Array(String)} AND p.
   AND p.kind = 'system-prompt' AND p.block_index >= 0 AND position(p.payload, '<skills>') > 0
   AND p.batch IN (SELECT batch FROM committed) AND p.batch >= ifNull(reset_batch, 0)
 GROUP BY session_id, payload
+`
+}
 UNION ALL
 SELECT session_id, toUInt64(0), [], toUInt8(1), NULL, toUInt8(0)
 FROM (
@@ -232,6 +242,10 @@ FROM (
   SELECT session_id FROM events.session_invalidations
     WHERE host = {host:String} AND session_id IN {sessions:Array(String)} AND at >= ${observed}
 )`;
+}
+
+export const skillCallsQuery = skillEvidenceQuery(false);
+export const skillPriorCallsQuery = skillEvidenceQuery(true);
 
 const text = z.string().nullable();
 const int = z
@@ -292,7 +306,8 @@ type SkillSections = Pick<SessionSkills, "treeObserved" | "sessions">;
 export async function readSessionSkills(
   store: StoreReader,
   selection: SkillSelection,
-  signal: AbortSignal
+  signal: AbortSignal,
+  period: "window" | "before" = "window"
 ): Promise<SkillSections> {
   const { selectedRole, ...cut } = selection;
   const tree = await Array.fromAsync(
@@ -323,11 +338,11 @@ export async function readSessionSkills(
   const params = { ...cut, sessions: sessions.map(({ sessionId }) => sessionId) };
   for await (const group of readSkillRows(
     store,
-    skillCallsQuery,
+    period === "before" ? skillPriorCallsQuery : skillCallsQuery,
     params,
     callGroup.parse,
     signal,
-    "calls and offers"
+    period === "before" ? "earlier calls" : "calls and offers"
   )) {
     if (group.appended) appended.add(group.sessionId);
     if (group.appended && group.callsObserved === 0 && group.candidates.length === 0) continue;
@@ -364,7 +379,10 @@ export async function readSessionSkills(
           parseSkillLoads({
             tool,
             command,
-            ended_at: endedAt === null ? null : iso(endedAt),
+            ended_at:
+              endedAt === null || endedAt >= cut.to || (resultAt !== null && resultAt >= cut.to)
+                ? null
+                : iso(endedAt),
             is_error,
             exit_code,
             isAsync,
@@ -377,6 +395,19 @@ export async function readSessionSkills(
             at: iso(at),
           }))
       );
+    if (period === "before") {
+      const latest = new Map<string, (typeof reads)[number]>();
+      for (const read of reads) {
+        if (latest.get(read.name)?.state !== "loaded" || read.state === "loaded") {
+          latest.set(read.name, read);
+        }
+      }
+      groups.set(group.sessionId, {
+        callsObserved: group.callsObserved,
+        reads: [...latest.values()],
+      });
+      continue;
+    }
     groups.set(group.sessionId, { callsObserved: group.callsObserved, reads });
   }
   return {

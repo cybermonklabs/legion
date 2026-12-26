@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { parseSkillLoads } from "../skill-loads";
-import { skillCallsQuery, workflowSkillSessionsQuery } from "../surfaces/timeline/skills";
+import {
+  skillCallsQuery,
+  skillPriorCallsQuery,
+  workflowSkillSessionsQuery,
+} from "../surfaces/timeline/skills";
 import { experimentMembershipQuery } from "./experiments";
 import { createSources } from "./index";
 import { queries } from "./queries";
@@ -173,7 +177,7 @@ export function fixtureQuery(
   const resetFixture =
     (sql === queries.recoverableWork || sql === queries.recoverableWorkProofs) &&
     params.some(([name, value]) => name === "hosts" && value === recoveryHostsParam);
-  const skillFixture = sql === skillCallsQuery;
+  const skillFixture = sql === skillCallsQuery || sql === skillPriorCallsQuery;
   if (skillFixture) {
     sql = sql.replace(
       "FROM transcripts.system_prompts AS p FINAL",
@@ -531,6 +535,20 @@ if (import.meta.main) {
       false,
       12,
     ],
+    [
+      "native-link-only",
+      JSON.stringify({ path: "skill://other/links/document;skill://review" }),
+      20,
+      false,
+      13,
+    ],
+    [
+      "native-link-and-main",
+      JSON.stringify({ path: "skill://other/links/document;skill://review" }),
+      20,
+      false,
+      14,
+    ],
   ] as const;
   const callValues = `values(${quote(evidenceFields)},${evidenceCalls
     .map(
@@ -552,7 +570,9 @@ if (import.meta.main) {
     ('${h}','${s}','native-reference','fixture.jsonl',9,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/references/review/SKILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\n[remaining result truncated]")},1),
     ('${h}','${s}','native-spaced-path','fixture.jsonl',10,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: repo with spaces/skills/a/SKILL.md, skills/b/SKILL.md\n\n[spaces/skills/a/SKILL.md#ABCD]\nWrong file\n\n[skills/b/SKILL.md#BCDE]\nSecond")},1),
     ('${h}','${s}','native-encoded-reference','fixture.jsonl',11,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/%72eferences/review/SKILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\n[remaining result truncated]")},1),
-    ('${h}','${s}','native-encoded-and-main','fixture.jsonl',12,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/references%2F./review/%53KILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\nReference\n\n[Skill file: /skills/review/SKILL.md]\nGuide")},1))`;
+    ('${h}','${s}','native-encoded-and-main','fixture.jsonl',12,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/references%2F./review/%53KILL.md, skill://review\n\n[Skill file: /skills/other/references/review/SKILL.md]\nReference\n\n[Skill file: /skills/review/SKILL.md]\nGuide")},1),
+    ('${h}','${s}','native-link-only','fixture.jsonl',13,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/links/document, skill://review\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nReference")},1),
+    ('${h}','${s}','native-link-and-main','fixture.jsonl',14,${time(20)},'tool_result',${quote("Note: interpreted as 2 paths: skill://other/links/document, skill://review\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nReference\n\n[Skill file: /plugins/pkg/other/references/review/SKILL.md]\nGuide")},1))`;
   const evidenceRows = readClickHouse(
     tq,
     fixtureQuery(
@@ -639,10 +659,61 @@ if (import.meta.main) {
     "native-spaced-path": ["unknown", "loaded"],
     "native-encoded-reference": ["unknown"],
     "native-encoded-and-main": ["loaded"],
+    "native-link-only": ["unknown"],
+    "native-link-and-main": ["loaded"],
   });
   assert(!JSON.stringify(evidenceRows).includes("No such file or directory"));
   console.log(
     "skill result control: original async receipts, false success flags, and wrong host, file and line"
+  );
+
+  const historicalCalls = `values(${quote(evidenceFields)},
+    ('${h}','${s}','before','retained.jsonl','read','{"path":"skill://retained"}',${time(-10)},${time(-9)},false,NULL,false,NULL,1,1),
+    ('${h}','${s}','reset','replaced.jsonl','read','{"path":"skill://reset"}',${time(-10)},${time(-9)},false,NULL,false,NULL,1,1),
+    ('${h}','${s}','late','retained.jsonl','read','{"path":"skill://late"}',${time(-10)},${time(-9)},false,NULL,false,NULL,3,1),
+    ('${h}','${s}','left-boundary','retained.jsonl','read','{"path":"skill://left"}',${time(0)},${time(1)},false,NULL,false,NULL,1,1),
+    ('${h}','${s}','right-boundary','retained.jsonl','read','{"path":"skill://right"}',${time(120_000)},${time(120_001)},false,NULL,false,NULL,1,1))`;
+  const historicalRelations = {
+    "transcripts.calls": historicalCalls,
+    "transcripts.tool_calls": historicalCalls,
+    "transcripts.messages": resultValues,
+    "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String', ('${h}',2,'${s}',NULL,'replaced.jsonl'))`,
+    "transcripts.system_prompts":
+      "values('host String, session_id String, raw_file String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('unselected','other','other.jsonl',NULL,'none',0,'',1))",
+    "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3)', ('${h}',1,${time(1)}),('${h}',2,${time(2)}),('${h}',3,${time(10_000_000)}))`,
+  };
+  for (const [query, expected, appended] of [
+    [skillPriorCallsQuery, "before", 1],
+    [skillCallsQuery, "left-boundary", 0],
+  ] as const) {
+    const result: { candidates: [string, ...unknown[]][]; appended: number }[] = readClickHouse(
+      tq,
+      fixtureQuery(
+        query,
+        [
+          ["host", h],
+          ["sessions", `['${s}']`],
+          ["from", String(at)],
+          ["to", String(at + 120_000)],
+          ["observedAt", String(sqlCut.observedAt)],
+        ],
+        historicalRelations
+      )
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(result.length, 1);
+    const [row] = result;
+    assert(row);
+    assert.deepEqual(
+      row.candidates.map(([id]) => id),
+      [expected]
+    );
+    assert.equal(row.appended, appended);
+  }
+  console.log(
+    "skill history control: retained earlier read, committed reset, late batch and both window boundaries"
   );
 
   // The claim-period read on ClickHouse, with the columns the store adds: a root claim row

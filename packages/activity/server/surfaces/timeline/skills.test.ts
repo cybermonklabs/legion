@@ -215,3 +215,38 @@ test("ClickHouse timeout leaves a specific recoverable error for the tab", async
     code: "skills_timeout",
   });
 });
+
+test("a tool result after the window end cannot prove a load inside it", async () => {
+  const late: StoreReader = async function* (sql, params, decode, signal) {
+    if (sql === skillTreeQuery) {
+      yield* store(sql, params, decode, signal);
+      return;
+    }
+    yield decode({
+      sessionId: "worker",
+      callsObserved: 1,
+      candidates: [
+        [
+          "late",
+          start + 1,
+          "read",
+          '{"path":"skill://late"}',
+          target.to + 1,
+          false,
+          null,
+          false,
+          target.to + 1,
+          "output",
+        ],
+      ],
+      changed: 0,
+      payload: null,
+    });
+  };
+  const result = await readSessionSkills(late, target, new AbortController().signal);
+  expect(result.sessions[0]?.reads[0]).toMatchObject({
+    name: "late",
+    state: "unknown",
+    reason: "completion-missing",
+  });
+});

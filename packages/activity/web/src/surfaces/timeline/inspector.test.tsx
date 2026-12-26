@@ -195,8 +195,8 @@ test("distinguishes listed, empty and missing offer inventories without hiding c
         workerRole: role.role,
         depth: 0,
         callsObserved: 1,
-        reads: [read],
-        offered: ["explicitly-offered-guide"],
+        reads: [],
+        offered: ["explicitly-offered-guide", "earlier-guide", "unverified-earlier-guide"],
       },
       {
         sessionId: "known-empty",
@@ -225,9 +225,41 @@ test("distinguishes listed, empty and missing offer inventories without hiding c
         ],
         offered: null,
       },
+      {
+        sessionId: "unchecked-history",
+        parentSession: sessionId,
+        role: "subagent",
+        workerRole: role.role,
+        depth: 1,
+        callsObserved: 1,
+        reads: [read],
+        offered: ["unchecked-offer"],
+      },
     ],
   };
   client.setQueryData(["/api/timeline/skills", selection, params], data);
+  client.setQueryData(["/api/timeline/skills", selection, { ...params, period: "before" }], {
+    ...data,
+    sessions: data.sessions.map((row) => ({
+      ...row,
+      callsObserved: row.sessionId === "unchecked-history" ? null : row.callsObserved,
+      offered: null,
+      reads:
+        row.sessionId === sessionId
+          ? [
+              { ...read, id: "prior-load", at: "2024-12-31T22:10:00.000Z", name: "earlier-guide" },
+              {
+                ...read,
+                id: "prior-partial",
+                at: "2024-12-31T22:11:00.000Z",
+                name: "unverified-earlier-guide",
+                state: "unknown",
+                reason: "partial-read",
+              },
+            ]
+          : [],
+    })),
+  } satisfies SessionSkills);
   render(
     <QueryClientProvider client={client}>
       <SkillsPanel
@@ -241,19 +273,27 @@ test("distinguishes listed, empty and missing offer inventories without hiding c
     </QueryClientProvider>
   );
   const page = within(document.body);
-  const inventory = page.getByText("Captured offer inventory (1)").parentElement;
+  const inventory = page.getByText("Captured offer inventory (3)").parentElement;
   expect(inventory?.querySelector("li")?.textContent).toBe("explicitly-offered-guide");
   expect(inventory?.textContent).not.toContain("comparison-guide");
   const unobserved = page.getByText(
-    "Not observed · offered with no recorded read (1)"
+    "Not observed · offered with no recorded read through the end of this window (1)"
   ).parentElement;
   expect(Array.from(unobserved?.querySelectorAll("li") ?? [], (item) => item.textContent)).toEqual([
     "explicitly-offered-guide",
   ]);
+  const prior = page.getByText("Reads before this window (2)").parentElement;
+  expect(prior?.textContent).toContain("earlier-guide");
+  expect(prior?.querySelector("time")?.dateTime).toBe("2024-12-31T22:10:00.000Z");
+  expect(prior?.textContent).toContain("The tool returned selected lines.");
+  expect(page.getByText("Earlier reads could not be checked.")).toBeDefined();
+  expect(
+    page.getByText("Unknown · earlier reads unverified (1)").parentElement?.textContent
+  ).toContain("unchecked-offer");
   expect(page.getByText("The captured inventory listed no skills.")).toBeDefined();
   expect(
     page.getByText("Unknown which skills were offered. No usable skill list was captured.")
   ).toBeDefined();
   expect(page.getByText("skills/directly-read-guide/SKILL.md")).toBeDefined();
-  expect(page.getAllByText("Loaded")).toHaveLength(3);
+  expect(page.getAllByText("Loaded")).toHaveLength(4);
 });

@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { posix } from "node:path";
 
 export type SkillToolCall = {
   /** Recorded transcripts.tool_calls fields. A null flag is an unobserved result. */
@@ -115,6 +114,42 @@ function splitReadPaths(path: string, separators: string): string[] {
   return parts;
 }
 
+function confirmedSkillHeaders(parts: readonly string[], headers: readonly string[]): Set<string> {
+  const requests = parts.filter((part) => part.startsWith("skill://"));
+  const items = headers.filter(
+    (item) => item.startsWith("Skill file: ") || item.startsWith("Could not read skill://")
+  );
+  const confirmed = new Set<string>();
+  if (
+    items.length > requests.length ||
+    requests.some((part) => readSelectors.exec(part)?.[0]?.includes(":raw"))
+  )
+    return confirmed;
+
+  // Reference files consume result slots too. A named error can anchor a preceding run
+  // when the rest of the tool result was omitted.
+  let pending: string[] = [];
+  for (const [index, part] of requests.entries()) {
+    const item = items[index];
+    if (item === undefined) break;
+    if (item.startsWith("Could not read ")) {
+      if (item !== `Could not read ${part}`) return confirmed;
+      for (const read of pending) confirmed.add(read);
+      pending = [];
+      continue;
+    }
+    const skill = uri.exec(part.replace(readSelectors, ""))?.[1];
+    if (!skill) continue;
+    const name = skill.slice(skill.lastIndexOf("/") + 1);
+    if (!item.endsWith(`/${name}/SKILL.md`)) return confirmed;
+    pending.push(part);
+  }
+  if (items.length === requests.length) {
+    for (const read of pending) confirmed.add(read);
+  }
+  return confirmed;
+}
+
 function nativeRead(row: SkillToolCall, command: string): SkillLoad[] {
   const parameters = args(command);
   if (row.tool === "Skill") {
@@ -154,20 +189,8 @@ function nativeRead(row: SkillToolCall, command: string): SkillLoad[] {
   );
   const parts = verified ?? suspected ?? [path];
   const candidates = parts.flatMap(identify);
-  const references = parts.flatMap((part) => {
-    const target = part.replace(readSelectors, "");
-    if (!target.startsWith("skill://") || uri.test(target)) return [];
-    const relative = /^skill:\/\/[^/]+(\/[^?#]*)/.exec(target)?.[1];
-    if (!relative) return [];
-    let reference = relative;
-    try {
-      reference = decodeURIComponent(relative);
-    } catch {
-      // Match literal percent escapes when the reader could not decode the path.
-    }
-    const normalized = posix.normalize(reference);
-    return normalized.endsWith("/SKILL.md") ? [normalized] : [];
-  });
+  const headers = row.members?.loaded ?? [];
+  const confirmed = verified ? confirmedSkillHeaders(verified, headers) : new Set<string>();
   return candidates.map(({ part, selectors, file, skill, name }) => {
     const partial =
       (selectors !== undefined && /\d/.test(selectors)) ||
@@ -185,17 +208,15 @@ function nativeRead(row: SkillToolCall, command: string): SkillLoad[] {
         candidates.filter((entry) => entry.name.slice(entry.name.lastIndexOf("/") + 1) === basename)
           .length === 1;
       const failed = verified && row.members?.failed.includes(part);
-      const hasHeader = row.members?.loaded.some((header) => {
-        const prefix = "Skill file: ";
-        if (!skill) return header === file;
-        if (!unique || !header.startsWith(prefix)) return false;
-        const resolved = header.slice(prefix.length);
-        return (
-          !references.some((reference) => resolved.endsWith(reference)) &&
-          skillFile.exec(resolved)?.[1] === basename
-        );
-      });
-      if (verified && failed && !hasHeader) read = { state: "failed", reason: "tool-error" };
+      const hasHeader = skill ? unique && confirmed.has(part) : headers.includes(file);
+      const conflictingHeader = skill
+        ? headers.some(
+            (header) =>
+              header.startsWith("Skill file: ") && header.endsWith(`/${basename}/SKILL.md`)
+          )
+        : hasHeader;
+      if (verified && failed && !conflictingHeader)
+        read = { state: "failed", reason: "tool-error" };
       else if (
         verified &&
         hasHeader &&
