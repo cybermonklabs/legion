@@ -1,5 +1,6 @@
 import { type ReactNode, type RefCallback, type RefObject, useLayoutEffect } from "react";
 
+import { RENDERED_DOCUMENT_VERSION } from "../../api/artifact-version";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
@@ -7,7 +8,7 @@ import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
 import { ROW_SELECTOR } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
-import { ROW_SNOOZE_SELECTOR } from "./SnoozeControl";
+import { openSnooze, ROW_SNOOZE_SELECTOR, type SnoozeFocus } from "./SnoozeControl";
 
 export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';
 
@@ -16,6 +17,19 @@ export const INBOX_REPLY_FIELD_SELECTOR =
   '[data-inbox-thread-body] textarea[aria-label="Reply"], [data-inbox-agent-composer] textarea';
 
 export type ApprovalKeyAction = "approve" | "request-changes";
+export const PANE_APPROVAL_VERSION = "data-inbox-approval-version";
+export const PANE_APPROVAL_REVISION = "data-inbox-approval-revision";
+const PANE_APPROVAL_VERSION_SELECTOR = `[${PANE_APPROVAL_VERSION}]`;
+
+export function renderedApprovalVersion(view: Element | null): string | undefined {
+  const request = view?.querySelector(PANE_APPROVAL_VERSION_SELECTOR);
+  const version = request?.getAttribute(PANE_APPROVAL_VERSION);
+  if (version == null) return undefined;
+  const rendered = request?.querySelector(`[${RENDERED_DOCUMENT_VERSION}]`)?.getAttribute(
+    RENDERED_DOCUMENT_VERSION
+  );
+  return version === rendered ? version : undefined;
+}
 
 export function approvalButtonSelector(action: ApprovalKeyAction): string {
   const button = `[data-approval-action="${action}"]:not([aria-disabled="true"], :disabled)`;
@@ -29,9 +43,13 @@ export type ReadingViewTarget =
   | { readonly kind: "option"; readonly index: number }
   | { readonly kind: "priority" }
   | { readonly kind: "reply" }
-  | { readonly kind: ApprovalKeyAction }
+  | {
+      readonly kind: ApprovalKeyAction;
+      readonly revision: string | null;
+      readonly version: number;
+    }
   | { readonly kind: "scroller" }
-  | { readonly kind: "snooze" };
+  | { readonly kind: "snooze"; readonly origin?: SnoozeFocus };
 
 export const READING_VIEW_SCROLLER: ReadingViewTarget = { kind: "scroller" };
 
@@ -59,6 +77,13 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
     }
     case "approve":
     case "request-changes": {
+      const version = renderedApprovalVersion(view);
+      if (version === undefined) return null;
+      if (version !== String(target.version)) return scroller();
+      const revision = view.querySelector(PANE_APPROVAL_VERSION_SELECTOR)?.getAttribute(
+        PANE_APPROVAL_REVISION
+      );
+      if (revision !== target.revision) return scroller();
       const button = view.querySelector<HTMLElement>(approvalButtonSelector(target.kind));
       return button === null ? null : { press: button };
     }
@@ -112,8 +137,17 @@ export function useReadingViewLanding({
       const landing = landingIn(view, want.id, want.target);
       if (landing === null) return false;
       pending.take();
-      if ("press" in landing) reach(landing.press, (control) => control.click());
-      else reach(landing.focus, (stop) => stop.focus({ preventScroll: true }));
+      if ("press" in landing) {
+        reach(landing.press, (control) => {
+          if (want.target.kind === "snooze" && want.target.origin !== undefined) {
+            openSnooze(control, want.target.origin);
+          } else {
+            control.click();
+          }
+        });
+      } else {
+        reach(landing.focus, (stop) => stop.focus({ preventScroll: true }));
+      }
       return true;
     };
     if (land()) return;
@@ -121,7 +155,13 @@ export function useReadingViewLanding({
       if (land()) observer.disconnect();
     });
     observer.observe(view, {
-      attributeFilter: ["aria-disabled", "disabled"],
+      attributeFilter: [
+        "aria-disabled",
+        "disabled",
+        PANE_APPROVAL_REVISION,
+        PANE_APPROVAL_VERSION,
+        RENDERED_DOCUMENT_VERSION,
+      ],
       childList: true,
       subtree: true,
     });

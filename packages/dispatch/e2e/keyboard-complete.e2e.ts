@@ -324,6 +324,10 @@ test("k-remap: a key pressed in Settings and left by a click on the page before 
     const control = readingView(inbox).locator("[data-inbox-snooze]");
     await expect(control).toHaveAttribute("aria-expanded", "true");
     await expect(inbox.getByRole("option", { name: "Tomorrow", exact: true })).toBeVisible();
+    await expect(row).not.toBeVisible();
+    await inbox.keyboard.press("Escape");
+    await expect(control).toHaveAttribute("aria-expanded", "false");
+    await expect(readingView(inbox).getByTestId("inbox-pane-scroller")).toBeFocused();
   } finally {
     await inbox.close();
   }
@@ -382,10 +386,23 @@ for (const surface of ["split pane", "drawer"] as const) {
       if (surface === "drawer") {
         await expect(page.getByRole("dialog", { name: "Inbox" })).toBeVisible();
       }
+      await expect.soft(row).toBeFocused();
       expect(snoozeWrites).toBe(0);
       expect(commentRequests).toHaveLength(0);
       await expect(answer).toHaveValue(draft);
     }
+
+    await row.focus();
+    await page.keyboard.press("x");
+    await row.focus();
+    await page.keyboard.press("h");
+    const markedChoices = page.getByRole("listbox", { name: "Snooze selected asks options" });
+    await expect(markedChoices.getByRole("option", { name: "Tomorrow" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(markedChoices).toHaveCount(0);
+    await expect(row).toBeFocused();
+    expect(snoozeWrites).toBe(0);
+    await page.keyboard.press("x");
 
     await option.focus();
     const sent = page.waitForResponse(

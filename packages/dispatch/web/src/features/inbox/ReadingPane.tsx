@@ -1,4 +1,4 @@
-import { type MutationKey, useQuery } from "@tanstack/react-query";
+import { type MutationKey, type QueryClient, useQuery } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -11,10 +11,10 @@ import {
   useRef,
   useState,
 } from "react";
-import { isText } from "../../api/artifact-version";
+import { artifactVersionKey, isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { AskApproval, InboxRow } from "../../api/types";
+import type { ArtifactVersionContent, AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { borderDefault } from "../../theme/shell-classes";
@@ -22,6 +22,7 @@ import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
+import { approvalDocuments } from "../doc/form-refusals";
 import { documentPlace } from "../doc/document-define";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
 import { putTheBoxAt } from "../doc/readers-place";
@@ -53,6 +54,7 @@ import {
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ReadingPaneHead } from "./ReadingPaneHead";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { PANE_APPROVAL_REVISION, PANE_APPROVAL_VERSION } from "./ReadingView";
 import { ThreadPane } from "./ThreadPane";
 import { useAskThreadRead } from "./useAskThreadRead";
 
@@ -172,7 +174,36 @@ export function ApprovalExchange({ ask }: { ask: InboxRow }): ReactNode {
   );
 }
 
-function FloorHeld({ children, per }: { children: ReactNode; per: string }): ReactNode {
+function requestedInboxVersion(ask: InboxRow, artifactId: string): number | undefined {
+  return approvalDocuments(ask.approval).find((document) => document.artifact_id === artifactId)
+    ?.version;
+}
+
+export function readInboxApprovalVersion(
+  queryClient: QueryClient,
+  ask: InboxRow
+): number | undefined {
+  const id = ask.approval?.artifact_id;
+  if (id === undefined) return undefined;
+  const artifact = queryClient.getQueryData(artifactQueryOptions(id).queryKey);
+  const latest =
+    artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
+  if (latest === undefined || requestedInboxVersion(ask, id) !== latest) return undefined;
+  const content = queryClient.getQueryData<ArtifactVersionContent>(artifactVersionKey(id, latest));
+  return content === undefined ? undefined : latest;
+}
+
+function FloorHeld({
+  children,
+  per,
+  revision,
+  version,
+}: {
+  children: ReactNode;
+  per: string;
+  revision: string | null;
+  version?: number;
+}): ReactNode {
   const hold = useCallback(
     (box: HTMLDivElement | null) => {
       const drawn = box?.firstElementChild;
@@ -212,7 +243,12 @@ function FloorHeld({ children, per }: { children: ReactNode; per: string }): Rea
     [per]
   );
   return (
-    <div className="min-w-0" data-approval-held="" ref={hold}>
+    <div
+      className="min-w-0"
+      data-approval-held=""
+      ref={hold}
+      {...{ [PANE_APPROVAL_REVISION]: revision, [PANE_APPROVAL_VERSION]: version }}
+    >
       <div>{children}</div>
     </div>
   );
@@ -243,7 +279,7 @@ function ApprovalBody({
       }
       return api.getArtifactVersion(artifactId, approvedVersion);
     },
-    queryKey: ["artifact", artifactId, "version", approvedVersion],
+    queryKey: artifactVersionKey(artifactId, approvedVersion),
   });
 
   const artifact = artifactQuery.data;
@@ -264,7 +300,7 @@ function ApprovalBody({
       }
       return api.getArtifactVersion(artifactId, latestVersion);
     },
-    queryKey: ["artifact", artifactId, "version", latestVersion],
+    queryKey: artifactVersionKey(artifactId, latestVersion),
   });
   const issueKey = artifact?.issue_key ?? null;
   const readsAsks =
@@ -353,7 +389,17 @@ function ApprovalBody({
       <>
         {question}
         <ApprovalExchange ask={ask} key={ask.id} />
-        <FloorHeld per={ask.id}>
+        <FloorHeld
+          per={ask.id}
+          revision={ask.edited_at}
+          version={
+            !opening &&
+            versionQuery.isSuccess &&
+            latestVersion === requestedInboxVersion(ask, artifactId)
+              ? latestVersion
+              : undefined
+          }
+        >
           {opening ? (
             <LoadingSkeleton label={`Opening ${approval.name}`} />
           ) : (

@@ -4,6 +4,7 @@ import { MAX_BACKOFF_MS } from "../web/src/features/writes/keyed-write";
 import { openAgents } from "./agents";
 import {
   createAsk,
+  createComment,
   createIssue,
   createIssueArtifact,
   createProject,
@@ -22,10 +23,12 @@ import {
 } from "./api";
 import { documentEditor, holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
+import { frameAndTask } from "./focus";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { handTo } from "./hand-on";
 import {
   askControls,
+  backToList,
   headControls,
   inboxList,
   inboxPane,
@@ -59,6 +62,7 @@ import {
   seedOpenPage,
   session,
   WINDOW_ANCHOR,
+  WORDS_AFTER,
 } from "./inbox-reading-pane";
 import { pressOnceTheShellListens } from "./keyboard";
 import { onBody } from "./keyboard-issue";
@@ -205,7 +209,7 @@ test("the reading pane approves a version and marks what changed since the last 
     const firstApproval = pane.getByRole("button", { name: "Request changes", exact: true });
     await expect(firstApproval).toBeEnabled();
     await selectedRow(page).focus();
-    const reviewPath = `/api/v1/artifacts/${seed.firstApprovalArtifactId}/reviews`;
+    const reviewPath = `/api/v1/asks/${seed.firstApprovalAskId}/answer`;
     const reviews: unknown[] = [];
     page.on("request", (request) => {
       if (request.method() === "POST" && new URL(request.url()).pathname === reviewPath) {
@@ -234,6 +238,337 @@ test("the reading pane approves a version and marks what changed since the last 
       .poll(async () => (await getArtifact(seed.firstApprovalArtifactId, { login: "alice" })).approval)
       .toMatchObject({ state: "changes_requested", version: 1 });
     expect(reviews).toHaveLength(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+for (const key of ["a", "Shift+R"] as const) {
+  // SLOW(>=2s): hold the real version text as the compact approval reader opens.
+  test(`compact approval ignores ${key} until its real document read settles`, async ({
+    browser,
+  }) => {
+    const seed = await seedInbox();
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 800, width: 1023 });
+      await page.goto(INBOX);
+      const row = inboxRow(page, seed.approvalAskId);
+      await expect(row).toBeVisible();
+      const artifact = seed.approvalArtifactId;
+      const approvalPaths = new Set([
+        `/api/v1/artifacts/${artifact}/reviews`,
+        `/api/v1/artifacts/${artifact}/versions/4/reviews`,
+        `/api/v1/artifacts/${artifact}/approval-requests`,
+        `/api/v1/asks/${seed.approvalAskId}/answer`,
+      ]);
+      const documentRead = await holdFirstRequest(
+        page,
+        new RegExp(`/api/v1/artifacts/${artifact}(?:\\?|$)`),
+        { method: "GET" }
+      );
+      const versionRead = await holdFirstRequest(
+        page,
+        new RegExp(`/api/v1/artifacts/${artifact}/versions/4(?:\\?|$)`),
+        { method: "GET" }
+      );
+      const writes: unknown[] = [];
+      page.on("request", (request) => {
+        if (request.method() === "POST" && approvalPaths.has(new URL(request.url()).pathname)) {
+          writes.push(request.postDataJSON());
+        }
+      });
+      const before = (await getArtifact(artifact, { login: "alice" })).approval;
+      const assertUntouched = async () => {
+        expect(writes).toHaveLength(0);
+        expect((await getArtifact(artifact, { login: "alice" })).approval).toEqual(before);
+      };
+      const dialog = page.getByRole("dialog", { name: "Request changes" });
+      await row.focus();
+      await page.keyboard.press(key);
+      const view = readingView(page);
+      await expect(view).toHaveAttribute("data-inbox-reading-row", seed.approvalAskId);
+      const held = await documentRead.held;
+      try {
+        await expect(view.getByRole("region", { name: "Document version 4" })).toHaveCount(0);
+        await expect(dialog).toHaveCount(0);
+        expect(writes).toHaveLength(0);
+      } finally {
+        await held.continue();
+      }
+      const version = view.getByRole("region", { name: "Document version 4" });
+      const versionHeld = await versionRead.held;
+      const heldKey = key === "a" ? "a" : "R";
+      try {
+        try {
+          await expect(view.getByText("Loading version…", { exact: true })).toBeVisible();
+          await expect(dialog).toHaveCount(0);
+          await assertUntouched();
+          await paneScroller(page).focus();
+          if (heldKey === "R") await page.keyboard.down("Shift");
+          await page.keyboard.down(heldKey);
+          await expect(dialog).toHaveCount(0);
+          await assertUntouched();
+        } finally {
+          await versionHeld.continue();
+        }
+        await expect(version).toContainText("The retry budget is");
+        await frameAndTask(page);
+        await expect(dialog).toHaveCount(0);
+        await assertUntouched();
+
+        await page.keyboard.down(heldKey);
+        await frameAndTask(page);
+        await expect(dialog).toHaveCount(0);
+        await assertUntouched();
+      } finally {
+        await page.keyboard.up(heldKey);
+        if (heldKey === "R") await page.keyboard.up("Shift");
+      }
+
+      await backToList(page);
+      await row.focus();
+      await page.keyboard.press(key);
+      if (key === "a") {
+        await expect
+          .poll(async () => (await getArtifact(artifact, { login: "alice" })).approval)
+          .toMatchObject({ state: "approved", version: 4 });
+      } else {
+        const reason = dialog.getByLabel("Reason");
+        await expect(reason).toBeFocused();
+        await reason.fill("Keep the rollback step.");
+        await page.keyboard.press("Control+Enter");
+        await expect
+          .poll(async () => (await getArtifact(artifact, { login: "alice" })).approval)
+          .toMatchObject({ state: "changes_requested", version: 4 });
+      }
+      expect(writes).toHaveLength(1);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+// SLOW(>=2s): allow the request to advance while retaining the original rendered document.
+test("compact approval waits when the visible request names a newer document", async ({ browser }) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  const release = Promise.withResolvers<void>();
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 800, width: 1023 });
+    await page.goto(INBOX);
+    await selectRow(page, seed.approvalAskId);
+    const view = readingView(page);
+    const oldVersion = view.getByRole("region", { name: "Document version 4" });
+    await expect(oldVersion).toContainText("The retry budget is");
+    const artifact = seed.approvalArtifactId;
+    await page.route(new RegExp(`/api/v1/artifacts/${artifact}(?:\\?|$)`), async (route) => {
+      await release.promise;
+      await route.continue();
+    });
+    const answerPath = `/api/v1/asks/${seed.approvalAskId}/answer`;
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === answerPath) {
+        writes.push(request.url());
+      }
+    });
+    await newVersion(artifact, WORDS_AFTER, "Keep eight attempts per lease.");
+    await expect(
+      view
+        .getByRole("region", { name: "Question body" })
+        .filter({ hasText: /Approve spec\.md \(version 5\)\?/ })
+        .or(view.getByRole("list", { name: "Documents of this request" }).getByText(/\bv5\b/))
+        .filter({ visible: true })
+        .first()
+    ).toBeVisible();
+    await expect(oldVersion).toContainText("The retry budget is");
+    await paneScroller(page).focus();
+    await page.keyboard.press("a");
+    await frameAndTask(page);
+    expect(writes).toHaveLength(0);
+    expect((await getAsk(seed.approvalAskId, { login: "alice" })).ask).toMatchObject({
+      approval: { version: 5 },
+      state: "open",
+    });
+    release.resolve();
+    const updated = view.getByRole("region", { name: "Document version 5" });
+    await expect(updated.locator('[data-rendered-document-version="5"]')).toBeVisible();
+    await expect(paneScroller(page)).toBeFocused();
+    await page.keyboard.press("a");
+    await expect
+      .poll(async () => (await getArtifact(artifact, { login: "alice" })).approval)
+      .toMatchObject({ state: "approved", version: 5 });
+    expect(writes).toHaveLength(1);
+  } finally {
+    release.resolve();
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): type a reason on version four and let the live request advance before sending it.
+test("compact approval keeps a change-request draft bound to the version it opened on", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 800, width: 1023 });
+    await page.goto(INBOX);
+    await selectRow(page, seed.approvalAskId);
+    const view = readingView(page);
+    await expect(view.getByRole("region", { name: "Document version 4" })).toContainText(
+      "The retry budget is"
+    );
+    await paneScroller(page).focus();
+    await page.keyboard.press("Shift+R");
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
+    const reason = dialog.getByLabel("Reason");
+    await expect(reason).toBeFocused();
+    await reason.fill("Name the rollback for version four.");
+    const artifact = seed.approvalArtifactId;
+    await newVersion(artifact, WORDS_AFTER, "Keep eight attempts per lease.");
+    await expect
+      .poll(async () => (await getAsk(seed.approvalAskId, { login: "alice" })).ask)
+      .toMatchObject({ approval: { version: 5 }, state: "open" });
+    await expect(reason).toHaveValue("Name the rollback for version four.");
+
+    const answerPath = `/api/v1/asks/${seed.approvalAskId}/answer`;
+    const refusal = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === answerPath
+    );
+    await page.keyboard.press("Control+Enter");
+    const response = await refusal;
+    expect(response.status()).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "ASK_EDITED" });
+    await expect(reason).toHaveValue("Name the rollback for version four.");
+    expect((await getAsk(seed.approvalAskId, { login: "alice" })).ask).toMatchObject({
+      approval: { version: 5 },
+      state: "open",
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): advance only the verification document after opening a reason for the bundle.
+test("compact approval keeps a bundled change request bound to the opening revision", async ({
+  browser,
+}) => {
+  const seed = await seedPairedRequest("spec");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 800, width: 1023 });
+    await page.goto(INBOX);
+    await selectRow(page, seed.askId);
+    const view = readingView(page);
+    const lead = view.getByRole("region", { name: "Document version 2" });
+    await expect(lead).toContainText("The spec text");
+    await paneScroller(page).focus();
+    await page.keyboard.press("Shift+R");
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
+    const reason = dialog.getByLabel("Reason");
+    await expect(reason).toBeFocused();
+    const draft = "Read the first verification before revising this bundle.";
+    await reason.fill(draft);
+    await newVersion(seed.verification, "One check.", "One check, and a second.");
+    await expect
+      .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.approval?.documents)
+      .toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ artifact_id: seed.spec, version: 2 }),
+          expect.objectContaining({ artifact_id: seed.verification, version: 2 }),
+        ])
+      );
+    const result = page.waitForResponse((response) => {
+      const path = new URL(response.url()).pathname;
+      return (
+        response.request().method() === "POST" &&
+        (path === `/api/v1/asks/${seed.askId}/answer` ||
+          (path.startsWith(`/api/v1/artifacts/${seed.spec}/`) && path.endsWith("/reviews")))
+      );
+    });
+    await page.keyboard.press("Control+Enter");
+    const response = await result;
+    expect(response.status()).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "ASK_EDITED" });
+    await expect(reason).toHaveValue(draft);
+    expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): keep a draft open while the agent adds Verification to the same approval ask.
+test("compact approval refuses a draft opened before Verification joined the request", async ({
+  browser,
+}) => {
+  await createProject({ key: PAIR_PROJECT, name: "Paired approval" });
+  const issue = await createIssue({
+    project: PAIR_PROJECT,
+    spec: PAIR_SPEC,
+    title: "Add Verification after opening the review",
+  });
+  const spec = issue.primary_artifact_id;
+  const verification = (
+    await createIssueArtifact(issue.key, { content: PAIR_VERIFICATION, name: "verification.md" })
+  ).artifact.id;
+  const { ask } = withOpenedAsk(await requestApproval(spec, {}, session));
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 800, width: 1023 });
+    await page.goto(INBOX);
+    await selectRow(page, ask.id);
+    const view = readingView(page);
+    await expect(view.getByRole("region", { name: "Document version 1" })).toContainText(
+      "The spec text."
+    );
+    await paneScroller(page).focus();
+    await page.keyboard.press("Shift+R");
+    const reason = page.getByRole("dialog", { name: "Request changes" }).getByLabel("Reason");
+    await expect(reason).toBeFocused();
+    const draft = "Clarify the scope of this spec.";
+    await reason.fill(draft);
+
+    await createComment(
+      issue.key,
+      { ask_id: ask.id, body: "Please include Verification." },
+      { login: "alice" }
+    );
+    const renewed = withOpenedAsk(await requestApproval(spec, { include_verification: true }, session));
+    expect(renewed.ask.id).toBe(ask.id);
+    const read = () => getAsk(ask.id, { login: "alice" }).then((result) => result.ask);
+    await expect.poll(read).toMatchObject({
+      approval: {
+        documents: expect.arrayContaining([
+          expect.objectContaining({ artifact_id: spec, version: 1 }),
+          expect.objectContaining({ artifact_id: verification, version: 1 }),
+        ]),
+      },
+      state: "open",
+    });
+    await expect(reason).toHaveValue(draft);
+
+    const submitted = page.waitForResponse((response) => {
+      const path = new URL(response.url()).pathname;
+      return (
+        response.request().method() === "POST" &&
+        (path === `/api/v1/asks/${ask.id}/answer` ||
+          path === `/api/v1/artifacts/${spec}/versions/1/reviews`)
+      );
+    });
+    await page.keyboard.press("Control+Enter");
+    const refusal = await submitted;
+    expect(refusal.status()).toBe(409);
+    expect(await refusal.json()).toMatchObject({ code: "ASK_EDITED" });
+    await expect(reason).toHaveValue(draft);
+    expect((await read()).state).toBe("open");
   } finally {
     await alice.close();
   }

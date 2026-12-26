@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useContext, useState } from "react";
+import { createContext, type ReactNode, type RefObject, useContext, useRef, useState } from "react";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
@@ -11,9 +11,19 @@ import { RowsLeftContext } from "./rows-left";
 import { isIndefinite, SNOOZE_PRESETS } from "./snooze";
 import { useAskSnooze } from "./useAskSnooze";
 
-const NO_BULK_SNOOZING: ReadonlySet<string> = new Set();
+export const BulkSnoozingContext = createContext<ReadonlySet<string>>(new Set());
 
-export const BulkSnoozingContext = createContext<ReadonlySet<string>>(NO_BULK_SNOOZING);
+export type SnoozeFocus = RefObject<HTMLElement | null>;
+const snoozeOrigins = new WeakMap<HTMLElement, SnoozeFocus>();
+
+export function openSnooze(control: HTMLElement, origin: SnoozeFocus): void {
+  snoozeOrigins.set(control, origin);
+  try {
+    control.click();
+  } finally {
+    snoozeOrigins.delete(control);
+  }
+}
 
 const PRESET_IDS: readonly string[] = SNOOZE_PRESETS.map((preset) => preset.id);
 
@@ -37,8 +47,16 @@ export function SnoozePick({
   onTriggerFocus?: (from: Element | null) => void;
 }): ReactNode {
   const [open, setOpen] = useState(false);
+  const returnFocus = useRef<SnoozeFocus | undefined>(undefined);
   return (
-    <span className={badgeSelectWrapper}>
+    <span
+      className={badgeSelectWrapper}
+      onClickCapture={(event) => {
+        if (open) return;
+        const trigger = event.target instanceof Element ? event.target.closest("button") : null;
+        returnFocus.current = trigger === null ? undefined : snoozeOrigins.get(trigger);
+      }}
+    >
       <MultiSelect
         ariaDisabled={held}
         chevron={false}
@@ -46,7 +64,10 @@ export function SnoozePick({
         label={label}
         marks={marks}
         mode="single"
-        onOpenChange={(next) => setOpen(next && !held)}
+        onOpenChange={(next) => {
+          if (!next || held) returnFocus.current = undefined;
+          setOpen(next && !held);
+        }}
         onPick={(id) => {
           if (held) return;
           const preset = SNOOZE_PRESETS.find((option) => option.id === id);
@@ -56,6 +77,7 @@ export function SnoozePick({
         open={open}
         optionLabel={(id) => SNOOZE_PRESETS.find((preset) => preset.id === id)?.label}
         options={PRESET_IDS}
+        returnFocusRef={returnFocus.current}
         searchLabel="Search snooze times"
         triggerClassName={badgeSelectTrigger}
       >

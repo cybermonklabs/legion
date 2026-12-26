@@ -1,6 +1,7 @@
 import {
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   useEffect,
   useId,
   useLayoutEffect,
@@ -108,6 +109,7 @@ interface SharedProps {
   readonly optionLabel?: (value: string) => string | undefined;
   readonly optionDetail?: (value: string) => string | undefined;
   readonly optionDetailLabel?: (value: string) => string | undefined;
+  readonly returnFocusRef?: RefObject<HTMLElement | null>;
   readonly searchInvalid?: boolean;
   readonly searchLabel: string;
   readonly searchPlaceholder?: string;
@@ -536,6 +538,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           onDismiss={(how) => onOpenChange(false, how)}
           onScrollEnd={props.onScrollEnd}
           overflowAnchor={single ? undefined : "none"}
+          returnFocusRef={props.returnFocusRef}
         >
           <div
             className={`sticky top-0 border-b p-2 ${tooltips ? card : ON_PAGE.panel}`}

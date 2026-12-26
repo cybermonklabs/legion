@@ -13,7 +13,6 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, watchMoves } from "../../__tests__/laid-out-rows";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
-  answerArtifactReviews,
   answerAskAnswers,
   answerAskDeclines,
   answerAskSnoozes,
@@ -23,7 +22,7 @@ import {
 import { ApiError, api } from "../../api/client";
 import { inboxQuery, myRepliesKey } from "../../api/queries";
 import type {
-  ArtifactReview,
+  Ask,
   InboxRow,
   Issue,
   MyRepliesResponse,
@@ -590,21 +589,18 @@ test("below 1280 px Request changes on the last approval leaves focus on the Inb
     slug: "spec",
     versions: [],
   });
-  const written = Promise.withResolvers<ArtifactReview>();
-  const createReview = answerArtifactReviews().mockReturnValue(written.promise);
-  const review: ArtifactReview = {
-    actor: { id: "alice", kind: "user" },
-    artifact_id: "artifact-1",
-    ask_id: only.id,
-    carries_version: null,
-    content_sha256: null,
-    content_sha256_source: null,
-    created_at: only.created_at,
-    id: "review-1",
-    kind: "person",
-    reason: "Name the rollback step.",
-    state: "changes_requested",
-    version: 4,
+  const written = Promise.withResolvers<Ask>();
+  const sendReview = answerAskAnswers().mockReturnValue(written.promise);
+  const reason = "Name the rollback step.";
+  const reviewedAsk: Ask = {
+    ...only,
+    answer: {
+      at: only.created_at,
+      selected: ["Request changes"],
+      text: reason,
+      user: "alice",
+    },
+    state: "answered",
   };
   const { unmount } = renderInbox();
   try {
@@ -616,16 +612,22 @@ test("below 1280 px Request changes on the last approval leaves focus on the Inb
     act(() => opener.focus());
     await user.keyboard("{Enter}");
     const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
-    await user.type(dialog.getByRole("textbox"), review.reason ?? "");
+    await user.type(dialog.getByRole("textbox"), reason);
     const submit = dialog.getByRole("button", { name: "Request changes" });
     act(() => submit.focus());
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(createReview).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(sendReview).toHaveBeenCalledTimes(1));
+    expect(sendReview.mock.calls[0]?.[0]).toBe(only.id);
+    expect(sendReview.mock.calls[0]?.[1]).toMatchObject({
+      expected_edited_at: only.edited_at,
+      selected: ["Request changes"],
+      text: reason,
+    });
     await afterFrameAndTasks();
     expect(submit).toHaveFocus();
 
     getInbox.mockReturnValue(reread.promise);
-    await act(async () => written.resolve(review));
+    await act(async () => written.resolve(reviewedAsk));
     await waitFor(() => expect(view).not.toBeInTheDocument());
     expect(rowIds()).toEqual([only.id]);
     expect(inbox).toHaveFocus();
@@ -637,11 +639,11 @@ test("below 1280 px Request changes on the last approval leaves focus on the Inb
     expect(inbox).toHaveFocus();
   } finally {
     await act(async () => {
-      written.resolve(review);
+      written.resolve(reviewedAsk);
       reread.resolve([]);
     });
     unmount();
-    createReview.mockRestore();
+    sendReview.mockRestore();
     getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -1775,7 +1777,7 @@ test("below 1280 px `h` on a focused ask row opens its view at the head's Snooze
     expect(address()).toBe("/?item=ask-b");
     expect(await screen.findByRole("option", { name: "Tomorrow" })).toBeVisible();
     await user.keyboard("{Escape}");
-    expect(view.contains(document.activeElement)).toBe(true);
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
 
     screen.getByTestId("inbox-pane-scroller").focus();
     await user.keyboard("x");
@@ -2178,7 +2180,7 @@ test("below 1280 px Escape on the view head's Snooze goes back to the list, at t
     await screen.findByTestId("inbox-reading-view");
     expect(await screen.findByRole("option", { name: "Tomorrow" })).toBeVisible();
     await user.keyboard("{Escape}");
-    expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true);
+    expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());

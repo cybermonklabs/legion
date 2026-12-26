@@ -246,7 +246,7 @@ import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
-import { ReadingPane } from "./ReadingPane";
+import { readInboxApprovalVersion, ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
 import {
   approvalButtonSelector,
@@ -254,6 +254,7 @@ import {
   INBOX_REPLY_FIELD_SELECTOR,
   PANE_SCROLLER_SELECTOR,
   ReadingView,
+  renderedApprovalVersion,
   type ReadingViewTarget,
   useReadingViewLanding,
 } from "./ReadingView";
@@ -261,6 +262,7 @@ import { RowApprovalMark, RowKindIcon } from "./RowMarks";
 import { RowsLeftContext } from "./rows-left";
 import {
   BulkSnoozingContext,
+  openSnooze,
   ROW_SNOOZE_SELECTOR,
   SnoozeControl,
   SnoozePick,
@@ -3157,6 +3159,26 @@ function InboxBody({
   // Which row `h` was pressed on, so Escape from the bulk picker - which sits above the bands and
   // has no row to fall back through - is one level out rather than a dead end.
   const pickerOrigin = useRef<string | null>(null);
+  const snoozeOrigin = () => {
+    const active = document.activeElement;
+    const origin =
+      rowAround(active) ??
+      (active instanceof HTMLElement && active !== document.body ? active : null);
+    return {
+      get current() {
+        if (origin?.isConnected && origin.closest("[hidden], [inert]") === null) return origin;
+        const region = regionRef.current;
+        const reading = region?.querySelector<HTMLElement>("[data-inbox-reading-row]");
+        const scroller = reading?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
+        const list = listScroller.current ?? region;
+        return (
+          scroller ??
+          region?.querySelector<HTMLElement>(`${ROW_SELECTOR}, [${EMPTY_ATTRIBUTE}]`) ??
+          (list === null ? null : ownStopOf(list))
+        );
+      },
+    };
+  };
   useKeymapScope(keymapScope);
   // The selected question's card takes its keys first: the `ask` scope stands above the list's
   // own. The drawer is a dialog, which consults its own scope alone, so there the card's keys
@@ -3258,14 +3280,31 @@ function InboxBody({
   useAskCardKeys(cardHand, cardLead, cardScope);
   const approvalInHand = (action: ApprovalKeyAction) => {
     if (!outsideAskCard()) return null;
+    const row = handRow();
+    if (
+      keysOnShownRow &&
+      row?.kind === "ask" &&
+      row.ask.approval !== undefined &&
+      renderedApprovalVersion(hand()) === undefined
+    ) {
+      return null;
+    }
     return (
       inHand(approvalButtonSelector(action)) ??
       inAnswerHand(`[data-ask-approval="${action}"]:not([aria-disabled="true"], :disabled)`)
     );
   };
   const openApproval = (action: ApprovalKeyAction, event: KeyboardEvent) => {
+    if (event.repeat) return;
     if (mode === "list") {
-      openFocused({ kind: action }, event);
+      const row = handRow();
+      const version =
+        row?.kind === "ask" ? readInboxApprovalVersion(queryClient, row.ask) : undefined;
+      const target =
+        row?.kind === "ask" && version !== undefined
+          ? { kind: action, revision: row.ask.edited_at, version }
+          : undefined;
+      openFocused(target, event);
       return;
     }
     const control = approvalInHand(action);
@@ -3361,6 +3400,7 @@ function InboxBody({
         keys: action === "approve" ? "a" : "Shift+R",
         label: action === "approve" ? "Approve" : "Request changes",
         run: (event) => openApproval(action, event),
+        suppressRepeat: true,
         when: () => {
           if (mode !== "list") return approvalInHand(action) !== null;
           const row = handRow();
@@ -3704,18 +3744,23 @@ function InboxBody({
       // One key for both: with rows marked it is the whole selection, otherwise the row in hand.
       label: "Snooze the focused ask, or every selected ask",
       run: (event) => {
+        const origin = snoozeOrigin();
         if (selectedAsks.length > 0) {
           if (phoneReading) {
-            phoneOverflow.current?.press(BULK_PICKER_SELECTOR);
+            phoneOverflow.current?.press(BULK_PICKER_SELECTOR, (control) =>
+              openSnooze(control, origin)
+            );
           } else {
             const picker = bulkPicker();
-            picker?.focus();
-            picker?.click();
+            if (picker != null) {
+              picker.focus();
+              openSnooze(picker, origin);
+            }
           }
           return;
         }
         if (mode === "list") {
-          openFocused({ kind: "snooze" }, event);
+          openFocused({ kind: "snooze", origin }, event);
           return;
         }
         // The selected short row carries no Snooze of its own: the reading column's head does,
@@ -3724,10 +3769,11 @@ function InboxBody({
         if (snooze !== null) {
           reach(snooze, (control) => {
             control.focus();
-            control.click();
+            openSnooze(control, origin);
           });
         }
       },
+      suppressRepeat: true,
       // The selection's key works from wherever marking leaves the reader - a row, the checkbox
       // they just ticked, the bar - but not from inside an ask they are answering: an option
       // radio takes no typed text, so the registry passes the key through, and the card's own
@@ -3748,7 +3794,11 @@ function InboxBody({
       keys: ["b", "h"],
       label: "Snooze every selected ask",
       palette: false,
-      run: () => phoneOverflow.current?.press(BULK_PICKER_SELECTOR),
+      run: () => {
+        const origin = snoozeOrigin();
+        phoneOverflow.current?.press(BULK_PICKER_SELECTOR, (control) => openSnooze(control, origin));
+      },
+      suppressRepeat: true,
       when: () => {
         const focus = document.activeElement;
         return (

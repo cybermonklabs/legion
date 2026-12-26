@@ -1,5 +1,11 @@
 import type { ArtifactVersionContent, ArtifactVersionText } from "./types";
 
+export function artifactVersionKey(artifactId: string, version: number | undefined) {
+  return ["artifact", artifactId, "version", version] as const;
+}
+
+export const RENDERED_DOCUMENT_VERSION = "data-rendered-document-version";
+
 export function isText(
   content: ArtifactVersionContent | undefined
 ): content is ArtifactVersionText {

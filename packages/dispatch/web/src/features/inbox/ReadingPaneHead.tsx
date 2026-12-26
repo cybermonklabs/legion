@@ -190,6 +190,7 @@ export function ReadingPaneHead({
         onReviewFailed={() => reviews?.failed(ask.id)}
         onReviewSent={() => reviews?.sent(ask.id)}
         onReviewed={() => onAnswered(ask.id)}
+        reviewRequest={ask}
         variant="header"
       />
     );

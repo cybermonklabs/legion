@@ -4,13 +4,14 @@ import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 
 import {
   api,
   apiErrorMessage,
+  answerAskRequest,
   type CreateArtifactReviewInput,
   createArtifactReviewRequest,
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
 import { readWithinBound } from "../../api/read-bound";
-import type { Artifact, ArtifactApproval } from "../../api/types";
+import type { Artifact, ArtifactApproval, ArtifactReview, Ask } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -51,6 +52,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { answerAskInput } from "../inbox/answer-ask";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -384,6 +386,7 @@ export interface ApprovalChipProps {
   showActions?: boolean;
   layout?: "contents" | "inline";
   keepActionsTogether?: boolean;
+  reviewRequest?: Pick<Ask, "edited_at" | "id">;
   size?: "compact" | "default";
   onReviewed?(): void;
   onReviewSent?(): void;
@@ -394,6 +397,7 @@ interface DocumentReview {
   readonly artifact: Artifact;
   readonly input: CreateArtifactReviewInput;
   readonly refusalKey: string;
+  readonly request?: Pick<Ask, "edited_at" | "id">;
   readonly at?: FormRefusalPress;
 }
 
@@ -406,6 +410,7 @@ export function ApprovalChip({
   onReviewFailed,
   onReviewSent,
   onReviewed,
+  reviewRequest,
   size = "default",
   variant = "list",
   showActions = variant === "header",
@@ -413,6 +418,7 @@ export function ApprovalChip({
   const { approval } = artifact;
   const [reviewsOpen, setReviewsOpen] = useState(false);
   const [requestChangesOpen, setRequestChangesOpen] = useState(false);
+  const changeTarget = useRef<ApprovalChipProps["reviewRequest"]>(undefined);
   const [keptRefusal, setKeptRefusal] = useState<{
     readonly artifactId: string;
     readonly error: Error;
@@ -428,15 +434,20 @@ export function ApprovalChip({
   const tooltips = useTooltips();
   const page = usePageWords();
 
-  const review = useKeyedWrite({
+  const review = useKeyedWrite<Ask | ArtifactReview, DocumentReview>({
     drawnFor: drawsActions ? reviewSubject(artifact.id) : undefined,
     inline: ({ input }, refusal) => input.state === "approved" && isSpecFormRefusal(refusal),
     label: ({ artifact: reviewed, input }: DocumentReview) =>
       `${input.state === "approved" ? "Approval" : "Change request"} on ${reviewed.name}`,
     made: REVIEW_WORDS.made,
     onSettled: () => submitGuard.release(),
-    request: ({ artifact: reviewed, input }: DocumentReview) =>
-      createArtifactReviewRequest(reviewed.id, input),
+    request: ({ artifact: reviewed, input, request }) =>
+      request === undefined
+        ? createArtifactReviewRequest(reviewed.id, input)
+        : answerAskRequest(
+            request.id,
+            answerAskInput(request, ["Request changes"], input.reason ?? "")
+          ),
     subject: ({ artifact: reviewed }: DocumentReview) => reviewSubject(reviewed.id),
     target: () => undefined,
     onError: (error, { at, input, refusalKey }) => {
@@ -571,6 +582,7 @@ export function ApprovalChip({
     settledAction.current = null;
     sentWatch.take();
     if (page === null) clearChangeRequestRefusal();
+    changeTarget.current = reviewRequest;
     setRequestChangesOpen(true);
   });
 
@@ -756,6 +768,7 @@ export function ApprovalChip({
                 artifact,
                 input: { reason, state: "changes_requested" },
                 refusalKey: formRefusalKey,
+                request: changeTarget.current,
               });
             })
           }

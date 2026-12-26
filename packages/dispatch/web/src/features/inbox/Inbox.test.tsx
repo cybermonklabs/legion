@@ -48,7 +48,6 @@ import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/re
 import { expectSameElements } from "../../__tests__/same-elements";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
-  answerArtifactReviews,
   answerAskAnswers,
   answerAskDeclines,
   answerAskHandOns,
@@ -85,7 +84,6 @@ import { refreshQueries } from "../../api/query-refresh";
 import type {
   ApprovalGateLine,
   Artifact,
-  ArtifactReview,
   Ask,
   AskRead,
   AskSnooze,
@@ -8727,9 +8725,7 @@ test("the keys act on the selected row and the pane: Enter, 1-9, x, h and Escape
     await user.keyboard("h");
     expect(await screen.findByRole("option", { name: "Tomorrow" })).toBeVisible();
     await user.keyboard("{Escape}");
-    expect(pane.contains(document.activeElement)).toBe(true);
-
-    shortRow("ask-a").focus();
+    expect(shortRow("ask-a")).toHaveFocus();
     await user.keyboard("x");
     await screen.findByText("1 selected");
     expect((within(shortRow("ask-a")).getByRole("checkbox") as HTMLInputElement).checked).toBe(
@@ -9619,9 +9615,7 @@ test("the focus moving inside the column keeps the record: Escape still returns 
     await user.keyboard("h");
     expect(await screen.findByRole("option", { name: "Tomorrow" })).toBeVisible();
     await user.keyboard("{Escape}");
-    const snooze = document.activeElement;
-    expect(snooze?.matches("[data-inbox-snooze]")).toBe(true);
-    expect(screen.getByTestId("inbox-pane").contains(snooze)).toBe(true);
+    expect(scroller()).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(shortRow("ask-a")).toHaveFocus();
     expect(selectedIds()).toEqual(["ask-b"]);
@@ -10976,19 +10970,15 @@ const REVIEWED_DOCUMENT: Artifact = {
   ],
 };
 
-const REVIEW: ArtifactReview = {
-  actor: { id: "alice", kind: "user" },
-  artifact_id: "artifact-1",
-  ask_id: "ask-c",
-  carries_version: null,
-  content_sha256: null,
-  content_sha256_source: null,
-  created_at: "2026-09-11T00:00:00Z",
-  id: "review-1",
-  kind: "person",
-  reason: "Needs another pass",
-  state: "changes_requested",
-  version: 4,
+const REVIEWED_ASK: Ask = {
+  ...approvalRow("ask-c", "CORE-3"),
+  answer: {
+    at: "2026-09-11T00:00:00Z",
+    selected: ["Request changes"],
+    text: "Needs another pass",
+    user: "alice",
+  },
+  state: "answered",
 };
 
 function mockReviewColumnReads(rows: readonly InboxRow[] = REVIEWED_ROWS): () => void {
@@ -11118,8 +11108,8 @@ test("Request changes from the column's chip marks its row as leaving until remo
     return [...served];
   });
   const reads = mockReviewColumnReads();
-  const landing = Promise.withResolvers<ArtifactReview>();
-  const createArtifactReview = answerArtifactReviews().mockReturnValue(landing.promise);
+  const landing = Promise.withResolvers<Ask>();
+  const sendReview = answerAskAnswers().mockReturnValue(landing.promise);
   const anchor = catchListAnchor();
   const laidOut = layListColumnDown();
   const moves = watchMoves();
@@ -11137,7 +11127,13 @@ test("Request changes from the column's chip marks its row as leaving until remo
     expect(anchor.named("ask-c")).toBe(false);
 
     await sendChangeRequest(user, requestChanges);
-    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(sendReview).toHaveBeenCalledTimes(1));
+    expect(sendReview.mock.calls[0]?.[0]).toBe("ask-c");
+    expect(sendReview.mock.calls[0]?.[1]).toMatchObject({
+      expected_edited_at: REVIEWED_ASK.edited_at,
+      selected: ["Request changes"],
+      text: "Needs another pass",
+    });
     expect(anchor.named("ask-c")).toBe(true);
 
     const reread = Promise.withResolvers<void>();
@@ -11145,7 +11141,7 @@ test("Request changes from the column's chip marks its row as leaving until remo
     served = REVIEWED_ROWS.filter((row) => row.id !== "ask-c");
     const readsBefore = getInbox.mock.calls.length;
     await act(async () => {
-      landing.resolve(REVIEW);
+      landing.resolve(REVIEWED_ASK);
       await landing.promise;
     });
     await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(readsBefore));
@@ -11167,7 +11163,7 @@ test("Request changes from the column's chip marks its row as leaving until remo
     moves.restore();
     laidOut();
     anchor.restore();
-    createArtifactReview.mockRestore();
+    sendReview.mockRestore();
     reads();
     getInbox.mockRestore();
   }
@@ -11179,7 +11175,7 @@ test("when Dispatch refuses Request changes from the column's chip, the row and 
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([...REVIEWED_ROWS]);
   const reads = mockReviewColumnReads();
   const refusal = Promise.withResolvers<never>();
-  const createArtifactReview = answerArtifactReviews().mockReturnValue(refusal.promise);
+  const sendReview = answerAskAnswers().mockReturnValue(refusal.promise);
   const anchor = catchListAnchor();
   const laidOut = layListColumnDown();
   const moves = watchMoves();
@@ -11198,7 +11194,7 @@ test("when Dispatch refuses Request changes from the column's chip, the row and 
     const place = centre.getBoundingClientRect().top;
 
     await sendChangeRequest(user, requestChanges);
-    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(sendReview).toHaveBeenCalledTimes(1));
     expect(anchor.named("ask-c")).toBe(true);
 
     await act(async () => {
@@ -11217,7 +11213,7 @@ test("when Dispatch refuses Request changes from the column's chip, the row and 
     moves.restore();
     laidOut();
     anchor.restore();
-    createArtifactReview.mockRestore();
+    sendReview.mockRestore();
     reads();
     getInbox.mockRestore();
   }
@@ -11954,8 +11950,8 @@ test("New message is the last control in the phone bar and returns focus on clos
     expect(within(bar).getAllByRole("button").at(-1)).toBe(action);
     expect(action).toHaveAttribute("aria-label", "New message");
     await user.click(action);
-    expect(screen.getByRole("dialog", { name: "New message" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    const dialog = await screen.findByRole("dialog", { name: "New message" });
+    await user.click(await within(dialog).findByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog", { name: "New message" })).not.toBeInTheDocument();
     await waitFor(() => expect(action).toHaveFocus());
 
@@ -11967,7 +11963,7 @@ test("New message is the last control in the phone bar and returns focus on clos
 
     await user.click(screen.getByRole("button", { name: "Close search" }));
     await user.keyboard("n");
-    expect(screen.getByRole("dialog", { name: "New message" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "New message" })).toBeInTheDocument();
   } finally {
     restore();
   }

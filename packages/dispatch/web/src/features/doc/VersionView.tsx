@@ -2,7 +2,7 @@ import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 
-import { isText } from "../../api/artifact-version";
+import { artifactVersionKey, isText, RENDERED_DOCUMENT_VERSION } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
@@ -62,7 +62,7 @@ export function VersionView({
   const [renderError, setRenderError] = useState<string | undefined>(undefined);
   const { createEditor } = useContext(DocumentRuntime);
   const versionQuery = useQuery({
-    queryKey: ["artifact", artifactId, "version", version],
+    queryKey: artifactVersionKey(artifactId, version),
     queryFn: () => api.getArtifactVersion(artifactId, version),
   });
   const definable = definePlace !== undefined;
@@ -148,6 +148,7 @@ export function VersionView({
         editor.setDocumentJSON(tree);
       }
       editor.reveal();
+      parent.setAttribute(RENDERED_DOCUMENT_VERSION, String(version));
       setHighlightMissing(highlighted !== undefined && embedded === undefined);
       setEditorHandle(editor);
       if (embedded !== undefined && highlighted !== undefined) {
@@ -166,18 +167,31 @@ export function VersionView({
       handle = undefined;
       setEditorHandle(undefined);
       if (mounted) {
+        parent.removeAttribute(RENDERED_DOCUMENT_VERSION);
         setRenderError(error instanceof Error ? error.message : String(error));
       }
     });
 
     return () => {
       mounted = false;
+      parent.removeAttribute(RENDERED_DOCUMENT_VERSION);
       disposeRefocus();
       handle?.destroy();
       ydoc?.destroy();
       setEditorHandle(undefined);
     };
-  }, [baseline, createEditor, define, definable, highlighted, login, markdown, queryClient, tree]);
+  }, [
+    baseline,
+    createEditor,
+    define,
+    definable,
+    highlighted,
+    login,
+    markdown,
+    queryClient,
+    tree,
+    version,
+  ]);
 
   usePageReadsPending(versionQuery.isPending);
 

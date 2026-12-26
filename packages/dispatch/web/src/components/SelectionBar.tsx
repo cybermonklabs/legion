@@ -50,7 +50,7 @@ const MORE_SELECTION_ACTIONS = "More selection actions";
 
 export interface SelectionOverflow {
   readonly contains: (element: Element) => boolean;
-  readonly press: (selector: string) => void;
+  readonly press: (selector: string, activate?: (button: HTMLElement) => void) => void;
 }
 
 interface PhoneOverflowAction {
@@ -740,32 +740,37 @@ function DrawnBar({
   useFloatEdges(ref, phone === undefined);
   const [more, setMore] = useState<"closed" | "notice" | "actions">("closed");
   const overflowContent = useRef<HTMLDivElement>(null);
-  const pendingOverflowPress = useRef<string | null>(null);
-  const overflowButton = useCallback((selector: string) => {
+  const pendingOverflowPress = useRef<{
+    selector: string;
+    activate?: (button: HTMLElement) => void;
+  } | null>(null);
+  const overflowButton = useCallback((selector: string, activate?: (button: HTMLElement) => void) => {
     const button = overflowContent.current?.querySelector<HTMLElement>(selector);
-    button?.focus();
-    button?.click();
+    if (button == null) return;
+    button.focus();
+    if (activate === undefined) button.click();
+    else activate(button);
   }, []);
   useImperativeHandle(
     phone?.overflowRef,
     () => ({
       contains: (element) => overflowContent.current?.contains(element) === true,
-      press: (selector) => {
+      press: (selector, activate) => {
         if (more !== "closed") {
-          overflowButton(selector);
+          overflowButton(selector, activate);
           return;
         }
-        pendingOverflowPress.current = selector;
+        pendingOverflowPress.current = { selector, activate };
         setMore("actions");
       },
     }),
     [more, overflowButton]
   );
   useLayoutEffect(() => {
-    const selector = pendingOverflowPress.current;
-    if (selector === null || more === "closed") return;
+    const press = pendingOverflowPress.current;
+    if (press === null || more === "closed") return;
     pendingOverflowPress.current = null;
-    overflowButton(selector);
+    overflowButton(press.selector, press.activate);
   }, [more, overflowButton]);
   const overflowAction = phone?.overflowAction;
   const overflowActions = phone?.overflowActions;
