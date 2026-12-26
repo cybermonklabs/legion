@@ -20720,6 +20720,7 @@ describe("envoy OMP extension", () => {
       if (contextHandler === undefined) throw new Error("no context handler was registered");
       let longest = 0;
       monotonicMs = performance.now();
+      const start = monotonicMs;
       let last = monotonicMs;
       let yieldedWhileReading = false;
       const tick = () => {
@@ -20736,6 +20737,7 @@ describe("envoy OMP extension", () => {
         longest = Math.max(longest, monotonicMs - last);
         expect(readEntries.size).toBe(branch.length);
         expect(yieldedWhileReading).toBe(true);
+        expect(monotonicMs - start).toBeGreaterThan(4 * LOOP_SLICE_MS);
         expect(longest).toBeLessThan(4 * LOOP_SLICE_MS);
       } finally {
         reading = false;
@@ -20793,9 +20795,9 @@ describe("envoy OMP extension", () => {
       slow = true;
       setImmediate(() => {
         host = "ses_moved";
+        slow = false;
       });
       await request("moved-card");
-      slow = false;
       expect(host).toBe("ses_moved");
       expect(delivered()).toEqual([]);
 

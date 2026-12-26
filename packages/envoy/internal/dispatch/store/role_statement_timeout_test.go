@@ -182,7 +182,7 @@ func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
 				t.Fatalf("open the pool: %v", err)
 			}
 			t.Cleanup(pool.Close)
-			s := &Store{Pool: NewPool(pool)}
+			s := withTestDeadline(t, &Store{Pool: NewPool(pool)})
 			requireStatementTimeout(t, "a pooled connection before the migrations", shownStatementTimeout(roleDefault), s.Pool.QueryRow)
 
 			if row.behindAHolder {

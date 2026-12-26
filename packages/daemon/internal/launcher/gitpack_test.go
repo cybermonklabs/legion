@@ -1444,9 +1444,10 @@ func TestRefPackWritesAnUnchangedCountOnce(t *testing.T) {
 }
 
 func TestRefPackNotByALauncherThatIsNotTheFirstProcess(t *testing.T) {
+	t.Parallel()
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 300)...)
-	t.Chdir(c.dir)
+	useLauncherWorkDir(t, c.dir)
 	useContainerInit(t, false)
 	shortGitLockClock(t, 20*time.Millisecond, time.Millisecond)
 	f := newFleet(t, 2*time.Second, "tester")
@@ -1461,9 +1462,10 @@ func TestRefPackNotByALauncherThatIsNotTheFirstProcess(t *testing.T) {
 }
 
 func TestRefPackRunsBeforeTheFirstRoleStarts(t *testing.T) {
+	t.Parallel()
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 300)...)
-	t.Chdir(c.dir)
+	useLauncherWorkDir(t, c.dir)
 	useSweepingLauncher(t)
 	f := newFleet(t, 2*time.Second, "tester")
 	c.requireLoose(f.stderr, 0)
@@ -1471,10 +1473,11 @@ func TestRefPackRunsBeforeTheFirstRoleStarts(t *testing.T) {
 }
 
 func TestRefPackAtTheFirstRoleStartWhereTheDirectoryIsNoWorkspace(t *testing.T) {
+	t.Parallel()
 	requireRoleNamespaces(t)
 	c := newPackClone(t)
 	c.writeRefs(keepRefs("k", 300)...)
-	t.Chdir(t.TempDir())
+	useLauncherWorkDir(t, t.TempDir())
 	useSweepingLauncher(t)
 	f := newFleet(t, 5*time.Second, "tester")
 	c.requireLoose(f.stderr, 300)
