@@ -13,6 +13,7 @@ changing a target's hash), go.work (the Go SDK version), the workflows that run 
 the files their steps read outside Bazel: the setup-bazel action, the CI tool pins and their reader,
 the platform identity, the isolated test Docker, the staged change base and the selector helpers.
 Imports and includes are followed at both commits, so a path that either commit reads counts.
+The registry archive producer has a graph edge to the registry test, not to every target.
 
 run-under prints the label of each program HEAD's .bazelrc (and the files it imports) runs tests
 under with --run_under. Every test runs under it and no test's graph edge reaches it, so the

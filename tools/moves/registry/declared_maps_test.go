@@ -63,7 +63,17 @@ func TestDeclaredRegistryReadsPatchesBaseFromThePack(t *testing.T) {
 		t.Fatal("the fixture's move applied no patch")
 	}
 
-	out, err := projectInputs(t, projector, dir, "head", mainTip, head)
+	testrepo.Git(t, dir, "config", "uploadpack.allowFilter", "true")
+	testrepo.Git(t, dir, "config", "uploadpack.allowAnySHA1InWant", "true")
+	testrepo.Git(t, dir, "update-ref", "refs/heads/fixture", head)
+	checkout := t.TempDir()
+	testrepo.Git(t, dir, "clone", "--quiet", "--no-local", "--no-checkout", "--filter=blob:none", "--branch=fixture", dir, checkout)
+	oldBlob := testrepo.Git(t, dir, "rev-parse", patchesBase+":README.md")
+	missing := testrepo.Git(t, checkout, "rev-list", "--objects", "--no-object-names", "--missing=print", patchesBase)
+	if !slices.Contains(strings.Split(missing, "\n"), "?"+oldBlob) {
+		t.Fatalf("the partial clone already has the patches_base blob %s", oldBlob)
+	}
+	out, err := projectInputs(t, projector, checkout, "head", mainTip, head)
 	if err != nil {
 		t.Fatal(err)
 	}

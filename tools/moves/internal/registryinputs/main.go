@@ -61,12 +61,19 @@ func (c comparison) MarshalJSON() ([]byte, error) {
 	}{c.registryPaths, c.Base, c.Head, c.BaseTree, c.HeadTree, c.Logs})
 }
 
+type snapshot struct {
+	Base string `json:"base"`
+	Head string `json:"head"`
+	Mode string `json:"mode"`
+}
+
 type projection struct {
 	State        string        `json:"state"`
 	Mode         string        `json:"mode,omitempty"`
 	Entries      *[]comparison `json:"entries,omitempty"`
 	ObjectFormat string        `json:"object_format,omitempty"`
 	sums         map[string][]byte
+	snapshot     snapshot
 }
 
 type addedMap struct {
@@ -77,13 +84,15 @@ type addedMap struct {
 
 type gitRepo struct {
 	checkout string
-	git      string
 	env      []string
 }
 
-func (r gitRepo) command(args ...string) *exec.Cmd {
-	cmd := exec.Command(r.git, append([]string{"-C", r.checkout, "-c", "core.attributesFile=" + os.DevNull}, args...)...)
-	cmd.Env = append(r.env[:len(r.env):len(r.env)], "GIT_NO_LAZY_FETCH=1")
+func (r gitRepo) command(fetchBlobs bool, args ...string) *exec.Cmd {
+	cmd := exec.Command("git", append([]string{"-C", r.checkout, "-c", "core.attributesFile=" + os.DevNull}, args...)...)
+	cmd.Env = r.env
+	if !fetchBlobs {
+		cmd.Env = append(r.env[:len(r.env):len(r.env)], "GIT_NO_LAZY_FETCH=1")
+	}
 	return cmd
 }
 
@@ -96,7 +105,7 @@ func gitError(args []string, err error) error {
 }
 
 func (r gitRepo) read(args ...string) (string, error) {
-	out, err := r.command(args...).Output()
+	out, err := r.command(false, args...).Output()
 	if err != nil {
 		return "", gitError(args, err)
 	}
@@ -122,9 +131,7 @@ func (r gitRepo) file(rev, path string) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	args := []string{"cat-file", "blob", rev + ":" + path}
-	cmd := r.command(args...)
-	cmd.Env[len(cmd.Env)-1] = "GIT_NO_LAZY_FETCH=0"
-	out, err := cmd.Output()
+	out, err := r.command(true, args...).Output()
 	if err != nil {
 		return nil, false, gitError(args, err)
 	}
@@ -144,30 +151,6 @@ func (r gitRepo) readAdded(head string, added map[string]bool) ([]addedMap, erro
 		}
 	}
 	return out, nil
-}
-
-func (r gitRepo) watch(mode string, paths io.Writer) error {
-	names := []string{"shallow"}
-	if mode == "head" {
-		names = append(names, "HEAD", "packed-refs")
-		ref, err := r.line("symbolic-ref", "-q", "HEAD")
-		var exit *exec.ExitError
-		if err == nil {
-			names = append(names, ref)
-		} else if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-			return err
-		}
-	}
-	for _, name := range names {
-		path, err := r.read("rev-parse", "--path-format=absolute", "--git-path", name)
-		if err != nil {
-			return err
-		}
-		if _, err := io.WriteString(paths, path); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 type endpoints struct{ before, after, main string }
@@ -440,8 +423,8 @@ func (r gitRepo) writePack(out io.Writer, trees, commits map[string]bool) error 
 		ids = append(ids, "--shallow "+commit, commit)
 	}
 	args := []string{"pack-objects", "--stdout", "--revs", "--threads=1", "--no-reuse-object", "--no-reuse-delta"}
-	cmd := r.command(args...)
-	cmd.Env[len(cmd.Env)-1] = "GIT_NO_LAZY_FETCH=0"
+	// The commits and trees were resolved locally. Git can batch-fetch their missing blobs.
+	cmd := r.command(true, args...)
 	cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
 	cmd.Stdout, cmd.Stderr = out, os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -479,17 +462,10 @@ func project(checkout string, pack io.Writer) (projection, error) {
 	if selectedHead == "" && named {
 		return data, fmt.Errorf("REGISTRY_MODE=%s needs REGISTRY_HEAD_SHA", mode)
 	}
-	git := os.Getenv("LEGION_REGISTRY_GIT")
-	if git == "" {
-		git = "git"
-	}
-	r := gitRepo{checkout: checkout, git: git, env: append(slices.DeleteFunc(os.Environ(), func(value string) bool {
+	r := gitRepo{checkout: checkout, env: append(slices.DeleteFunc(os.Environ(), func(value string) bool {
 		return strings.HasPrefix(value, "GIT_")
 	}), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1",
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")}
-	if err := r.watch(mode, os.Stdout); err != nil {
-		return data, err
-	}
 	shallow, err := r.line("rev-parse", "--is-shallow-repository")
 	if err != nil {
 		return data, err
@@ -505,14 +481,19 @@ func project(checkout string, pack io.Writer) (projection, error) {
 	if err != nil {
 		return data, err
 	}
-	base, err = r.commit(base)
+	resolvedBase, err := r.commit(base)
 	if err != nil {
 		return data, err
+	}
+	if resolvedBase != base {
+		return data, fmt.Errorf("LEGION_BASE_SHA %s does not name a commit", base)
 	}
 	if selectedHead != "" && selectedHead != head {
 		return data, fmt.Errorf("REGISTRY_HEAD_SHA %s does not name a commit", selectedHead)
 	}
-	return r.collect(mode, base, head, pack)
+	data, err = r.collect(mode, base, head, pack)
+	data.snapshot = snapshot{Base: base, Head: head, Mode: mode}
+	return data, err
 }
 
 func run(checkout, out string) error {
@@ -538,7 +519,17 @@ func run(checkout, out string) error {
 		return err
 	}
 	spaced := strings.NewReplacer(",", ", ", ":", ": ").Replace(string(raw)) + "\n"
-	return os.WriteFile(filepath.Join(out, "comparison.json"), []byte(spaced), 0o644)
+	if err := os.WriteFile(filepath.Join(out, "comparison.json"), []byte(spaced), 0o644); err != nil {
+		return err
+	}
+	if data.State != "base" {
+		return nil
+	}
+	raw, err = json.Marshal(data.snapshot)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(out, "snapshot.json"), append(raw, '\n'), 0o644)
 }
 
 func main() {

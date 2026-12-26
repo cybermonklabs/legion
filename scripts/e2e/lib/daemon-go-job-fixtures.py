@@ -391,10 +391,23 @@ def stage_change_bases(snapshots, repositories):
     return errors
 
 
+def stage_registry(directory):
+    base = os.environ.get("LEGION_BASE_SHA")
+    stage = Path("tools/moves/registry/stage-inputs.py")
+    if not base or not stage.is_file():
+        return
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    archive = directory / "registry-inputs.tar"
+    subprocess.run([sys.executable, "-I", stage, base, head, "head", archive], check=True)
+    os.environ.update(REGISTRY_HEAD_SHA=head, REGISTRY_MODE="head", LEGION_REGISTRY_SNAPSHOT=str(archive))
+
+
 def prepare(directory, config, daemon_helper):
     flags = [*downloader_flags(), *ZIG_LINK_CACHE]
     groups = step_packages(config["steps"])
     packages = {label for group in groups for label in group.values() if label is not None}
+    if "//tools/moves/registry" in packages:
+        stage_registry(directory)
     patterns = [f"{package}:*" for package in sorted(packages)
                 if any((Path(package[2:]) / file).is_file() for file in ("BUILD.bazel", "BUILD"))]
     graph = (RuleGraph.load(pattern="set(" + " ".join(map(json.dumps, patterns)) + ")",
@@ -461,5 +474,5 @@ if __name__ == "__main__":
     except QueryFailed as error:
         print(error.stderr, file=sys.stderr, end="")
         sys.exit(str(error))
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

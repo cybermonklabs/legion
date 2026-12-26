@@ -131,6 +131,7 @@ Otherwise, the Job uses the merge base with the fetched `origin/main`.
 Without a caller-supplied base, the Job passes `CI_COMPARISON_KIND=none` when the tested commit is on main or no merge base is available.
 Fixture commands and the Envoy database-skip query share these settings, but the Go tests do not receive them.
 With a change base, the Job stages that commit's migration files for the selected migration fixtures before Bazel builds them.
+When fixture preparation queries the move registry package, it stages that package's comparison archive before Bazel reads the graph.
 The Job does not run a test if all its selected Bazel targets require Docker, an unprivileged user namespace, or a service the Job does not provide.
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
 The Job provides `postgres` and `postgres_pg_stat` and supplies the `postgres_bun` login on its primary server.

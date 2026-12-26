@@ -23,6 +23,8 @@ git -C "$work" config user.email test@example.com
 git -C "$work" config user.name test
 mkdir -p "$work/.github/workflows"
 printf 'module(name = "fixture")\n' > "$work/MODULE.bazel"
+mkdir -p "$work/tools/moves/registry"
+printf '#!/usr/bin/env python3\n' > "$work/tools/moves/registry/stage-inputs.py"
 for workflow in ci.yaml main-cache.yaml docs-site.yaml; do
   printf 'name: %s\n' "$workflow" > "$work/.github/workflows/$workflow"
 done
@@ -45,5 +47,11 @@ check "names main-cache.yaml" "$(is "$(shared_after main-cache.yaml)" .github/wo
 
 echo "case: a change to a workflow that runs no Bazel test"
 check "names nothing" "$(is "$(shared_after docs-site.yaml)" "")"
+
+echo "case: a change to the registry test's archive producer"
+printf '# stage the registry\n' >> "$work/tools/moves/registry/stage-inputs.py"
+git -C "$work" commit -q -am 'change registry staging'
+check "does not widen the registry graph selection to all targets" \
+  "$(is "$(cd "$work" && python3 -B "$script" shared "$base" HEAD)" "")"
 
 summary "ci-selection-inputs.py shared"

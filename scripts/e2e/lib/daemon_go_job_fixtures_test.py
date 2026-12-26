@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from unittest import mock
 
@@ -39,6 +40,45 @@ def wrapped_cli(env=CLI_ENV, data=CLI_DATA):
         rule(f"{CLI}:legion_test_inner", "go_test_binary", env, data),
         rule(f"{CLI}:legion_test", "service_test", {}, []),
     ])
+
+
+class RegistryArchiveTest(unittest.TestCase):
+    def test_only_registry_queries_get_a_snapshot_for_the_selected_range(self):
+        base, head = "a" * 40, "b" * 40
+        for relative in ("tools/moves/registry", "packages/daemon"):
+            with self.subTest(package=relative), tempfile.TemporaryDirectory() as temp, chdir(temp):
+                root = Path.cwd()
+                directory = root / "fixtures"
+                directory.mkdir()
+                script = root / "tools/moves/registry/stage-inputs.py"
+                script.parent.mkdir(parents=True)
+                script.write_text(
+                    "import json, sys\nfrom pathlib import Path\n"
+                    "Path(sys.argv[4]).write_text(json.dumps(sys.argv[1:4]))\n"
+                )
+                package = root / relative
+                package.mkdir(parents=True, exist_ok=True)
+                (package / "BUILD.bazel").touch()
+                graph_seen = []
+
+                def read_graph(**_):
+                    path = os.environ.get("LEGION_REGISTRY_SNAPSHOT")
+                    graph_seen.append((path, os.environ.get("REGISTRY_HEAD_SHA"),
+                                       os.environ.get("REGISTRY_MODE")))
+                    if path:
+                        self.assertEqual(json.loads(Path(path).read_text()), [base, head, "head"])
+                    return fixtures.RuleGraph(())
+
+                with mock.patch.dict(os.environ, {"LEGION_BASE_SHA": base}, clear=True), \
+                        mock.patch.object(fixtures, "downloader_flags", return_value=[]), \
+                        mock.patch.object(fixtures.subprocess, "check_output", return_value=head + "\n"), \
+                        mock.patch.object(fixtures.RuleGraph, "load", side_effect=read_graph):
+                    fixtures.prepare(directory, {"steps": [
+                        {"dir": ".", "packages": [f"./{relative}"]},
+                    ]}, "")
+                expected = (str(directory / "registry-inputs.tar"), head, "head") \
+                    if relative == "tools/moves/registry" else (None, None, None)
+                self.assertEqual(graph_seen, [expected])
 
 
 class FixtureLabelsTest(unittest.TestCase):

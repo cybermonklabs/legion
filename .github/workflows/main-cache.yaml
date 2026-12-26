@@ -146,7 +146,6 @@ jobs:
             printf 'LEGION_BASE_SHA=%s\n' "$base"
             printf 'LEGION_BASE_KIND=%s\n' "$kind"
             printf 'REGISTRY_MODE=%s\n' "$registry_mode"
-            printf 'REGISTRY_BASE_SHA=%s\n' "$base"
             printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
             printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP"
             printf 'TESTED_SHA=%s\n' "$head"
@@ -166,7 +165,7 @@ jobs:
           printf 'USE_BAZEL_VERSION=%s\n' "$bazel_version" >> "$GITHUB_ENV"
           for path in .github/actions/setup-bazel/action.yml .github/actions/remote-cache-drain/action.yml \
             bazel/stage-change-base.py bazel/check-inventory.sh bazel/test-inventory.sh .github/scripts/ci-selection-inputs.py \
-            .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
+            .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh tools/moves/internal/registryinputs/main.go; do
             base_entry=$(git ls-tree "$LEGION_BASE_SHA" -- "$path")
             head_entry=$(git ls-tree HEAD -- "$path")
             head_mode=${head_entry%% *}
@@ -261,6 +260,27 @@ jobs:
           PY
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
 
+          # Compile the existing projector in the trusted checkout, not in the PR checkout.
+          # The tested tree supplies Git data only. The workflow writes the archive envelope so
+          # the target branch does not need to have the new standalone Python client yet.
+          registry=$(mktemp -d "$RUNNER_TEMP/registry-inputs.XXXXXXXX")
+          trap 'rm -rf -- "$registry"' EXIT
+          checkout=$PWD
+          (
+            cd "$GITHUB_WORKSPACE"
+            env -u CI_COMPARISON_KIND -u LEGION_REGISTRY_GIT \
+              CGO_ENABLED=0 GOARCH= GOENV=off GOEXPERIMENT= GOFLAGS= GOOS= \
+              GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local GOWORK=off \
+              go run "$GITHUB_WORKSPACE/tools/moves/internal/registryinputs/main.go" "$checkout" "$registry"
+          )
+          jq -n --arg base "$LEGION_BASE_SHA" --arg head "$REGISTRY_HEAD_SHA" --arg mode "$REGISTRY_MODE" \
+            '{base: $base, head: $head, mode: $mode}' > "$registry/snapshot.json"
+          members=(snapshot.json comparison.json trees.pack)
+          if [[ -d "$registry/modules" ]]; then members+=(modules); fi
+          tar -C "$registry" --sort=name --mtime=@0 --owner=0 --group=0 \
+            -cf "$RUNNER_TEMP/registry-inputs.tar" "${members[@]}"
+          printf 'LEGION_REGISTRY_SNAPSHOT=%s/registry-inputs.tar\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
       - name: Check test inventory against the comparison base
         timeout-minutes: 6
         run: |
@@ -341,12 +361,15 @@ jobs:
           else
             git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
             bazel_bin=${BAZEL:-$(command -v bazel)}
-            bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
-              --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
-              --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
-            bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
-              --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
-              --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
+            # Graph hashes describe the rules, not this run's comparison contents.
+            env -u LEGION_BASE_SHA CI_COMPARISON_KIND=none \
+              bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
+                --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
+                --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
+            env -u LEGION_BASE_SHA CI_COMPARISON_KIND=none \
+              bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
+                --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
+                --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
             bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
               --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
             # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
@@ -426,7 +449,7 @@ jobs:
             "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
             "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
             "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
-            "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+            "--repo_env=LEGION_REGISTRY_SNAPSHOT=$LEGION_REGISTRY_SNAPSHOT"
             "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
             "--build_metadata=COMMIT_SHA=$TESTED_SHA"
             --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion

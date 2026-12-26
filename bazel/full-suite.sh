@@ -24,7 +24,7 @@ full_suite_resource_args() {
 
 full_suite() {
   set -euo pipefail
-  local head base started bazel_started ended status=0 resources snapshots
+  local head base started bazel_started ended status=0 resources staged
   local bindir=$RUNNER_TEMP/census-bin cache=$XDG_CACHE_HOME/disk out=/work/mainwatch
   local -a resource_args
   resources=$(full_suite_resource_args /sys/fs/cgroup)
@@ -41,9 +41,9 @@ full_suite() {
   bash bazel/fetch-main-history.sh
   /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts
   base=$(git merge-base HEAD origin/main)
-  snapshots=$(mktemp -d "$RUNNER_TEMP/change-base.XXXXXX")
-  snapshots=$snapshots/snapshots
-  python3 bazel/stage-change-base.py --fetch-missing-blobs "$base" "$snapshots"
+  staged=$(mktemp -d "$RUNNER_TEMP/comparison.XXXXXX")
+  python3 bazel/stage-change-base.py --fetch-missing-blobs "$base" "$staged/change-base"
+  python3 -I tools/moves/registry/stage-inputs.py "$base" "$head" merged-range "$staged/registry-inputs.tar"
   bazel_started=$(date -u +%FT%TZ)
   printf 'CENSUS_BAZEL_BEGIN head=%s base=%s started=%s\n' "$head" "$base" "$bazel_started"
   if (($# == 0)); then set -- //...; fi
@@ -51,7 +51,9 @@ full_suite() {
     "--disk_cache=$cache" --nocache_test_results --remote_download_minimal \
     "${resource_args[@]}" \
     "--repo_env=LEGION_BASE_SHA=$base" --repo_env=LEGION_BASE_KIND=merged-range \
-    "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots" \
+    "--repo_env=LEGION_BASE_SNAPSHOTS=$staged/change-base" \
+    "--repo_env=LEGION_REGISTRY_SNAPSHOT=$staged/registry-inputs.tar" \
+    --repo_env=REGISTRY_MODE=merged-range "--repo_env=REGISTRY_HEAD_SHA=$head" \
     "--build_metadata=COMMIT_SHA=$head" --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion \
     "--build_event_json_file=$out/bep.json" --experimental_remote_cache_eviction_retries=0 \
     "$@" 2>&1 | tee "$out/bazel.log" || status=$?

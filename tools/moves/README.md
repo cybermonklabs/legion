@@ -679,18 +679,17 @@ The Bazel target declares no `bazel`, buildozer or buildifier and runs without n
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
 CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.
-On a merge group (`REGISTRY_MODE=merged-range`), the base is the commit of `main` under the group.
-The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
-It does not include unrelated edits from another pull request in the move's comparison.
-A manual CI run on `main` is a merged-range run too, whose base is the supplied migration base.
-That base must be on the tested commit's first-parent history.
-The registry test checks each registry-changing commit against its own first parent.
+For a merge-bot staging push or a push to `main`, CI uses `merged-range` mode.
+The base must be on the tested commit's first-parent history.
+The registry test checks each registry-changing commit against its own first parent, without unrelated changes from other pull requests.
 A map `main` has merged is never edited: fix one with a new move.
-Bazel uses the Go software development kit selected by `go.work` to collect the range's registry facts and complete base and head trees for new maps.
-For each added map with `patches`, it also packs the `patches_base` commit and its tree, but not its history; a `patches_base` that names no commit the checkout holds is left out, and the test refuses the map.
-For each added `module_merge` map, it keeps the root `go.work.sum` and the `go.sum` of each folded module at the entry's base and, where the map has `patches`, at `patches_base`, and the head's root `go.sum`.
+The GitHub workflows run the projector from their trusted checkout. Build service and local runs can use `python3 tools/moves/registry/stage-inputs.py <base> <head> <mode> <archive>`.
+Staging requires full commit history. With a blob-less checkout, Git retrieves missing blobs from its configured [promisor remote](https://git-scm.com/docs/partial-clone).
+For each new map, the archive holds the complete base and head trees. If the map has patches, the archive also holds its `patches_base` commit and tree, but not its history.
+Git must already have the selected commits. The test refuses a map if the archive cannot supply its `patches_base`.
+For each added `module_merge` map, the script keeps the root `go.work.sum` and the `go.sum` of each folded module at the entry's base and, where the map has `patches`, at `patches_base`, and the head's root `go.sum`. The archive stores these under `modules/<hash>/go.sum`.
 Bazel downloads every module version these files name into a module tree (`bazel/go/module_proxy.bzl`, mode `sums`), and the map's `go mod tidy` reads only that tree, with `GOPROXY=off` and `GOSUMDB=off`, so a fold whose tidy needs a version none of them names fails the test.
-The test reads these declared inputs in the sandbox, not the live Git checkout.
+Bazel reads the archive at the absolute path `LEGION_REGISTRY_SNAPSHOT` and checks its base, head and mode against the run's selection. The sandboxed test reads the extracted files, not the live Git checkout.
 Set `CI_COMPARISON_KIND=none` only for a run with no comparison base; it skips the comparison, not the registry unit tests.
 
 ## Take `main` forward in a move
