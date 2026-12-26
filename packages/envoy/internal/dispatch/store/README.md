@@ -305,6 +305,7 @@ Its `cpu:16` reservation keeps other CPU-reserving tests off the same runner whe
 All retry proofs in a target share six slots; they may overlap the timed runs, which share one whole-run mutex.
 The observer finds migration backends in each run's isolated database after excluding its own sessions and probes, so a migration cannot hide its locks by releasing advisory locks or changing its application name.
 The observer and commit audit resolve system catalogs independently of the migration's search path.
+It logs the longest observer/probe census-mutex waits, probe connection and holder-contention query as separate intervals after collection finishes.
 Watched children keep their existing pool open after migration work until the observer takes its final census.
 A successful run also requires the census to identify the backend recorded by that migration's version-commit audit; the child's completion signal is no coverage evidence.
 That match may come from any census sample of the same child's lifetime, since a concurrent operation closes its applying connection before the final census.

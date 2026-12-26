@@ -203,6 +203,7 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	}
 	var previousPoll time.Time
 	var longestPollGap, longestRead time.Duration
+	var longestCensusWait, longestContentionRead [2]time.Time
 	covered := false
 	completion := ch.completed
 	for exited := false; !exited; {
@@ -253,13 +254,23 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 		}
 		var pids []int32
 		if p != nil {
+			waitStarted := time.Now()
 			p.census.Lock()
+			waitEnded := time.Now()
+			if waitEnded.Sub(waitStarted) > longestCensusWait[1].Sub(longestCensusWait[0]) {
+				longestCensusWait = [2]time.Time{waitStarted, waitEnded}
+			}
 			pids = p.pidsLocked()
 		}
 		poll, err := readObservation(ctx, observer, scope, pids, t.Dropped.OID)
 		if err == nil && h != nil && o.keepsHolders() {
 			var contention []retryContention
+			contentionStarted := time.Now()
 			contention, err = observeContention(ctx, observer, scope, pids, h.pids())
+			contentionEnded := time.Now()
+			if contentionEnded.Sub(contentionStarted) > longestContentionRead[1].Sub(longestContentionRead[0]) {
+				longestContentionRead = [2]time.Time{contentionStarted, contentionEnded}
+			}
 			w.contention = append(w.contention, contention...)
 		}
 		samples := [2]observation{poll}
@@ -371,8 +382,21 @@ func (c *checker) watch(ctx context.Context, t *target, database, label string, 
 	}
 	if p != nil {
 		w.probes = p.results(w.polls)
+		w.notes = append(w.notes, fmt.Sprintf("%s: observer's longest probe census lock wait %s from %s to %s", label,
+			longestCensusWait[1].Sub(longestCensusWait[0]), longestCensusWait[0].UTC().Format(runTime), longestCensusWait[1].UTC().Format(runTime)))
+		if !p.connectTime[0].IsZero() {
+			w.notes = append(w.notes,
+				fmt.Sprintf("%s: probe's longest census lock wait %s from %s to %s", label,
+					p.censusWait[1].Sub(p.censusWait[0]), p.censusWait[0].UTC().Format(runTime), p.censusWait[1].UTC().Format(runTime)),
+				fmt.Sprintf("%s: probe's longest connection %s from %s to %s", label,
+					p.connectTime[1].Sub(p.connectTime[0]), p.connectTime[0].UTC().Format(runTime), p.connectTime[1].UTC().Format(runTime)))
+		}
 	}
 	w.notes = append(w.notes, fmt.Sprintf("%s: observer's longest database sample gap %s, longest database read %s", label, longestPollGap, longestRead))
+	if !longestContentionRead[0].IsZero() {
+		w.notes = append(w.notes, fmt.Sprintf("%s: observer's longest contention read %s from %s to %s", label,
+			longestContentionRead[1].Sub(longestContentionRead[0]), longestContentionRead[0].UTC().Format(runTime), longestContentionRead[1].UTC().Format(runTime)))
+	}
 	for _, kind := range []string{holdRead, holdWrite} {
 		var first, last time.Time
 		for _, probe := range w.probes {

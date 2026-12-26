@@ -123,6 +123,8 @@ type probes struct {
 	sent, inFlight int
 	census         sync.Mutex
 	connected      []int32
+	censusWait     [2]time.Time
+	connectTime    [2]time.Time
 }
 
 func (p *probes) pidsLocked() []int32 {
@@ -209,9 +211,18 @@ func (p *probes) loop(conn *pgx.Conn, kind string, tx transactionKey, ended <-ch
 }
 
 func (p *probes) connect() (*pgx.Conn, error) {
+	waitStarted := time.Now()
 	p.census.Lock()
 	defer p.census.Unlock()
+	connectStarted := time.Now()
+	if connectStarted.Sub(waitStarted) > p.censusWait[1].Sub(p.censusWait[0]) {
+		p.censusWait = [2]time.Time{waitStarted, connectStarted}
+	}
 	conn, err := p.server.connect(p.ctx, p.database, "application_name="+p.server.prefix+"_probe")
+	connectEnded := time.Now()
+	if connectEnded.Sub(connectStarted) > p.connectTime[1].Sub(p.connectTime[0]) {
+		p.connectTime = [2]time.Time{connectStarted, connectEnded}
+	}
 	if err != nil {
 		return nil, err
 	}
