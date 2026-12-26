@@ -126,6 +126,49 @@ func TestNativeLoadsCapturedSingleJobCI(t *testing.T) {
 	}
 }
 
+func TestNativeBindsGitHubWaitStep(t *testing.T) {
+	const workflow = `jobs:
+  ci:
+    steps:
+      - name: Free disk space
+        id: free-disk
+        background: true
+        run: 'true'
+      - `
+	for _, row := range []struct {
+		name, declared, recorded string
+		wantLoad                 bool
+	}{
+		{"anonymous wait", "wait: free-disk", "Wait", true},
+		{"unexpected name at the wait position", "wait: free-disk", "Other step", false},
+		{"named run cannot take a wait response", "name: wait free-disk\n        run: 'true'", "Wait", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeNativeFixtureFile(t, dir, "ci.yaml", workflow+row.declared+"\n")
+			writeNativeFixtureFile(t, dir, "run.json", `{"event":"pull_request","conclusion":"failure"}`)
+			writeNativeFixtureFile(t, dir, "jobs.json", `[{"name":"ci","status":"completed","conclusion":"failure","steps":[
+				{"name":"Free disk space","conclusion":"success"},
+				{"name":"`+row.recorded+`","conclusion":"failure"}
+			]}]`)
+			n, err := LoadNative(dir)
+			if !row.wantLoad {
+				if err == nil {
+					t.Fatal("accepted a step name that disagrees with the workflow")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(n.Jobs) != 1 || n.Jobs[0].Conclusion != "failure" || len(n.Jobs[0].Steps) != 2 ||
+				n.Jobs[0].Steps[1] != (NativeStep{Label: "wait free-disk", Conclusion: "failure"}) {
+				t.Fatalf("did not bind the failed wait to its workflow identity: %+v", n.Jobs)
+			}
+		})
+	}
+}
+
 func TestRecordedSingleJobInventory(t *testing.T) {
 	text := readNativeFixtureFile(t, filepath.Join("testdata", "native", "50944622511"), "ci.yaml")
 	checks := append(slices.Clone(commonSingleJobChecks),
