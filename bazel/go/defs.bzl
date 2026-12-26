@@ -296,7 +296,7 @@ def _control_selects(name, srcs, embedsrcs):
       struct(attrs, unrecorded). attrs is srcs and embedsrcs, each a select of its control-patched copy
       (control_sources, in bazel/control/defs.bzl) when //bazel/control:library names this target, as a
       go_control_run_test's transition sets it, and of the sources as given otherwise. unrecorded is
-      what record_selects chooses srcs from in a build that does not record."""
+      what record_selects chooses each from in a build that does not record."""
     match = name + "_control_enabled"
     match_unrecorded = name + "_control_enabled_unrecorded"
     mutant = name + "_control_sources"
@@ -318,9 +318,9 @@ def _control_selects(name, srcs, embedsrcs):
         tags = ["manual"],
         visibility = ["//visibility:private"],
     )
-    original = {"srcs": srcs, "embedsrcs": embedsrcs}
     selected = {}
-    for attr_name, sources in original.items():
+    unrecorded = {}
+    for attr_name, sources in {"srcs": srcs, "embedsrcs": embedsrcs}.items():
         patched = mutant + "_" + attr_name
         native.filegroup(
             name = patched,
@@ -333,15 +333,15 @@ def _control_selects(name, srcs, embedsrcs):
             group = name + "_original_" + attr_name
             native.filegroup(name = group, srcs = sources, visibility = ["//visibility:private"])
             sources = [":" + group]
-        original[attr_name] = sources
         selected[attr_name] = select({
             ":" + match: [":" + patched],
             "//conditions:default": sources,
         })
-    return struct(attrs = selected, unrecorded = {
-        ":" + match_unrecorded: [":" + mutant + "_srcs"],
-        "//conditions:default": original["srcs"],
-    })
+        unrecorded[attr_name] = {
+            ":" + match_unrecorded: [":" + patched],
+            "//conditions:default": sources,
+        }
+    return struct(attrs = selected, unrecorded = unrecorded)
 
 _CGO_OFF = Label("@rules_go//go/toolchain:cgo_off")
 
@@ -362,6 +362,7 @@ def go_library(name, srcs = [], embedsrcs = [], **kwargs):
         attrs = attrs | record_selects(
             name,
             attrs["srcs"],
+            attrs["embedsrcs"],
             kwargs.get("deps", []),
             unrecorded = control.unrecorded,
             importpath = kwargs.get("importpath"),
@@ -433,7 +434,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
             fail("%s: fixture_binary cannot set runner attributes" % name)
         _go_test(name = name, data = data, tags = tags, **kwargs)
         return
-    unrecorded = None
+    unrecorded = {}
     if control_sources:
         control = _control_selects(name, kwargs.get("srcs", []), kwargs.get("embedsrcs", []))
         kwargs.update(control.attrs)
@@ -444,7 +445,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         fail("%s: %s" % (_label(name), refusal))
     record_target = _record_target(name, kwargs)
     if record_target:
-        kwargs.update(record_selects(name, kwargs.get("srcs", []), kwargs.get("deps", []), unrecorded = unrecorded, external = True, testonly = True, **named))
+        kwargs.update(record_selects(name, kwargs.get("srcs", []), kwargs.get("embedsrcs", []), kwargs.get("deps", []), unrecorded = unrecorded, external = True, testonly = True, **named))
     _go_test_or_wrapper(
         name = name,
         data = data,
@@ -570,7 +571,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     if record:
         twin = name + "_record"
         recorded = inner + "_record"
-        recorded_binary(name = recorded, binary = ":" + inner, recorded_as = ":" + twin + "_recorded", testonly = True, tags = ["manual", "ci-inner"], visibility = ["//visibility:private"])
+        recorded_binary(name = recorded, binary = ":" + inner, recorded_as = ":" + twin + "_recorded", testonly = True, tags = ["manual"], visibility = ["//visibility:private"])
         public_tests(twin, recorded, list(attrs.get("args", [])), data, list(tags) + ["manual"], deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb, case_caps, record_target)
     if shards:
         # Listing runs TestMain, so it needs the same command-line tools as the shards.
