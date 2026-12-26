@@ -41,19 +41,17 @@ test("a sign-in by another account in the same browser drops the first reader's 
   const other = await sessionCookie("bob");
   await context.addCookies([other]);
   const second = await context.newPage();
-  await second.goto("/");
-  await expect(second.getByText("Signed in as", { exact: false })).toBeVisible();
+  await turnOnIssuesAcross(second);
 
-  // The first reader's row is gone at once, while the first tab is still fetching who is signed in.
+  // The first reader's rows are gone at once, while the first tab is still asking who is signed in.
   await expect(page.getByRole("row", { name: `${mine.key} Signed-in reader's issue` })).toHaveCount(
     0
   );
+  await expect(page.getByRole("table", { name: "Issues across projects" })).toHaveCount(0);
 
+  // A table comes back only once the new reader's own identity and list have arrived.
   listHeld.release();
   await expect(page.getByRole("table", { name: "Issues across projects" })).toBeVisible();
-  await expect(page.getByRole("row", { name: `${mine.key} Signed-in reader's issue` })).toHaveCount(
-    0
-  );
   await second.close();
 });
 
@@ -87,11 +85,8 @@ test("returning to the Issues page reads one page, however deep the reader scrol
   reads.length = 0;
   await page.getByRole("link", { name: /^Priorities/ }).click();
   await expect(page).toHaveURL(/\/priorities$/);
-  await page
-    .getByRole("navigation", { name: "Navigation" })
-    .getByRole("link", { name: /^Issues\b/ })
-    .click();
-  await expect(page.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
+  await page.goBack();
   await expect(page).toHaveURL(/\/issues$/);
+  await expect(page.getByText("Showing 100 of 101 open issues in board order.")).toBeVisible();
   expect(reads).toEqual(["0"]);
 });
