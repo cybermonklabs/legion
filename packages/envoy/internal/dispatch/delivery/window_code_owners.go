@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,7 +27,7 @@ const (
 
 var errWindowFileBootstrapBudgetSpent = errors.New("merge window file-list catch-up request allowance spent")
 
-func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context) error {
+func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context, _ githubapp.RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), error) {
 	tag, err := r.pool.Exec(ctx, `
 		insert into merge_window_file_bootstrap_budget as budget (singleton, used, last_admitted_at)
 		values (true, 1, clock_timestamp())
@@ -37,9 +38,12 @@ func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context) error 
 		where budget.used < $1 or budget.last_admitted_at <= clock_timestamp() - interval '1 hour'`,
 		windowFileBootstrapRequests)
 	if err == nil && tag.RowsAffected() == 0 {
-		return errWindowFileBootstrapBudgetSpent
+		return nil, errWindowFileBootstrapBudgetSpent
 	}
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return func(bool, githubrate.WindowSample) {}, held()
 }
 
 // WindowCodeOwners is the reconcile's last read of a repository's code owners

@@ -79,7 +79,9 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 
 // ReadInEpoch snapshots the copy stream and lets the caller claim a recovery after credentials
 // are ready and before its object request. It reports whether that request may have reached GitHub,
-// independent of token requests.
+// independent of token requests: not where the client refused the read's last request before it
+// went out (githubreads.Attempt.LastRefused), as a redirect's follow-up it refused, since GitHub then
+// answered only a redirect.
 func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string, epoch int64,
 	claim func(uint64) (bool, error)) (Read, bool, error) {
 	return p.readInStream(ctx, o, callerKind, p.CopyStream(), epoch, claim)
@@ -125,6 +127,7 @@ func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, stre
 	var sent bool
 	if attempt != nil {
 		sent, _, _ = attempt.Outcome()
+		sent = sent && !attempt.LastRefused()
 	}
 	if err != nil {
 		return Read{}, sent, err

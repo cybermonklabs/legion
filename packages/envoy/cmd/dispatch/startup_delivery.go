@@ -59,6 +59,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		state.exitBoot()
 	}
 	if repair != nil {
+		repair.RegisterMetrics(state.met)
 		reconcile.WithCIRepair(repair)
 	}
 	go reconcile.Run(ctx, deliveryReconcileLeases)

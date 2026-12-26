@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -137,7 +136,7 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers(), RawStream: cievidence.CopiesStream}, nil)
 	pass := func(want int32) {
 		t.Helper()
-		if err := step.recoverLoss(githubreads.WithBudget(ctx, step.readsPerPass())); err != nil {
+		if err := step.recoverLoss(ctx, newRepairPass(time.Now(), time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 		if got := reads.Load(); got != want {

@@ -13,6 +13,7 @@ import (
 	"github.com/google/go-github/v93/github"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/githubrate"
 )
 
 type CheckRun struct {
@@ -202,7 +203,9 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 	return runs, nil
 }
 
-// CheckRunJSON reads one check run (`GET /repos/{owner}/{repo}/check-runs/{id}`).
+// CheckRunJSON reads one check run (`GET /repos/{owner}/{repo}/check-runs/{id}`). It and the raw
+// CI reads below answer GitHub's body and status as GitHub answered them, except a refusal GitHub
+// answered with a rate limit, which is its *RateLimitError.
 func (c *Client) CheckRunJSON(ctx context.Context, token, owner, repo string, id int64) ([]byte, int, error) {
 	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), responseLimit)
 }
@@ -243,21 +246,49 @@ const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!
 
 // StatusContextJSON reads the newest status of the context statusContext at commit sha in one
 // GraphQL request, and answers GitHub's whole GraphQL answer. REST lists a commit's statuses with
-// no filter by context, so one context can sit pages deep there.
+// no filter by context, so one context can sit pages deep there. A query GitHub answered with the
+// requested status while asking for a wait before the next query, as it answers the query that
+// spends the last point, is that answer; the client has recorded the wait for the next query.
 func (c *Client) StatusContextJSON(ctx context.Context, token, owner, repo, sha, statusContext string) ([]byte, int, error) {
 	body, status, _, err := c.GraphQL(ctx, token, statusContextQuery, map[string]any{
 		"owner": owner, "name": repo, "oid": sha, "context": statusContext,
 	})
+	if limited, ok := AsRateLimit(err); ok && !limited.Held && status/100 == 2 &&
+		readGraphQLLimitEvidence(body, false).kind == githubrate.NoLimit && answersStatusContext(body) {
+		return body, status, nil
+	}
 	if err != nil {
 		return nil, 0, err
 	}
 	return body, status, nil
 }
 
+func answersStatusContext(body []byte) bool {
+	var answer struct {
+		Data struct {
+			Repository struct {
+				Object struct {
+					Status struct {
+						Context json.RawMessage `json:"context"`
+					} `json:"status"`
+				} `json:"object"`
+			} `json:"repository"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &answer) != nil {
+		return false
+	}
+	found := answer.Data.Repository.Object.Status.Context
+	return len(found) > 0 && string(found) != "null"
+}
+
 func (c *Client) rawCIRead(ctx context.Context, token, path string, limit int64) ([]byte, int, error) {
-	body, status, _, err := c.ReadWithin(ctx, token, path, limit)
+	body, status, header, err := c.ReadWithin(ctx, token, path, limit)
 	if err != nil {
 		return nil, 0, err
+	}
+	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
+		return nil, 0, limited
 	}
 	return body, status, nil
 }

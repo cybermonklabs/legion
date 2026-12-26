@@ -15,6 +15,7 @@ go_library(
         "record.go",
         "record_statuses.go",
         "repair.go",
+        "repair_budget.go",
         "repair_loss.go",
         "repair_readers.go",
         "repair_receipts.go",
@@ -31,6 +32,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/cichecks",
@@ -96,7 +98,6 @@ go_test(
         "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
-        "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/store",
