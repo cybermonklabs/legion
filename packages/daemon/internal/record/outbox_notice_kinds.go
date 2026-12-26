@@ -10,21 +10,14 @@ import (
 
 type NoticeKind string
 
-// WorkerBackgroundStalledNotice tells the architect about a long activity hold on its issue.
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
-// ParentEscalationNotice begins above the architect that requested help.
 const ParentEscalationNotice NoticeKind = "parent-escalation"
 
-// EventGivenUpNotice tells the owner of an event that intake could not process it.
 const EventGivenUpNotice NoticeKind = "event-given-up"
 
-// RoutedEscalationReceiptPrefix plus the target is the processed-events source for a legacy
-// controller copy whose target action was recorded. Its event ID is the copy's OutboxPublishKey.
 const RoutedEscalationReceiptPrefix = "routed-escalation:"
 
-// An open obligation is the owner's to act on; a missing role or model is the issue architect's.
-// The controller and alert kinds remain readable only to settle rows queued by older daemons.
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
@@ -119,9 +112,7 @@ const AgentDecisionNotice NoticeKind = "agent-decision"
 // kind adds it here.
 func RetiredControllerNoticeKind(kind NoticeKind) bool {
 	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice || kind == "parked-decision" ||
-		kind == TickNotice || kind == TriageNotice || kind == TodoNotice || kind == SlotFreeNotice ||
-		kind == TreeStalledNotice || kind == "worker-died" ||
-		kind == ProjectPausedNotice || kind == ProjectResumedNotice ||
+		RetiredBoardWakeKind(kind) ||
 		kind == ArchitectStalledNotice || kind == IntakeGaveUpNotice || kind == ProviderErrorsNotice ||
 		kind == MemoryGuardKillNotice || kind == CoreObligationControllerNotice || kind == ClaimWriteRefusedNotice ||
 		kind == PodWaitHeldNotice || kind == UpdateStalledNotice || kind == WorkspaceKeptNotice ||
@@ -129,6 +120,12 @@ func RetiredControllerNoticeKind(kind NoticeKind) bool {
 		kind == MergeUnreadNotice || kind == ProductionCheckHeldNotice || kind == "session-store-fault" ||
 		kind == "worker-stalled" || kind == CoreObligationAlertNotice || kind == "held" ||
 		kind == AgentQuestionNotice || kind == AgentDecisionNotice
+}
+
+func RetiredBoardWakeKind(kind NoticeKind) bool {
+	return kind == TickNotice || kind == TriageNotice || kind == TodoNotice || kind == SlotFreeNotice ||
+		kind == TreeStalledNotice || kind == "worker-died" ||
+		kind == ProjectPausedNotice || kind == ProjectResumedNotice
 }
 
 // A retired kind whose words reach no other reader: the row the released route wrote was their

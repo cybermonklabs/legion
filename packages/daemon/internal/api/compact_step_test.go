@@ -33,7 +33,7 @@ func TestAControllersCompactionWhoseStepMovesUnderItCompactsNothing(t *testing.T
 				t.Fatalf("open the lifecycle of LEGION-208: %v", err)
 			}
 			m, _, _, err := h.supervisor.Create(ctx, supervise.Claim{Token: keyed, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
-				Role: claim.RoleTester, State: supervise.StateQueued}, "role prompt")
+				Role: claim.RoleTester, State: supervise.StateQueued})
 			if err != nil {
 				t.Fatalf("create key a's claim: %v", err)
 			}

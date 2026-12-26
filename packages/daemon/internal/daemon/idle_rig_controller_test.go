@@ -40,6 +40,8 @@ const (
 
 const idleRigControllerIssue = "issue in the controller’s project"
 
+const idleRigSender = "idle-rig-sender"
+
 func TestIdleRigAControllerAwayUntilItsClaimIsFreedGetsAnAddressedMessageOnce(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigControllerRig(t)

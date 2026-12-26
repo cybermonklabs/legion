@@ -22,7 +22,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 	one := secondStore(t, migratedStore(t), func(config *pgxpool.Config) { config.MaxConns = 1 })
 	c := supervise.Claim{Token: "legion-legion-legion-209-implementer", Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-209", Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}
-	if err := one.PutClaim(ctx, c); err != nil {
+	if _, err := one.PutClaim(ctx, c); err != nil {
 		t.Fatalf("seed the claim: %v", err)
 	}
 	holdTheConnection := func(t *testing.T) (<-chan error, time.Time) {
@@ -52,7 +52,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 		defer cancel()
 		queued := c
 		queued.State = supervise.StateQueued
-		err := one.PutClaim(bounded, queued)
+		_, err := one.PutClaim(bounded, queued)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("a write queued %s behind the pool's one connection under a %s bound over the whole write = %v, want the deadline: the queue alone outlasts it", held, write, err)
 		}
@@ -70,7 +70,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 		defer cancel()
 		queued := c
 		queued.State = supervise.StateQueued
-		if err := one.PutClaim(bounded, queued); err != nil {
+		if _, err := one.PutClaim(bounded, queued); err != nil {
 			t.Fatalf("a write queued %s behind the pool's one connection, bounded %s after it holds one = %v, want it landed", held, write, err)
 		}
 		if waited := time.Since(heldAt); waited < held {
@@ -109,7 +109,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 		defer cancel()
 		queued := c
 		queued.State = supervise.StateIdle
-		err := one.PutClaim(bounded, queued)
+		_, err := one.PutClaim(bounded, queued)
 		if !errors.Is(err, pg.ErrAcquireBound) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("a write that waited its whole 300ms for the pool's one connection = %v, want the acquire bound's error naming the deadline", err)
 		}

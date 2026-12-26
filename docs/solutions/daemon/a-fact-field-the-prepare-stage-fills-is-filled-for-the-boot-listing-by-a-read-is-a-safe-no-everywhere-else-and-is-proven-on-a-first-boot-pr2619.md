@@ -21,21 +21,19 @@ Extends docs/solutions/daemon/a-decider-in-a-no-io-transaction-reads-a-seq-fence
 That note sends the boot listing through the same fenced write as a live event. This one is about
 a decision that needs something the event carried and the listing does not.
 
-A decider in `intake.ApplyFact` does no I/O, so a new rule that needs outside state (who set a
-label, what Dispatch shows of an issue a review is on) gets it as a field of the fact, filled by the
-consumer's prepare stage (`intake.ConsumerSpec.PrepareRepository`, `PrepareArtifact`). When you
-add such a field:
+A decider in `intake.ApplyFact` does no I/O.
+When a rule needs outside state, fill a field of the fact before applying it.
+For example, `intake.ConsumerSpec.PrepareRepository` fills issue facts.
+When you add such a field:
 
 - **Fill it for the boot listing too, by the same read.** The listing carries no actor and no
   payload beyond the summary, so whatever the event carried that the decision needs is re-derived
   by a read per listed row, and the decision runs in `applySummary` *before* its existing
   status early-return, which would otherwise drop the row. Widen the listing loop's lazy
   `listingAncestry` build to the rows that now need a record lookup.
-- **Enumerate every other construction of the fact type, and make the unfilled value a safe no,
-  never an error.** A `DispatchArtifact` is built by the live decoder, the boot catch-up
-  (`intake.DecodeDispatchEvent`, which carries the actor but no view), the gate seed and an API
-  route's own write; only the prepare stage fills the view. A nil view queues nothing. Pin the
-  unfilled case with its own test row.
+- **Enumerate every other construction of the fact type.**
+  An unfilled field must not trigger the action or cause an error.
+  Pin the unfilled case with its own test row.
 - **A failed read fails the fact; never mint the zero value.** The zero (`LabelSetter == ""`) is
   also what a legitimate log yields when nothing added the label, and it falls back to the old
   behaviour, so a read error that produced it would be indistinguishable from a real answer. Return
@@ -44,9 +42,8 @@ add such a field:
   sequence 0, and pass every other event over: a comment between a session's label and a person's
   unrelated edit leaves the session the setter.
 - **An actor the source names a person may still be the server's own write in their name.**
-  Dispatch's carried approval is recorded under the person's actor; tell it apart by its
-  discriminator (`reason`'s prefix), held as a constant that cites the producing function, and
-  confirm a producer-side test pins that wording.
+  Dispatch records a carried approval under the person's actor.
+  Read `carries_version` to identify the carry, not the review's reason.
 - **"No live tree" is not `!record.TreeLive` alone.** `TreeLive` is false for a lingering root, so a
   rule keyed on it would change a reopen inside the linger. Tie the new behaviour (here, skipping
   the root's own gate) to the whole trigger it serves, judged per gate.
