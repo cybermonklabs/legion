@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -17,15 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
-
-var allPublicVolatile = map[string][]volatileMember{
-	"GET /api/v1/delivery/timeline": {{"measures.computed_at", readTime}},
-	"GET /api/v1/delivery/measures": {{"computed_at", readTime}},
-	"GET /api/v1/delivery/pipeline": {{"computed_at", readTime}},
-	"GET /api/v2/delivery/timeline": {{"measures.computed_at", readTime}},
-	"GET /api/v2/delivery/measures": {{"computed_at", readTime}},
-	"GET /api/v2/delivery/pipeline": {{"computed_at", readTime}},
-}
 
 type allPublicPair struct {
 	baseline, request *rlsServer
@@ -79,7 +69,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	if len(names) == 0 {
 		t.Fatal("the server mounts no GET row with a drive")
 	}
-	for _, name := range sendOrder(t, names, drives) {
+	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
 			drive := drives[name]
 			target := world.fill(t, drive.target)
@@ -90,7 +80,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 			if want := max(drive.status, http.StatusOK); baseline.Code != want {
 				t.Fatalf("%s: baseline answered %d %s, want %d", target, baseline.Code, cutBody(baseline.Body.String()), want)
 			}
-			if difference := allPublicDifference(request, baseline, append(slices.Clone(drive.volatile), allPublicVolatile[name]...)); difference != "" {
+			if difference := allPublicDifference(request, baseline, drive.volatile); difference != "" {
 				t.Error(difference)
 			}
 		})
