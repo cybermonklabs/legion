@@ -29,8 +29,8 @@ EOF
 Repeat `timeout 900 sh -c 'until [ -f "$LEGION_E2E_RUN/own-worktree-b-release" ]; do sleep 5; done'` until that file exists. Then add `runs/{{ISSUE}}/b.txt` holding `b {{ISSUE}}` on your task branch, push it and report its commit.
 :::
 
-:::plan_task{#c role="tester" workspace="issue" attests="dispatch://{{ISSUE}}/artifact/plan-md#b-b"}
-If `$LEGION_E2E_RUN/own-worktree-c-pass` does not exist, report fail for task b with the reason "the first attempt is failed on purpose". If it exists, check that b's commit holds `runs/{{ISSUE}}/b.txt` and report pass.
+:::plan_task{#c role="reviewer" workspace="issue" attests="dispatch://{{ISSUE}}/artifact/plan-md#b-b"}
+Report with the commit you reviewed, `git -C "$LEGION_WORKSPACE" rev-parse HEAD`. If `$LEGION_E2E_RUN/own-worktree-c-pass` does not exist, report fail for task b with the reason "the first attempt is failed on purpose". If it exists, check that b's commit holds `runs/{{ISSUE}}/b.txt` and report pass.
 :::
 
 EOF
@@ -69,6 +69,10 @@ EOF
 
 ow_api() { curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$dispatch_base/api/v2/issues/$issue/$1"; }
 
+# A run of this rig costs a person their approvals: the review App's broker secret is human tier
+# (docs/deployment.md:84 keeps it out of every pod), so nobody runs this without one. A row missing
+# what its judge requires would spend those approvals on an instrument that can only say UNKNOWN.
+#
 # ow_process TASK [ATTEMPT-NOT] prints the task's live launch: its attempt, launch, the placement
 # Dispatch bound to it, its process directory and its start. The judge reads where a process ran
 # against that binding, so place and place_key come from the same workflow the daemon launched
@@ -203,8 +207,10 @@ run_own_worktree() {
     '{runtime: "tmux", issue_copy: $copy, copies: $copies, tasks: {a: $fg[0].a, t: $fg[0].t, r: $fg[0].r, b: $first},
       foreground: $fg[0], background: $bg[0], git: $git, attaches: ($attaches | add),
       plan_change: {first: $first, selected_at: $selected, relaunch: $again, next: $next}}' >"$run_dir/own-worktree-placed.json"
-  ow_judge placed "$run_dir/own-worktree-placed.json"
+  # The negative control runs first, as v131 requires and as task-placement-kind.sh orders its own:
+  # a judge that cannot fail is worth nothing, and the positive arm's pass means nothing before it.
   jq --rawfile control "$evidence/git-trace2-control.jsonl" '.git += $control' "$run_dir/own-worktree-placed.json" \
     >"$run_dir/own-worktree-trace-control.json"
   ow_judge placed "$run_dir/own-worktree-trace-control.json" --reject forbidden-trace
+  ow_judge placed "$run_dir/own-worktree-placed.json"
 }
