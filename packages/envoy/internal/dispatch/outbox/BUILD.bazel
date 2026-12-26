@@ -245,6 +245,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",

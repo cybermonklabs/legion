@@ -2969,7 +2969,7 @@ type SessionAnswer struct {
 	Ref            *string                     `json:"ref"`
 	Href           string                      `json:"href"`
 	CommandOutcome SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
-	Targeted       bool                        `json:"targeted,omitempty" description:"True on a message that has a target, whatever the target names, which reaches a session only through a delivery to it: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy. Such a message is listed from an attempt of its own that reached the session and from its own write's delivery to the session while that delivery is pending. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
+	Targeted       bool                        `json:"targeted,omitempty" description:"True on a message that has a target, whatever the target names, which reaches a session only through a delivery to it: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy. Such a message is listed from an attempt of its own that reached the session and from its own write's delivery to the session until that delivery's receipt, or, where a Retry in another mode replaced that attempt, a later attempt's. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
 }
 
 // SessionAnswerRef names one item of a session's answers by its kind and id, as a SessionAnswer
@@ -3106,6 +3106,12 @@ const (
 	DeliveryStateFailed  = "failed"
 )
 
+// MessageSupersededByModeChange is the error of a message's attempt that a Retry in another mode
+// superseded, in its row and in its message.delivery receipt: the message is still on its way, by a
+// later attempt, where every other failure ends its delivery (sessionanswers.pendingIntents). Two
+// builds serve one store while a release rolls, so its words are a stored format.
+const MessageSupersededByModeChange = "superseded by a retry in another mode; it may already have been delivered"
+
 // DeliveryStates are the states a comment or message delivery attempt may hold.
 var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
 
@@ -3142,8 +3148,8 @@ const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.c
 // never null, for an actor with no kind, since person_words is not null. Two writers of
 // event_recipients.person_words read it, the write's statement through
 // events.StaticRecipientsRules and the outbox's record of an older build's event, so their rows
-// agree, and so does the role each holds back (MaxRoleSubjectBytes). The third, store's catch-up
-// pass (store.Store.CatchUpRecipients), spells the condition in its own read, which says why.
+// agree. The third, store's catch-up pass (store.Store.CatchUpRecipients), spells the condition in
+// its own read, which says why.
 func PersonWordsSQL(alias string) string {
 	return "(" + alias + ".actor->>'kind' = 'user' and " + alias + ".type in " + PersonWordsEventTypesSQL + ") is true"
 }

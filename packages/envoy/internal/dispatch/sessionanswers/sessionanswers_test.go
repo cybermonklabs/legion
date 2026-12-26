@@ -637,8 +637,8 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 		"where message_id = m.id and accepted.session_id is null and cmd.head is not null",
 		"where accepted.session_id is null and cmd.head is not null"+
 			" and session_id = $1 and state in "+model.DeliveryTakenStatesSQL+" and created_at >= $2 - interval '1 hour'",
-		"where d.session_id = $1 and d.state in",
-		"where d.message_id = m.id and d.session_id = $1 and d.state in",
+		"where t.took or x.pending_delivery is not null",
+		"where d.message_id = m.id and (t.took or x.pending_delivery is not null)",
 	).Replace(query)
 	broad := explain(control, session, since, serverVisibility)
 	explaintest.RequireControlFails(t, "custom plan", "window scan on each command", "a window scan from a message-keyed probe",
@@ -667,8 +667,8 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 // requireMessageDeliveryPlan permits only the source's one index-only scan of the window, the two
 // command probes keyed by message ID, and, as of a position (asOf), the one probe by message ID of
 // the attempts of a post another attempt of which moved after the position
-// (attemptKind.takenAtBound), or else the one read of each message intent's attempt by its key
-// (attemptKind.state), not a window scan for each command. As of a position it requires the intent
+// (attemptKind.takenAtBound), or else the one read by message ID of the attempts of each message
+// intent's post (attemptKind.unsettled), not a window scan for each command. As of a position it requires the intent
 // arms to read each intent's receipts by its post (isReceiptLookup) rather than its attempt, and
 // else no read of receipts at all.
 func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject string, asOf bool) {
@@ -684,8 +684,7 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 			windows++
 		case strings.HasPrefix(node.Alias, "unmoved") && strings.Contains(node.IndexCond, "(message_id = "):
 			unmoved++
-		case strings.HasPrefix(node.Alias, "message_attempt") && strings.Contains(node.IndexCond, "(message_id = ") &&
-			strings.Contains(node.IndexCond, "(attempt = "):
+		case strings.HasPrefix(node.Alias, "settled_attempt") && strings.Contains(node.IndexCond, "(message_id = "):
 			attempts++
 		case node.Alias != "md" && strings.Contains(node.IndexCond, "(message_id = "):
 			probes++
@@ -699,7 +698,7 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 		wantUnmoved, wantAttempts = 1, 0
 	}
 	if windows != 1 || probes != 2 || unmoved != wantUnmoved || attempts != wantAttempts {
-		t.Errorf("%s: %d window scans, %d command probes, %d probes of a moved post's attempts by message ID and %d reads of an intent's attempt by its key; want 1, 2, %d and %d:\n%s",
+		t.Errorf("%s: %d window scans, %d command probes, %d probes of a moved post's attempts and %d reads of an intent's post's attempts, both by message ID; want 1, 2, %d and %d:\n%s",
 			subject, windows, probes, unmoved, attempts, wantUnmoved, wantAttempts, plan)
 	}
 	if lookup := slices.ContainsFunc(explaintest.Nodes(t, plan), isReceiptLookup); lookup != asOf {
@@ -800,7 +799,7 @@ func readsAtNoPosition(t testing.TB, plan json.RawMessage, subject string) {
 	}
 }
 
-// A message's own delivery intent to the session lists it while its attempt is pending, and no
+// A message's own delivery intent to the session lists it until its attempt's receipt, and no
 // longer: an ordinary message and a command, each of whose attempts no session took yet, are listed
 // from their intents, the command with the outcome not_known, and a message whose attempt the
 // session accepted and then failed is not, since the failure's receipt ended the attempt: a failed

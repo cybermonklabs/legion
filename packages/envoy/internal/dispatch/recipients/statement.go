@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -21,26 +20,25 @@ import (
 // id, and so is every other writer's row of a session, the outbox's lookup path's and the catch-up
 // pass's: event_recipients_session keys a session's addressee, a btree entry holds at most 2,704
 // bytes on an 8 KiB page, and the API bounds no session id, so each writer leaves a longer session
-// out rather than fail the statement it is part of. Each arm's role rows are held to
-// rules.MaxRoleSubjectBytes, for the events rules.PersonWords holds, as model.MaxRoleSubjectBytes
-// says. An addressee left out gets no row, and so no copy.
+// out rather than fail the statement it is part of. A session left out gets no row, and so no
+// copy. A role's row is held to no length: no index keys a role's name.
 //
 // The rows are inserted in (event_id, addressee_kind, addressee) order, as every writer of
 // event_recipients inserts them, so two writers of one event's keys cannot deadlock.
 //
-// The statement answers one row, the event's id, its issue and its route, where the event admits
-// the route arm and its route is set but names nobody, and no row otherwise. Such a route does not
-// parse, or names an addressee past its bound, which the route's check at its write lets through;
-// the row lets the caller name it. Every event's statement has this one shape, since its insert is
-// a data-modifying CTE, which runs whether or not the outer select reads it. It refuses rules
-// that leave a rule out, as Arms does.
+// The statement answers a row for each recipient it leaves out, for the caller to name: the event's
+// id, its issue ("" for an event of none), the reason, the addressee's length in bytes, and the
+// route. A session past the bound is one, with the reason of the first arm that names it and the
+// route "". An issue's route that does not parse, which the route's check at its write lets
+// through, is the other, with the reason route, the length 0 and the route itself. Every event's
+// statement has this one shape, since its insert is a data-modifying CTE, which runs whether or
+// not the outer select reads it. It refuses rules that leave a rule out, as Arms does.
 func Statement(event Event, rules Rules, latestEventID string, bind func(value any) string) (sql string, ok bool, err error) {
 	arms, err := Arms(event, rules, bind)
 	if err != nil || len(arms) == 0 {
 		return "", false, err
 	}
 	sessionBound := strconv.Itoa(native.NativeSessionIDMaxBytes)
-	roleSubjectPrefix, roleSubjectCap := bind(contracts.RoleTopicPrefix), strconv.Itoa(rules.MaxRoleSubjectBytes)
 	personWords := rules.PersonWords("e")
 	var statement strings.Builder
 	statement.WriteString(`
@@ -55,21 +53,22 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 		left join artifacts ar on ar.id = e.artifact_id
 		left join issues ai on ai.key = ar.issue_key
 	),
-	arms (arm, rank, reason, kind, addressee) as (`)
+	arms (arm, rank, reason, kind, addressee, fits) as (`)
 	for index, arm := range arms {
 		if index > 0 {
 			statement.WriteString("\n\tunion all")
 		}
-		statement.WriteString("\n\tselect " + strconv.Itoa(arm.Order) + ", chosen.rank, chosen.reason, chosen.kind, chosen.addressee from (" +
-			arm.Select + "\n\t) as chosen where case chosen.kind when 'session' then octet_length(chosen.addressee) <= " + sessionBound +
-			" else octet_length(" + roleSubjectPrefix + "::text || chosen.addressee) <= " + roleSubjectCap +
-			" or not exists (select from e where " + personWords + ") end")
+		statement.WriteString("\n\tselect " + strconv.Itoa(arm.Order) + ", chosen.rank, chosen.reason, chosen.kind, chosen.addressee, " +
+			"chosen.kind <> 'session' or octet_length(chosen.addressee) <= " + sessionBound + " from (" + arm.Select + "\n\t) as chosen")
 	}
 	routed := slices.ContainsFunc(arms, func(arm Arm) bool { return arm.Order == routeOrder })
 	statement.WriteString(`
 	),
 	kept as (
-		select distinct on (kind, addressee) * from arms order by kind, addressee, arm, rank
+		select distinct on (kind, addressee) * from arms where fits order by kind, addressee, arm, rank
+	),
+	left_out as (
+		select distinct on (addressee) reason, octet_length(addressee) as bytes from arms where not fits order by addressee, arm, rank
 	),
 	recorded as (
 		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
@@ -78,7 +77,10 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 		from kept, e
 		order by e.id, kept.kind, kept.addressee
 	)
-	select e.id, owner.issue, owner.route
+	select e.id, coalesce(owner.issue, ''), left_out.reason, left_out.bytes, ''
+	from e, owner, left_out
+	union all
+	select e.id, owner.issue, 'route', 0, owner.route
 	from e, owner
 	where ` + strconv.FormatBool(routed) + ` and owner.route <> '' and not exists (select 1 from arms where arm = ` + strconv.Itoa(routeOrder) + `)
 `)

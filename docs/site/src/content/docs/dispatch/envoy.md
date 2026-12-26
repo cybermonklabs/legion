@@ -570,6 +570,7 @@ Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that fi
 Other callers receive `403`.
 With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
+Dispatch passes over the notice of a role whose name is longer than 2,600 bytes, and logs an error, since the rows a notice writes cannot hold a longer name: no undelivered note is posted, and a mention or a message to that role stays `queued`.
 The one failed keep that is not a `404` is a
 keep while the stream does not capture the role's kept lane `notifications.envoy.kept.role.<role>`,
 as during a hub move's quiesce. When a read of its subjects made for the request confirms that, the

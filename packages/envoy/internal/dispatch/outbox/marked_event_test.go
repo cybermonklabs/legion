@@ -3,6 +3,7 @@ package outbox
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/recipients/recipientstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestTheOutboxRunsNoRecipientLookupForAMarkedEvent(t *testing.T) {
@@ -254,6 +258,41 @@ func TestAnEventAnOlderBuildWroteReachesTheRecipientsTheLookupsName(t *testing.T
 		}
 		if !slices.Equal(got, check.want) {
 			t.Errorf("the %s has the rows %+v, want %+v", check.event.Type, got, check.want)
+		}
+	}
+}
+
+// The lookup path reaches a session past Envoy's bound on a session id and writes no row for it, and
+// the record that first counts it reached says so once, by the reason and the length: a later batch
+// that tries the event again for another destination says nothing more.
+func TestTheLookupPathNamesASessionItLeavesOutOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	ask := seedAsk(t, database, "T-1", alice, "Ship it?")
+	long := strings.Repeat("f", native.NativeSessionIDMaxBytes+1)
+	seedFollower(t, database, ask, long)
+	seedFollower(t, database, ask, "session-refused")
+	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
+		Payload: map[string]any{"id": ask}})
+	logs := &logtest.Buffer{}
+	publisher := &recordingPublisher{failTopic: contracts.LegacyAgentSubject("session-refused")}
+	stop := runDeps(t, withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), Listen: database.Pool.Listener,
+		Logger: slog.New(slog.NewTextHandler(logs, nil))}))
+	testwait.Until(t, "two batches to record the event", func() (int, bool) {
+		attempts := readEventRow(t, database, event.ID).attempts
+		return attempts, attempts >= 2
+	})
+	stop()
+	lines := slices.Collect(strings.Lines(logs.Lines("past Envoy's bound")))
+	if len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf("event_id=%d reason=follower bytes=%d", event.ID, len(long))) ||
+		strings.Contains(lines[0], long[:64]) {
+		t.Errorf("the log names the left-out session in %.600q, want one line with the event, the reason and the length", lines)
+	}
+	for _, row := range storetest.ReadRecipientRows(t, database, []int64{event.ID})[event.ID] {
+		if row.Addressee == long {
+			t.Error("the record wrote a row for the session past the bound")
 		}
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -498,8 +501,10 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 		}
 	})
 
-	t.Run("a session past the session bound gets no row, and one at the bound gets its row", func(t *testing.T) {
-		t.Parallel()
+	t.Run("a session past the session bound gets no row and one warning, and one at the bound gets its row", func(t *testing.T) {
+		// Not parallel: it swaps the default logger, where the pass warns.
+		logs := &logtest.Buffer{}
+		logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 		database := catchUpDatabase(t)
 		atBound := incompressibleSession(t, native.NativeSessionIDMaxBytes)
 		pastBound := incompressibleSession(t, native.NativeSessionIDMaxBytes+1)
@@ -508,7 +513,13 @@ func TestTheCatchUpPassWritesTheRowsOfWhatAnOlderBuildPublished(t *testing.T) {
 			contracts.LegacyAgentSubject(pastBound), contracts.LegacyAgentSubject(atBound))
 		storetest.WaitPastTheCatchUpMargin(t, database, published)
 		passOn(t, database)
+		passOn(t, database)
 		requirePublishedRows(t, database, event.ID, atBound)
+		lines := slices.Collect(strings.Lines(logs.Lines("past Envoy's bound")))
+		if len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf("event_id=%d reason=published bytes=%d", event.ID, len(pastBound))) ||
+			strings.Contains(lines[0], pastBound[:64]) {
+			t.Errorf("two passes name the left-out session in %.600q, want one line with the event and the length", lines)
+		}
 	})
 }
 

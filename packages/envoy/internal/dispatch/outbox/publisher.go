@@ -451,7 +451,8 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			}
 			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
-			event.outcome.recipients = lookupPathRecipients(event)
+			event.outcome.recipients = deps.lookupPathRecipients(event)
+			event.outcome.unrecorded = unrecordedRoles(event)
 			outcomes = append(outcomes, event.outcome)
 			settled = append(settled, event)
 			switch event.outcome.state {
@@ -718,6 +719,9 @@ type outcome struct {
 	// and refused every one NATS refused for good, with its error (sendState refused).
 	reached []string
 	refused []refusedDestination
+	// unrecorded are those of reached that the record leaves out of published_destinations
+	// (unrecordedRoles).
+	unrecorded []unrecordedRole
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string
@@ -1041,7 +1045,8 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // recordBatch writes what each event of a batch came to, in one statement and so all of it or
 // none, and reports whether holder still held the publisher hold when it did. What is true whoever
 // holds the hold is written regardless: the destinations an event reached are added to its
-// published_destinations, those NATS refused for good are merged into its refused_destinations
+// published_destinations, but a role's subject too long for that column's index (unrecordedRoles),
+// those NATS refused for good are merged into its refused_destinations
 // with their errors and kept out of published_destinations, and an event that reached or was
 // refused at every destination is marked published, its publish_error cleared. A back-off
 // (next_attempt_at on the database's clock, the attempt count and publish_error), a hold-back
@@ -1115,6 +1120,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		delays = append(delays, delay)
 		until = append(until, result.until)
 		for _, topic := range result.reached {
+			if slices.ContainsFunc(result.unrecorded, func(role unrecordedRole) bool { return role.subject == topic }) {
+				continue
+			}
 			reachedIDs = append(reachedIDs, result.id)
 			reachedTopics = append(reachedTopics, topic)
 		}
@@ -1241,6 +1249,17 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	for _, id := range recordedWarnings {
 		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
 	}
+	for _, result := range outcomes {
+		// Every batch that tries an unpublished event again leaves the subject out again, so only the
+		// batch that publishes the event names it.
+		if result.state != published {
+			continue
+		}
+		for _, role := range result.unrecorded {
+			deps.log().Warn("dispatch outbox: a role's subject is too long for published_destinations, so the event's record leaves it out; the role was sent its copy",
+				"event_id", result.id, "reason", role.reason, "bytes", len(role.subject))
+		}
+	}
 	return holds, nil
 }
 
@@ -1321,7 +1340,6 @@ type destinations struct {
 	mentions       mentionDeliveries
 	mentionPending bool
 	directRefusals map[string]struct{}
-	personWords    bool
 	// hasIntents is true when this event has delivery_intents rows committed for it (D4):
 	// no mentionPending wait, no comment_fallback_copies row, no unnamedForwardBound wait;
 	// non-intent copies of the comment go on their chain behind the intent and decide
@@ -1528,7 +1546,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 // fallback copies. The publisher executes actions and selects again. Write answers do neither.
 func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
-	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered, personWords: model.PersonWordsEvent(event.Actor.Kind, event.Type)}
+	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
 	var err error
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
@@ -1635,15 +1653,9 @@ func addRoute(d *destinations, route *string) error {
 	return nil
 }
 
-// addRole adds a copy to role, unless model.MaxRoleSubjectBytes holds the role back for the event
-// (d.personWords), as that constant's doc says.
 func (d *destinations) addRole(role, label, id, reason string) {
-	subject := contracts.RoleTopicPrefix + role
-	if d.personWords && len(subject) > model.MaxRoleSubjectBytes {
-		return
-	}
 	dest := destination{
-		subject: subject, label: label, id: id,
+		subject: contracts.RoleTopicPrefix + role, label: label, id: id,
 		role: role, mentionKeys: d.mentions.fallbackKeys, settledKeys: d.mentions.settledKeys,
 		mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive(),
 		reason: reason,

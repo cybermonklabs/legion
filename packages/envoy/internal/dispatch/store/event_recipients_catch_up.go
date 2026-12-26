@@ -56,7 +56,8 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // event's sessions, and leaves a row that stands as it is. An owner, role or intent subject, a
 // session past native.NativeSessionIDMaxBytes (recipients.Statement says why), a null element and
 // an event whose created_at is not finite give no row; such an event is logged once, by the batch
-// that reads it, and passed.
+// that reads it, and passed. A session left out for its length is logged by the batch that moves
+// the cursor past its event, once whatever number of passes and processes read the event.
 //
 // The pass first computes its bound, in READ COMMITTED statements of their own, as
 // ComputeTextVersionsReach computes the keyword table's reach: T0, the database's time, and Tm, T0
@@ -189,6 +190,7 @@ func (s *Store) catchUpBatch(ctx context.Context, read *catchUpRead) (catchUpBat
 		return batch, fmt.Errorf("catch up the recipients: read the published events: %w", err)
 	}
 	var written catchUpRows
+	var leftOut []leftOutSession
 	var keys []catchUpKey
 	for rows.Next() {
 		var key catchUpKey
@@ -203,7 +205,9 @@ func (s *Store) catchUpBatch(ctx context.Context, read *catchUpRead) (catchUpBat
 			slog.Warn("dispatch: the recipients' catch-up pass writes no row for an event whose created_at is not finite", "event_id", key.id)
 			continue
 		}
-		written.add(key.id, *createdAt, destinations)
+		for _, bytes := range written.add(key.id, *createdAt, destinations) {
+			leftOut = append(leftOut, leftOutSession{event: key, bytes: bytes})
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -216,6 +220,7 @@ func (s *Store) catchUpBatch(ctx context.Context, read *catchUpRead) (catchUpBat
 	if batch.written, err = written.insert(ctx, tx); err != nil {
 		return batch, err
 	}
+	var moved *catchUpKey
 	if !read.hidden {
 		var move *catchUpKey
 		for index := range keys {
@@ -230,11 +235,18 @@ func (s *Store) catchUpBatch(ctx context.Context, read *catchUpRead) (catchUpBat
 			`, move.at, move.id); err != nil {
 				return batch, fmt.Errorf("catch up the recipients: move the cursor: %w", err)
 			}
+			moved = move
 		}
 	}
 	batch.writeTook = time.Since(started)
 	if err := tx.Commit(ctx); err != nil {
 		return batch, fmt.Errorf("catch up the recipients: commit a batch: %w", err)
+	}
+	for _, session := range leftOut {
+		if moved != nil && !session.event.after(*moved) {
+			slog.Warn("dispatch: a session id is past Envoy's bound, so the recipients' catch-up pass writes no row for the session its event reached",
+				"event_id", session.event.id, "reason", "published", "bytes", session.bytes)
+		}
 	}
 	if len(keys) > 0 {
 		read.position = &keys[len(keys)-1]
@@ -253,7 +265,8 @@ func lockRecipientsCatchUp(ctx context.Context, tx pgx.Tx) error {
 // published_destinations hold a session subject. Its predicate spells events_outbox_owner's, so
 // that index serves it; only a pending subscription command carries pending, and it is no event
 // of those types. An event whose created_at is not finite is the outbox's to back off and log, and
-// gives no row.
+// gives no row. A session left out for its length is logged once the event is published, by the
+// batch that passes it.
 func (s *Store) catchUpUnpublished(ctx context.Context, types string) (int64, error) {
 	rows, err := s.Pool.Query(ctx, `
 		select id, case when isfinite(created_at) then created_at end, published_destinations
@@ -292,14 +305,26 @@ type catchUpRows struct {
 	eventAts   []time.Time
 }
 
-func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgtype.Text) {
+// leftOutSession is a session of the event that gets no row for its id's length in bytes.
+type leftOutSession struct {
+	event catchUpKey
+	bytes int
+}
+
+// add adds the rows of the event's sessions, and answers the length of each session id it leaves
+// out as past native.NativeSessionIDMaxBytes.
+func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgtype.Text) (leftOut []int) {
 	first := len(r.addressees)
 	for _, subject := range destinations {
 		if !subject.Valid {
 			continue
 		}
 		session, ok := contracts.SessionOfSubject(subject.String)
-		if !ok || len(session) > native.NativeSessionIDMaxBytes || slices.Contains(r.addressees[first:], session) {
+		if !ok || slices.Contains(r.addressees[first:], session) {
+			continue
+		}
+		if len(session) > native.NativeSessionIDMaxBytes {
+			leftOut = append(leftOut, len(session))
 			continue
 		}
 		r.eventIDs = append(r.eventIDs, eventID)
@@ -307,6 +332,7 @@ func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgt
 		r.places = append(r.places, int64(len(r.addressees)-first))
 		r.eventAts = append(r.eventAts, createdAt)
 	}
+	return leftOut
 }
 
 // insert writes the rows in (event_id, addressee_kind, addressee) order, the order of the

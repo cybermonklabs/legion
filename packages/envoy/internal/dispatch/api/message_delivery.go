@@ -496,7 +496,7 @@ func (s *server) recordPendingMessageDelivery(
 		pending.resolved = resolved
 		if stranded.SessionID != "" && stranded.Delivery != resolved.Delivery {
 			stranded.MessageID, stranded.State = message.ID, "failed"
-			failure := supersededByModeChangeText
+			failure := model.MessageSupersededByModeChange
 			stranded.Error = &failure
 			if err := tx.QueryRow(ctx, `
 				update message_deliveries set state = 'failed', error = $3, claimed_at = now()
@@ -576,8 +576,6 @@ func finishPendingMessageDelivery(
 	pending.frame, pending.message = frame, message
 	return tx.Commit(ctx)
 }
-
-const supersededByModeChangeText = "superseded by a retry in another mode; it may already have been delivered"
 
 func (s *server) insertMessageDeliveryAttempt(
 	ctx context.Context, tx pgx.Tx, message model.Message, requestedBy model.Actor, resolved ResolvedMention,

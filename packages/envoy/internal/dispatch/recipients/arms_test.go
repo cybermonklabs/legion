@@ -67,7 +67,6 @@ func TestArmsAndStatementRefuseRulesThatLeaveARuleOut(t *testing.T) {
 		{"RoleRoutePattern", func(r *recipients.Rules) { r.RoleRoutePattern = "" }},
 		{"SessionRoutePattern", func(r *recipients.Rules) { r.SessionRoutePattern = "" }},
 		{"PersonWords", func(r *recipients.Rules) { r.PersonWords = nil }},
-		{"MaxRoleSubjectBytes", func(r *recipients.Rules) { r.MaxRoleSubjectBytes = 0 }},
 	} {
 		rules := events.StaticRecipientsRules
 		test.leave(&rules)

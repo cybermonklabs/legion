@@ -903,6 +903,37 @@ func (rig *writersRig) retry(t *testing.T, post writersPost, delivery string) {
 	rig.post(t, "/api/v1/"+post.kind+"s/"+post.id+"/deliveries", map[string]any{"delivery": delivery}, "alice")
 }
 
+// lapseClaim ages the claim of the message post's first attempt past its lease, as a sender that
+// stopped leaves it.
+func (rig *writersRig) lapseClaim(t *testing.T, post writersPost) {
+	t.Helper()
+	seedExec(t, rig.database, "let the claim of a stopped sender's attempt lapse",
+		`update message_deliveries set claimed_at = now() - interval '5 minutes' where message_id = $1 and attempt = 1`, post.id)
+}
+
+// requireOutcome holds a new full read of each reader of the rig's session to the command outcome
+// want of post, which it must list.
+func (rig *writersRig) requireOutcome(t *testing.T, post writersPost, want model.SessionAnswerCommandOutcome) {
+	t.Helper()
+	for _, reader := range rig.readers {
+		if reader.session != rig.session {
+			continue
+		}
+		raw, listed := rig.fullRead(t, reader).items[model.SessionAnswerRef{Kind: post.kind, ID: post.id}]
+		if !listed {
+			t.Errorf("%s's full read does not list %s %s", reader, post.kind, post.id)
+			continue
+		}
+		var item model.SessionAnswer
+		if err := json.Unmarshal(raw, &item); err != nil {
+			t.Fatalf("decode %s's item %s: %v", reader, raw, err)
+		}
+		if item.CommandOutcome != want {
+			t.Errorf("%s's full read gives %s %s the outcome %q, want %q", reader, post.kind, post.id, item.CommandOutcome, want)
+		}
+	}
+}
+
 func (rig *writersRig) remove(t *testing.T, post writersPost) {
 	t.Helper()
 	response := dispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/"+post.kind+"s/"+post.id, nil, "alice")
@@ -1134,7 +1165,7 @@ func attemptChangeRows() []answersWriterRow {
 		rig.check(t, "the Retry while the post's own attempt is pending")
 		rig.runOutbox(t, "the relay to settle both attempts", rig.settled(t, post.id))
 		rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+map[string]string{
-			model.SessionAnswerKindComment: mentionSupersededError, model.SessionAnswerKindMessage: supersededByModeChangeText,
+			model.SessionAnswerKindComment: mentionSupersededError, model.SessionAnswerKindMessage: model.MessageSupersededByModeChange,
 		}[kind], model.DeliveryStateSent)
 		rig.checkListing(t, "the relay's refusal of the superseded attempt and its sent settlement of the Retry's", post, true)
 	})...)
@@ -1254,16 +1285,67 @@ func otherWriterRows() []answersWriterRow {
 				post.id, rig.session); pinned != 1 {
 				t.Fatalf("the relay's retryable failure left attempt 1 of %s naming no session; its attempts are %q", post.id, rig.attempts(t, post.id))
 			}
-			seedExec(t, rig.database, "let the claim of the stopped relay's attempt lapse",
-				`update message_deliveries set claimed_at = now() - interval '5 minutes' where message_id = $1 and attempt = 1`, post.id)
+			rig.lapseClaim(t, post)
 			rig.checkListing(t, "the relay's retryable failure, which strands the attempt", post, true)
 			rig.listener.answerSends(rig.session, sendTaken)
 			rig.retry(t, post, "aside")
-			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+supersededByModeChangeText, model.DeliveryStatePending)
-			rig.checkListing(t, "the Retry in another mode", post, false)
+			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+model.MessageSupersededByModeChange, model.DeliveryStatePending)
+			rig.checkListing(t, "the Retry in another mode", post, true)
 			rig.runOutbox(t, "the relay to send the Retry's attempt", rig.settled(t, post.id))
 			rig.requireAttempts(t, post.id, model.DeliveryStateFailed, model.DeliveryStateSent)
 			rig.checkListing(t, "the relay's sent settlement of the Retry's attempt", post, true)
+		}},
+		{name: "a Retry in another mode whose attempt the relay leaves pending as it supersedes the first, and the session then fails", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{})
+			rig.listener.answerSends(rig.session, sendUnreachable)
+			post := rig.pendingPost(t, model.SessionAnswerKindMessage)
+			rig.checkListing(t, "the message's own write", post, true)
+			rig.retry(t, post, "aside")
+			rig.checkListing(t, "the Retry while the first attempt is claimed", post, true)
+			superseded := []string{model.DeliveryStateFailed + ": " + model.MessageSupersededByModeChange, model.DeliveryStatePending}
+			rig.runOutbox(t, "the relay to supersede the first attempt", func() (string, bool) {
+				attempts := rig.attempts(t, post.id)
+				return fmt.Sprintf("attempts %q", attempts), slices.Equal(attempts, superseded)
+			})
+			rig.checkListing(t, "the relay's superseded receipt", post, true)
+			rig.replyTo(t, post, rig.session, map[string]any{"error": "No migration tool on this host.", "attempt": 2})
+			rig.requireAttempts(t, post.id, model.DeliveryStateFailed, model.DeliveryStateFailed)
+			rig.checkListing(t, "the session's failure of the Retry's attempt", post, false)
+			rig.requireRemovedBy(t, answersReader{session: rig.session}, post)
+			rig.retry(t, post, "steer")
+			rig.checkListing(t, "a Retry after that failure", post, false)
+		}},
+		{name: "a command's Retry as a btw that supersedes its stranded attempt", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{readers: commandReaders(answersSession)})
+			rig.listener.answerSends(rig.session, sendUnreachable)
+			command := rig.directMessage(t, "/cost", "steer")
+			rig.runOutbox(t, "the relay to try the command and back off", everyIntentTried)
+			rig.lapseClaim(t, command)
+			rig.checkListing(t, "the relay's retryable failure, which strands the attempt", command, true)
+			rig.requireOutcome(t, command, model.SessionAnswerCommandNotKnown)
+			rig.retry(t, command, "btw")
+			rig.requireAttempts(t, command.id, model.DeliveryStateFailed+": "+model.MessageSupersededByModeChange, model.DeliveryStatePending)
+			rig.checkListing(t, "the Retry as a btw", command, true)
+			rig.requireOutcome(t, command, "")
+		}},
+		{name: "a Retry that changes the mode of an attempt no session is resolved for", run: func(t *testing.T) {
+			rig := newWritersRig(t, writersRigOptions{readers: commandReaders(answersSession)})
+			asCommand, asBTW := rig.directMessage(t, "/cost", "btw"), rig.directMessage(t, "/context", "steer")
+			rig.check(t, "the messages' own writes")
+			rig.requireOutcome(t, asCommand, "")
+			rig.requireOutcome(t, asBTW, model.SessionAnswerCommandNotKnown)
+			rig.lapseClaim(t, asCommand)
+			rig.lapseClaim(t, asBTW)
+			rig.retry(t, asCommand, "steer")
+			rig.retry(t, asBTW, "btw")
+			rig.requireAttempts(t, asCommand.id, model.DeliveryStatePending)
+			rig.requireAttempts(t, asBTW.id, model.DeliveryStatePending)
+			rig.requireOutcome(t, asCommand, model.SessionAnswerCommandNotKnown)
+			rig.requireOutcome(t, asBTW, "")
+			rig.runOutbox(t, "the relay to send both in their new modes", rig.settled(t, asCommand.id, asBTW.id))
+			rig.checkListing(t, "the relay's sent settlements", asCommand, true)
+			rig.requireOutcome(t, asCommand, model.SessionAnswerCommandNotKnown)
+			rig.requireOutcome(t, asBTW, "")
 		}},
 		{name: "the acceptance callback on a pending command", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{readers: commandReaders(answersSession)})

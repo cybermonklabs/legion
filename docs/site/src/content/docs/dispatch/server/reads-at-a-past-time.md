@@ -158,8 +158,9 @@ At a cut, `GET /api/v1/agents/{session_id}/answers` reads the rows of `event_rec
 A row that a write recorded at its event's commit counts where the events shadow holds that event.
 A row that the outbox's lookup path or the catch-up pass recorded, for an event that an older build wrote or published, counts only where the event's `published_at` is at or before the cut, whenever the row was written: the lookup path writes a session's row once its copy reached the session, while the event can still owe other copies, and the catch-up pass writes the rows of unpublished events too.
 A delivery that a post's own write committed (its create, or an edit that adds a mention) counts where its intent was created by the cut and its attempt had no receipt at or before the cut, whatever it ended in.
-Such a delivery of a `/` or `!` command a person sent to the session itself has the `command_outcome` `not_known`.
-A delivery the listener took counts where its receipt is at or before the cut, and a delivery that a Retry or an older build opened counts only so.
+A message's such delivery also counts where its only receipts by the cut are those of attempts that a Retry in another mode replaced, until a later attempt has one.
+A `/` or `!` command that a person sent to the session itself, whose newest attempt by the cut is a steer or an aside, has the `command_outcome` `not_known` while it counts so.
+A delivery the listener took counts where its receipt is at or before the cut, and a delivery that any other Retry or an older build opened counts only so.
 With `command_outcomes=true`, an accepted command whose attempt had failed by the cut with a recorded outcome or a recognized stopped receipt counts too.
 So the answer gives its items and its total at every cut, and leaves out only the question of an item's ask whose wording at the cut no record gives.
 At a cut that route answers no `cursor`, and a read with `after` answers no change and the cursor it was given: nothing changes after any point of a cut.

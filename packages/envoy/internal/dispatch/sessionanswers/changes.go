@@ -30,7 +30,7 @@ import (
 // read, can still change below ID after the read took the position, zero where none can
 // (positionQuery): the outbox's lookup path and the catch-up pass write such a row after its
 // event, with no event that an after read walks. A post's own delivery intent changes the list
-// only at events that name the post, its own and its attempt's receipt (pendingIntents), so no
+// only at events that name the post, its own and an attempt's receipt (pendingIntents), so no
 // intent keeps a position unsettled.
 type Position struct {
 	ID        int64
@@ -261,7 +261,7 @@ const cursorCheckQuery = `
 // the catch-up pass lags the event's publish and holds the cursor's Unsettled. The rows that did
 // not change are named too, which the render then names as the list renders them. The session's
 // delivery intents need no read of their own: a post's own intent changes the list only at the
-// post's event and at its attempt's receipt, both of which name the post, and a Retry's or an
+// post's event and at an attempt's receipt, both of which name the post, and a Retry's or an
 // adoption's intent lists nothing (pendingIntents). A touched thread's comments are read by an
 // array of the thread ids, which Postgres reads through comments_ask_id_text whatever it estimates
 // of named: as a semi join it can hash every comment.

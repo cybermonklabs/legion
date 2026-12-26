@@ -5,7 +5,8 @@
 // event_recipients that the write records at its commit, and those that the outbox's lookup path
 // records for an event an older build wrote once a copy reached the session, or that the catch-up
 // pass records for an event an older build wrote or published; and the delivery intents that a
-// mention's or a message's own write commits to the session, while their attempts are pending. The
+// mention's or a message's own write commits to the session, until an attempt's receipt decides
+// them, a message's through a Retry in another mode (attemptKind.unsettled). The
 // read finds the session's rows in the window through the partial index event_recipients_session,
 // keyed by the addressee and the event's time, so it reads no row of another session and no row
 // before the window (query). List reads the list the current state decides; a read that hands out a
@@ -97,45 +98,22 @@ const personWords = `e.actor->>'kind' = 'user'
 
 // pendingIntents is the select of the SQL list columns from the delivery intents i to the session $1
 // (target session:<id>), of a kind the SQL predicate postKind holds of i.post_kind, that were
-// created since an hour before the window's start $2 by their post's own write (ownWrite) and name
-// an attempt that was still pending at the position, read through delivery_intents_session_target
-// (target, created_at), or narrowed by filter, a condition appended to its where clause
-// (sourceFilter).
-// Such an intent lists its post from the write's commit until its attempt leaves pending, which
-// every writer of the attempt commits with the attempt's receipt (comment.delivery,
-// message.delivery), an event that names the post: once the attempt is taken, the arm of its
-// attempt lists the post, and once it failed, neither does, since its delivery mode decided that it
-// does not reach the session. The test is of the attempt, never of the intent, which can settle
-// with no event after another writer's receipt (api's settleRelayIntent). As of a position, an event
-// id bound that is not empty, an intent counts where its post's event is at or below it (ownWrite)
-// and its attempt has no receipt at or below it (attempt.receipts), whatever the attempt's state is
-// now. With no bound an intent counts where its attempt is pending now. At a cut ($3, atCut) an
-// intent counts where it was created by the cut and its attempt had no receipt by the cut: the
-// attempt's shadow holds the empty string as the state of an attempt that no receipt, and no reply
-// that answered it, dates at the cut (asof's commentDeliveriesShadow and messageDeliveriesShadow).
-// The attempt's state is read by its primary key in a subquery of its own and compared outside it:
-// with the comparison inside, as an exists, the planner reads the whole of the partial index of
-// pending attempts whose predicate the comparison names (comment_deliveries_pending,
-// message_deliveries_pending) for each intent.
+// created since an hour before the window's start $2 by their post's own write (ownWrite) and that
+// still list their post at the position (attempt.unsettled), read through
+// delivery_intents_session_target (target, created_at), or narrowed by filter, a condition
+// appended to its where clause (sourceFilter). As of a position, an event id bound that is not
+// empty, an intent counts where its post's event is at or below it (ownWrite), and at a cut ($3,
+// atCut) where it was created by the cut.
 func pendingIntents(columns, postKind string, attempt attemptKind, atCut bool, filter, bound string) string {
 	createdByTheCut, own := "", ownWrite(bound)
-	var pending string
-	switch {
-	case atCut:
+	if atCut {
 		createdByTheCut, own = ` and i.created_at <= $3::timestamptz`, ownWrite("")
-		pending = `
-		  and (` + attempt.state + `) = ''`
-	case bound == "":
-		pending = `
-		  and (` + attempt.state + `) = '` + model.DeliveryStatePending + `'`
-	default:
-		pending = `
-		  and not exists (select from ` + attempt.receipts("pending_receipt", "i.post_id::text", "i.target", "i.attempt::text", bound) + `)`
 	}
 	return `select ` + columns + `
 		from delivery_intents i
 		where i.target = 'session:' || $1 and ` + postKind + `
-		  and i.created_at >= $2 - interval '1 hour'` + createdByTheCut + own + pending + filter
+		  and i.created_at >= $2 - interval '1 hour'` + createdByTheCut + own + `
+		  and ` + attempt.unsettled(atCut, bound) + filter
 }
 
 // ownWrite holds the delivery intents i to those their post's own write committed, and, where
@@ -163,28 +141,78 @@ func ownWrite(bound string) string {
 // type of their receipt event; posts, the table of the posts, and attempts, that of their
 // attempts, whose column post holds the post's id; keyedByTarget, whether an attempt's key holds
 // its target, as a mention's (comment_id, target, attempt) does and a message's (message_id,
-// attempt) does not; and state, the select of the state of the attempt that an intent i names by
-// its primary key, from its table at the present and from its shadow at a cut.
+// attempt) does not; and superseded, the error of an attempt that a Retry in another mode replaced
+// with a later one, which leaves the post on its way, or "" for a kind that has no such error.
 type attemptKind struct {
 	receipt, posts, attempts, post string
 	keyedByTarget                  bool
-	state                          string
+	superseded                     string
 }
 
 var (
 	mentionAttempts = attemptKind{
 		receipt: "comment.delivery", posts: "comments", attempts: "comment_deliveries", post: "comment_id", keyedByTarget: true,
-		state: `select mention_attempt.state from comment_deliveries mention_attempt
-			where mention_attempt.comment_id = i.post_id and mention_attempt.target = i.target
-			  and mention_attempt.attempt = i.attempt`,
 	}
 	// A broadcast copy is a message of its own, which its intent names as the post.
 	messageAttempts = attemptKind{
 		receipt: "message.delivery", posts: "messages", attempts: "message_deliveries", post: "message_id",
-		state: `select message_attempt.state from message_deliveries message_attempt
-			where message_attempt.message_id = i.post_id and message_attempt.attempt = i.attempt`,
+		superseded: model.MessageSupersededByModeChange,
 	}
 )
+
+// unsettled is the SQL predicate that the intent i of a post's own write still lists its post: its
+// attempt has no receipt, or, of a kind with superseded, its receipt and each later attempt's is
+// the superseded one. So it lists the post from the write's commit until an attempt's receipt
+// decides the post's delivery: once an attempt is taken, the arm of the attempts lists the post,
+// and once one failed, nothing does. Every writer of an attempt commits its new state with its
+// receipt (comment.delivery, message.delivery), an event that names the post. The test is of the
+// attempts, never of the intent, which can settle with no event after another writer's receipt
+// (api's settleRelayIntent).
+//
+// As of the event id bound, where it is not empty, the receipts at or below it say which attempts
+// had settled, whatever the attempts' states are now, each attempt's newest receipt its own. With
+// no bound the attempts' states now say it, and at a cut (atCut) their shadow's: it holds the empty
+// string as the state of an attempt that no receipt, and no reply that answered it, dates at the
+// cut (asof's commentDeliveriesShadow and messageDeliveriesShadow).
+//
+// A mention's attempt is read by its primary key, and its state compared outside that read: with
+// the comparison inside, as an exists, the planner reads the whole of the partial index of pending
+// attempts, comment_deliveries_pending, for each intent. The order and the offset keep the read of
+// a message's attempts a walk along their primary key: without them the planner reads every
+// attempt of the table where a message holds many.
+func (k attemptKind) unsettled(atCut bool, bound string) string {
+	open := model.DeliveryStatePending
+	if atCut {
+		open = ""
+	}
+	asOfBound := bound != "" && !atCut
+	if k.superseded == "" {
+		if asOfBound {
+			return `not exists (select from ` + k.receipts("settled_receipt", "i.post_id::text", "i.target", "i.attempt::text", bound) + `)`
+		}
+		return `(select own_attempt.state from ` + k.attempts + ` own_attempt
+			where own_attempt.` + k.post + ` = i.post_id and own_attempt.target = i.target and own_attempt.attempt = i.attempt) = '` + open + `'`
+	}
+	settled := `select walked.attempt = i.attempt as own,
+			       walked.state = '` + model.DeliveryStateFailed + `' and walked.error is not distinct from '` + k.superseded + `' as superseded
+			from (
+				select attempt, state, error from ` + k.attempts + ` settled_attempt
+				where settled_attempt.` + k.post + ` = i.post_id
+				order by attempt offset 0
+			) walked
+			where walked.state <> '` + open + `'`
+	if asOfBound {
+		settled = `select distinct on (settled_receipt.payload->>'attempt') settled_receipt.payload->>'attempt' = i.attempt::text as own,
+			       settled_receipt.payload->>'state' = '` + model.DeliveryStateFailed + `' and settled_receipt.payload->>'error' is not distinct from '` + k.superseded + `' as superseded
+			from ` + k.postReceipts("settled_receipt", "i.post_id::text") + ` and settled_receipt.id <= ` + bound + `
+			order by settled_receipt.payload->>'attempt', settled_receipt.id desc`
+	}
+	return `(
+			select not coalesce(bool_or(own), false) or bool_and(superseded)
+			from (
+				` + settled + `
+			) settled_attempts)`
+}
 
 // postReceipts is the from item and where clause, under the alias alias, of the receipts of the
 // kind of the post that the SQL expression post (text) names, as their payloads carry it. They are
@@ -320,8 +348,9 @@ func receiptPost(receipt string) string {
 //     carried column answers from the index. message_id is the one column the arm returns, so a
 //     cached generic plan chooses it over message_deliveries_session (0051, session_id alone)
 //     too. Beside the deliveries, the message intents to the session (post kinds message and
-//     broadcast) that the message's own write committed, while their attempts are pending
-//     (pendingIntents): from the write's commit until the attempt's receipt. Readers that declare
+//     broadcast) that the message's own write committed and no attempt's receipt has decided
+//     (pendingIntents, attemptKind.unsettled): from the write's commit until the attempt's
+//     receipt, and through a Retry in another mode until a later attempt's. Readers that declare
 //     commandOutcomes also list failed accepted commands with an explicit outcome or the exact
 //     stopped receipt. Their failed_receipt_ids arm reads session-authored failures through
 //     events_session_failed_message_deliveries. Other readers omit this source.
@@ -439,16 +468,16 @@ var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$
 //
 // At the present with no bound the list is the one the current state decides (query): an attempt
 // the listener took counts where it is taken for the session now, read through
-// comment_deliveries_session or message_deliveries_session_taken, a post's own intent while its
-// attempt is pending now (pendingIntents), an answer where the ask's node holds one now (itemRows),
+// comment_deliveries_session or message_deliveries_session_taken, a post's own intent while no
+// attempt has decided it (pendingIntents), an answer where the ask's node holds one now (itemRows),
 // and a decline and a failed receipt in the window. No arm reads an attempt's receipts or the
 // events after a position: Postgres prices a generic plan's read of events above an id it does not
 // know at a third of the log, so with such an arm it plans the statement afresh on every run.
 //
 // Where bound is not empty the list is the list as of the position whose event id is bound, from
 // events at or below it alone, whatever happened after it: each source that leaves the list is read
-// as the events at or below bound decide it. A post's own intent counts while its attempt had no
-// receipt by then (pendingIntents). An attempt the listener took counts where it was taken for the
+// as the events at or below bound decide it. A post's own intent counts while no receipt by then
+// had decided it (pendingIntents). An attempt the listener took counts where it was taken for the
 // session as of bound, whatever its state is now. A change of an attempt commits its receipt beside
 // it, so the arm reads the attempts that receipts after bound name (moved_attempts, movedAttempts):
 // a post none of whose attempts such a receipt names counts where an attempt of it is taken now,
@@ -467,6 +496,14 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		select cd.comment_id::text as id
 		from comment_deliveries cd
 		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= $2 - interval '1 hour'` + filter.mentions
+	// A Retry's own intent holds the mode of the attempt it opened, which at a cut nothing else does.
+	pendingDelivery := `i.delivery`
+	if atCut {
+		pendingDelivery = `(select newest.delivery from delivery_intents newest
+			where newest.post_kind = i.post_kind and newest.post_id = i.post_id and newest.target = i.target
+			  and newest.created_at <= $3::timestamptz
+			order by newest.attempt desc limit 1)`
+	}
 	messagesTaken := `
 		select md.message_id::text as id
 		from message_deliveries md
@@ -535,7 +572,7 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 			select id, null from (` + messagesTaken + `
 			) taken_messages
 			union all
-			` + pendingIntents(`i.post_id::text, i.delivery`, `i.post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')`, messageAttempts, atCut, filter.messageIntents, bound) + `
+			` + pendingIntents(`i.post_id::text, `+pendingDelivery, `i.post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')`, messageAttempts, atCut, filter.messageIntents, bound) + `
 		) s
 		group by id
 	), failed_receipt_ids as (
@@ -699,9 +736,8 @@ func readableMessage(viewer string, atCut bool) string {
 // receipt names is listed where the session's accepted attempt of the command had failed with an
 // outcome or stopped: as of the position's event id bound where bound is not empty
 // (failedCommandAt), else as the attempt, or at a cut its shadow, holds it now, and either way with
-// its outcome as the attempt holds it. A command that its pending intent lists has the outcome it
-// has once its attempt is taken, by the delivery mode the intent holds (message_ids'
-// pending_delivery), since at a cut the shadow of an attempt with no receipt holds none.
+// its outcome as the attempt holds it. A command that its own write's intent lists (message_ids'
+// pending_delivery) has the outcome it has once its newest attempt is taken.
 func itemRows(viewer string, atCut bool, bound string) string {
 	failedCommand := `accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)`
 	if bound != "" {
@@ -753,7 +789,7 @@ func itemRows(viewer string, atCut bool, bound string) string {
 			coalesce(accepted.command_outcome,
 				case when accepted.stopped then ` + notSent + ` end,
 				legacy.outcome, ` + notKnown + `)
-		    when cmd.head is not null and coalesce(taken.delivery, x.pending_delivery) in ('steer', 'aside')
+		    when taken.delivery in ('steer', 'aside')
 			 and (m.in_reply_to is null or ` + directCommandThread + `)
 		    then ` + notKnown + ` else '' end,
 	       m.target is not null
@@ -774,20 +810,25 @@ func itemRows(viewer string, atCut bool, bound string) string {
 		limit 1
 	) accepted on true
 	left join lateral (
-		-- Without an accept, the last taken Send or Aside identifies a command but proves no outcome.
+		-- Without an accept, the last taken Send or Aside identifies a command but proves no outcome,
+		-- and so does the newest attempt of a message that its own intent still lists. At a cut the
+		-- shadow of an attempt with no receipt holds no mode, so its intent's stands in.
 		-- Whoever asked for that attempt does not matter, since only the accept route decides a turn.
 		-- Keep the attempt walk keyed by message. Pushing the recipient's window into this
 		-- subquery lets the planner scan that same window again for every command.
-		select d.delivery
+		select coalesce(nullif(d.delivery, ''), x.pending_delivery) as delivery
 		from (
 			select attempt, delivery, session_id, state, created_at
 			from message_deliveries
 			where message_id = m.id and accepted.session_id is null and cmd.head is not null
 			order by attempt desc offset 0
 		) d
-		where d.session_id = $1 and d.state in ` + model.DeliveryTakenStatesSQL + `
-		  and d.created_at >= $2 - interval '1 hour'
-		order by d.attempt desc limit 1
+		cross join lateral (
+			select d.session_id = $1 and d.state in ` + model.DeliveryTakenStatesSQL + `
+			   and d.created_at >= $2 - interval '1 hour' as took
+		) t
+		where t.took or x.pending_delivery is not null
+		order by t.took desc, d.attempt desc limit 1
 	) taken on true
 	-- The explicit fact stands without reading the reply. Older replies are classified in
 	-- SQL so even the v1 cap and v2 paging (applied after List) need no output bodies.

@@ -115,7 +115,7 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		return resolvedDelivery{}, nil, err
 	}
 	if stands {
-		failure := supersededByModeChangeText
+		failure := model.MessageSupersededByModeChange
 		return resolvedDelivery{}, &relaySettle{
 			claim: claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: &failure, updateAttempt: true,

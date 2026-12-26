@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -196,13 +197,12 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 		want[answerItem{"message", message.ID}] = expected{name: name, outcome: outcome}
 		return message
 	}
-	const known = model.SessionAnswerCommandNotKnown
 	direct := pending("an ordinary message", "Are you free?", model.IntentPostMessage, "aside", nil, "")
 	pending("an ordinary steer message", "Please look at the queue.", model.IntentPostMessage, "steer", nil, "")
-	pending("a / command", "/cost", model.IntentPostMessage, "steer", nil, known)
-	pending("a ! command", "!ls", model.IntentPostMessage, "aside", nil, known)
+	pending("a / command", "/cost", model.IntentPostMessage, "steer", nil, model.SessionAnswerCommandNotKnown)
+	pending("a ! command", "!ls", model.IntentPostMessage, "aside", nil, model.SessionAnswerCommandNotKnown)
 	pending("a / message sent as a btw", "/tmp is full", model.IntentPostMessage, "btw", nil, "")
-	pending("a / command in a direct message's thread", "/context", model.IntentPostMessage, "steer", direct, known)
+	pending("a / command in a direct message's thread", "/context", model.IntentPostMessage, "steer", direct, model.SessionAnswerCommandNotKnown)
 	broadcast := pending("a / broadcast copy", "/etc/hosts moved.", model.IntentPostBroadcast, "steer", nil, "")
 	pending("a / reply in a broadcast copy's thread", "/etc/hosts is back.", model.IntentPostMessage, "steer", broadcast, "")
 	f.send()
@@ -255,6 +255,133 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 				}
 			}
 		}
+	}
+}
+
+// A message stays in the list through a Retry in another mode: its own intent lists it while its
+// attempt has no receipt, and still once that receipt is the superseded one, until a later attempt
+// has a receipt that is not. A command's outcome follows the mode of its newest attempt. Each case
+// is a /cost sent as a steer and then, a second apart, its attempts' receipts, read at a cut after
+// each, as of the position of each, and now. The read as of a position gives the outcome the
+// attempts hold now, so only its membership is held.
+func TestAMessageStaysListedThroughARetryInAnotherMode(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	target := "session:" + answersReader
+	start := f.now.Add(-time.Minute)
+	const superseded = "superseded by a retry in another mode; it may already have been delivered"
+	const notKnown = model.SessionAnswerCommandNotKnown
+	type state struct {
+		listed  bool
+		outcome model.SessionAnswerCommandOutcome
+	}
+	type receipt struct {
+		attempt      int
+		state, error string
+		// retriedAs is the mode of the next attempt, which the transaction of this receipt opens,
+		// or "" where it opens none.
+		retriedAs string
+		want      state
+	}
+	cases := []struct {
+		name     string
+		receipts []receipt
+		id       string
+		events   []int64
+	}{
+		{name: "retried as a btw that the session takes", receipts: []receipt{
+			{attempt: 1, state: "failed", error: superseded, retriedAs: "btw", want: state{listed: true}},
+			{attempt: 2, state: "sent", want: state{listed: true}},
+		}},
+		{name: "retried as an aside that fails, then again", receipts: []receipt{
+			{attempt: 1, state: "failed", error: superseded, retriedAs: "aside", want: state{true, notKnown}},
+			{attempt: 2, state: "failed", error: "the session's host refused the frame", retriedAs: "steer", want: state{}},
+		}},
+		{name: "retried twice in another mode", receipts: []receipt{
+			{attempt: 1, state: "failed", error: superseded, retriedAs: "btw", want: state{listed: true}},
+			{attempt: 2, state: "failed", error: superseded, retriedAs: "aside", want: state{true, notKnown}},
+		}},
+		{name: "retried after a failure of its own", receipts: []receipt{
+			{attempt: 1, state: "failed", error: "the session's host refused the frame", retriedAs: "aside", want: state{}},
+		}},
+	}
+	openAttempt := func(message *writtenMessage, attempt int, mode string, at time.Time) {
+		f.exec(`
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
+			values ($1, $2, $3, $4, 'pending', $5)
+		`, message.ID, attempt, mode, answersReader, at)
+		f.exec(`
+			insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id, created_at)
+			select 'message', $1::uuid, $2, $3, e.id, $4, 'direct', $5, $1::text || ':' || $5, $6
+			from events e where e.type = 'message.created' and e.payload->>'id' = $1::text
+		`, message.ID, target, attempt, answersReader, mode, at)
+	}
+	for i := range cases {
+		tc := &cases[i]
+		message := f.message(fixtureMessage{author: alice, body: "/cost", target: &target, at: start})
+		tc.id = message.ID
+		f.messageCreated(message)
+		mode := "steer"
+		openAttempt(message, 1, mode, start)
+		for n, r := range tc.receipts {
+			at := start.Add(time.Duration(n+1) * time.Second)
+			f.exec(`update message_deliveries set state = $3, error = nullif($4, '') where message_id = $1 and attempt = $2`,
+				message.ID, r.attempt, r.state, r.error)
+			f.event(message.owner, "message.delivery", relay, model.MessageDeliveryEventPayload{
+				MessageID: message.ID, Attempt: r.attempt, Delivery: mode, SessionID: answersReader, State: r.state, Error: r.error,
+			}, at)
+			if r.retriedAs != "" {
+				mode = r.retriedAs
+				openAttempt(message, r.attempt+1, mode, at)
+			}
+		}
+	}
+	f.send()
+	for i := range cases {
+		tc := &cases[i]
+		rows, err := f.database.Pool.Query(t.Context(), `
+			select id from events where payload->>'id' = $1 or payload->>'message_id' = $1 order by id
+		`, tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.events, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	window, week := f.now.Add(-Window), f.now.Add(-7*24*time.Hour)
+	require := func(read, id string, items []model.SessionAnswer, err error, want state, outcome bool) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", read, err)
+		}
+		at := slices.IndexFunc(items, func(item model.SessionAnswer) bool { return item.ID == id })
+		switch {
+		case (at >= 0) != want.listed:
+			t.Errorf("%s lists the message: %t, want %t", read, at >= 0, want.listed)
+		case at >= 0 && outcome && items[at].CommandOutcome != want.outcome:
+			t.Errorf("%s gives the message the outcome %q, want %q", read, items[at].CommandOutcome, want.outcome)
+		}
+	}
+	for _, tc := range cases {
+		states := []state{{true, notKnown}}
+		for _, r := range tc.receipts {
+			states = append(states, r.want)
+		}
+		if len(tc.events) != len(states) {
+			t.Fatalf("%s: the log holds the events %v of the message, want its create and %d receipts", tc.name, tc.events, len(tc.receipts))
+		}
+		for n, want := range states {
+			name := fmt.Sprintf("%s, after %d receipts: ", tc.name, n)
+			cut := asof.CutAt(start.Add(time.Duration(n)*time.Second + time.Second/2))
+			items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, *model.ServerViewer, answersReader, window, false)
+			require(name+"the read at a cut", tc.id, items, err, want, true)
+			_, items, err = ListAsOf(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, tc.events[n], window, week, false)
+			require(name+"the read as of a position", tc.id, items, err, want, false)
+		}
+		items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, answersReader, window, false)
+		require(tc.name+": the read now", tc.id, items, err, states[len(states)-1], true)
 	}
 }
 

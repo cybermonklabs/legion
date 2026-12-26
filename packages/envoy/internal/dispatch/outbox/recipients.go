@@ -89,7 +89,12 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 // records a copy that reached its addressee, so a session's full read lists the event from the
 // row's write: a send that failed, was held back or waits on a mention writes no row of its
 // addressee until a later batch reaches it, and a destination NATS refused for good never does.
-func lookupPathRecipients(event *batchEvent) []eventRecipient {
+//
+// A session past native.NativeSessionIDMaxBytes, Envoy's bound on a session id, gets no row, so
+// every session row stays inside event_recipients_session's entry limit and none fails the batch's
+// one record statement (recipients.Statement says why). The batch that reached it names it in the
+// log.
+func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 	if event.marked {
 		return nil
 	}
@@ -109,15 +114,37 @@ func lookupPathRecipients(event *batchEvent) []eventRecipient {
 			}
 			row.Kind, row.Addressee = model.RecipientKindSession, session
 		}
-		// Envoy's bound on a session id keeps every session row inside event_recipients_session's
-		// entry limit, so no row fails the batch's one record statement (recipients.Statement says
-		// why); a role that model.MaxRoleSubjectBytes holds back is no destination at all (addRole).
 		if row.Kind == model.RecipientKindSession && len(row.Addressee) > native.NativeSessionIDMaxBytes {
+			if !slices.Contains(event.destinations, dest.subject) {
+				d.log().Warn("dispatch outbox: a session id is past Envoy's bound, so the event has no row for the session it reached",
+					"event_id", event.event.ID, "reason", row.Reason, "bytes", len(row.Addressee))
+			}
 			continue
 		}
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// unrecordedRole is a role's subject that a batch reached and its record leaves out of
+// published_destinations, with why the event goes to the role.
+type unrecordedRole struct {
+	subject, reason string
+}
+
+// unrecordedRoles is each role subject this batch reached that model.MaxRoleSubjectBytes keeps out
+// of the event's published_destinations, as that constant's doc says.
+func unrecordedRoles(event *batchEvent) []unrecordedRole {
+	if !model.PersonWordsEvent(event.event.Actor.Kind, event.event.Type) {
+		return nil
+	}
+	var roles []unrecordedRole
+	for _, dest := range event.destinationsOf {
+		if dest.role != "" && len(dest.subject) > model.MaxRoleSubjectBytes && slices.Contains(event.outcome.reached, dest.subject) {
+			roles = append(roles, unrecordedRole{subject: dest.subject, reason: dest.reason})
+		}
+	}
+	return roles
 }
 
 // Role rows name roles, not holders; resolveRoleHolders chooses the holder at delivery.

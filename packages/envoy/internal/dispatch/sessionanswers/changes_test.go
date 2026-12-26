@@ -1339,9 +1339,9 @@ func readsByIndexRanges(t testing.TB, plan json.RawMessage, subject string) {
 // (readsByIndexRanges), and the position reads the person's events past the catch-up cursor, the 8
 // the test writes, through events_person_words_published, a few rows in all, rather than every
 // person's event of the window (readsPublishedEventsThroughBoundedIndexes). The controls must fail
-// their checks: the position that joins the cursor's table rather than read its one row, under
-// both plans, and the walk that reads a touched thread's comments by a semi join, under the plan
-// for its values, which hashes every comment of the fixture's few, analyzed.
+// their checks under both plans: the position that joins the cursor's table rather than read its
+// one row, and the walk that compares a touched thread's comments by an expression no index holds,
+// which Postgres can only read whole.
 func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -1383,8 +1383,8 @@ func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 		t.Fatal("the position names no read of the catch-up cursor's one row to replace")
 	}
 	const threadsByArray = "c.ask_id::text = any(array(select id from named where kind = 'thread' and id is not null))"
-	hashesEveryComment := strings.Replace(touchedQuery, threadsByArray, "c.ask_id::text in (select id from named where kind = 'thread' and id is not null)", 1)
-	if hashesEveryComment == touchedQuery {
+	readsEveryComment := strings.Replace(touchedQuery, threadsByArray, strings.Replace(threadsByArray, "c.ask_id::text", "c.ask_id::text || ''", 1), 1)
+	if readsEveryComment == touchedQuery {
 		t.Fatal("the walk names no read of a touched thread's comments by an array to replace")
 	}
 	walk := []any{after, newest, &floor, answersReader}
@@ -1392,28 +1392,25 @@ func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 		name, statement string
 		arguments       []any
 		control         func(t testing.TB, plan json.RawMessage, subject string)
-		failsUnder      string
 	}{
-		{"the cursor's check", cursorCheckQuery, []any{after, newest, int64(maxAfterEvents + 1)}, nil, ""},
-		{"the position", positionQuery, []any{newest, floor, serverVisibility}, nil, ""},
-		{"the walk of the touched items", touchedQuery, walk, nil, ""},
-		{"the render", renderQuery, rendered, nil, ""},
-		{"the render with command outcomes", commandRenderQuery, rendered, nil, ""},
-		{"the reach", reachQuery, reached, nil, ""},
-		{"the reach with command outcomes", commandReachQuery, reached, nil, ""},
+		{"the cursor's check", cursorCheckQuery, []any{after, newest, int64(maxAfterEvents + 1)}, nil},
+		{"the position", positionQuery, []any{newest, floor, serverVisibility}, nil},
+		{"the walk of the touched items", touchedQuery, walk, nil},
+		{"the render", renderQuery, rendered, nil},
+		{"the render with command outcomes", commandRenderQuery, rendered, nil},
+		{"the reach", reachQuery, reached, nil},
+		{"the reach with command outcomes", commandReachQuery, reached, nil},
 		{"a position that joins the catch-up cursor's table", joinsTheCursorsTable, []any{newest, floor, serverVisibility},
 			func(t testing.TB, plan json.RawMessage, subject string) {
 				readsPublishedEventsThroughBoundedIndexes(t, plan, subject, true, 64)
-			}, ""},
-		{"a walk that reads a touched thread's comments by a semi join", hashesEveryComment, walk, readsByIndexRanges, "the plan for its values"},
+			}},
+		{"a walk that compares a touched thread's comments by an expression no index holds", readsEveryComment, walk, readsByIndexRanges},
 	} {
 		for _, plan := range afterReadPlans(t, ctx, connection, f.database.Pool, fmt.Sprintf("after_read_arms_%d", number), text.name, text.statement, text.arguments) {
 			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
 			if text.control != nil {
-				if text.failsUnder == "" || text.failsUnder == plan.name {
-					explaintest.RequireControlFails(t, subject, "the control", "a read by no index from a read by a range of one",
-						plan.plan, func(t testing.TB) { text.control(t, plan.plan, subject) })
-				}
+				explaintest.RequireControlFails(t, subject, "the control", "a read by no index from a read by a range of one",
+					plan.plan, func(t testing.TB) { text.control(t, plan.plan, subject) })
 				continue
 			}
 			readsByIndexRanges(t, plan.plan, subject)
