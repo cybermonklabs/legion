@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pglex"
 )
 
 const jobsFinalProofVersion = 20261223215101
@@ -17,7 +17,7 @@ func runJobsFinalProofDownByStatement(t *testing.T, store *Store) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, statement := range pgmigrate.Statements(string(down)) {
+	for _, statement := range pglex.Statements(string(down)) {
 		if _, err := store.Pool.Exec(context.Background(), statement); err != nil {
 			return err
 		}

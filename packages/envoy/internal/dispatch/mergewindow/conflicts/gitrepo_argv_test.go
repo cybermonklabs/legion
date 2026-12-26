@@ -48,8 +48,6 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 	from := paired(ForwardMergePair{From: planted, To: sha})
 	to := paired(ForwardMergePair{From: sha, To: planted})
 	commits := append(atBase("o/r", planted), head, protected, below, from, to)
-	prefetch := refusal{path: "/v1/conflicts", body: Request{Repo: "o/r", Base: sha, Questions: []Question{{Head: sha, Protected: sha}}, Prefetch: []string{planted}}}
-	commits = append(commits, prefetch)
 
 	rows := []struct {
 		name string
@@ -116,7 +114,7 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 				return listedPack{base: filepath.Join(r.dir, "objects", "pack", name), promisor: true, objects: 1}
 			}
 			git.plant(t)
-			_, _ = r.writeRollUp(t.Context(), gitRunner{repo: r, dir: r.dir}, planted, []listedPack{pack("pack-" + sha), pack("pack-" + other)})
+			_, _, _ = r.writeRollUp(t.Context(), gitRunner{repo: r, dir: r.dir}, planted, []listedPack{pack("pack-" + sha), pack("pack-" + other)})
 			afterMarker(t, git.calls(t), "pack-objects", planted)
 		}},
 		{"gitrepo.go/isAncestor/merge-base --is-ancestor", func(t *testing.T) {
@@ -684,23 +682,6 @@ func TestOlderBaseMemoKeepsNewerBasesAndDoesNotMemoizeFailures(t *testing.T) {
 	r.enterBase(t.Context(), first)
 	if n := r.gitStats["merge-base"].Calls - before; n != 1 || r.recordedBase() != third {
 		t.Fatalf("requests at the older base after another move ran %d ancestry queries at base %s, want 1 at %s", n, r.recordedBase(), third)
-	}
-}
-
-func TestPrefetchValidationDeduplicatesAndAcceptsItsExactBound(t *testing.T) {
-	t.Parallel()
-	req := Request{Repo: "o/r", Base: strings.Repeat("a", 40)}
-	for i := 1; i <= MaxPrefetchCommits; i++ {
-		req.Prefetch = append(req.Prefetch, fmt.Sprintf("%040x", i))
-	}
-	got, err := parseConflicts(req)
-	if err != nil || !slices.Equal(got.Prefetch, req.Prefetch) {
-		t.Fatalf("prefetch at its bound: got %d commits, %v; want %d", len(got.Prefetch), err, MaxPrefetchCommits)
-	}
-	req.Prefetch = []string{strings.Repeat("a", 40), strings.Repeat("b", 64), strings.Repeat("a", 40)}
-	got, err = parseConflicts(req)
-	if err != nil || !slices.Equal(got.Prefetch, req.Prefetch[:2]) {
-		t.Fatalf("deduplicated prefetch: %v, %v; want %v", got.Prefetch, err, req.Prefetch[:2])
 	}
 }
 

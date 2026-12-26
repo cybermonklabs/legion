@@ -1,4 +1,4 @@
-package pgmigrate
+package pglex
 
 import (
 	"slices"
@@ -120,5 +120,50 @@ func TestScanTokensReportsLexicalFailuresAndReadsTheStringSetting(t *testing.T) 
 		if valid := ScanTokens(row.text, row.standard, func(SQLToken) {}); valid != row.valid {
 			t.Errorf("ScanTokens(%q, %t) valid = %t, want %t", row.text, row.standard, valid, row.valid)
 		}
+	}
+}
+
+func TestScanTokensKeepsTheVisitedPrefixBeforeLexicalFailure(t *testing.T) {
+	t.Parallel()
+	for _, standard := range []bool{true, false} {
+		var got []SQLToken
+		valid := ScanTokens("select 'unfinished", standard, func(token SQLToken) {
+			got = append(got, token)
+		})
+		want := []SQLToken{
+			{Kind: SQLWord, Text: "select"},
+			{Kind: SQLSpace, Text: " "},
+			{Kind: SQLString, Text: "'unfinished"},
+		}
+		if valid || !slices.Equal(got, want) {
+			t.Fatalf("standard_conforming_strings=%t: tokens %+v, valid %t; want %+v, valid false", standard, got, valid, want)
+		}
+	}
+}
+
+func TestLexReportsTheByteOffsetOfAnUnterminatedLiteral(t *testing.T) {
+	t.Parallel()
+	var got []Lexeme
+	failure := Lex(`"a""b" '`, true, func(token Lexeme) {
+		got = append(got, token)
+	})
+	want := []Lexeme{
+		{Kind: QuotedIdentifier, Start: 0, End: 6, Identifier: `a"b`},
+		{Kind: Space, Start: 6, End: 7},
+		{Kind: String, Start: 7, End: 8},
+	}
+	if failure != 7 || !slices.Equal(got, want) {
+		t.Fatalf("failure offset %d, tokens %+v; want offset 7 and %+v", failure, got, want)
+	}
+}
+
+func TestTruncateIdentifierKeepsWholeUTF8CharactersAtTheLimit(t *testing.T) {
+	t.Parallel()
+	prefix := strings.Repeat("a", 61)
+	if got := TruncateIdentifier(prefix + "ébc"); got != prefix+"é" {
+		t.Errorf("identifier = %q, want %q", got, prefix+"é")
+	}
+	if got := TruncateIdentifier(prefix + "界bc"); got != prefix {
+		t.Errorf("identifier = %q, want %q", got, prefix)
 	}
 }

@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pglex"
 )
 
 const pullRequestHeadKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
@@ -31,14 +31,14 @@ const SessionOwnersLock = `select count(pg_advisory_xact_lock(hashtext('` + Sess
 		order by tied.login offset 0) as lost`
 
 type lockSQLTokens struct {
-	tokens [256]pgmigrate.SQLToken
+	tokens [256]pglex.SQLToken
 	n      int
 }
 
 func (t *lockSQLTokens) scan(sql string) bool {
 	overflow := false
-	valid := pgmigrate.ScanTokens(sql, true, func(token pgmigrate.SQLToken) {
-		if token.Kind == pgmigrate.SQLSpace || token.Kind == pgmigrate.SQLComment {
+	valid := pglex.ScanTokens(sql, true, func(token pglex.SQLToken) {
+		if token.Kind == pglex.SQLSpace || token.Kind == pglex.SQLComment {
 			return
 		}
 		if t.n == len(t.tokens) {
@@ -88,7 +88,7 @@ func lockSQLMatches(actual, reviewed *lockSQLTokens) bool {
 		if a.Kind != b.Kind {
 			return false
 		}
-		if b.Kind == pgmigrate.SQLWord && lockSQLKeyword(b.Text) {
+		if b.Kind == pglex.SQLWord && lockSQLKeyword(b.Text) {
 			if !lockSQLWord(a, b.Text) {
 				return false
 			}
@@ -107,8 +107,8 @@ func lockSQLKeyword(text string) bool {
 	return false
 }
 
-func lockSQLWord(token pgmigrate.SQLToken, word string) bool {
-	if token.Kind != pgmigrate.SQLWord || len(token.Text) != len(word) {
+func lockSQLWord(token pglex.SQLToken, word string) bool {
+	if token.Kind != pglex.SQLWord || len(token.Text) != len(word) {
 		return false
 	}
 	for i := range len(word) {
@@ -127,8 +127,8 @@ func lockSQLWord(token pgmigrate.SQLToken, word string) bool {
 	return true
 }
 
-func lockSQLName(token pgmigrate.SQLToken, name string) bool {
-	return lockSQLWord(token, name) || token.Kind == pgmigrate.SQLQuotedIdentifier &&
+func lockSQLName(token pglex.SQLToken, name string) bool {
+	return lockSQLWord(token, name) || token.Kind == pglex.SQLQuotedIdentifier &&
 		len(token.Text) == len(name)+2 && token.Text[0] == '"' &&
 		token.Text[len(token.Text)-1] == '"' && token.Text[1:len(token.Text)-1] == name
 }
@@ -146,7 +146,7 @@ const (
 )
 
 type lockScalarReader struct {
-	tokens []pgmigrate.SQLToken
+	tokens []pglex.SQLToken
 	at     int
 }
 
@@ -155,28 +155,28 @@ func (r *lockScalarReader) take(text string) bool {
 		return false
 	}
 	token := r.tokens[r.at]
-	if token.Kind == pgmigrate.SQLWord {
+	if token.Kind == pglex.SQLWord {
 		if !lockSQLWord(token, text) {
 			return false
 		}
-	} else if (token.Kind != pgmigrate.SQLOther && token.Kind != pgmigrate.SQLNumber) || token.Text != text {
+	} else if (token.Kind != pglex.SQLOther && token.Kind != pglex.SQLNumber) || token.Text != text {
 		return false
 	}
 	r.at++
 	return true
 }
 
-func (r *lockScalarReader) catalogName() (pgmigrate.SQLToken, bool) {
+func (r *lockScalarReader) catalogName() (pglex.SQLToken, bool) {
 	if r.at == len(r.tokens) || !lockSQLName(r.tokens[r.at], "pg_catalog") {
-		return pgmigrate.SQLToken{}, false
+		return pglex.SQLToken{}, false
 	}
 	r.at++
 	if !r.take(".") || r.at == len(r.tokens) {
-		return pgmigrate.SQLToken{}, false
+		return pglex.SQLToken{}, false
 	}
 	name := r.tokens[r.at]
-	if name.Kind != pgmigrate.SQLWord && name.Kind != pgmigrate.SQLQuotedIdentifier {
-		return pgmigrate.SQLToken{}, false
+	if name.Kind != pglex.SQLWord && name.Kind != pglex.SQLQuotedIdentifier {
+		return pglex.SQLToken{}, false
 	}
 	r.at++
 	return name, true
@@ -247,10 +247,10 @@ func (r *lockScalarReader) atom(depth int) lockScalarType {
 	}
 	token := r.tokens[r.at]
 	switch token.Kind {
-	case pgmigrate.SQLParam:
+	case pglex.SQLParam:
 		r.at++
 		return lockScalarParameter
-	case pgmigrate.SQLNumber:
+	case pglex.SQLNumber:
 		n, err := strconv.ParseInt(token.Text, 10, 64)
 		if err != nil {
 			return lockScalarInvalid
@@ -260,7 +260,7 @@ func (r *lockScalarReader) atom(depth int) lockScalarType {
 			return lockScalarInt4
 		}
 		return lockScalarInt8
-	case pgmigrate.SQLString:
+	case pglex.SQLString:
 		if len(token.Text) < 2 || token.Text[0] != '\'' || strings.Contains(token.Text, `\`) {
 			return lockScalarInvalid
 		}

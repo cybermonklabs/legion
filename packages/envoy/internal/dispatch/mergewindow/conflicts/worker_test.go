@@ -3,6 +3,7 @@ package conflicts_test
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -12,6 +13,8 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -73,8 +76,6 @@ func TestWorkerRefusesMalformedRequestsBeforeGit(t *testing.T) {
 			question("", sha, "-"+sha[1:]),
 			question("main", sha, sha),
 			question(sha+"^", sha, sha),
-			`{"repo":"o/r","base":"`+sha+`","questions":[],"prefetch":["`+sha[:7]+`"]}`,
-			`{"repo":"o/r","base":"`+sha+`","questions":[],"prefetch":["--upload-pack=bad"]}`,
 		),
 		"/v1/forward-merges": append(shared,
 			pair(sha[:7], sha),
@@ -102,14 +103,6 @@ func TestWorkerRefusesMalformedRequestsBeforeGit(t *testing.T) {
 	_, err := conflicts.NewClient(server.URL, server.Client()).Conflicts(t.Context(), tooMany)
 	if err == nil || !strings.Contains(err.Error(), "at most 64 questions") {
 		t.Fatalf("65 questions: %v", err)
-	}
-	tooManyPrefetch := conflicts.Request{Repo: "o/r", Base: sha, Prefetch: make([]string, conflicts.MaxPrefetchCommits+1)}
-	for i := range tooManyPrefetch.Prefetch {
-		tooManyPrefetch.Prefetch[i] = sha
-	}
-	_, err = conflicts.NewClient(server.URL, server.Client()).Conflicts(t.Context(), tooManyPrefetch)
-	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("at most %d commits", conflicts.MaxPrefetchCommits)) {
-		t.Fatalf("%d prefetch commits: %v", len(tooManyPrefetch.Prefetch), err)
 	}
 	tooManyPairs := conflicts.ForwardMergeRequest{Repo: "o/r", Base: sha, Pairs: make([]conflicts.ForwardMergePair, 65)}
 	for i := range tooManyPairs.Pairs {
@@ -631,9 +624,48 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 	}
 	chain := append([]string{o.SHA("main")}, o.Import(t, work, links...)...)
 	o.Push(t, work, chain[1:]...)
+	origin := o.ServeStalling(t)
+	target, err := url.Parse(origin.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	var fetches atomic.Int64
+	observed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
+			body, err := io.ReadAll(r.Body)
+			_ = r.Body.Close()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if r.Header.Get("Content-Encoding") == "gzip" {
+				unzipped, err := gzip.NewReader(bytes.NewReader(body))
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				body, err = io.ReadAll(unzipped)
+				_ = unzipped.Close()
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+			}
+			if bytes.Contains(body, []byte("command=fetch")) {
+				fetches.Add(1)
+				if !bytes.Contains(body, []byte("filter blob:none")) {
+					t.Error("the exact-commit fetch omitted its blob:none filter")
+				}
+			}
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	defer observed.Close()
 	gitDir := t.TempDir()
 	clone := filepath.Join(gitDir, "o", "r")
-	server := httptest.NewServer(conflicts.NewHandler(gitDir, o.URL(), 4))
+	server := httptest.NewServer(conflicts.NewHandler(gitDir, observed.URL, 4))
 	defer server.Close()
 	client := conflicts.NewClient(server.URL, server.Client())
 	forward := func(base string, pairs ...conflicts.ForwardMergePair) {
@@ -681,6 +713,9 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 	}
 	if got := inPack() - held; got > 10 {
 		t.Errorf("fetching three commits just past what the clone holds brought %d objects, want those 3: the fetch sent the history again", got)
+	}
+	if got := fetches.Load(); got < 2 {
+		t.Errorf("the origin observed %d protocol-v2 fetch requests, want both missing-commit batches", got)
 	}
 }
 
@@ -1744,94 +1779,32 @@ func requireLateAnswer(t *testing.T, a conflicts.ForwardMergeAnswer, pair confli
 	}
 }
 
-func TestPrefetchHintFetchesMissingCommitsAndFallsBackWhenUnfetchable(t *testing.T) {
+func TestWorkerAcceptsUnknownRequestFields(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
-	base := o.SHA("main")
-	headA, headB, prot := o.SHA("m_new"), o.SHA("m_conflict"), o.SHA("p11")
-	unserved := strings.Repeat("1", 40)
-
-	t.Run("served hint avoids a second fetch", func(t *testing.T) {
-		t.Parallel()
-		h := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
-		server := httptest.NewServer(h)
-		t.Cleanup(server.Close)
-		client := conflicts.NewClient(server.URL, server.Client())
-		first, err := client.Conflicts(t.Context(), conflicts.Request{
-			Repo:      "o/r",
-			Base:      base,
-			Questions: []conflicts.Question{{Head: headA, Protected: prot}},
-			Prefetch:  []string{base, headA, headB, prot, headB},
-		})
-		if err != nil || len(first.Answers) != 1 || first.Answers[0].Verdict != conflicts.VerdictClean {
-			t.Fatalf("first request: %+v, %v; want clean", first, err)
+	h := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
+	server := httptest.NewServer(h)
+	t.Cleanup(server.Close)
+	base, head, protected := o.SHA("main"), o.SHA("m_new"), o.SHA("p11")
+	body := fmt.Sprintf(`{"repo":"o/r","base":%q,"questions":[{"head":%q,"protected":%q}],"ignored_future_field":[1,2]}`, base, head, protected)
+	res, err := server.Client().Post(server.URL+"/v1/conflicts", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := res.Body.Close(); err != nil {
+			t.Errorf("close the conflict response: %v", err)
 		}
-		afterFirst, _ := conflicts.Stats(h, "o/r")
-		if afterFirst.Git["fetch"].Calls != 1 {
-			t.Fatalf("first request ran %d fetches, want 1", afterFirst.Git["fetch"].Calls)
-		}
-		second, err := client.Conflicts(t.Context(), conflicts.Request{
-			Repo:      "o/r",
-			Base:      base,
-			Questions: []conflicts.Question{{Head: headB, Protected: prot}},
-		})
-		if err != nil || len(second.Answers) != 1 || second.Answers[0].Verdict != conflicts.VerdictConflict {
-			t.Fatalf("second request: %+v, %v; want conflict", second, err)
-		}
-		afterSecond, _ := conflicts.Stats(h, "o/r")
-		if afterSecond.Git["fetch"].Calls != afterFirst.Git["fetch"].Calls {
-			t.Fatalf("second request ran %d fetches after prefetch, want 0", afterSecond.Git["fetch"].Calls-afterFirst.Git["fetch"].Calls)
-		}
-	})
-
-	t.Run("unfetchable hint falls back to per-request preparation", func(t *testing.T) {
-		t.Parallel()
-		h := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
-		server := httptest.NewServer(h)
-		t.Cleanup(server.Close)
-		client := conflicts.NewClient(server.URL, server.Client())
-		got, err := client.Conflicts(t.Context(), conflicts.Request{
-			Repo:      "o/r",
-			Base:      base,
-			Questions: []conflicts.Question{{Head: headB, Protected: prot}},
-			Prefetch:  []string{base, headB, prot, unserved},
-		})
-		if err != nil || len(got.Answers) != 1 || got.Answers[0].Verdict != conflicts.VerdictConflict || !slices.Equal(got.Answers[0].Files, []string{"s.txt"}) {
-			t.Fatalf("request with unfetchable prefetch hint: %+v, %v; want conflict [s.txt]", got, err)
-		}
-	})
-
-	t.Run("absent prefetch field and unknown fields remain compatible", func(t *testing.T) {
-		t.Parallel()
-		h := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
-		server := httptest.NewServer(h)
-		t.Cleanup(server.Close)
-		body := fmt.Sprintf(`{"repo":"o/r","base":%q,"questions":[{"head":%q,"protected":%q}],"ignored_future_field":[1,2]}`, base, headA, prot)
-		res, err := server.Client().Post(server.URL+"/v1/conflicts", "application/json", strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			if err := res.Body.Close(); err != nil {
-				t.Errorf("close the conflict response: %v", err)
-			}
-		}()
-		if res.StatusCode != http.StatusOK {
-			t.Fatalf("POST /v1/conflicts without prefetch = %s, want 200", res.Status)
-		}
-		var got conflicts.Response
-		if err := json.NewDecoder(res.Body).Decode(&got); err != nil {
-			t.Fatal(err)
-		}
-		if len(got.Answers) != 1 || got.Answers[0].Verdict != conflicts.VerdictClean {
-			t.Fatalf("answers without prefetch: %+v, want clean", got.Answers)
-		}
-		encoded, err := json.Marshal(conflicts.Request{Repo: "o/r", Base: base, Questions: []conflicts.Question{{Head: headA, Protected: prot}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if bytes.Contains(encoded, []byte(`"prefetch"`)) {
-			t.Fatalf("encoded request without prefetch carried the field: %s", encoded)
-		}
-	})
+	}()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/conflicts = %s, want 200", res.Status)
+	}
+	var got conflicts.Response
+	if err := json.NewDecoder(res.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	question := conflicts.Question{Head: head, Protected: protected}
+	if len(got.Answers) != 1 || got.Answers[0].Question != question || got.Answers[0].Verdict != conflicts.VerdictClean || got.Answers[0].Error != "" {
+		t.Fatalf("answers with an unknown request field: %+v, want the requested clean answer", got.Answers)
+	}
 }

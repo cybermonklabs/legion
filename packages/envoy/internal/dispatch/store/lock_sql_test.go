@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pglex"
 )
 
 func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
@@ -169,8 +169,8 @@ func TestLockSQLRecognitionKeepsItsTokenAndDepthBounds(t *testing.T) {
 	sql := `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext(('key'` +
 		strings.Repeat(` OPERATOR(pg_catalog.||) 'key'`, 34) + `)::pg_catalog.text))`
 	tokens := 0
-	if !pgmigrate.ScanTokens(sql, true, func(token pgmigrate.SQLToken) {
-		if token.Kind != pgmigrate.SQLSpace && token.Kind != pgmigrate.SQLComment {
+	if !pglex.ScanTokens(sql, true, func(token pglex.SQLToken) {
+		if token.Kind != pglex.SQLSpace && token.Kind != pglex.SQLComment {
 			tokens++
 		}
 	}) || tokens != 256 {

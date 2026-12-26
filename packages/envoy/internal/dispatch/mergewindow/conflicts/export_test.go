@@ -3,6 +3,8 @@ package conflicts
 import (
 	"context"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -169,6 +171,81 @@ func RecordedBase(t testing.TB, h http.Handler, repo string) string {
 	return r.recordedBase()
 }
 
+func FailRemoveAll(t testing.TB, err error, only ...string) (restore func()) {
+	t.Helper()
+	old := removeAll
+	removeAll = func(path string) error {
+		if len(only) == 0 || slices.Contains(only, path) {
+			return err
+		}
+		return old(path)
+	}
+	restore = func() { removeAll = old }
+	t.Cleanup(restore)
+	return restore
+}
+
+func FailMoveTrash(t testing.TB, err error) (restore func()) {
+	t.Helper()
+	old := moveTrash
+	moveTrash = func(string, string) error { return err }
+	restore = func() { moveTrash = old }
+	t.Cleanup(restore)
+	return restore
+}
+
+func FailRemovePackFile(t testing.TB, err error, stuck ...string) (restore func()) {
+	t.Helper()
+	packFileFault = func(path string) error {
+		if slices.Contains(stuck, path) {
+			return err
+		}
+		return nil
+	}
+	restore = func() { packFileFault = nil }
+	t.Cleanup(restore)
+	return restore
+}
+
+func ObjectsWriterWaits(t testing.TB, h http.Handler, repo string) bool {
+	t.Helper()
+	r, err := heldRepository(h, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.objects.TryRLock() {
+		return true
+	}
+	r.objects.RUnlock()
+	return false
+}
+
+func OwedPacks(t testing.TB, h http.Handler, repo string) []string {
+	t.Helper()
+	r, err := heldRepository(h, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.fetch.Lock()
+	defer r.releaseFetch()
+	var packs []string
+	for base := range r.owedPacks {
+		packs = append(packs, base+".pack")
+	}
+	return packs
+}
+
+func KeepAsRollUp(t testing.TB, h http.Handler, repo, pack string) {
+	t.Helper()
+	r, err := heldRepository(h, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.dropRolled("", strings.TrimSuffix(pack, ".pack"), nil, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func CollectTrashInPlace(t testing.TB, h http.Handler, repo string) error {
 	t.Helper()
 	r, err := heldRepository(h, repo)
@@ -176,7 +253,7 @@ func CollectTrashInPlace(t testing.TB, h http.Handler, repo string) error {
 		t.Fatal(err)
 	}
 	r.fetch.Lock()
-	defer r.fetch.Unlock()
+	defer r.releaseFetch()
 	return r.collectTrash("")
 }
 
@@ -188,7 +265,7 @@ func HoldFetch(t testing.TB, h http.Handler, repo string) func() {
 	}
 	r.fetch.Lock()
 	var once sync.Once
-	release := func() { once.Do(r.fetch.Unlock) }
+	release := func() { once.Do(r.releaseFetch) }
 	t.Cleanup(release)
 	return release
 }

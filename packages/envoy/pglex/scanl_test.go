@@ -1,11 +1,10 @@
-package pgmigrate
+package pglex
 
 import (
 	"strings"
 	"testing"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestOperatorRunLexingIsLinear(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -54,6 +53,8 @@ func lexingWork(text string) int {
 			scanned += run.stop - 1 - at
 		}
 	}
-	redactedQueryWith(text, hooks)
+	for _, standardConformingStrings := range []bool{true, false} {
+		lexSQL(text, standardConformingStrings, func(Lexeme) {}, hooks)
+	}
 	return scanned
 }

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/pglex"
 )
 
 func nonTransactionalHeader(sql string) bool {
@@ -17,18 +19,18 @@ func nonTransactionalHeader(sql string) bool {
 const nonTransactionalMarker = directivePrefix + "non-transactional"
 
 func misplacedMarker(name, sql string, header int) error {
-	return scanSQL(sql, func(token sqlToken) error {
-		if token.kind != sqlComment {
+	return pglex.Scan(sql, func(token pglex.Lexeme) error {
+		if token.Kind != pglex.Comment {
 			return nil
 		}
-		text := strings.TrimSuffix(sql[token.start:token.end], "\r")
-		if token.start != 0 && text == nonTransactionalMarker {
+		text := strings.TrimSuffix(sql[token.Start:token.End], "\r")
+		if token.Start != 0 && text == nonTransactionalMarker {
 			return fmt.Errorf(
 				"migration %s line %d: the %s marker is read on the first line alone, so this file would run in a transaction: put the marker on its first line, and any replaces line after it",
-				name, lineOf(sql, token.start), nonTransactionalMarker)
+				name, lineOf(sql, token.Start), nonTransactionalMarker)
 		}
 		if directive, ok := baselineDirectiveAt(text); ok {
-			if line := lineOf(sql, token.start); line > header {
+			if line := lineOf(sql, token.Start); line > header {
 				return fmt.Errorf(
 					"migration %s line %d: %s is read only in a baseline's header, its first line's %s, the from and release lines after it and the covers lines right after those",
 					name, line, directive, baselineMarker)
@@ -55,21 +57,21 @@ func statementTimeoutDeclaration(name, sql string) (time.Duration, int, error) {
 	var declared time.Duration
 	declaredLine := 0
 	var problems []error
-	_ = scanSQL(sql, func(token sqlToken) error {
-		switch token.kind {
-		case sqlSpace:
+	_ = pglex.Scan(sql, func(token pglex.Lexeme) error {
+		switch token.Kind {
+		case pglex.Space:
 			return nil
-		case sqlComment:
+		case pglex.Comment:
 		default:
 			return errFirstStatement
 		}
-		text := strings.TrimSuffix(sql[token.start:token.end], "\r")
+		text := strings.TrimSuffix(sql[token.Start:token.End], "\r")
 		if !isMarkerComment(text, statementTimeoutMarker) {
 			return nil
 		}
-		line := lineOf(sql, token.start)
+		line := lineOf(sql, token.Start)
 		match := statementTimeoutForm.FindStringSubmatch(text)
-		if match == nil || token.start > 0 && sql[token.start-1] != '\n' {
+		if match == nil || token.Start > 0 && sql[token.Start-1] != '\n' {
 			problems = append(problems, fmt.Errorf(
 				"migration %s line %d: %q is not a statement timeout declaration: write it alone on its line, before the migration's first statement, as -- %s <Go duration>, such as 20m",
 				name, line, text, statementTimeoutMarker))
@@ -97,173 +99,40 @@ func statementTimeoutDeclaration(name, sql string) (time.Duration, int, error) {
 	return declared, declaredLine, nil
 }
 
-type sqlTokenKind int
-
-const (
-	sqlSpace sqlTokenKind = iota
-	sqlComment
-	sqlString
-	sqlDollarString
-	sqlUnicodeEscape
-	sqlQuotedIdentifier
-	sqlWord
-	sqlNumber
-	sqlParam
-	sqlOther
-)
-
-func (k sqlTokenKind) opaque() bool {
-	switch k {
-	case sqlString, sqlDollarString, sqlUnicodeEscape, sqlComment:
-		return true
-	}
-	return false
-}
-
-type sqlToken struct {
-	kind       sqlTokenKind
-	start, end int
-	identifier string
-}
-
-func scanSQL(text string, visit func(sqlToken) error) error {
-	var failure error
-	lexSQL(text, true, func(token sqlToken) {
-		if failure == nil {
-			failure = visit(token)
-		}
-	}, nil)
-	return failure
-}
-
-// SQLTokenKind distinguishes words, quoted identifiers, literals, comments, whitespace and
-// other SQL tokens. Quoted identifiers are not keywords.
-type SQLTokenKind = sqlTokenKind
-
-// SQL token kinds preserve the distinctions made by PostgreSQL's lexer.
-const (
-	SQLSpace            = sqlSpace
-	SQLComment          = sqlComment
-	SQLString           = sqlString
-	SQLDollarString     = sqlDollarString
-	SQLUnicodeEscape    = sqlUnicodeEscape
-	SQLQuotedIdentifier = sqlQuotedIdentifier
-	SQLWord             = sqlWord
-	SQLNumber           = sqlNumber
-	SQLParam            = sqlParam
-	SQLOther            = sqlOther
-)
-
-// SQLToken holds a token's kind and its original text, which shares text's storage in ScanTokens.
-type SQLToken struct {
-	Kind SQLTokenKind
-	Text string
-}
-
-// ScanTokens visits text's tokens in order, under the given standard_conforming_strings setting,
-// and reports whether lexical analysis succeeded. A false result can follow visits to tokens of
-// malformed text. It does not validate SQL grammar.
-func ScanTokens(text string, standardConformingStrings bool, visit func(SQLToken)) bool {
-	return lexSQL(text, standardConformingStrings, func(token sqlToken) {
-		visit(SQLToken{Kind: token.kind, Text: text[token.start:token.end]})
-	}, nil) < 0
-}
-
-func WithoutComments(text string) string {
-	out := []byte(text)
-	blankComments(text, out, 0, false)
-	return string(out)
-}
-
-func blankComments(text string, out []byte, at int, body bool) {
-	lexSQL(text, true, func(token sqlToken) {
-		switch token.kind {
-		case sqlComment:
-			for i := token.start; i < token.end; i++ {
-				if c := text[i]; c != '\n' && c != '\r' {
-					out[at+i] = ' '
-				}
-			}
-		case sqlDollarString:
-			if body {
-				return
-			}
-			quoted := text[token.start:token.end]
-			tag := quoted[:strings.IndexByte(quoted[1:], '$')+2]
-			inner := quoted[len(tag):]
-			if len(inner) >= len(tag) && strings.HasSuffix(inner, tag) {
-				inner = inner[:len(inner)-len(tag)]
-			}
-			blankComments(inner, out, at+token.start+len(tag), true)
-		}
-	}, nil)
-}
-
-func Statements(text string) []string {
-	blanked := WithoutComments(text)
-	var statements []string
-	from := 0
-	cut := func(to int) {
-		if statement := strings.TrimSpace(blanked[from:to]); statement != "" {
-			statements = append(statements, statement)
-		}
-	}
-	lexSQL(text, true, func(token sqlToken) {
-		if token.kind == sqlOther && text[token.start:token.end] == ";" {
-			cut(token.start)
-			from = token.end
-		}
-	}, nil)
-	cut(len(text))
-	return statements
-}
-
-func isDigit(c byte) bool { return '0' <= c && c <= '9' }
-
-func isIdentStart(c byte) bool {
-	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || c == '_' || c >= 0x80
-}
-
-func isIdentCont(c byte) bool { return isIdentStart(c) || isDigit(c) || c == '$' }
-
 type reading struct {
-	tokens  []sqlToken
+	tokens  []pglex.Lexeme
 	failure int
 }
 
 func readingOf(text string, standardConformingStrings bool) reading {
-	return readingWith(text, standardConformingStrings, nil)
-}
-
-func readingWith(text string, standardConformingStrings bool, hooks *lexHooks) reading {
 	var r reading
-	r.failure = lexSQL(text, standardConformingStrings, func(token sqlToken) {
+	r.failure = pglex.Lex(text, standardConformingStrings, func(token pglex.Lexeme) {
 		r.tokens = append(r.tokens, token)
-	}, hooks)
+	})
 	return r
 }
 
-func hiddenSpans(text string, onFailure int, off reading) []sqlToken {
-	var spans []sqlToken
+func hiddenSpans(text string, onFailure int, off reading) []pglex.Lexeme {
+	var spans []pglex.Lexeme
 	for _, token := range off.tokens {
-		if token.kind.opaque() {
+		if token.Kind.Opaque() {
 			spans = append(spans, token)
 		}
 	}
 	for _, failure := range [2]int{onFailure, off.failure} {
 		if failure >= 0 {
-			spans = append(spans, sqlToken{kind: sqlString, start: failure, end: len(text)})
+			spans = append(spans, pglex.Lexeme{Kind: pglex.String, Start: failure, End: len(text)})
 		}
 	}
-	slices.SortStableFunc(spans, func(a, b sqlToken) int { return a.start - b.start })
+	slices.SortStableFunc(spans, func(a, b pglex.Lexeme) int { return a.Start - b.Start })
 	merged := spans[:0]
 	for _, span := range spans {
-		if last := len(merged) - 1; last >= 0 && span.start < merged[last].end {
-			if span.end > merged[last].end {
-				merged[last].end = span.end
+		if last := len(merged) - 1; last >= 0 && span.Start < merged[last].End {
+			if span.End > merged[last].End {
+				merged[last].End = span.End
 			}
-			if span.kind != sqlComment {
-				merged[last].kind = span.kind
+			if span.Kind != pglex.Comment {
+				merged[last].Kind = span.Kind
 			}
 			continue
 		}
@@ -276,10 +145,6 @@ func redactedQuery(text string) string {
 	return redactReadings(text, readingOf(text, true), readingOf(text, false))
 }
 
-func redactedQueryWith(text string, hooks *lexHooks) string {
-	return redactReadings(text, readingWith(text, true, hooks), readingWith(text, false, hooks))
-}
-
 func redactReadings(text string, on, off reading) string {
 	spans := hiddenSpans(text, on.failure, off)
 	var out strings.Builder
@@ -287,16 +152,16 @@ func redactReadings(text string, on, off reading) string {
 	covered := 0
 	at := 0
 	for _, token := range on.tokens {
-		if token.start < covered {
+		if token.Start < covered {
 			continue
 		}
-		for at < len(spans) && spans[at].end <= token.start {
+		for at < len(spans) && spans[at].End <= token.Start {
 			at++
 		}
-		hidden := at < len(spans) && spans[at].start < token.end
-		hiddenValue := hidden && spans[at].kind != sqlComment
+		hidden := at < len(spans) && spans[at].Start < token.End
+		hiddenValue := hidden && spans[at].Kind != pglex.Comment
 		switch {
-		case !hiddenValue && (token.kind == sqlSpace || token.kind == sqlComment):
+		case !hiddenValue && (token.Kind == pglex.Space || token.Kind == pglex.Comment):
 			space = true
 		default:
 			if space && out.Len() > 0 {
@@ -306,11 +171,11 @@ func redactReadings(text string, on, off reading) string {
 			switch {
 			case hidden:
 				out.WriteByte('?')
-				covered = max(spans[at].end, token.end)
-			case token.kind == sqlString, token.kind == sqlDollarString, token.kind == sqlUnicodeEscape, token.kind == sqlNumber:
+				covered = max(spans[at].End, token.End)
+			case token.Kind == pglex.String, token.Kind == pglex.DollarString, token.Kind == pglex.UnicodeEscape, token.Kind == pglex.Number:
 				out.WriteByte('?')
 			default:
-				out.WriteString(text[token.start:token.end])
+				out.WriteString(text[token.Start:token.End])
 			}
 		}
 	}

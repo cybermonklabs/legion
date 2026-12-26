@@ -19,6 +19,17 @@ type listedPack struct {
 	objects  int64
 }
 
+func (p listedPack) retirable() (bool, error) {
+	if _, err := os.Stat(p.base + ".keep"); !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	now, err := os.Stat(p.base + ".pack")
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	return err == nil && os.SameFile(p.info, now), err
+}
+
 var packExtensions = []string{".idx", ".pack", ".rev", ".promisor", ".bitmap", ".mtimes"}
 
 var idxMagic = []byte{0xff, 't', 'O', 'c'}
@@ -100,7 +111,9 @@ func (r *repository) packRemnants() ([]string, error) {
 		}
 	}
 	for stem, names := range files {
-		if slices.Contains(names, stem+".idx") || slices.Contains(names, stem+".keep") {
+		_, owed := r.owedPacks[filepath.Join(packDir, stem)]
+		whole := slices.Contains(names, stem+".pack") && slices.Contains(names, stem+".idx")
+		if owed || whole || slices.Contains(names, stem+".keep") {
 			continue
 		}
 		for _, name := range names {
