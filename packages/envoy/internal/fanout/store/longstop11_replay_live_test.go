@@ -161,6 +161,7 @@ type ls11ReplayTrial struct {
 	CaptureAge     time.Duration
 	SnapshotAge    time.Duration
 	FreshUntil     time.Time
+	Reset          *ls11ReplayBaseline `json:",omitempty"`
 	Before         ls11ReplayBaseline
 	After          ls11ReplayBaseline
 	RawPublishes   []testnats.Publish
@@ -291,9 +292,11 @@ func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
 		}
 		reset, err := ls11ReplayReadBaseline(testnats.Context(t), admin)
 		if err != nil {
+			result.Reset = &reset
 			return fail(err)
 		}
 		if !ls11ReplaySameBaseline(manifest.Before, reset, false) {
+			result.Reset = &reset
 			return fail(errors.New("restored configuration/identity/created time/messages/raw headers/revisions/bytes/sequences do not equal the capture"))
 		}
 		if reset.State.Bytes > uint64(^uint64(0)>>1)-uint64(room) {
@@ -718,6 +721,7 @@ func ls11ReplayReadBaseline(ctx context.Context, conn *natsgo.Conn) (ls11ReplayB
 	if info.Error != nil {
 		return out, info.Error
 	}
+	out.Config, out.Created, out.State, out.Leader, out.ServerTime = bytes.Clone(info.Config), info.Created, info.State, info.Cluster.Leader, info.Time
 	var cfg struct {
 		MaxAge    int64             `json:"max_age"`
 		Sources   []json.RawMessage `json:"sources"`
@@ -730,7 +734,6 @@ func ls11ReplayReadBaseline(ctx context.Context, conn *natsgo.Conn) (ls11ReplayB
 	if cfg.MaxAge != 0 || len(cfg.Sources) != 0 || len(cfg.Mirror) != 0 && string(cfg.Mirror) != "null" || cfg.Retention != "limits" || info.Cluster.Leader == "" {
 		return out, errors.New("replay stream is not an unsourced, age-free limits stream with a leader")
 	}
-	out.Config, out.Created, out.State, out.Leader, out.ServerTime = bytes.Clone(info.Config), info.Created, info.State, info.Cluster.Leader, info.Time
 	client := &bus.Client{Conn: conn}
 	status, err := client.StreamStatus(ctx, stateStream, stateSubject(">"))
 	if err != nil {
@@ -766,10 +769,10 @@ func ls11ReplayReadBaseline(ctx context.Context, conn *natsgo.Conn) (ls11ReplayB
 		if stored.Error != nil {
 			return out, stored.Error
 		}
+		out.Messages = append(out.Messages, stored.Message)
 		if stored.Message.Sequence != message.Sequence || stored.Message.Subject != message.Subject || !bytes.Equal(stored.Message.Data, message.Data) || !stored.Message.Time.Equal(message.Time) {
 			return out, errors.New("raw stored message and guarded leader read disagree")
 		}
-		out.Messages = append(out.Messages, stored.Message)
 		next = message.Sequence + 1
 	}
 	if uint64(len(out.Messages)) != out.State.Messages {
