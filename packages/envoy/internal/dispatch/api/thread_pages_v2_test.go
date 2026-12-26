@@ -823,58 +823,34 @@ func refusedAs(t *testing.T, what string, response *httptest.ResponseRecorder, s
 	}
 }
 
-func TestV2ThreadPagesRejectFabricatedPositions(t *testing.T) {
+func TestV2ThreadPagesAcceptCanonicalNonmemberBounds(t *testing.T) {
 	t.Parallel()
 	f := newThreadsV2Fixture(t)
-	other := createInteractionIssue(t, f.handler, "OTHR", "Another issue with thread routes", "A second visible issue.")
-	for index, route := range threadsRoutes {
+	for _, route := range threadsRoutes {
 		t.Run(route.name, func(t *testing.T) {
-			page := f.v2Page(t, route, "limit=3").refs(t)
-			if len(page) != 3 || !page[0].newerThan(page[1]) || !page[1].newerThan(page[2]) {
-				t.Fatalf("need three distinct positions in descending order, got %v", page)
+			all := f.v1Walk(t, route, "", 100, "")
+			if len(all) < 3 {
+				t.Fatalf("need at least three thread positions, got %v", all)
 			}
-			issued := page[1]
-			stamp, err := time.Parse(threadActivityTime, issued.at)
-			if err != nil {
-				t.Fatalf("parse served timestamp %q: %v", issued.at, err)
+			bound := threadRef{at: all[len(all)/2].at, id: "00000000-0000-0000-0000-000000000001"}
+			if slices.Contains(all, bound) {
+				t.Fatalf("the fixture already contains the test bound %v", bound)
 			}
-			wrongRoute := threadsRoutes[(index+1)%len(threadsRoutes)]
-			foreign := f.v2Page(t, wrongRoute, "limit=1").refs(t)[0]
-			fabricated := map[string]string{
-				"unknown ID below newest": issued.at + ",00000000-0000-0000-0000-000000000001",
-				"wrong time for real ID":  stamp.Add(-time.Microsecond).Format(threadActivityTime) + "," + issued.id,
-				"position of other route": foreign.position(),
+			newer := slices.DeleteFunc(slices.Clone(all), func(ref threadRef) bool { return !ref.newerThan(bound) })
+			older := slices.DeleteFunc(slices.Clone(all), func(ref threadRef) bool { return !bound.newerThan(ref) })
+			if len(newer) == 0 || len(older) == 0 {
+				t.Fatalf("need rows on both sides of %v, got %d newer and %d older", bound, len(newer), len(older))
 			}
-			for _, param := range []string{"before", "after"} {
-				t.Run(param, func(t *testing.T) {
-					query := param + "=" + url.QueryEscape(issued.position())
-					accepted := f.v2Page(t, route, query).refs(t)
-					if len(accepted) == 0 {
-						t.Fatalf("issuing route returned an empty page for %s", query)
+			for _, test := range []struct {
+				param string
+				want  []threadRef
+			}{{"before", older}, {"after", newer}} {
+				t.Run(test.param, func(t *testing.T) {
+					page := f.v2Page(t, route, "limit=100&"+test.param+"="+url.QueryEscape(bound.position()))
+					requireThreads(t, test.param, page.refs(t), test.want)
+					if page.Total != len(test.want) {
+						t.Errorf("total = %d, want %d", page.Total, len(test.want))
 					}
-					want := page[0]
-					if param == "before" {
-						want = page[2]
-					}
-					if accepted[0] != want {
-						t.Errorf("%s starts with %v, want %v", query, accepted[0], want)
-					}
-					for name, position := range fabricated {
-						query := param + "=" + url.QueryEscape(position)
-						for _, options := range []listReadOptions{{}, {etag: "*"}} {
-							response := f.v2Read(t, route, query, options)
-							if response.Code != http.StatusBadRequest {
-								t.Errorf("%s with If-None-Match %q answered %d, want 400", name, options.etag, response.Code)
-								continue
-							}
-							refusedAs(t, name, response, http.StatusBadRequest, "POSITION_INVALID", param, "last_activity_at,id")
-							if etag := response.Header().Get("ETag"); etag != "" {
-								t.Errorf("%s answered an ETag %q for an invalid position", name, etag)
-							}
-						}
-					}
-					crossed := listRead(t, f.handler, route.v2Target(other.Key)+"?"+query, listReadOptions{})
-					refusedAs(t, "position of other issue", crossed, http.StatusBadRequest, "POSITION_INVALID", param, "last_activity_at,id")
 				})
 			}
 		})
@@ -951,9 +927,8 @@ func TestV2ThreadPagesHidePrivateIssues(t *testing.T) {
 }
 
 // TestTheV2ThreadRoutesRefuseWhatTheyCannotAnswer: a limit of 0 and of 101 is 400 INVALID_LIMIT
-// naming the bound; a position that is no time and lower-case id the route wrote, in before and in
-// after, is 400 POSITION_INVALID naming the parameter and last_activity_at,id; an after above the
-// newest thread of the issue on the route, whatever the filters select, is the same refusal, and one
+// naming the bound; a noncanonical before or after is 400 POSITION_INVALID naming the parameter
+// and last_activity_at,id; an after above the newest unfiltered thread is the same refusal, and one
 // the route wrote for a thread that has since left what a filter selects is answered 200; a
 // with_person that is no value of the route is 400 INVALID_QUERY naming its values, and with_person
 // on ask-threads, person, thread and order everywhere and the keys another route takes are 400
@@ -1010,11 +985,21 @@ func TestTheV2ThreadRoutesRefuseWhatTheyCannotAnswer(t *testing.T) {
 				http.StatusBadRequest, "POSITION_INVALID", "after")
 			refuse("an after in the future beside a before", "before="+url.QueryEscape(all[2].position())+"&after="+url.QueryEscape(future),
 				http.StatusBadRequest, "POSITION_INVALID", "after")
+			response := f.v2Read(t, route, "after="+url.QueryEscape(future), listReadOptions{etag: "*"})
+			refusedAs(t, "an after in the future with If-None-Match", response, http.StatusBadRequest, "POSITION_INVALID",
+				"after", "last_activity_at,id")
+			if etag := response.Header().Get("ETag"); etag != "" {
+				t.Errorf("an invalid after answered an ETag %q", etag)
+			}
 			if atNewest := f.v2Page(t, route, "after="+url.QueryEscape(newest.position())); len(atNewest.Items) != 0 || atNewest.Total != 0 {
 				t.Errorf("an after at the newest thread answered %d items and total %d, want none: the route wrote that position", len(atNewest.Items), atNewest.Total)
 			}
 
-			refuse("a before in the future", "before="+url.QueryEscape(future), http.StatusBadRequest, "POSITION_INVALID", "before", "last_activity_at,id")
+			beforeFuture := f.v2Page(t, route, "limit=100&before="+url.QueryEscape(future))
+			requireThreads(t, "before a position above the head", beforeFuture.refs(t), all)
+			if beforeFuture.Total != len(all) {
+				t.Errorf("before a position above the head answered total %d, want %d", beforeFuture.Total, len(all))
+			}
 
 			refuse("an empty author", "author=", http.StatusBadRequest, "INVALID_QUERY", "author")
 			refuse("a repeated author", "author=alice&author=bob", http.StatusBadRequest, "INVALID_QUERY", "author")

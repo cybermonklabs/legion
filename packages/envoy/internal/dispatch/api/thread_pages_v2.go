@@ -145,23 +145,17 @@ func (p threadPage) canonical() string {
 		p.limit, p.offset, cursor(p.before), cursor(p.after), p.author, p.withPerson)
 }
 
-func (s *server) requireThreadActivityPositions(ctx context.Context, key string, page threadPage, statement string) error {
-	for _, bound := range []struct {
-		name     string
-		position *threadPosition
-	}{{"before", page.before}, {"after", page.after}} {
-		if bound.position == nil {
-			continue
-		}
-		var found bool
-		err := s.deps.Store.Pool.QueryRow(ctx, statement, key, bound.position.id, bound.position.at).Scan(&found)
-		if err != nil {
-			return fmt.Errorf("read %s thread position: %w", bound.name, err)
-		}
-		if !found {
-			return errorf(apicode.PositionInvalid, "%s is %q, which matches no %s of a thread on this issue and route",
-				bound.name, bound.position.cursor(), threadActivityPosition.Field)
-		}
+func requireAfterWritten(after *threadPosition, selected selectedThreads, newest func() (selectedThreads, error)) error {
+	if after == nil || selected.total > 0 {
+		return nil
+	}
+	route, err := newest()
+	if err != nil {
+		return fmt.Errorf("read the newest thread of the issue: %w", err)
+	}
+	if len(route.positions) == 0 || after.newerThan(route.positions[0]) {
+		return errorf(apicode.PositionInvalid,
+			"after is %q, above this log's last %s: no thread of the issue stands at or above it", after.cursor(), threadActivityPosition.Field)
 	}
 	return nil
 }
@@ -238,9 +232,19 @@ func (s *server) listIssueCommentThreadsV2(w http.ResponseWriter, r *http.Reques
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
-	if err := s.requireThreadActivityPositions(r.Context(), key, page, commentThreadHasActivity); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	var selected selectedThreads
+	if page.after != nil {
+		selected, err = s.selectCommentThreads(r.Context(), key, artifact, page)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := requireAfterWritten(page.after, selected, func() (selectedThreads, error) {
+			return s.selectCommentThreads(r.Context(), key, "", threadPage{limit: 1})
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	trees := wantsDisplayTrees(r)
 	etag := s.commentThreadsV2ETag(who, key, artifact, basis, page, trees)
@@ -251,10 +255,12 @@ func (s *server) listIssueCommentThreadsV2(w http.ResponseWriter, r *http.Reques
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	selected, err := s.selectCommentThreads(r.Context(), key, artifact, page)
-	if err != nil {
-		s.refuseThreadPage(w, r, err)
-		return
+	if page.after == nil {
+		selected, err = s.selectCommentThreads(r.Context(), key, artifact, page)
+		if err != nil {
+			s.refuseThreadPage(w, r, err)
+			return
+		}
 	}
 	rows, err := s.commentThreadRows(r.Context(), who, key, artifact, selected, trees)
 	if err != nil {
@@ -321,12 +327,14 @@ func (s *server) listIssueMessageThreadsV2(w http.ResponseWriter, r *http.Reques
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	if err := s.requireThreadActivityPositions(r.Context(), key, page, messageThreadHasActivity); err != nil {
+	selected, err := s.selectMessageThreads(r.Context(), key, page)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	selected, err := s.selectMessageThreads(r.Context(), key, page)
-	if err != nil {
+	if err := requireAfterWritten(page.after, selected, func() (selectedThreads, error) {
+		return s.selectMessageThreads(r.Context(), key, threadPage{limit: 1})
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -392,12 +400,14 @@ func (s *server) listIssueAskThreadsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	if err := s.requireThreadActivityPositions(r.Context(), key, page, askThreadHasActivity); err != nil {
+	selected, err := s.selectAskThreads(r.Context(), key, query.State, page)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	selected, err := s.selectAskThreads(r.Context(), key, query.State, page)
-	if err != nil {
+	if err := requireAfterWritten(page.after, selected, func() (selectedThreads, error) {
+		return s.selectAskThreads(r.Context(), key, "all", threadPage{limit: 1})
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -419,12 +429,12 @@ func threadLogDescription(what, entries, filters, validator string) string {
 	return fmt.Sprintf("%[1]s %[2]s Each item is a thread, with last_activity_at, the newest time an entry of the thread was written, "+
 		"cut to whole microseconds and written in UTC with six fractional digits, such as 2026-11-23T22:34:52.010780Z: a deleted entry counts and an edit does not. "+
 		"The threads come newest last activity first, and of two with the same last activity the one with the larger id first. "+
-		"Position: last_activity_at,id, each bound <last_activity_at>,<id>, the two members of an item a page answered, written as the item writes them, the id in lower case. "+
+		"Position: last_activity_at,id, each bound <last_activity_at>,<id>, with the time in this form and a lower-case UUID. "+
 		"before keeps the threads strictly older than the position and after those strictly newer, both together a window. "+
 		"limit 1 to %[3]d (default %[4]d) and offset, which skips threads once the filters and the positions have kept theirs; {items, total, limit, offset}, total the exact count of the threads the filters and the positions keep. "+
 		"author=<login or session id> keeps the threads that hold an entry that actor wrote: a person's login, matched with no regard to case, or a session id, matched exactly; an empty author is 400 INVALID_QUERY. "+
 		"%[5]s %[6]s "+
-		"A before or an after that is no position of the route, and an after above the newest thread of the issue on the route, whatever the filters keep, are 400 POSITION_INVALID naming the parameter and last_activity_at,id. "+
+		"A noncanonical before or after, or an after above the newest unfiltered thread of the issue on the route, answers 400 POSITION_INVALID naming the parameter and last_activity_at,id. "+
 		"404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		what, entries, contracts.MaxThreadPageLimit, contracts.DefaultThreadPageLimit, filters, validator)
 }
