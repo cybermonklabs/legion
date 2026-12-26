@@ -48,6 +48,43 @@ const provisionToken = "ghs_test"
 
 const winitHelper = workspace.GitHubCredentialHelper
 
+func TestWorkspaceInitProvisionsTheTaskCopyAtItsRevision(t *testing.T) {
+	t.Parallel()
+	const issue, branch = "LEGION-42", "legion/LEGION-42.review"
+	v := newIssueVolume(t).withRemote(t, "main")
+	v.provisionEnv()
+	remote := v.env["WINIT_REMOTE"]
+	v.commitAddingAFile(t, remote, "refs/heads/main", "refs/heads/main", "pinned.txt", "pinned\n")
+	at := v.git(t, "--git-dir="+remote, "rev-parse", "refs/heads/main")
+	v.commitAddingAFile(t, remote, at, "refs/heads/"+branch, "later.txt", "later\n")
+	gitHub := fixturegit.NewGitHubStandIn(t, remote, false, provisionToken)
+	v.routedThrough(t, gitHub, "/dev/null", envValue(gitHub.Env, "GIT_SSL_CAINFO"))
+	args := append(v.args(issue), "--task-branch", branch, "--task-revision", at)
+	if code, _, stderr := v.answered(t, "pod workspace init with task flags", args); code != 0 {
+		t.Fatalf("workspace-init with task placement exited %d: %s", code, stderr)
+	}
+	issueDir := v.workspace(issue)
+	taskDir := issueDir + ".review"
+	if _, err := os.Stat(filepath.Join(issueDir, ".jj")); err != nil {
+		t.Errorf("workspace-init did not leave the issue's copy in %s: %v", issueDir, err)
+	}
+	if body, err := os.ReadFile(filepath.Join(taskDir, "pinned.txt")); err != nil || string(body) != "pinned\n" {
+		t.Fatalf("the task copy at %s has pinned.txt = %q, %v; want the requested revision", taskDir, body, err)
+	}
+	if _, err := os.Stat(filepath.Join(taskDir, "later.txt")); !os.IsNotExist(err) {
+		t.Errorf("task copy includes a file from the newer branch tip: %v", err)
+	}
+	args[len(args)-1] = strings.Repeat("f", 40)
+	args[len(args)-3] = "legion/LEGION-42.missing"
+	if code, _, stderr := v.answered(t, "pod workspace init with a missing revision", args); code == 0 {
+		t.Errorf("workspace-init accepted a missing revision: %s", stderr)
+	}
+	if _, err := os.Stat(issueDir + ".missing"); !os.IsNotExist(err) {
+		t.Errorf("workspace-init left a copy for the missing revision: %v", err)
+	}
+	gitHub.TokensPresented(t, provisionToken)
+}
+
 const fakeJJ = `#!/bin/sh
 pin=
 case "$1" in --config=*) pin=$1; shift ;; esac

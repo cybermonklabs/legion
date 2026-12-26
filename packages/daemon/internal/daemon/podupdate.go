@@ -128,6 +128,21 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			return nil
 		}
 	}
+	scopes := s.podScopes(issue, group)
+	if round := cmp.Or(openPodRound(group), sweep.inFlight[issue].round); round != "" {
+		scope := scopes[scopeOfRound(scopes, round)]
+		return s.reconcilePodScope(ctx, issue, scope.claims, scope.starts(waiting), sweep, clock, scope.keyed != "")
+	}
+	for _, scope := range scopes {
+		opened := len(sweep.inRound)
+		if replace := s.reconcilePodScope(ctx, issue, scope.claims, scope.starts(waiting), sweep, clock, scope.keyed != ""); replace != nil || len(sweep.inRound) > opened {
+			return replace
+		}
+	}
+	return nil
+}
+
+func (s *supervision) reconcilePodScope(ctx context.Context, issue string, group []supervise.Claim, waiting []record.WaitingStart, sweep *podUpdateSweep, clock roundClock, keyed bool) *podReplacement {
 	ownership, pod := walkOwnsPod(group)
 	switch ownership {
 	case walkOwnsNoPod:
@@ -137,7 +152,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 			"issue", issue)
 		return nil
 	case walkOwnsPodlessRound:
-		return s.podlessRound(ctx, issue, group, openPodRound(group), waiting, clock)
+		return s.podlessRound(ctx, issue, group, openPodRound(group), waiting, clock, keyed)
 	case walkOwnsRecordedPod:
 	default:
 		s.log.Error("supervise: walkOwnsPod answered a way of owning a pod the walk has no case for; the walk decides nothing for this issue",
@@ -542,7 +557,7 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 		}
 		return
 	}
-	told, live, deciding := s.liveGroupDeciding(claimsOf(claims, issue))
+	told, live, deciding := s.liveGroupDeciding(claimsOf(claims, issue), round)
 	clock := s.roundClockNow()
 	reading := readReplacement(live, round, clock)
 	switch reading.wait {
@@ -832,12 +847,16 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 		read.err = noReaderOfPod(pod, read.err)
 		return read
 	}
+	byPod, ofPod := s.runtime.(runtime.PodWorkspaceOfReader)
 	reader, ok := s.runtime.(runtime.PodWorkspaceReader)
-	if !ok {
+	if !ofPod && !ok {
 		read.err = errNoLauncherReader
 		return read
 	}
 	read.work, read.err = readWithMergedHeads(limited, s.supervisor.store, s.plan.project, issue, func(heads []string) (runtime.WorkspaceWork, error) {
+		if ofPod {
+			return byPod.PodWorkspaceWorkOf(limited, issue, pod, heads)
+		}
 		return reader.PodWorkspaceWork(limited, issue, heads)
 	})
 	if read.err == nil && read.work.PodUID != "" && read.work.PodUID != pod {
@@ -973,7 +992,7 @@ func (s *supervision) readReplacementEligibility(ctx context.Context, issue, rou
 	if err != nil {
 		return replacementEligibility{}, fmt.Errorf("%w: the claims of %s cannot be read: %w", errReplacementNotDue, issue, err)
 	}
-	told, live := s.liveGroup(claimsOf(claims, issue))
+	told, live := s.roundLiveGroup(claimsOf(claims, issue), round)
 	clock := s.roundClockNow()
 	if clock.held() {
 		return replacementEligibility{}, fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
@@ -1169,7 +1188,7 @@ func (s *supervision) replaceIssuePodForRound(ctx context.Context, replace podRe
 		}
 		return
 	}
-	told, live, deciding := s.liveGroupDeciding(claimsOf(claims, issue))
+	told, live, deciding := s.liveGroupDeciding(claimsOf(claims, issue), round)
 	clock := s.roundClockNow()
 	if err := s.issuePodKept(live, round, clock); err != nil {
 		s.log.Info("supervise: the pod of this update round is kept now the sweep has reached its replacement by issue; nothing was replaced and the round stays open",
@@ -1198,7 +1217,7 @@ func (s *supervision) issueReplacementDue(issue, round string, read workspaceRea
 		if err != nil {
 			return fmt.Errorf("%w: the claims of %s cannot be read: %w", errReplacementNotDue, issue, err)
 		}
-		told, live := s.liveGroup(claimsOf(claims, issue))
+		told, live := s.roundLiveGroup(claimsOf(claims, issue), round)
 		clock := s.roundClockNow()
 		if err := s.issuePodKept(live, round, clock); err != nil {
 			return err
@@ -1229,7 +1248,7 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	if err != nil {
 		return false, fmt.Errorf("read the claims of the update round over pod %s: %w", podUID, err)
 	}
-	group := s.noticeGroup(claimsOf(claims, issue))
+	group := s.roundNoticeGroup(claimsOf(claims, issue), round)
 	if !recordsRound(group, round) {
 		return false, nil
 	}
@@ -1508,8 +1527,13 @@ func (s *supervision) liveGroup(group []supervise.Claim) (told, live []supervise
 	return told, masked(told, deciding)
 }
 
-func (s *supervision) liveGroupDeciding(group []supervise.Claim) (told, live, deciding []supervise.Claim) {
-	told, at := s.roundGroup(group)
+func (s *supervision) roundLiveGroup(group []supervise.Claim, round string) (told, live []supervise.Claim) {
+	told, deciding := s.roundGroupOf(group, round)
+	return told, masked(told, deciding)
+}
+
+func (s *supervision) liveGroupDeciding(group []supervise.Claim, round string) (told, live, deciding []supervise.Claim) {
+	told, at := s.roundGroupOf(group, round)
 	for _, i := range at {
 		deciding = append(deciding, told[i])
 	}
@@ -1519,6 +1543,30 @@ func (s *supervision) liveGroupDeciding(group []supervise.Claim) (told, live, de
 func (s *supervision) noticeGroup(group []supervise.Claim) []supervise.Claim {
 	read, _ := s.roundGroup(group)
 	return read
+}
+
+func (s *supervision) roundNoticeGroup(group []supervise.Claim, round string) []supervise.Claim {
+	read, _ := s.roundGroupOf(group, round)
+	return read
+}
+
+func (s *supervision) roundGroupOf(group []supervise.Claim, round string) ([]supervise.Claim, []int) {
+	read, deciding := s.roundGroup(group)
+	if len(read) == 0 {
+		return read, deciding
+	}
+	scopes := s.podScopes(read[0].Issue, read)
+	in := scopes[scopeOfRound(scopes, round)].claims
+	if len(in) == len(read) {
+		return read, deciding
+	}
+	at := deciding[:0]
+	for _, i := range deciding {
+		if j := slices.IndexFunc(in, func(c supervise.Claim) bool { return c.Token == read[i].Token }); j >= 0 {
+			at = append(at, j)
+		}
+	}
+	return in, at
 }
 
 func (s *supervision) machinesGroup(issue string) []supervise.Claim {
@@ -1558,7 +1606,7 @@ func (s *supervision) roundGroup(group []supervise.Claim) (read []supervise.Clai
 }
 
 func masked(read []supervise.Claim, deciding []int) []supervise.Claim {
-	if deciding == nil {
+	if len(deciding) == 0 {
 		return read
 	}
 	live := slices.Clone(read)
@@ -1588,24 +1636,29 @@ func lateRoundUntold(group []supervise.Claim, round string, clock roundClock) bo
 	return clock.pastBound(group, round) && !roundTold(group, round)
 }
 
-func (s *supervision) podlessRound(ctx context.Context, issue string, group []supervise.Claim, round string, waiting []record.WaitingStart, clock roundClock) *podReplacement {
-	if pods, ok := s.runtime.(runtime.IssuePodReader); ok {
-		sandboxPod, read := pods.IssuePod(issue)
-		if read && supervise.PodRound(sandboxPod) != round {
-			s.log.Info("supervise: no claim of this issue records a pod, and the issue's Sandbox no longer holds the pod its update round was opened over",
-				"issue", issue, "round", round, "sandboxPod", sandboxPod)
-			s.endRoundOverAGonePod(ctx, issue, group, round, strings.TrimPrefix(round, supervise.PodRoundPrefix))
+func (s *supervision) podlessRound(ctx context.Context, issue string, group []supervise.Claim, round string, waiting []record.WaitingStart, clock roundClock, keyed bool) *podReplacement {
+	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
+	var sandboxPod string
+	var read bool
+	if keyed {
+		sandboxPod, read = pod, true
+	} else if pods, ok := s.runtime.(runtime.IssuePodReader); ok {
+		sandboxPod, read = pods.IssuePod(issue)
+	}
+	if read && sandboxPod != pod {
+		s.log.Info("supervise: no claim of this issue records a pod, and the issue's Sandbox no longer holds the pod its update round was opened over",
+			"issue", issue, "round", round, "sandboxPod", sandboxPod)
+		s.endRoundOverAGonePod(ctx, issue, group, round, pod)
+		return nil
+	}
+	if read {
+		terms, decided := s.podlessBootReading(ctx, issue, group, round, pod, waiting, clock)
+		if decided {
 			return nil
 		}
-		if read {
-			terms, decided := s.podlessBootReading(ctx, issue, group, round, sandboxPod, waiting, clock)
-			if decided {
-				return nil
-			}
-			_, live := s.liveGroup(group)
-			if replace := s.replacementByIssue(issue, live, round, sandboxPod, cmp.Or(terms, s.roundTerms(group, round)), clock); replace != nil {
-				return replace
-			}
+		_, live := s.liveGroup(group)
+		if replace := s.replacementByIssue(issue, live, round, pod, cmp.Or(terms, s.roundTerms(group, round)), clock); replace != nil {
+			return replace
 		}
 	}
 	if clock.held() {
@@ -2425,6 +2478,104 @@ func walkOwnsPod(group []supervise.Claim) (podOwnership, string) {
 		return walkOwnsPodlessRound, ""
 	}
 	return walkOwnsNoPod, ""
+}
+
+type podScope struct {
+	keyed  string
+	claims []supervise.Claim
+}
+
+func (p podScope) starts(waiting []record.WaitingStart) []record.WaitingStart {
+	if p.keyed != "" {
+		return nil
+	}
+	return waiting
+}
+
+func (s *supervision) podScopes(issue string, group []supervise.Claim) []podScope {
+	keys := s.podScopeKeys(issue, group)
+	if keys == nil {
+		return []podScope{{claims: group}}
+	}
+	scopes := []podScope{{}}
+	for i, c := range group {
+		at := slices.IndexFunc(scopes, func(p podScope) bool { return p.keyed == keys[i] })
+		if at < 0 {
+			at = len(scopes)
+			scopes = append(scopes, podScope{keyed: keys[i]})
+		}
+		scopes[at].claims = append(scopes[at].claims, c)
+	}
+	return scopes
+}
+
+type keyedPodHolder interface {
+	KeyedPod(issue, podUID string) (sandbox string, held bool)
+}
+
+func (s *supervision) podScopeKeys(issue string, group []supervise.Claim) []string {
+	var keys []string
+	setKey := func(i int, key string) {
+		if keys == nil {
+			keys = make([]string, len(group))
+		}
+		keys[i] = key
+	}
+	var podless bool
+	for i, c := range group {
+		loc := podLocator(c)
+		switch {
+		case loc == nil:
+			podless = podless || c.InPodRound()
+		case loc.Sandbox != nil && sandbox.KeyedSandbox(c.Token, loc.Sandbox.Name):
+			setKey(i, loc.Sandbox.Name)
+		}
+	}
+	if !podless {
+		return keys
+	}
+	holder, _ := s.runtime.(keyedPodHolder)
+	if keys == nil && holder == nil {
+		return nil
+	}
+	rounds := make(map[string]string, len(group))
+	for i, c := range group {
+		if pod := podOf(podLocator(c)); pod != "" {
+			key := ""
+			if keys != nil {
+				key = keys[i]
+			}
+			rounds[supervise.PodRound(pod)] = key
+		}
+	}
+	for i, c := range group {
+		if podLocator(c) != nil || !c.InPodRound() {
+			continue
+		}
+		key, known := rounds[c.UpdateRound]
+		if !known && holder != nil {
+			if name, held := holder.KeyedPod(issue, strings.TrimPrefix(c.UpdateRound, supervise.PodRoundPrefix)); held {
+				key = name
+			}
+			rounds[c.UpdateRound] = key
+		}
+		if key != "" {
+			setKey(i, key)
+		}
+	}
+	return keys
+}
+
+func scopeOfRound(scopes []podScope, round string) int {
+	for i, scope := range scopes {
+		if slices.ContainsFunc(scope.claims, func(c supervise.Claim) bool {
+			pod := podOf(podLocator(c))
+			return memberOf(c, round) || (pod != "" && supervise.PodRound(pod) == round)
+		}) {
+			return i
+		}
+	}
+	return 0
 }
 
 func roundReasons(group []supervise.Claim, round string) string {

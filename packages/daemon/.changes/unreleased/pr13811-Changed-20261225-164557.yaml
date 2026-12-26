@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A role that joins another live session in an issue pod's shared copy skips the CodeGraph
+  warm-up. The first launch in that copy still requests it. A task in its own worktree or pod
+  does not count as a session in the shared copy.
+time: 2026-12-25T16:45:57Z
+custom:
+  Issue: pr13811

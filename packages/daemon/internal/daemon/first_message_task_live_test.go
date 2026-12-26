@@ -75,6 +75,11 @@ func seedFirstMessageTasks(t *testing.T, r *rig, client *dispatch.HTTPClient, is
 	}); err != nil || len(selected.Tasks) != len(tasks) {
 		t.Fatalf("select the implementation and its two checks for %s: plan %+v, error %v", issue, selected, err)
 	}
+	admitFirstMessageIssue(t, r, issue, repo)
+}
+
+func admitFirstMessageIssue(t *testing.T, r *rig, issue string, repo firstMessageRepository) {
+	t.Helper()
 	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutStanding(ctx, tx, record.Issue{
 			Key: issue, Repo: repo.name, DefaultBranch: repo.branch, GitHubRepo: repo.name, Tree: issue, Project: r.cfg.Project,

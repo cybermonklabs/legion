@@ -30,10 +30,28 @@ func TestWorkerImageReferenceIsTheRunningPodImage(t *testing.T) {
 		}
 		return false
 	})
-	if image, ok := reader.WorkerImageReference(testTree); !ok || image != nextImage {
+	if image, ok := reader.WorkerImageReference(loc); !ok || image != nextImage {
 		t.Fatalf("worker image = %q, %v; want running image %q", image, ok, nextImage)
 	}
-	if image, ok := reader.WorkerImageReference("NO-SUCH-1"); ok || image != "" {
+	missing := loc
+	sandbox := *loc.Sandbox
+	sandbox.PodUID = "missing-pod"
+	missing.Sandbox = &sandbox
+	missing.Incarnation = runtime.SandboxIncarnation(sandbox.PodUID, sandbox.Generation)
+	if image, ok := reader.WorkerImageReference(missing); ok || image != "" {
 		t.Fatalf("missing pod image = %q, %v; want no image", image, ok)
+	}
+}
+
+func TestWorkerImageReferenceReadsTheLocatorsTaskPod(t *testing.T) {
+	t.Parallel()
+	g, keyed := keyedPodFixture(t)
+	shared := g.spawn(rootSpec(t))
+	var reader runtime.WorkerImageReader = g.r
+	if image, ok := reader.WorkerImageReference(keyed); !ok || image != nextImage {
+		t.Errorf("task pod's worker image = %q, %v; want %q", image, ok, nextImage)
+	}
+	if image, ok := reader.WorkerImageReference(shared); !ok || image != testImage {
+		t.Errorf("issue pod's worker image = %q, %v; want %q", image, ok, testImage)
 	}
 }

@@ -63,6 +63,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 				"the update round %s of %s has ended, and a claim of the issue records it until that claim's machine takes the end; a sweep then reads the issue afresh. Nothing was opened; ask again then", ended, issue)
 		}
 	}
+	group = s.podScopes(issue, group)[0].claims
 	pod, split := groupPod(group)
 	open := openPodRound(group)
 	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {

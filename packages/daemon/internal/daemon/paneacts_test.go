@@ -293,6 +293,23 @@ func TestPaneUserActsSendTheConfiguredOriginsBundleNotItsPath(t *testing.T) {
 	}
 }
 
+func TestPaneUserActsSendTheTaskBranchAndRevision(t *testing.T) {
+	t.Parallel()
+	rig := newPaneUserRig(t)
+	host := &recordingWorkspaceSwitch{}
+	acts := newPaneActs(paneUserOf(t, rigPaneUser, host), rig.tools, "")
+	located, err := workspace.Location(rig.stateDir, acmeWidgets, "DEMO-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	place := runtime.Place{Kind: runtime.PlaceWorktree, Task: "build", Branch: "legion/DEMO-1.build", At: strings.Repeat("c", 40)}
+	_, _ = acts.ProvisionTask(t.Context(), rig.stateDir, located, place, &sync.Mutex{}, nil, paneuser.Lines{})
+	asked := host.requests()
+	if len(asked) != 1 || asked[0].Act != paneuser.ActProvisionTask || asked[0].Branch != place.Branch || asked[0].Revision != place.At {
+		t.Fatalf("the switch took %+v, want one %s request for %s at %s", asked, paneuser.ActProvisionTask, place.Branch, place.At)
+	}
+}
+
 func TestAnActAsThePaneUserKeepsTheClassOfItsFailedMint(t *testing.T) {
 	t.Parallel()
 	const answer = "git fetch could not authenticate"

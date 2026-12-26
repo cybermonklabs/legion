@@ -119,6 +119,7 @@ go_test(
         "stopsignal_test.go",
         "storelock_test.go",
         "stream_test.go",
+        "task_copy_at_test.go",
         "task_copy_test.go",
         "task_suffix_test.go",
         "taskdir_fixture_test.go",

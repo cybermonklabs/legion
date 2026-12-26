@@ -988,6 +988,61 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		})
 	})
 
+	t.Run("task workspace", func(t *testing.T) {
+		t.Parallel()
+		rig := newPaneWorkspaceRig(t, paneDir(t, under, "task", 0o755), account, sudo, legion, paneEnviron, false)
+		if _, err := rig.provision(t, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint}); err != nil {
+			t.Fatalf("provision the issue: %v", err)
+		}
+		git := fixturegit.Isolated(t, t.TempDir())
+		remoteDir := filepath.Dir(rig.remote)
+		at := git.Run(remoteDir, "git", "--git-dir="+rig.remote, "commit-tree", rig.head+"^{tree}", "-p", rig.head, "-m", "the requested revision")
+		tip := git.Run(remoteDir, "git", "--git-dir="+rig.remote, "commit-tree", at+"^{tree}", "-p", at, "-m", "the branch tip")
+		branch := rig.located.Bookmark + ".build"
+		git.Run(remoteDir, "git", "--git-dir="+rig.remote, "update-ref", "refs/heads/"+branch, tip)
+		readCommit := func(id string) paneuser.RunAnswer {
+			return asThePaneUser(t, t.Context(), rig.host, rig.tools["git"], "--git-dir="+filepath.Join(rig.located.Clone, ".git"), "cat-file", "-e", id+"^{commit}")
+		}
+		if found := readCommit(rig.head); found.Exit != 0 || found.Error != "" {
+			t.Fatalf("read the issue commit in the shared clone: %+v", found)
+		}
+		if found := readCommit(at); found.Exit == 0 || found.Error != "" {
+			t.Fatalf("the task commit %s was not absent from the shared clone: %+v", at, found)
+		}
+		want := paneuser.WorkspaceAt{
+			Dir: rig.located.Dir + ".build", Clone: rig.located.Clone,
+			Bookmark: branch, Repo: rig.located.Repo.String(),
+		}
+		store := &countingLock{}
+		asked := paneuser.WorkspaceRequest{
+			Act: paneuser.ActProvisionTask, Tools: rig.tools, Workspace: rig.at(),
+			CredentialDir: paneuser.CredentialsDir(rig.stateDir), Branch: branch, Revision: at,
+		}
+		wrong := func(context.Context) (string, error) { return "wrong-fixture-token", nil }
+		if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace, asked,
+			daemon.PaneAnswers{Store: &countingLock{}, Token: wrong, Located: want}); err == nil {
+			t.Fatal("the task branch fetch accepted the wrong provisioning credential")
+		}
+		if found := readCommit(at); found.Exit == 0 || found.Error != "" {
+			t.Fatalf("the rejected credential left the task commit in the shared clone: %+v", found)
+		}
+		before := rig.minted()
+		answer, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace, asked,
+			daemon.PaneAnswers{Store: store, Token: rig.mint, Located: want})
+		if err != nil || answer.Workspace != want {
+			t.Fatalf("provision the task copy = %+v, %v; want %+v", answer.Workspace, err, want)
+		}
+		if got := rig.minted() - before; got != 1 {
+			t.Errorf("task provision requested %d tokens; want one for the missing branch", got)
+		}
+		if got := asThePaneUser(t, t.Context(), rig.host, rig.tools["jj"], "-R", want.Dir, "log", "-r", "@-", "--no-graph", "-T", "commit_id"); got.Exit != 0 || got.Error != "" || strings.TrimSpace(got.Stdout) != at {
+			t.Errorf("task copy parent = %+v; want the fetched revision %s, not branch tip %s", got, at, tip)
+		}
+		if store.taken() != 1 || store.held() != 0 {
+			t.Errorf("task provision took the store lock %d times and still holds it %d times", store.taken(), store.held())
+		}
+	})
+
 	t.Run("workspace at the configured git origin", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneWorkspaceRig(t, paneDir(t, under, "origin", 0o755), account, sudo, legion, paneEnviron, true)

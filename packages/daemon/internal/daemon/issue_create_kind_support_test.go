@@ -494,6 +494,11 @@ func (f *issueCreateDispatchFront) between(from, until time.Time) []issueCreateR
 type issueCreateStep struct {
 	id, command string
 	legion      map[string]any
+	timeout     int
+	// accept, when set, takes only an answer it holds true of. A refused answer ends that turn, and
+	// the step is offered again under a new tool-use id: a later process of the claim resumes the
+	// same conversation, which already holds the refused answer under the old id.
+	accept func(output string) bool
 }
 
 type issueCreateStepResult struct {
@@ -510,8 +515,16 @@ type issueCreateScript struct {
 	steps []issueCreateStep
 
 	results  map[string]issueCreateStepResult
+	refused  map[string]int
 	finished bool
 	failure  string
+}
+
+func (s *issueCreateScript) toolID(step string) string {
+	if n := s.refused[step]; n > 0 {
+		return step + "-" + strconv.Itoa(n+1)
+	}
+	return step
 }
 
 type issueCreateStandin struct {
@@ -538,7 +551,7 @@ func serveIssueCreateStandin(t *testing.T, host, file string) *issueCreateStandi
 func (s *issueCreateStandin) script(token claim.Token, role string, after claim.Token, steps []issueCreateStep) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.scripts[string(token)] = &issueCreateScript{role: role, after: after, steps: steps, results: map[string]issueCreateStepResult{}}
+	s.scripts[string(token)] = &issueCreateScript{role: role, after: after, steps: steps, results: map[string]issueCreateStepResult{}, refused: map[string]int{}}
 }
 
 func (s *issueCreateStandin) finished(token claim.Token) bool {
@@ -619,6 +632,9 @@ func (s *issueCreateStandin) ServeHTTP(w http.ResponseWriter, req *http.Request)
 	args := step.legion
 	if args == nil {
 		args = map[string]any{"i": "Running the issue-create probe", "command": step.command + `; echo "EXIT=$?"`}
+		if step.timeout > 0 {
+			args["timeout"] = step.timeout
+		}
 	}
 	streamAnthropicBlocks(w, model, "tool_use", anthropicToolUse(step.id, call, args))
 	s.note(kind, token, step.id)
@@ -649,10 +665,15 @@ func (s *issueCreateStandin) next(token string, m roleProfileMessages) (issueCre
 		return issueCreateStep{}, ""
 	}
 	for _, step := range script.steps {
-		text, isError, has := m.toolResult(step.id)
+		id := script.toolID(step.id)
+		text, isError, has := m.toolResult(id)
 		if has {
 			result := script.results[step.id]
 			if result.Answered.IsZero() {
+				if step.accept != nil && !step.accept(text) {
+					script.refused[step.id]++
+					return issueCreateStep{}, ""
+				}
 				result.Output, result.IsError, result.Answered = text, isError, time.Now()
 				script.results[step.id] = result
 			}
@@ -677,6 +698,7 @@ func (s *issueCreateStandin) next(token string, m roleProfileMessages) (issueCre
 			result.Command, result.Sent = step.command, time.Now()
 			script.results[step.id] = result
 		}
+		step.id = id
 		return step, names[at]
 	}
 	script.finished = true

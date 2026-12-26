@@ -103,7 +103,7 @@ The release does five things, in this order:
    It reads each claim from the database, not from the daemon's memory, so a claim whose end the database did not take keeps the pod from being deleted, and the pod is left.
    A claim that failed meanwhile, or that another end left queued first, holds no process, so the release does not wait for it, and its line names how it ended.
    A pod no read through a role reached, since no role process ran there at any read or only the reviewer's did, is read through its launcher now, once its claims are stopped (step 2), and that read is its last.
-   Then it deletes the pod's Sandbox, with the pod and its disk.
+   Then it deletes the pod's Sandbox, with the pod and its disk: the Sandbox its line names, whether the issue's own or a task pod's, never one it resolves again from the issue (`SuspendIssueSandbox`).
    A kept volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)) is a volume claim the Sandbox owns, so it goes with the Sandbox too, as at a suspension of the issue (`SuspendIssue`).
 
    - Under the pod's launch turn, which the delete holds, and before the delete writes anything, it settles each standing record of a replacement of the pod that an update round or a launch wrote before acting (`pod_replacements`, [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), reading each act from the Kubernetes API as the next boot's sweep would.

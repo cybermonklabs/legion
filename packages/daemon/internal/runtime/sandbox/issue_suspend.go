@@ -19,6 +19,12 @@ func (r *Runtime) SuspendIssue(ctx context.Context, issue, tree string, authoriz
 	if err != nil {
 		return fmt.Errorf("suspend issue %s: %w", issue, err)
 	}
+	return r.SuspendIssueSandbox(ctx, name, issue, tree, authorize, settle...)
+}
+
+// SuspendIssueSandbox deletes the named Sandbox after checking that it belongs to the issue and tree.
+func (r *Runtime) SuspendIssueSandbox(ctx context.Context, name, issue, tree string, authorize func(context.Context) (bool, error),
+	settle ...func(context.Context, runtime.ActRead) error) error {
 	endTurn, err := r.lockPod(ctx, name)
 	if err != nil {
 		return err

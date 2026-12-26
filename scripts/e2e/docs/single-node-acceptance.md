@@ -58,6 +58,16 @@ Green creates a disposable App key for only scratch Dispatch and passes it throu
   The driver also runs the judge with one merge omitted from the same evidence and requires it to reject the result for seeing one merge.
   The run notes the daemon's writes as [`daemon-writes.ts`](daemon-writes.md) counts them, and judges nothing by them.
 
+- `own-worktree`: verification check `v-own-worktree` ([`lib/own-worktree-rig.sh`](../lib/own-worktree-rig.sh)), on a plan of task-form tasks: `a` an implementer with no `workspace`, `t` a tester and `r` a reviewer with `issue`, `b` an implementer with `worktree`, `c` a tester of `b` with `issue`, and `j`, the joiner that needs them all and merges.
+  Scratch Dispatch starts with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_CREATE_STAGED=1`, since a Dispatch below block schema version 24 creates `workspace` only then, and the daemon starts with `GIT_TRACE2_EVENT` naming `git-trace2.jsonl` in the evidence directory.
+  `--expect refused` adds `d`, an implementer with `pod`: the tmux daemon must refuse it at registration, naming `d` and its pod, and select no plan.
+  `--expect placed` runs the plan without `d`.
+  Files under `$LEGION_E2E_RUN` time the agents: `a` writes ticks into the issue's copy in its own turn and from a background job, `t`, `r` and `b` wait, and `c` fails `b`'s first attempt.
+  The driver ends `t`'s and `r`'s processes while `a`'s turn writes, and `t`'s again while only the background job writes, so each attach is a relaunch of the same attempt; it records the tick counts, the issue copy's head, branch and edited file around each attach, and each attach's window.
+  It then uploads plan-md version 2, which moves `b` to `issue`, lets the architect register it, ends `b`'s process, and records `b`'s relaunch and its next attempt.
+  Each process's directory is read from its tmux pane, through the launch the daemon recorded for its task (`task_agent_launches`).
+  [`lib/own-worktree-judge.py`](../lib/own-worktree-judge.py) judges the run; a second judgement adds a `git status` the driver ran in the first attach window from no agent's process, and must reject `forbidden-trace`.
+
 - `counter-control`: [the counter's controls on the live rig](daemon-writes.md#controls).
   The idle issue shows the difference between no observation and observed zero.
   A separate issue supplies a disposable pull request for the role and daemon review writes;

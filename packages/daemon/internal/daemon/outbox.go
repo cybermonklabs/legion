@@ -3644,6 +3644,28 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 	return r.provisionIn(ctx, key, repo, defaultBranch, true)
 }
 
+func (r *outbox) provisionTask(ctx context.Context, issueDir string, place runtime.Place) (string, error) {
+	located, err := workspace.LocationOf(issueDir)
+	if err != nil {
+		return "", err
+	}
+	served := r.repositories.serving(located.Repo)
+	mint := func(ctx context.Context) (string, error) {
+		if r.tokens == nil {
+			return "", errors.New("supervise executor has no GitHub App token manager")
+		}
+		lease, err := r.tokens.Token(ctx, appauth.Implement, served.Owner())
+		if err != nil {
+			return "", fmt.Errorf("mint the implement App token for %s to provision %s: %w", served, place.Branch, err)
+		}
+		return lease.Token, nil
+	}
+	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
+	defer releaseStore()
+	return r.acts.ProvisionTask(ctx, r.stateDir, located, place, store, mint,
+		paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "task provisioning: ", Attrs: []any{"workspace", issueDir}})
+}
+
 func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrepo.Repository, git, base, head string) error {
 	if r.podsProvision() {
 		return nil

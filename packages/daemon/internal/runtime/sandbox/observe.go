@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -53,7 +55,24 @@ func (r *Runtime) viewOf(name string, s *sandbox) view {
 }
 
 func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
-	name := r.sandboxOf(token)
+	names := []string{r.sandboxOf(token)}
+	for _, obj := range r.sandboxes.GetStore().List() {
+		if name := obj.(*unstructured.Unstructured).GetName(); KeyedSandbox(token, name) {
+			names = append(names, name)
+		}
+	}
+	var unread []error
+	for _, name := range names {
+		loc, found, err := r.findTaskProcessIn(ctx, name, token, generation)
+		if found {
+			return loc, true, nil
+		}
+		unread = append(unread, err)
+	}
+	return runtime.Locator{}, false, errors.Join(unread...)
+}
+
+func (r *Runtime) findTaskProcessIn(ctx context.Context, name string, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
 	s, err := r.readSandbox(ctx, name)
 	if err != nil || s == nil {
 		return runtime.Locator{}, false, err
@@ -74,7 +93,7 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	}
 	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
 		slot, _ := token.Slot()
-		return r.locatorFor(token, claim.Role(slot), pod.UID, generation), true, nil
+		return r.locatorForPod(launch{name: name, spec: runtime.SpawnSpec{Claim: token, Role: claim.Role(slot), Generation: generation}}, pod.UID), true, nil
 	}
 	return runtime.Locator{}, false, nil
 }

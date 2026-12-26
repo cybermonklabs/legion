@@ -32,7 +32,7 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 	if slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
 		return slot.Key == launch.Task && slot.Cancelled && slot.TeamRun == launch.TeamRun
 	}) {
-		return w.endReleasedTaskLaunch(ctx, launch)
+		return w.endReleasedTaskLaunch(ctx, launch, nil)
 	}
 	if a.Current && !taskReportReceipted(a, launch) {
 		return nil
