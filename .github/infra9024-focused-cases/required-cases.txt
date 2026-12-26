@@ -1,1 +1,1 @@
-TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack
+TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered

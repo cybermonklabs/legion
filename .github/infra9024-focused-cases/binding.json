@@ -27,14 +27,14 @@
     "tools/models/internal/runner/tlc.go"
   ],
   "control": {
-    "case": "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
-    "diagnostic": "recorder control planted one refused duplicate index publication; the part request published the text 1 times and its follower index key 2 times",
+    "case": "TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered",
+    "diagnostic": "the all-replica recorder control counted a value other than 6; an earlier unchanged exact fence assertion may also fail",
     "expected": "FAIL",
-    "name": "lost-ack-duplicate-index-pinned",
-    "patch": "source-controls/lost-ack-duplicate-index-pinned.patch",
-    "patch_sha256": "ce6321d129c6dba52083211994aa38f7a3fd2d6a8cb966bda8ed9dc9d0f21a98",
+    "name": "all-replicas-first-only",
+    "patch": "source-controls/all-replicas-first-only.patch",
+    "patch_sha256": "3162ab61b74d865bd1efead4549594202e947c67b4df0cdf216bbb7e9ff2b38f",
     "source_paths": [
-      "packages/envoy/internal/catchup/collect_live_test.go"
+      "packages/envoy/internal/catchup/contexts_live_test.go"
     ],
     "status": "NOT RUN"
   },
@@ -68,9 +68,9 @@
     ".github/workflows/infra9024-focused-cases.yaml": "f22ed23841d3f97dbbac69d9a56184f5c304f25b041fc8c38f65cf4af3aaa07c"
   },
   "required_cases": [
-    "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack"
+    "TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered"
   ],
-  "required_cases_sha256": "fb4d0f7e6a2dca49305f474f9f3648c7645489fcea2340ae2636bb93d2956d43",
+  "required_cases_sha256": "1e338ebf0bc73fc1d35b73340dfe7b450f6a1fb144ef870a3afd8872df3a4927",
   "schema": 1,
   "source_controls": [
     {
@@ -381,7 +381,7 @@
     "packages/envoy/internal/catchup/closing_send_live_test.go": "4f7e3e9ca21c95243d5b96cd2d8ecc3305d2ab421b75798ca0c6732c27421d10",
     "packages/envoy/internal/catchup/collect.go": "dc17400a094436da408f694c649866e9f025c90302ff4dbe6f42c25cf5b1bc92",
     "packages/envoy/internal/catchup/collect_export_test.go": "8068944229e2c203b3bc56d8a3cdeabd1c7e252c0983b4523d5ff3fa1cc42bba",
-    "packages/envoy/internal/catchup/collect_live_test.go": "2b873c7b5adfeee45ca8d80d5d6167e17b347ecc435f621b94bc0ac8c11a334c",
+    "packages/envoy/internal/catchup/collect_live_test.go": "d11d1922f2a89fa78122b202129d86d9092ac7241019342959d3894ad0580d47",
     "packages/envoy/internal/catchup/collect_read_error_live_test.go": "cd17fbfac45b161b3943c150484814d209cbe62be0b46ff81669eb01b892b86c",
     "packages/envoy/internal/catchup/collector_absence_live_test.go": "9aeab2d4734cbbaa6477bd93ffda1bd7f4da5bd15c09c28fb0c3b1f9a2b370ca",
     "packages/envoy/internal/catchup/collector_notifications_restore_live_test.go": "49beadc738dc9cdbafc9c450bc81c7530aabe9ff54e8766d828ffecc3295efd4",
@@ -407,7 +407,7 @@
     "packages/envoy/internal/catchup/contextbudget_live_test.go": "ee617bcfceaccf98035529a867bfbbbd472c6392c50665ae91012f7507d7bc38",
     "packages/envoy/internal/catchup/contextbudget_test.go": "e397d1ae1f396ef4253dc15ba58f8b190c73282f70494b1253a61c5fa1eccc0b",
     "packages/envoy/internal/catchup/contexts.go": "cb93e2d549eee3e9cf4baab6ef9eb036101cf80e2426124dac45a844adb5a31d",
-    "packages/envoy/internal/catchup/contexts_live_test.go": "34303fc9b0dab3618e67b436eeb7806040f493a782f80cfd2f7009c23eacb485",
+    "packages/envoy/internal/catchup/contexts_live_test.go": "e660366f79280678e37cf9efdcb473f293bf75874f2f515fba8c8f6b28559628",
     "packages/envoy/internal/catchup/controlwalk_odatrace.go": "c9a52afad587cc52570b24b327b4ce84963f87ece97e2e4b437a8086119f0df9",
     "packages/envoy/internal/catchup/controlwalk_odatrace_test.go": "99ae7607719f8e0617610fc4729d51b644f6644fef02c42b2ac93e05a02ee6a5",
     "packages/envoy/internal/catchup/controlwalk_seam_test.go": "f4a197e987fd762f65bb9e2816d2da1097f4a09514b7be62828ce38961ad8de6",
@@ -798,6 +798,6 @@
     "packages/envoy/internal/testnats/timing.go": "a266b98fd715a10e3846e718c8407476651603015f1a8683bcccb4f242e12230",
     "packages/envoy/internal/testnats/unanswered_relay.go": "59b12450d65a8965501e4aeba2b40313e6f74f39b8cf2e61c162e88c74a76e93"
   },
-  "source_sha": "93056f4b1f884a2bb7ee4db8fff31d1981ecf665",
-  "source_tree": "d7bcd81dadc58959134585bc7a3cc4aa1a7ed161"
+  "source_sha": "214e7535a07113cf850fbb1d9489a34fb6f2df6a",
+  "source_tree": "6bb049a8eba822e728f5c8bbbb37ad13f871e24a"
 }
