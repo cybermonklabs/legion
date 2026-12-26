@@ -39,8 +39,9 @@ cedar-spec pins Lean 4.36.0. This project pins 4.37.0, the toolchain Perennial p
 Cedar semantics and the Goose translation of this package's Go are checked in one project rather
 than two with an unchecked link between them. `upstream.patch` edits seven cedar-spec files for
 that. It adds `import Batteries.Tactic.Init` to each, and in
-`Cedar/Thm/Authorization/Authorizer.lean` it also replaces the body of the proof of
-`asEntityUID_of_uid` with `rfl`. `upstream-base.sha256` records the bytes it was written against
+`Cedar/Thm/Authorization/Authorizer.lean`, for `asEntityUID_of_uid`, it keeps
+`unfold Value.asEntityUID` and replaces the subsequent case split and simplification with `rfl`.
+`upstream-base.sha256` records the bytes it was written against
 and `apply-upstream-patch.sh` refuses to apply to anything else.
 
 `axiom-equality-control.sh` runs two comparisons, apart, because they answer different questions.
