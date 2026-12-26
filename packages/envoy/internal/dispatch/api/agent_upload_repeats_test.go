@@ -690,11 +690,29 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 	wrongMediaJSON := []byte(`{"name":"note.md","content":"text","actor":` + wrongActor + `}`)
 	mediaMultipart, _ := multipartActor(t, actor, false)
 	wrongMediaMultipart, _ := multipartActor(t, wrongActor, false)
+	overTextOwn, overTextType := multipartActor(t, actor, false, [2]string{"metadata", strings.Repeat("x", 12<<20)})
+	overTextWrong, _ := multipartActor(t, wrongActor, false, [2]string{"metadata", strings.Repeat("x", 12<<20)})
+	countBody := func(value string, headers bool) []byte {
+		parts := []artifactMultipartEligibilityPart{artifactMultipartEligibilityText("actor", value)}
+		if headers {
+			part := artifactMultipartEligibilityText("metadata", "")
+			part.headers += strings.Repeat("X-Count:\r\n", 10000)
+			parts = append(parts, part)
+		} else {
+			for range 1000 {
+				parts = append(parts, artifactMultipartEligibilityText("metadata", ""))
+			}
+		}
+		body, _ := artifactMultipartEligibilityBody(parts...)
+		return body
+	}
+	const countType = "multipart/form-data; boundary=artifact-eligibility"
 	for _, input := range []struct {
 		name, contentType, code string
 		body                    []byte
 		message                 string
 		query                   string
+		status                  int
 	}{
 		{
 			name: "trailing-json", contentType: "application/json", code: "INVALID_JSON",
@@ -771,8 +789,36 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 			name: "media-multipart-extended-boundary", contentType: "multipart/form-data; boundary*=utf-8''agent-parser-error", code: "INVALID_JSON",
 			body: badMultipartActor, message: "invalid multipart actor",
 		},
+		{
+			name: "multipart-text-budget-own", contentType: overTextType, code: "CAP_EXCEEDED",
+			body: overTextOwn, status: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name: "multipart-text-budget-wrong", contentType: overTextType, code: "CAP_EXCEEDED",
+			body: overTextWrong, status: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name: "multipart-part-count-own", contentType: countType, code: "CAP_EXCEEDED",
+			body: countBody(actor, false), status: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name: "multipart-part-count-wrong", contentType: countType, code: "CAP_EXCEEDED",
+			body: countBody(wrongActor, false), status: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name: "multipart-header-count-own", contentType: countType, code: "CAP_EXCEEDED",
+			body: countBody(actor, true), status: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name: "multipart-header-count-wrong", contentType: countType, code: "CAP_EXCEEDED",
+			body: countBody(wrongActor, true), status: http.StatusRequestEntityTooLarge,
+		},
 	} {
 		t.Run(input.name, func(t *testing.T) {
+			parserStatus := input.status
+			if parserStatus == 0 {
+				parserStatus = http.StatusBadRequest
+			}
 			digestRequest := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(input.body))
 			digestRequest.URL.RawQuery = input.query
 			digestRequest.Header.Set("Content-Type", input.contentType)
@@ -785,8 +831,8 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 			baselineRequest.URL.RawQuery = input.query
 			baseline := rig.serve(baselineRequest)
 			baseCode, baseMessage := refusalOf(t, baseline)
-			if baseline.Code != http.StatusBadRequest || baseCode != input.code || baseMessage == "" {
-				t.Fatalf("unkeyed parser control: status=%d body=%s, want 400 %s with an explanation", baseline.Code, baseline.Body.String(), input.code)
+			if baseline.Code != parserStatus || baseCode != input.code || baseMessage == "" {
+				t.Fatalf("unkeyed parser control: status=%d body=%s, want %d %s with an explanation", baseline.Code, baseline.Body.String(), parserStatus, input.code)
 			}
 			if input.message != "" && baseMessage != input.message {
 				t.Fatalf("unkeyed parser refusal=%q, want %q", baseMessage, input.message)
@@ -932,7 +978,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						sentRequest.Header.Set(contracts.GoingRunHeader, run)
 					}
 					response := rig.serve(sentRequest)
-					wantStatus, wantCode, wantKey, wantWait := http.StatusBadRequest, input.code, "", ""
+					wantStatus, wantCode, wantKey, wantWait := parserStatus, input.code, "", ""
 					wantKeys, wantObserved := beforeKeys, 0
 					switch {
 					case !state.held:
@@ -953,7 +999,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						t.Errorf("malformed upload: status=%d headers=%v body=%s, want %d %s with an explanation",
 							response.Code, response.Header(), response.Body.String(), wantStatus, wantCode)
 					}
-					if wantStatus == http.StatusBadRequest && message != baseMessage {
+					if wantStatus == parserStatus && message != baseMessage {
 						t.Errorf("parser refusal=%q, want the unkeyed parser refusal %q", message, baseMessage)
 					}
 					if echo, replay := response.Header().Get(contracts.IdempotencyKeyHeader), response.Header().Get(contracts.IdempotencyReplayedHeader); echo != wantKey || replay != "" {
@@ -979,10 +1025,10 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 						`, brokerTestPerson, key).Scan(&storedDigest, &status, &storedResponse, &unleased, &committed, &recoverable); err != nil {
 							t.Fatalf("read the first request's stored parser failure: %v", err)
 						}
-						if storedDigest != heldDigest || status != http.StatusBadRequest || !bytes.Equal(storedResponse, response.Body.Bytes()) ||
+						if storedDigest != heldDigest || status != parserStatus || !bytes.Equal(storedResponse, response.Body.Bytes()) ||
 							!unleased || committed || recoverable {
-							t.Fatalf("stored parser failure: digest=%q status=%d response=%s unleased=%v committed=%v recoverable=%v, want original digest %q and the exact uncommitted 400 %s",
-								storedDigest, status, storedResponse, unleased, committed, recoverable, heldDigest, response.Body.String())
+							t.Fatalf("stored parser failure: digest=%q status=%d response=%s unleased=%v committed=%v recoverable=%v, want original digest %q and the exact uncommitted %d %s",
+								storedDigest, status, storedResponse, unleased, committed, recoverable, heldDigest, parserStatus, response.Body.String())
 						}
 						terminalRow = keyRow(t, key)
 						if state.expireAfterFailure {
@@ -1007,11 +1053,11 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 							repeatRequest.Header.Set(contracts.GoingRunHeader, run)
 						}
 						repeat := rig.serve(repeatRequest)
-						if repeat.Code != http.StatusBadRequest || !bytes.Equal(repeat.Body.Bytes(), response.Body.Bytes()) ||
+						if repeat.Code != parserStatus || !bytes.Equal(repeat.Body.Bytes(), response.Body.Bytes()) ||
 							repeat.Header().Get(contracts.IdempotencyKeyHeader) != key ||
 							repeat.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || repeat.Header().Get("Retry-After") != "" {
-							t.Errorf("identical parser retry: status=%d headers=%v body=%s, want the exact echoed, replayed 400 %s",
-								repeat.Code, repeat.Header(), repeat.Body.String(), response.Body.String())
+							t.Errorf("identical parser retry: status=%d headers=%v body=%s, want the exact echoed, replayed %d %s",
+								repeat.Code, repeat.Header(), repeat.Body.String(), parserStatus, response.Body.String())
 						}
 						if resent.read != int64(len(input.body)) || !resent.ended {
 							t.Errorf("identical parser retry read %d/%d bytes, EOF=%v, want the complete body", resent.read, len(input.body), resent.ended)
@@ -1038,6 +1084,53 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 							t.Errorf("corrected parser retry read %d/%d bytes, EOF=%v, want the complete body", correctedBody.read, valid.Len(), correctedBody.ended)
 						}
 						noProductWrite(t, wantKeys)
+						if input.name == "multipart-text-budget-own" && state.expireAfterFailure {
+							surface := httptest.NewServer(rig.handler)
+							testcleanup.Add(t, surface.Close)
+							for _, send := range []struct {
+								name     string
+								body     []byte
+								bodyType string
+								key      string
+								status   int
+								replay   string
+								code     string
+							}{
+								{name: "expired-without-key", body: input.body, bodyType: input.contentType, status: http.StatusNotFound, code: apicode.GoingRequestNotFound.V1Name()},
+								{name: "expired-identical-413-replay", body: input.body, bodyType: input.contentType, key: key, status: parserStatus, replay: "?1", code: input.code},
+								{name: "expired-different-digest-422", body: valid.Bytes(), bodyType: validType, key: key, status: http.StatusUnprocessableEntity, code: contracts.IdempotencyKeyReused},
+							} {
+								signed := request(t, bytes.NewReader(send.body), len(send.body), send.bodyType, send.key, false)
+								outbound, err := http.NewRequestWithContext(t.Context(), http.MethodPost, surface.URL+target, bytes.NewReader(send.body))
+								if err != nil {
+									t.Fatal(err)
+								}
+								outbound.Header = signed.Header.Clone()
+								outbound.Header.Set(contracts.GoingRunHeader, run)
+								got, err := surface.Client().Do(outbound)
+								if err != nil {
+									t.Fatalf("HTTP %s: %v", send.name, err)
+								}
+								body, err := io.ReadAll(got.Body)
+								_ = got.Body.Close()
+								if err != nil {
+									t.Fatalf("HTTP %s response: %v", send.name, err)
+								}
+								recorded := httptest.NewRecorder()
+								recorded.Code, recorded.Body = got.StatusCode, bytes.NewBuffer(body)
+								code, _ := refusalOf(t, recorded)
+								if got.StatusCode != send.status || code != send.code ||
+									got.Header.Get(contracts.IdempotencyKeyHeader) != send.key ||
+									got.Header.Get(contracts.IdempotencyReplayedHeader) != send.replay || got.Header.Get("Retry-After") != "" {
+									t.Errorf("HTTP %s: status=%d headers=%v body=%s, want %d %s key=%q replay=%q",
+										send.name, got.StatusCode, got.Header, body, send.status, send.code, send.key, send.replay)
+								}
+								if send.replay != "" && !bytes.Equal(body, response.Body.Bytes()) {
+									t.Errorf("HTTP parser replay body=%s, want stored bytes %s", body, response.Body.Bytes())
+								}
+								noProductWrite(t, wantKeys)
+							}
+						}
 					}
 					if terminalRow != "" {
 						if after := keyRow(t, key); after != terminalRow {
