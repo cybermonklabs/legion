@@ -325,6 +325,8 @@ That sample may precede completion, since a concurrent operation closes its appl
 A connection whose registration is published during such a sample's read is matched only in the final join with that audit, and only for the child that succeeded.
 That sample starts no clock or probe, proves no transaction, lock or hold, and clears no unresolved evidence.
 Backend identity coverage does not require coherent transaction evidence and gives no transaction endpoint, hold or retry credit; the reducer still requires a transaction-coherent sample to associate an audit row with its child.
+One observation reads locks and activity from two views, so an activity row whose transaction began after that observation started leaves its transaction unresolved there; a later observation can identify the transaction only on its own evidence.
+Two admitted start times for one transaction ID, or a commit-audit row whose start differs from the admitted one, fail the run as an observation conflict that no later read clears: an observed end stays in the record but qualifies no wait, hold or drop.
 The reported child-process duration includes completion coordination, not only migration work; the runner's retry-spending records determine budget exhaustion.
 
 Each migration gets five verdicts for the four rules, since the read bound has two:

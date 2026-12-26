@@ -597,6 +597,13 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 			fail("retain the failed observation's independent audit: %v", err)
 		} else {
 			result.Audit = audit
+			reduced := reduceTimeline(result.Reads, audit, t.Migration.SQL)
+			result.Transactions = nameTransactions(label, reduced, t.Catalog, auditOIDs, t.VersionModes, t.Dropped.OID)
+			for _, tx := range result.Transactions {
+				for _, failure := range tx.ObservationFailures {
+					fail("%s", failure)
+				}
+			}
 		}
 		return result
 	}
@@ -686,6 +693,9 @@ func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runR
 	reduced := reduceTimeline(result.Reads, audit, t.Migration.SQL)
 	result.Transactions = nameTransactions(label, reduced, t.Catalog, auditOIDs, t.VersionModes, t.Dropped.OID)
 	for _, tx := range result.Transactions {
+		for _, failure := range tx.ObservationFailures {
+			fail("%s", failure)
+		}
 		for _, lock := range tx.Locks {
 			if lock.Granted && shareOrStronger(lock.Mode) && lock.Unresolved {
 				fail("unresolved hold evidence for child %s pid %d transaction %s on %s: reads %v, observed through %s, no qualifying endpoint",

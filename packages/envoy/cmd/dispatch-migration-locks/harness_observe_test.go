@@ -265,19 +265,20 @@ type reducedLock struct {
 }
 
 type reducedTransaction struct {
-	PID               int32
-	Transaction       string
-	FileSent          *time.Time
-	XactStart         *time.Time
-	End               time.Time
-	EndObserved       bool
-	Committed         bool
-	Locks             []reducedLock
-	Incarnation       incarnationKey
-	EndState          evidenceState
-	UnresolvedReads   []int
-	UnresolvedReasons map[int]unresolvedReason
-	ObservedThrough   time.Time
+	PID                 int32
+	Transaction         string
+	FileSent            *time.Time
+	XactStart           *time.Time
+	End                 time.Time
+	EndObserved         bool
+	Committed           bool
+	Locks               []reducedLock
+	Incarnation         incarnationKey
+	EndState            evidenceState
+	UnresolvedReads     []int
+	UnresolvedReasons   map[int]unresolvedReason
+	ObservedThrough     time.Time
+	ObservationFailures []string
 }
 
 type transactionKey struct {
@@ -453,14 +454,16 @@ func reduceTimeline(observations []qualifiedRead, audit []auditRow, sqlPrefix st
 		unconfirmedClearedSample bool
 	}
 	type txTrack struct {
-		polls             []int
-		fileSent          *time.Time
-		xactStart         *time.Time
-		ended             int
-		unresolvedReads   []int
-		unresolvedReasons map[int]unresolvedReason
-		locks             map[lockKey]*lockTrack
-		order             []lockKey
+		polls               []int
+		fileSent            *time.Time
+		xactStart           *time.Time
+		ended               int
+		unresolvedReads     []int
+		unresolvedReasons   map[int]unresolvedReason
+		locks               map[lockKey]*lockTrack
+		order               []lockKey
+		startConflict       bool
+		observationFailures []string
 	}
 	tracks := map[applyingTxKey]*txTrack{}
 	var order []applyingTxKey
@@ -527,16 +530,26 @@ func reduceTimeline(observations []qualifiedRead, audit []auditRow, sqlPrefix st
 			}
 		}
 		for key, tx := range tracks {
+			if conflict, exists := read.startConflicts[key]; exists {
+				tx.startConflict = true
+				if len(tx.observationFailures) == 0 {
+					tx.observationFailures = append(tx.observationFailures, fmt.Sprintf("admitted transaction-start conflict for child %s backend %d/%d transaction %s at read %d",
+						key.incarnation.Child, key.incarnation.PID, key.incarnation.BackendStartMicros, key.transaction, conflict.readID))
+				}
+			}
+			evidence := stateForTransaction(read, key)
 			if tx.ended >= 0 {
 				continue
 			}
-			evidence := stateForTransaction(read, key)
 			switch evidence.state {
 			case resolvedAbsent:
 				tx.ended = i
 			case unresolved:
 				tx.unresolvedReads = append(tx.unresolvedReads, read.readID)
 				tx.unresolvedReasons[read.readID] = evidence.reason
+			}
+			if tx.startConflict {
+				continue
 			}
 			for lk, l := range tx.locks {
 				if l.lastWaiting < 0 || l.lastWaiting >= i || l.waitSeenEnd != nil {
@@ -579,6 +592,11 @@ func reduceTimeline(observations []qualifiedRead, audit []auditRow, sqlPrefix st
 	for _, row := range audit {
 		key := auditKey(row)
 		if tx := tracks[key]; key.incarnation.Run != "" && tx != nil && tx.xactStart != nil && row.XactStart != nil && !tx.xactStart.Equal(*row.XactStart) {
+			if row.LockType == "relation" {
+				tx.startConflict = true
+				tx.observationFailures = append(tx.observationFailures, fmt.Sprintf("admitted transaction-start conflict for child %s backend %d/%d transaction %s: excluded audit relation %d/%s at %s with start %s; admitted start %s",
+					key.incarnation.Child, key.incarnation.PID, key.incarnation.BackendStartMicros, key.transaction, row.Relation, row.Mode, clockText(row.At), clockText(*row.XactStart), clockText(*tx.xactStart)))
+			}
 			continue
 		}
 		switch row.LockType {
@@ -603,6 +621,7 @@ func reduceTimeline(observations []qualifiedRead, audit []auditRow, sqlPrefix st
 		if tx != nil {
 			r.FileSent, r.XactStart = tx.fileSent, tx.xactStart
 			r.UnresolvedReads, r.UnresolvedReasons = slices.Clone(tx.unresolvedReads), maps.Clone(tx.unresolvedReasons)
+			r.ObservationFailures = slices.Clone(tx.observationFailures)
 			if tx.ended >= 0 {
 				r.End, r.EndObserved, r.EndState = polls[tx.ended].raw.End, true, resolvedAbsent
 			} else if len(polls) > 0 && polls[len(polls)-1].fixture {
@@ -697,6 +716,13 @@ func reduceTimeline(observations []qualifiedRead, audit []auditRow, sqlPrefix st
 			}
 			r.Locks = append(r.Locks, reduced)
 		}
+		if tx != nil && tx.startConflict {
+			for i := range r.Locks {
+				r.Locks[i].Unresolved = true
+				r.Locks[i].WaitSeenEnd = nil
+				r.Locks[i].DropHoldConfirmed = false
+			}
+		}
 		slices.SortStableFunc(r.Locks, func(a, b reducedLock) int {
 			return cmp.Or(cmp.Compare(a.Relation, b.Relation), strings.Compare(a.LockType, b.LockType), cmp.Compare(lockModeRank[a.Mode], lockModeRank[b.Mode]))
 		})
@@ -709,7 +735,8 @@ func nameTransactions(run string, reduced []reducedTransaction, cat catalog, aud
 	var named []observedTransaction
 	for _, r := range reduced {
 		tx := observedTransaction{Run: run, PID: r.PID, Transaction: r.Transaction, End: r.End, Committed: r.Committed,
-			Incarnation: r.Incarnation, EndObserved: r.EndObserved, EndState: r.EndState, UnresolvedReads: r.UnresolvedReads, ObservedThrough: r.ObservedThrough}
+			Incarnation: r.Incarnation, EndObserved: r.EndObserved, EndState: r.EndState, UnresolvedReads: r.UnresolvedReads, ObservedThrough: r.ObservedThrough,
+			ObservationFailures: slices.Clone(r.ObservationFailures)}
 		for _, l := range r.Locks {
 			lock := observedLock{Mode: l.Mode, Granted: l.Granted, WaitStart: l.WaitStart, WaitSeenEnd: l.WaitSeenEnd,
 				GrantAfter: l.GrantAfter, GrantBy: l.GrantBy, Hold: l.Hold, Source: l.Source, Unresolved: l.Unresolved}

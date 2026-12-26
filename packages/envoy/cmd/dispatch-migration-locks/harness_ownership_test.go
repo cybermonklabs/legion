@@ -204,6 +204,8 @@ const (
 	reasonAmbiguousTransaction
 	reasonPurposeTransition
 	reasonIncompleteLedger
+	reasonTransactionAfterReadStart
+	reasonAdmittedStartConflict
 )
 
 func (reason unresolvedReason) String() string {
@@ -224,6 +226,10 @@ func (reason unresolvedReason) String() string {
 		return "purpose transition through the post-read boundary"
 	case reasonIncompleteLedger:
 		return "incomplete ledger boundary"
+	case reasonTransactionAfterReadStart:
+		return "activity transaction starts after observation start"
+	case reasonAdmittedStartConflict:
+		return "admitted transaction-start conflict"
 	default:
 		panic("unknown ownership evidence reason")
 	}
@@ -263,6 +269,7 @@ type qualifiedRead struct {
 	rowKeys                map[int]applyingTxKey
 	activity               map[incarnationKey]backendState
 	rawTransactions        map[incarnationKey]rawTransactionState
+	startConflicts         map[applyingTxKey]stateEvidence
 }
 
 type qualifiedLockRow struct {
@@ -292,6 +299,7 @@ type rawTransactionState struct {
 	noCleared     bool
 	endedActivity bool
 	xactStart     *time.Time
+	reason        unresolvedReason
 }
 
 func stateForTransaction(read qualifiedRead, key applyingTxKey) stateEvidence {
@@ -306,7 +314,11 @@ func stateForTransaction(read qualifiedRead, key applyingTxKey) stateEvidence {
 
 func stateForAuditTransaction(read qualifiedRead, key applyingTxKey, xactStart *time.Time) stateEvidence {
 	if evidence, exists := read.transaction[key]; exists {
-		return evidence
+		raw := read.rawTransactions[key.incarnation]
+		if evidence.state != resolvedPresent || xactStart == nil || raw.xactStart == nil || xactStart.Equal(*raw.xactStart) {
+			return evidence
+		}
+		return stateEvidence{readID: read.readID, reason: reasonAdmittedStartConflict}
 	}
 	evidence := stateForTransaction(read, key)
 	if read.fixture || evidence.state == resolvedAbsent {
@@ -321,7 +333,11 @@ func stateForAuditTransaction(read qualifiedRead, key applyingTxKey, xactStart *
 	}
 	raw, exists := read.rawTransactions[key.incarnation]
 	if !exists || !raw.coherent {
-		return stateEvidence{readID: read.readID, reason: reasonIncoherentActivity}
+		reason := raw.reason
+		if reason == reasonNone {
+			reason = reasonIncoherentActivity
+		}
+		return stateEvidence{readID: read.readID, reason: reason}
 	}
 	changedStart := xactStart != nil && raw.xactStart != nil && !xactStart.Equal(*raw.xactStart)
 	if raw.empty && (raw.endedActivity || changedStart) || raw.current != "" && raw.current != key.transaction && raw.noCleared {
@@ -371,13 +387,14 @@ type ownershipCollector struct {
 	known             map[incarnationKey]bool
 	obligations       map[obligationKey]evidenceObligation
 	witnessed         map[obligationKey]bool
+	startConflicts    map[applyingTxKey]evidenceObligation
 	err               error
 	censusForTest     func(context.Context, *pgx.Conn) (identityCensus, error)
 	contentionForTest func(context.Context, *pgx.Conn, observerScope, []int32, []uint32) ([]retryContention, error)
 }
 
 func newOwnershipCollector(reader *ownershipReader, run, child string) *ownershipCollector {
-	return &ownershipCollector{reader: reader, run: run, child: child, tracked: map[applyingTxKey]map[lockKey]bool{}, starts: map[applyingTxKey]time.Time{}, identities: map[incarnationKey]transactionIdentities{}, known: map[incarnationKey]bool{}, obligations: map[obligationKey]evidenceObligation{}, witnessed: map[obligationKey]bool{}}
+	return &ownershipCollector{reader: reader, run: run, child: child, tracked: map[applyingTxKey]map[lockKey]bool{}, starts: map[applyingTxKey]time.Time{}, identities: map[incarnationKey]transactionIdentities{}, known: map[incarnationKey]bool{}, obligations: map[obligationKey]evidenceObligation{}, witnessed: map[obligationKey]bool{}, startConflicts: map[applyingTxKey]evidenceObligation{}}
 }
 
 func (collector *ownershipCollector) census(ctx context.Context, conn *pgx.Conn) (identityCensus, error) {
@@ -420,7 +437,7 @@ func (collector *ownershipCollector) begin(ctx context.Context, conn *pgx.Conn) 
 	}
 	collector.readID++
 	read := qualifiedRead{readID: collector.readID, incarnation: map[incarnationKey]stateEvidence{}, purpose: map[incarnationKey]connectionPurpose{},
-		transaction: map[applyingTxKey]stateEvidence{}, locks: map[applyingTxKey]map[lockKey]stateEvidence{}, rowKeys: map[int]applyingTxKey{}, activity: map[incarnationKey]backendState{}, rawTransactions: map[incarnationKey]rawTransactionState{}}
+		transaction: map[applyingTxKey]stateEvidence{}, locks: map[applyingTxKey]map[lockKey]stateEvidence{}, rowKeys: map[int]applyingTxKey{}, activity: map[incarnationKey]backendState{}, rawTransactions: map[incarnationKey]rawTransactionState{}, startConflicts: map[applyingTxKey]stateEvidence{}}
 	if collector.reader == nil || collector.reader.run != collector.run || collector.reader.child != collector.child {
 		return read, fmt.Errorf("ownership collector has no matching child ledger")
 	}
@@ -533,11 +550,15 @@ func (collector *ownershipCollector) reconcile(read *qualifiedRead, scope observ
 		}
 		read.incarnation[key] = evidence
 		if evidence.state != resolvedPresent {
-			collector.breakContinuity(key)
+			if !contention {
+				collector.breakContinuity(key)
+			}
 			continue
 		}
 		if purpose == purposeProbe || purpose == purposeExcluded {
-			collector.breakContinuity(key)
+			if !contention {
+				collector.breakContinuity(key)
+			}
 			continue
 		}
 		backends := activity[key.PID]
@@ -570,13 +591,39 @@ func (collector *ownershipCollector) reconcile(read *qualifiedRead, scope observ
 		if !contention && len(local.Locks) > 0 && backend.XactStart == nil {
 			ambiguous = true
 		}
-		if !contention {
-			read.rawTransactions[key] = rawTransactionState{coherent: !ambiguous, empty: len(local.Locks) == 0, current: current, noCleared: noClearedRows(txIDs),
-				endedActivity: backend.XactStart == nil || backend.State == "idle in transaction (aborted)", xactStart: backend.XactStart}
-		}
 		eligibility := collector.positiveReason(*read, key)
+		transactionReason := reasonNone
+		if !contention {
+			if backend.XactStart != nil && backend.XactStart.After(read.raw.Start) {
+				transactionReason = reasonTransactionAfterReadStart
+			}
+			txKey := applyingTxKey{incarnation: key, transaction: current}
+			if _, conflicted := collector.startConflicts[txKey]; conflicted {
+				transactionReason = reasonAdmittedStartConflict
+			} else if previous, known := collector.starts[txKey]; transactionReason == reasonNone && !ambiguous && eligibility == reasonNone &&
+				current != "" && backend.XactStart != nil && known && !previous.Equal(*backend.XactStart) {
+				coherentLocks := true
+				sampled := map[lockKey]lockRow{}
+				for i, row := range local.Locks {
+					if txIDs[i] != current {
+						continue
+					}
+					lock := lockKey{row.Relation, row.LockType, row.Mode}
+					if prior, exists := sampled[lock]; exists && !sameLockEvidence(prior, row) {
+						coherentLocks = false
+					}
+					sampled[lock] = row
+				}
+				if coherentLocks {
+					transactionReason = reasonAdmittedStartConflict
+					collector.startConflicts[txKey] = evidenceObligation{ReadIDs: []int{read.readID}, Reason: reasonAdmittedStartConflict}
+				}
+			}
+			read.rawTransactions[key] = rawTransactionState{coherent: !ambiguous && transactionReason == reasonNone, empty: len(local.Locks) == 0, current: current, noCleared: noClearedRows(txIDs),
+				endedActivity: backend.XactStart == nil || backend.State == "idle in transaction (aborted)", xactStart: backend.XactStart, reason: transactionReason}
+		}
 		var aliases map[int]transactionKey
-		if !ambiguous && eligibility == reasonNone && !contention {
+		if !ambiguous && eligibility == reasonNone && transactionReason == reasonNone && !contention {
 			previous := collector.identities[key]
 			if previous == nil {
 				previous = transactionIdentities{}
@@ -593,6 +640,8 @@ func (collector *ownershipCollector) reconcile(read *qualifiedRead, scope observ
 			txKey := applyingTxKey{incarnation: key, transaction: tx.transaction}
 			rowEvidence := stateEvidence{state: resolvedPresent, readID: read.readID, rowIndexes: []int{index}}
 			switch {
+			case transactionReason != reasonNone:
+				rowEvidence.state, rowEvidence.reason = unresolved, transactionReason
 			case ambiguous || clearedTransaction(tx.transaction):
 				rowEvidence.state, rowEvidence.reason = unresolved, reasonAmbiguousTransaction
 			case eligibility != reasonNone:
@@ -629,6 +678,9 @@ func (collector *ownershipCollector) reconcile(read *qualifiedRead, scope observ
 				if _, ok := read.rowKeys[index]; !ok || read.locks[txKey][lockKey{row.Relation, row.LockType, row.Mode}].state != resolvedPresent {
 					evidence.state = unresolved
 					evidence.reason = reasonAmbiguousTransaction
+					if transactionReason != reasonNone {
+						evidence.reason = transactionReason
+					}
 					if eligibility != reasonNone {
 						evidence.reason = eligibility
 					}
@@ -636,11 +688,7 @@ func (collector *ownershipCollector) reconcile(read *qualifiedRead, scope observ
 			}
 			read.transaction[txKey] = evidence
 			if evidence.state == resolvedPresent && !contention && backend.XactStart != nil {
-				if previous, known := collector.starts[txKey]; known && !previous.Equal(*backend.XactStart) {
-					evidence.state, evidence.reason = unresolved, reasonAmbiguousTransaction
-					read.transaction[txKey] = evidence
-					collector.breakContinuity(key)
-				} else {
+				if _, known := collector.starts[txKey]; !known {
 					collector.starts[txKey] = *backend.XactStart
 				}
 			}
@@ -653,10 +701,13 @@ func (collector *ownershipCollector) reconcile(read *qualifiedRead, scope observ
 				continue
 			}
 			state := stateEvidence{readID: read.readID, reason: reasonAmbiguousTransaction}
+			if transactionReason != reasonNone {
+				state.reason = transactionReason
+			}
 			start, knownStart := collector.starts[tracked]
 			changedStart := knownStart && backend.XactStart != nil && !backend.XactStart.Equal(start)
 			endedActivity := backend.XactStart == nil || backend.State == "idle in transaction (aborted)" || changedStart
-			if !contention && !ambiguous && (len(local.Locks) == 0 && endedActivity || current != "" && current != tracked.transaction && noClearedRows(txIDs)) {
+			if !contention && !ambiguous && transactionReason == reasonNone && (len(local.Locks) == 0 && endedActivity || current != "" && current != tracked.transaction && noClearedRows(txIDs)) {
 				state.state, state.reason = resolvedAbsent, reasonNone
 			}
 			read.transaction[tracked] = state
@@ -738,6 +789,15 @@ func (collector *ownershipCollector) reconcile(read *qualifiedRead, scope observ
 			}
 		}
 	}
+	if !contention {
+		for key, conflict := range collector.startConflicts {
+			read.startConflicts[key] = stateEvidence{readID: read.readID, reason: reasonAdmittedStartConflict}
+			if !slices.Contains(conflict.ReadIDs, read.readID) && stateForTransaction(*read, key).state == unresolved {
+				conflict.ReadIDs = append(conflict.ReadIDs, read.readID)
+				collector.startConflicts[key] = conflict
+			}
+		}
+	}
 	collector.recordObligations(*read, contention)
 	return nil
 }
@@ -815,6 +875,10 @@ func (collector *ownershipCollector) recordObligations(read qualifiedRead, conte
 
 func (collector *ownershipCollector) unresolvedObligations() []string {
 	var failures []string
+	for key, conflict := range collector.startConflicts {
+		failures = append(failures, fmt.Sprintf("admitted transaction-start conflict for child %s backend %d/%d transaction %s at reads %v",
+			key.incarnation.Child, key.incarnation.PID, key.incarnation.BackendStartMicros, key.transaction, conflict.ReadIDs))
+	}
 	for key, obligation := range collector.obligations {
 		tx := key.transaction
 		failures = append(failures, fmt.Sprintf("unresolved applying evidence for child %s backend %d/%d transaction %s lock %d/%s/%s contention=%t granted=%t at reads %v: %s",
@@ -1072,12 +1136,13 @@ func (read qualifiedRead) MarshalJSON() ([]byte, error) {
 		Evidence       stateEvidence     `json:"evidence"`
 		Activity       *backendState     `json:"activity,omitempty"`
 		RawTransaction *struct {
-			Coherent      bool       `json:"coherent"`
-			Empty         bool       `json:"empty"`
-			Current       string     `json:"current"`
-			NoCleared     bool       `json:"no_cleared"`
-			EndedActivity bool       `json:"ended_activity"`
-			XactStart     *time.Time `json:"xact_start"`
+			Coherent      bool             `json:"coherent"`
+			Empty         bool             `json:"empty"`
+			Current       string           `json:"current"`
+			NoCleared     bool             `json:"no_cleared"`
+			EndedActivity bool             `json:"ended_activity"`
+			XactStart     *time.Time       `json:"xact_start"`
+			Reason        unresolvedReason `json:"reason"`
 		} `json:"raw_transaction,omitempty"`
 	}
 	type lockEntry struct {
@@ -1087,10 +1152,11 @@ func (read qualifiedRead) MarshalJSON() ([]byte, error) {
 		Evidence stateEvidence `json:"evidence"`
 	}
 	type transactionEntry struct {
-		Incarnation incarnationKey `json:"incarnation"`
-		Transaction string         `json:"transaction"`
-		Evidence    stateEvidence  `json:"evidence"`
-		Locks       []lockEntry    `json:"locks"`
+		Incarnation   incarnationKey `json:"incarnation"`
+		Transaction   string         `json:"transaction"`
+		Evidence      stateEvidence  `json:"evidence"`
+		Locks         []lockEntry    `json:"locks"`
+		StartConflict *stateEvidence `json:"start_conflict,omitempty"`
 	}
 	backends := make([]backendEntry, 0, len(read.incarnation))
 	for _, key := range slices.SortedFunc(maps.Keys(read.incarnation), compareIncarnations) {
@@ -1100,13 +1166,14 @@ func (read qualifiedRead) MarshalJSON() ([]byte, error) {
 		}
 		if raw, exists := read.rawTransactions[key]; exists {
 			entry.RawTransaction = &struct {
-				Coherent      bool       `json:"coherent"`
-				Empty         bool       `json:"empty"`
-				Current       string     `json:"current"`
-				NoCleared     bool       `json:"no_cleared"`
-				EndedActivity bool       `json:"ended_activity"`
-				XactStart     *time.Time `json:"xact_start"`
-			}{raw.coherent, raw.empty, raw.current, raw.noCleared, raw.endedActivity, raw.xactStart}
+				Coherent      bool             `json:"coherent"`
+				Empty         bool             `json:"empty"`
+				Current       string           `json:"current"`
+				NoCleared     bool             `json:"no_cleared"`
+				EndedActivity bool             `json:"ended_activity"`
+				XactStart     *time.Time       `json:"xact_start"`
+				Reason        unresolvedReason `json:"reason"`
+			}{raw.coherent, raw.empty, raw.current, raw.noCleared, raw.endedActivity, raw.xactStart, raw.reason}
 		}
 		backends = append(backends, entry)
 	}
@@ -1119,6 +1186,9 @@ func (read qualifiedRead) MarshalJSON() ([]byte, error) {
 	transactions := make([]transactionEntry, 0, len(keys))
 	for _, key := range keys {
 		entry := transactionEntry{Incarnation: key.incarnation, Transaction: key.transaction, Evidence: read.transaction[key]}
+		if conflict, exists := read.startConflicts[key]; exists {
+			entry.StartConflict = &conflict
+		}
 		lockKeys := slices.SortedFunc(maps.Keys(read.locks[key]), func(a, b lockKey) int {
 			if a.relation < b.relation {
 				return -1

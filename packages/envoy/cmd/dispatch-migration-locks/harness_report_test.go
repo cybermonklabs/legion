@@ -173,17 +173,18 @@ type observedLock struct {
 }
 
 type observedTransaction struct {
-	Run             string
-	PID             int32
-	Transaction     string
-	End             time.Time
-	Committed       bool
-	Locks           []observedLock
-	Incarnation     incarnationKey
-	UnresolvedReads []int
-	EndObserved     bool
-	EndState        evidenceState
-	ObservedThrough time.Time
+	Run                 string
+	PID                 int32
+	Transaction         string
+	End                 time.Time
+	Committed           bool
+	Locks               []observedLock
+	Incarnation         incarnationKey
+	UnresolvedReads     []int
+	EndObserved         bool
+	EndState            evidenceState
+	ObservedThrough     time.Time
+	ObservationFailures []string
 }
 
 func (tx observedTransaction) ending() string {
@@ -231,6 +232,13 @@ type judgement struct {
 
 func judge(j judgement) report {
 	r := report{Migration: j.Migration, Evidence: slices.Clone(j.Evidence), Failures: slices.Concat(j.Failures, j.Refusals)}
+	for _, tx := range j.Transactions {
+		for _, failure := range tx.ObservationFailures {
+			if !slices.Contains(r.Failures, failure) && !slices.Contains(r.Failures, tx.Run+": "+failure) {
+				r.Failures = append(r.Failures, failure)
+			}
+		}
+	}
 	r.OneTable = j.oneTable()
 	r.EveryPageList = j.everyPageList()
 	r.ReadProbe = j.readProbe()
@@ -583,6 +591,7 @@ func (j judgement) evidence() []string {
 	}
 	for _, tx := range j.Transactions {
 		end := tx.ending()
+		lines = append(lines, tx.ObservationFailures...)
 		for _, lock := range tx.Locks {
 			if lock.Relation == "" && lock.Object == "" {
 				continue
