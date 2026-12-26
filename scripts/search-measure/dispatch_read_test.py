@@ -13,7 +13,7 @@ import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import call, patch
 
-from dispatch_read import (SEARCH_USER_AGENT, _CLI_STATUSES, DispatchRefused,
+from dispatch_read import (SEARCH_USER_AGENT, _CLI_STATUSES, DispatchRefused, _cli_code,
                            DispatchUnanswered, ReadOnlyDispatch)
 
 
@@ -273,10 +273,19 @@ class TheLocalCommandRoute(unittest.TestCase):
                      None)
         self.assertIsNotNone(codes, "the server's code list is not beside this test; it is data of "
                                     "this target, so a missing file is a fault, not a skip")
-        named = re.findall(r'both\("([A-Z_]+)", http\.Status(ServiceUnavailable|GatewayTimeout|'
-                           r'InternalServerError|BadGateway|NotImplemented)\)', codes.read_text())
+        text = codes.read_text()
+        # every form the file declares a code in, not `both` alone, or a code declared another
+        # way would be missed by exactly the check meant to find it.
+        named = re.findall(r'(?:both|renamed|v1Only|v2Only)\(\s*"([A-Z_0-9]+)"[^)]*?'
+                           r'http\.Status(ServiceUnavailable|GatewayTimeout|InternalServerError|'
+                           r'BadGateway|NotImplemented)\b', text, re.S)
+        self.assertGreater(len(named), 40,
+                           "the reader found almost no 5xx codes, so it is reading the wrong file "
+                           "or the wrong shape, and its silence would mean nothing")
         missing = sorted({name for name, _ in named} - set(_CLI_STATUSES))
         self.assertEqual(missing, [], f"codes.go names 5xx codes this client does not map: {missing}")
+        unparsed = sorted(name for name, _ in named if _cli_code(f"{name}: a refusal") != name)
+        self.assertEqual(unparsed, [], f"the code parser cannot read these names: {unparsed}")
 
     def test_anything_after_the_answer_refuses_the_read(self):
         """Two values, or a note after the answer, is not the one answer this read asked for,
@@ -300,6 +309,23 @@ class TheLocalCommandRoute(unittest.TestCase):
                                                       stderr=b"dispatch: a note of its own\n")
                 self.assertEqual(client.get(ISSUE_PATH), ISSUE)
             self.assertEqual(run.call_count, 1)
+
+    def test_only_json_whitespace_may_follow_the_answer(self):
+        """A vertical tab is not JSON whitespace, so an answer followed by one is not the one
+        answer this read asked for: str.strip would have accepted it."""
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run, patch("dispatch_read.time.sleep"):
+                run.return_value = unittest.mock.Mock(returncode=0, stdout=ISSUE_BODY + b"\x0b",
+                                                      stderr=b"")
+                with self.assertRaises(DispatchUnanswered):
+                    client.get(ISSUE_PATH, tries=2)
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(returncode=0, stdout=ISSUE_BODY + b" \t\r\n",
+                                                      stderr=b"")
+                self.assertEqual(client.get(ISSUE_PATH), ISSUE)
 
     def test_a_raw_read_keeps_every_byte_the_command_wrote(self):
         """A file version's bytes can begin with the command's own warning words, so nothing is

@@ -221,24 +221,32 @@ class ReadOnlyDispatch:
 # is still a refusal, and keeps its own words: the status is then None, and no number is read out
 # of the message, where an issue key, a row count or a year can read as one.
 _CLI_STATUSES = {
-    "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500, "AGENT_SECRETS_UNAVAILABLE": 503,
-    "ASK_STATE_INVALID": 500, "BAD_REQUEST": 400, "BROKER_UNAVAILABLE": 503, "CONFLICT": 409,
-    "DATABASE_BUSY": 503, "DATABASE_UNAVAILABLE": 503, "DEFINE_NO_MODEL": 503,
+    "ACCOUNT_LACKS_POWER": 502, "ACCOUNT_NOT_LISTED": 502, "ACCOUNT_TOKENS_OFF": 502,
+    "ACCOUNT_TOKEN_EXPIRED": 502, "ACCOUNT_TOKEN_INVALID": 502, "ACCOUNT_TOKEN_TOO_LONG_LIVED":
+    502, "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500, "AGENT_SECRETS_REFUSAL_UNDECLARED": 502,
+    "AGENT_SECRETS_UNAVAILABLE": 503, "ASK_STATE_INVALID": 500, "BAD_REQUEST": 400,
+    "BROKER_UNAVAILABLE": 503, "CHECK_RUN_UNREADABLE": 503, "CONFLICT": 409, "DATABASE_BUSY":
+    503, "DATABASE_UNAVAILABLE": 503, "DEFINE_NO_MODEL": 503, "DOC_SCHEMA": 500,
     "DOC_SERVICE_UNAVAILABLE": 503, "ENVOY_REFILLING": 503, "ENVOY_UNAVAILABLE": 503,
-    "ENVOY_UNSUBSCRIBE_FAILED": 502, "FILE_MISSING": 500, "FILE_STORE_UNAVAILABLE": 502,
-    "FORBIDDEN": 403, "GITHUB_APP_UNCONFIGURED": 503, "GITHUB_UNREADABLE": 502, "GONE": 410,
-    "IDENTITY_ERROR": 500, "INTERNAL": 500, "ISSUE_CHECKS_CHANGED": 503,
-    "ISSUE_CHECKS_UNREADABLE": 503, "METHOD_NOT_ALLOWED": 405, "NOT_FOUND": 404, "NO_IDENTITY":
-    401, "OIDC_ISSUER_UNAVAILABLE": 503, "PAYLOAD_TOO_LARGE": 413, "POD_VIEW_UNAVAILABLE": 503,
-    "PROOF_STORE_UNAVAILABLE": 503, "RATE_LIMITED": 429, "REFERENCES_TIMEOUT": 503,
+    "ENVOY_UNSUBSCRIBE_FAILED": 502, "FILES_UNREADABLE": 503, "FILE_MISSING": 500,
+    "FILE_STORE_UNAVAILABLE": 503, "FORBIDDEN": 403, "GITHUB_APP_UNCONFIGURED": 503,
+    "GITHUB_UNREADABLE": 502, "GONE": 410, "IDENTITY_ERROR": 500, "INTERNAL": 500,
+    "ISSUER_UNAVAILABLE": 503, "ISSUE_CHECKS_CHANGED": 503, "ISSUE_CHECKS_UNREADABLE": 503,
+    "MEMBER_KIND_UNCHECKABLE": 503, "METHOD_NOT_ALLOWED": 405, "NOT_FOUND": 404, "NO_IDENTITY":
+    401, "OIDC_ISSUER_UNAVAILABLE": 503, "OUTAGE_NOT_READY": 503, "PAYLOAD_TOO_LARGE": 413,
+    "POD_VIEW_UNAVAILABLE": 503, "PROJECT_ACCESS_UNAVAILABLE": 503, "PROOF_STORE_UNAVAILABLE":
+    503, "RATE_LIMITED": 503, "REFERENCES_TIMEOUT": 503, "REQUEST_ENDED": 503,
     "REQUEST_TIMEOUT": 503, "REWRITE_NO_MODEL": 503, "SEARCH_BUSY": 503,
     "SEARCH_COVERAGE_FOLD_BEHIND": 503, "SEARCH_COVERAGE_NOT_FILLED": 503,
     "SEARCH_COVERAGE_TIMEOUT": 503, "SEARCH_ITEMS_NOT_FILLED": 503, "SEARCH_TIMEOUT": 503,
-    "SHUTTING_DOWN": 503, "SIGNIN_UNAVAILABLE": 503, "SLOW_WRITE_CUT_OFF": 503,
-    "STREAM_UNAVAILABLE": 503, "TEST_HOOK_FAILED": 500, "TIMEOUT": 504, "SERVICE_UNAVAILABLE": 503, "TOO_MANY": 429, "UNAVAILABLE": 503,
-    "TOO_MANY_REQUESTS": 429, "TRANSACTION_OUTCOME_UNKNOWN": 503, "TRANSACTION_TIMEOUT": 503,
-    "UNAUTHORIZED": 401, "UNPROCESSABLE": 422, "UNPROCESSABLE_ENTITY": 422,
-}# dispatch_read_test reads packages/envoy/internal/dispatch/api/apicode/codes.go and requires
+    "SERVICE_UNAVAILABLE": 503, "SHUTTING_DOWN": 503, "SIGNIN_UNAVAILABLE": 503,
+    "SLOW_WRITE_CUT_OFF": 503, "SOURCE_MAPS_BUSY": 503, "STREAM_UNAVAILABLE": 503,
+    "TEST_HOOK_FAILED": 500, "TIMEOUT": 504, "TOO_MANY": 429, "TOO_MANY_REQUESTS": 429,
+    "TRANSACTION_OUTCOME_UNKNOWN": 503, "TRANSACTION_TIMEOUT": 503, "UNAUTHORIZED": 401,
+    "UNAVAILABLE": 503, "UNPROCESSABLE": 422, "UNPROCESSABLE_ENTITY": 422,
+    "WORKFLOW_UNREADABLE": 503,
+}
+# dispatch_read_test reads packages/envoy/internal/dispatch/api/apicode/codes.go and requires
 # every code the server answers with a 5xx to be above, so a code the server adds cannot quietly
 # become a refusal this client never tries again.
 
@@ -260,7 +268,7 @@ def _cli_warnings(stream):
 
 def _cli_code(text):
     """The code word a `dispatch api` refusal begins with, else None."""
-    found = re.match(r"\s*([A-Z][A-Z0-9_]{2,30})\s*:", text)
+    found = re.match(r"\s*([A-Z][A-Z0-9_]{2,47})\s*:", text)
     return found[1] if found else None
 
 
@@ -284,8 +292,11 @@ def _one_json(answer):
     text = answer.read()
     if isinstance(text, bytes):
         text = text.decode("utf-8")
-    value, after = json.JSONDecoder().raw_decode(text.lstrip())
-    rest = text.lstrip()[after:].strip()
+    # JSON's own whitespace, which is narrower than str.strip's: a vertical tab after the answer
+    # is not whitespace, and an answer followed by one is not the one answer this read asked for.
+    body = text.lstrip(" \t\n\r")
+    value, after = json.JSONDecoder().raw_decode(body)
+    rest = body[after:].strip(" \t\n\r")
     if rest:
         raise ValueError(f"the answer is followed by {len(rest)} more characters")
     return value

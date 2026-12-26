@@ -724,7 +724,10 @@ export async function runDispatchCli(
       text,
       pictures,
       machineReadable ? [] : kept,
-      (host === "claude" || host === "codex") && !wholeJson
+      // A machine-readable answer is never cut: a reader of `dispatch api` takes its standard
+      // output as one JSON value, and a cut body with a notice after it is neither the answer
+      // nor an error. Only a person's view is bounded.
+      (host === "claude" || host === "codex") && !machineReadable
         ? CLAUDE_OUTPUT_MAX
         : Number.POSITIVE_INFINITY,
       writeFull

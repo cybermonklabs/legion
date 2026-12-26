@@ -703,8 +703,10 @@ describe("each kind of answer", () => {
 
     const whoami = await dispatch(["api", "--path", "/api/v1/whoami"], env, "", cwd);
     expect(whoami.code, whoami.stdout).toBe(0);
-    expect(whoami.stdout).toBe(`${picture.stderr}${JSON.stringify(WHOAMI, null, 2)}\n`);
-    expect(whoami.stderr).toBe("");
+    // `api` writes one machine-readable answer, so the warning goes to standard error and
+    // standard output holds the answer alone.
+    expect(whoami.stdout).toBe(`${JSON.stringify(WHOAMI, null, 2)}\n`);
+    expect(whoami.stderr).toBe(picture.stderr);
   });
 });
 
