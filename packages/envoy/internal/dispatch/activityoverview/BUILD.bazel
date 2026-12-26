@@ -4,6 +4,7 @@ go_library(
     name = "activityoverview",
     srcs = [
         "claims.go",
+        "finished.go",
         "merges.go",
         "notmerged.go",
         "overview.go",

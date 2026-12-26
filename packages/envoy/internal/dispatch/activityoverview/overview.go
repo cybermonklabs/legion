@@ -228,6 +228,9 @@ type Reader struct {
 	// Moves answers the Should move card; nil leaves it unknown with the reason that its rule is
 	// not built here.
 	Moves ShouldMoveSource
+	// Completions answers what reached done in the period, from the status-change evidence; nil
+	// leaves the Done card's finished half unknown with that reason, never an answered zero.
+	Completions CompletionReader
 	// Hours answers each tree's agent time; nil where none is configured.
 	Hours HoursReader
 }
@@ -249,6 +252,12 @@ type OpenReader interface {
 // and the reason it shows no count, which is never a zero.
 type ShouldMoveSource interface {
 	ShouldMove(ctx context.Context, selection Selection) (card *ShouldMove, gap, unknown string, err error)
+}
+
+// CompletionReader answers what reached done between the checkpoint and the cut, and the rows
+// the Done list shows.
+type CompletionReader interface {
+	InPeriod(ctx context.Context, selection Selection) (int, []DoneIssue, error)
 }
 
 // DeployReader answers how far each merge has reached the running builds.
@@ -275,6 +284,10 @@ const (
 	// unclaimed issues of resolved priority 0 or 1, not done or closed, waiting on no open
 	// prerequisite, that nothing has moved since the checkpoint; these rows carry an issue's
 	// state and whether it waits on another issue, and none of the other three conditions.
+	// completionsAbsent says why the Done card shows nothing where no source of the completion
+	// evidence is configured: the figure is unknown, which an answered empty list is not.
+	completionsAbsent = "no source in Dispatch yet: what reached done in the period is read from the " +
+		"status-change events, and no reader of them is configured here"
 	shouldMoveAbsent = "not built in this branch: the card counts the unclaimed issues of resolved priority 0 " +
 		"or 1 that nothing has moved since the checkpoint, and the Overview's derived rows carry neither an " +
 		"issue's resolved priority, nor its live claims, nor when it last changed"
@@ -310,6 +323,23 @@ func (r *Reader) assemble(ctx context.Context, selection Selection, pass Source,
 	r.readPulls(ctx, selection, pass, &answer)
 	r.readHours(ctx, selection, &answer)
 	return answer
+}
+
+// readFinished fills the Done card's finished half and the Done list from the completion
+// evidence, or leaves both unknown with the reason.
+func (r *Reader) readFinished(ctx context.Context, selection Selection, pass Source, answer *Overview) {
+	if r.Completions == nil {
+		answer.Claims.Finished = figure("Dispatch issue events", selection.To, nil, completionsAbsent, nil)
+		return
+	}
+	finished, rows, err := r.Completions.InPeriod(ctx, selection)
+	if err != nil {
+		answer.Claims.Finished = figure("Dispatch issue events", selection.To, nil, err.Error(), nil)
+		return
+	}
+	answer.Claims.Finished = figure("Dispatch issue events", selection.To, []Source{pass}, "", nil)
+	answer.Done = &Done{Finished: finished}
+	answer.DoneByIssue = &rows
 }
 
 // readPulls fills the pull request figures, or leaves each unknown with the reason it is.

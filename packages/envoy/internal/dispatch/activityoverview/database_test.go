@@ -294,3 +294,69 @@ func TestOneOpenPullLinkedToTwoIssuesIsCountedOnce(t *testing.T) {
 		}
 	}
 }
+
+// moved writes the status-change evidence Dispatch keeps: an issue.updated event whose changed
+// names the status, carrying the status it moved to.
+func (s seeded) moved(t *testing.T, issue, status string, at time.Time, seq int) {
+	t.Helper()
+	if _, err := s.database.Pool.Exec(context.Background(),
+		`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		 values ($1, $2, 'issue.updated', '{"kind":"user","id":"seed"}'::jsonb,
+		         jsonb_build_object('changed', '["status"]'::jsonb, 'status', $3::text), false, $4)`,
+		issue, seq, status, at); err != nil {
+		t.Fatalf("seed the status change of %s to %s: %v", issue, status, err)
+	}
+}
+
+// TestFinishedReadsTheCompletionEvidenceNotTheDoneCount is finding 5, executed. The card counts
+// what reached done between the checkpoint and the cut, from the status-change events, not every
+// issue that is done now.
+func TestFinishedReadsTheCompletionEvidenceNotTheDoneCount(t *testing.T) {
+	seed := openSeeded(t)
+	ctx := context.Background()
+	project := seed.project(t, "FIN")
+	now := time.Now().UTC()
+	checkpoint := now.Add(-2 * time.Hour)
+	// One finished inside the period, one finished long before it, one still open.
+	inPeriod := seed.issue(t, project, "FIN-1", "done")
+	earlier := seed.issue(t, project, "FIN-2", "done")
+	seed.issue(t, project, "FIN-3", "open")
+	seed.moved(t, inPeriod, "done", now.Add(-time.Hour), 1)
+	seed.moved(t, earlier, "done", now.Add(-72*time.Hour), 1)
+	if _, err := seed.tables.fill(ctx, now); err != nil {
+		t.Fatalf("fill: %v", err)
+	}
+	reader := &Finished{Tables: seed.tables}
+	selection := Selection{Project: project, Checkpoint: checkpoint, To: now.Add(time.Minute),
+		Reads: Access{All: true}}
+	count, rows, err := reader.InPeriod(ctx, selection)
+	if err != nil {
+		t.Fatalf("read the completions: %v", err)
+	}
+	if count != 1 || len(rows) != 1 {
+		t.Fatalf("finished = %d over %d rows, want the one issue that reached done in the period: the other was done long before it",
+			count, len(rows))
+	}
+	if rows[0].Key != inPeriod {
+		t.Errorf("the Done list names %q, want %q", rows[0].Key, inPeriod)
+	}
+	// The control: counting the issues that are done now answers two, which is the figure this
+	// read replaces, so the test is not passing because the seed holds one done issue.
+	counts, err := seed.tables.Counts(ctx, selection)
+	if err != nil {
+		t.Fatalf("counts: %v", err)
+	}
+	if counts.Done != 2 {
+		t.Fatalf("issues done now = %d, want the two: the period read must differ from the count", counts.Done)
+	}
+	// A caller who does not read the project receives none of its completions.
+	hidden := selection
+	hidden.Reads = Access{Sees: []string{"OTHER"}}
+	count, rows, err = reader.InPeriod(ctx, hidden)
+	if err != nil {
+		t.Fatalf("read the completions for a caller who does not see the project: %v", err)
+	}
+	if count != 0 || len(rows) != 0 {
+		t.Errorf("finished = %d over %d rows for a caller who does not read the project, want none", count, len(rows))
+	}
+}
