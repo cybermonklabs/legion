@@ -460,10 +460,41 @@ func copyFixture() (Request, Record) {
 	return req, holding
 }
 
+type listedTrust struct {
+	writers []string
+}
+
+func (l *listedTrust) Trusted(writer string) bool { return slices.Contains(l.writers, writer) }
+
+var trustShapes = []struct {
+	name string
+	of   func(Request) Request
+}{
+	{"a list of writers", func(req Request) Request { return req }},
+	{"a pointer to a list of writers", func(req Request) Request {
+		writers := req.Trust.(TrustedWriters)
+		req.Trust = &writers
+		return req
+	}},
+	{"a trust of the caller's own", func(req Request) Request {
+		req.Trust = &listedTrust{writers: slices.Clone(req.Trust.(TrustedWriters))}
+		return req
+	}},
+}
+
 func TestEveryCallerValueIsCopied(t *testing.T) {
 	t.Parallel()
+	for _, shape := range trustShapes {
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			everyCallerValueIsCopied(t, shape.of)
+		})
+	}
+}
+
+func everyCallerValueIsCopied(t *testing.T, shape func(Request) Request) {
 	fixture, holding := copyFixture()
-	want := Decide(fixture)
+	want := Decide(shape(fixture))
 	if !want.Reuse || want.Record == nil || want.Record.ID != holding.ID {
 		t.Fatalf("the fixture decides %s, want it to reuse the holding record %s", decisionText(want), holding.ID)
 	}
@@ -480,7 +511,7 @@ func TestEveryCallerValueIsCopied(t *testing.T) {
 		}
 		t.Run(field.Name, func(t *testing.T) {
 			t.Parallel()
-			early, _ := copyFixture()
+			early := shape(firstReturn(copyFixture()))
 			walk := changeBehind(heldField(&early, i), field.Name)
 			if len(walk.blocked) > 0 {
 				t.Fatalf("the walk cannot change %v, so this subtest cannot show that the decision copies %s", walk.blocked, field.Name)
@@ -494,7 +525,7 @@ func TestEveryCallerValueIsCopied(t *testing.T) {
 			if blind := Decide(early); reflect.DeepEqual(blind, want) {
 				t.Fatalf("%s changed before the decision still decides %s, so a decision that read the caller's value could not fail this subtest", field.Name, decisionText(blind))
 			}
-			req, _ := copyFixture()
+			req := shape(firstReturn(copyFixture()))
 			midway := &mutatingAnswers{from: req.Answers, target: heldField(&req, i)}
 			req.Answers = midway
 			got := Decide(req)
@@ -507,6 +538,8 @@ func TestEveryCallerValueIsCopied(t *testing.T) {
 		})
 	}
 }
+
+func firstReturn(req Request, _ Record) Request { return req }
 
 type mutatingAnswers struct {
 	from    Answers

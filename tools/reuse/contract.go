@@ -19,9 +19,10 @@ import (
 //
 // Invalidate withdraws every record that holds at the given answers and existed when it started,
 // and any later one it happens to see while re-reading; a record added after it began may survive,
-// and the caller invalidates again to withdraw that one. It stops at a cancelled context, returning
-// what it had withdrawn, and re-reads a bounded number of times, so a writer that keeps adding
-// records cannot hold it for ever.
+// and the caller invalidates again to withdraw that one. It stops at a cancelled context between
+// records, returning what it had withdrawn, and may still ask the questions of the record in hand,
+// each at most once for the whole operation. It re-reads a bounded number of times, so a writer
+// that keeps adding records cannot hold it for ever.
 type Store interface {
 	Records(ctx context.Context, unit Unit) (RecordSet, error)
 	Add(ctx context.Context, rec Record) error

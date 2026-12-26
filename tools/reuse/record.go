@@ -6,11 +6,12 @@
 // cycle; the decision itself is the rule the Lean proof in tools/reuse/proof models.
 //
 // What this package holds itself to: a decision copies the values a caller hands it — the unit,
-// the records, the invalidation list and the trusted writers — into a snapshot before it asks its
-// first question, and reads the caller's values no more. It does not copy the answers: it asks
-// each question when it first needs the answer, not before, and remembers that answer for the rest
-// of the operation, so no question is asked twice. An Answers that edits the values it was given,
-// or the records a lookup returned, changes nothing the operation has judged.
+// the records, the invalidation list, and whether each record's writer is trusted — into a
+// snapshot before it asks its first question, and reads the caller's values no more. It does not
+// copy the answers: it asks each question when it first needs the answer, not before, and
+// remembers that answer for the rest of the operation, so no question is asked twice. An Answers
+// or a Trust that edits the values it was given, or the records a lookup returned, changes
+// nothing the operation has judged.
 //
 // What a caller holds itself to: a record marked Complete describes a run that has ended, with its
 // final result and every read it made. Nothing here can see a producer, so nothing here can check

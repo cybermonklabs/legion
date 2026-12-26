@@ -110,11 +110,12 @@ type Decision struct {
 // identity, runs the unit and examines no record.
 //
 // Decide copies the request into a snapshot before it asks its first question — the unit, the
-// records, the invalidation list and the trusted writers — and reads the caller's request no more.
-// It does not copy the answers: it asks each question when it first needs the answer, not before,
-// and remembers that answer for the rest of the decision, and it asks each writer's trust at most
-// once. An Answers or a Trust that edits any of those values midway therefore changes nothing it
-// has judged, and the unit a decision reports is the unit of the record it reused.
+// records, the invalidation list, and whether each record's writer is trusted — and reads the
+// caller's request no more. It asks the trust of a writer once, before its first question, and
+// never asks one writer twice. It does not copy the answers: it asks each question when it first
+// needs the answer, not before, and remembers that answer for the rest of the decision. An
+// Answers or a Trust that edits any of those values midway therefore changes nothing it has
+// judged, and the unit a decision reports is the unit of the record it reused.
 func Decide(req Request) Decision {
 	snap := snapshotOf(req)
 	decision := Decision{Unit: snap.unit}
@@ -145,44 +146,32 @@ type snapshot struct {
 	records    []Record
 	unreadable bool
 	answers    Answers
-	trust      Trust
+	trusted    map[string]bool
 	invalid    Invalidations
 	freshness  Freshness
 }
 
 func snapshotOf(req Request) snapshot {
+	records := clonedRecords(req.Records.Records())
 	return snapshot{
 		unit:       req.Unit.clone(),
-		records:    clonedRecords(req.Records.Records()),
+		records:    records,
 		unreadable: len(req.Records.Unreadable()) > 0,
 		answers:    &askedOnce{from: req.Answers},
-		trust:      &trustedOnce{from: clonedTrust(req.Trust)},
+		trusted:    trustedWriters(req.Trust, records),
 		invalid:    maps.Clone(req.Invalid),
 		freshness:  req.Freshness,
 	}
 }
 
-func clonedTrust(trust Trust) Trust {
-	if writers, ok := trust.(TrustedWriters); ok {
-		return slices.Clone(writers)
+func trustedWriters(trust Trust, records []Record) map[string]bool {
+	trusted := make(map[string]bool, len(records))
+	for _, rec := range records {
+		if _, asked := trusted[rec.Writer]; asked {
+			continue
+		}
+		trusted[rec.Writer] = trust != nil && trust.Trusted(rec.Writer)
 	}
-	return trust
-}
-
-type trustedOnce struct {
-	from  Trust
-	asked map[string]bool
-}
-
-func (t *trustedOnce) Trusted(writer string) bool {
-	if trusted, ok := t.asked[writer]; ok {
-		return trusted
-	}
-	trusted := t.from != nil && t.from.Trusted(writer)
-	if t.asked == nil {
-		t.asked = map[string]bool{}
-	}
-	t.asked[writer] = trusted
 	return trusted
 }
 
@@ -225,7 +214,7 @@ func judge(rec Record, snap snapshot) RecordVerdict {
 		verdict.Reason = ReasonIncomplete
 	case needsAFullRun(rec) && !snap.freshness.inside():
 		verdict.Reason = ReasonNoFullRun
-	case !snap.trust.Trusted(rec.Writer):
+	case !snap.trusted[rec.Writer]:
 		verdict.Reason = ReasonUntrusted
 	case snap.invalid.Has(rec.ID):
 		verdict.Reason = ReasonInvalidated
