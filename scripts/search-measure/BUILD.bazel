@@ -8,6 +8,9 @@ _UNITTEST_INPUTS = glob(
 ) + [
     "//packages/envoy/scripts:reads_scripts_search_measure",
     "//scripts/e2e/lib:reads_scripts_search_measure",
+    # dispatch_read_test reads the server's own code list, so that a 5xx code the server adds
+    # cannot quietly become a refusal the client never tries again.
+    "//packages/envoy/internal/dispatch/api/apicode:codes.go",
 ]
 
 test_suite(

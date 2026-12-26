@@ -3,15 +3,18 @@ bearer to a stand-in Dispatch on loopback, each stand-in recording what it was s
 
 import json
 import os
+import re
 import socketserver
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import call, patch
 
-from dispatch_read import SEARCH_USER_AGENT, DispatchRefused, DispatchUnanswered, ReadOnlyDispatch
+from dispatch_read import (SEARCH_USER_AGENT, _CLI_STATUSES, DispatchRefused, _cli_code,
+                           DispatchUnanswered, ReadOnlyDispatch)
 
 
 DISPATCH_URL = "https://dispatch.example.invalid"
@@ -244,6 +247,121 @@ class TheLocalCommandRoute(unittest.TestCase):
                     client.get(ISSUE_PATH, tries=1)
             self.assertEqual(refused.exception.status, 404)
 
+    def test_a_coverage_failure_is_tried_again_and_then_answers(self):
+        """The launcher reads /api/v1/search/coverage, whose three waiting codes are 503s: a
+        read that meets one and then succeeds must come back with the answer, not a refusal."""
+        for code in (b"SEARCH_COVERAGE_TIMEOUT", b"SEARCH_COVERAGE_NOT_FILLED",
+                     b"SEARCH_COVERAGE_FOLD_BEHIND"):
+            with self.subTest(code=code), self.environment():
+                client = ReadOnlyDispatch()
+                with patch("dispatch_read.subprocess.run") as run, patch("dispatch_read.time.sleep"):
+                    run.side_effect = [
+                        unittest.mock.Mock(returncode=1, stdout=code + b": still filling", stderr=b""),
+                        unittest.mock.Mock(returncode=0, stdout=ISSUE_BODY, stderr=b""),
+                    ]
+                    self.assertEqual(client.get(ISSUE_PATH, tries=3), ISSUE)
+                self.assertEqual(run.call_count, 2)
+
+    def test_the_map_agrees_with_every_status_the_server_declares(self):
+        """The server's own file decides, and the status must match, not only the name: a code
+        mapped to the wrong status retries a refusal or refuses a failure. A code the server
+        answers with more than one status must be absent, since its word cannot say which came.
+        """
+        here = Path(__file__).resolve()
+        codes = next((root / "packages/envoy/internal/dispatch/api/apicode/codes.go"
+                      for root in here.parents
+                      if (root / "packages/envoy/internal/dispatch/api/apicode/codes.go").exists()),
+                     None)
+        self.assertIsNotNone(codes, "the server's code list is not beside this test; it is data of "
+                                    "this target, so a missing file is a fault, not a skip")
+        statuses = {"ServiceUnavailable": 503, "GatewayTimeout": 504, "InternalServerError": 500,
+                    "BadGateway": 502, "NotImplemented": 501, "Conflict": 409, "BadRequest": 400,
+                    "RequestEntityTooLarge": 413}
+        pairs = re.findall(r'(?:both|renamed|v1Only|v2Only)\(\s*"([A-Z_0-9]+)"[^)]*?'
+                           r'http\.Status(\w+)', codes.read_text(), re.S)
+        self.assertGreater(len(pairs), 40, "the reader found almost no declarations, so it is "
+                                           "reading the wrong file or shape and its silence would "
+                                           "mean nothing")
+        declared = {}
+        for name, where in pairs:
+            declared.setdefault(name, set()).add(where)
+        wrong, absent, claimed = [], [], []
+        for name, found in declared.items():
+            one = next(iter(found)) if len(found) == 1 else None
+            if len(found) > 1:
+                if name in _CLI_STATUSES:
+                    claimed.append(name)
+                continue
+            if one not in statuses or statuses[one] < 500:
+                continue
+            if name not in _CLI_STATUSES:
+                absent.append(name)
+            elif _CLI_STATUSES[name] != statuses[one]:
+                wrong.append(f"{name} is {_CLI_STATUSES[name]} here and {statuses[one]} there")
+            if _cli_code(f"{name}: a refusal") != name:
+                self.fail(f"the code parser cannot read {name}")
+        self.assertEqual(sorted(absent), [], f"5xx codes this client does not map: {sorted(absent)}")
+        self.assertEqual(sorted(wrong), [], f"codes mapped to the wrong status: {sorted(wrong)}")
+        self.assertEqual(sorted(claimed), [],
+                         "codes the server answers with more than one status must claim none here, "
+                         f"or a refusal is retried under a status it may not have: {sorted(claimed)}")
+
+    def test_a_code_with_more_than_one_status_refuses_once_with_its_words(self):
+        """DOC_SCHEMA is 409 on an artifact's text and 500 elsewhere, so it is refused once and
+        kept whole, never retried as a server failure."""
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(
+                    returncode=1, stdout=b"DOC_SCHEMA: the document does not fit its schema",
+                    stderr=b"")
+                with self.assertRaises(DispatchRefused) as refused:
+                    client.get("/api/v1/artifacts/a/text", tries=3)
+            self.assertEqual(run.call_count, 1)
+            self.assertIsNone(refused.exception.status)
+            self.assertIn("does not fit its schema", refused.exception.body)
+
+
+    def test_anything_after_the_answer_refuses_the_read(self):
+        """Two values, or a note after the answer, is not the one answer this read asked for,
+        so it is refused rather than read as that answer. The command keeps its notes on
+        standard error, so a clean answer has nothing after it."""
+        for tail in (b"\ndispatch: could not write the session ledger\n", b'\n{"key": "ACME-2"}',
+                     b"\n<<truncated>>"):
+            with self.subTest(tail=tail), self.environment():
+                client = ReadOnlyDispatch()
+                with patch("dispatch_read.subprocess.run") as run, patch("dispatch_read.time.sleep"):
+                    run.return_value = unittest.mock.Mock(returncode=0, stdout=ISSUE_BODY + tail,
+                                                          stderr=b"")
+                    with self.assertRaises(DispatchUnanswered):
+                        client.get(ISSUE_PATH, tries=2)
+
+    def test_the_one_answer_is_read_when_nothing_follows_it(self):
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(returncode=0, stdout=ISSUE_BODY + b"\n",
+                                                      stderr=b"dispatch: a note of its own\n")
+                self.assertEqual(client.get(ISSUE_PATH), ISSUE)
+            self.assertEqual(run.call_count, 1)
+
+    def test_only_json_whitespace_may_follow_the_answer(self):
+        """A vertical tab is not JSON whitespace, so an answer followed by one is not the one
+        answer this read asked for: str.strip would have accepted it."""
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run, patch("dispatch_read.time.sleep"):
+                run.return_value = unittest.mock.Mock(returncode=0, stdout=ISSUE_BODY + b"\x0b",
+                                                      stderr=b"")
+                with self.assertRaises(DispatchUnanswered):
+                    client.get(ISSUE_PATH, tries=2)
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(returncode=0, stdout=ISSUE_BODY + b" \t\r\n",
+                                                      stderr=b"")
+                self.assertEqual(client.get(ISSUE_PATH), ISSUE)
+
     def test_a_raw_read_keeps_every_byte_the_command_wrote(self):
         """A file version's bytes can begin with the command's own warning words, so nothing is
         taken off a raw answer: the command writes its warnings to standard error for these."""
@@ -357,7 +475,7 @@ class TheLocalCommandRoute(unittest.TestCase):
             client = ReadOnlyDispatch()
             with patch("dispatch_read.subprocess.run") as run:
                 run.return_value = unittest.mock.Mock(
-                    returncode=1, stdout=b"UNAVAILABLE: service unavailable", stderr=b"")
+                    returncode=1, stdout=b"DATABASE_UNAVAILABLE: the database is away", stderr=b"")
                 with self.assertRaises(DispatchUnanswered) as unanswered:
                     client.get(ISSUE_PATH, tries=2)
             self.assertEqual(run.call_count, 2)

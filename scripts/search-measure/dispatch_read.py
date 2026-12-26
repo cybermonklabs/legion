@@ -121,7 +121,9 @@ class ReadOnlyDispatch:
         self.opener = urllib.request.build_opener(_SameOriginRedirect())
 
     def get(self, path, tries=5):
-        return self._get(path, tries, json.load)
+        # The hosted command can write a diagnostic of its own after the answer and still exit 0,
+        # so the first JSON value is taken and whatever follows it is left alone.
+        return self._get(path, tries, _one_json)
 
     def get_bytes(self, path, tries=5):
         # A file version's bytes are the answer itself, so nothing is stripped from them.
@@ -219,14 +221,36 @@ class ReadOnlyDispatch:
 # is still a refusal, and keeps its own words: the status is then None, and no number is read out
 # of the message, where an issue key, a row count or a year can read as one.
 _CLI_STATUSES = {
-    "BAD_REQUEST": 400, "UNAUTHORIZED": 401, "NO_IDENTITY": 401, "FORBIDDEN": 403,
-    "NOT_FOUND": 404, "METHOD_NOT_ALLOWED": 405, "CONFLICT": 409, "GONE": 410,
-    "PAYLOAD_TOO_LARGE": 413, "UNPROCESSABLE": 422, "UNPROCESSABLE_ENTITY": 422,
-    "RATE_LIMITED": 429, "TOO_MANY": 429, "TOO_MANY_REQUESTS": 429, "INTERNAL": 500,
-    "INTERNAL_ERROR": 500, "NOT_IMPLEMENTED": 501, "BAD_GATEWAY": 502, "UNAVAILABLE": 503,
-    "SERVICE_UNAVAILABLE": 503, "SEARCH_BUSY": 503, "DATABASE_BUSY": 503,
-    "REQUEST_TIMEOUT": 503, "TIMEOUT": 504, "GATEWAY_TIMEOUT": 504,
-}
+    "ACCOUNT_LACKS_POWER": 502, "ACCOUNT_NOT_LISTED": 502, "ACCOUNT_TOKENS_OFF": 502,
+    "ACCOUNT_TOKEN_EXPIRED": 502, "ACCOUNT_TOKEN_INVALID": 502, "ACCOUNT_TOKEN_TOO_LONG_LIVED":
+    502, "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500, "AGENT_SECRETS_REFUSAL_UNDECLARED": 502,
+    "AGENT_SECRETS_UNAVAILABLE": 503, "ASK_STATE_INVALID": 500, "BAD_REQUEST": 400,
+    "BROKER_UNAVAILABLE": 503, "CHECK_RUN_UNREADABLE": 503, "CONFLICT": 409, "DATABASE_BUSY":
+    503, "DATABASE_UNAVAILABLE": 503, "DEFINE_NO_MODEL": 503, "DOC_SERVICE_UNAVAILABLE": 503,
+    "ENVOY_REFILLING": 503, "ENVOY_UNAVAILABLE": 503, "ENVOY_UNSUBSCRIBE_FAILED": 502,
+    "FILES_UNREADABLE": 503, "FILE_MISSING": 500, "FORBIDDEN": 403, "GITHUB_APP_UNCONFIGURED":
+    503, "GITHUB_UNREADABLE": 502, "GONE": 410, "IDENTITY_ERROR": 500, "INTERNAL": 500,
+    "ISSUER_UNAVAILABLE": 503, "ISSUE_CHECKS_CHANGED": 503, "ISSUE_CHECKS_UNREADABLE": 503,
+    "MEMBER_KIND_UNCHECKABLE": 503, "METHOD_NOT_ALLOWED": 405, "NOT_FOUND": 404, "NO_IDENTITY":
+    401, "OIDC_ISSUER_UNAVAILABLE": 503, "OUTAGE_NOT_READY": 503, "PAYLOAD_TOO_LARGE": 413,
+    "POD_VIEW_UNAVAILABLE": 503, "PROJECT_ACCESS_UNAVAILABLE": 503, "PROOF_STORE_UNAVAILABLE":
+    503, "RATE_LIMITED": 503, "REFERENCES_TIMEOUT": 503, "REQUEST_ENDED": 503,
+    "REQUEST_TIMEOUT": 503, "REWRITE_NO_MODEL": 503, "SEARCH_BUSY": 503,
+    "SEARCH_COVERAGE_FOLD_BEHIND": 503, "SEARCH_COVERAGE_NOT_FILLED": 503,
+    "SEARCH_COVERAGE_TIMEOUT": 503, "SEARCH_ITEMS_NOT_FILLED": 503, "SEARCH_TIMEOUT": 503,
+    "SERVICE_UNAVAILABLE": 503, "SHUTTING_DOWN": 503, "SIGNIN_UNAVAILABLE": 503,
+    "SLOW_WRITE_CUT_OFF": 503, "SOURCE_MAPS_BUSY": 503, "STREAM_UNAVAILABLE": 503,
+    "TEST_HOOK_FAILED": 500, "TIMEOUT": 504, "TOO_MANY": 429, "TOO_MANY_REQUESTS": 429,
+    "TRANSACTION_OUTCOME_UNKNOWN": 503, "TRANSACTION_TIMEOUT": 503, "UNAUTHORIZED": 401,
+    "UNAVAILABLE": 503, "UNPROCESSABLE": 422, "UNPROCESSABLE_ENTITY": 422,
+    "WORKFLOW_UNREADABLE": 503,
+}# A code the server answers with ONE status is above, with that status. A code it answers with
+# more than one, DOC_SCHEMA among them (409 on an artifact's text, 500 elsewhere), is deliberately
+# absent: the word alone cannot say which answer came, so such a read is refused once with its own
+# words rather than retried under a status it may not have.
+# dispatch_read_test reads packages/envoy/internal/dispatch/api/apicode/codes.go and requires
+# every code the server answers with a 5xx to be above, so a code the server adds cannot quietly
+# become a refusal this client never tries again.
 
 
 def _cli_warnings(stream):
@@ -246,7 +270,7 @@ def _cli_warnings(stream):
 
 def _cli_code(text):
     """The code word a `dispatch api` refusal begins with, else None."""
-    found = re.match(r"\s*([A-Z][A-Z0-9_]{2,30})\s*:", text)
+    found = re.match(r"\s*([A-Z][A-Z0-9_]{2,47})\s*:", text)
     return found[1] if found else None
 
 
@@ -257,6 +281,27 @@ def _cli_status(text):
         return None
     named = re.fullmatch(r"HTTP_([1-5][0-9][0-9])", code)
     return int(named[1]) if named else _CLI_STATUSES.get(code)
+
+
+def _one_json(answer):
+    """The answer's one JSON value.
+
+    Anything after it, a second value or any other text, means the output is not the one answer
+    this read asked for, so it is refused rather than read as that answer: two values or a cut
+    body must not pass as one good observation. The command keeps its own notes on standard
+    error (dispatch-cli's `dispatch api` branch), so a clean answer has nothing after it.
+    """
+    text = answer.read()
+    if isinstance(text, bytes):
+        text = text.decode("utf-8")
+    # JSON's own whitespace, which is narrower than str.strip's: a vertical tab after the answer
+    # is not whitespace, and an answer followed by one is not the one answer this read asked for.
+    body = text.lstrip(" \t\n\r")
+    value, after = json.JSONDecoder().raw_decode(body)
+    rest = body[after:].strip(" \t\n\r")
+    if rest:
+        raise ValueError(f"the answer is followed by {len(rest)} more characters")
+    return value
 
 
 class _CLIAnswer(io.BytesIO):
