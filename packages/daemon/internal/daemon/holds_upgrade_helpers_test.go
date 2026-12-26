@@ -50,9 +50,17 @@ func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 
 func applyMigrationsForClaimSeeding(t *testing.T, st *store.Store, all []migrations.Migration, omit func(version int) bool) {
 	t.Helper()
-	const claimUpdateSandboxMigration = 20261225112630
+	const (
+		deliveryAnsweredFailuresMigration = 20261224110445
+		claimUpdateSandboxMigration       = 20261225112630
+	)
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(m migrations.Migration) bool {
-		return omit(m.Version) && m.Version != claimUpdateSandboxMigration
+		switch m.Version {
+		case deliveryAnsweredFailuresMigration, claimUpdateSandboxMigration:
+			return false
+		default:
+			return omit(m.Version)
+		}
 	}))
 }
 
