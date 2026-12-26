@@ -87,6 +87,8 @@ async function placeBeforePress(page: Page, opened: Opened): Promise<void> {
 
 interface Sample {
   readonly t: number;
+  readonly header: number | null;
+  readonly children: readonly number[];
   readonly question: number | null;
   readonly height: number | null;
   readonly drawing: number | null;
@@ -128,7 +130,12 @@ function startSampler(page: Page, opened: Opened): Promise<void> {
         const pageTop = (element: Element | null | undefined) =>
           element == null ? null : tenths(element.getBoundingClientRect().top + down);
         const box = question?.getBoundingClientRect();
+        const header = card?.querySelector("[data-dispatch-ask-header]") ?? card?.firstElementChild;
         samples.push({
+          children: [...(card?.children ?? [])].map((child) =>
+            tenths(child.getBoundingClientRect().height)
+          ),
+          header: header == null ? null : tenths(header.getBoundingClientRect().height),
           answer: pageTop(answer),
           asked: question?.textContent?.trim() ?? "",
           badge: card?.querySelector("[data-ask-rewrite]")?.textContent ?? null,
@@ -341,6 +348,16 @@ function expectStationary(samples: readonly Sample[], applied: number): void {
     description: `${overRun.px} px of ${overRun.measure} at ${overRun.at} ms`,
     type: "largest one-frame move below the question over the whole run",
   });
+  test.info().annotations.push({
+    description: samples
+      .slice(0, 20)
+      .map(
+        (each, index) =>
+          `${index}:${Math.round(each.t - (samples[0]?.t ?? each.t))}ms h=${each.header} o=${each.options} c=[${each.children.join(",")}]`
+      )
+      .join(" | "),
+    type: "the first twenty frames after the press",
+  });
   expect(
     Math.abs(overRun.px),
     `over the whole run, what is below the question moves ${overRun.px} px of ${overRun.measure} in one frame`
@@ -439,6 +456,8 @@ function drawnSamples(move: number): Sample[] {
     const after = index >= saved;
     const moved = after ? move : 0;
     return {
+      children: [],
+      header: null,
       answer: 600 + moved,
       asked: index < 10 ? "ask" : `ask ${"word ".repeat(Math.min(index, 40))}`,
       badge: index >= saved - 5 ? "Rewritten" : "Rewriting…",
