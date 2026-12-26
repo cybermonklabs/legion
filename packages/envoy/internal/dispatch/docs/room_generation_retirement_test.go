@@ -3,14 +3,18 @@ package docs
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -272,7 +276,22 @@ func TestAForcedStoreReadAtMatchingGenerationOrColdDoesNotCatchUpOrOpenARoom(t *
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	service, server := newTestServiceInstance(t, database)
+	deps := testServiceDeps(database)
+	deps.Settle = time.Hour
+	service := New(deps)
+	testcleanup.Add(t, func() {
+		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	ended := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		service.ServeHTTP(w, req)
+		if socketRoom(req) == artifactID {
+			ended <- struct{}{}
+		}
+	}))
+	testcleanup.Add(t, server.Close)
 	seedServiceText(t, service, artifactID, lostEditDocument)
 	aliceActor := model.Actor{Kind: "user", ID: "alice"}
 	if _, err := commentAnchor(service, artifactID, "c1", "Alpha", aliceActor); err != nil {
@@ -317,6 +336,8 @@ func TestAForcedStoreReadAtMatchingGenerationOrColdDoesNotCatchUpOrOpenARoom(t *
 	default:
 	}
 
+	closeDocumentRoom(t, service, artifactID)
+	testwait.Receive(t, "the closed room's socket handler and settlement retirement to finish", ended)
 	closeDocumentRoom(t, service, artifactID)
 	awaitCatchUpLane(t, service)
 	drain(notes.reads)

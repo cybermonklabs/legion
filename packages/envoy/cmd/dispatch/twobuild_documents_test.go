@@ -483,7 +483,10 @@ func corpusFiles(t *testing.T, dir string) []string {
 
 func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
+	build := openPreviousBuild(t)
+	previousRecordsRoomState := hasTable(t, soloDatabase(t, build.executable()), "doc_room_state")
+	t.Logf("previous build %s records document room state: %t", build.commit, previousRecordsRoomState)
+	builds := newTwoBuildsOf(t, build)
 	dispatchSlots.reserve(t, 2)
 	env := referenceIndexWakeEnv()
 	builds.startPrevious(t, env)
@@ -509,7 +512,7 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 			t.Run(directions[index], func(t *testing.T) {
 				project := projects[index]
 				t.Run("a room resident on the reader takes the writer's edit", func(t *testing.T) {
-					requireResidentRoomTakesTheWritersEdit(t, builds, writer, reader, project)
+					requireResidentRoomTakesTheWritersEdit(t, builds, writer, reader, project, previousRecordsRoomState)
 				})
 				t.Run("approval carry", func(t *testing.T) {
 					requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
@@ -723,7 +726,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 		len(created), writer.name, reader.name, admittedScope(writer, reader, fleet), fleet.minVersion, fleet.maxCreatable)
 }
 
-func requireResidentRoomTakesTheWritersEdit(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) {
+func requireResidentRoomTakesTheWritersEdit(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string, previousRecordsRoomState bool) {
 	t.Helper()
 	const seed = "The reader's room is open across the writer's edit.\n"
 	_, artifactID := createDocument(t, builds.current(), project, "A room resident on the "+reader.name, seed)
@@ -764,8 +767,7 @@ func requireResidentRoomTakesTheWritersEdit(t *testing.T, builds *twoBuilds, wri
 	if written.removed || written.generation != seeded.generation || written.storedHead <= seeded.storedHead {
 		t.Fatalf("the %s's append changed raw room state from %+v to %+v, want the same present generation and a higher stored head", writer.name, seeded, written)
 	}
-	_, currentCommit := twoBuildCurrentSource(t)
-	if writer.process == builds.previous() && builds.build.commit != currentCommit {
+	if writer.process == builds.previous() && !previousRecordsRoomState {
 		if written.head != seeded.head || written.head >= written.storedHead {
 			t.Fatalf("the previous build's append left raw room state %+v after seed %+v, want the existing row unchanged and behind the stored history", written, seeded)
 		}

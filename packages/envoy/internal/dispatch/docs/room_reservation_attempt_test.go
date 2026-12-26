@@ -9,6 +9,7 @@ import (
 )
 
 func TestAnEarlierAttemptCannotReleaseALaterRoomReservation(t *testing.T) {
+	t.Parallel()
 	for _, loading := range []bool{false, true} {
 		name := "resident"
 		if loading {
@@ -67,6 +68,7 @@ func TestAnEarlierAttemptCannotReleaseALaterRoomReservation(t *testing.T) {
 }
 
 func TestALoadResolvesOnlyReservationsItInherited(t *testing.T) {
+	t.Parallel()
 	load := &roomLoad{head: 4, generation: 1}
 	stale := load.took(nil, 0, []persistence.Version{5})
 	kept := load.took(nil, 1, []persistence.Version{5})

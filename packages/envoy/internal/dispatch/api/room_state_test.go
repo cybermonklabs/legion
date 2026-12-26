@@ -399,8 +399,9 @@ func setAbortOtherWrites(t *testing.T, database *store.Store, artifactID string)
 // alone; a transaction that rolls back leaves a standing row, history, checkpoint and
 // notifications unchanged, whether its row's write or another of its writes failed; and a removal
 // cleans up removed rows older than one day while keeping younger ones.
+//
+//nolint:paralleltest // its upload rebuild rows each build a history of about a million items
 func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.T) {
-	// Not parallel: its upload rebuild rows each build a history of about a million items
 	ctx := testwait.Context(t)
 
 	newDocument := func(t *testing.T, handler http.Handler, issueKey, name, content string) model.Artifact {
