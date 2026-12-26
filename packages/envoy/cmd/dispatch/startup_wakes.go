@@ -123,5 +123,6 @@ func (state *startupState) configureWakes() {
 		privateProjects:        privateProjectsWake,
 		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
+		scopeCache:             listenerHub.Wake(refs.ScopeCacheChannel),
 	}
 }

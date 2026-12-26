@@ -6,52 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// CommentScopes is ScopeColumn of kind "comment" and ReplyBlockScopeColumn for every comment a
-// read lists, answered in one pass over the list rather than one walk for each comment: a from
-// item of the statement that reads the list's side tables, with one row for each distinct comment
-// of the list and the columns
-//
-//   - id, the comment's id (uuid);
-//   - replies_to_block, the node of the block it quotes, as comments holds it (text);
-//   - body_scope, the document its body resolves against for the reader whose credential param
-//     binds, ScopeColumn's value for that comment (text, null for none);
-//   - block_scope, the document the block it quotes resolves against for that reader,
-//     ReplyBlockScopeColumn's value for that comment (text, null for none).
-//
-// The listed comments are the rows the read already holds, bound as the seven arrays
-// CommentScopeArgs makes, at the placeholders from $first: the columns of comments a comment's
-// scope is read from, so no listed comment is read again. Every comment a listed comment's scope
-// is read through and the list does not hold - a parent up its chain of replies, the comment
-// holding the block it quotes - is read from comments by its key, once.
-//
-// The value is ScopeOf's for that reader, by the same rules (scopeStep, commentScopeWalk), read
-// through the same expressions (commentOwnScope, askScope, issueSpecJoin, replyBlockHolder) and the
-// same predicates (VisibleKind), and the two must agree on every shape and for every reader
-// (TestScopesOfAgreesWithScopeOf). What differs is the order the walk is read in: from each comment
-// that ends a walk down, where commentScopeWalk reads from each comment up.
-//
-//   - Each comment of the list, and each comment read through one, is a node: what it names
-//     itself (commentOwnScope, with each ask its listed comments reply to read once), the comment
-//     it replies to, and whether the reader may see it, the document it names and its issue's spec
-//     (each spec read once for each issue, each document once).
-//   - A node that ends a walk - it names a document, or it replies to no comment - resolves as
-//     commentScopeWalk's last row does: to the document it names where the reader may see that
-//     document, else to its issue's spec where the reader may see that spec, else to none.
-//   - A node that names no document and replies to a comment takes the document its parent
-//     resolved to, where the reader may see it and its parent resolved: a walk up from it passes
-//     that parent and ends where the parent's walk ends. A loop of replies, a parent no row holds
-//     and a parent the reader may not see resolve nothing down, as commentScopeWalk answers none
-//     for each of them; each node is reached from its one parent, so nothing is reached twice.
-//   - A node the reader may not see resolves to nothing, as commentScopeWalk reads no row of it.
-//
-// No reader is answered otherwise than another unless the store holds a node of a kind a scope
-// reads that is not project (anyScopeNodeReserved), which no writer of these kinds makes
-// (nodeKind.authorOnly): the statement reads that once and tests the reader's predicates only where
-// it holds, so a list of comments costs no read of graph_nodes for each of them.
-//
-// A block of an ask, a message or a document version resolves as ReplyBlockScopeColumn reads it,
-// one read for each comment that quotes one (sourceByKind); a block of a comment resolves as that
-// comment's body does here.
+// CommentScopes answers id, replies_to_block, body_scope, block_scope and reader_bound for each
+// distinct listed comment in one statement pass. first starts the seven arrays from
+// CommentScopeArgs; param binds ScopeReaderArg. Listed rows are reused, missing ancestors are read
+// by key, and each selected document is resolved once. Precedence, inaccessible-intermediary
+// refusal and null results match ScopeColumn. reader_bound is true where the answer consulted an
+// author reservation or a conversation-owned operand, so another reader with the same project
+// sight may be answered otherwise.
 func CommentScopes(first int, param string) string {
 	placeholder := func(offset int) string { return `$` + strconv.Itoa(first+offset) }
 	listed := `select listed_row.id, listed_row.issue_key, listed_row.artifact_id,
@@ -60,74 +21,125 @@ func CommentScopes(first int, param string) string {
 			      from unnest(` + placeholder(0) + `::uuid[], ` + placeholder(1) + `::text[], ` + placeholder(2) + `::uuid[], ` +
 		placeholder(3) + `::text[], ` + placeholder(4) + `::uuid[], ` + placeholder(5) + `::uuid[], ` + placeholder(6) + `::text[])
 			           as listed_row (id, issue_key, artifact_id, anchor_artifact_id, ask_id, reply_to, replies_to_block)`
-	return commentScopes(listed, placeholder(4)+`::uuid[]`, param)
+	return commentScopes(listed, placeholder(4)+`::uuid[]`, param, true)
 }
 
-// CommentScopesForRows reads the same scopes over distinct comments already held by a statement.
-// rows selects the comment columns that CommentScopes takes; askIDs is an array of their ask IDs.
+// CommentScopesForRows answers id, replies_to_block, body_scope and block_scope over distinct
+// comments already held by a statement. rows selects the comment columns that CommentScopes
+// takes; askIDs is an array of their ask IDs; param binds ScopeReaderArg or ScopeReaderSQL.
 func CommentScopesForRows(rows, askIDs, param string) string {
-	return commentScopes(rows, askIDs, param)
+	return commentScopes(rows, askIDs, param, false)
 }
 
-func commentScopes(rows, askIDs, param string) string {
-	visible := scopeVisibleAt(param)
-	reservedOnly := func(test string) string {
-		return `case when (select held from scope_reserved) then ` + test + ` else true end`
-	}
+func commentScopes(rows, askIDs, param string, bound bool) string {
+	reader, scope := scopeReaderSQL(param)
+	scope.reserved = `(select held from scope_reserved)`
+	direct := commentOwnScopeOf(`null::uuid`)
+	blocked := `(case when ` + direct + ` is null and listed_ask.id is not null then not listed_ask.readable else false end)`
+	commentReadable := scope.visible("comment", `c.id::text`) + ` and ` + scope.itemReadable("c")
 	quotedKind, quotedID := replyBlockHolder(`c.replies_to_block`)
 	quotedScope := sourceByKind(`l.quoted_kind`, `l.quoted_id`, ``, func(kind string) string {
 		if kind == "comment" {
 			return `quoted.doc::text`
 		}
-		return sourceScope(kind, visible)
+		return scope.source(kind)
 	})
+	dependency := scopeDependency{scope: scope}
+	askDependent, commentDependent, documentDependent, specDependent := `false`, `false`, `false`, `false`
+	fetchedDependent := `false`
+	boundColumns, boundCTEs, boundJoins := ``, ``, ``
+	if bound {
+		askDependent = dependency.item("k", "ask")
+		commentDependent = dependency.item("c", "comment") + ` or coalesce(` + direct + ` is null and listed_ask.dependent, false)`
+		fetchedDependent = dependency.item("c", "comment") + ` or (` + direct + ` is null and k.id is not null and ` + dependency.item("k", "ask") + `)`
+		documentDependent, specDependent = dependency.document("document"), dependency.document("spec")
+		quotedBound := sourceByKind(`l.quoted_kind`, `l.quoted_id`, ``, func(kind string) string {
+			switch kind {
+			case "comment":
+				return `coalesce(quoted_bound.bound, quoted_node.dependent)`
+			case "ask":
+				return `(select ` + dependency.item("k", "ask") + ` or coalesce(` + dependency.documentOf(askScope) + `, false)
+					from asks k ` + askScopeJoin + ` where k.id = scope_source.id)`
+			case "message":
+				return `(select ` + dependency.reserved("message", `m.id::text`) + ` or coalesce(` + dependency.documentOf(`s.id`) + `, false)
+					from messages m ` + messageScopeJoin + ` where m.id = scope_source.id)`
+			}
+			return `false`
+		})
+		boundCTEs = `,
+		bounds (id, bound) as (
+			select s.id, s.dependent
+			from scoped s
+			where s.own_doc is not null or s.reply_to is null or s.blocked or not s.visible
+			   or not exists (select 1 from scoped parent where parent.id = s.reply_to)
+			union all
+			select s.id, s.dependent or b.bound
+			from bounds b
+			join scoped s on s.reply_to = b.id
+			where s.own_doc is null and not s.blocked and s.visible
+		)`
+		boundColumns = `, coalesce(coalesce(body_bound.bound, body_node.dependent), false) or coalesce(` + quotedBound + `, false) as reader_bound`
+		boundJoins = `
+		left join scoped body_node on body_node.id = l.id
+		left join bounds body_bound on body_bound.id = l.id
+		left join scoped quoted_node on l.quoted_kind = 'comment' and quoted_node.id = l.quoted_id
+		left join bounds quoted_bound on l.quoted_kind = 'comment' and quoted_bound.id = l.quoted_id`
+	}
 	return `(with recursive
+		` + reader + `,
 		scope_reserved (held) as (select ` + anyScopeNodeReserved() + `),
 		listed_asks as materialized (
-			select k.id, ` + askScope + ` as doc
+			select k.id, ` + askScope + ` as doc,
+			       ` + scope.visible("ask", `k.id::text`) + ` and ` + scope.itemReadable("k") + ` as readable,
+			       ` + askDependent + ` as dependent
 			from asks k ` + askScopeJoin + `
 			where k.id = any(` + askIDs + `)
 		),
 		listed as materialized (
 			select c.id, c.issue_key, c.reply_to, c.replies_to_block, ` + commentOwnScopeOf(`listed_ask.doc`) + ` as own_doc,
-			       ` + quotedKind + ` as quoted_kind, ` + quotedID + ` as quoted_id
+			       ` + quotedKind + ` as quoted_kind, ` + quotedID + ` as quoted_id,
+			       ` + blocked + ` as blocked, ` + commentReadable + ` as readable, ` + commentDependent + ` as dependent
 			from (` + rows + `) c
 			left join listed_asks listed_ask on listed_ask.id = c.ask_id
 		),
-		fetched (id, issue_key, reply_to, own_doc, path) as (
-			select c.id, c.issue_key, c.reply_to, ` + commentOwnScope + `, array[c.id]
+		fetched (id, issue_key, reply_to, own_doc, blocked, readable, dependent, path) as (
+			select c.id, c.issue_key, c.reply_to, ` + commentOwnScope + `, ` + scope.commentBlocked() + `,
+			       ` + commentReadable + `, ` + fetchedDependent + `, array[c.id]
 			from comments c ` + commentOwnScopeJoin + `
 			where c.id = any(array(
 				select wanted.id
-				from (select l.reply_to as id from listed l where l.own_doc is null
+				from (select l.reply_to as id from listed l where l.own_doc is null and not l.blocked and l.readable
 				      union
 				      select l.quoted_id from listed l where l.quoted_kind = 'comment') wanted
 				where not exists (select 1 from listed l where l.id = wanted.id)))
 			union all
-			select c.id, c.issue_key, c.reply_to, ` + commentOwnScope + `, f.path || c.id
+			select c.id, c.issue_key, c.reply_to, ` + commentOwnScope + `, ` + scope.commentBlocked() + `,
+			       ` + commentReadable + `, ` + fetchedDependent + `, f.path || c.id
 			from fetched f
 			join comments c on c.id = f.reply_to ` + commentOwnScopeJoin + `
-			where f.own_doc is null
+			where f.own_doc is null and not f.blocked and f.readable
 			  and not (f.reply_to = any(f.path))
 			  and not exists (select 1 from listed l where l.id = f.reply_to)
 		),
 		nodes as materialized (
-			select id, issue_key, reply_to, own_doc from listed
+			select id, issue_key, reply_to, own_doc, blocked, readable, dependent from listed
 			union
-			select id, issue_key, reply_to, own_doc from fetched
+			select id, issue_key, reply_to, own_doc, blocked, readable, dependent from fetched
 		),
 		documents as materialized (
-			select document.id, ` + reservedOnly(visible.of("artifact", `(select own.ref_key from artifacts own where own.id = document.id)`)) + ` as visible
-			from (select distinct own_doc as id from nodes where own_doc is not null) document
+			select document.id, ` + scope.documentAvailable("document") + ` as visible, ` + documentDependent + ` as dependent
+			from artifacts document
+			where document.id = any(array(select distinct own_doc from nodes where own_doc is not null))
 		),
 		specs as materialized (
-			select issue.issue_key, spec.id, ` + reservedOnly(visible.of("artifact", `spec.ref_key`)) + ` as visible
-			from (select distinct issue_key from nodes where own_doc is null and reply_to is null) issue
+			select issue.issue_key, spec.id, ` + scope.documentAvailable("spec") + ` as visible, ` + specDependent + ` as dependent
+			from (select distinct issue_key from nodes where own_doc is null and reply_to is null and not blocked and readable) issue
 			` + issueSpecJoin("join", "spec", "issue") + `
 		),
 		scoped as materialized (
-			select n.id, n.reply_to, n.own_doc, ` + reservedOnly(visible.of("comment", `n.id::text`)) + ` as visible,
-			       document.visible as own_visible, spec.id as spec_doc, spec.visible as spec_visible
+			select n.id, n.reply_to, n.own_doc, n.blocked, n.readable as visible,
+			       document.visible as own_visible, spec.id as spec_doc, spec.visible as spec_visible,
+			       n.dependent or coalesce(document.dependent, false) or coalesce(spec.dependent, false) as dependent
 			from nodes n
 			left join documents document on document.id = n.own_doc
 			left join specs spec on n.own_doc is null and n.reply_to is null and spec.issue_key = n.issue_key
@@ -135,20 +147,46 @@ func commentScopes(rows, askIDs, param string) string {
 		resolved (id, doc) as (
 			select s.id, case
 			               when s.own_doc is not null then case when s.own_visible then s.own_doc end
-			               when s.spec_visible then s.spec_doc
+			               when s.reply_to is null and s.spec_visible then s.spec_doc
 			             end
 			from scoped s
-			where s.visible and (s.own_doc is not null or s.reply_to is null)
+			where s.visible and not s.blocked and (s.own_doc is not null or s.reply_to is null)
 			union all
 			select s.id, r.doc
 			from resolved r
 			join scoped s on s.reply_to = r.id
-			where r.doc is not null and s.own_doc is null and s.visible
-		)
-		select l.id, l.replies_to_block, body.doc::text as body_scope, ` + quotedScope + ` as block_scope
+			where r.doc is not null and s.own_doc is null and s.visible and not s.blocked
+		)` + boundCTEs + `
+		select l.id, l.replies_to_block, body.doc::text as body_scope, ` + quotedScope + ` as block_scope` + boundColumns + `
 		from listed l
 		left join resolved body on body.id = l.id
-		left join resolved quoted on l.quoted_kind = 'comment' and quoted.id = l.quoted_id)`
+		left join resolved quoted on l.quoted_kind = 'comment' and quoted.id = l.quoted_id` + boundJoins + `)`
+}
+
+type scopeDependency struct {
+	scope loaderScopeAccess
+}
+
+func (d scopeDependency) reserved(kind, address string) string {
+	return `(case when (select held from scope_reserved) then ` + reservedNode(kind, address) + ` else false end)`
+}
+
+func (d scopeDependency) party(test string) string {
+	return `(case when ` + d.scope.every + ` then false else ` + test + ` end)`
+}
+
+func (d scopeDependency) item(alias, kind string) string {
+	return `(` + d.reserved(kind, alias+`.id::text`) + ` or ` + d.party(`coalesce(
+		(select scope_issue.project_key from issues scope_issue where scope_issue.key = `+alias+`.issue_key),
+		(select scope_owner.project_key from artifacts scope_owner where scope_owner.id = `+alias+`.artifact_id)) is null`) + `)`
+}
+
+func (d scopeDependency) document(alias string) string {
+	return `(` + d.reserved("artifact", alias+`.ref_key`) + ` or ` + d.party(alias+`.project_key is null`) + `)`
+}
+
+func (d scopeDependency) documentOf(id string) string {
+	return `(select ` + d.document("scope_document") + ` from artifacts scope_document where scope_document.id = ` + id + `)`
 }
 
 // CommentScopeArgs are the arrays CommentScopes binds from its first placeholder, one element for

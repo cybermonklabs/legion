@@ -201,7 +201,11 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	}
 	scope := ``
 	if read.scopeFor != nil {
-		read.arguments = append(read.arguments, refs.VisibilityArg(*read.scopeFor))
+		argument, err := scopeReadArgument(ctx, *read.scopeFor)
+		if err != nil {
+			return nil, err
+		}
+		read.arguments = append(read.arguments, argument)
 		scope = `, ` + askReaderScopeColumn(len(read.arguments))
 	}
 	conditions, paging := read.clause(), ``

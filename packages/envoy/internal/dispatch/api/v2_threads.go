@@ -479,6 +479,8 @@ func (s *server) issueCommentsV2ETag(who model.Actor, key, artifactFilter string
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nissue=%s\ncreated=%d\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		key, basis.createdAt.UnixMicro(), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch, basis.storage, basis.lastSeq, query.Limit, query.Offset)
+	_, _ = fmt.Fprintf(hash, "access_phase=%t\n", basis.phase)
+	_, _ = fmt.Fprintf(hash, "pending_scope=%s\n", basis.pending)
 	writeReader(hash, who)
 	if basis.sight != "" {
 		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.sight)
@@ -500,19 +502,35 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	validation, err := cacheViewerContext(r.Context(), basis.viewer)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if !basis.ownerHeld {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.issueCommentsV2ETag(who, key, artifact, basis, query.pageQuery, trees)
+	etag := s.issueCommentsV2ETag(scopeCacheReader(validation, who), key, artifact, basis, query.pageQuery, trees)
 	if answerNotModified(w, r, etag) {
 		return
 	}
-	kept := listAnswerKeyFor(r, commentListV2Route, key, etag)
+	kept := listAnswerKeyFor(r.WithContext(validation), commentListV2Route, key, etag)
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
+	ctx, tx, current, err := s.beginCommentListSnapshot(r.Context(), owner)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	r = r.WithContext(ctx)
+	basis = current
+	etag = s.issueCommentsV2ETag(scopeCacheReader(ctx, who), key, artifact, basis, query.pageQuery, trees)
+	w.Header().Set("ETag", etag)
+	kept = listAnswerKeyFor(r, commentListV2Route, key, etag)
 	listed, err := s.commentPageV2(r.Context(), everyReader, who, owner, artifact, query.pageQuery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -530,12 +548,12 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) commentPageV2(ctx context.Context, who, scopeFor model.Actor, owner owner, artifactFilter string, query pageQuery) (page[model.Comment], error) {
-	comments, err := readOwnerComments(ctx, s.deps.Store.Pool, owner, artifactFilter)
+	comments, err := readOwnerComments(ctx, s.scopeCacheQueryer(ctx), owner, artifactFilter)
 	if err != nil {
 		return page[model.Comment]{}, err
 	}
 	listed := pageOf(comments, query)
-	if listed.Items, err = s.hydrateCommentReads(ctx, s.deps.Store.Pool, who, scopeFor, listed.Items); err != nil {
+	if listed.Items, err = s.hydrateCommentReads(ctx, s.scopeCacheQueryer(ctx), who, scopeFor, listed.Items); err != nil {
 		return page[model.Comment]{}, err
 	}
 	return listed, nil

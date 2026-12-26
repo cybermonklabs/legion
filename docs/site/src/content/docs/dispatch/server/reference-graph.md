@@ -140,12 +140,12 @@ The headers of [`comments_written_version`](https://github.com/cybermonklabs/leg
 
 ### The document a text resolves against
 
-A `#id` in the text of a comment, an ask or a message names a question block of one document, which `refs.ScopeOf` decides for each reader: the document the text names itself, else up its reply chain, else its issue's spec, as far as that reader may see each step.
+A `#id` in the text of a comment, an ask or a message names a question block of one document, which `refs.ScopeOf` selects from stored anchors, ownership and reply-chain precedence before checking the reader's access.
 Every HTTP read that gives a page such a text names that document beside it, for the caller, as `question_document`: the document's id, or `null` where the text resolves against no document for the caller.
 Each nested text carries its own: a reply, the block a reply answers (`reply_block.question_document`, the scope of the item that holds the block), a graph node's `parent`, a search hit, a person's node, and each candidate of an `ID_AMBIGUOUS` refusal.
 The batched names read, `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets`, names no document: a page draws each member's name with no text source.
-On reference-graph node reads and the candidates of an ambiguous inbound reference, a scope source the caller cannot read by its project or conversation is omitted before the next source is chosen, for both the node and its parent's `question_document`.
-An author-reservation refusal instead ends with no document, even when project or conversation access also refuses that source.
+A selected document that is missing, author-reserved to another reader, or denied by project or conversation access gives no document; the read never substitutes a lower-priority source.
+A required intermediate comment or associated ask must also be readable, while an earlier local selection excludes unneeded later sources.
 An entry of `GET /api/v1/issues/{key}/decisions` names it for the ask its `node` names, whose question, options and answer it holds, and an answered ask's row of that read's `decisions` member and of the `items` of `GET /api/v2/issues/{key}/decisions`, whose `text` and `heading` are the ask's question, names its entry's; a decision's entry and its row, a block of the document it stands in (`document`), name none, as no reading under the entry does.
 An event of a post on `GET /api/v1/issues/{key}/events`, `GET /api/v1/artifacts/{id}/events` and their `/api/v2` forms carries the member at its top level for the post its payload's `id` names, and a comment's event that quotes the question of the ask it replies to carries `ask_question_document` for that ask, whose document may differ from the comment's;
 both are read at every read, so an event stored before this member existed is named as one stored after, and neither is stored in a payload or carried by the live feed, whose frames every subscriber shares.

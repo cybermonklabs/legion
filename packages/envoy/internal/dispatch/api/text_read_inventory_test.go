@@ -1246,6 +1246,7 @@ func setScopedNodeVisibility(t *testing.T, database *store.Store, kind, id strin
 		if visibility == graphstore.VisibilityAuthor {
 			return graphseedtest.SeedAuthorOnly(ctx, tx, node)
 		}
+		node.KeepsCause = true
 		return graphstore.Write(ctx, tx, []graphstore.Node{node}, nil)
 	}); err != nil {
 		t.Fatalf("write %s %s's visibility %s: %v", kind, id, visibility, err)
@@ -1270,7 +1271,7 @@ func requireScopedSeedDecides(t *testing.T, database *store.Store, f *scopedRead
 		{"cBr", reader, f.notes}, {"cD3b", reader, ""}, {"cD3b", author, f.private},
 		{"aH", reader, f.spec}, {"aHr", reader, f.spec},
 	} {
-		got, err := refs.ScopeOf(context.Background(), database.Pool, check.who, f.kinds[check.name], f.id(check.name))
+		got, err := refs.ScopeOf(context.Background(), database.Pool, recordedReader(t, database.Pool, check.who), f.kinds[check.name], f.id(check.name))
 		if err != nil {
 			t.Fatalf("read the scope of %s as %s: %v", check.name, check.who.ID, err)
 		}

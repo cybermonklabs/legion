@@ -198,11 +198,11 @@ func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor
 var (
 	itemBlockNodeScopes = sync.OnceValue(func() map[ItemKind]string {
 		return map[ItemKind]string{
-			ItemAsk:     ScopeColumn(string(ItemAsk), "t.id", "$3"),
+			ItemAsk:     loaderScopeColumn(string(ItemAsk), "t.id", "$3", nil),
 			ItemComment: loaderScopeColumn(string(ItemComment), "t.id", "$3", nil),
 		}
 	})
-	messageBlockNodeScope = sync.OnceValue(func() string { return ScopeColumn("message", "m.id", "$2") })
+	messageBlockNodeScope = sync.OnceValue(func() string { return loaderScopeColumn("message", "m.id", "$2", nil) })
 )
 
 func CurrentItemBlockText(ctx context.Context, q store.Queryer, kind ItemKind, nodeID string) (string, error) {

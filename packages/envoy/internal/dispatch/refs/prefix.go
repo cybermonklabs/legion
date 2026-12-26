@@ -6,7 +6,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -48,12 +47,11 @@ func (e *ErrPrefixAmbiguous) Error() string {
 }
 
 type Viewer struct {
-	Human                   bool
-	Session                 string
-	Origins                 text.Origins
-	Projects                model.Viewer
-	Documents               bool
-	ProtectedReferenceScope bool
+	Human     bool
+	Session   string
+	Origins   text.Origins
+	Projects  model.Viewer
+	Documents bool
 }
 
 type Scope struct {
@@ -255,19 +253,8 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	return found, rows.Err()
 }
 
-var candidateScopeColumns = sync.OnceValue(func() map[string]string {
-	return map[string]string{
-		"ask":     ScopeColumn("ask", "item.id", "$1"),
-		"comment": ScopeColumn("comment", "item.id", "$1"),
-		"message": ScopeColumn("message", "c.id", "$1"),
-	}
-})
-
 func (a *queryArgs) candidateScopeColumn(kind, id string, who *model.Actor, viewer Viewer) string {
 	seen := a.reader(who)
-	if !viewer.ProtectedReferenceScope {
-		return candidateScopeColumns()[kind]
-	}
 	var reads func() string
 	if !access.SeesEveryRow(viewer.Projects) {
 		reads = func() string {

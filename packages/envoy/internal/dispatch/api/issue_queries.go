@@ -1740,7 +1740,11 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.openAsks {
-		first.Queue(readerIssueAsksQueryOpen, key, refs.VisibilityArg(who)).Query(func(rows pgx.Rows) error {
+		argument, err := scopeReadArgument(ctx, who)
+		if err != nil {
+			return issueRead{}, err
+		}
+		first.Queue(readerIssueAsksQueryOpen, key, argument).Query(func(rows pgx.Rows) error {
 			scannedAsks, scannedReplies, err := scanAskReads(rows)
 			read.asks, read.replies = scannedAsks, scannedReplies
 			return err

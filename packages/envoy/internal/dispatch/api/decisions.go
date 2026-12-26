@@ -171,7 +171,11 @@ var specOpenQuestionsQuery = `
 func (s *server) specOpenQuestions(
 	ctx context.Context, who model.Actor, key, specID string, reader *displayTreeReader,
 ) ([]issueAskRow, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, specOpenQuestionsQuery, key, specID, refs.VisibilityArg(who), pmdoc.WaitingTypes())
+	argument, err := scopeReadArgument(ctx, who)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, specOpenQuestionsQuery, key, specID, argument, pmdoc.WaitingTypes())
 	if err != nil {
 		return nil, err
 	}

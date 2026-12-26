@@ -68,7 +68,20 @@ var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
 func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
-	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
+	caller = scopeCacheReader(r.Context(), caller)
+	var credential []byte
+	if caller.Viewer == nil {
+		var err error
+		credential, err = s.requestCredentialArgument(r)
+		if err != nil {
+			return displaymodel.MyAnswersResponse{}, err
+		}
+	}
+	argument, err := refs.ScopeReaderArg(caller, credential)
+	if err != nil {
+		return displaymodel.MyAnswersResponse{}, err
+	}
+	args := []any{model.CanonicalLogin(caller.ID), limit, offset, argument}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		with answered as (

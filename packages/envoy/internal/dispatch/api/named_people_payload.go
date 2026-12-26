@@ -40,7 +40,7 @@ func (s *server) filterEventThreadLogins(ctx context.Context, events []model.Eve
 	if !limited {
 		return nil
 	}
-	filter := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
+	filter := namedPeopleFilter{ctx: ctx, q: s.scopeCacheQueryer(ctx), viewer: viewer}
 	for i := range events {
 		event := &events[i]
 		raw, ok := event.Payload.(json.RawMessage)

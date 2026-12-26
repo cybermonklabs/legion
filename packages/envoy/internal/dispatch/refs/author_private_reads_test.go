@@ -340,7 +340,7 @@ func TestScopeOfAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) 
 
 	scope := func(who model.Actor, comment string) string {
 		t.Helper()
-		scope, err := ScopeOf(ctx, tx, who, "comment", comment)
+		scope, err := ScopeOf(ctx, tx, recordedReader(t, tx, who), "comment", comment)
 		if err != nil {
 			t.Fatalf("read the scope of %s as %s: %v", comment, who.ID, err)
 		}

@@ -5,8 +5,8 @@ body: |-
   its conversation, its item or its author, as an address that no node holds: none of its rows,
   edges, excerpts, parents, issue keys or question-document scopes, and no count or page place of
   it, reaches the caller, and it no longer decides whether a readable block of a moved document
-  is drawn. A scope source hidden by project or conversation access falls through to its existing
-  next source; author-reserved sources still name no document to another reader. A document block's
+  is drawn. A missing or denied selected scope document gives no document without substituting a
+  lower-priority source; required intermediate sources must also be readable. A document block's
   link is held to the documents that wrote it, so a document the caller may not read that holds the
   same block address, as one moved out of an issue and a later one at that issue and slug do,
   neither shows its links nor hides a readable document's. Every other route that resolves nodes

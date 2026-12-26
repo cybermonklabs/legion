@@ -23,15 +23,7 @@ var (
 )
 
 func commentOwnScopeOf(askDocument string) string {
-	return commentOwnScopeUsing(askDocument, nil)
-}
-
-func commentOwnScopeUsing(askDocument string, document func(string) string) string {
-	anchor, owner := store.CastableUUID(`c.anchor->>'artifact_id'`), `c.artifact_id`
-	if document != nil {
-		anchor, owner = document(anchor), document(owner)
-	}
-	return `coalesce(` + anchor + `, ` + owner + `, ` + askDocument + `)`
+	return `coalesce(` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `, c.artifact_id, ` + askDocument + `)`
 }
 
 var commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text, cs.id::text`
@@ -53,27 +45,11 @@ type ScopeMeta struct {
 }
 
 func askDocuments(ask string) string {
-	return askDocumentsUsing(ask, nil)
-}
-
-func askDocumentsUsing(ask string, document func(string) string) string {
-	block, anchor, owner := ask+`.block_artifact_id`, store.CastableUUID(ask+`.anchor->>'artifact_id'`), ask+`.artifact_id`
-	if document != nil {
-		block, anchor, owner = document(block), document(anchor), document(owner)
-	}
-	return block + `, ` + anchor + `, ` + owner
+	return ask + `.block_artifact_id, ` + store.CastableUUID(ask+`.anchor->>'artifact_id'`) + `, ` + ask + `.artifact_id`
 }
 
 func AskScopeColumn(ask, spec string) string {
-	return askScopeUsing(ask, spec, nil)
-}
-
-func askScopeUsing(ask, spec string, document func(string) string) string {
-	id := spec + `.id`
-	if document != nil {
-		id = document(id)
-	}
-	return `coalesce(` + askDocumentsUsing(ask, document) + `, ` + id + `)`
+	return `coalesce(` + askDocuments(ask) + `, ` + spec + `.id)`
 }
 
 func AskScopeJoin(ask, spec string) string {
@@ -112,32 +88,48 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 	if !ok {
 		return ScopeMeta{}, nil
 	}
+	if kind == "artifact" {
+		return ScopeMeta{Document: id}, nil
+	}
+	if kind == "comment" {
+		return commentScope(ctx, q, who, id)
+	}
+	if kind != "ask" && kind != "message" {
+		return ScopeMeta{}, nil
+	}
 	var args queryArgs
 	key := args.param(id)
+	scope := loaderScopeAccess{}
+	with := ""
+	if who != nil {
+		argument, err := ScopeReaderArg(*who, nil)
+		if err != nil {
+			return ScopeMeta{}, err
+		}
+		var reader string
+		reader, scope = scopeReaderSQL(args.param(argument))
+		with = `with ` + reader
+	}
+	askDocument, messageDocument := askScope, `s.id`
+	if who != nil {
+		askDocument, messageDocument = scope.document(askDocument), scope.document(messageDocument)
+	}
 	var row pgx.Row
-	switch kind {
-	case "artifact":
-		return ScopeMeta{Document: id}, nil
-	case "ask":
-		askFrom := askScopeFrom(key, scopeVisibleTo(&args, who))
-		row = q.QueryRow(ctx, `
-			select (`+askScope+`)::text,
-			       k.issue_key,
-			       k.artifact_id::text,
+	if kind == "ask" {
+		row = q.QueryRow(ctx, with+`
+			select `+askDocument+`::text, k.issue_key, k.artifact_id::text,
 			       `+ownerRevisionSQL(`k.issue_key`, `k.artifact_id`)+`
-			`+askFrom, args.values...)
-	case "comment":
-		return commentScope(ctx, q, who, id)
-	case "message":
-		messageFrom := messageScopeFrom(key, scopeVisibleTo(&args, who))
-		row = q.QueryRow(ctx, `
-			select s.id::text,
-			       m.issue_key,
-			       null::text,
+			from asks k `+askScopeJoin+`
+			left join artifacts s on s.id = `+askScope+`
+			where k.id = `+key+` and `+scope.visible("ask", `k.id::text`)+` and `+scope.itemReadable("k")+`
+			  and `+scope.visible("artifact", `s.ref_key`), args.values...)
+	} else {
+		row = q.QueryRow(ctx, with+`
+			select `+messageDocument+`::text, m.issue_key, null::text,
 			       `+ownerRevisionSQL(`m.issue_key`, `null::uuid`)+`
-			`+messageFrom, args.values...)
-	default:
-		return ScopeMeta{}, nil
+			from messages m `+messageScopeJoin+`
+			where m.id = `+key+` and `+scope.visible("message", `m.id::text`)+` and `+scope.messageReadable("m")+`
+			  and `+scope.visible("artifact", `s.ref_key`), args.values...)
 	}
 	var (
 		doc, ownerIssue, ownerArtifact *string
@@ -170,46 +162,29 @@ func scopeMetaOf(doc, ownerIssue, ownerArtifact *string, ownerRev int64) ScopeMe
 func commentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string) (ScopeMeta, error) {
 	var args queryArgs
 	key := args.param(id)
-	ownVisible, specVisible, commentVisible := commentStepTests(scopeVisibleTo(&args, who))
+	scope := loaderScopeAccess{}
+	reader := ""
+	if who != nil {
+		argument, err := ScopeReaderArg(*who, nil)
+		if err != nil {
+			return ScopeMeta{}, err
+		}
+		reader, scope = scopeReaderSQL(args.param(argument))
+		reader += `, `
+	}
+	walk := storedCommentScopeWalk(key)
+	if who != nil {
+		walk = scope.commentWalk(key)
+	}
 	var (
 		doc, ownerIssue, ownerArtifact *string
 		ownerRev                       int64
 		crossedOwner                   bool
 	)
 	err := q.QueryRow(ctx, `
-		with recursive walk (
-			depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible,
-			issue_key, artifact_id, ask_present, ask_issue_key, ask_artifact_id, path
-		) as (
-			select 1, c.id, `+commentOwnScope+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
-			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, array[c.id]
-			from comments c `+commentStepJoins+`
-			where c.id = `+key+commentVisible+`
-			union all
-			select w.depth + 1, c.id, `+commentOwnScope+`, `+ownVisible+`, c.reply_to, cs.id, `+specVisible+`,
-			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, w.path || c.id
-			from walk w
-			join comments c on c.id = w.reply_to `+commentStepJoins+`
-			where w.own_doc is null
-			  and w.reply_to is not null
-			  and not (w.reply_to = any(w.path))`+commentVisible+`
-		),
+		with recursive `+reader+walk+`,
 		start_row as (
 			select issue_key, artifact_id from walk where depth = 1
-		),
-		ending as (
-			select own_doc, own_visible, reply_to, spec_doc, spec_visible
-			from walk
-			order by depth desc
-			limit 1
-		),
-		resolved as (
-			select case
-			         when e.own_doc is not null then case when e.own_visible then e.own_doc end
-			         when e.reply_to is not null then null::uuid
-			         when e.spec_doc is not null then case when e.spec_visible then e.spec_doc end
-			       end as doc_id
-			from ending e
 		)
 		select r.doc_id::text,
 		       s.issue_key,

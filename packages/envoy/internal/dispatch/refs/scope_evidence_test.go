@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -169,10 +170,10 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		marks     map[string]int64
 		watermark int64
 	}
-	everySource := `
+	everySource := `with ` + store.ScopeCacheReadCTE + `
 		select source.kind, source.id::text, ` + ScopeEvidenceByKind(`source.kind`, `source.id`) + `
 		from unnest($1::text[], $2::uuid[]) as source(kind, id)`
-	everyComment := `select c.id::text, row(` + ScopeEvidence("comment", `c.id`) + `, ` + ScopeEvidenceByKind(replyBlockHolder(`c.replies_to_block`)) + `)::text,
+	everyComment := `with ` + store.ScopeCacheReadCTE + ` select c.id::text, row(` + ScopeEvidence("comment", `c.id`) + `, ` + ScopeEvidenceByKind(replyBlockHolder(`c.replies_to_block`)) + `)::text,
 		coalesce((select m.seq from comment_list_marks m where m.comment_id = c.id), 0)
 		from comments c`
 	readEvidence := func(t *testing.T, into map[Target]string) {
@@ -207,7 +208,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		for _, source := range sources {
 			var answered [3]string
 			for index, reader := range readers {
-				scope, err := ScopeOf(ctx, tx, reader.who, source.Kind, source.ID)
+				scope, err := ScopeOf(ctx, tx, recordedReader(t, tx, reader.who), source.Kind, source.ID)
 				if err != nil {
 					t.Fatalf("scope of %s as %s: %v", source.name, reader.name, err)
 				}
@@ -407,8 +408,8 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		name, statement string
 		args            []any
 	}{
-		{"ScopeEvidence of an issue", `select ` + ScopeEvidence("issue", `$1::uuid`), []any{root}},
-		{"ScopeEvidenceByKind of an issue", `select ` + ScopeEvidenceByKind(`$1::text`, `$2::uuid`), []any{"issue", root}},
+		{"ScopeEvidence of an issue", store.ScopeCacheWith(`select ` + ScopeEvidence("issue", `$1::uuid`)), []any{root}},
+		{"ScopeEvidenceByKind of an issue", store.ScopeCacheWith(`select ` + ScopeEvidenceByKind(`$1::text`, `$2::uuid`)), []any{"issue", root}},
 	} {
 		var evidence *string
 		if err := tx.QueryRow(ctx, none.statement, none.args...).Scan(&evidence); err != nil {
@@ -427,8 +428,8 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 	} {
 		listed := map[string]string{}
 		func() {
-			rows, err := tx.Query(ctx, `select `+table.alias+`.id::text, `+ScopeEvidence(table.kind, table.alias+`.id`)+`
-				from `+table.from+` `+table.alias)
+			rows, err := tx.Query(ctx, store.ScopeCacheWith(`select `+table.alias+`.id::text, `+ScopeEvidence(table.kind, table.alias+`.id`)+`
+				from `+table.from+` `+table.alias))
 			if err != nil {
 				t.Fatalf("read the evidence of every %s: %v", table.kind, err)
 			}
@@ -453,7 +454,7 @@ func TestScopeEvidenceTracksEveryDependency(t *testing.T) {
 		}
 		for id, evidence := range listed {
 			var alone string
-			if err := tx.QueryRow(ctx, `select `+ScopeEvidence(table.kind, `$1::uuid`), id).Scan(&alone); err != nil {
+			if err := tx.QueryRow(ctx, store.ScopeCacheWith(`select `+ScopeEvidence(table.kind, `$1::uuid`)), id).Scan(&alone); err != nil {
 				t.Fatalf("read the evidence of the %s %s alone: %v", table.kind, id, err)
 			}
 			if evidence != alone {

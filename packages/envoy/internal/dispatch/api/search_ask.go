@@ -34,8 +34,11 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, who model.Actor
 		return nil
 	}
 
-	rows, err := q.Query(ctx, searchAskStatesQuery,
-		askIDs, refs.VisibilityArg(who))
+	argument, err := scopeReadArgument(ctx, who)
+	if err != nil {
+		return err
+	}
+	rows, err := q.Query(ctx, searchAskStatesQuery, askIDs, argument)
 	if err != nil {
 		return fmt.Errorf("load search ask states: %w", err)
 	}
@@ -100,7 +103,11 @@ func attachItemAuthors(ctx context.Context, q queryer, who model.Actor, results 
 	if len(indexByItem) == 0 {
 		return nil
 	}
-	rows, err := q.Query(ctx, searchHitAuthorsQuery, commentIDs, messageIDs, refs.VisibilityArg(who))
+	argument, err := scopeReadArgument(ctx, who)
+	if err != nil {
+		return err
+	}
+	rows, err := q.Query(ctx, searchHitAuthorsQuery, commentIDs, messageIDs, argument)
 	if err != nil {
 		return fmt.Errorf("load search hit authors: %w", err)
 	}

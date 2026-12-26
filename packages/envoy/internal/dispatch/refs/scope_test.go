@@ -163,7 +163,7 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 	}
 	want := map[string][]Target{spec: {}, notes: {}, project: {}}
 	for _, shape := range shapes {
-		got, err := ScopeOf(ctx, tx, model.Actor{}, shape.Kind, shape.ID)
+		got, err := ScopeOf(ctx, tx, recordedReader(t, tx, model.Actor{}), shape.Kind, shape.ID)
 		if err != nil {
 			t.Fatalf("scope of %s: %v", shape.name, err)
 		}
@@ -186,7 +186,7 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 			t.Errorf("scope sources of %s = %v; want %v", doc, got, sources)
 		}
 	}
-	if got, err := ScopeOf(ctx, tx, model.Actor{}, "comment", "c1"); err != nil || got.Document != "" {
+	if got, err := ScopeOf(ctx, tx, recordedReader(t, tx, model.Actor{}), "comment", "c1"); err != nil || got.Document != "" {
 		t.Fatalf("scope of a source that is not a uuid = %q, %v; want none", got.Document, err)
 	}
 }
@@ -544,7 +544,11 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 
 	agree := func(t *testing.T, who model.Actor, want func(scope string, reserved bool) string) {
 		t.Helper()
-		credential := VisibilityArg(who)
+		who = recordedReader(t, tx, who)
+		credential, err := ScopeReaderArg(who, nil)
+		if err != nil {
+			t.Fatalf("bind the scope reader: %v", err)
+		}
 		mixed := map[Target]string{}
 		answered(t, mixed, "the list of every kind", everyKind, kinds, ids, credential)
 		single := map[Target]string{}
@@ -640,6 +644,11 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 			{strings.ToUpper(issueComment), spec},
 			{"{" + anchoredComment + "}", notes},
 		}
+		who := recordedReader(t, tx, model.Actor{})
+		credential, err := ScopeReaderArg(who, nil)
+		if err != nil {
+			t.Fatalf("bind the scope reader: %v", err)
+		}
 		kinds, ids := make([]string, len(spelled)), make([]string, len(spelled))
 		for index, source := range spelled {
 			kinds[index], ids[index] = "comment", source.id
@@ -647,15 +656,15 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		scopes := map[Target]string{}
 		answered(t, scopes, "the list of ids held as text", `
 		select source.kind, source.id, `+ScopeColumnByKind(`source.kind`, store.CastableUUID(`source.id`), `$3`)+`
-		from unnest($1::text[], $2::text[]) as source(kind, id)`, kinds, ids, VisibilityArg(model.Actor{}))
+		from unnest($1::text[], $2::text[]) as source(kind, id)`, kinds, ids, credential)
 		written := make([]Target, len(spelled))
 		for index, source := range spelled {
 			written[index] = Target{"comment", source.id}
 		}
 		quoting, quoter := quotingOf(written)
-		_, blocks := listed(t, "CommentScopes of blocks whose holders are written as text", VisibilityArg(model.Actor{}), quoting)
+		_, blocks := listed(t, "CommentScopes of blocks whose holders are written as text", credential, quoting)
 		for _, source := range spelled {
-			reference := scalar(t, model.Actor{}, Target{"comment", source.id})
+			reference := scalar(t, who, Target{"comment", source.id})
 			if reference != source.scope {
 				t.Errorf("ScopeOf answers %q for the comment written %q; want %q, or the fixture decides nothing", reference, source.id, source.scope)
 			}
@@ -751,7 +760,7 @@ func TestPendingScopeAgreesWithScopeOf(t *testing.T) {
 		if err != nil {
 			t.Fatalf("pending scope of %s: %v", shape.name, err)
 		}
-		stored, err := ScopeOf(ctx, tx, model.Actor{}, shape.kind, shape.stored)
+		stored, err := ScopeOf(ctx, tx, recordedReader(t, tx, model.Actor{}), shape.kind, shape.stored)
 		if err != nil {
 			t.Fatalf("scope of the stored %s: %v", shape.name, err)
 		}
@@ -1256,6 +1265,7 @@ func TestTheCommentScopeStatementAgreesWithTheWalk(t *testing.T) {
 
 	for _, s := range shapes {
 		for _, reader := range readers {
+			reader.actor = recordedReader(t, tx, reader.actor)
 			t.Run(s.name+"/"+reader.name, func(t *testing.T) {
 				oracle, err := walkedCommentScope(ctx, tx, &reader.actor, s.id)
 				if err != nil {

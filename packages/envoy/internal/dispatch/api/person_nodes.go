@@ -139,7 +139,7 @@ var personNodesQuery = personNodesHeld + `, items as (
 	)
 	select page.total, page.kind, page.id, page.relations, coalesce(page.text, ` + refs.StandingTextSQL("n", "$2") + `, ''),
 	       page.created_at, page.href, page.stored_state, page.stored_visibility, page.edited_at, page.deleted_at, page.deleted_by,
-	       ` + refs.ScopeColumnByKind("page.kind", store.CastableUUID("page.id"), "$2") + `
+	       ` + refs.ScopeColumnByKind("page.kind", store.CastableUUID("page.id"), "$6") + `
 	from (
 		select count(*) over () as total, kind, id, relations, text, created_at, href, stored_state, stored_visibility, stored_kind,
 		       edited_at, deleted_at, deleted_by
@@ -201,7 +201,11 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 	if s.betweenPersonPageReads != nil {
 		s.betweenPersonPageReads()
 	}
-	rows, err := tx.Query(ctx, personNodesQuery, login, seen, limit, offset, projects)
+	argument, err := scopeReadArgument(ctx, credential)
+	if err != nil {
+		return personNodes{}, false, err
+	}
+	rows, err := tx.Query(ctx, personNodesQuery, login, seen, limit, offset, projects, argument)
 	if err != nil {
 		return personNodes{}, false, err
 	}

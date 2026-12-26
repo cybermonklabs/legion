@@ -591,6 +591,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		}
 		runRelayBesideUntil(served, publisher, atEnd)
 	}
+	drainScopeCache(t, database)
 	return mux, database, deps, served
 }
 
@@ -876,6 +877,7 @@ func awaitBackgroundWrites(t *testing.T, srv *server) {
 		close(idle)
 	}()
 	testwait.Receive(t, "the server's detached work to end", idle)
+	drainScopeCache(t, srv.deps.Store)
 }
 
 func assertRefusal(t *testing.T, request string, status int, body []byte, code, field string) {
@@ -2609,6 +2611,7 @@ func awaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
 		busy := quietBusy(t, ctx, database, name, settled)
 		return busy, busy == ""
 	})
+	drainScopeCache(t, database)
 }
 
 func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name string, settled bool) string {

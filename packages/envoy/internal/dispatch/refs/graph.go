@@ -2250,18 +2250,18 @@ func itemParentNamed(kind string, issueKey *string, project, slug, id string, na
 }
 
 var (
-	askNodeScope       = sync.OnceValue(func() string { return ScopeColumn("ask", "k.id", "$2") })
+	askNodeScope       = sync.OnceValue(func() string { return loaderScopeColumn("ask", "k.id", "$2", nil) })
 	commentNodeScope   = sync.OnceValue(func() string { return loaderScopeColumn("comment", "c.id", "$2", nil) })
 	commentParentScope = sync.OnceValue(func() string {
 		return `case
 		         when c.replies_to_block is not null then ` + loaderReplyBlockScopeColumn("c.replies_to_block", "$2", nil) + `
 		         when c.reply_to is not null then ` + loaderScopeColumn("comment", "c.reply_to", "$2", nil) + `
-		         when c.ask_id is not null then ` + ScopeColumn("ask", "c.ask_id", "$2") + `
+		         when c.ask_id is not null then ` + loaderScopeColumn("ask", "c.ask_id", "$2", nil) + `
 		       end`
 	})
-	messageNodeScope   = sync.OnceValue(func() string { return ScopeColumn("message", "m.id", "$2") })
+	messageNodeScope   = sync.OnceValue(func() string { return loaderScopeColumn("message", "m.id", "$2", nil) })
 	messageParentScope = sync.OnceValue(func() string {
-		return `case when m.in_reply_to is not null then ` + ScopeColumn("message", "m.in_reply_to", "$2") + ` end`
+		return `case when m.in_reply_to is not null then ` + loaderScopeColumn("message", "m.in_reply_to", "$2", nil) + ` end`
 	})
 )
 

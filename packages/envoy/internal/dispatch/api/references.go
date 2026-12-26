@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -355,7 +356,7 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 		s.writeHandlerError(w, r, err)
 		return ref, false
 	}
-	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects, Documents: true, ProtectedReferenceScope: true}
+	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects, Documents: true}
 	whole, err := s.wholeID(r.Context(), kind, scope, written, who, viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
@@ -418,7 +419,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	var aad []byte
 	if canonicalID != "" && s.questionMapSeal.ready() {
 		aad = s.questionMapAAD(trees, kind, canonicalID, who)
-		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"))
+		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"), kind, canonicalID)
 		if checkErr != nil {
 			s.writeHandlerError(w, r, checkErr)
 			return
@@ -453,6 +454,15 @@ func (s *server) readQuestionMapWithTag(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool,
 ) (referenceQuestions, *questionMapTagState, bool) {
 	isPrefix := mentions.IsIDPrefix(id)
+	if kind != "artifact" {
+		ctx, tx, err := s.beginScopeCacheSnapshot(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return referenceQuestions{}, nil, false
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		r = r.WithContext(ctx)
+	}
 	id, ok := s.questionSourceID(w, r, caller, kind, id, human)
 	if !ok {
 		return referenceQuestions{}, nil, false
@@ -470,7 +480,32 @@ func (s *server) readQuestionMapWithTag(
 	if isPrefix {
 		return answer, nil, true
 	}
-	return answer, questionMapTag(kind, scope, mapMeta), true
+	state := questionMapTag(kind, scope, mapMeta)
+	if state != nil && kind != "artifact" {
+		viewer, err := s.requestViewer(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return referenceQuestions{}, nil, false
+		}
+		argument, err := cacheViewerArgument(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return referenceQuestions{}, nil, false
+		}
+		var stored bool
+		if err := s.scopeCacheQueryer(r.Context()).QueryRow(r.Context(), scopeCacheReadWith("$3", "$4")+
+			`select `+questionSourceEvidenceSQL("$1", "$2")+`, `+refs.ScopeCacheReadySQL,
+			kind, id, argument, refs.VisibilityArg(caller.Recorded())).Scan(&state.SourceAccess, &stored); err != nil {
+			s.writeHandlerError(w, r, err)
+			return referenceQuestions{}, nil, false
+		}
+		if !stored {
+			state = nil
+		} else {
+			state.SourceKind, state.SourceID, state.SourceViewer = kind, id, string(access.VisibilityArgument(viewer))
+		}
+	}
+	return answer, state, true
 }
 
 func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (string, bool) {
@@ -536,6 +571,13 @@ func holdQuestionMapTo(viewer model.Viewer, kind string, scope refs.ScopeMeta, m
 }
 
 func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
+	if tx, bound := ctx.Value(scopeCacheSnapshotKey{}).(pgx.Tx); bound {
+		viewer, err := s.requestViewer(ctx)
+		if err != nil {
+			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
+		}
+		return s.sourceQuestionMapIn(ctx, tx, viewer, who, kind, id)
+	}
 	if kind == "artifact" {
 		parsed, err := uuid.Parse(id)
 		if err != nil {
@@ -587,8 +629,10 @@ func (s *server) sourceQuestionMapIn(ctx context.Context, q store.Queryer, viewe
 		}
 		scope.Document = parsed.String()
 	} else {
+		reader := who
+		reader.Viewer = &viewer
 		var err error
-		if scope, err = refs.ScopeOf(ctx, q, who, kind, id); err != nil || scope.Document == "" {
+		if scope, err = refs.ScopeOf(ctx, q, reader, kind, id); err != nil || scope.Document == "" {
 			return scope, refs.QuestionMapMeta{}, err
 		}
 		if hooks != nil && hooks.afterScope != nil {

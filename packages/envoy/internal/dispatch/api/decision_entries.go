@@ -109,7 +109,7 @@ var decisionEntriesOnSpec = `
 		select 1 from (` + graphstore.CurrentTupleRead(
 	`t.to_kind, t.to_id`, `t.asserted`,
 	`t.from_kind = m.kind and t.from_id = m.id and t.kind = '`+refs.TupleShaped+`'
-				and t.to_kind = '`+refs.BlockNodeKind+`' and split_part(t.to_id, '#', 1) = $5`,
+				and t.to_kind = '`+refs.BlockNodeKind+`' and split_part(t.to_id, '#', 1) = $6`,
 ) + `) links where links.asserted
 	)`
 
@@ -196,7 +196,7 @@ func decisionEntriesSQL(scope string) string {
 		          and not exists (select 1 from artifacts reading_document
 		                          join artifact_deletions reading_deletion on reading_deletion.artifact_id = reading_document.id
 		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null)),
-		       ` + refs.ScopeColumn("ask", "q.id", "$2") + `
+		       ` + refs.ScopeColumn("ask", "q.id", "$5") + `
 		from members m
 		left join asks q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end
 		left join lateral (
@@ -221,7 +221,11 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	}
 	defer tx.Rollback(ctx)
 	query := decisionEntriesRead()
-	args := []any{key, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes()}
+	argument, err := scopeReadArgument(ctx, who)
+	if err != nil {
+		return nil, nil, err
+	}
+	args := []any{key, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes(), argument}
 	if specRefKey != "" {
 		query = decisionEntriesSQL(decisionEntriesOnSpec)
 		args = append(args, specRefKey)

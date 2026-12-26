@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const QuestionMapETagKeyInfo = "dispatch question-map etag v1"
@@ -39,6 +40,10 @@ type questionMapTagState struct {
 	ProjectKey      string               `json:"p,omitempty"`
 	ProjectRev      int64                `json:"pr,omitempty"`
 	CopyDocs        []questionMapCopyDoc `json:"c,omitempty"`
+	SourceKind      string               `json:"sk,omitempty"`
+	SourceID        string               `json:"si,omitempty"`
+	SourceAccess    string               `json:"sa,omitempty"`
+	SourceViewer    string               `json:"sv,omitempty"`
 }
 
 type questionMapETagSeal struct {
@@ -176,7 +181,7 @@ type openedQuestionMapCandidate struct {
 	state  questionMapTagState
 }
 
-func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, ifNoneMatch []string) (string, bool, error) {
+func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, ifNoneMatch []string, kind, id string) (string, bool, error) {
 	if !s.questionMapSeal.ready() || len(ifNoneMatch) == 0 {
 		return "", false, nil
 	}
@@ -223,28 +228,62 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 		}
 	}
 
-	revisions, err := refs.ReadQuestionMapRevisions(ctx, s.deps.Store.Pool, refs.QuestionMapRevisionKeys{
-		Documents:      sortedMapKeys(docSet),
-		OwnerIssues:    sortedMapKeys(ownerIssueSet),
-		OwnerArtifacts: sortedMapKeys(ownerArtifactSet),
-		Projects:       sortedMapKeys(projectSet),
-	})
+	argument, err := cacheViewerArgument(ctx)
 	if err != nil {
 		return "", false, err
 	}
+	author := refs.VisibilityArg(cacheAuthor(ctx).Recorded())
+	viewer := cacheViewerValue
+	statement := scopeCacheReadWith("$7", "$8") + `, revisions as materialized (` + refs.QuestionMapRevisionStatement() + `)
+		select coalesce((select jsonb_agg(jsonb_build_object('kind',kind,'key',key,'rev',rev)) from revisions),'[]'::jsonb),
+			` + viewer + `, case when $5::text='artifact' then '' else ` + questionSourceEvidenceSQL("$5", "$6") + ` end,
+			case when $5::text='artifact' then true else ` + store.ScopeCacheReadySQL + ` end`
+	var encoded, rawViewer []byte
+	var currentEvidence string
+	var stored bool
+	if err := s.scopeCacheQueryer(ctx).QueryRow(ctx, statement, sortedMapKeys(docSet), sortedMapKeys(ownerIssueSet),
+		sortedMapKeys(ownerArtifactSet), sortedMapKeys(projectSet), kind, id, argument, author).Scan(&encoded, &rawViewer, &currentEvidence, &stored); err != nil {
+		return "", false, err
+	}
+	var rows []struct {
+		Kind, Key string
+		Rev int64
+	}
+	if err := json.Unmarshal(encoded, &rows); err != nil {
+		return "", false, err
+	}
+	revisions := refs.QuestionMapRevisions{Documents: map[string]int64{}, OwnerIssues: map[string]int64{},
+		OwnerArtifacts: map[string]int64{}, Projects: map[string]int64{}}
+	for _, row := range rows {
+		switch row.Kind {
+		case "d":
+			revisions.Documents[row.Key] = row.Rev
+		case "oi":
+			revisions.OwnerIssues[row.Key] = row.Rev
+		case "oa":
+			revisions.OwnerArtifacts[row.Key] = row.Rev
+		case "p":
+			revisions.Projects[row.Key] = row.Rev
+		}
+	}
+	validation, normalizedViewer, err := normalizedCacheViewer(ctx, rawViewer)
+	if err != nil {
+		return "", false, err
+	}
+	projects, _ := viewerFrom(validation)
 
 	for _, c := range candidates {
+		if kind != "artifact" && (c.state.SourceKind != kind || c.state.SourceID != id || c.state.SourceAccess == "") {
+			continue
+		}
+		if c.state.SourceKind != "" && (!stored || currentEvidence != c.state.SourceAccess || normalizedViewer != c.state.SourceViewer) {
+			continue
+		}
 		if !candidateMatchesRevisions(c.state, revisions) {
 			continue
 		}
-		if c.state.ProjectKey != "" {
-			projects, err := s.requestViewer(ctx)
-			if err != nil {
-				return "", false, err
-			}
-			if !viewerReads(projects, c.state.ProjectKey) {
-				continue
-			}
+		if c.state.ProjectKey != "" && !viewerReads(projects, c.state.ProjectKey) {
+			continue
 		}
 		return c.quoted, true, nil
 	}

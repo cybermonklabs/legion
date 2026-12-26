@@ -197,7 +197,7 @@ func requireReservedSpecOpenQuestions(t *testing.T, rig *liveSocketRig) {
 	setScopedDocumentVisibility(t, rig.database, specKey, author)
 	want := map[string]string{scopedReaders[0].login: spec, scopedReaders[1].login: ""}
 	for _, reader := range scopedReaders {
-		scope, err := refs.ScopeOf(ctx, rig.database.Pool, reader.actor, graphstore.KindAsk, ask)
+		scope, err := refs.ScopeOf(ctx, rig.database.Pool, recordedReader(t, rig.database.Pool, reader.actor), graphstore.KindAsk, ask)
 		if err != nil {
 			t.Fatalf("read the scope of the open question %s as %s: %v", ask, reader.login, err)
 		}
@@ -325,7 +325,7 @@ func (s *scopedExpectations) scope(t *testing.T, who model.Actor, kind, id strin
 	if atCut {
 		ctx = asof.WithCut(ctx, s.f.cut)
 	}
-	scope, err := refs.ScopeOf(ctx, s.database.Pool, who, kind, id)
+	scope, err := refs.ScopeOf(ctx, s.database.Pool, recordedReader(t, s.database.Pool, who), kind, id)
 	if err != nil {
 		t.Fatalf("read the scope of %s %s as %s (at the cut: %t): %v", kind, id, who.ID, atCut, err)
 	}

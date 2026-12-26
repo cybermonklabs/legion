@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -36,7 +37,10 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	replyArgs := func(extra ...any) []any {
 		return append([]any{"alice", "", nil, viewer}, extra...)
 	}
-	var reader any
+	reader, err := refs.ScopeReaderArg(recordedReader(t, tx, model.Actor{Kind: "user", ID: "alice"}), nil)
+	if err != nil {
+		t.Fatalf("bind the reply scope reader: %v", err)
+	}
 	agentArgs := func(extra ...any) []any {
 		return append([]any{"alice", "alice", nil}, extra...)
 	}

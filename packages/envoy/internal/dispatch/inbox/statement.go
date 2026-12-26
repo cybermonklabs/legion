@@ -442,7 +442,8 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		columns = append(columns, nulls(threadPartColumns)...)
 	} else {
 		visibility := b.bind(func(r Request) any { return refs.VisibilityArg(r.Who) })
-		columns = append(columns, buildThreadParts(sh, login, visibility)...)
+		scope := refs.ScopeReaderSQL(visibility, viewer)
+		columns = append(columns, buildThreadParts(sh, login, scope)...)
 	}
 	if asks && sh.trees {
 		latest := b.bind(fixed(int16(pmdoc.DisplayLatest))) + `::smallint`
@@ -496,6 +497,7 @@ func nulls(n int) []string {
 // columns, in read.go's order.
 func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJoin string, atCut bool) ([]string, string, error) {
 	visibility := b.bind(func(r Request) any { return refs.VisibilityArg(r.Who) })
+	scope := refs.ScopeReaderSQL(visibility, `(select arg from request_visibility)`)
 	askBlocks, err := refs.ReplyBlocksStatement(refs.ItemAsk)
 	if err != nil {
 		return nil, "", err
@@ -526,7 +528,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 	replyScopes := refs.CommentScopesForRows(`select distinct on (r.id)
 		r.id::uuid as id, r.issue_key, r.artifact_id::uuid as artifact_id, r.anchor,
 		r.ask_id::uuid as ask_id, r.reply_to::uuid as reply_to, r.replies_to_block
-		from ask_replies r`, `array(select distinct r.ask_id::uuid from ask_replies r where r.ask_id is not null)`, visibility)
+		from ask_replies r`, `array(select distinct r.ask_id::uuid from ask_replies r where r.ask_id is not null)`, scope)
 	var replySides string
 	if cut, ok := asof.CutFrom(ctx); ok {
 		replySides = bindFragment(inboxsql.CommentSideTablesAtCut, pageReplies, cut.Literal())
@@ -546,7 +548,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 			       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
 			       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `,
 			       ` + events.AskOpenedEventIDSQL(ctx) + `, ` + rankColumns(atCut) + `,
-			       ` + refs.ScopeColumn("ask", "a.id", visibility) + `
+			       ` + refs.ScopeColumn("ask", "a.id", scope) + `
 			` + inboxsql.AskReadFrom + `
 			` + refs.IssuePriorityJoin + snoozeJoin + rankJoin(atCut, `a.issue_key`) + `
 			where a.id = any(` + pageAsks + `)

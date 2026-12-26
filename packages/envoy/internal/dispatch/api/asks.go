@@ -1253,7 +1253,11 @@ func (s *server) loadAskFor(ctx context.Context, q queryer, scopeFor *model.Acto
 	var scope *string
 	arguments, extra, scopeColumn := []any{id}, []any{&openedEventID}, ``
 	if scopeFor != nil {
-		arguments = append(arguments, refs.VisibilityArg(*scopeFor))
+		argument, err := scopeReadArgument(ctx, *scopeFor)
+		if err != nil {
+			return model.Ask{}, err
+		}
+		arguments = append(arguments, argument)
 		extra = append(extra, &scope)
 		scopeColumn = `, ` + askReaderScopeColumn(2)
 	}
@@ -1319,7 +1323,11 @@ func (s *server) readOwnerAsks(ctx context.Context, q queryer, who model.Actor, 
 }
 
 func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement string, args ...any) ([]model.Ask, map[string]model.AskLastReply, error) {
-	args = append(args, refs.VisibilityArg(who))
+	argument, err := scopeReadArgument(ctx, who)
+	if err != nil {
+		return nil, nil, err
+	}
+	args = append(args, argument)
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, nil, err

@@ -222,7 +222,7 @@ func runScopeDependencyRow(t *testing.T, handler http.Handler, database *store.S
 		nodeID = f.documents[nodeName]
 	}
 	textKind, textID := f.texts.kinds[textName], f.texts.id(textName)
-	bob := privateNodeReader()
+	bob := recordedReader(t, database.Pool, privateNodeReader())
 	visibility := func(open bool) string {
 		if open {
 			return graphstore.VisibilityProject

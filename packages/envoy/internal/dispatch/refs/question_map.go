@@ -47,6 +47,12 @@ type QuestionMapRevisions struct {
 	Projects       map[string]int64
 }
 
+// QuestionMapRevisionStatement returns the existing four-array revision read for composition
+// with access evidence in the same validation snapshot.
+func QuestionMapRevisionStatement() string {
+	return questionMapRevisionsQuery
+}
+
 const questionMapRevisionsQuery = `
 		select 'd'::text as kind, r.artifact_id::text as key, ` + revisionSum + ` as rev
 		from question_document_revisions r
