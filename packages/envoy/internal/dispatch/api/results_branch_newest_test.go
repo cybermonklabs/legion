@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -309,8 +310,10 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 
 func TestSupersessionRequiresIndependentAuthentication(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRig(t)
-	issue := createInteractionIssue(t, rig.handler, brokerTestProject, "Independent result review", "A spec.\n")
+	options, github := afterMergeGitHubOptions(t, nil)
+	github.carry("main", headCommit)
+	rig := newBrokerTokenRigOn(t, options)
+	issue := issueInRepository(t, rig.handler, brokerTestProject, "acme/widgets", "Independent result review")
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", branchNewestChecks)
 	earlier := recordResultAsSession(t, rig.handler, issue.Key, "ses-earlier",
 		resultBody("c9", "fail", headCommit, map[string]any{"failed": 1, "run_branch": "main"}))
@@ -350,6 +353,7 @@ func TestSupersessionRequiresIndependentAuthentication(t *testing.T) {
 	rig.broker.Says(reviewerToken, reviewerIdentity)
 	attestation := supersessionBody(earlier.ID, explanation)
 	attestation["attest_legacy_branches"] = true
+	attestation["actor"] = map[string]any{"kind": "user", "id": "bob", "proven": true}
 	response = rig.serve(reviewer.presenting(t, http.MethodPut, path, reviewerToken, attestation))
 	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "only a signed-in person") {
 		t.Fatalf("a distinct authenticated session submitted an attestation: %d %s, want 403 for a non-person", response.Code, response.Body.String())
@@ -561,5 +565,47 @@ func TestBranchAttestationCannotFillFreshMeasurementBranches(t *testing.T) {
 				t.Fatalf("the fresh pair with a missing branch answers %+v, want unknown/pass_and_fail", got)
 			}
 		})
+	}
+}
+
+func TestLegacySupersessionRejectsATagAndPlacesAgainstTheExactBranch(t *testing.T) {
+	t.Parallel()
+	rig := newBranchNewestRig(t)
+	rig.rig.github.shadowBranchWithTag("main", branchNewestX, branchNewestH)
+	fail := recordBranchResultAsPerson(t, rig.rig.handler, rig.issue, "bob",
+		resultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1}))
+	pass := recordBranchResultAsPerson(t, rig.rig.handler, rig.issue, "bob",
+		resultBody("c9", "pass", branchNewestC, nil))
+	if _, err := rig.rig.database.Pool.Exec(t.Context(), `
+		update check_results set recorded_at = null where id in ($1, $2)`, fail.ID, pass.ID); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v2/results/" + pass.ID + "/supersession"
+	const reason = "The gateway repair changed the response from 403 to 429."
+	attest := func(branch string) *httptest.ResponseRecorder {
+		t.Helper()
+		body := supersessionBody(fail.ID, reason)
+		body["attest_legacy_branches"] = true
+		body["earlier_context"] = map[string]string{"branch": branch, "environment": "Original gateway"}
+		body["later_context"] = map[string]string{"branch": branch, "environment": "Repaired gateway"}
+		return dispatchRequest(t, rig.rig.handler, http.MethodPut, path, body, "alice")
+	}
+	if reply := attest("refs/tags/main"); reply.Code != http.StatusBadRequest {
+		t.Errorf("the tag took the annotation slot: %d %s, want 400", reply.Code, reply.Body.String())
+	}
+	reply := attest("main")
+	if reply.Code != http.StatusOK {
+		t.Errorf("correcting the annotation to the branch returned %d %s, want 200", reply.Code, reply.Body.String())
+	}
+	comparesBeforeRead := rig.rig.github.comparesOf(branchNewestX, branchNewestC)
+	if comparesBeforeRead == 0 {
+		t.Error("the annotation did not check the commit against the exact branch head")
+	}
+	if got := rig.stands(t, "c9"); got.Answer != "yes" || got.Commit != branchNewestC ||
+		!slices.Equal(got.Results, []string{pass.ID}) {
+		t.Errorf("the tag shadows main's branch head: %+v, want yes from %s", got, pass.ID)
+	}
+	if got := rig.rig.github.comparesOf(branchNewestX, branchNewestC); got == comparesBeforeRead {
+		t.Error("the verdict read did not place the result against the exact branch head")
 	}
 }

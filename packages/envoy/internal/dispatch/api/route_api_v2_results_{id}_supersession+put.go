@@ -20,6 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"If an older measurement has no recorded run branch, an independent signed-in person can explicitly attest " +
 			"to it with attest_legacy_branches. Dispatch stores the attestation with that person's identity and the branches " +
 			"they provided. Dispatch derives no run branch from the commit. Newly recorded measurements need their own run branch. " +
+			"Dispatch resolves the exact branch in the measurement's repository and checks that the branch head carries the commit. " +
 			"A project-scoped credential must cover the check and both recording issues. " +
 			"Both results stay readable. For branch code checks the link makes the earlier result stop counting at that branch " +
 			"while the later result still counts. Recording the explanation appends result.superseded so Legion can refresh " +
@@ -32,6 +33,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, resultMissingRefusal,
 			{Condition: apicode.ResultSupersessionInvalid, Code: apicode.ResultSupersessionInput},
+			{Condition: apicode.GitHubReadFailed, Code: apicode.GitHubUnreadable},
 			{Condition: apicode.ResultSupersessionReviewer, Code: apicode.ResultSupersessionForbidden},
 			{Condition: apicode.ResultSupersessionAlreadySet, Code: apicode.ResultSupersessionConflict},
 			{Condition: apicode.ResultRetractedBefore, Code: apicode.ResultRetracted},

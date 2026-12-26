@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -152,6 +154,9 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	if retracted {
 		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultRetracted, "a retracted measurement cannot take part in a new supersession")
 	}
+	if err := s.verifySupersessionBranch(ctx, tx, later, annotation.LaterContext.Branch); err != nil {
+		return displaymodel.CheckResultSupersession{}, err
+	}
 	if err := tx.QueryRow(ctx, `
 		insert into check_result_supersessions (later_result_id, earlier_result_id, reason, earlier_context, later_context, recorded_by, legacy_branches_attested)
 		values ($1, $2, $3, $4, $5, $6, $7) returning created_at`,
@@ -170,6 +175,53 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	}
 	s.publish(ctx, event)
 	return annotation, nil
+}
+
+func (s *server) verifySupersessionBranch(ctx context.Context, q store.Queryer, result displaymodel.CheckResult, branch string) error {
+	repository := result.CommitRepo
+	if repository == nil {
+		var err error
+		repository, err = refs.IssueRepository(ctx, q, result.CheckIssueKey)
+		if err != nil {
+			return err
+		}
+	}
+	if repository == nil {
+		return errorf(apicode.ResultSupersessionInput, "the measurement has no repository in which to verify the branch")
+	}
+	ctx, cancel := s.clock().WithTimeout(ctx, githubapp.RequestTimeout)
+	defer cancel()
+	contains, err := s.exactResultCommitOnBranch(ctx, *repository, branch, result.CommitSHA)
+	switch {
+	case errors.Is(err, githubapp.ErrNoBranch):
+		return errorf(apicode.ResultSupersessionInput, "the annotation must name an existing branch of the measurement's repository")
+	case err != nil:
+		return errorf(apicode.GitHubUnreadable, "Dispatch could not verify the branch of the measurement's repository")
+	case !contains:
+		return errorf(apicode.ResultSupersessionInput, "the measurement's commit is not on the annotation branch")
+	default:
+		return nil
+	}
+}
+
+func (s *server) exactResultCommitOnBranch(ctx context.Context, repository, branch, commit string) (bool, error) {
+	owner, repo, err := refs.SplitGitHubRepo(repository)
+	if err != nil {
+		return false, err
+	}
+	client := s.deps.resultsGitHub()
+	token, err := client.RepositoryToken(ctx, owner, repo)
+	if err != nil {
+		return false, err
+	}
+	head, err := client.Branch(ctx, token, owner, repo, branch)
+	if err != nil {
+		return false, err
+	}
+	if head == commit {
+		return true, nil
+	}
+	return client.CommitOnBranch(ctx, token, owner, repo, head, commit)
 }
 
 func validateSupersessionBranches(earlier, later displaymodel.CheckResult, annotation displaymodel.CheckResultSupersession) error {
