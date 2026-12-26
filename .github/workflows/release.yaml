@@ -503,7 +503,14 @@ jobs:
         run: |
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$GITHUB_SHA")
           printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
+      # R1 asks this retried step for a limit of its own too. It stages 34 checksum-pinned notice
+      # sources before Docker starts; across the 31 successful jobs that stage them, everything
+      # outside the Docker build took at most 417 s, and a staging that recovers adds at most the
+      # ladder's 150 s of waits, so 567 s is the most a recovering stage needs. 10 minutes sits
+      # above that. It and the build's 20 are safety limits, not a budget: the job's own 30
+      # minutes is what cuts first when both run long.
       - uses: ./.github/actions/worker-notice-sources
+        timeout-minutes: 10
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver-opts: |

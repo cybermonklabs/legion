@@ -24,32 +24,58 @@ def _github_pin(pin):
 # repository cache answers from disk and reaches none of this.
 _WAITS = [10, 20, 40, 80]
 
-# ctx.download reports only success or failure, so an answer no retry changes cannot be told from
-# a transient one by its return. A failed attempt is classified by one HEAD of the same URL: a 401,
-# 403, 404 or 410 is the host refusing the file, and a 200 means the URL serves bytes that are not
-# the digest this rule pins. Both end the ladder at the attempt that got them, as R1 requires. Any
-# other answer, and a probe that cannot run, are read as transient and retried on the 10/20/40/80
-# waits the Dockerfiles' retry() uses, so the fifth attempt starts 150 s after the first. A warm
-# repository cache answers from disk and reaches none of this.
-_PERMANENT = ["401", "403", "404", "410", "200"]
+# ctx.download reports only success or failure, so a refusal cannot be told from a transient answer
+# by its return. Two separate questions are answered separately, because a HEAD is its own request
+# and can disagree with the GET beside it.
+#
+# The digest is read from the download itself, never from a probe: the fetch asks for no sha256, so
+# the return carries the digest of the bytes that actually arrived, and this compares it. Bytes that
+# arrive with the wrong digest are an answer no retry changes, including behind a redirect, and a
+# transient failure of the GET is never mistaken for one.
+#
+# Only a GET that brought no bytes is classified, by one HEAD: 401, 404 and 410 are the host
+# refusing the file. A 403 is a refusal only when it carries no sign of rate limiting, since a rate
+# limit is transient. Anything else, and a probe that cannot run, stay transient and keep the
+# 10/20/40/80 waits, so the fifth attempt starts 150 s after the first. A warm repository cache
+# answers from disk and reaches none of this.
+_REFUSALS = ["401", "404", "410"]
 
-def _permanent(ctx, url):
-    probe = ctx.execute(["curl", "-sS", "-I", "-o", "/dev/null", "-w", "%{http_code}", url], timeout = 30)
-    return probe.return_code == 0 and probe.stdout.strip() in _PERMANENT
+def _refused(ctx, url):
+    probe = ctx.execute(["curl", "-sS", "-I", "-D", "-", "-o", "/dev/null", url], timeout = 30)
+    if probe.return_code != 0:
+        return False
+    head = probe.stdout
+    status = ""
+    for line in head.splitlines():
+        if line.startswith("HTTP/"):
+            parts = line.split(" ")
+            if len(parts) > 1:
+                status = parts[1]
+    if status in _REFUSALS:
+        return True
+    if status != "403":
+        return False
+    lowered = head.lower()
+    return "retry-after" not in lowered and "x-ratelimit-remaining: 0" not in lowered
 
 def _download(ctx, url, output, sha256):
     for attempt in range(len(_WAITS) + 1):
-        if ctx.download(
+        # No sha256 here on purpose: the return then carries the digest of the bytes that arrived,
+        # which is the only reading that cannot be contradicted by a separate request.
+        got = ctx.download(
             url = url,
             output = output,
-            sha256 = sha256,
             # A new ref must prove its bytes even when the old ref used the same digest.
             canonical_id = url,
             allow_fail = True,
-        ).success:
-            return
-        if _permanent(ctx, url):
-            fail("worker notice source gave an answer no retry changes, on attempt %d: %s" % (attempt + 1, url))
+        )
+        if got.success:
+            if getattr(got, "sha256", "") == sha256:
+                return
+            fail("worker notice source served bytes of sha256 %s where %s is pinned: %s" %
+                 (getattr(got, "sha256", "unknown"), sha256, url))
+        elif _refused(ctx, url):
+            fail("worker notice source was refused, on attempt %d: %s" % (attempt + 1, url))
         if attempt < len(_WAITS):
             ctx.execute(["sleep", str(_WAITS[attempt])], timeout = _WAITS[attempt] + 10)
     fail("worker notice source did not download after %d attempts: %s" % (len(_WAITS) + 1, url))
