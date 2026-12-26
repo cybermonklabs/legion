@@ -1,0 +1,13 @@
+kind: Fixed
+custom:
+  Issue: INFRA-7332
+body: |-
+  Require an exact release proof before a private physical record reaches the
+  direct public record view. Capture precedes a fresh source visibility read;
+  stale public snapshots cannot release new private records. Bounded proof work
+  does not stop visibility refresh, and SQL-only reopening remains supported.
+  Apply the same eligibility rule before public issue events, stage visits,
+  intervals, visit segments and their figures are derived, while preserving
+  authorized reads and legitimate public neighbours. Existing bounded refreshes
+  store public projections separately and recompute them when an exact proof
+  is inserted, including after an unchanged-Hp reopening.

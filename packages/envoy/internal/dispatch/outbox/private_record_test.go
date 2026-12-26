@@ -56,6 +56,12 @@ type privateRecordHub struct {
 	identity string
 }
 
+func recordPublisherGrant() natsgrant.Permissions {
+	grant := natsgrant.Dispatch(recordGrantMachine)
+	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsWrite()...)
+	return grant
+}
+
 func recordServerGrant(p natsgrant.Permissions) testnats.Grant {
 	return testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: p.Publish, Deny: p.PublishDeny},
@@ -374,7 +380,7 @@ func (s publicRecordLeakSender) PublishStoredAsync(_ string, item contracts.Enve
 func TestPrivateRecordSubjectsRespectProjectGrants(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	grant := natsgrant.Dispatch(recordGrantMachine)
+	grant := recordPublisherGrant()
 	if len(grant.PublishDeny) == 0 {
 		t.Fatal("production Dispatch grant dropped its publish denies")
 	}
@@ -470,10 +476,10 @@ func TestPrivateRecordPublisherDeniedRetriesWithProductionGrant(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			full := natsgrant.Dispatch(recordGrantMachine)
+			full := recordPublisherGrant()
 			denied := withoutPrivateRecordPublish(t, full)
 			if independent {
-				denied = natsgrant.Dispatch(recordGrantMachine)
+				denied = full
 				denied.PublishDeny = append(slices.Clone(denied.PublishDeny), "private.BB.notifications.dispatch.record.BB.BB-1.step.recorded")
 			}
 			hub := newPrivateRecordHub(t, denied)

@@ -56,6 +56,14 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 Bun and browser bundles read `src/` through `exports`; Node reads `dist/`, which `bun run build` writes.
 In CI, `bun run check:go` and `go run ./cmd/dispatch openapi --check` refuse a stale generated file.
+Full generation uses the repository's pinned go-jsonschema v0.24.1 Go tool module, independently of the root Go workspace, or the executable supplied through `LEGION_GO_JSONSCHEMA`.
+Bazel supplies that executable explicitly, so its full byte check needs no nested Bazel invocation or host Go installation.
+Non-Bazel release callers and full source-archive builds use Bun and Go without Bazel.
+The Envoy image's Bun-only web stage explicitly uses `gen:go:envoy-web` for its two TypeScript outputs and the two Go outputs copied into the Go build stage.
+It omits daemon-state models and all other outputs, which the image reads from committed source, and cannot be used with `--check`.
+Web-only source-archive builds also select `gen:go:envoy-web` when their archived manifest declares it.
+An archive without that command uses its own `gen:go`.
+The default generation and check commands always cover the full output set.
 
 ## Where to start
 

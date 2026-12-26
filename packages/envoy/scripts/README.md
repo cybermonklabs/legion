@@ -2148,14 +2148,11 @@ Builds one Dispatch build from a commit of this repository into a directory, for
 test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs it beside this tree
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
-the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
-worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
-explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own
-`packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
-with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
-the web app take the steps of that commit's own image build. The server does not: the image builds
-it untagged, as production runs it, and a two-build test starts the testhooks build, as every
-launcher of a server for a test does.
+the other build's server.
+It extracts `git archive <commit>` into `<dir>/src`, so it makes no worktree or branch.
+A full build runs `bun install --frozen-lockfile --ignore-scripts`, the contracts' explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch` with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`.
+The install, the codegen and the web app take the steps of that commit's own image build.
+The server does not: the image builds it untagged, as production runs it, and a two-build test starts the testhooks build, as every launcher of a server for a test does.
 The install runs no lifecycle hook; the later commands generate and build their own inputs.
 `bun --bun run build:web` runs Vite on Bun, as the image does, whatever the commit's script says, and is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 
@@ -2185,6 +2182,10 @@ the commit, and `COMMIT`, the full sha, written last.
 Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 
 `--web-only` builds only `web/` and `COMMIT`, without `go`, the server binary, the CLI bundle, or the server floor-release check.
+It selects `gen:go:envoy-web` when the archived contracts package manifest declares that command.
+An archive whose manifest lacks that command uses its own `gen:go`.
+The selection reads only the archived manifest, not installed tools.
+A failed generation stops the build without trying another command.
 `COMMIT` marks completion only for the requested mode: web-only can reuse a full build's web output, but a full request refuses web-only output as nonempty and incomplete.
 
 `--repo <git-dir>` needs `--web-only`: it reads `--commit` from that repository instead of this

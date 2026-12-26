@@ -15,7 +15,21 @@ Run each from this directory.
 
 - `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
   `bun run check:go` names a stale one without changing any generated files in the checkout.
-  The daemon-state models use the pinned `//bazel/tools:go-jsonschema` tool.
+  Full generation uses Bun and Go by default, not Bazel.
+  The daemon-state models use `go tool go-jsonschema` from `tools/pinned/go-jsonschema`, with `GOWORK=off` and read-only module resolution.
+  That module pins go-jsonschema v0.24.1.
+  `LEGION_GO_JSONSCHEMA` can name an explicit executable instead.
+  Bazel's `//packages/contracts:check_go` supplies its pinned `//bazel/tools:go-jsonschema` binary.
+  `check:go` also requires `gofmt` and always checks every output.
+
+- `bun run gen:go:envoy-web` generates only the four outputs consumed from the Envoy image's Bun-only web stage.
+  It needs neither Go nor Bazel and does not generate or check daemon-state models.
+  It writes `src/block-schema.generated.ts` and `src/envelope.generated.ts` for the web bundle, plus `packages/envoy/internal/contracts/generated.go` and `packages/envoy/listenerwire/envelope_generated.go` for the image's Go stage.
+  Other committed Go outputs enter that stage through `COPY packages/envoy`.
+  Web-only source-archive builds select this command when their archived manifest declares it.
+  An archive without that command uses its own `gen:go`.
+  Use the full `gen:go` and `check:go` commands for development, release builds, full source-archive builds and generated-file verification.
+  `--envoy-web-only` cannot be combined with `--check`.
 
 - `bun run gen:api` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` again;
   a default developer `bun install` at the repository root runs it through the root `package.json`'s postinstall.

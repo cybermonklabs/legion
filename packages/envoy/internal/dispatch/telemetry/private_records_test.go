@@ -1,6 +1,7 @@
 package telemetry_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,6 +24,8 @@ import (
 )
 
 const privateRecordsVersion = 20261226033946
+const privateRecordPublicationsVersion = 20261226230000
+const privateRecordDerivativesVersion = 20261226233000
 
 func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
@@ -47,7 +51,7 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	store.GrantReaders(t)
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "AA", Visibility: model.ProjectPublic, EventID: 1},
-		{Project: "BB", Visibility: model.ProjectPrivate, EventID: 2},
+		{Project: "BB", Visibility: model.ProjectPublic, EventID: 2},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -57,8 +61,9 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 			store.Query(t, telemetrytest.Admin, "SELECT sorting_key FROM system.tables WHERE database = 'events' AND name = 'dispatch_records'")
 	}
 	shapeBefore := tableShape()
-	publicBefore := store.Query(t, telemetrytest.Admin, "SHOW CREATE TABLE events.dispatch_records_public")
+	publicShapeBefore := store.Query(t, telemetrytest.Admin, "SELECT name, type FROM system.columns WHERE database = 'events' AND table = 'dispatch_records_public' ORDER BY position")
 	securityBefore := store.Query(t, telemetrytest.Admin, "SELECT extract(create_table_query, 'DEFINER = [^ ]+ SQL SECURITY [A-Z]+') FROM system.tables WHERE database = 'events' AND name = 'dispatch_records_mv'")
+	publicSecurityBefore := store.Query(t, telemetrytest.Admin, "SELECT extract(create_table_query, 'DEFINER = [^ ]+ SQL SECURITY [A-Z]+') FROM system.tables WHERE database = 'events' AND name = 'dispatch_records_public'")
 	if securityBefore == "" {
 		t.Fatal("the old materialized view names no definer and security mode")
 	}
@@ -76,13 +81,18 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	}
 	store.StartReader(t)
 	publish(privateRecordMessage(t, "plan-recorded.json", "AA", 1001, false))
+	publish(privateRecordMessage(t, "plan-recorded.json", "BB", 1004, false))
 	store.Settle(t)
 	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'AA'", "[1001]")
+	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'BB'", "[1004]")
+	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT project_key FROM events.public_projects WHERE project_key = 'BB'"); got != "BB" {
+		t.Fatalf("control: the existing project's public snapshot is %q, want BB", got)
+	}
 
 	publish(privateRecordMessage(t, "plan-recorded.json", "BB", 1101, true))
 	publish(privateRecordMessage(t, "step-recorded.json", "AA", 1002, false))
 	store.Settle(t)
-	assertIDs(telemetrytest.Admin, "dispatch_records", "project = 'BB'", "[]")
+	assertIDs(telemetrytest.Admin, "dispatch_records", "project = 'BB'", "[1004]")
 	if got := count(t, store, "SELECT count() FROM events.bus WHERE JSONExtractString(body, 'source_event_id') = '1101'"); got != 0 {
 		t.Fatalf("control: the old durable delivered %d private records", got)
 	}
@@ -118,11 +128,11 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	if got := count(t, store, "SELECT uniqExact(JSONExtractString(body, 'source_event_id')) FROM events.bus WHERE JSONExtractString(body, 'source_event_id') = '1102'"); got != 1 {
 		t.Errorf("control: the upgraded durable delivered %d private records, want one", got)
 	}
-	assertIDs(telemetrytest.Admin, "dispatch_records", "project = 'BB'", "[]")
+	assertIDs(telemetrytest.Admin, "dispatch_records", "project = 'BB'", "[1004]")
 	store.StopReader(t)
 
-	if applied := store.MigrateSchema(t); !slices.Equal(applied, []int{privateRecordsVersion}) {
-		t.Fatalf("the upgrade applied %v, want just %d", applied, privateRecordsVersion)
+	if applied := store.MigrateSchema(t); !slices.Equal(applied, []int{privateRecordsVersion, privateRecordPublicationsVersion, privateRecordDerivativesVersion}) {
+		t.Fatalf("the upgrade applied %v, want [%d %d %d]", applied, privateRecordsVersion, privateRecordPublicationsVersion, privateRecordDerivativesVersion)
 	}
 	if applied := store.MigrateSchema(t); len(applied) != 0 {
 		t.Fatalf("the repeated schema migration applied %v", applied)
@@ -130,11 +140,14 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	if got := tableShape(); got != shapeBefore {
 		t.Fatalf("migration changed the typed columns or key: before %s, after %s", shapeBefore, got)
 	}
-	if got := store.Query(t, telemetrytest.Admin, "SHOW CREATE TABLE events.dispatch_records_public"); got != publicBefore {
-		t.Fatal("migration changed the public view")
+	if got := store.Query(t, telemetrytest.Admin, "SELECT name, type FROM system.columns WHERE database = 'events' AND table = 'dispatch_records_public' ORDER BY position"); got != publicShapeBefore {
+		t.Fatalf("migration changed the public columns: before %s, after %s", publicShapeBefore, got)
 	}
 	if got := store.Query(t, telemetrytest.Admin, "SELECT extract(create_table_query, 'DEFINER = [^ ]+ SQL SECURITY [A-Z]+') FROM system.tables WHERE database = 'events' AND name = 'dispatch_records_mv'"); got != securityBefore {
 		t.Fatalf("migration changed SQL security: before %s, after %s", securityBefore, got)
+	}
+	if got := store.Query(t, telemetrytest.Admin, "SELECT extract(create_table_query, 'DEFINER = [^ ]+ SQL SECURITY [A-Z]+') FROM system.tables WHERE database = 'events' AND name = 'dispatch_records_public'"); got != publicSecurityBefore {
+		t.Fatalf("migration changed public SQL security: before %s, after %s", publicSecurityBefore, got)
 	}
 	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'AA'", "[1001,1002,1003]")
 	store.StartReader(t)
@@ -170,9 +183,13 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	carriedMismatch.Subject = "private.BB.notifications.dispatch.record.BB.AA-1.plan.recorded"
 	publish(carriedMismatch)
 	store.Settle(t)
-	assertIDs(telemetrytest.Admin, "dispatch_records", "project = 'BB'", "[3001,3002]")
+	assertIDs(telemetrytest.DispatchReader, "dispatch_records", "project = 'BB'", "[1004,3001,3002]")
 	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'AA'", "[1001,1002,1003,2001,2002]")
-	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project IN ('BB', 'CC')", "[]")
+	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT project_key FROM events.public_projects WHERE project_key = 'BB'"); got != "BB" {
+		t.Fatalf("control: private ingress changed the contradictory public snapshot to %q", got)
+	}
+	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'BB'", "[1004]")
+	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'CC'", "[]")
 	assertIDs(telemetrytest.Admin, "dispatch_records", "event_id >= 4000 AND event_id < 5000", "[]")
 	assertIDs(telemetrytest.Admin, "dispatch_records", "project = 'CC'", "[5001]")
 	if got := count(t, store, "SELECT count() FROM events.bus WHERE toUInt64OrZero(JSONExtractString(body, 'source_event_id')) >= 4000 AND toUInt64OrZero(JSONExtractString(body, 'source_event_id')) < 5000"); got != 7 {
@@ -181,10 +198,174 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT arraySort(groupUniqArray(kind)) FROM events.issue_events WHERE project = 'BB' AND issue_key = 'BB-1' AND source = 'record'"); got != "['plan.recorded','step.recorded']" {
 		t.Errorf("the record-driven issue events contain %s", got)
 	}
+	if got := store.Query(t, telemetrytest.Reader, "SELECT arraySort(groupUniqArray(ref)) FROM events.issue_events_public WHERE project = 'BB' AND issue_key = 'BB-1' AND source = 'record'"); got != "['1004']" {
+		t.Errorf("issue_events_public disclosed an unproved private record beside BB's canonical public record: got %s, want ['1004']", got)
+	}
 	if got := count(t, store, "SELECT count() FROM events.timeline_changes WHERE project = 'BB' AND issue_key = 'BB-1'"); got == 0 {
 		t.Error("the private records marked no timeline input changed")
 	}
 	for _, message := range accepted {
+		assertPrivateRecordProjection(t, store, message)
+	}
+	current := []telemetry.Visibility{{Project: "BB", Visibility: model.ProjectPublic, EventID: 2}}
+	read := func(context.Context) ([]telemetry.Visibility, error) { return current, nil }
+	snapshot := telemetry.Run(t.Context(), telemetry.Config{URL: store.URL, Schema: telemetrytest.Schema},
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }, read, clock.Real(), time.Millisecond)
+	if snapshot == nil {
+		t.Fatal("boot returned no visibility snapshot")
+	}
+	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'BB'", "[1004]")
+	delayedPlan := privateRecordMessage(t, "plan-recorded.json", "BB", 3101, true)
+	delayedStep := privateRecordMessage(t, "step-recorded.json", "BB", 3102, true)
+	if _, err := snapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) {
+		stale := slices.Clone(current)
+		publish(delayedPlan)
+		publish(delayedStep)
+		store.Settle(t)
+		stale[0].Repositories = []string{"example/changed"}
+		return stale, nil
+	}); err != nil {
+		t.Fatalf("store a delayed old-public observation: %v", err)
+	}
+	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'BB'", "[1004,3001,3002]")
+	assertIDs(telemetrytest.DispatchReader, "dispatch_records", "event_id IN (3101,3102)", "[3101,3102]")
+	refresh := func() {
+		t.Helper()
+		store.AwaitLaterVisibilityWrite(t)
+		if _, err := snapshot.Refresh(t.Context(), read); err != nil {
+			t.Fatalf("refresh visibility and exact record proofs: %v", err)
+		}
+	}
+	current[0].Visibility = model.ProjectPrivate
+	refresh()
+	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'BB'", "[]")
+	current[0].Visibility = model.ProjectPublic
+	refresh()
+	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'BB'", "[1004,3001,3002]")
+	refresh()
+	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'BB'", "[1004,3001,3002,3101,3102]")
+	if got := store.Query(t, telemetrytest.Schema, "SELECT groupUniqArray(event_id) FROM events.project_visibility WHERE project_key = 'BB'"); got != "[2]" {
+		t.Fatalf("SQL-only reopening changed visibility event IDs: %s", got)
+	}
+	reopened := privateRecordMessage(t, "step-recorded.json", "BB", 3201, false)
+	publish(reopened)
+	privatePlan := privateRecordMessage(t, "plan-recorded.json", "BB", 3301, true)
+	privateStep := privateRecordMessage(t, "step-recorded.json", "BB", 3302, true)
+	publish(privatePlan)
+	publish(privateStep)
+	store.Settle(t)
+	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT project_key FROM events.public_projects WHERE project_key = 'BB'"); got != "BB" {
+		t.Fatalf("control: the reopened project's snapshot is %q, want BB", got)
+	}
+	assertIDs(telemetrytest.DispatchReader, "dispatch_records", "project = 'BB'", "[1004,3001,3002,3101,3102,3201,3301,3302]")
+	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'BB'", "[1004,3001,3002,3101,3102,3201]")
+	for _, message := range []telemetrytest.Message{delayedPlan, delayedStep, reopened, privatePlan, privateStep} {
+		assertPrivateRecordProjection(t, store, message)
+	}
+	for _, login := range []telemetry.Login{telemetrytest.Reader, telemetrytest.DispatchReader} {
+		if _, err := store.Client(login).Query(t.Context(), "SELECT count() FROM events.dispatch_record_publications"); !telemetry.IsCode(err, accessDenied) {
+			t.Errorf("%s reading exact record proofs: %v, want ACCESS_DENIED", login.User, err)
+		}
+	}
+	badCapture := telemetry.Login{User: "record_capture_refused", Password: "test"}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := store.Client(telemetrytest.Admin).Exec(ctx, "DROP USER IF EXISTS record_capture_refused, record_proof_refused"); err != nil {
+			t.Errorf("remove proof failure fixture logins: %v", err)
+		}
+	})
+	for _, statement := range []string{
+		"CREATE USER " + badCapture.User + " IDENTIFIED WITH sha256_password BY 'test'",
+		"GRANT INSERT ON events.project_visibility TO " + badCapture.User,
+	} {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	captureSnapshot := telemetry.NewSnapshotForTest(store.Client(badCapture), current)
+	current[0].Visibility = model.ProjectPrivate
+	store.AwaitLaterVisibilityWrite(t)
+	if _, err := captureSnapshot.Refresh(t.Context(), read); !telemetry.IsCode(err, accessDenied) {
+		t.Fatalf("refused capture reported %v, want ACCESS_DENIED after storing visibility", err)
+	}
+	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'BB'", "[]")
+	setPublic := func() {
+		t.Helper()
+		current[0].Visibility = model.ProjectPublic
+		store.AwaitLaterVisibilityWrite(t)
+		if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), current); err != nil {
+			t.Fatal(err)
+		}
+		if got := store.Query(t, telemetrytest.DispatchReader, "SELECT project_key FROM events.public_projects WHERE project_key = 'BB'"); got != "BB" {
+			t.Fatalf("closure control requires BB public before the failed pass, got %q", got)
+		}
+	}
+	setPublic()
+	withoutProofWrite := telemetry.Login{User: "record_proof_refused", Password: "test"}
+	for _, statement := range []string{
+		"CREATE USER " + withoutProofWrite.User + " IDENTIFIED WITH sha256_password BY 'test'",
+		"GRANT SELECT ON events.dispatch_records TO " + withoutProofWrite.User,
+		"GRANT SELECT ON events.dispatch_record_publications TO " + withoutProofWrite.User,
+		"GRANT INSERT ON events.project_visibility TO " + withoutProofWrite.User,
+	} {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var proofFailureMessages []telemetrytest.Message
+	for _, row := range []struct {
+		project string
+		id      int64
+	}{
+		{"BB", 3501}, {"AA", 3502},
+	} {
+		message := privateRecordMessage(t, "plan-recorded.json", row.project, row.id, true)
+		proofFailureMessages = append(proofFailureMessages, message)
+		publish(message)
+	}
+	store.Settle(t)
+	proofCurrent := []telemetry.Visibility{
+		{Project: "AA", Visibility: model.ProjectPublic, EventID: 1},
+		{Project: "BB", Visibility: model.ProjectPublic, EventID: 2},
+	}
+	proofSnapshot := telemetry.NewSnapshotForTest(store.Client(withoutProofWrite), proofCurrent)
+	proofCurrent[1].Visibility = model.ProjectPrivate
+	store.AwaitLaterVisibilityWrite(t)
+	if _, err := proofSnapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return proofCurrent, nil }); !telemetry.IsCode(err, accessDenied) {
+		t.Fatalf("refused AA proof while closing BB reported %v, want ACCESS_DENIED", err)
+	}
+	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'BB'", "[]")
+	assertIDs(telemetrytest.Reader, "dispatch_records_public", "event_id = 3502", "[]")
+	assertIDs(telemetrytest.DispatchReader, "dispatch_records", "event_id IN (3501,3502)", "[3501,3502]")
+	setPublic()
+	batchCurrent := []telemetry.Visibility{
+		{Project: "AA", Visibility: model.ProjectPublic, EventID: 1},
+		{Project: "BB", Visibility: model.ProjectPublic, EventID: 2},
+	}
+	batchSnapshot := telemetry.NewSnapshotForTest(store.Client(telemetrytest.Schema), batchCurrent)
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), `INSERT INTO events.dispatch_records
+SELECT 6000 + n.number, r.type, r.project, r.issue_key, r.actor_kind, r.actor_id, r.issued_at, r.payload, r.subject, r.project_key, r.owner, r.parties, now64(3, 'UTC')
+FROM (SELECT * FROM events.dispatch_records FINAL WHERE event_id = 3502) AS r CROSS JOIN numbers(1001) AS n`); err != nil {
+		t.Fatalf("seed an over-full exact capture batch beside the real-reader controls: %v", err)
+	}
+	publish(privateRecordMessage(t, "step-recorded.json", "BB", 8001, true))
+	store.Settle(t)
+	store.AwaitLaterVisibilityWrite(t)
+	if _, err := batchSnapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return batchCurrent, nil }); err != nil {
+		t.Fatalf("capture independent project batches: %v", err)
+	}
+	if got := count(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_records_public WHERE project = 'AA' AND event_id BETWEEN 6000 AND 7000"); got != 999 {
+		t.Fatalf("first AA capture released %d new rows, want 999 beside its earlier pending row", got)
+	}
+	assertIDs(telemetrytest.Reader, "dispatch_records_public", "event_id = 8001", "[8001]")
+	if _, err := batchSnapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return batchCurrent, nil }); err != nil {
+		t.Fatalf("drain the unchanged source observation's next exact batch: %v", err)
+	}
+	if got := count(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_records_public WHERE project = 'AA' AND event_id BETWEEN 6000 AND 7000"); got != 1001 {
+		t.Fatalf("unchanged AA capture released %d rows, want all 1001", got)
+	}
+	for _, message := range proofFailureMessages {
 		assertPrivateRecordProjection(t, store, message)
 	}
 }
@@ -266,5 +447,282 @@ func assertPrivateRecordProjection(t *testing.T, store *telemetrytest.Store, mes
 		got.ActorKind != event.Actor.Kind || got.ActorID != event.Actor.ID || got.IssuedAt != envelope.IssuedAt ||
 		!reflect.DeepEqual(gotPayload, event.Payload) || got.Subject != message.Subject || got.ProjectKey != event.Project || got.Owner != "" || len(got.Parties) != 0 {
 		t.Errorf("event %d projection lost producer fields or physical subject: %+v; producer payload %s", event.ID, got, payload)
+	}
+}
+
+func TestPrivateRecordPublicDerivatives(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), privateRecordDerivativesVersion); err != nil {
+		t.Fatalf("make the schema before derived record isolation: %v", err)
+	}
+	store.GrantReaders(t)
+	store.StartReader(t)
+	cases := seedPrivateRecordPublicDerivatives(t, store)
+	if applied := store.MigrateSchema(t); !slices.Equal(applied, []int{privateRecordDerivativesVersion}) {
+		t.Fatalf("the derived upgrade applied %v, want [%d]", applied, privateRecordDerivativesVersion)
+	}
+	checkPrivateRecordPublicDerivatives(t, store, cases)
+}
+
+type privateRecordDerivativeCase struct {
+	issue, other, launch string
+	eventBase            int64
+}
+
+func seedPrivateRecordPublicDerivatives(t *testing.T, store *telemetrytest.Store) []privateRecordDerivativeCase {
+	t.Helper()
+	holdTimelineRefreshes(t, store)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: timelineProject, Visibility: model.ProjectPublic, EventID: 77},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cases := []privateRecordDerivativeCase{
+		{issue: "TL-91", other: "TL-92", launch: "00000000-0000-4000-8000-000000000091", eventBase: 90000},
+		{issue: "TL-93", other: "TL-94", launch: "00000000-0000-4000-8000-000000000093", eventBase: 90100},
+	}
+	for _, c := range cases {
+		f := newTimelineFixture(t)
+		f.event = c.eventBase
+		for _, issue := range []string{c.issue, c.other} {
+			f.issue(issue, "issue.created", "2026-12-20T08:00:00Z", "2026-12-20T08:00:00Z", "todo", []string{"type:proof"}, []string{}, "")
+			f.issue(issue, "issue.closed", "2026-12-20T10:00:00Z", "2026-12-20T08:00:00Z", "done", []string{"type:proof"}, []string{}, "")
+		}
+		f.dispatch(c.issue, "comment.created", "2026-12-20T09:00:00Z", farm, map[string]any{
+			"id": c.launch, "body": "Stage started: tester " + c.issue + "-tester\nSession: eligible-tester\nModel: launch-model\nRole files: roles-v1\nBase: base-v1",
+		})
+		f.dispatch(c.issue, "comment.created", "2026-12-20T09:20:00Z", farm, map[string]any{
+			"id": c.launch + "-end", "body": "Stage ended: " + c.issue + "-tester, exit 0",
+		})
+		f.send(store)
+		for _, message := range []telemetrytest.Message{
+			privateDerivativeStep(t, c.eventBase+10, c.issue, c.issue+"-main", "planner", "eligible-planner", "08:10", "08:30", false),
+			privateDerivativeStep(t, c.eventBase+11, c.other, c.other+"-other", "reviewer", "eligible-other", "08:15", "08:25", false),
+		} {
+			telemetrytest.Direct(t, store, telemetrytest.Publish{Route: "stored", Subject: message.Subject, Body: message.Data})
+		}
+	}
+	store.Settle(t)
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "TRUNCATE TABLE events.timeline_changes SYNC"); err != nil {
+		t.Fatal(err)
+	}
+	return cases
+}
+
+func privateDerivativeStep(t *testing.T, id int64, issue, run, role, worker, start, end string, private bool) telemetrytest.Message {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339, "2026-12-20T"+end+":00Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	visibility, modelName := model.ProjectPublic, "eligible-model"
+	if private {
+		visibility, modelName = model.ProjectPrivate, "private-model"
+	}
+	item, subjects, err := outbox.Envelope(model.Event{
+		ID: id, Project: timelineProject, IssueKey: &issue, Type: "step.recorded", Actor: daemon, CreatedAt: at,
+		Payload: map[string]any{
+			"id": run, "issue": issue, "kind": "step", "role": role, "session": worker, "model": modelName,
+			"attempt": 1, "started_at": "2026-12-20T" + start + ":00Z", "ended_at": "2026-12-20T" + end + ":00Z", "result": "passed",
+		},
+	}, "", visibility)
+	if err != nil || len(subjects) != 1 {
+		t.Fatalf("encode derivative step %d: %v, subjects %v", id, err, subjects)
+	}
+	body, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return telemetrytest.Message{Subject: item.Topic, Data: body}
+}
+
+func checkPrivateRecordPublicDerivatives(t *testing.T, store *telemetrytest.Store, cases []privateRecordDerivativeCase) {
+	t.Helper()
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	publish := func(message telemetrytest.Message) {
+		t.Helper()
+		telemetrytest.Direct(t, store, telemetrytest.Publish{Route: "stored", Subject: message.Subject, Body: message.Data})
+	}
+	publishPrivate := func(c privateRecordDerivativeCase) {
+		t.Helper()
+		for _, message := range []telemetrytest.Message{
+			privateDerivativeStep(t, c.eventBase+20, c.issue, c.issue+"-main", "planner", "eligible-planner", "08:10", "08:50", true),
+			privateDerivativeStep(t, c.eventBase+21, c.issue, c.issue+"-absorber", "tester", "eligible-tester", "08:55", "09:25", true),
+		} {
+			publish(message)
+			publish(message)
+		}
+		store.Settle(t)
+		query := "SELECT arraySort(groupUniqArray(event_id)), uniqExactIf(event_id, startsWith(subject, 'private.TL.')) " +
+			"FROM events.dispatch_records FINAL WHERE project = 'TL' AND issue_key = '" + c.issue + "'"
+		want := fmt.Sprintf("[%d,%d,%d]\t2", c.eventBase+10, c.eventBase+20, c.eventBase+21)
+		if got := store.Query(t, telemetrytest.DispatchReader, query); got != want {
+			t.Errorf("authorized typed records lost a private physical input: got %s, want %s", got, want)
+		}
+	}
+	current := []telemetry.Visibility{{Project: timelineProject, Visibility: model.ProjectPublic, EventID: 77}}
+	snapshot := telemetry.NewSnapshotForTest(store.Client(telemetrytest.Schema), current)
+	refresh := func() {
+		t.Helper()
+		store.AwaitLaterVisibilityWrite(t)
+		if _, err := snapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return current, nil }); err != nil {
+			t.Fatalf("refresh derived record proofs: %v", err)
+		}
+	}
+	for _, c := range cases {
+		assertPrivateDerivativeOutputs(t, store, c, "withheld")
+	}
+	store.AwaitLaterVisibilityWrite(t)
+	if _, err := snapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) {
+		stale := slices.Clone(current)
+		publishPrivate(cases[0])
+		stale[0].Repositories = []string{"example/stale"}
+		return stale, nil
+	}); err != nil {
+		t.Fatalf("store a stale-public observation delayed by private derivative ingress: %v", err)
+	}
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	assertPrivateDerivativeAuthorized(t, store, cases[0], "08:50", 40)
+	assertPrivateDerivativeStored(t, store, cases[0], "08:50")
+	assertPrivateDerivativeOutputs(t, store, cases[0], "withheld")
+	publishPrivate(cases[1])
+	assertPrivateDerivativeAuthorized(t, store, cases[1], "08:50", 40)
+	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT project_key FROM events.public_projects WHERE project_key = 'TL'"); got != "TL" {
+		t.Fatalf("the contradictory public-project control is %q, want TL", got)
+	}
+	assertPrivateDerivativeOutputs(t, store, cases[1], "withheld")
+	recordCount := count(t, store, "SELECT count() FROM events.dispatch_records FINAL")
+	current[0].Visibility = model.ProjectPrivate
+	refresh()
+	assertPrivateDerivativeOutputs(t, store, cases[0], "hidden")
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "TRUNCATE TABLE events.timeline_changes SYNC"); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(t, store, "SELECT count() FROM events.timeline_changes"); got != 0 {
+		t.Fatalf("proof-only refresh control retains %d earlier change marks", got)
+	}
+	current[0].Visibility = model.ProjectPublic
+	refresh()
+	for _, c := range cases {
+		assertPrivateDerivativeOutputs(t, store, c, "withheld")
+	}
+	refresh()
+	for _, c := range cases {
+		if got := count(t, store, "SELECT count() FROM events.timeline_changes WHERE project = 'TL' AND issue_key = '"+c.issue+"'"); got == 0 {
+			t.Error("an unchanged public observation inserted exact proofs but marked no derived timeline changed")
+		}
+	}
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	for i, c := range cases {
+		order := "refresh-before-proof"
+		if i == 1 {
+			order = "proof-before-refresh"
+		}
+		t.Run(order, func(t *testing.T) {
+			assertPrivateDerivativeOutputs(t, store, c, "released")
+		})
+	}
+	if got := count(t, store, "SELECT count() FROM events.dispatch_records FINAL"); got != recordCount {
+		t.Errorf("proof-only projection progress required a later record: before %d, after %d", recordCount, got)
+	}
+	if got := store.Query(t, telemetrytest.Schema, "SELECT groupUniqArray(event_id) FROM events.project_visibility WHERE project_key = 'TL'"); got != "[77]" {
+		t.Errorf("SQL-only derived reopening changed Hp: got %s, want [77]", got)
+	}
+	for _, c := range cases {
+		subsequent := privateDerivativeStep(t, c.eventBase+22, c.issue, c.issue+"-main", "planner", "eligible-planner", "08:10", "08:54", true)
+		publish(subsequent)
+	}
+	store.Settle(t)
+	refreshTimeline(t, store)
+	refreshSegments(t, store)
+	for _, c := range cases {
+		assertPrivateDerivativeStored(t, store, c, "08:54")
+		assertPrivateDerivativeAuthorized(t, store, c, "08:54", 44)
+		assertPrivateDerivativeOutputs(t, store, c, "released")
+	}
+}
+
+func assertPrivateDerivativeStored(t *testing.T, store *telemetrytest.Store, c privateRecordDerivativeCase, plannerEnd string) {
+	t.Helper()
+	query := "SELECT v.stage, v.vid, formatDateTime(v.ended_at, '%H:%i') FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v " +
+		"WHERE project = 'TL' AND issue_key = '" + c.issue + "' ORDER BY v.started_at, v.vid"
+	want := "planner\tstep/" + c.issue + "-main\t" + plannerEnd + "\ntester\tstep/" + c.issue + "-absorber\t09:25"
+	if got := store.Query(t, telemetrytest.DispatchReader, query); got != want {
+		t.Errorf("authorized stored visits lost the private record's effects:\n got %s\nwant %s", got, want)
+	}
+}
+
+func assertPrivateDerivativeAuthorized(t *testing.T, store *telemetrytest.Store, c privateRecordDerivativeCase, plannerEnd string, plannerMinutes int) {
+	t.Helper()
+	query := "SELECT stage, vid, formatDateTime(started_at, '%H:%i'), formatDateTime(ended_at, '%H:%i'), minutes, model " +
+		"FROM events.stage_visits WHERE project = 'TL' AND issue_key = '" + c.issue + "' ORDER BY started_at, vid"
+	want := fmt.Sprintf("planner\tstep/%s-main\t08:10\t%s\t%d\tprivate-model\ntester\tstep/%s-absorber\t08:55\t09:25\t30\tlaunch-model",
+		c.issue, plannerEnd, plannerMinutes, c.issue)
+	if got := store.Query(t, telemetrytest.DispatchReader, query); got != want {
+		t.Errorf("authorized stage inputs lost the private same-run update or launch absorption:\n got %s\nwant %s", got, want)
+	}
+	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT arraySort(groupUniqArray(ref)) FROM events.issue_events WHERE project = 'TL' AND issue_key = '"+c.issue+"' AND source = 'record'"); !strings.Contains(got, fmt.Sprint(c.eventBase+20)) || !strings.Contains(got, fmt.Sprint(c.eventBase+21)) {
+		t.Errorf("authorized issue events lost private record identities: %s", got)
+	}
+}
+
+func assertPrivateDerivativeOutputs(t *testing.T, store *telemetrytest.Store, c privateRecordDerivativeCase, state string) {
+	t.Helper()
+	where := " WHERE project = 'TL' AND issue_key = '" + c.issue + "'"
+	window := "(issues = '" + c.issue + "', since = '2026-12-20 00:00:00', until = '2026-12-21 00:00:00')"
+	withheldVisits := fmt.Sprintf("planner\t1\tstep/%s-main\t08:10\t08:30\tstep\tstep\t20\teligible-model\ntester\t1\tcomment/%s\t09:00\t09:20\tstage_started\tstage_ended\t20\tlaunch-model", c.issue, c.launch)
+	releasedVisits := fmt.Sprintf("planner\t1\tstep/%s-main\t08:10\t08:50\tstep\tstep\t40\tprivate-model\ntester\t1\tstep/%s-absorber\t08:55\t09:25\tstep\tstep\t30\tlaunch-model", c.issue, c.issue)
+	withheldIntervals := fmt.Sprintf("1\t08:00\t08:10\t10\twait\tbefore first stage\t\t\n2\t08:10\t08:30\t20\tstage\tplanner\tstep/%s-main\t1\n3\t08:30\t09:00\t30\twait\thandover\t\t\n4\t09:00\t09:20\t20\tstage\ttester\tcomment/%s\t1\n5\t09:20\t10:00\t40\twait\tto done\t\t", c.issue, c.launch)
+	releasedIntervals := fmt.Sprintf("1\t08:00\t08:10\t10\twait\tbefore first stage\t\t\n2\t08:10\t08:50\t40\tstage\tplanner\tstep/%s-main\t1\n3\t08:50\t08:55\t5\twait\thandover\t\t\n4\t08:55\t09:25\t30\tstage\ttester\tstep/%s-absorber\t1\n5\t09:25\t10:00\t35\twait\tto done\t\t", c.issue, c.issue)
+	withheldSegments := fmt.Sprintf("planner\tstep/%s-main\tci\t0\t1200\nplanner\tstep/%s-main\tmerge_queue\t0\t1200\nplanner\tstep/%s-main\tother\t1200\t1200\nplanner\tstep/%s-main\tspec_lock\t0\t1200\ntester\tcomment/%s\tci\t0\t1200\ntester\tcomment/%s\tmerge_queue\t0\t1200\ntester\tcomment/%s\tother\t1200\t1200\ntester\tcomment/%s\tspec_lock\t0\t1200", c.issue, c.issue, c.issue, c.issue, c.launch, c.launch, c.launch, c.launch)
+	releasedSegments := fmt.Sprintf("planner\tstep/%s-main\tci\t0\t2400\nplanner\tstep/%s-main\tmerge_queue\t0\t2400\nplanner\tstep/%s-main\tother\t2400\t2400\nplanner\tstep/%s-main\tspec_lock\t0\t2400\ntester\tstep/%s-absorber\tci\t0\t1800\ntester\tstep/%s-absorber\tmerge_queue\t0\t1800\ntester\tstep/%s-absorber\tother\t1800\t1800\ntester\tstep/%s-absorber\tspec_lock\t0\t1800", c.issue, c.issue, c.issue, c.issue, c.issue, c.issue, c.issue, c.issue)
+	intervalColumns := "position, formatDateTime(from_at, '%H:%i'), formatDateTime(to_at, '%H:%i'), minutes, kind, segment, ref, detail"
+	checks := []struct {
+		path, columns, suffix, order, withheld, released string
+	}{
+		{"issue_events_public", "arraySort(groupUniqArray(ref))", where + " AND source = 'record'", "",
+			fmt.Sprintf("['%d']", c.eventBase+10), fmt.Sprintf("['%d','%d','%d']", c.eventBase+10, c.eventBase+20, c.eventBase+21)},
+		{"stage_visits_public", "stage, visit, vid, formatDateTime(started_at, '%H:%i'), formatDateTime(ended_at, '%H:%i'), start_record, end_record, minutes, model", where, " ORDER BY started_at, vid", withheldVisits, releasedVisits},
+		{"stage_visit_versions_public", "stage, visit, vid, start_record, workflow_version, base, version_source", where, " ORDER BY started_at, vid",
+			fmt.Sprintf("planner\t1\tstep/%s-main\tstep\t\t\tmissing\ntester\t1\tcomment/%s\tstage_started\troles-v1\tbase-v1\trole_files", c.issue, c.launch),
+			fmt.Sprintf("planner\t1\tstep/%s-main\tstep\t\t\tmissing\ntester\t1\tstep/%s-absorber\tstep\t\t\tmissing", c.issue, c.issue)},
+		{"issue_stage_figures_public", "stage, visits, open_visits, minutes, repeat_visits, repeat_minutes", where, " ORDER BY stage",
+			"planner\t1\t0\t20\t0\t0\ntester\t1\t0\t20\t0\t0", "planner\t1\t0\t40\t0\t0\ntester\t1\t0\t30\t0\t0"},
+		{"issue_timeline_public", intervalColumns, where, " ORDER BY position", withheldIntervals, releasedIntervals},
+		{"issue_intervals_public", intervalColumns, where, " ORDER BY position", withheldIntervals, releasedIntervals},
+		{"issue_segment_figures_public", "kind, segment, segments, minutes, open", where, " ORDER BY kind, segment",
+			"stage\tplanner\t1\t20\t0\nstage\ttester\t1\t20\t0\nwait\tbefore first stage\t1\t10\t0\nwait\thandover\t1\t30\t0\nwait\tto done\t1\t40\t0",
+			"stage\tplanner\t1\t40\t0\nstage\ttester\t1\t30\t0\nwait\tbefore first stage\t1\t10\t0\nwait\thandover\t1\t5\t0\nwait\tto done\t1\t35\t0"},
+		{"stage_visit_segments_public", "stage, vid, segment, seconds, visit_seconds", where, " ORDER BY stage, vid, segment", withheldSegments, releasedSegments},
+		{"stage_stats_public", "kind, segment, ended, p50_minutes, round(hours * 60)", window, " ORDER BY kind, segment",
+			"stage\tplanner\t1\t20\t20\nstage\ttester\t1\t20\t20\nwait\tbefore first stage\t1\t10\t10\nwait\thandover\t1\t30\t30\nwait\tto done\t1\t40\t40",
+			"stage\tplanner\t1\t40\t40\nstage\ttester\t1\t30\t30\nwait\tbefore first stage\t1\t10\t10\nwait\thandover\t1\t5\t5\nwait\tto done\t1\t35\t35"},
+		{"issue_type_summaries_public", "finished, finished_last_7_days, p50_hours_to_finish, p90_hours_to_finish, open_visits, waiting_visits, largest_segment, round(largest_share, 6)", window, "",
+			"1\t1\t2\t2\t0\t0\twait to done\t0.333333", "1\t1\t2\t2\t0\t0\tstage planner\t0.333333"},
+		{"dispatch_records_public", "arraySort(groupUniqArray(toString(event_id)))", where, "",
+			fmt.Sprintf("['%d']", c.eventBase+10), fmt.Sprintf("['%d','%d','%d']", c.eventBase+10, c.eventBase+20, c.eventBase+21)},
+	}
+	for _, check := range checks {
+		want := check.withheld
+		if state == "released" {
+			want = check.released
+		}
+		query := "SELECT " + check.columns + " FROM events." + check.path + check.suffix + check.order
+		if state == "hidden" {
+			query, want = "SELECT count() FROM events."+check.path+check.suffix, "0"
+		}
+		if got := store.Query(t, telemetrytest.Reader, query); got != want {
+			t.Errorf("%s %s must equal eligible-only rows and preserve the public neighbour:\n got %s\nwant %s", check.path, state, got, want)
+		}
+	}
+	if state != "hidden" {
+		if got := store.Query(t, telemetrytest.Reader, "SELECT stage, vid, minutes FROM events.stage_visits_public WHERE project = 'TL' AND issue_key = '"+c.other+"'"); got != "reviewer\tstep/"+c.other+"-other\t10" {
+			t.Errorf("private input removed or changed another issue's canonical public visit: %q", got)
+		}
 	}
 }

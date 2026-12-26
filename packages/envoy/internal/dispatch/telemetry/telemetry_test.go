@@ -241,9 +241,15 @@ func TestRunTriesAgainUntilARunAppliesEveryMigration(t *testing.T) {
 	t.Cleanup(server.Close)
 	clk := clocktest.New(time.Unix(0, 0))
 	done := make(chan struct{})
+	recordedBeforeSource := false
 	go func() {
 		defer close(done)
-		Run(t.Context(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, noProjects, clk, time.Hour)
+		Run(t.Context(), Config{URL: server.URL, Schema: Login{User: "legion_schema"}}, fake.lock, func(context.Context) ([]Visibility, error) {
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			recordedBeforeSource = strings.HasPrefix(fake.statements[len(fake.statements)-1], "INSERT INTO events.legion_schema_versions")
+			return nil, nil
+		}, clk, time.Hour)
 	}()
 	for range 2 {
 		due := clk.Now().Add(time.Hour)
@@ -258,6 +264,9 @@ func TestRunTriesAgainUntilARunAppliesEveryMigration(t *testing.T) {
 	}
 	if last := fake.statements[len(fake.statements)-1]; !strings.HasPrefix(last, "INSERT INTO events.legion_schema_versions") {
 		t.Errorf("Run's last statement is %q, want the record of the migration", last)
+	}
+	if !recordedBeforeSource {
+		t.Error("the boot source read started before the final migration version was recorded")
 	}
 }
 

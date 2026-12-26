@@ -1,0 +1,7 @@
+kind: Fixed
+custom:
+  Issue: INFRA-7332
+body: |-
+  Keep full daemon-state generation and byte checks on the pinned Go generator
+  without requiring Bazel. The Envoy image and web-only archive builder select
+  their explicit Bun-only output scope; full checks still verify every output.

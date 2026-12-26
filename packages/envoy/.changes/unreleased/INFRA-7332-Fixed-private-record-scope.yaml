@@ -1,0 +1,7 @@
+kind: Fixed
+custom:
+  Issue: INFRA-7332
+body: |-
+  The listener checks a private Dispatch record against the session's recorded project scope,
+  even when its list of private projects is empty, absent or behind the publisher's visibility.
+  Validated private subjects do not become public when that list omits their project.
