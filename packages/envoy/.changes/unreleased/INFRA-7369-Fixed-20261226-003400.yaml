@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Check-result carries use the canonical attributed pull-request read to find a stored pull
+  request that held both commits, preserving one-snapshot former-head lookup and the server's
+  read boundary.
+time: 2026-12-26T00:34:00Z
+custom:
+  Issue: INFRA-7369
