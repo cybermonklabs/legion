@@ -279,26 +279,7 @@ func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
 	}
 }
 
-func TestADeclaredWaitHoldsAnAlreadyArmedBackstopUntilTheWaitEnds(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	token := wakeToken(t, claim.RoleImplementer)
-	id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
-	run := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, token)
-	run = declareWaitOn(t, rig.pool, rig.engine, run, "session-implementer", "backstop-wait", wakeAt)
-	fact := intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: token, Role: claim.RoleImplementer}
-	result := applyWaitFacts(t, rig.pool, rig.engine, "backstop-due", fact)
-	if !result.Unspent || backstopFired(t, rig.pool, id) || len(wakeStarts(t, rig.pool)) != 0 {
-		t.Fatal("an already armed backstop fired or woke the declared-wait worker")
-	}
-	applyWaitFacts(t, rig.pool, rig.engine, "backstop-news", intake.WaitNews{
-		Issue: "LEGION-208", Claim: token, Session: "session-implementer", ID: run.Wait.ID,
-	})
-	applyWaitFacts(t, rig.pool, rig.engine, "backstop-due", fact)
-	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeBackstop, "backstop")
-}
-
-func TestDeclaredWaitTimeWakesTheReleasedClaimButAReplacedTimeSendsNothing(t *testing.T) {
+func TestDeclaredWaitTimeStartsTheClaimButAReplacedTimeSendsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
 	token := wakeToken(t, claim.RoleImplementer)
@@ -311,13 +292,43 @@ func TestDeclaredWaitTimeWakesTheReleasedClaimButAReplacedTimeSendsNothing(t *te
 		t.Fatalf("a replaced wait sent a time task: %+v", starts)
 	}
 	applyWaitFacts(t, rig.pool, rig.engine, "second-time-due", intake.WaitDue{Issue: "LEGION-208", ID: second.Wait.ID})
-	start := oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleImplementer, pods.WakeWaitTime, second.Wait.ID, second.Wait.WaitingOn)
-	if start.WaitID != second.Wait.ID {
-		t.Fatalf("the released claim's time task lost its declaration fence: %+v", start)
+	starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start")
+	if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].WaitID != second.Wait.ID ||
+		!strings.Contains(starts[0].Task, second.Wait.ID) || !strings.Contains(starts[0].Task, second.Wait.WaitingOn) {
+		t.Fatalf("start rows = %+v, want the implementer's one time task, fenced on and naming wait %s", starts, second.Wait.ID)
 	}
 	kept := runWaitOf(t, rig.pool, run.Ref)
 	if kept.Wait == nil || kept.Wait.EndedAt == nil || kept.Wait.EndCause != "its time came" {
-		t.Fatalf("the time wake left its wait standing: %+v", kept.Wait)
+		t.Fatalf("the time task left its wait standing: %+v", kept.Wait)
+	}
+}
+
+func TestDeclaredWaitTimeQueuesTheTaskOfAClaimNeverReleased(t *testing.T) {
+	t.Parallel()
+	for _, state := range []supervise.ClaimState{supervise.StateWorking, supervise.StateIdle} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			token := wakeToken(t, claim.RoleImplementer)
+			made, err := rig.pool.Exec(t.Context(), `update claims set state = $2 where token = $1`,
+				string(token), string(state))
+			if err != nil || made.RowsAffected() != 1 {
+				t.Fatalf("make the implementer's claim live: %d rows, %v", made.RowsAffected(), err)
+			}
+			run := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, token)
+			wait := declareWaitOn(t, rig.pool, rig.engine, run, "session-implementer", "live-time", wakeAt)
+			rig.clock.now = wait.Wait.WakeAt
+			applyWaitFacts(t, rig.pool, rig.engine, "live-time-due", intake.WaitDue{Issue: "LEGION-208", ID: wait.Wait.ID})
+			starts := superviseRowsOf(t, rig.pool, "LEGION-208", "start")
+			if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].WaitID != wait.Wait.ID ||
+				!strings.Contains(starts[0].Task, wait.Wait.ID) || !strings.Contains(starts[0].Task, wait.Wait.WaitingOn) {
+				t.Fatalf("start rows = %+v, want the %s implementer's one time task, fenced on and naming wait %s", starts, state, wait.Wait.ID)
+			}
+			kept := runWaitOf(t, rig.pool, run.Ref)
+			if kept.Wait == nil || kept.Wait.EndedAt == nil || kept.Wait.EndCause != "its time came" {
+				t.Fatalf("the %s claim's time task left its wait standing: %+v", state, kept.Wait)
+			}
+		})
 	}
 }
 
