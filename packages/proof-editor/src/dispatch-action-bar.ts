@@ -8,6 +8,7 @@ import type { MarkAction, SelectionBarActionKind } from "./dispatch-marks";
 import { createAskMark, removeAskMark } from "./dispatch-marks";
 import { createFrameRead } from "./frame-read";
 import { coordsOutsideFolds } from "./outliner-folds";
+import { documentQuoteRange } from "./quote-selection";
 import { placementOf } from "./record-mark-retype";
 
 const actionBarKey = new PluginKey("dispatch-action-bar");
@@ -18,6 +19,7 @@ export interface ActionBarOptions {
   by: string;
   onMarkAction?: (action: MarkAction) => void | Promise<void>;
   onDefine?: () => void;
+  onQuoteReply?: (view: EditorView, selection: Range) => void;
 }
 
 type BarActionKind = SelectionBarActionKind | "define";
@@ -46,9 +48,9 @@ function getAnchorBox(view: EditorView, range: MarkRange) {
   };
 }
 
-export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange): void {
+export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange | Range): void {
   try {
-    const anchorBox = getAnchorBox(view, range);
+    const anchorBox = "from" in range ? getAnchorBox(view, range) : range.getBoundingClientRect();
     if (typeof bar.getBoundingClientRect !== "function") return;
     if (typeof view.dom.getBoundingClientRect !== "function") return;
     const barRect = bar.getBoundingClientRect();
@@ -118,20 +120,24 @@ class ActionBarController {
   private selectionSettleTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly editButtons: HTMLButtonElement[] = [];
   private commentButton: HTMLButtonElement | undefined;
+  private quoteButton: HTMLButtonElement | undefined;
+  private lastQuote: Range | undefined;
   private definedRange: MarkRange | null = null;
   private readonly positionRead = createFrameRead(() => {
-    if (
-      this.destroyed ||
-      this.bar.style.display === "none" ||
-      this.isTouchSelection() ||
-      !isRangeValid(this.view, this.lastRange)
-    ) {
-      return;
-    }
-    positionBar(this.bar, this.view, this.lastRange);
+    if (this.destroyed || this.bar.style.display === "none" || this.isTouchSelection()) return;
+    const anchor = this.lastQuote ?? this.lastRange;
+    if (anchor !== null) positionBar(this.bar, this.view, anchor);
   });
 
   private readonly handleSelectionChange = () => {
+    if (this.quoteButton !== undefined) {
+      if (this.isTouchSelection()) {
+        this.selectionChangedAt = Date.now();
+        this.hideBar();
+      }
+      this.update(this.view);
+      return;
+    }
     const range = getSelectionRange(this.view);
     if (!this.isTouchSelection()) {
       if (range) this.lastRange = range;
@@ -185,10 +191,7 @@ class ActionBarController {
     this.hideBar();
   };
 
-  private readonly handleScroll = () => {
-    if (this.lastRange && !this.isTouchSelection())
-      positionBar(this.bar, this.view, this.lastRange);
-  };
+  private readonly handleScroll = () => this.positionRead.schedule();
 
   constructor(view: EditorView, options: ActionBarOptions) {
     this.view = view;
@@ -242,22 +245,19 @@ class ActionBarController {
   update(view: EditorView): void {
     this.view = view;
     const access = accessOf(view);
-    for (const button of this.editButtons) button.hidden = access !== "edit";
-    if (this.commentButton) this.commentButton.hidden = access === "read";
     const range = getSelectionRange(view);
+    const quote = this.quoteButton === undefined ? undefined : documentQuoteRange(view.dom);
+    const offersMarks = range !== null && offersActions(view, range, this.defines);
+    for (const button of this.editButtons) button.hidden = !offersMarks || access !== "edit";
+    if (this.commentButton) this.commentButton.hidden = !offersMarks || access === "read";
+    if (this.quoteButton) this.quoteButton.hidden = quote === undefined;
     if (!sameRange(range, this.definedRange)) this.definedRange = null;
-    if (
-      !range ||
-      this.definedRange ||
-      this.lostFocus() ||
-      !offersActions(view, range, this.defines)
-    ) {
-      this.lastRange = range;
+    this.lastRange = range;
+    this.lastQuote = quote;
+    if (this.definedRange || this.lostFocus() || (!offersMarks && quote === undefined)) {
       this.hideBar();
       return;
     }
-
-    this.lastRange = range;
     if (this.isTouchSelection()) {
       this.bar.dataset.touch = "true";
       if (this.selectionChangedAt === null) this.selectionChangedAt = Date.now();
@@ -287,7 +287,7 @@ class ActionBarController {
 
   private scheduleTouchBar(): void {
     this.clearSelectionSettleTimer();
-    if (this.pointerDown || !this.lastRange || this.lostFocus()) return;
+    if (this.pointerDown || (!this.lastRange && !this.lastQuote) || this.lostFocus()) return;
 
     const elapsed = this.selectionChangedAt === null ? 0 : Date.now() - this.selectionChangedAt;
     this.selectionSettleTimer = setTimeout(
@@ -299,8 +299,9 @@ class ActionBarController {
           this.lostFocus() ||
           this.definedRange ||
           !this.isTouchSelection() ||
-          !isRangeValid(this.view, this.lastRange) ||
-          !offersActions(this.view, this.lastRange, this.defines)
+          (this.lastQuote === undefined &&
+            (!isRangeValid(this.view, this.lastRange) ||
+              !offersActions(this.view, this.lastRange, this.defines)))
         ) {
           return;
         }
@@ -396,7 +397,7 @@ class ActionBarController {
   private buildButtons(): void {
     this.bar.innerHTML = "";
 
-    const makeButton = (label: string, kind: BarActionKind) => {
+    const makeButton = (label: string, action: BarActionKind | (() => void)) => {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = label;
@@ -404,12 +405,19 @@ class ActionBarController {
         event.preventDefault();
         event.stopPropagation();
       });
-      button.addEventListener("click", () => {
-        this.act(
-          kind,
-          isRangeValid(this.view, this.lastRange) ? this.lastRange : getSelectionRange(this.view)
-        );
-      });
+      button.addEventListener(
+        "click",
+        typeof action === "function"
+          ? action
+          : () => {
+              this.act(
+                action,
+                isRangeValid(this.view, this.lastRange)
+                  ? this.lastRange
+                  : getSelectionRange(this.view)
+              );
+            }
+      );
       return button;
     };
 
@@ -418,6 +426,21 @@ class ActionBarController {
     this.editButtons.push(makeButton("Suggest", "suggest"), makeButton("Ask", "ask"));
     for (const button of this.editButtons) this.bar.appendChild(button);
     if (this.defines) this.bar.appendChild(makeButton("Define", "define"));
+    const quote = this.options.onQuoteReply;
+    if (quote !== undefined) {
+      this.quoteButton = makeButton("Quote reply", () => {
+        const range = documentQuoteRange(this.view.dom);
+        if (range === undefined) return;
+        this.hideBar();
+        quote(this.view, range);
+      });
+      this.quoteButton.setAttribute("aria-keyshortcuts", "q");
+      const shortcut = document.createElement("kbd");
+      shortcut.textContent = "q";
+      shortcut.setAttribute("aria-hidden", "true");
+      this.quoteButton.append(" ", shortcut);
+      this.bar.appendChild(this.quoteButton);
+    }
   }
 }
 

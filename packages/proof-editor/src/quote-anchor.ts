@@ -1,4 +1,5 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { blockIdOf } from "./editor/schema/block-ids";
 
 export interface QuoteAnchor {
   readonly occurrence: number;
@@ -61,4 +62,28 @@ export function quoteAnchor(
     occurrence += 1;
   }
   return { occurrence, quote };
+}
+
+export interface BlockQuoteRange {
+  readonly block_id: string;
+  readonly from: number;
+  readonly to: number;
+  readonly quote: string;
+}
+
+export function blockQuoteRange(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number
+): BlockQuoteRange | undefined {
+  const start = doc.resolve(from);
+  const end = doc.resolve(to);
+  if (start.parent !== end.parent || !start.parent.isTextblock) return undefined;
+  const id = blockIdOf(start.parent);
+  if (id === null) return undefined;
+  const quote = start.parent
+    .textBetween(start.parentOffset, end.parentOffset, "", " ")
+    .replaceAll("\u0000", "\uFFFD");
+  if (quote.trim() === "") return undefined;
+  return { block_id: id, from: start.parentOffset, to: end.parentOffset, quote };
 }
