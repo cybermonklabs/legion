@@ -567,7 +567,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        anchored(["TestGlobalIssueListAnswersEachFullMemberOnlyTheProjectsTheySee"]),
+        anchored(["TestGlobalIssueListAnswersEachMemberOnlyTheProjectsTheySee"]),
     ],
     deadline = 900,
     services = ["postgres"],
