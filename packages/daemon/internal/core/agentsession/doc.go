@@ -11,11 +11,10 @@
 // # How the driver uses Step
 //
 // Decisions and facts. A decision is an effect the driver writes to the log fenced by its epoch
-// (StartTurn, PlanTool, ApplyCancel, MarkMayHaveRun, EndTurn, Compact, EndSession,
-// PublishChildEnd), and the model_reply the driver writes after a CallModel. Step applies a
-// decision to the state when it emits it, and the decision's own log event confirms it
-// (TurnStarted, ToolPlanned, CancelApplied, ToolResult, TurnEnded, Checkpoint, SessionEnded,
-// ChildEndPublished; a model_reply is fed as Reply). The State keeps each decision not yet
+// (StartTurn, PlanTool, ApplyCancel, MarkMayHaveRun, EndTurn, Compact, CompleteStop), and the
+// model_reply the driver writes after a CallModel. Step applies a decision to the state when it
+// emits it, and the decision's own log event confirms it (TurnStarted, ToolPlanned, CancelApplied,
+// ToolResult, TurnEnded, Checkpoint, StopComplete; a model_reply is fed as Reply). The State keeps each decision not yet
 // confirmed, so Recovered can emit it again.
 //
 // Order. The driver feeds the log's events in seq order, its own decisions included, as they read
@@ -32,13 +31,13 @@
 // the checkpoint records (an empty one is a new session: it then feeds Opened with the session's
 // parent from the head row), feeds
 // every event after the checkpoint's covers_to_seq and discards their effects, since each was
-// carried out by an earlier holder or is still owed. The events it feeds are the log's: each log
-// kind as the event of the same name, compact_requested as ContextFull{Method}, and
-// compaction_failed as CompactFailed (HistoryRefused when it names a refused reply, the record of
-// a failed repair of a refused history), except one whose reason is nothing_to_compact (the record
-// of a CompactSkipped), which it does not feed. The driver's own events with no log record are not
-// fed: LeaseLost, LimitReached, and ContextFull from a full window. A limit and a failed compaction
-// each write cancel_applied with their code, and a cancel_applied or turn_ended of the current turn
+// carried out by an earlier holder or is still owed. Manual compact_requested and failed manual
+// outcomes (request_seq > 0) belong to the driver's manual scheduler, not Step. A successful manual
+// checkpoint still feeds Checkpoint. Automatic or legacy compaction_failed (request_seq == 0)
+// feeds CompactFailed: HistoryRefused for a failed history repair, Stopping for a stopping
+// terminal; nothing_to_compact is not fed. The driver's own events with no log record are not fed:
+// LeaseLost, LimitReached, and automatic ContextFull. A limit and a compaction failure that stops
+// a turn each write cancel_applied with their code; cancel_applied or turn_ended of the current turn
 // is followed whatever the turn's phase and whether a cancel stands, so a replay stops and ends
 // such a turn as its holder did. It then reconciles the unfinished calls with
 // the executor and feeds Recovered once, whose lists may be empty. Recovered emits every decision
@@ -48,8 +47,10 @@
 // of each live or exited call (and KillTool under a cancel), MarkMayHaveRun of a started call the
 // executor holds no record of or the driver did not list, CallModel of a model step whose reply is
 // not in, EndTurn, Compact (while its boundary still splits no call, covers no unanswered input
-// of the open model call and passes no event the model has not read, as Compaction says),
-// EndSession and PublishChildEnd.
+// of the open model call and passes no event the model has not read, as Compaction says, and
+// CompactSkipped{stopping} instead while a stop or a hold is pending), CompleteStop of each stop
+// still completing whose session is quiet, and the evidence or completion still owed (Stops and
+// holds).
 //
 // Turns. A wake Input starts a turn when none runs, and otherwise waits: it joins the running turn
 // at its next model call, or starts the next turn. A quiet Input changes nothing; the model sees it
@@ -65,10 +66,8 @@
 // call took whose reply never came (State.Joined; the driver aborts that call under a stop) is
 // listed too, so a cancel does not send its request again and a failed compaction does not loop.
 // It waits again when the turn reaches its cost limit or the driver hits its step limit before
-// sending the request. A closing session lists nothing of it and keeps it in the log. The split
-// is decided when EndTurn is emitted, not at its turn_ended. The state then holds the listed
-// inputs in Started and Taken and the waiting ones in Joined. A close that commits in between
-// changes neither the record nor the state.
+// sending the request. The split is decided when EndTurn is emitted, not at its turn_ended. The
+// state then holds the listed inputs in Started and Taken and the waiting ones in Joined.
 //
 // Calls. RunTool is emitted only once tool_planned is in, and never for a call the state knows as
 // started, marked may-have-run or done. A refused call can get a tool_result without starting.
@@ -114,11 +113,27 @@
 // owed Compact and stops an open turn with context_overflow, or with history_refused when the
 // compaction was the repair of a window a provider refused for good, as the window did not overflow
 // (see Stopping a turn); with none open it emits nothing, and the next input tries again.
+// Recovery abandoning an automatic compaction under a stop emits CompactSkipped{stopping} but
+// retains its pending state until CompactFailed{Stopping:true}, the durable terminal, is read.
+// That terminal clears compaction and retries completion without changing the turn's end reason.
+// Manual compaction outcomes never clear the core's automatic compaction state.
 //
-// Sessions. A child session (Opened with a parent) ends when its first turn ends: EndSession with
-// the turn's code, then PublishChildEnd once session_ended is in. CloseRequested ends any session,
-// a root's too: it cancels an open turn as CancelRequested does and emits EndSession{closed} once
-// that turn ends, at once when no turn is open.
+// Stops and holds. No session ends: a child takes a wake input after its first turn as a root does.
+// StopRequested cancels an open turn as CancelRequested does and adds its origins to the holds;
+// HoldSet holds the work of a session whose ancestor stops. While a stop or a hold is pending, no
+// turn starts and no compaction does (CompactSkipped{stopping}); a wake input waits. A stop
+// completes once its session is quiet: no turn and no open call, no compaction, the record of its
+// children in (ChildrenStopping) and each of them stopped (ChildStopped), and evidence for each
+// executor incarnation that started processes for the session (ToolStarted) that they ended: a
+// ProcessesEnded whose cutoff covers the incarnation's last start (of the session's whole control
+// group, for a lost generation), or CallsFenced. A tool_result is no evidence. Step asks for missing
+// evidence with EndProcesses, once per newest request, and then emits CompleteStop for each stop
+// not yet completing, which settles the waiting inputs that committed before it: they stay in the
+// conversation and never run. A refused completion (CompleteRefused) puts its inputs back and its
+// stop pending; the driver then feeds RetryStops. StopComplete and HoldReleased start a turn of the
+// waiting inputs once nothing is pending.
+// The last StopComplete clears its evidence-round markers. Recovery retains a round already
+// recorded by EvidenceAsked, but drops an unrecorded request so it can be retried.
 //
 // Saved schedules. internal/core/agentsession/leancopy/testdata/schedules holds runs of events
 // (*.sched, one event per line after an optional start state, as leancopy.FormatSchedule writes
