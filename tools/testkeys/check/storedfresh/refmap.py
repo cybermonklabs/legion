@@ -36,6 +36,7 @@ import re
 import subprocess
 import sys
 
+LABEL = re.compile(r"^(//[^\s:]*:[^\s:]+): ")
 TERMINATOR = re.compile(r"^(?:ok|FAIL)\s+(\S+)")
 
 
@@ -125,10 +126,15 @@ def main(argv=None):
 
     document = json.loads(pathlib.Path(args.observations).read_text())
     seen = {target["label"]: target for target in document["targets"]}
-    unknown_of = {}
+    # An unknown item starts with the label it is about, which holds a colon of its own. One that
+    # starts with no label is about the run, and then nothing of the run is a whole reference.
+    unknown_of, of_run = {}, []
     for line in document["unknown"]:
-        label = line.split(":")[0]
-        unknown_of.setdefault(label, []).append(line)
+        about = LABEL.match(line)
+        if about:
+            unknown_of.setdefault(about.group(1), []).append(line)
+        else:
+            of_run.append(line)
     if document.get("role") != "reference":
         print("refmap.py: these observations call themselves %r, not a reference"
               % document.get("role"), file=sys.stderr)
@@ -144,7 +150,7 @@ def main(argv=None):
     incomplete = 0
     for program, variant, labels, import_path, _ in rows:
         base = os.path.join(out_dir, "%s.%s" % (slug(program), variant))
-        events, froms, missing = [], [], []
+        events, froms, missing = [], [], list(of_run)
         if not labels:
             missing.append("this program names no target at this commit")
         if args.kind == "script" and not import_path:

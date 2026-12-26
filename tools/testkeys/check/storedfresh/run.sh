@@ -90,6 +90,11 @@ if [ ! -f "$W/meta/.fetched" ]; then
 		say "WARNING: the fetch of the commits failed; git will fetch each file on demand"
 	: >"$W/meta/.fetched"
 fi
+# Whether a row of this run needs the hooked workspace, which the loop below makes once a tree.
+hooked_rows=0
+for row in "${ROWS[@]}"; do
+	case ${row#*$'\t'} in *odatrace*) hooked_rows=1 ;; esac
+done
 previous=""
 for c in "${COMMITS[@]}"; do
 	if [ ! -d "$W/trees/$c/.git" ] && [ ! -f "$W/trees/$c/.git" ]; then
@@ -126,6 +131,20 @@ for c in "${COMMITS[@]}"; do
 		mv "$W/digests/$c.digests.tsv.part" "$W/digests/$c.digests.tsv"
 		say "$c: $(wc -l <"$W/digests/$c.digests.tsv") Go file(s) digested"
 	fi
+	# The odatrace variants build against a hooked nats-server: internal/testnats names
+	# natsserver.MeasureEvent, which only the copy forced-order.sh patches holds, so a plain tree
+	# lists, scans and builds none of them. `-prepare` makes that copy and prints the workspace
+	# file that replaces nats-server with it; the rows of this tree then run under that GOWORK.
+	if ((hooked_rows)) && [ ! -s "$W/meta/$c.hooked-gowork" ]; then
+		mkdir -p "$W/hooked/$c"
+		if hooked_out=$(cd "$W/trees/$c/packages/envoy" && timeout "${SF_HOOK_TIMEOUT:-1800}" \
+			scripts/forced-order.sh -prepare "$W/hooked/$c" 2>"$W/logs/hooked-$c.err"); then
+			printf '%s\n' "${hooked_out#GOWORK=}" >"$W/meta/$c.hooked-gowork"
+			say "$c: the hooked workspace is $(cat "$W/meta/$c.hooked-gowork")"
+		else
+			say "WARNING: $c: no hooked workspace ($(tail -n 1 "$W/logs/hooked-$c.err" | cut -c1-160)); its odatrace rows will be incomplete"
+		fi
+	fi
 	say "$c $(git -C "$root" log -1 --format='%h %s' "$c"); since $(cut -c1-12 <"$W/meta/$c.changed-from"): $(wc -l <"$W/meta/$c.changed-files") file(s) changed, $(wc -l <"$W/meta/$c.changed-dirs") Go directory(ies)"
 	previous=$c
 done
@@ -160,19 +179,43 @@ variant_flags() {
 	printf '%s\n' "$cgo" "${#goflags[@]}" "${goflags[@]}" "${#tkflags[@]}" "${tkflags[@]}"
 }
 
+# place COMMIT DIR VARIANT TREE CGO: where a row is built and how. It sets root_dir (the directory
+# the tool and the go command run from), package (the name they are given there) and build (an
+# `env` command with the settings of the build), which its caller declares local.
+#
+# A program of packages/envoy is a package of a module go.work holds, so its root is the tree and
+# its name its own path. Two programs are modules of their own outside go.work (alerts/check and
+# infra/frontdoor-tailscale/servetest, which bazel/test-inventory.sh names): nothing at the root
+# finds a package of them, so each has its own directory as the root, `.` as the package and
+# GOWORK=off, as gotestref.sh runs them. The tool runs the go command with GOTOOLCHAIN=local, so
+# such a module gets the Go its own go.mod asks for first on PATH. An odatrace variant takes the
+# hooked workspace of its tree; without one it is built in the plain tree, fails, and says so.
+place() {
+	local commit=$1 dir=$2 variant=$3 tree=$4 cgo=$5 goroot
+	root_dir=$tree package=$dir
+	build=(env "CGO_ENABLED=$cgo" GOFLAGS=)
+	if [ -f "$tree/${dir#./}/go.mod" ]; then
+		root_dir=$tree/${dir#./} package=.
+		goroot=$(cd "$root_dir" && GOWORK=off GOTOOLCHAIN=auto go env GOROOT) || goroot=""
+		build+=(GOWORK=off ${goroot:+"PATH=$goroot/bin:$PATH"})
+	elif [[ $variant == *odatrace* ]] && [ -s "$W/meta/$commit.hooked-gowork" ]; then
+		build+=("GOWORK=$(<"$W/meta/$commit.hooked-gowork")")
+	fi
+}
+
 run_arm() { # commit dir variant arm store tree cgo tkflags...
 	local commit=$1 dir=$2 variant=$3 arm=$4 store=$5 tree=$6 cgo=$7
 	shift 7
-	local slug out start end status
+	local slug out start end status root_dir package build
+	place "$commit" "$dir" "$variant" "$tree" "$cgo"
 	slug=$(slug_of "$dir")
 	out=$W/results/$commit/$slug.$variant.$arm
 	mkdir -p "$W/results/$commit"
 	echo "$store" >"$out.store"
 	: >"$out.trace"
 	start=$(date -u +%s.%N)
-	TESTKEYS_TRACE=$out.trace BUILD_WORKSPACE_DIRECTORY=$tree LEGION_PLATFORM=stored-equals-fresh \
-		CGO_ENABLED=$cgo GOFLAGS= \
-		"$BIN" keys -store "$store" -analysed "$out.analysed" "$@" "$dir" \
+	"${build[@]}" TESTKEYS_TRACE="$out.trace" BUILD_WORKSPACE_DIRECTORY="$root_dir" \
+		LEGION_PLATFORM=stored-equals-fresh "$BIN" keys -store "$store" -analysed "$out.analysed" "$@" "$package" \
 		>"$out.keys" 2>"$out.log"
 	status=$?
 	end=$(date -u +%s.%N)
@@ -184,7 +227,8 @@ run_arm() { # commit dir variant arm store tree cgo tkflags...
 inventory() { # commit dir variant tree cgo goflags...
 	local commit=$1 dir=$2 variant=$3 tree=$4 cgo=$5
 	shift 5
-	local slug out bin pkgdir
+	local slug out bin pkgdir root_dir package build
+	place "$commit" "$dir" "$variant" "$tree" "$cgo"
 	slug=$(slug_of "$dir")
 	out=$W/inventory/$commit/$slug.$variant
 	mkdir -p "$W/inventory/$commit"
@@ -193,8 +237,8 @@ inventory() { # commit dir variant tree cgo goflags...
 	# What the binary of the test program links, for the expected analysis. A directory of the
 	# checkout is written relative to its root, so a package of the module cache is the one whose
 	# directory stays absolute.
-	(cd "$tree" && CGO_ENABLED=$cgo GOFLAGS= go list -deps -test "$@" \
-		-f '{{.ImportPath}}	{{.Dir}}	{{join .Deps " "}}	{{range .GoFiles}}{{.}}|{{end}}{{range .CgoFiles}}{{.}}|{{end}}{{range .SFiles}}{{.}}|{{end}}{{range .CFiles}}{{.}}|{{end}}{{range .CXXFiles}}{{.}}|{{end}}{{range .MFiles}}{{.}}|{{end}}{{range .FFiles}}{{.}}|{{end}}{{range .HFiles}}{{.}}|{{end}}{{range .SysoFiles}}{{.}}|{{end}}{{range .SwigFiles}}{{.}}|{{end}}{{range .SwigCXXFiles}}{{.}}|{{end}}{{range .EmbedFiles}}{{.}}|{{end}}{{range .TestEmbedFiles}}{{.}}|{{end}}	{{range .IgnoredGoFiles}}{{.}}|{{end}}{{range .IgnoredOtherFiles}}{{.}}|{{end}}' "$dir") 2>"$W/meta/$commit.$slug.$variant.deps.err" |
+	(cd "$root_dir" && "${build[@]}" go list -deps -test "$@" \
+		-f '{{.ImportPath}}	{{.Dir}}	{{join .Deps " "}}	{{range .GoFiles}}{{.}}|{{end}}{{range .CgoFiles}}{{.}}|{{end}}{{range .SFiles}}{{.}}|{{end}}{{range .CFiles}}{{.}}|{{end}}{{range .CXXFiles}}{{.}}|{{end}}{{range .MFiles}}{{.}}|{{end}}{{range .FFiles}}{{.}}|{{end}}{{range .HFiles}}{{.}}|{{end}}{{range .SysoFiles}}{{.}}|{{end}}{{range .SwigFiles}}{{.}}|{{end}}{{range .SwigCXXFiles}}{{.}}|{{end}}{{range .EmbedFiles}}{{.}}|{{end}}{{range .TestEmbedFiles}}{{.}}|{{end}}	{{range .IgnoredGoFiles}}{{.}}|{{end}}{{range .IgnoredOtherFiles}}{{.}}|{{end}}' "$package") 2>"$W/meta/$commit.$slug.$variant.deps.err" |
 		awk -F'\t' -v OFS='\t' -v r="$tree/" '{ if (index($2, r) == 1) $2 = substr($2, length(r) + 1); print }' \
 			>"$W/meta/$commit.$slug.$variant.deps"
 	echo "${PIPESTATUS[0]}" >"$W/meta/$commit.$slug.$variant.deps.status"
@@ -206,14 +250,15 @@ inventory() { # commit dir variant tree cgo goflags...
 	local scanflags=""
 	case $variant in race*) scanflags=-race ;; esac
 	case $variant in *tags:*) scanflags="$scanflags -tags=${variant#*tags:}" ;; esac
-	(cd "$tree" && CGO_ENABLED=$cgo GOFLAGS=${scanflags# } "$SCANNER" "$pkgdir") >"$out.subtests" 2>"$out.subtests.err"
+	(cd "$root_dir" && "${build[@]}" GOFLAGS="${scanflags# }" "$SCANNER" "$pkgdir") >"$out.subtests" 2>"$out.subtests.err"
 	echo "$?" >"$out.subtests.status"
 
 	# The test binary of the commit and the names it lists. Its SHA-256 goes beside them, so a
 	# reader of the reference can tell a binary that did not change between two commits of the
 	# window from one that did.
 	bin=$W/bin/$slug.$variant.test
-	(cd "$tree" && CGO_ENABLED=$cgo GOFLAGS= go test -c -o "$bin" -count=1 "$@" "$dir") >"$out.build.out" 2>&1
+	(cd "$root_dir" && "${build[@]}" \
+		go test -c -o "$bin" -count=1 "$@" "$package") >"$out.build.out" 2>&1
 	echo "$?" >"$out.build.status"
 	if [ ! -x "$bin" ]; then
 		echo "the test binary did not build" >"$out.list.err"

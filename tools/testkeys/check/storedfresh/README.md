@@ -25,22 +25,23 @@ tool does not write.
 | --- | --- |
 | `launch.sh` | starts the Jobs: `controls`, `arms`, `collect`, `reference`, `gotest` |
 | `run.sh` | one shard inside a Job: `run.sh <shard> <shards> [in-pod\|bazel]` |
-| `bazelref.sh` | the executed reference of one commit, from that commit's own test targets |
-| `scriptref.py` | the part of a script target's log that belongs to one program, by import path |
+| `reference.sh` | the executed reference of one commit, from that commit's own test targets |
+| `refmap.py` | what the run reported, by program: `observe` for a target, the log by import path for a script target |
+| `lists.py` | the label and filter lists of a commit, from `tools/inventory`'s plan |
+| `subtestnames-kind.patch` | the column that says what the source makes of a refused name |
 | `gotestref.sh` | inside a Job: `go test -v` at each commit for the two programs no target runs |
 | `gotestcollect.py` | those events, out of that Job's log and into the workdir |
 | `controls.sh` | the five negative controls the check names |
 | `compare.py` | the judge: `compare.py <workdir> <commits> <programs> [window.tsv]` |
 | `compare_selftest.sh` | breaks the judge on purpose, 24 cases, and watches each fire |
-| `filters.py` | the tests each target declares it runs, into `filters/<commit>.filters.tsv` |
 | `measure.sh` | what a build Job without PostgreSQL and NATS gives for a program |
 | `commits.txt`, `window.tsv` | the ten commits and their classification |
 | `programs.tsv`, `labels.tsv` | every test program of packages/envoy, its variants and its targets |
 
 A row of `labels/<commit>.labels.tsv` has five fields: the program's directory, its variant, the
 targets that run it at that commit, its Go import path, and how its targets take their arguments
-(`go` or `script`). The last two are what ties a name to its own program where one target runs
-several, and what keeps `-test.v` away from a target that would read it as a package.
+(`go` where `casecap` routes every one of them to an inner Go test binary, else `script`). The last
+two are what ties a name to its own program where one target runs several.
 
 ## The expected tests of a variant
 
@@ -151,7 +152,7 @@ store, and nothing of it depends on another program.
 The ten commits are checked out side by side, one worktree each, so a program moves between commits
 without a checkout and the Go build cache is shared.
 
-## Why the reference comes from Bazel
+## Why the reference comes from Bazel, in one Job a commit
 
 The expected subtests are those "that an unchanged, uncached full run reports". No `--script` or
 `--go` build Job can make such a run for a program that needs a service: the runner starts
@@ -159,25 +160,36 @@ PostgreSQL and NATS only for a manifest-backed Job, and `ad0ac473f84` (2026-12-2
 `.github/ci-images.yaml` from `main`, so no commit of `main` since then holds one, the ten of this
 window among them. Other branches add the file back and do get the servers; that does not help
 here, because the reference must run **at each window commit**, which has none.
-`measure.sh` reports what such a pod does give. Bazel's rules bring each
-target's services, so the reference is `bazel test` **at each commit**, with the runner's own
-`--nocache_test_results`; `bazelref.sh` turns each target's `test.log` into the same `run.jsonl`
-the judge already reads. A program split into parts names every part, since a part selects its
-tests with `-test.run` and only the union over its parts is the whole list.
+`measure.sh` reports what such a pod does give. Bazel's rules bring each target's services, so the
+reference is `bazel test` **at each commit**, with the runner's own `--nocache_test_results`
+(`reference.sh`). A program split into parts names every part, since a part selects its tests with
+`-test.run` and only the union over its parts is the whole list.
 
-Two Jobs a commit, by the fifth column of the label list. A `go` target runs its test binary
-through `bazel/go/wrapper.sh`, which passes its arguments on, so that Job runs with
-`--test-arg -test.v`. A `script` target (`with_tools_test`, `dispatch_build_test`) runs a script
-that reads its own positional arguments — `forced-order-run.sh` takes five and then its packages,
-and `forced-order.sh` ends with usage on any `-*` it does not know — so that Job passes none.
-Their logs are read by `scriptref.py`, which keeps the part each program wrote: one script target
-runs several programs (`forced_order_linked_test` runs five, over eight shards), and a name counts
-only where it is tied to its own program.
+**One Job a commit, with no test argument.** `.bazelrc` gives `--config=ci` the test environment
+`GO_TEST_WRAP_TESTV=1`, so rules_go runs each Go test binary with `-test.v=test2json` and its
+`test.xml` holds every test and subtest it ran: measured on two labels at `f2129c8d5a4` (run
+`20261226T194236Z-f2129c8d5a47-49a7`), `alertrules_test` left 25 cases, 19 of them subtests, with
+no test argument given. A `-test.v` of ours would reach a script target as one of its own
+positional arguments, and `forced-order.sh` ends with usage on any `-*` it does not know.
+
+**What the run reported is read by `tools/inventory`, not by hand.** `cli.py observe` takes the
+build event file and the report of each test action and gives, for each target, its status,
+whether a cache served it, how many runs it had, and each test its binary itself reported with the
+attempt that produced it; `reference.sh` leaves `INVOCATION` beside the reports, as the inventory's
+own gatherer does, and passes `--unreadable`. `refmap.py` maps that answer onto the programs of the
+window by the label list.
+
+One reader is kept by hand, for the rows the inventory cannot answer: a script target runs several
+programs in one test (`forced_order_linked_test` runs five), `casecap` identifies no Go variant of
+it, and its `test.xml` holds one case, the target itself. Its test names are in its own `test.log`,
+tied to a program by the import path `test2json -p` wrote beside each event (`refmap.py`, the fifth
+column of the label list).
 
 The runner refuses a label that is no test rule, and refuses the whole Job before any test runs:
 the Job of 39ea9d3668e9 exited 2 at `//packages/envoy/cmd/dispatch:dispatch_basebuild`, which is
-the name of a `go_tagged_inner` binary and of no target. `bazelref.sh` drops each refused label,
-writes it to `refused.<kind>`, and starts the Job again.
+the name of a `go_tagged_inner` binary and of no target. `reference.sh` drops each refused label,
+writes it to `refused.all`, names it in `unreadable.txt`, which `observe` records, and starts the
+Job again.
 
 Two programs have no test target at all, and `bazel/test-inventory.sh` excludes both by name:
 `packages/envoy/alerts/check` and `packages/envoy/infra/frontdoor-tailscale/servetest`, each a
@@ -199,14 +211,33 @@ skip leaves that name without evidence, and the program is reported incomplete a
   be made or an item has no evidence.
 
 A name a run keys that is not in the expected list is a **finding**, not a verdict: none of the
-check's three lists names one. The findings are counted at the end, with the disagreements between
-`check/subtestnames` and the executed run.
+check's three lists names one. The findings are counted at the end.
+
+**Every subtest name is accounted for, and a name is computed only where the site that computes it
+is shown.** A refusal of `check/subtestnames` says that the scanner could not settle a
+registration, and that is not the same as a name the code makes: at `packages/envoy/cmd/listener`
+117 of its 640 refusals are of a name the source fixes, where a condition or a loop decides when it
+runs. So the row expects a key for each constant name the scanner gives that the reference reports;
+it is incomplete where the reference reports no event for such a name, and where the scanner
+refuses a constant name under one of its tests; and it counts a reported name as computed only
+where the nearest refused test above it has a site whose name the source computes, which the row
+prints. Every other reported name leaves the row incomplete.
+
+What the source says of a refused name is the scanner's own answer. `subtestnames-kind.patch` adds
+one column to the text form of a copy of `check/subtestnames` — `constant`, `computed`, or
+`opaque` where the refused place is no call of `Run` — from go/types' constant value of the name.
+`run.sh` builds that copy, as it builds the traced tool; `check/subtestnames` on the tool branch
+stays as it is. The copy says what the program says: over nine packages of packages/envoy its text
+without the new column, and its JSON form, are identical to the program's.
 
 A program the pod cannot reach is incomplete and named. It is never dropped, and a smaller run is
 never reported as a pass.
 
-`check/subtestnames` takes no `-tags` and no `-race`, so for a tagged variant its source-side list
-is the plain build's. The executed reference is not affected.
+The scanner runs over the variant's own build (`GOFLAGS=-tags=… -race`), so a tagged variant's
+constant names are its own: `-tags=natslive` gives 574 names at `infra/gcp` where the plain build
+gives fewer. A variant whose build it cannot read is incomplete and named: `-tags odatrace` fails
+in a plain tree, since `internal/testnats` names `natsserver.MeasureEvent`, which only the hooked
+nats-server copy `forced-order.sh` builds holds.
 
 ## The negative controls
 
@@ -224,4 +255,13 @@ says it must.
 c3 reads the planted record back from the store, decoded, before the run that must not use it.
 
 `compare_selftest.sh` is the control of the judge itself: a judge that has never failed may be
-sound, or may be unable to fail.
+sound, or may be unable to fail. It is 41 cases, each with the fault planted on purpose, and the
+known-good world stays a pass in the same run.
+
+## The gate on the arms, the reference and gotest
+
+Three times this check has had its arms started before the controls of the harness they ran. So
+`launch.sh arms`, `reference` and `gotest` start no Job unless the five controls have fired on
+**that exact run ref**: `controls.sh` stores the line `ref <40 hex>: fired 5, missed 0` under
+`scored/storedfresh-controls-<ref>/controls-result.txt`, and `gated` compares the whole sha. Without
+it the call prints what is missing, the command to run first, and exits 75 before any Job is made.
