@@ -561,6 +561,11 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	var eventBuffer [2]model.Event
 	events := eventBuffer[:0]
 	if input.Body != "" {
+		for field, prose := range handoffTexts(input.Body) {
+			if refused := blockBoundError(itemblocks.Check("body"+field, prose)); refused != nil {
+				return nil, refused
+			}
+		}
 		handoff, err := insertHandoff(ctx, write.tx, write.issue, report.HandoffPhase(role), input.Body, author, &launch.Session)
 		if err != nil {
 			return nil, err
@@ -580,6 +585,13 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 		}
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
 			return nil, err
+		}
+		joinOwed := taskReport.decision == "pass" && hasJoinedMerge(taskReport.workflow)
+		reviewOwed := taskReport.decision == "waiting" && receipt.Verdict == "pass" && taskReport.attempt.Definition.ReviewsWork()
+		if joinOwed || reviewOwed {
+			if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.issue); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID}); err != nil {

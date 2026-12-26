@@ -718,10 +718,12 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return decodeCheckState(event)
 	case "result.recorded", "result.retracted", "result.superseded":
 		var result struct {
-			ResultID string `json:"result_id"`
-			Check    string `json:"check_block_id"`
-			Verdict  string `json:"verdict"`
-			Commit   string `json:"commit_sha"`
+			ResultID       string `json:"result_id"`
+			Check          string `json:"check_block_id"`
+			Verdict        string `json:"verdict"`
+			Commit         string `json:"commit_sha"`
+			CheckIssue     string `json:"check_issue"`
+			RecordingIssue string `json:"issue"`
 		}
 		if err := json.Unmarshal(event.Payload, &result); err != nil {
 			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
@@ -732,7 +734,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if result.Check == "" {
 			*unread = append(*unread, event.Type+" has no check_block_id")
 		}
-		changed := DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq, ResultID: result.ResultID, Check: result.Check, Commit: result.Commit}
+		changed := DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq, ResultID: result.ResultID, Check: result.Check, Commit: result.Commit,
+			CheckIssue: result.CheckIssue, RecordingIssue: result.RecordingIssue}
 		if event.Type == "result.recorded" {
 			if result.Verdict == "" {
 				*unread = append(*unread, "result.recorded has no verdict")

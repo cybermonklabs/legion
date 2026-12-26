@@ -759,8 +759,17 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			return intake.Result{}, err
 		}
 		if s.walk.Merges {
-			if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *pr, false); err != nil {
-				return intake.Result{}, err
+			before := s.issue.Merge
+			if e.snapshotNames(s.issue, pr.Repo, pr.Number) &&
+				(before.SHA == "" || pr.MergeSHA == "" || strings.EqualFold(before.SHA, pr.MergeSHA)) {
+				if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
+					return intake.Result{}, err
+				}
+			}
+			if s.issue.Merge == before {
+				if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *pr, false); err != nil {
+					return intake.Result{}, err
+				}
 			}
 		}
 	}
@@ -785,6 +794,11 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 
 func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
 	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
+	pr.HeadSHA = fact.HeadSHA
+	pr.HeadConfirmed = validMergeHead(fact.HeadSHA)
+	if pr.HeadSHA == "" {
+		pr.Run = nil
+	}
 	pr.ConflictingHead, pr.ConflictRead, pr.ConflictNotice = "", nil, nil
 }
 

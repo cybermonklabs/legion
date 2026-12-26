@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -144,6 +145,12 @@ type WorkflowApprovalInput struct {
 	Approved   bool   `json:"approved"`
 }
 
+// PositionalPlan reports whether the selected workflow uses the earlier step-based wire.
+func (s WorkflowSnapshot) PositionalPlan() bool {
+	return s.Plan != nil && len(s.Plan.Tasks) != 0 &&
+		!slices.ContainsFunc(s.Plan.Tasks, func(task WorkflowTask) bool { return task.Role != "" })
+}
+
 type WorkflowAdmission struct {
 	Eligible  bool     `json:"eligible"`
 	Rank      *string  `json:"rank"`
@@ -234,28 +241,30 @@ type WorkflowTaskSlot struct {
 }
 
 type WorkflowAttempt struct {
-	ID          string           `json:"id"`
-	Task        string           `json:"task"`
-	TaskKey     string           `json:"task_key"`
-	TeamRun     string           `json:"team_run"`
-	TeamProject string           `json:"team_project"`
-	TeamIssue   string           `json:"team_issue,omitempty"`
-	PlanID      string           `json:"plan_id"`
-	PlanVersion int              `json:"plan_version"`
-	Definition  WorkflowTask     `json:"definition"`
-	RoleType    string           `json:"role_type,omitempty"`
-	Previous    string           `json:"previous_attempt,omitempty"`
-	FixCheck    string           `json:"fix_check,omitempty"`
-	Inputs      []WorkflowInput  `json:"inputs"`
-	Launches    []WorkflowLaunch `json:"launches"`
-	Report      *report.Receipt  `json:"report,omitempty"`
-	Decision    string           `json:"decision,omitempty"`
-	CheckSerial int64            `json:"check_serial,omitempty"`
-	Current     bool             `json:"current"`
-	PassStands  bool             `json:"pass_stands"`
-	Delivered   bool             `json:"delivered"`
-	Independent []string         `json:"independent_for"`
-	Findings    []string         `json:"findings"`
+	ID                string            `json:"id"`
+	Task              string            `json:"task"`
+	TaskKey           string            `json:"task_key"`
+	TeamRun           string            `json:"team_run"`
+	TeamProject       string            `json:"team_project"`
+	TeamIssue         string            `json:"team_issue,omitempty"`
+	PlanID            string            `json:"plan_id"`
+	PlanVersion       int               `json:"plan_version"`
+	Definition        WorkflowTask      `json:"definition"`
+	RoleType          string            `json:"role_type,omitempty"`
+	Previous          string            `json:"previous_attempt,omitempty"`
+	FixCheck          string            `json:"fix_check,omitempty"`
+	Inputs            []WorkflowInput   `json:"inputs"`
+	Launches          []WorkflowLaunch  `json:"launches"`
+	PreparedPlacement *report.Placement `json:"prepared_placement,omitempty"`
+	LegacyReviewID    int64             `json:"legacy_review_id,omitempty"`
+	Report            *report.Receipt   `json:"report,omitempty"`
+	Decision          string            `json:"decision,omitempty"`
+	CheckSerial       int64             `json:"check_serial,omitempty"`
+	Current           bool              `json:"current"`
+	PassStands        bool              `json:"pass_stands"`
+	Delivered         bool              `json:"delivered"`
+	Independent       []string          `json:"independent_for"`
+	Findings          []string          `json:"findings"`
 }
 
 type WorkflowInput struct {
@@ -298,14 +307,15 @@ type WorkflowCheck struct {
 }
 
 type WorkflowPull struct {
-	Repository string `json:"repository"`
-	Number     int    `json:"number"`
-	Head       string `json:"head"`
-	Merge      string `json:"merge,omitempty"`
-	State      string `json:"state"`
-	Base       string `json:"base"`
-	BaseCommit string `json:"base_commit,omitempty"`
-	Protected  bool   `json:"protected"`
+	Repository      string                  `json:"repository"`
+	Number          int                     `json:"number"`
+	Head            string                  `json:"head"`
+	Merge           string                  `json:"merge,omitempty"`
+	State           string                  `json:"state"`
+	Base            string                  `json:"base"`
+	BaseCommit      string                  `json:"base_commit,omitempty"`
+	Protected       bool                    `json:"protected"`
+	GitHubReadiness *report.GitHubReadiness `json:"github_readiness,omitempty"`
 }
 
 type WorkflowDefect struct {
@@ -580,4 +590,35 @@ func (c *HTTPClient) taskRelease(ctx context.Context, issue, task, operation str
 
 func workflowIssuePath(issue string) string {
 	return "/api/v2/issues/" + url.PathEscape(issue)
+}
+
+type PreparedPullCheck struct {
+	Repository string            `json:"repository"`
+	Branch     string            `json:"branch"`
+	Number     int               `json:"number,omitempty"`
+	Head       string            `json:"head,omitempty"`
+	Task       string            `json:"task"`
+	Generation uint64            `json:"generation"`
+	Attempt    int               `json:"attempt"`
+	Inputs     map[string]string `json:"inputs"`
+}
+
+type PreparedPull struct {
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	Branch     string `json:"branch"`
+	Head       string `json:"head"`
+	Base       string `json:"base_ref"`
+}
+
+type PreparedPullAnswer struct {
+	Reason                     string        `json:"reason,omitempty"`
+	Pull                       *PreparedPull `json:"pull,omitempty"`
+	PreparedPlacementSupported bool          `json:"prepared_placement_supported,omitempty"`
+}
+
+func (c *HTTPClient) CheckPreparedPull(ctx context.Context, issue string, check PreparedPullCheck) (PreparedPullAnswer, error) {
+	var answer PreparedPullAnswer
+	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/workflow/prepared-pull-check", check, &answer)
+	return answer, err
 }

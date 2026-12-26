@@ -33,9 +33,8 @@ func TestAMoveIntoAcceptingOfAnOwedMemberQueuesTheReconcile(t *testing.T) {
 			seedTold(t, pool, gatedRoot, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: tc.took})
 			seedTold(t, pool, gatedRoot, record.AudienceArchitect, map[record.DesignStep]int{record.DesignStepSpec: 4})
 
-			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
-				intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne,
-					Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			approveForAcceptanceRecord(t, pool, engine)
 
 			assertPhase(t, pool, phase.Accepting)
 			assertOutboxCount(t, pool, "design_changes", tc.want)

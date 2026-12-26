@@ -190,7 +190,7 @@ func reviewRoundTwoNaming(t *testing.T, noCommit bool) (*pgxpool.Pool, *Engine, 
 		return reviewRoundTwo(t)
 	}
 	pool, engine, apply := reviewRoundOne(t)
-	apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+	observeAndContinueReview(t, pool, engine, "request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 	if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
 		t.Fatalf("take the commit off the reviewer's row: %v", err)
 	}
@@ -294,8 +294,8 @@ func bootResumesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 
 func TestAReviewAfterTheBootsResumeRecordsItsHead(t *testing.T) {
 	t.Parallel()
-	pool, engine, apply := reviewRoundOne(t)
-	apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
+	pool, engine, _ := reviewRoundOne(t)
+	observeAndContinueReview(t, pool, engine, "request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 	mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
 	backToReviewing(t, pool, engine, 2)
 	if got := reviewerRow(t, pool).ReviewedHead; got != headOne {
@@ -303,7 +303,7 @@ func TestAReviewAfterTheBootsResumeRecordsItsHead(t *testing.T) {
 	}
 	bootResumesTheReviewer(t, pool, engine)
 	deliveredTask(t, pool, "the boot's resume")
-	apply("request-changes-2", reviewAt(t, pool, 2, "changes_requested", headTwo, reviewTestedAt.Add(2*time.Hour)))
+	observeAndContinueReview(t, pool, engine, "request-changes-2", reviewAt(t, pool, 2, "changes_requested", headTwo, reviewTestedAt.Add(2*time.Hour)))
 	if got := issuePhase(t, pool); got != phase.Implementing {
 		t.Fatalf("after the resumed reviewer's request for changes the issue is in %s, want implementing", got)
 	}

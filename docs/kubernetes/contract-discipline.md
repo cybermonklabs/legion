@@ -217,7 +217,8 @@ The project checks this capability for review launches and deliveries.
 A review at a SHA-256 repository's 64-digit head needs a pod made at or above contract entry `20261224203006_sha256-review-heads` (`sandbox.Contracts.SHA256ReviewHeadsGap`).
 This includes built-in reviews, custom reviewing tasks and reviews assigned to the issue's architect.
 Starting a review with a recorded head and no exact base requires `20261226084404_head-only-review-start`.
-A base branch label supplies no exact base commit.
+Dispatch confirms a pull review with the exact base observed for its head and branch, when available.
+The confirmation keeps that base or its absence across retries.
 The launch waits for a replacement before it binds a process if its retained pod lacks either required capability.
 The update sweep uses the wait for that pod and claim generation to open the round.
 The selected task can try again with the same confirmed revision.

@@ -28,6 +28,10 @@
     "legacy_place": {
       "type": "integer"
     },
+    "legacy_review_id": {
+      "format": "int64",
+      "type": "integer"
+    },
     "legacy_task": {
       "type": "string"
     },
@@ -36,6 +40,9 @@
     },
     "plan_version": {
       "type": "integer"
+    },
+    "prepared_placement": {
+      "$ref": "#/components/schemas/Placement"
     },
     "previous_attempt": {
       "type": "string"

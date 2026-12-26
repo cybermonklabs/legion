@@ -111,6 +111,7 @@ func TestALinkReadOfAMergeMadeBeforeTheRunRecordsNothing(t *testing.T) {
 			r.at(time.Hour)
 			r.person(t, child, "done")
 			r.at(3 * time.Hour)
+			r.personConfirmsNeverMerged(t, child)
 			r.person(t, child, "todo")
 			if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestOpen {
 				t.Fatalf("premise: after the next run's clear the record holds %+v, want %s's open row kept", pr, linkedPR)
@@ -135,6 +136,7 @@ func TestALinkReadOfAMergeMadeBeforeTheRunRecordsNothing(t *testing.T) {
 			r.at(time.Hour)
 			r.person(t, child, "done")
 			r.at(3 * time.Hour)
+			r.personConfirmsNeverMerged(t, child)
 			r.person(t, child, "todo")
 			if pr := storedPullRequest(t, r.pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestOpen {
 				t.Fatalf("premise: after the next run's clear the record holds %+v, want %s's open row kept", pr, linkedPR)

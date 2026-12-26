@@ -365,6 +365,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     }
     case "result.retracted":
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
+    case "result.superseded":
+      return `The result for check ${event.payload.check_block_id} at ${event.payload.commit_sha} was replaced.`;
     case "check.state_changed": {
       const sentence = checkStateSentence(event.payload);
       return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
@@ -385,8 +387,12 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         ? `${kept} for an hour and no session took it`
         : `${kept} and Envoy no longer held it to keep again`;
     }
+    case "workflow.report.accepted":
+      return "Run report accepted";
     case "workflow.task.changed":
       return `Workflow state changed for task ${event.payload.task}.`;
+    case "workflow.task.github_readiness.changed":
+      return `GitHub readiness changed for ${event.payload.repository}#${event.payload.number}.`;
     case "workflow.wait.acknowledged":
       return "Workflow wait acknowledged.";
     case "workflow.wait.declared":

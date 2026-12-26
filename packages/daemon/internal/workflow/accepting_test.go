@@ -39,8 +39,21 @@ func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
 
-	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	const reviewID = 42
+	applyRefusingNothing(t, pool, engine,
+		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: reviewID, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
+	assertPhase(t, pool, phase.Reviewing)
+	if pr := storedPullRequest(t, pool, "sjawhar/legion", 42); pr == nil || pr.ReviewSeen.ID != reviewID {
+		t.Fatalf("the review observation was not stored: %+v", pr)
+	}
+	assertOutboxKinds(t, pool, nil)
+	row := reviewerRow(t, pool)
+	if row.Decision != nil || row.HandoffRecord != "review-1" || row.HandoffVersion != 1 {
+		t.Fatalf("the review observation rewrote the accepted handoff: %+v", row)
+	}
+	row.Decision = &record.ReviewDecision{State: "approved", Head: headOne, ReviewID: reviewID, Body: "ship it"}
+	move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, row)
 
 	assertPhase(t, pool, phase.Accepting)
 	var status string

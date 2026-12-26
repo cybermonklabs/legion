@@ -50,9 +50,8 @@ func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T)
 	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
 	seedTold(t, pool, key, record.AudienceHolder, took3)
 
-	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp,
-			Body: "ship it", Submitted: reviewerSubmitted(headOne)})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	approveForAcceptanceRecord(t, pool, engine)
 	assertPhase(t, pool, phase.Accepting)
 
 	var issue *record.Issue
@@ -89,6 +88,16 @@ func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T)
 	if got, held := records[claim.Agent(claim.RoleArchitect)]; held {
 		t.Fatalf("%s holds a record of the architect's name %+v beside its own, want none: the key owner's step keeps the issue's own", key, got)
 	}
+}
+
+func approveForAcceptanceRecord(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
+	t.Helper()
+	approval := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1,
+		State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
+	observeReviewWithoutMoving(t, pool, engine, "approve", approval)
+	row := reviewerRow(t, pool)
+	row.Decision = &record.ReviewDecision{State: approval.State, Head: approval.CommitID, Body: approval.Body, ReviewID: approval.ID}
+	move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, row)
 }
 
 func TestEachOpenStepSettlesTheOpeningOfItsOwnAgent(t *testing.T) {

@@ -47,37 +47,52 @@ func slottedKeys(t *testing.T, pool *pgxpool.Pool) []string {
 func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	behind, taken := seedConvergeRows(t, pool, convergeRows()[:1])
-	seedWaiting(t, pool, "LEGION-NEXT", "B")
+	const existing, waiting = "LEGION-901", "LEGION-NEXT"
+	fixture := architectWakeRoot(existing)
+	fixture.state, fixture.given, fixture.task = supervise.StateWorking, fixture.entry-1, false
+	seedArchitectWakeRoot(t, pool, fixture)
+	seedWaiting(t, pool, waiting, "B")
 	registerController(t, pool)
-	admission := quiet(t, taken+1)
+	admission := quiet(t, 2)
+	var reads []string
+	admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 	held := slottedKeys(t, pool)
 
 	pause := pauseTestProject(t, pool, fixedNow)
 	tick(t, pool, admission, "paused-tick")
 	applySweep(t, pool, admission, "paused-sweep")
-	apply(t, pool, admission, "paused-fact", intake.DispatchIssue{Key: "LEGION-NEXT", ResolvedRepo: "acme/widgets", Seq: 2,
-		Type: "issue.updated", Status: "todo", Title: "LEGION-NEXT", Rank: "B", HandedOver: handed}, engineStub{})
+	apply(t, pool, admission, "paused-fact", intake.DispatchIssue{Key: waiting, ResolvedRepo: "acme/widgets", Seq: 2,
+		Type: "issue.updated", Status: "todo", Title: waiting, Rank: "B", HandedOver: handed}, engineStub{})
 
 	if got := slottedKeys(t, pool); !slices.Equal(got, held) {
 		t.Fatalf("slots while paused = %v, want %v alone: a paused project promotes nothing", got, held)
 	}
-	if got := issue(t, pool, "LEGION-NEXT"); got.Status != "todo" {
-		t.Fatalf("LEGION-NEXT stands %q while paused, want todo: it was promoted", got.Status)
+	if got := issue(t, pool, waiting); got.Status != "todo" {
+		t.Fatalf("%s stands %q while paused, want todo: it was promoted", waiting, got.Status)
 	}
-	for _, c := range behind {
-		if starts := convergeStarts(t, pool, c.key); len(starts) != 0 {
-			t.Fatalf("start rows of %s while paused = %+v, want none: a paused project sends no owed entry", c.key, starts)
+	for _, key := range []string{existing, waiting} {
+		if starts := convergeStarts(t, pool, key); len(starts) != 0 {
+			t.Fatalf("start rows of %s while paused = %+v, want none: a paused project sends no owed entry", key, starts)
 		}
+	}
+	if len(reads) != 0 {
+		t.Fatalf("admission asked Dispatch to refresh %v while the project was paused", reads)
 	}
 	tickNoticeOf(t, pool, testProject)
 
 	endTestPause(t, pool, pause, fixedNow)
 	tick(t, pool, admission, "resumed-tick")
-	if got := slottedKeys(t, pool); !slices.Equal(got, append(held, "LEGION-NEXT")) {
-		t.Fatalf("slots once the pause ended = %v, want %v and LEGION-NEXT", got, held)
+	if got := slottedKeys(t, pool); !slices.Equal(got, append(held, waiting)) {
+		t.Fatalf("slots once the pause ended = %v, want %v and %s", got, held, waiting)
 	}
-	assertConverged(t, pool, behind)
+	tick(t, pool, admission, "resumed-again")
+	if starts := convergeStarts(t, pool, existing); len(starts) != 1 || starts[0].role != claim.RoleArchitect ||
+		starts[0].entry != fixture.entry || starts[0].task == "" {
+		t.Fatalf("starts of %s after the pause = %+v, want one architect start carrying its owed entry %d", existing, starts, fixture.entry)
+	}
+	if starts := architectStarts(t, pool, waiting); starts != 1 || !slices.Contains(reads, waiting) {
+		t.Fatalf("after the pause %s has %d architect starts and Dispatch reads %v, want one start and a fresh read", waiting, starts, reads)
+	}
 }
 
 func TestTheResumesPassPromotesAndQueuesNoTickNotice(t *testing.T) {

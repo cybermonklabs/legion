@@ -90,7 +90,9 @@ func TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt(t *test
 
 			changes := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: "head",
 				Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)}
-			mustTake(t, "the request for changes on #42", apply("changes", changes))
+			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
+				agentClaim(t, root.Key, "reviewer"), record.RunEntry{Entry: 1}, stepClock, true)
+			finishRetainedTaskReview(t, pool, engine, root.Key, "a", changes)
 			tasks := tasksOf(t, pool, engine, root.Key)
 			assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 			assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
@@ -136,9 +138,11 @@ func TestAReviewOfOneTasksPullRequestMovesThatTask(t *testing.T) {
 	settled := pullRequestsOf(t, pool, root.Key)
 	assertOtherRowsKept(t, "the settlement of a's head", 44, seeded, settled)
 
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+		agentClaim(t, root.Key, "reviewer"), record.RunEntry{Entry: 1}, stepClock, true)
 	changes := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 45, ID: 1, State: "changes_requested", CommitID: "head-b",
 		Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)}
-	mustTake(t, "the request for changes on b's pull request", apply("b-changes", changes))
+	finishRetainedTaskReview(t, pool, engine, root.Key, "b", changes)
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(2))

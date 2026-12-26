@@ -173,7 +173,7 @@ func exactOwnerReviewResumesArchitect(t *testing.T, definition dispatch.Workflow
 	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
 		t.Fatal(err)
 	}
-	client := &taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}
+	client := &taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6, reviewBase: f.pull.BaseCommit}
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
 	definition.ID, definition.Agent = "review", "owner"
 	definition.Repository, definition.PullRequest = f.pull.Repository, f.pull.Number
@@ -352,7 +352,7 @@ func outsideReviewKeepsItsTaskWhileTheTeamPodUpdates(t *testing.T, format string
 	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: team, TeamIssue: custodyTestIssue, Current: true, Definition: def}
 	snapshot := dispatch.WorkflowSnapshot{Issue: source, Open: true, PullRequests: []dispatch.WorkflowPull{*f.pull}}
 	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: team, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
-	client := &outsideReviewConfirmation{source: source, team: team}
+	client := &outsideReviewConfirmation{source: source, team: team, reviewBase: f.pull.BaseCommit}
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
 	reviewer, err := claim.NewToken(r.project, custodyTestIssue, claim.RoleReviewer)
 	if err != nil {
@@ -419,6 +419,7 @@ func outsideReviewKeepsItsTaskWhileTheTeamPodUpdates(t *testing.T, format string
 	if err != nil || !found || held.State != supervise.StateQueued || held.Locator != nil || held.Budgets.LaunchFailures != 0 {
 		t.Fatalf("the waiting outside claim occupied a process or charged a failure: %+v, found %t, %v", held, found, err)
 	}
+	snapshot.PullRequests[0].BaseCommit = f.ancestor
 	rt.podUID = ""
 	var restores int
 	rt.restore = func(ctx context.Context, spec runtime.SpawnSpec, waitedPodUID string, allowed func(context.Context) error) error {
@@ -468,14 +469,14 @@ func outsideReviewKeepsItsTaskWhileTheTeamPodUpdates(t *testing.T, format string
 type outsideReviewConfirmation struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
-	source, team string
+	source, team, reviewBase string
 }
 
 func (c *outsideReviewConfirmation) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, b report.Binding) (report.Confirmation, error) {
 	if issue != c.source || attempt != custodyTestAttempt || number != 1 || b.TeamRun != c.team || b.BindingID == "" || b.ReadinessRevision != 6 {
 		return report.Confirmation{}, errors.New("confirmation did not use the original outside task launch")
 	}
-	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue,
+	return report.Confirmation{ReviewBase: c.reviewBase, Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue,
 		Repository: b.Repository, PullRequest: b.PullRequest, Revision: b.Revision}}, nil
 }
 

@@ -74,6 +74,10 @@ func recordedResolution(issue record.Issue) Resolution {
 }
 
 func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
+	return e.reenterChild(ctx, tx, child, fact, nil)
+}
+
+func (e *Engine) reenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue, retained []int64) error {
 	root, err := e.store.Issue(ctx, tx, child.Tree)
 	if err != nil || root == nil {
 		return err
@@ -82,7 +86,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err != nil || !live {
 		return err
 	}
-	if runsNextChange(child) {
+	if len(retained) == 0 && runsNextChange(child) {
 		return e.keepNextChange(ctx, tx, child, fact)
 	}
 	next := child.Generation + 1
@@ -101,6 +105,11 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	}
 	if err := e.CarryOpenRequests(ctx, tx, child.Key, next); err != nil {
 		return err
+	}
+	if len(retained) != 0 {
+		if err := e.store.CarryDefects(ctx, tx, child.Key, next, "", retained); err != nil {
+			return err
+		}
 	}
 	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
 }

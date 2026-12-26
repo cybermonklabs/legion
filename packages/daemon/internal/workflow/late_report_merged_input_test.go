@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -24,9 +23,8 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
-			pr := f.pulls["c"]
-			mustTake(t, "the rejection", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
-				State: "changes_requested", CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
+			r := rejoinedReviewer{f: f, apply: applyFactsRaw(t, f.pool, f.engine)}
+			returnJoinedInputFromRetainedReview(t, r, r.review(1, "head-c", "changes_requested", "A fails."))
 			if tasks := tasksOf(t, f.pool, f.engine, f.issue.Key); tasks["a"].Counts.Pass != 1 || tasks["c"].StepWait != record.StepWaitAttestation {
 				t.Fatalf("the rejection did not return A once and hold C's wait: %+v", tasks)
 			}
@@ -45,11 +43,8 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 			planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 		f.useMergedFailureHead()
-		pr := f.pulls["c"]
-		apply := applyFactsRaw(t, f.pool, f.engine)
-		mustTake(t, "the rejection returns A", apply("rejection", intake.PullRequestReview{
-			Repo: pr.Repo, Number: pr.Number, State: "changes_requested", CommitID: mergedFailureHead,
-			HeadSHA: mergedFailureHead, Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
+		r := rejoinedReviewer{f: f, apply: applyFactsRaw(t, f.pool, f.engine)}
+		returnJoinedInputFromRetainedReview(t, r, r.review(1, mergedFailureHead, "changes_requested", "A fails."))
 		f.completionHead = ""
 		mustTake(t, "A passes at its original head", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-fixed"))
 		f.completionHead = mergedFailureHead
@@ -97,10 +92,10 @@ func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 		a := f.pulls["a"]
 		a.State = record.PullRequestMerged
 		seedPR(t, f.pool, a)
-		pr := f.pulls["c"]
-		mustTake(t, "the rejection", applyFactsRaw(t, f.pool, f.engine)("rejection", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
-			State: "changes_requested", CommitID: mergedFailureHead, HeadSHA: mergedFailureHead, Author: "maintainer", AuthorCanWrite: true, Body: "A fails."}))
-		fact := completedBy(t, f.issue.Key, claim.RoleReviewer, "rev-c", "c", "")
+		r := rejoinedReviewer{f: f, apply: applyFactsRaw(t, f.pool, f.engine)}
+		r.observe(t, r.review(1, mergedFailureHead, "changes_requested", "A fails."))
+		fact := completedBy(t, f.issue.Key, claim.RoleReviewer, "rev-c", "c", "fail")
+		fact.FailedTasks = []string{"a"}
 		fact.Commit, fact.HandoffRecord, fact.Summary = mergedFailureHead, "review-report", "done "
 		fact.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer).Entry.Entry
 		mustTake(t, "C's current review with a trailing space", completeRaw(t, f.pool, f.engine, fact.HandoffRecord, fact))

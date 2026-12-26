@@ -10,7 +10,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,8 +37,10 @@ const taskPullRepositoryJoins = `
 // TaskPullHead holds the current recorded head and whether its repository was verified at that revision.
 type TaskPullHead struct {
 	Repository, Head, Branch, Issue, Author string
+	State                                   string
 	EventAt, FactsAt                        *time.Time
 	InRepository                            *bool
+	AttributionComplete, Ambiguous          bool
 }
 
 // ReadTaskPullHead reads the original pull's current head and its repository evidence together.
@@ -46,11 +50,15 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 		select h.repo, h.head_sha, h.head_ref, coalesce(h.issue_key, ''), h.event_at, h.facts_at, `+taskPullRepositoryProof+`,
 		       coalesce(h.pull_request_author, (select d.author from delivery_pull_requests d
 		         where lower(d.repo) = lower(h.repo) and d.number = h.number
-		         order by (d.repo = h.repo) desc, d.repo collate "C" limit 1), '')
+		         order by (d.repo = h.repo) desc, d.repo collate "C" limit 1), ''),
+		       h.state, h.attribution_complete,
+		       exists (select from pull_request_heads other
+		         where lower(other.repo) = $1 and other.number = $2 and other.repo <> h.repo)
 		from pull_request_heads h`+taskPullRepositoryJoins+`
 		where lower(h.repo) = $1 and h.number = $2
 		order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1`,
-		repository, number).Scan(&current.Repository, &current.Head, &current.Branch, &current.Issue, &current.EventAt, &current.FactsAt, &current.InRepository, &current.Author)
+		strings.ToLower(repository), number).Scan(&current.Repository, &current.Head, &current.Branch, &current.Issue,
+		&current.EventAt, &current.FactsAt, &current.InRepository, &current.Author, &current.State, &current.AttributionComplete, &current.Ambiguous)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
@@ -182,13 +190,127 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	defer rows.Close()
 	for rows.Next() {
 		var p TaskPull
+		var readiness *taskPullWindowReadiness
+		var configured, baseCurrent, policyCurrent bool
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.BaseCommit, &p.Protected,
-			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.carriedReceipts); err != nil {
+			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &p.carriedReceipts, &p.joinedReceipts, &p.landedReceipts,
+			&readiness, &configured, &baseCurrent, &policyCurrent); err != nil {
 			return err
 		}
+		p.GitHubReadiness = readiness.forPull(p, configured, baseCurrent, policyCurrent)
 		w.PullRequests = append(w.PullRequests, p)
 	}
 	return rows.Err()
+}
+
+type taskPullWindowReadiness struct {
+	Head                string                `json:"head"`
+	BaseRef             string                `json:"base_ref"`
+	Review              string                `json:"review"`
+	Conflict            string                `json:"conflict"`
+	NonCandidate        bool                  `json:"non_candidate"`
+	HeadApprovals       int                   `json:"head_approvals"`
+	AllApprovalsCurrent bool                  `json:"all_approvals_current"`
+	OpenReviewRequests  *int                  `json:"open_review_requests"`
+	Rules               *taskPullReviewPolicy `json:"rules"`
+	HeadChecks          *struct {
+		Commit   string          `json:"commit"`
+		Contexts []taskPullCheck `json:"contexts"`
+	} `json:"head_checks"`
+}
+
+type taskPullReviewPolicy struct {
+	Required []string `json:"required"`
+	Checks   struct {
+		Read      bool
+		CheckApps map[string][]int64
+	} `json:"checks"`
+	Reviews *struct {
+		Approvals                                      int
+		CodeOwners, LastPushApproval, ThreadResolution bool
+		RequiredReviewers                              bool
+	} `json:"reviews"`
+}
+
+type taskPullCheck struct {
+	Name  string    `json:"name"`
+	App   int64     `json:"app"`
+	Run   int64     `json:"run"`
+	State string    `json:"state"`
+	At    time.Time `json:"at"`
+}
+
+func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, baseCurrent, policyCurrent bool) *report.GitHubReadiness {
+	if !configured {
+		return nil
+	}
+	if o == nil {
+		return &report.GitHubReadiness{State: report.GitHubReadinessUnknown}
+	}
+	fact := &report.GitHubReadiness{Head: o.Head, State: report.GitHubReadinessUnknown}
+	switch {
+	case o.Head != p.Head || o.BaseRef != p.Base:
+		fact.State = report.GitHubReadinessStale
+	case o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED" ||
+		o.OpenReviewRequests != nil && *o.OpenReviewRequests > 0 || baseCurrent && o.Conflict == "CONFLICTING":
+		fact.State = report.GitHubReadinessNo
+	case !o.NonCandidate && baseCurrent && policyCurrent && o.Conflict == "MERGEABLE" &&
+		o.OpenReviewRequests != nil && *o.OpenReviewRequests == 0 && o.reviewPolicyMet() && o.requiredChecksEnded():
+		fact.State = report.GitHubReadinessYes
+	}
+	return fact
+}
+
+func (o *taskPullWindowReadiness) reviewPolicyMet() bool {
+	if o.Rules == nil || !o.Rules.Checks.Read || o.Rules.Reviews == nil {
+		return false
+	}
+	reviews := o.Rules.Reviews
+	if o.Review == "NONE" {
+		return reviews.Approvals == 0 && !reviews.CodeOwners && !reviews.LastPushApproval &&
+			!reviews.ThreadResolution && !reviews.RequiredReviewers
+	}
+	if (reviews.CodeOwners || reviews.RequiredReviewers || reviews.LastPushApproval) && !o.AllApprovalsCurrent {
+		return false
+	}
+	return o.Review == "APPROVED" && o.HeadApprovals >= max(1, reviews.Approvals)
+}
+
+func (o *taskPullWindowReadiness) requiredChecksEnded() bool {
+	for _, name := range o.Rules.Required {
+		if checknames.DispatchWritten(name) {
+			continue
+		}
+		if o.HeadChecks == nil || o.HeadChecks.Commit != o.Head {
+			return false
+		}
+		pins := o.Rules.Checks.CheckApps[name]
+		type source struct {
+			app    int64
+			status bool
+		}
+		latest := make(map[source]taskPullCheck)
+		for _, check := range o.HeadChecks.Contexts {
+			if check.Name != name || len(pins) != 0 && (check.Run == 0 || !slices.Contains(pins, check.App)) {
+				continue
+			}
+			key := source{check.App, check.Run == 0}
+			if prior, ok := latest[key]; !ok || check.Run > prior.Run || key.status && check.At.After(prior.At) {
+				latest[key] = check
+			}
+		}
+		if len(latest) < max(1, len(pins)) {
+			return false
+		}
+		for _, check := range latest {
+			switch check.State {
+			case "COMPLETED", "SUCCESS", "FAILURE", "ERROR":
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 const taskPullEvidenceQuery = `
@@ -221,15 +343,42 @@ const taskPullEvidenceQuery = `
 	       array(select c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and proof.own and c.base_ref = h.base_ref and c.head_sha = h.head_sha
-	               and (h.state = 'merged' or h.state = 'open' and r.default_branch = h.base_ref and c.base_sha = r.base_sha))
+	               and not c.joined_withdrawn
+	               and (h.state = 'merged' or h.state = 'open' and r.default_branch = h.base_ref and c.base_sha = r.base_sha)),
+	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
+	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null),
+	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
+	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null
+	               and not c.joined_withdrawn and c.landed_sha = h.merge_commit_sha),
+	       w.github_readiness, watched.repo is not null,
+	       coalesce(w.github_readiness->>'base' = workflow_task_readiness_base_tip(
+	           h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at)), false),
+	       coalesce(w.github_readiness#>>'{rules,ref}' =
+	          workflow_task_readiness_policy_ref(h.base_ref, h.head_sha, w.stack_head, w.stack_base, w.stack_base_ref)
+	          and (w.github_readiness#>>'{rules,policy_at}')::timestamptz is not distinct from
+	              (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = w.repo), false)
 	from subjects s cross join lateral (
 		select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
 		order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
 	) h` + taskPullRepositoryJoins + `
 	cross join lateral (select (` + taskPullRepositoryProof + `) is true as own) proof
 	left join merge_window_repositories r on r.repo = lower(h.repo)
+	left join pull_request_window_facts w on w.repo = lower(h.repo) and w.number = h.number
+	left join workflow_task_readiness_base_tips tip on tip.repo = lower(h.repo) and tip.base_ref = h.base_ref
+	left join workflow_task_readiness_repositories watched on watched.repo = lower(h.repo)
 	where s.bound or h.attribution_complete and (h.issue_key = $1 or not s.needs_issue and h.issue_key is null)
 	order by h.repo, h.number`
+
+func (p *TaskPull) HasJoinedApproval(receipt string) bool {
+	return p != nil && slices.Contains(p.joinedReceipts, receipt)
+}
+
+func (p *TaskPull) JoinedDeliveryOwed(receipt *report.Receipt) bool {
+	return p != nil && p.Protected && receipt != nil &&
+		p.HasJoinedApproval(receipt.ID) && !slices.Contains(p.landedReceipts, receipt.ID)
+}
 
 func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer) error {
 	return readTaskRows(ctx, q, w.Issue, `

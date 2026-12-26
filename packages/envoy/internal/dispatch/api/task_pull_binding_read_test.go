@@ -87,6 +87,53 @@ func TestTaskPlanReadsNamedOriginalPullThroughGitHubApp(t *testing.T) {
 	}
 }
 
+func TestAssignedReviewConfirmationFreezesOnlyTheObservedPullBase(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, wantBase string
+	}{
+		{name: "observed base", wantBase: originalPullBaseCommit},
+		{name: "stale observation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskWorkflowRig(t)
+			const repo = "acme/widgets"
+			setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repo)
+			seedExec(t, rig.database, "record a different repository base tip", `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, repo, strings.Repeat("d", 40))
+			serveOriginalPull(t, rig, http.StatusOK, repo)
+			rig.setPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": 73})
+			if tc.wantBase == "" {
+				seedExec(t, rig.database, "make the exact base observation stale", `
+					update pull_request_heads set base_sha_event_at = event_at - interval '1 second'
+					where repo = $1 and number = 73`, repo)
+			}
+			team := uuid.NewString()
+			attempt := rig.take(t, "check", team)
+			path := "/runs/" + attempt + "/launches/1"
+			input := report.Binding{TeamRun: team, BindingID: uuid.NewString(),
+				Session:           rig.worker(t, "session-review-base").Token,
+				ReadinessRevision: rig.launchRevision(t, attempt), Revision: taskWorkflowHead}
+			confirm := func() {
+				t.Helper()
+				result := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the assigned review",
+					rig.call(t, http.MethodPut, path, rig.daemon, input), http.StatusOK))
+				if result.Placement == nil || result.Placement.Repository != repo || result.Placement.PullRequest != 73 ||
+					result.Placement.Revision != taskWorkflowHead || result.ReviewBase != tc.wantBase {
+					t.Fatalf("review confirmation = %+v at %+v, want the original placement and frozen base %q", result, result.Placement, tc.wantBase)
+				}
+			}
+			confirm()
+			seedExec(t, rig.database, "record a later base observation for the same head", `
+				update pull_request_heads set base_sha = $2, base_sha_event_at = event_at
+				where repo = $1 and number = 73`, repo, strings.Repeat("e", 40))
+			confirm()
+		})
+	}
+}
+
 type originalPullSnapshot struct {
 	Repository     string `json:"repository"`
 	Number         int    `json:"number"`

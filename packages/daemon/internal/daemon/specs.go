@@ -237,21 +237,26 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.ReviewHead = task.Placement.Revision
 		reviewTask := taskUsesReviewRange(task.Definition)
 		spec.ReviewTask = &reviewTask
+		baseCommit := ""
 		if reviewTask || !s.hostWorkspaces {
 			for _, pull := range task.Snapshot.PullRequests {
 				if pull.Number != task.Placement.PullRequest || !strings.EqualFold(pull.Repository, task.Placement.Repository) ||
 					reviewTask && pull.Head != spec.ReviewHead {
 					continue
 				}
+				baseCommit = pull.BaseCommit
 				if reviewTask {
 					spec.ReviewBaseRef = pull.Base
 				}
-				if len(pull.BaseCommit) == len(spec.ReviewHead) && commitid.Valid(pull.BaseCommit) {
-					spec.ReviewBase = pull.BaseCommit
-					spec.ReviewCheckoutOnly = !reviewTask
-				}
 				break
 			}
+		}
+		if reviewTask && task.ConfirmedReviewBase != nil {
+			baseCommit = *task.ConfirmedReviewBase
+		}
+		if len(baseCommit) == len(spec.ReviewHead) && commitid.Valid(baseCommit) {
+			spec.ReviewBase = baseCommit
+			spec.ReviewCheckoutOnly = !reviewTask
 		}
 	} else if !exact && reviews && s.reviewCommits != nil && !spec.Repository.IsZero() {
 		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue, c.Role, c.Token, c.OwedStartSince())
