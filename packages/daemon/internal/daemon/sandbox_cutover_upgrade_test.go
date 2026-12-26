@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,6 @@ import (
 )
 
 const (
-	cutoverOldSchema = 20261224115059
 	cutoverNewSchema = 20261224143259
 	cutoverRoot      = "LEGION-880"
 	cutoverLauncher  = "LEGION-881"
@@ -105,15 +105,11 @@ func newSandboxCutoverUpgrade(t *testing.T) *sandboxCutoverUpgrade {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, migration := range all {
-		if migration.Version == cutoverOldSchema {
-			applyMigrationsByHand(t, st, all[:i+1])
-			break
-		}
-		if migration.Version > cutoverOldSchema || i == len(all)-1 {
-			t.Fatalf("missing old schema migration %d", cutoverOldSchema)
-		}
+	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == cutoverNewSchema })
+	if at <= 0 {
+		t.Fatalf("no old schema before cutover migration %d", cutoverNewSchema)
 	}
+	applyMigrationsByHand(t, st, all[:at])
 	var now time.Time
 	if err := st.Pool().QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
 		t.Fatal(err)
@@ -220,7 +216,7 @@ func (r *sandboxCutoverUpgrade) upgrade() {
 	r.t.Helper()
 	ctx := r.t.Context()
 	if count, err := r.st.Migrate(ctx); err != nil || count == 0 {
-		r.t.Fatalf("apply the upgrade over schema %d: %d migrations applied, error: %v", cutoverOldSchema, count, err)
+		r.t.Fatalf("apply the upgrade through cutover migration %d: %d migrations applied, error: %v", cutoverNewSchema, count, err)
 	}
 	var applied bool
 	if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from schema_version where version = $1::bigint)`,
