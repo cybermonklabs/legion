@@ -271,7 +271,7 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.editCommentAs(w, r, actor, input, nil)
+	s.editCommentAs(w, r, actor, input, nil, v2BodyBytes(r))
 }
 
 func (s *server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {

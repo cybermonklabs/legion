@@ -588,8 +588,20 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	mentionTargets := parties.targets
+	s.commitValidatedComment(w, r, owner, validatedComment{input: input, actor: actor, visibility: visibility, delivery: delivery, parties: parties})
+}
 
+type validatedComment struct {
+	input      commentInput
+	actor      model.Actor
+	visibility string
+	delivery   string
+	parties    commentParties
+}
+
+func (s *server) commitValidatedComment(w http.ResponseWriter, r *http.Request, owner owner, validated validatedComment) {
+	input, actor, visibility, delivery, parties := validated.input, validated.actor, validated.visibility, validated.delivery, validated.parties
+	mentionTargets := parties.targets
 	isSuggestion := input.Suggestion != nil
 	// A suggestion is the one comment write a closed issue refuses (refuseClosed).
 	write := takenWhenClosed

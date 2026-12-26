@@ -237,7 +237,7 @@ func (s *server) gateDelegatedWrite(route apiRoute, decoder *v2Decoder, next htt
 				return
 			}
 			var err error
-			data, err = readBounded(r, route.BodyLimit)
+			data, err = readBounded(r, commentEditReadLimit(r, route.BodyLimit))
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return

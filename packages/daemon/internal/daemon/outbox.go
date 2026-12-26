@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -1854,17 +1855,25 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 			return nil
 		}
 	}
+	var artifactRefusal *dispatchbody.ArtifactRefusal
 	if payload.Artifact != nil {
 		refusal, err := r.messageArtifact(ctx, row, *payload.Artifact)
 		if err != nil {
 			return err
 		}
 		if refusal != nil {
-			payload.Body += fmt.Sprintf("\n\nDispatch refused the full list that this comment links, with status %d and code %s.", refusal.Status, refusal.Code)
+			artifactRefusal = &dispatchbody.ArtifactRefusal{Status: refusal.Status, Code: refusal.Code}
+			if err := artifactRefusal.Validate(); err != nil {
+				return wait.Errorf("outbox notice %d waits for valid artifact refusal metadata: %v", row.ID, err)
+			}
 		}
 	}
 	key := messageKey(r.dispatchProject, row.ID)
-	err = r.dispatch.PostComment(ctx, row.Issue, payload.Posted(row.ID), key)
+	err = r.dispatch.PostNoticeComment(ctx, row.Issue, payload.RawPost(row.ID), key, artifactRefusal)
+	var noticeRefusal *dispatch.Error
+	if dispatch.NoRoute(err) || (errors.As(err, &noticeRefusal) && noticeRefusal.Code == "NOTICE_ARTIFACT_REFUSAL_INVALID") {
+		return wait.Errorf("outbox notice %d waits for Dispatch's notice route: %v", row.ID, err)
+	}
 	switch dispatch.VerdictOf(err) {
 	case dispatch.Landed, dispatch.Committed:
 		return nil

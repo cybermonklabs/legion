@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/steprecord"
 
@@ -381,10 +382,34 @@ func (r *dispatchBrokerRig) roleMessage(issue string) (string, int) {
 	r.call(http.MethodPost, "/api/v1/issues/"+issue+"/messages", true, map[string]any{
 		"body": "Which commit does this run stand on?", "target": "role:" + rigDaemonRole, "delivery": "steer",
 	}, http.StatusCreated, &message)
-	if message.ID == "" || len(message.Deliveries) != 1 || message.Deliveries[0].SessionID != daemon {
-		r.t.Fatalf("Dispatch answered the message to role:%s on %s with %+v, want an id and one attempt recorded for %s", rigDaemonRole, issue, message, daemon)
+	if message.ID == "" || len(message.Deliveries) != 1 {
+		r.t.Fatalf("Dispatch answered the message to role:%s on %s with %+v, want an id and one attempt", rigDaemonRole, issue, message)
 	}
-	return message.ID, message.Deliveries[0].Attempt
+	attempt := message.Deliveries[0].Attempt
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		var read struct {
+			Message struct {
+				Deliveries []rigDelivery `json:"deliveries"`
+			} `json:"message"`
+		}
+		r.call(http.MethodGet, "/api/v1/messages/"+message.ID, true, nil, http.StatusOK, &read)
+		deliveries := read.Message.Deliveries
+		if len(deliveries) != 1 || deliveries[0].Attempt != attempt {
+			r.t.Fatalf("message %s has attempts %+v, want only its original attempt %d", message.ID, deliveries, attempt)
+		}
+		delivery := deliveries[0]
+		if delivery.State != "pending" {
+			if delivery.SessionID != daemon {
+				r.t.Fatalf("attempt %d of message %s to role:%s settled %s for session %q, want it recorded for %s", attempt, message.ID, rigDaemonRole, delivery.State, delivery.SessionID, daemon)
+			}
+			return message.ID, attempt
+		}
+		if time.Now().After(deadline) {
+			r.t.Fatalf("attempt %d of message %s to role:%s had not settled two minutes after the message: %+v", attempt, message.ID, rigDaemonRole, deliveries)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 }
 
 func (r *dispatchBrokerRig) roleMention(issue string) (string, string, int) {
@@ -1710,6 +1735,11 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("IssueRow", true, readIssue)
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
 	call("PostComment", false, func() error { return client.PostComment(ctx, issueKey, "The daemon's notice on its own issue.", "") })
+	call("PostNoticeComment", false, func() error {
+		return client.PostNoticeComment(ctx, issueKey,
+			fmt.Sprintf("The %s run's queued daemon notice.\n\n<!-- legion-outbox:%d -->", run, since.UnixNano()),
+			"legion-notice-rig-"+run+"-"+uuid.NewString(), &dispatchbody.ArtifactRefusal{Status: 403, Code: "PROJECT_SCOPE"})
+	})
 	name, slug := "rig-"+run+"-daemon.md", ""
 	call("UploadArtifact", false, func() error {
 		var err error
@@ -1887,6 +1917,41 @@ func holdsReply(replies []dispatch.Comment, session, text string) error {
 	return fmt.Errorf("the thread holds no reply of session %s with %q: %+v", session, text, replies)
 }
 
+func (r *dispatchBrokerRig) assertDirectReplyUnserved(table string, write rigWrite, commentID string) {
+	r.t.Helper()
+	if len(write.records) != 1 {
+		r.t.Errorf("%s, the daemon's %s recorded %d requests, want exactly one; outcome %s; records %+v",
+			table, write.write, len(write.records), write.outcome, write.records)
+		return
+	}
+	record := write.records[0]
+	route := "/api/v2/comments/" + url.PathEscape(commentID) + "/direct-replies"
+	requestMatches := true
+	if record.Method != http.MethodPost {
+		r.t.Errorf("%s, the daemon's %s method = %q, want %q", table, write.write, record.Method, http.MethodPost)
+		requestMatches = false
+	}
+	if record.Route != route {
+		r.t.Errorf("%s, the daemon's %s path = %q, want %q", table, write.write, record.Route, route)
+		requestMatches = false
+	}
+	if record.Scheme != "DPoP" {
+		r.t.Errorf("%s, the daemon's %s scheme = %q, want DPoP", table, write.write, record.Scheme)
+		requestMatches = false
+	}
+	if record.Status != http.StatusNotFound || record.Code != "NO_ROUTE" {
+		r.t.Errorf("%s, the daemon's %s proxy answer = %d %q, want 404 NO_ROUTE",
+			table, write.write, record.Status, record.Code)
+		if requestMatches && record.Status > 0 {
+			r.t.Errorf("if Dispatch now serves the direct-reply route, this fixture needs a direct post, a 2xx with the tokens of %s and a 403 ACTOR_SESSION_MISMATCH with the tokens of %s", rigP, rigQ)
+		}
+	}
+	if !dispatch.NoRoute(write.err) {
+		r.t.Errorf("%s, the daemon's %s client error = %v, want dispatch.NoRoute to recognize the router's refusal",
+			table, write.write, write.err)
+	}
+}
+
 func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
@@ -1981,6 +2046,8 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 
 	report := r.report("K4: a role writes every kind with its own token")
 	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the seven records only a Legion daemon's session writes, the clear of %s's controller, which only %s's daemon or a person makes, and the four replies the daemon's script makes as %s, a session its token does not prove. The daemon's direct reply meets the router's 404 NO_ROUTE under both tokens, since this Dispatch serves no direct-reply route. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP, rigP, rigP, daemon.replier)
+	report.say("The control's WriteHandoff is refused 403 HANDOFF_FORBIDDEN: only the issue's own-project daemon with its broker token writes its step handoff. OutageJoin and OutageEnd are refused 403 PROJECT_SCOPE: each project's outage endpoint takes that project's token.")
+	report.say("PostNoticeComment sends raw marker-bearing text and bounded artifact-refusal metadata through the notice route. The own-project daemon succeeds; the control is refused 403 PROJECT_SCOPE because its credential names %s rather than the issue's project %s.", rigQ, rigP)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
 	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and to that comment at the direct-reply route, which this Dispatch does not serve.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
@@ -1992,28 +2059,9 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"ProjectEvent":              fmt.Sprintf("/api/v1/events/log?after=%d&limit=1", projectEvent-1),
 		"IssueEvent on " + r.qIssue: fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", r.qIssue, foreignEvents[0].ID),
 	}
-	unservedRows := map[string]struct{ prefix, suffix string }{
-		"ReplyToDirectPost": {"/api/v2/comments/", "/direct-replies"},
-	}
-	unserved := func(table string, write rigWrite) bool {
-		route, found := unservedRows[write.write]
-		if !found || write.client != "the daemon's client" {
-			return false
-		}
-		answered := len(write.records) == 1 && dispatch.NoRoute(write.err)
-		for _, record := range write.records {
-			answered = answered && record.Method == http.MethodPost && strings.HasPrefix(record.Route, route.prefix) &&
-				strings.HasSuffix(record.Route, route.suffix) && record.Scheme == "DPoP" &&
-				record.Status == http.StatusNotFound && record.Code == "NO_ROUTE"
-		}
-		if !answered {
-			t.Errorf("%s, the daemon's %s = %s; the proxy recorded %+v; want one POST %s<id>%s under DPoP that the router answers 404 NO_ROUTE. The Dispatch under test now answers the direct-reply route, so this row changes: it needs a direct post, a 2xx with the tokens of %s and a 403 ACTOR_SESSION_MISMATCH with the tokens of %s",
-				table, write.write, write.outcome, write.records, route.prefix, route.suffix, rigP, rigQ)
-		}
-		return true
-	}
 	for _, write := range withP {
-		if unserved("with the token of "+rigP, write) {
+		if write.client == "the daemon's client" && write.write == "ReplyToDirectPost" {
+			r.assertDirectReplyUnserved("with the token of "+rigP, write, daemon.comment)
 			continue
 		}
 		bad := !write.ok
@@ -2059,11 +2107,13 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"ReplyToComment":       {"ACTOR_SESSION_MISMATCH", notItsSession},
 		"WriteHandoff": {"HANDOFF_FORBIDDEN", fmt.Sprintf("only the Legion daemon of the issue's own project, on its own broker token, writes a step's handoff naming its step_session (%s), and %s is not it",
 			dispatch.DaemonSession(rigP), other.session)},
-		"OutageJoin": {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
-		"OutageEnd":  {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"OutageJoin":        {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"OutageEnd":         {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+		"PostNoticeComment": {"PROJECT_SCOPE", fmt.Sprintf("the notice route takes only %s's proven daemon on its own issue, and the control's credential names %s", rigP, rigQ)},
 	}
 	for _, write := range withQ {
-		if unserved("in the control with the token of "+rigQ, write) {
+		if write.client == "the daemon's client" && write.write == "ReplyToDirectPost" {
+			r.assertDirectReplyUnserved("in the control with the token of "+rigQ, write, daemon.comment)
 			continue
 		}
 		if write.read {

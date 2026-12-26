@@ -1426,6 +1426,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		}}
 	s.goingRunEvents = deps.GoingRunEvents
+	s.escapeNoticeParties = text.EscapeNoticeParties
 	if s.goingRunEvents == nil {
 		s.goingRunEvents = NewGoingRunEventSignal()
 	}
@@ -1831,6 +1832,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// pins: without either, the client is told to continue and the answer waits on its body.
 		handler = s.drainBeforeAnswer(route, handler)
 	}
+	handler = s.withCommentEditReadLimit(route, handler)
 	return handler
 }
 

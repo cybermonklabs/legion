@@ -1,0 +1,7 @@
+kind: Fixed
+body: |
+  The project daemon can post queued notices through POST /api/v2/issues/{key}/notice-comments. Dispatch checks the original request before adding party-address escapes and a bounded artifact-refusal sentence, then stores the complete comment without delivering quoted mentions. Malformed metadata is refused before claiming an idempotency key. Existing comment edit routes let the proven daemon author correct its own enlarged root issue comments by discounting only the generated growth; ordinary limits and author-only rules remain unchanged for everyone else. During rollout or rollback, a daemon retains notices until a compatible receiver serves them.
+  The listener and Dispatch import their shared pull-request text parser from the public prtext package.
+time: 2026-12-26T08:16:06Z
+custom:
+  Issue: pr14343
