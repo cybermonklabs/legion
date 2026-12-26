@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "reuse",
+    srcs = [
+        "contract.go",
+        "decide.go",
+        "record.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/reuse",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "reuse_test",
+    size = "small",  # keep
+    srcs = [
+        "decide_test.go",
+        "record_test.go",
+    ],
+    embed = [":reuse"],
+)

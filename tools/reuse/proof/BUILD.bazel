@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "proof",
+    srcs = [
+        "outcomes.go",
+        "proof.go",
+    ],
+    embedsrcs = [
+        "Core.lean",
+        "Oracle.lean",
+        "Pin.lean",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/reuse/proof",
+    visibility = ["//visibility:public"],
+    deps = ["//tools/reuse/proof/enum"],
+)
+
+go_test(
+    name = "proof_test",
+    size = "small",  # keep
+    srcs = [
+        "controls_test.go",
+        "exhaustive_test.go",
+        "proof_test.go",
+    ],
+    embed = [":proof"],
+    tools = ["lean"],  # keep
+    deps = ["//tools/reuse/proof/enum"],
+)
