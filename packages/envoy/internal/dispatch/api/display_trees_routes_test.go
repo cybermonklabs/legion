@@ -438,7 +438,7 @@ var storedTextReads = map[string]storedTextRead{
 	"GET /api/v1/issues": {also: []string{"/api/v1/issues?advances=$priority"},
 		why: "the drive reads the listing of a project, and a listing of one priority's issues is answered by a read of its own"},
 	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50"},
-		why: "the drive reads the listing of a project, and a page of one priority's issues is answered by a read of its own"},
+		why: "the drive reads the listing of a project, and a page of one priority's issues takes its keys from the stored membership"},
 	"GET /api/v1/lenses": {also: []string{"/api/v1/lenses?on=$specRef", "/api/v1/lenses?on=$lensRef", "/api/v1/lenses?on=$premortemRef"},
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
 	"GET /api/v2/lenses": {also: []string{"/api/v2/lenses?on=$specRef", "/api/v2/lenses?on=$lensRef", "/api/v2/lenses?on=$premortemRef", "/api/v2/lenses?chain=$lensRef"},

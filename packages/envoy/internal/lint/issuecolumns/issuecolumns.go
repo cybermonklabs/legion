@@ -15,11 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "issuecolumns",
-	Doc:      "reports a write of an issue's status, labels or parent in a non-test file outside the writers issuecolumns.Writers names, a named writer that writes none, and a PATCH that does not call parentStatusConflictOf, R24's check of its plan",
+	Doc:      "reports a write of an issue's status, labels or parent in a non-test file outside the writers issuecolumns.Writers names, a named writer that writes none, a PATCH that does not call parentStatusConflictOf, R24's check of its plan, and any non-test write that changes an existing issue's key or project_key",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }
@@ -43,12 +44,18 @@ var Writers = []Writer{
 		ServerImportsNone: true},
 	{Path: "internal/dispatch/legion/legiontest/legiontest.go", Reason: "the Legion test fixture: it seeds synthetic issues, with their statuses and parents, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
 	{Path: "internal/dispatch/mergewindow/mergewindowtest/harness.go", Reason: "the merge window test fixture: it seeds synthetic issues, with their statuses, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
+	{Path: "internal/dispatch/store/storetest/listseed/listseed.go", Reason: "the lists' corpus fixture: it seeds synthetic issues, with their statuses, into the database of a list-page test or of the load stack's seed, before the reads they measure, and which no request reaches: no package of the server imports it",
+		ServerImportsNone: true},
+	{Path: "internal/dispatch/store/storetest/issuelistseed/issuelistseed.go", Reason: "the issue list's corpus fixture: it seeds synthetic issues, with their statuses, labels and parents, into the database of an issue-list test or of the load stack's seed, before the reads they measure, and which no request reaches: no package of the server imports it",
+		ServerImportsNone: true},
 }
 
 const judgedIssueColumns = "status|labels|parent_key"
 
 var statusLabelsOrParentWrite = append(issueroute.ColumnWrites("("+judgedIssueColumns+")"),
 	regexp.MustCompile(`^\s?(`+judgedIssueColumns+`)\s+=\s+`))
+
+var identityColumns = []string{"key", "project_key"}
 
 func run(pass *analysis.Pass) (any, error) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
@@ -73,6 +80,11 @@ func run(pass *analysis.Pass) (any, error) {
 			report.Reportf(pass, write.at, "%s writes an issue's status, labels or parent (%s) outside the writers issuecolumns.Writers names. "+
 				"Make the writer call %s before its first write, so that R24 judges it, and name it in issuecolumns.Writers",
 				site.Path, write.what, issueWritePlanCheck)
+		}
+		for _, write := range identityWritesIn(folded, file) {
+			report.Reportf(pass, write.at, "%s changes an existing issue's key or project_key (%s). An issue's key is its project's key, a hyphen and its number "+
+				"for as long as the issue lives, since the /api/v2 issue list's roots= reads a parent's project from its key (issueBoardRootsArmV2 in internal/dispatch/api)",
+				site.Path, write.what)
 		}
 	}
 	if !inModule {
@@ -131,30 +143,199 @@ func writesIn(file sqltext.File) []write {
 			found = append(found, write{at: statement.Expr.Pos(), what: strconv.Quote(statement.Text)})
 		}
 	}
+	for _, set := range issueroute.SetCalls(file.Syntax) {
+		if judgedIssueColumn(set.Column) {
+			found = append(found, write{at: set.Call.Pos(), what: "set(" + strconv.Quote(set.Written) + ", ...)"})
+		}
+	}
 	ast.Inspect(file.Syntax, func(node ast.Node) bool {
 		call, ok := node.(*ast.CallExpr)
 		if !ok {
 			return true
 		}
-		switch callee := call.Fun.(type) {
-		case *ast.Ident:
-			if callee.Name != "set" || len(call.Args) == 0 {
-				return true
-			}
-			if column, ok := goStringLiteral(call.Args[0]); ok && judgedIssueColumn(column) {
-				found = append(found, write{at: call.Pos(), what: "set(" + strconv.Quote(column) + ", ...)"})
-			}
-		case *ast.SelectorExpr:
-			if callee.Sel.Name != "CopyFrom" || len(call.Args) < 3 || !namesTheIssuesTable(call.Args[1]) {
-				return true
-			}
-			if columns, read := goStringLiterals(call.Args[2]); !read || slices.ContainsFunc(columns, judgedIssueColumn) {
-				found = append(found, write{at: call.Pos(), what: "a CopyFrom into issues"})
-			}
+		callee, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || callee.Sel.Name != "CopyFrom" || len(call.Args) < 3 || !namesTheIssuesTable(call.Args[1]) {
+			return true
+		}
+		if columns, read := goStringLiterals(call.Args[2]); !read || slices.ContainsFunc(columns, judgedIssueColumn) {
+			found = append(found, write{at: call.Pos(), what: "a CopyFrom into issues"})
 		}
 		return true
 	})
 	return found
+}
+
+func identityWritesIn(folded *sqltext.Result, file sqltext.File) []write {
+	var found []write
+	for _, statement := range file.Statements() {
+		if !strings.Contains(statement.Text, "issues") {
+			continue
+		}
+		if text, ok := folded.Text(statement.Expr); ok && setsAnIdentityColumn(text) {
+			found = append(found, write{at: statement.Expr.Pos(), what: strconv.Quote(statement.Text)})
+		}
+	}
+	for _, set := range issueroute.SetCalls(file.Syntax) {
+		if identityColumn(set.Column) {
+			found = append(found, write{at: set.Call.Pos(), what: "set(" + strconv.Quote(set.Written) + ", ...)"})
+		}
+	}
+	return found
+}
+
+func setsAnIdentityColumn(text string) bool {
+	var tokens []pgmigrate.Token
+	pgmigrate.WalkTokens(text, func(token pgmigrate.Token) {
+		if token.Kind != pgmigrate.TokenSpace && token.Kind != pgmigrate.TokenComment {
+			tokens = append(tokens, token)
+		}
+	})
+	read := sqlReader{text: text, tokens: tokens}
+	for at := range tokens {
+		if list, ok := read.issueSetList(at); ok && read.assignsAnIdentityColumn(list) {
+			return true
+		}
+	}
+	return false
+}
+
+type sqlReader struct {
+	text   string
+	tokens []pgmigrate.Token
+}
+
+func (r sqlReader) word(at int, words ...string) bool {
+	if at >= len(r.tokens) || r.tokens[at].Kind != pgmigrate.TokenWord {
+		return false
+	}
+	token := r.tokens[at]
+	return slices.ContainsFunc(words, func(word string) bool { return strings.EqualFold(r.text[token.Start:token.End], word) })
+}
+
+func (r sqlReader) punctuation(at int, marks ...string) bool {
+	return at < len(r.tokens) && r.tokens[at].Kind == pgmigrate.TokenOther &&
+		slices.Contains(marks, r.text[r.tokens[at].Start:r.tokens[at].End])
+}
+
+func (r sqlReader) name(at int) (string, bool) {
+	if at >= len(r.tokens) {
+		return "", false
+	}
+	return r.tokens[at].Identifier(r.text)
+}
+
+func (r sqlReader) issuesTable(at int) (int, bool) {
+	if schema, ok := r.name(at); ok && schema == "public" && r.punctuation(at+1, ".") {
+		at += 2
+	}
+	if table, ok := r.name(at); ok && table == "issues" {
+		return at + 1, true
+	}
+	return 0, false
+}
+
+func (r sqlReader) issueSetList(at int) (int, bool) {
+	switch {
+	case r.word(at, "update"):
+		if r.word(at+1, "only") {
+			at++
+		}
+		next, ok := r.issuesTable(at + 1)
+		if !ok {
+			return 0, false
+		}
+		if r.word(next, "as") {
+			next += 2
+		} else if _, alias := r.name(next); alias && !r.word(next, "set") {
+			next++
+		}
+		return next + 1, r.word(next, "set")
+	case r.word(at, "insert") && r.word(at+1, "into"):
+		next, ok := r.issuesTable(at + 2)
+		if !ok {
+			return 0, false
+		}
+		next = r.boundary(next, len(r.tokens), "", "do", "returning")
+		return next + 3, r.word(next, "do") && r.word(next+1, "update") && r.word(next+2, "set")
+	}
+	return 0, false
+}
+
+func (r sqlReader) assignsAnIdentityColumn(at int) bool {
+	for {
+		end := r.boundary(at, len(r.tokens), ",", "from", "where", "returning")
+		if equals := r.boundary(at, end, "="); equals < end && r.identityTarget(at, equals) {
+			return true
+		}
+		if !r.punctuation(end, ",") {
+			return false
+		}
+		at = end + 1
+	}
+}
+
+func (r sqlReader) boundary(at, to int, mark string, words ...string) int {
+	depth := 0
+	for ; at < to; at++ {
+		switch {
+		case r.punctuation(at, "(", "["):
+			depth++
+		case r.punctuation(at, ")", "]"):
+			if depth == 0 {
+				return at
+			}
+			depth--
+		case depth == 0 && (r.punctuation(at, ";", mark) || r.word(at, words...)):
+			return at
+		}
+	}
+	return at
+}
+
+func (r sqlReader) identityTarget(at, to int) bool {
+	row := r.punctuation(at, "(")
+	if row {
+		if !r.punctuation(to-1, ")") {
+			return true
+		}
+		at++
+		to--
+	}
+	for {
+		column, ok := r.name(at)
+		if !ok || identityColumn(column) {
+			return true
+		}
+		at++
+		for at < to && !r.punctuation(at, ",") {
+			switch {
+			case r.punctuation(at, "."):
+				if _, ok := r.name(at + 1); !ok {
+					return true
+				}
+				at += 2
+			case r.punctuation(at, "["):
+				end := r.boundary(at+1, to, "")
+				if !r.punctuation(end, "]") {
+					return true
+				}
+				at = end + 1
+			default:
+				return true
+			}
+		}
+		if at == to {
+			return false
+		}
+		if !row {
+			return true
+		}
+		at++
+	}
+}
+
+func identityColumn(column string) bool {
+	return slices.Contains(identityColumns, column)
 }
 
 func judgedIssueColumn(column string) bool {

@@ -1,0 +1,86 @@
+# The route mix of dispatch://INFRA-7293's read limits (c-limits): every route of the issue, each at
+# its rate a second, the larger of ten times its mean over production's baseline day and 1 a second
+# (the plan's table "Each route of this issue (R3)", decision D3). A route's lines add up to its
+# rate, so a step run with --requests 297.4, the sum of every weight here, drives each route at it.
+#
+# Source: the plan's rate table, from the counts of production's access log of 2026-11-30T04:00Z to
+# 2026-12-01T04:00Z (Cloud Logging, the requests view). A route's split over its shapes is
+# this file's, since the table names the shapes and not their shares: even over the shapes of
+# {key}, and the list seed's big issue (LS-1) and big document at 1 a second of their route,
+# the floor D3 gives a read of its own. The big issue and the big document are the list seed's
+# (listseed.BigIssue; listseed.ID("document", 1)), and LS-1's anchored comments are in its
+# document listseed.ID("anchor-document", 1). A document comment list reads an unlinked document,
+# since GET /api/v1/artifacts/{id}/comments refuses one linked to an issue: the big document,
+# and listseed.ID("document", 2), the list seed's small one. An issue's spec filter is the spec's
+# own id ({artifact_id}), since the filter matches the anchor's artifact id.
+#
+# Format, one route per line (README.md, "Route mix"):
+#   <weight> <caller> <identity: person|agent|token> GET <path template>
+# person sends X-Dispatch-User: person-<0..6>; agent the stack's shared bearer; token one of those
+# people's own agent tokens (tokens.json, which loadgen seed-lists mints). {event_head} is the
+# event log's newest id when the run began.
+
+# GET /api/v1/issues/{key}/comments: 184.0
+61 pod agent GET /api/v1/issues/{key}/comments
+61 pod agent GET /api/v1/issues/{key}/comments?artifact={artifact_id}
+61 pod agent GET /api/v1/issues/{key}/comments?order=activity&limit=20
+0.4 pod agent GET /api/v1/issues/LS-1/comments
+0.3 pod agent GET /api/v1/issues/LS-1/comments?artifact=70794c5c-87a5-6c48-0414-b80cce845d37
+0.3 pod agent GET /api/v1/issues/LS-1/comments?order=activity&limit=20
+
+# GET /api/v1/issues/{key}/events: 44.5
+21.75 cli agent GET /api/v1/issues/{key}/events?after=0&limit=200
+21.75 cli agent GET /api/v1/issues/{key}/events?order=desc&limit=1
+0.5 cli agent GET /api/v1/issues/LS-1/events?after=0&limit=200
+0.5 cli agent GET /api/v1/issues/LS-1/events?order=desc&limit=1
+
+# GET /api/v1/whoami: 33.3, the shared token and a personal token
+16.65 pod agent GET /api/v1/whoami
+16.65 cli token GET /api/v1/whoami
+
+# GET /api/v1/agents: 12.6, the roster of 22,890 sessions the front answers
+12.6 browser person GET /api/v1/agents
+
+# GET /auth/whoami: 10.4, a signed-in person
+10.4 browser person GET /auth/whoami
+
+# GET /api/v1/events/log: 2.0
+2 pod agent GET /api/v1/events/log?after={event_head}&limit=1000
+
+# GET /api/v1/me/agents/state: 1.6, person-0 to person-6
+1.6 browser person GET /api/v1/me/agents/state
+
+# GET /api/v1/me/state: 1.0, person-0 to person-6
+1 browser person GET /api/v1/me/state
+
+# GET /api/v1/artifacts/{id}/comments: 1.0, the big document and a small one
+0.5 pod agent GET /api/v1/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments
+0.5 pod agent GET /api/v1/artifacts/640f0a95-16f8-02d7-93df-597761621bad/comments
+
+# GET /api/v2/agents: 1.0, limit=200 at offset 0, 11400 and 22800
+0.34 browser person GET /api/v2/agents?limit=200&offset=0
+0.33 browser person GET /api/v2/agents?limit=200&offset=11400
+0.33 browser person GET /api/v2/agents?limit=200&offset=22800
+
+# GET /api/v2/me/marks: 1.0, no kind, kind=agent and kind=issue
+0.34 browser person GET /api/v2/me/marks
+0.33 browser person GET /api/v2/me/marks?kind=agent
+0.33 browser person GET /api/v2/me/marks?kind=issue
+
+# GET /api/v2/issues/{key}/comments: 1.0, the big issue at its first and last page
+0.5 cli token GET /api/v2/issues/LS-1/comments?offset=0
+0.5 cli token GET /api/v2/issues/LS-1/comments?offset=9950
+
+# GET /api/v2/artifacts/{id}/comments: 1.0, the big document
+1 cli token GET /api/v2/artifacts/21c2af71-d459-6bcd-c48c-b194957c4759/comments
+
+# GET /api/v2/issues/{key}/events: 1.0, the big issue
+1 cli token GET /api/v2/issues/LS-1/events
+
+# GET /api/v2/events: 1.0
+1 cli token GET /api/v2/events?limit=200
+
+# GET /api/v2/me: 1.0, each credential kind
+0.34 browser person GET /api/v2/me
+0.33 pod agent GET /api/v2/me
+0.33 cli token GET /api/v2/me

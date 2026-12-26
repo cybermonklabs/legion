@@ -212,6 +212,26 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 		})
 		requireObserved(t, rig.registry, http.MethodGet, "/r", "4xx", 0.075)
 	})
+	t.Run("a panic after its client closed stays a 4xx rather than a server fault", func(t *testing.T) {
+		rig := newObservedRig()
+		closed, cancel := context.WithCancel(context.Background())
+		cancel()
+		func() {
+			defer func() { _ = recover() }()
+			rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(closed), "/r", func(w http.ResponseWriter, _ *http.Request) {
+				rig.clock.Advance(75 * time.Millisecond)
+				if !ClosedByClient(w, context.Canceled) {
+					t.Errorf("the closed request did not read as closed by its client")
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				panic(http.ErrAbortHandler)
+			})
+		}()
+		requireObserved(t, rig.registry, http.MethodGet, "/r", "4xx", 0.075)
+		if _, found := requestSeries(t, rig.registry, http.MethodGet, "/r", "5xx"); found {
+			t.Fatalf("the client-closed request was observed as a server fault:\n%s", rig.registry.Text(RequestDurationMetric))
+		}
+	})
 	t.Run("an event stream is timed to its first flush, before it ends", func(t *testing.T) {
 		rig := newObservedRig()
 		flushed, released, done := make(chan struct{}), make(chan struct{}), make(chan struct{})

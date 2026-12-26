@@ -6,4 +6,6 @@ type serverPrioritiesState struct {
 	priorityMembersOrder  fillRecordRead
 	priorityPageOff       bool
 	issueResolved         fillRecordRead
+	priorityShares        priorityShareRead
+	prioritySide          prioritySide
 }

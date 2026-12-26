@@ -247,7 +247,7 @@ func TestMeaningVectorOwnerRepairIgnoresOtherDatabaseTransactions(t *testing.T) 
 
 func TestMeaningVectorRepairSkipsLockedSourceAndRetries(t *testing.T) {
 	t.Parallel()
-	db := openLabelTestStore(t)
+	db := openProjectMoveTestStore(t)
 	ctx := context.Background()
 	execFixture(t, ctx, db, "create destination", `insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test')`)
 	execFixture(t, ctx, db, "seed source", `insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)

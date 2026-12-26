@@ -27,6 +27,15 @@ func openLabelTestStore(t *testing.T) *Store {
 	return database
 }
 
+func openProjectMoveTestStore(t *testing.T) *Store {
+	t.Helper()
+	database := openLabelTestStore(t)
+	if _, err := database.Pool.Exec(context.Background(), `alter table issues disable trigger issues_key_has_project_prefix`); err != nil {
+		t.Fatalf("turn off the key-prefix guard, which refuses the move of an issue's project under its old key: %v", err)
+	}
+	return database
+}
+
 func projectKeyOf(t *testing.T, database *Store, kind, id string) (string, bool) {
 	t.Helper()
 	var key *string

@@ -15,6 +15,7 @@ import (
 const (
 	PassDocumentSearchFill = "document-search-fill"
 	PassSessionTitlesFill  = "session-titles-fill"
+	PassIssueLastEventFill = "issue-last-event-fill"
 	PassVersionCountsFill  = "version-counts-fill"
 	PassTaskRunStartsFill  = "task-run-starts-fill"
 	PassIssueSessionsFill  = "issue-sessions-fill"
@@ -125,6 +126,9 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 			query: `select exists (select 1 from public.document_search_backfill where done = true)`},
 		{name: PassSessionTitlesFill, table: "session_titles_backfill",
 			query: `select not exists (select 1 from public.session_titles_backfill)`},
+		{name: PassIssueLastEventFill, table: "release_pass_receipts",
+			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
+			args:  []any{PassIssueLastEventFill, build.ReleaseBuild}},
 		{name: PassVersionCountsFill, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassVersionCountsFill, build.ReleaseBuild}},

@@ -153,11 +153,16 @@ func (w *drainingWriter) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
-func (w *drainingWriter) Flush() {
+func (w *drainingWriter) FlushError() error {
 	w.begin(http.StatusOK)
-	if !w.replaced {
-		_ = http.NewResponseController(w.ResponseWriter).Flush()
+	if w.replaced {
+		return nil
 	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *drainingWriter) Flush() {
+	_ = w.FlushError()
 }
 
 func (w *drainingWriter) Unwrap() http.ResponseWriter {

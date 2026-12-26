@@ -9,6 +9,11 @@ github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub TestFailedTar
 github.com/sjawhar/envoy/internal/cipher/proxyrules FuzzAirlock needs AIRLOCK_MODEL, a built Lean model of the airlock, which the formal-models job builds and runs it with
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestModelAgreesOnHostShapes needs AIRLOCK_MODEL, as FuzzAirlock does
 github.com/sjawhar/envoy/internal/cipher/proxyrules TestTheModelRefusesAHostlessEntry needs AIRLOCK_MODEL, as FuzzAirlock does
+github.com/sjawhar/envoy/internal/dispatch/api TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast seeds 7,558 and 75,580 issues, run only with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 in the Job check-stream mode of loadtest/job/issue-list-run.sh
+github.com/sjawhar/envoy/internal/dispatch/api TestAStreamedListingReadsTheListOnce seeds 7,558 and 75,580 issues, run only with DISPATCH_ISSUE_LIST_SCALE_TESTS=1, as TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast is
+github.com/sjawhar/envoy/internal/dispatch/api TestTheUnpagedListingsHeapDoesNotGrowWithTheProject seeds 7,558 and 75,580 issues, run only with DISPATCH_ISSUE_LIST_SCALE_TESTS=1, as TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast is
+github.com/sjawhar/envoy/internal/dispatch/api TestAStalledReaderEndsAtTheStreamsBound seeds 7,558 issues, run only with DISPATCH_ISSUE_LIST_SCALE_TESTS=1, as TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast is
+github.com/sjawhar/envoy/internal/dispatch/api TestABrokenScaleStreamEndsBeforeItsLastByte seeds 7,558 and 75,580 issues, run only with DISPATCH_ISSUE_LIST_SCALE_TESTS=1, as TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast is
 github.com/sjawhar/envoy/internal/dispatch/api TestPrioritiesReadTimeOnTheClock is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound is a service level only the timing lane reads (benchtime.TimedRow, DISPATCH_BENCH_TIMING), which CI leaves unset
