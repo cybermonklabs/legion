@@ -142,6 +142,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_timeline_figures_test": [
         "TestTheTimelinesFiguresByIssueType",
     ],
+    "telemetry_containers_window_views_test": [
+        "TestTheWindowViewsReadTheFieldsTheyCountAlone",
+    ],
     "telemetry_containers_linear_views_test": [
         "TestTheLinearViewsGiveTheQuadraticViewsRows",
     ],
@@ -261,6 +264,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_stage_segments_test": [
         "TestStageVisitSegmentsAddUpToTheVisit",
+        "TestStageVisitSegmentsRunAnOpenVisitToTheReadAndCutANewCIRowAgain",
     ],
     "telemetry_containers_13_test": [
         "TestAHeadlessCIMarkerMarksTheIssuesOfItsJobOrRun",
@@ -343,6 +347,7 @@ _PART_BUDGETS = {
     "telemetry_containers_unknown_interval_test": ("small", 60),
     "telemetry_containers_unknown_migration_test": ("small", 60),
     "telemetry_containers_unknown_stage_visit_test": ("small", 60),
+    "telemetry_containers_window_views_test": ("small", 60),
 }
 
 _MEDIUM_BUDGET = ("medium", 300)
@@ -399,6 +404,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_issue_lives_starting_state_migration_test": ("clickhouse_before_starting_state", 1500),
     "telemetry_containers_issue_lives_starting_state_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
+    "telemetry_containers_linear_views_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_one_record_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_prerequisite_edges_test": _MIGRATED_CLICKHOUSE,
@@ -420,6 +426,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_versions_blockers_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_visibility_bootstrap_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_visibility_migration_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_window_views_test": _MIGRATED_CLICKHOUSE,
 }
 
 # keep
@@ -488,6 +495,7 @@ go_test(
         "versions_blockers_test.go",
         "visit_segments_test.go",
         "visit_versions_test.go",
+        "window_views_test.go",
         "worker_lane_golden_test.go",
     ],
     args = [
