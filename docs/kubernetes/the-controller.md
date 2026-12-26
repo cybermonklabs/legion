@@ -15,7 +15,7 @@ Under either `controller` mode the daemon checks the project's controller every 
 it reads the controller's record and, while a session holds it, that session's liveness from the Envoy role registry.
 While no session holds the current capability, or the registry says the session is gone, it logs `controller not registered; run legion controller start` at most once per `worker_boot_timeout_seconds`.
 Under `controller: daemon` the line goes on with that mode's remedy, `… only under controller: operator; this daemon launches its own controller and relaunches it`, and names the state of the controller's claim as the daemon's store holds it (`claimState`):
-`launching` while a launch is in flight, `failed` or `retired` while the daemon waits to retry it, so a launch or a backoff reads apart from a death.
+`launching` while a launch is in flight, `failed` or `queued` while the daemon waits to retry it, so a launch or a backoff reads apart from a death.
 A boot under `controller: daemon` with no live controller logs the line from its first check until its first launch registers, and again each `worker_boot_timeout_seconds` while scheduling and the image pull take longer than that.
 The check runs beside the daemon's keeping of its controller and never waits on a launch, however long one takes.
 While the registry holds the controller role for nobody, the daemon also logs `controller

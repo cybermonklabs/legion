@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'On Linux, a command that the daemon or `legion` runs under a time budget, such as a workspace git or jj command, is no longer reported as timed out when it exited on its own inside the budget and was reaped only after the budget ended, as happens when the daemon''s own process is held off the CPU. The run now reports the command''s own exit code and error output. When the budget ends, the stop still sends SIGTERM, and SIGKILL after the grace, to any process the command left in its process group. The gh and dispatch tools'' answers no longer say that such a command was stopped at its bound.'
+time: 2026-12-25T03:53:05Z
+custom:
+    Issue: INFRA-8089
