@@ -171,7 +171,7 @@ var jobs = [...]struct {
 	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
 	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil, nil},
 	jobSearchUpkeep:                   {"search upkeep", workerRole, upkeep.LeaseCallers(), []string{upkeep.HoldName}},
-	jobSearchUpkeepRecount:             {"search upkeep recount", workerRole, nil, nil},
+	jobSearchUpkeepRecount:            {"search upkeep recount", workerRole, nil, nil},
 	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil, nil},
 	jobCheckStates:                    {"check states settler", workerRole, []string{"check states"}, []string{"check-states:"}},
 	jobLegionFacts:                    {"Legion facts", workerRole, []string{"Legion facts"}, []string{legionfacts.Lease}},
