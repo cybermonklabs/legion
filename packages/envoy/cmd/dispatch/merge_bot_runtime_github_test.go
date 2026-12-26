@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+const runtimePullRequestEvent = "pull_request"
+
 func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]any {
 	attempt := run.Attempt
 	if attemptOne {
@@ -34,8 +36,11 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 	}
 	path := ".github/workflows/ci.yaml"
 	_, writer := h.writerApp()
-	bot := map[string]any{"login": writer + "[bot]", "id": 343353655, "type": "Bot"}
-	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID), "actor": bot, "triggering_actor": bot}
+	actor := map[string]any{"login": writer + "[bot]", "id": 343353655, "type": "Bot"}
+	if run.Event == runtimePullRequestEvent {
+		actor = map[string]any{"login": "octocat", "id": 1, "type": "User"}
+	}
+	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID), "actor": actor, "triggering_actor": actor}
 }
 
 const runtimeFailedLeg = "test-x86_64 (2)"
@@ -43,8 +48,15 @@ const runtimeFailedLeg = "test-x86_64 (2)"
 const runtimeBEPFailedLabel = "//tools/tagged-tests:ci_acceptance_failure"
 const runtimeBEPMixedTestLabel = "//tools/tagged-tests:interrupted_test"
 
+func (h *mergeBotRuntime) jobNamesForRun(run runtimeRun) []string {
+	if run.Event == runtimePullRequestEvent {
+		return []string{"ci"}
+	}
+	return h.jobNames
+}
+
 func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
-	i := slices.Index(h.jobNames, name)
+	i := slices.Index(h.jobNamesForRun(run), name)
 	if i < 0 {
 		panic(fmt.Sprintf("runtime fixture has no job %q", name))
 	}
@@ -53,7 +65,7 @@ func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 
 func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	jobs := []any{}
-	for _, name := range h.jobNames {
+	for _, name := range h.jobNamesForRun(run) {
 		conclusion := "success"
 		step := "Judge every job of this run"
 		switch name {
@@ -86,7 +98,7 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 			}
 		}
 		id := h.jobID(run, name)
-		job := map[string]any{"id": id, "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
+		job := map[string]any{"id": id, "run_attempt": run.Attempt, "name": name, "head_sha": run.SHA, "check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", h.githubURL, runtimeRepo, id), "status": "completed", "conclusion": conclusion, "completed_at": h.day.Add(3 * time.Hour), "steps": []any{map[string]any{"name": step, "status": "completed", "conclusion": conclusion}}}
 		jobs = append(jobs, job)
 	}
 	return jobs
@@ -177,6 +189,19 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 		return run.ID * 100, "bazel-failed-" + strconv.FormatInt(h.jobID(run, runtimeFailedLeg), 10), runtimeZip("failed-targets.json", data)
 	}
 	return 0, "", nil
+}
+
+func (h *mergeBotRuntime) startPullRequestRuns() {
+	for _, p := range h.pulls[:min(h.visible, len(h.pulls))] {
+		id := int64(p.Number)
+		if _, exists := h.runs[id]; exists {
+			continue
+		}
+		h.runs[id] = runtimeRun{
+			ID: id, SHA: p.Head, Branch: h.headRef(p.Number), Event: runtimePullRequestEvent,
+			Title: h.pullTitle(p.Number), Status: "completed", Conclusion: "success", Attempt: 1,
+		}
+	}
 }
 
 func (h *mergeBotRuntime) startPushRuns() {
@@ -367,11 +392,17 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			return encode(map[string]any{"sha": sha, "commit": map[string]any{"message": message}})
 		}
 	case path == runtimeRepoPath+"/actions/workflows/ci.yaml/runs":
-		h.startPushRuns()
+		event := r.URL.Query().Get("event")
+		if event == "" || event == runtimePullRequestEvent {
+			h.startPullRequestRuns()
+		}
+		if event == "" || event == "push" {
+			h.startPushRuns()
+		}
 		runs := []any{}
 		for _, id := range sortedRuntimeRunIDs(h.runs) {
 			run := h.runs[id]
-			if (r.URL.Query().Get("head_sha") == "" || run.SHA == r.URL.Query().Get("head_sha")) && (r.URL.Query().Get("event") == "" || run.Event == r.URL.Query().Get("event")) {
+			if (r.URL.Query().Get("head_sha") == "" || run.SHA == r.URL.Query().Get("head_sha")) && (event == "" || run.Event == event) {
 				runs = append(runs, h.runJSON(run, false))
 			}
 		}
@@ -395,6 +426,13 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			return 404, []byte(`{}`)
 		}
 		if parts[len(parts)-1] == "jobs" {
+			if len(parts) > 2 && parts[1] == "attempts" {
+				attempt, err := strconv.Atoi(parts[2])
+				if err != nil || attempt < 1 || attempt > run.Attempt {
+					return http.StatusNotFound, []byte(`{"message":"Not Found"}`)
+				}
+				run.Attempt = attempt
+			}
 			jobs := h.jobs(run)
 			if len(parts) > 2 && parts[1] == "attempts" && parts[2] != "1" && h.scenario.Failure != "" {
 				for _, job := range jobs {
