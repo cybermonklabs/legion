@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutcome) {
@@ -93,6 +97,8 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		return settleDone, st.abandon(err)
 	}
 	at := time.Now().UTC()
+	var cited []graphstore.Uncaused
+	reindexed := false
 	if versioning {
 		var keptEditor *model.Actor
 		if st.credit.kept {
@@ -145,6 +151,11 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		if err := st.stateCopiesAndReadability(ctx, at, graphstore.LatestEvent); err != nil {
 			return settleDone, st.abandon(err)
 		}
+		if cited, reindexed, err = st.indexCitedQuestions(ctx, markdown, offsets, &result.version); err != nil {
+			return settleDone, st.abandon(err)
+		}
+	} else if cited, reindexed, err = st.indexCitedQuestions(ctx, markdown, offsets, nil); err != nil {
+		return settleDone, st.abandon(err)
 	}
 	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, st.versioned, offsets); err != nil {
 		return settleDone, st.abandon(err)
@@ -153,8 +164,25 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
+	if reindexed {
+		last := len(st.reconciliation.events) - 1
+		if caused == nil {
+			caused = map[int][]*graphstore.Uncaused{}
+		}
+		for index := range cited {
+			caused[last] = append(caused[last], &cited[index])
+		}
+	}
 	if err := st.appendEvents(ctx, st.reconciliation.events, caused); err != nil {
 		return settleDone, st.abandon(err)
+	}
+	if reindexed {
+		if err := write(ctx, tx, func(b *store.WriteBatch) error {
+			refs.QueueStamp(b, "artifact", room)
+			return nil
+		}); err != nil {
+			return settleDone, st.abandon(err)
+		}
 	}
 	if !versioning {
 		if err := st.stateCopiesAndReadability(ctx, at, graphstore.NoEvent); err != nil {
@@ -216,6 +244,72 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		s.sweepUnrecordedMarks(room, st.versioned)
 	}
 	return settleDone, settleOutcome{}
+}
+
+func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, offsets []pmdoc.BlockOffset, written *model.Version) ([]graphstore.Uncaused, bool, error) {
+	s := st.service
+	opened := slices.Sorted(maps.Keys(st.reconciliation.opened))
+	deferred := len(offsets) > s.blockIndexBound
+	if len(opened) == 0 || written != nil && !deferred || !refs.CitesQuestions(markdown, s.origins, opened) {
+		return nil, false, nil
+	}
+	var stated []graphstore.Uncaused
+	version := written
+	if version == nil {
+		if st.latest.Number == 0 || !st.latest.holds(markdown) {
+			return nil, false, nil
+		}
+		version = &st.latest.Version
+		if err := oweDocumentIndex(ctx, st.tx, st.room, s.markingRule); err != nil {
+			return nil, false, err
+		}
+		rendered := renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}
+		_, indexed, err := s.indexDocument(ctx, st.tx, st.room, version.Number, version.CreatedAt, markdown, rendered, &st.reconciliation.sources, true)
+		if err != nil {
+			return nil, false, fmt.Errorf("index version %d of %s, whose text cites a question its settlement opened: %w", version.Number, st.room, err)
+		}
+		stated = append(stated, indexed)
+	}
+	if deferred {
+		links, err := st.indexCitingBlocks(ctx, *version, markdown, offsets, slices.Sorted(maps.Values(st.reconciliation.opened)))
+		if err != nil {
+			return nil, false, err
+		}
+		stated = append(stated, links)
+	}
+	return stated, true, nil
+}
+
+func (st *settlement) indexCitingBlocks(ctx context.Context, version model.Version, markdown string, offsets []pmdoc.BlockOffset, asks []string) (graphstore.Uncaused, error) {
+	s, tx, room := st.service, st.tx, st.room
+	record, err := indexedVersionOf(ctx, tx, room, version.Number)
+	if err != nil {
+		return graphstore.Uncaused{}, err
+	}
+	index, err := heldBlockIndex(ctx, tx, room)
+	if err != nil {
+		return graphstore.Uncaused{}, err
+	}
+	now, err := transactionNow(ctx, tx)
+	if err != nil {
+		return graphstore.Uncaused{}, err
+	}
+	blocks := offsetBlocks(offsets)
+	tree := versionTree(s.logger, room, markdown, blocks, st.versioned)
+	facts, err := refs.DecisionFacts(ctx, tx, room, record, blocks, tree, blockPointers(blocks, tree), typedSources(ctx, tx, room, tree, &st.reconciliation.sources))
+	if err != nil {
+		return graphstore.Uncaused{}, err
+	}
+	located := refs.NewReader(ctx, tx, record.Writer, "artifact", room, s.origins).Mentions(markdown)
+	plan, err := refs.PlanQuestionCitations(ctx, tx, index, room, record, version.Number, version.CreatedAt, now, markdown, s.origins, blocks, located, facts, asks)
+	if err != nil {
+		return graphstore.Uncaused{}, err
+	}
+	recordBlockIndex(ctx, tx, room, plan.Held())
+	if err := write(ctx, tx, plan.Queue); err != nil {
+		return graphstore.Uncaused{}, fmt.Errorf("write the links of the blocks of %s citing a question its settlement opened: %w", room, err)
+	}
+	return plan.Stated(), nil
 }
 
 func (s *Service) settledEditNotice(ctx context.Context, tx pgx.Tx, room string, closedIssue bool, version int, authors []model.Actor, latest *model.Actor) error {

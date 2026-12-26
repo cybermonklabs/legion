@@ -1318,7 +1318,7 @@ func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomSt
 	if err != nil {
 		return settlementVersionCredit{}, err
 	}
-	durableLatest, err := readLastPerson(ctx, tx, room)
+	durableLatest, err := transactionLastPerson(ctx, tx, room)
 	if err != nil {
 		return settlementVersionCredit{}, err
 	}

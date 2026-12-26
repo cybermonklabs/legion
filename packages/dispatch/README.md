@@ -376,6 +376,7 @@ CI checks the same four programs as four Bazel targets that run at once
 (`tsc -b --noCheck` over `web/tsconfig.test.json`, which references the app and
 the scripts). To check the scripts locally, run `bun run typecheck:declarations`
 and then `bun x --no-install tsgo -p web/tsconfig.scripts.json --noEmit`.
+The Bazel declaration build uses the generated API files declared by `//packages/contracts:api_generated` and runs only declaration emission.
 For the app, web tests, and browser tests, use `bun x --bun tsc -p <program> --noEmit`.
 
 Shared list marks import no issue-page vocabulary.
