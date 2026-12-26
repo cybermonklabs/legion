@@ -22,8 +22,10 @@ Each item below names a function, then what it does.
   A caller that sets `until_true_deadline`, a value of `$SECONDS`, bounds every wait by the time left until it instead of by SECONDS, and still polls once at that bound: a test row's shell sets it 20 s before the row's own bound ([`lib/row-waits.ts`](./row-waits.md#librow-waitsts)), since how soon the kernel delivers an exit or a zombie is a loaded host's; no proof sets it.
   It says what it waits for on entry and every 60 s.
   A poll that never returns would hold the wait, so callers bound their remote calls.
-  A poll that knows waiting cannot help sets `until_true_stop` to why, and the wait fails at once, naming WHAT and that reason: [`rig_docker`](./rig-services.md#librig-servicessh) does when its bound ends a call, and so does the skill-scenario rig's `services_docker`, since the next poll would wait on the same daemon.
-  The poll must run in the wait's own shell to set it, not in a command substitution.
+  A poll that knows waiting cannot help can set `until_true_stop` to the reason in the wait's shell.
+  For Docker polls, the wait creates its own empty `rig_docker_reason_file`.
+  [`rig_docker`](./rig-services.md#librig-servicessh) and the skill-scenario batch record terminal Docker failures in that file, so the reason survives a command substitution.
+  A failed poll with a terminal reason stops the wait, which removes its file before it returns or reports failure.
   A guard that writes `$evidence/pane-endpoint-violation.txt` makes the next wait abort, naming the violation
 
 - `start_process NAME CMD…`

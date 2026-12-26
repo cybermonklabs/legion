@@ -21,7 +21,7 @@ leftover_owner() {
 
 refuse_leftovers() {
   local prefix=$1 proc=${proc_root:-/proc} name owner created p path target since boot ticks i
-  local err listing complaint status=0 _unused containers inspect_err=
+  local err listing complaint status=0 _unused containers inspect_status
   local -a leftover_list=() entries=() args=() environ=() undecided=() cwd_links=()
   local -A owner_of=()
   boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
@@ -33,27 +33,24 @@ refuse_leftovers() {
         fail "refuse_leftovers: docker ps did not list the containers within $rig_docker_wait s, so whether an earlier $prefix run left containers was not read"
         return 2
       }
-      # A client may warn on stderr and still answer (docker 29 does for a config file it cannot
-      # parse), so only a failed inspect's stderr is read.
-      [ -z "$containers" ] || inspect_err=$(mktemp "${TMPDIR:-/tmp}/refuse-leftovers-inspect.XXXXXX") || {
-        fail "refuse_leftovers: no file to keep docker inspect's complaints in, so whether an earlier $prefix run left containers was not read"
-        return 2
-      }
+      local inspect_out=$work/leftover-inspect.out inspect_err=$work/leftover-inspect.err
       while read -r name; do
         owner=${name##*-}
         case $owner in '' | *[!0-9]*) continue ;; esac
-        if ! created=$(rig_docker inspect -f '{{.Created}}' "$name" 2>"$inspect_err"); then
+        inspect_status=0 rig_docker_reason=
+        rig_docker inspect -f '{{.Created}}' "$name" >"$inspect_out" 2>"$inspect_err" || inspect_status=$?
+        if [ "$inspect_status" != 0 ]; then
           complaint=$(<"$inspect_err")
-          # Gone between the listing and its inspect: nothing left to refuse.
-          [[ ${complaint,,} == *"no such object"* || ${complaint,,} == *"no such container"* ]] && continue
-          rm -f -- "$inspect_err"
-          fail "refuse_leftovers: docker inspect of $name failed (${complaint:-no output}), so whether an earlier $prefix run left it is unread"
+          if [[ $rig_docker_reason == exit && ( ${complaint,,} == *"no such object"* || ${complaint,,} == *"no such container"* ) ]]; then
+            continue
+          fi
+          fail "refuse_leftovers: docker inspect of $name returned $inspect_status (${rig_docker_reason:-unreported}, bound $rig_docker_wait s): ${complaint:-no output}"
           return 2
         fi
+        created=$(<"$inspect_out")
         since=$((($(date -d "$created" +%s) - boot) * ticks))
         leftover_owner "$owner" "$since" || leftover_list+=("container $name (docker rm -f -v $name)")
       done <<<"$containers"
-      [ -z "$inspect_err" ] || rm -f -- "$inspect_err"
       ;;
     host) ;;
     *)

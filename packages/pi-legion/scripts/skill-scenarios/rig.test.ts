@@ -713,6 +713,23 @@ describe("a batch's own containers", () => {
       }).toEqual({ code: 1, withinBound: true, namesTheBound: true, seen: [call] });
     });
   }
+
+  test("a failed batch poll sees the Docker deadline across a command substitution", () => {
+    const { result, seen } = batch(
+      `if [ ! -e "\${0%/*}/queried" ]; then touch "\${0%/*}/queried"; printf 1; exec sleep 600; fi
+printf 1`,
+      "2",
+      `${e2eLib("until_true")}
+evidence=$S timeout_hook= rig_docker_reason_dir=$S
+note() { :; }
+ready() { local value; value=$(services_docker exec fixture-pg pg_isready) && [ "$value" = 1 ]; }
+until_true 10 "batch query" ready`
+    );
+    expect(seen).toEqual(["docker exec fixture-pg pg_isready"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("SKILL_SCENARIOS_DOCKER_TIMEOUT");
+    expect(result.stderr).toContain("after 1 polls");
+  });
 });
 
 describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {

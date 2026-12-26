@@ -27,13 +27,14 @@ const leftovers = path.join(import.meta.dir, "leftovers.sh");
 function leftoverRun(
   backend: string | undefined,
   listing: "silent" | "none" | "one",
-  inspect: "created" | "silent" | "gone" | "warns",
+  inspect: "created" | "silent" | "gone" | "partial" | "warns",
   bound = "10"
 ) {
   const inspected = {
     created: "echo 2020-01-01T00:00:00Z",
     silent: "exec sleep 600",
     gone: "echo 'Error: No such object: legion-e2etest-pg-4194304' >&2; exit 1",
+    partial: "echo 'Error: No such object: legion-e2etest-pg-4194304' >&2; exec sleep 600",
     warns:
       "echo 'WARNING: Error parsing config file (/home/x/.docker/config.json)' >&2; echo 2020-01-01T00:00:00Z",
   }[inspect];
@@ -48,6 +49,7 @@ esac`);
 ${rigAssignment("rig_docker_wait")}
 rig_docker_wait=${bound}
 ${backend === undefined ? "rig_backend=" : `rig_backend=${backend}`}
+work=${shellQuote(path.join(dir, "work"))}
 proc_root=${shellQuote(path.join(dir, "proc"))}
 fail() { printf 'fail: %s\\n' "$*" >>"$LOG"; }
 ${rigFunctions("rig_docker")}
@@ -106,6 +108,16 @@ test("refuse_leftovers refuses, within its bound, a listed container whose inspe
     namesTheBound: true,
     last: "refuse_leftovers 2",
   });
+});
+
+test("refuse_leftovers does not skip a container when inspect prints missing-object text and stalls", () => {
+  const ran = leftoverRun("docker", "one", "partial", "3");
+  expect({
+    inspected: ran.lines.some((line) => line.startsWith("docker inspect ")),
+    refused: refused(ran),
+    namesTheBound: refusalNames(ran, "docker inspect", "3"),
+    last: ran.lines.at(-1),
+  }).toEqual({ inspected: true, refused: 1, namesTheBound: true, last: "refuse_leftovers 2" });
 });
 
 test("refuse_leftovers passes a listed container that went away before its inspect", () => {

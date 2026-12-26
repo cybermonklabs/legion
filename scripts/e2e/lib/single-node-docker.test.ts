@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   calls,
   ENDED_AT_BOUND_S,
+  namesCallAndBound,
   refused,
   rigAssignment,
   rigFunctions,
@@ -16,6 +17,7 @@ const scene = scenes("single-node-docker");
 const singleNodeFunctions = scriptFunctions(
   path.join(import.meta.dir, "..", "single-node-acceptance.sh")
 );
+const untilTrue = scriptFunctions(path.join(import.meta.dir, "rig.sh"))("until_true");
 
 // single-node-acceptance.sh's own Docker calls, after it chose Docker: each ends at its bound and
 // refuses when the daemon stops answering.
@@ -99,6 +101,53 @@ test("build_envoy_image refuses an image inspect that does not answer, and build
   });
 });
 
+test("only completed container absence counts as gone during teardown", () => {
+  const outcomes = (["gone", "partial", "silent"] as const).map((mode) => {
+    const dir = scene(`if [ "$1 $2" = 'container inspect' ]; then
+  ${mode === "silent" ? ":" : "echo 'Error: No such container: cid' >&2"}
+  echo inspected >>"$LOG"
+  ${mode === "gone" ? "exit 1" : "exec sleep 600"}
+fi`);
+    const bound = mode === "gone" ? "5" : "2";
+    const ran = run(
+      dir,
+      singleNodeScript(
+        dir,
+        `${singleNodeFunctions("remove_container")}\nremove_container cid || exit "$?"`,
+        bound
+      )
+    );
+    return {
+      mode,
+      code: ran.code,
+      inspected: ran.lines.includes("inspected"),
+      reportsDeadline: namesCallAndBound(ran.stderr, "docker container inspect", bound),
+    };
+  });
+  expect(outcomes).toEqual([
+    { mode: "gone", code: 0, inspected: true, reportsDeadline: false },
+    { mode: "partial", code: 1, inspected: true, reportsDeadline: true },
+    { mode: "silent", code: 1, inspected: true, reportsDeadline: true },
+  ]);
+});
+
+test("build_envoy_image refuses an inspect that prints missing-image text and then stalls", () => {
+  const dir = scene(`case "$1 $2 $3" in
+  "image inspect -f") echo c0ffee ;;
+  "image inspect "*) echo 'Error: No such image: envoy' >&2; echo inspected >>"$LOG"; exec sleep 600 ;;
+esac`);
+  const ran = run(
+    dir,
+    singleNodeScript(dir, `${singleNodeFunctions("build_envoy_image")}\nbuild_envoy_image`, "2")
+  );
+  expect({
+    code: ran.code,
+    inspected: ran.lines.includes("inspected"),
+    built: calls(ran.lines).includes("docker build"),
+    namesTheBound: namesCallAndBound(ran.lines.join("\n"), "docker image inspect", "2"),
+  }).toEqual({ code: 1, inspected: true, built: false, namesTheBound: true });
+});
+
 test("counter_db ends at its bound when the daemon stops answering", () => {
   const dir = scene(singleNodeDaemon);
   writeFileSync(path.join(dir, "state/silent"), "");
@@ -115,6 +164,65 @@ test("counter_db ends at its bound when the daemon stops answering", () => {
     lines: ["counter_db 137", "end"],
   });
 });
+
+for (const mode of ["terminal", "ready after retry", "later wait"] as const) {
+  test(`the park query's outer wait handles ${mode}`, () => {
+    const dir = scene(`if [ "$1" = exec ]; then
+  printf 'park query %s\\n' "$(printf '%s' "$*" | tr '\\n' ' ')" >>"$LOG"
+  if [ ! -e "$STATE/park-queried" ]; then
+    touch "$STATE/park-queried"
+    ${mode === "ready after retry" ? "exit 0" : "echo 1; exec sleep 600"}
+  fi
+  echo 1
+fi`);
+    const parkWait = 'until_true 300 "park" counter_park_queued 2000-01-01';
+    const wait =
+      mode === "later wait"
+        ? `(${parkWait}) || :
+echo later >>"$LOG"
+never_ready() { echo false-poll >>"$LOG"; return 1; }
+until_true 2 "unrelated wait" never_ready`
+        : parkWait;
+    const ran = run(
+      dir,
+      singleNodeScript(
+        dir,
+        `${untilTrue}
+${["counter_db", "counter_park_queued"].map(singleNodeFunctions).join("\n")}
+unset -f sleep
+issue=TEST-1 timeout_hook=
+${wait}
+`,
+        "2"
+      )
+    );
+    const beforeLater = ran.lines.slice(0, ran.lines.indexOf("later"));
+    const afterLater = ran.lines.slice(ran.lines.indexOf("later") + 1);
+    const queries = ran.lines.filter((line) => line.startsWith("park query "));
+    expect(queries).toHaveLength(mode === "ready after retry" ? 2 : 1);
+    for (const query of queries) {
+      expect(query).toContain("single_node_outbox_audit");
+      expect(query).toContain("row->>'issue' = 'TEST-1'");
+      expect(query).toContain("'end_session', 'suspend'");
+      expect(query).toContain("at >= '2000-01-01'");
+    }
+    expect(ran.seconds).toBeLessThan(ENDED_AT_BOUND_S);
+    if (mode === "ready after retry") {
+      expect(ran.code).toBe(0);
+      expect(refused(ran)).toBe(0);
+    } else {
+      expect(ran.code).toBe(1);
+      const failures = mode === "later wait" ? beforeLater : ran.lines;
+      expect(namesCallAndBound(failures.join("\n"), "docker exec", "2")).toBe(true);
+      expect(failures.some((line) => line.includes("after 1 polls"))).toBe(true);
+      if (mode === "later wait") {
+        expect(afterLater.filter((line) => line === "false-poll").length).toBeGreaterThan(1);
+        expect(afterLater.at(-1)).toContain("unrelated wait");
+        expect(afterLater.at(-1)).not.toContain("docker exec");
+      }
+    }
+  });
+}
 
 test("start_envoy's compose up ends at its bound and leaves whether compose answered unknown", () => {
   const dir = scene(singleNodeDaemon);

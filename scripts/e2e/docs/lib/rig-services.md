@@ -13,7 +13,9 @@ The callers keep their own daemon routes, App routes and Envoy settings.
 - `rig_docker [--within SECONDS] ARG...` is every Docker call of the rigs, the container starts included.
   It runs `docker ARG...` only where the run chose Docker (`rig_backend`); otherwise it runs nothing, prints a line naming `choose_rig_backend` on stderr, and returns 2.
   It ends the call at `SECONDS`, by default `rig_docker_wait`, and when that bound ends it, it prints `rig_docker: docker <command> did not end within <SECONDS> s` on stderr and returns 137.
-  That also sets `until_true_stop`, so an `until_true` poll that runs the call ([`lib/rig.sh`](./rig.md#librigsh)), such as the Postgres and NATS readiness polls, fails at once instead of polling on to its limit.
+  The caller can read `rig_docker_reason` to distinguish a completed client exit (`exit`) from an incomplete call.
+  A terminal failure is recorded in the calling [`until_true`](./rig.md#librigsh) wait's private file, so a failed poll stops even when it ran Docker in a command substitution.
+  A call outside a wait records its terminal reason in a private file of its own and then removes that file.
   The runner closes the caller's output writers at the bound, whatever survives the call.
   A process that leaves the Docker client's group is not killed and has only a private output pipe.
   Docker inherits the caller's stdin unchanged.

@@ -63,3 +63,18 @@ docker_call() {
   fi
   return "$status"
 }
+
+docker_call_publish() {
+  local seconds=$1 call=$2 status=$3 reason_file=${rig_docker_reason_file:-} own_file=
+  rig_docker_reason=$4
+  case "$rig_docker_reason:$status" in
+    deadline:* | interrupt:* | delivery:* | launch:* | :[1-9]*) ;;
+    *) return 0 ;;
+  esac
+  if [ -z "$reason_file" ]; then
+    reason_file=$(mktemp "${rig_docker_reason_dir:-${work:-${TMPDIR:-/tmp}}}/rig-docker-call.XXXXXXXX") || return 1
+    own_file=$reason_file
+  fi
+  printf 'docker %s: %s (status %s, bound %s s)\n' "$call" "${rig_docker_reason:-unreported}" "$status" "$seconds" >>"$reason_file"
+  [ -z "$own_file" ] || rm -f -- "$own_file"
+}

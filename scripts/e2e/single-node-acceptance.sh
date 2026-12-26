@@ -254,19 +254,21 @@ github_read_back() {
 
 
 remove_container() {
-  local ref=$1 attempt out
+  local ref=$1 attempt out inspect_status
   for attempt in 1 2 3 4 5 6; do
     rig_docker rm -f -v "$ref" >/dev/null 2>&1 || true
-    if out=$(rig_docker container inspect "$ref" 2>&1 >/dev/null); then
-      :
-    elif [[ ${out,,} == *"no such container"* ]]; then
-      return 0
-    else
-      printf 'docker could not say whether %s is gone: %s\n' "$ref" "$out" >&2
+    inspect_status=0 rig_docker_reason=
+    rig_docker container inspect "$ref" >/dev/null 2>"$work/remove-container-inspect.err" || inspect_status=$?
+    if [ "$inspect_status" != 0 ]; then
+      out=$(<"$work/remove-container-inspect.err")
+      if [[ $rig_docker_reason == exit && ${out,,} == *"no such container"* ]]; then return 0; fi
+      printf 'docker container inspect could not say whether %s is gone: status %s (%s, bound %s s): %s\n' \
+        "$ref" "$inspect_status" "${rig_docker_reason:-unreported}" "$rig_docker_wait" "$out" >&2
+      [ "$rig_docker_reason" = exit ] || return 1
     fi
     [ "$attempt" = 6 ] || sleep 10
   done
-  printf 'docker still holds %s\n' "$ref" >&2
+  if [ "$inspect_status" = 0 ]; then printf 'docker still holds %s\n' "$ref" >&2; fi
   return 1
 }
 
@@ -391,13 +393,16 @@ envoy_compose() {
 
 
 build_envoy_image() {
-  local commit label out
+  local commit label out inspect_status=0 rig_docker_reason=
   commit=$(git -C "$source_root" rev-parse HEAD) || fail "--source is no git checkout"
   [ -z "$(git -C "$source_root" status --porcelain)" ] ||
     fail "--source holds changes no commit holds, so an Envoy image of it would carry them under $commit"
   envoy_image=legion-sna-envoy:$commit
-  if ! out=$(rig_docker image inspect "$envoy_image" 2>&1 >/dev/null); then
-    [[ ${out,,} == *"no such image"* ]] || fail "docker could not say whether $envoy_image exists: $out"
+  rig_docker image inspect "$envoy_image" >/dev/null 2>"$work/envoy-image-inspect.err" || inspect_status=$?
+  if [ "$inspect_status" != 0 ]; then
+    out=$(<"$work/envoy-image-inspect.err")
+    [[ $rig_docker_reason == exit && ${out,,} == *"no such image"* ]] ||
+      fail "docker image inspect of $envoy_image returned $inspect_status (${rig_docker_reason:-unreported}, bound $rig_docker_wait s): $out"
     note "building $envoy_image from --source's packages/envoy/docker/Dockerfile (logs/envoy-image.log)"
     rig_docker --within "$rig_build_wait" build -f "$source_root/packages/envoy/docker/Dockerfile" --build-arg "LEGION_COMMIT=$commit" \
       -t "$envoy_image" "$source_root" >"$evidence/logs/envoy-image.log" 2>&1 ||

@@ -40,11 +40,14 @@ rig_docker() {
   fi
   if [ "$rig_backend" != docker ]; then
     printf 'rig_docker: docker %s did not run: the run chose %s, not docker (choose_rig_backend)\n' "${1:-}" "${rig_backend:-no backend}" >&2
-    return 2
+    status=2
+    docker_call_reason=
+  else
+    poll_stop="docker ${1:-} did not end within $seconds s"
+    docker_call "$seconds" "rig_docker: $poll_stop" docker "$@" || status=$?
+    if [ "$docker_call_reason" = deadline ]; then until_true_stop=$poll_stop; fi
   fi
-  poll_stop="docker ${1:-} did not end within $seconds s"
-  docker_call "$seconds" "rig_docker: $poll_stop" docker "$@" || status=$?
-  if [ "$docker_call_reason" = deadline ]; then until_true_stop=$poll_stop; fi
+  docker_call_publish "$seconds" "${1:-}" "$status" "$docker_call_reason" || :
   return "$status"
 }
 
@@ -77,6 +80,7 @@ session_environment_names() {
 }
 
 start_docker_postgres() {
+  local port_status=0
   (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
   rig_postgres_creating=1
   rig_docker --within "$rig_service_wait" run -d --name "$pg_container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
@@ -86,7 +90,10 @@ start_docker_postgres() {
   rig_postgres_id=$(<"$work/postgres-container-id")
   [ -n "$rig_postgres_id" ] || fail "docker started $pg_container and answered no id"
   rig_postgres_creating=
-  port_pg=$(rig_docker port "$rig_postgres_id" 5432/tcp | sed -n '1s/.*://p')
+  rig_docker port "$rig_postgres_id" 5432/tcp >"$work/postgres-port" || port_status=$?
+  [ "$port_status" = 0 ] ||
+    fail "docker port for Postgres returned $port_status (${rig_docker_reason:-unreported}, bound $rig_docker_wait s)"
+  port_pg=$(sed -n '1s/.*://p' "$work/postgres-port")
   [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
   until_true "$rig_service_wait" "Postgres to accept TCP connections" rig_docker exec "$rig_postgres_id" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
   rig_docker exec "$rig_postgres_id" createdb -U legion legion

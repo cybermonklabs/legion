@@ -47,28 +47,49 @@ pinned_bun() {
   printf '%s\n' "$path"
 }
 
-# A poll that knows waiting cannot help sets until_true_stop to why (rig_docker does when its bound
-# ends a call: the next poll would wait on the same daemon); until_true then fails at once, naming it.
+# A Docker failure inside a command substitution cannot set until_true_stop in this shell.
 until_true() {
-  local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS
+  local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS last=0 succeeded=0
+  local reason_dir=${rig_docker_reason_dir:-} rig_docker_reason_file=
+  if [ -z "$reason_dir" ] && [ "${rig_backend:-}" = docker ]; then
+    reason_dir=${work:-${TMPDIR:-/tmp}}
+  fi
   shift 2
   until_true_stop=
+  if [ -n "$reason_dir" ]; then
+    rig_docker_reason_file=$(mktemp "$reason_dir/rig-docker-wait.XXXXXXXX") || {
+      fail "could not create a Docker reason file before waiting for $what"
+      return 1
+    }
+  fi
   if [ -n "${until_true_deadline:-}" ]; then limit=$((until_true_deadline - SECONDS)); fi
   note "waiting up to ${limit}s for $what"
-  while ((SECONDS - began < limit)); do
-    [ ! -s "$evidence/pane-endpoint-violation.txt" ] || fail "ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"
+  while :; do
+    if ((SECONDS - began >= limit)); then
+      last=1
+    elif [ -s "$evidence/pane-endpoint-violation.txt" ]; then
+      [ -z "$rig_docker_reason_file" ] || rm -f -- "$rig_docker_reason_file"
+      fail "ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"
+      return 1
+    fi
     polls=$((polls + 1))
-    if "$@" >/dev/null 2>&1; then return 0; fi
-    [ -z "$until_true_stop" ] || fail "stopped waiting for $what after $polls polls: $until_true_stop"
+    if "$@" >/dev/null 2>&1; then succeeded=1; break; fi
+    if [ -z "$until_true_stop" ] && [ -s "$rig_docker_reason_file" ]; then
+      until_true_stop=$(<"$rig_docker_reason_file")
+    fi
+    if [ -n "$until_true_stop" ] || ((last)); then break; fi
     if ((SECONDS - beat >= 60)); then
       beat=$SECONDS
       note "still waiting for $what: poll $polls, $((SECONDS - began))s of ${limit}s"
     fi
     sleep 0.5
   done
-  polls=$((polls + 1))
-  if "$@" >/dev/null 2>&1; then return 0; fi
-  [ -z "$until_true_stop" ] || fail "stopped waiting for $what after $polls polls: $until_true_stop"
+  [ -z "$rig_docker_reason_file" ] || rm -f -- "$rig_docker_reason_file"
+  if ((succeeded)); then return 0; fi
+  if [ -n "$until_true_stop" ]; then
+    fail "stopped waiting for $what after $polls polls: $until_true_stop"
+    return 1
+  fi
   if [ -n "$timeout_hook" ]; then "$timeout_hook" || true; fi
   fail "timed out after ${limit}s ($polls polls) waiting for $what"
 }

@@ -15,12 +15,97 @@ import {
   run,
   scenes,
 } from "./rig-docker-harness";
-import { shellQuote } from "./script-functions";
+import { scriptFunctions, shellQuote } from "./script-functions";
 
 // rig_docker (rig-services.sh) on its own: it runs docker only where the run chose Docker, and
 // ends each call at its bound, saying so.
 
 const scene = scenes("rig-docker");
+const untilTrue = scriptFunctions(path.join(import.meta.dir, "rig.sh"))("until_true");
+
+for (const [name, holdOwn, startOther, otherClient, otherCalls] of [
+  [
+    "another wait does not stop on a concurrent Docker deadline",
+    "other-finished",
+    ":",
+    `if [ ! -e "$STATE/other-started" ]; then
+  touch "$STATE/other-started"
+  while [ ! -e "$STATE/own-recorded" ]; do sleep 0.02; done
+  exit 0
+fi`,
+    2,
+  ],
+  [
+    "a second wait does not erase the first wait's own Docker deadline",
+    "other-started",
+    'while [ ! -e "$STATE/own-recorded" ]; do sleep 0.02; done',
+    'touch "$STATE/other-started"',
+    1,
+  ],
+] as const) {
+  test(name, () => {
+    const dir = scene(`case $2 in
+  own)
+    if [ ! -e "$STATE/own-started" ]; then
+      touch "$STATE/own-started"
+      ${otherCalls === 2 ? 'while [ ! -e "$STATE/other-started" ]; do sleep 0.02; done' : ":"}
+      echo own-produced >>"$LOG"
+      printf 1
+      exec sleep 600
+    fi ;;
+  other) ${otherClient} ;;
+esac
+printf 1`);
+    const ran = run(
+      dir,
+      `${untilTrue}
+${rigFunctions("rig_docker")}
+work=${shellQuote(path.join(dir, "work"))}
+evidence=$work/evidence rig_backend=docker rig_docker_wait=15 timeout_hook=
+note() { :; }
+fail() { printf 'stop %s\\n' "$*" >>"$LOG"; exit 1; }
+poll_own() {
+  local value status=0
+  value=$(rig_docker --within 3 exec own) || status=$?
+  printf 'own poll %s\\n' "$status" >>"$LOG"
+  if [ "$status" = 137 ]; then
+    touch "$STATE/own-recorded"
+    while [ ! -e "$STATE/${holdOwn}" ]; do sleep 0.02; done
+  fi
+  [ "$status" = 0 ] && [ "$value" = 1 ]
+}
+poll_other() { local value; value=$(rig_docker exec other) && [ "$value" = 1 ]; }
+(
+  (until_true 20 "own wait" poll_own)
+  echo "own result $?" >>"$LOG"
+) &
+own_pid=$!
+(
+  ${startOther}
+  (until_true 20 "other wait" poll_other)
+  echo "other result $?" >>"$LOG"
+  touch "$STATE/other-finished"
+) &
+other_pid=$!
+wait "$own_pid" "$other_pid"
+shopt -s nullglob
+reason_files=("$work"/rig-docker-*)
+echo "reason files \${#reason_files[@]}" >>"$LOG"`,
+      {},
+      20_000
+    );
+    const stopped = ran.lines.filter((line) => line.startsWith("stop "));
+    expect(ran.lines).toContain("own-produced");
+    expect(ran.lines).toContain("other result 0");
+    expect(ran.lines.filter((line) => line === "docker exec other")).toHaveLength(otherCalls);
+    expect(ran.lines.filter((line) => line.startsWith("own poll "))).toEqual(["own poll 137"]);
+    expect(ran.lines).toContain("own result 1");
+    expect(stopped).toHaveLength(1);
+    expect(stopped[0]).toContain("own wait after 1 polls");
+    expect(namesCallAndBound(stopped[0], "docker exec", "3")).toBe(true);
+    expect(ran.lines.at(-1)).toBe("reason files 0");
+  });
+}
 
 test("a successful client cannot hide output lost at the destination", () => {
   const dir = scene("");

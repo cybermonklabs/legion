@@ -1707,6 +1707,7 @@ services_docker() {
   local stop="docker $1 did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)"
   docker_call "$docker_timeout" "skill-scenarios: $stop" docker "$@" || code=$?
   if [ "$docker_call_reason" = deadline ]; then until_true_stop=$stop; fi
+  docker_call_publish "$docker_timeout" "$1 (SKILL_SCENARIOS_DOCKER_TIMEOUT)" "$code" "$docker_call_reason" || :
   return "$code"
 }
 
@@ -1766,6 +1767,7 @@ services_up() {
     postgres=$(safe_url "$pg_url")
   else
     local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
+    local rig_docker_reason_dir=$S
     [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
       fail "SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
     docker_call_require_python || return $?

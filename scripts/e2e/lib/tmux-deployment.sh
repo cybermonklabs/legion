@@ -36,22 +36,23 @@ start_postgres() {
   rig_postgres="legion-testpg's cluster in $testpg_dir as ${deployment_tag//-/_}"
 }
 
-# The NATS container logs that it is ready on stderr. rig_docker runs in this shell, not in a
-# command substitution, so a call its bound ends stops the poll (until_true_stop); the log goes
-# through a file, since a grep -q that closes a pipe early would fail docker logs under pipefail.
+# NATS reports readiness on stderr. A grep that closes the pipe early can cut off docker logs.
 rig_nats_ready() {
   rig_docker logs "$nats_container" >"$work/nats-ready.log" 2>&1 && [[ $(<"$work/nats-ready.log") == *'Server is ready'* ]]
 }
 
 start_nats() {
-  local nats_version
+  local nats_version port_status=0
   claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
   if rig_on_docker; then
     # shellcheck source-path=SCRIPTDIR source=nats-image.sh
     . "$root/scripts/e2e/lib/nats-image.sh"
     rig_docker --within "$rig_service_wait" run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null ||
       fail "docker could not start $nats_container within $rig_service_wait s"
-    port_nats=$(rig_docker port "$nats_container" 4222/tcp | sed -n '1s/.*://p')
+    rig_docker port "$nats_container" 4222/tcp >"$work/nats-port" || port_status=$?
+    [ "$port_status" = 0 ] ||
+      fail "docker port for NATS returned $port_status (${rig_docker_reason:-unreported}, bound $rig_docker_wait s)"
+    port_nats=$(sed -n '1s/.*://p' "$work/nats-port")
     [ -n "$port_nats" ] || fail "docker assigned NATS no host port"
     until_true "$rig_service_wait" "NATS to be ready" rig_nats_ready
     rig_nats="container $nats_container ($nats_image)"
