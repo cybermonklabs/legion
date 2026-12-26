@@ -55,6 +55,19 @@ Do not copy it into `frozen/limits-scripts/` or include it in a source commit.
 Set `REPO_GIT` when the pinned source objects are not in the deployment's default repository cache.
 The params retain the source commits, copy generations, checksums, selectors, deadlines, and resource sizes.
 
+## Caller cost on the production-size copy
+
+`caller-cost/` measures `c-cost`: a named document read and an upload under a held name, three times each, with the command built from the base and from the caller head.
+`corpus-proof.sh` runs in the Job, `proof.py` makes the Job and judges the server's access log, and `run-cli.mjs` starts the built command.
+The judge counts the requests whose client name is the one a command built from source sends, `DISPATCH_COMMAND_SOURCE_USER_AGENT` in `packages/envoy-client/src/dispatch-cli.ts`.
+A command built any other way sends another name, and the judge then fails the run because it finds no request.
+
+`proof.py make-job` makes the Job from the manifest of the Job that made the copy.
+It needs that manifest, the copy's staged inputs, the stored copy's object, generation and SHA-256, and a staged archive of `corpus-proof.sh`, `proof.py`, `run-cli.mjs` and `frozen.sha256`.
+Keep those four inputs private.
+`python3 caller-cost/proof.py make-job --help` lists every argument.
+`rejudge.py <limits-job/lib.sh> <directory of extracted phases>` judges the kept logs of a finished run again, without running a command.
+
 ## Local fixtures
 
 The storage and cache fixtures call the actual commands with temporary inputs.
@@ -64,6 +77,7 @@ The smoke fixture also checks the shaped payload, declared arguments, resources,
 
 - `python3 -B tests/copy-bucket-test.py`
 - `python3 -B tests/limits-cache-test.py`
+- `FROZEN_JOB=<limits-job directory> python3 -B caller-cost/test_proof.py`
 - `python3 -B tests/cache-boundary-test.py`
 - `python3 -B tests/bucket-collect-test.py`
 - `python3 -B tests/project-input-test.py`
