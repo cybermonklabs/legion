@@ -140,6 +140,18 @@ func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, 
 		(attempt == 0 || answer.Attempt == attempt)
 }
 
+type receiptDatabaseError struct {
+	cause error
+}
+
+func (e *receiptDatabaseError) Error() string {
+	return e.cause.Error()
+}
+
+func (e *receiptDatabaseError) Unwrap() error {
+	return e.cause
+}
+
 func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) (bool, error) {
 	o := d.object
 	var claimedTo int64
@@ -160,6 +172,9 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 			where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
 				and stream_epoch = $7 and claimed_through = $8 and raw_stream = $9`,
 			o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, claimedTo, s.Publisher.CopyStream())
+		if releaseErr != nil {
+			releaseErr = &receiptDatabaseError{cause: releaseErr}
+		}
 		err = errors.Join(err, releaseErr)
 	}
 	if err != nil {
@@ -200,11 +215,11 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	o := d.object
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return false, err
+		return false, &receiptDatabaseError{cause: err}
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	if err := lockReceiptObject(ctx, tx, fmt.Sprintf("ci-loss:%s:%d:%v", s.Publisher.CopyStream(), d.epoch, receiptObjectKey(o))); err != nil {
-		return false, err
+		return false, &receiptDatabaseError{cause: err}
 	}
 	tag, err := tx.Exec(ctx, `update ci_receipt_debts d set claimed_through = $9
 		where d.repo = $1 and d.head_sha = $2 and d.kind = $3 and d.object_id = $4
@@ -227,11 +242,14 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 				and (not $11 or (u.receipt_seq = $12 and u.receipt_seq > u.raw_seq)))`,
 		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery, interior,
 		d.receiptSeq, copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream())
-	if err != nil || tag.RowsAffected() == 0 {
-		return false, err
+	if err != nil {
+		return false, &receiptDatabaseError{cause: err}
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return false, err
+		return false, &receiptDatabaseError{cause: err}
 	}
 	return true, nil
 }

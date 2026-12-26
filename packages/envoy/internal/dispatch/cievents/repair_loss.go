@@ -116,6 +116,13 @@ type interiorCursor struct {
 	after          lossPosition
 }
 
+type lossReceiptPass struct {
+	processed, started int
+	unknownConstrained bool
+	databaseFailed     bool
+	canceled           bool
+}
+
 const pendingInterior = `select p.stream_epoch, coalesce(c.through_seq,0), coalesce(c.after_raw,0),
 	coalesce(c.after_receipt,0), coalesce(c.after_guid,'')
 	from ci_event_positions p left join ci_loss_interior_scan c using (stream_epoch)
@@ -280,14 +287,14 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 		}
 		end := len(page) < scanLeft
 		scanLeft -= len(page)
-		processed, started, _, err := s.processLossReceipts(ctx, page, requestsLeft, seen, 0)
+		pass, err := s.processLossReceipts(ctx, page, requestsLeft, seen, 0)
 		if err != nil {
 			return err
 		}
-		requestsLeft -= started
+		requestsLeft -= pass.started
 		next := c.after
 		finished := false
-		if end && processed == len(page) {
+		if end && pass.processed == len(page) {
 			next = lossPosition{}
 			coveredAt := stream.Now
 			if !legacy {
@@ -295,8 +302,8 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			}
 			finished = len(page) == 0 && c.after == (lossPosition{}) &&
 				!coveredAt.Before(c.observed.Add(contracts.GitHubCIReceiptTTL))
-		} else if processed != 0 {
-			r := page[processed-1]
+		} else if pass.processed != 0 {
+			r := page[pass.processed-1]
 			next = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
 		}
 		if _, err := s.Pool.Exec(ctx, `update ci_loss_recovery set after_raw=$2, after_receipt=$3, after_guid=$4,
@@ -306,7 +313,7 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			return err
 		}
 		s.log().Info("dispatch ci loss recovery: scan", "first_seq", c.first, "last_seq", c.last,
-			"scanned", len(page), "processed", processed, "finished", finished)
+			"scanned", len(page), "processed", pass.processed, "finished", finished)
 	}
 	return ctx.Err()
 }
@@ -321,15 +328,18 @@ func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stre
 	if err != nil {
 		return 0, 0, err
 	}
-	processed, started, unknownStop, probeErr := s.processLossReceipts(ctx, page, requests, seen, int64(stream.LastSeq))
+	pass, probeErr := s.processLossReceipts(ctx, page, requests, seen, int64(stream.LastSeq))
+	if pass.canceled || (pass.unknownConstrained && pass.databaseFailed) {
+		return len(page), pass.started, probeErr
+	}
 	next := c.after
 	var wrap bool
-	if probeErr == nil && len(page) < scan && processed == len(page) {
+	if probeErr == nil && len(page) < scan && pass.processed == len(page) {
 		through, next = 0, lossPosition{}
-	} else if processed > 0 {
-		r := page[processed-1]
+	} else if pass.processed > 0 {
+		r := page[pass.processed-1]
 		next = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
-	} else if unknownStop && c.after != (lossPosition{}) && ctx.Err() == nil {
+	} else if pass.unknownConstrained && c.after != (lossPosition{}) && ctx.Err() == nil {
 		err = s.Pool.QueryRow(ctx, `select exists (select 1 from ci_receipt_debts
 			where stream_epoch=$1 and raw_stream=$2 and raw_seq between $3 and $4
 				and raw_seq > claimed_through and raw_seq > answered_through and not recovery_checked
@@ -337,24 +347,24 @@ func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stre
 			c.epoch, s.Publisher.CopyStream(), int64(stream.FirstSeq), through,
 			c.after.raw, c.after.receipt, c.after.guid).Scan(&wrap)
 		if err != nil {
-			return len(page), started, errors.Join(probeErr, err)
+			return len(page), pass.started, errors.Join(probeErr, err)
 		}
 		if wrap {
 			next = lossPosition{}
 		}
 	}
-	if (probeErr == nil || processed > 0 || wrap) && (next != c.after || through != c.through) {
+	if (probeErr == nil || pass.processed > 0 || wrap) && (next != c.after || through != c.through) {
 		_, err = s.Pool.Exec(ctx, `insert into ci_loss_interior_scan
 			(stream_epoch,through_seq,after_raw,after_receipt,after_guid) values ($1,$2,$3,$4,$5)
 			on conflict (stream_epoch) do update set through_seq=excluded.through_seq,
 			after_raw=excluded.after_raw,after_receipt=excluded.after_receipt,after_guid=excluded.after_guid`,
 			c.epoch, through, next.raw, next.receipt, next.guid)
 	}
-	return len(page), started, errors.Join(probeErr, err)
+	return len(page), pass.started, errors.Join(probeErr, err)
 }
 
 func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt, requests int,
-	seen map[lanerepair.Object]bool, interiorThrough int64) (processed, started int, unknownStop bool, err error) {
+	seen map[lanerepair.Object]bool, interiorThrough int64) (pass lossReceiptPass, err error) {
 	var proofs []bus.SequenceResult
 	var proofIndex []int
 	firstUnknown := len(page)
@@ -370,12 +380,13 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 			}
 			proofs = s.Publisher.Bus.ReadSequencePresence(ctx, bus.SequenceBinding{Epoch: page[0].epoch}, targets)
 			if cause := ctx.Err(); cause != nil {
+				pass.canceled = true
 				for _, proof := range proofs {
 					if errors.Is(proof.Err, cause) {
-						return 0, 0, false, proof.Err
+						return pass, proof.Err
 					}
 				}
-				return 0, 0, false, cause
+				return pass, cause
 			}
 			for i, index := range proofIndex {
 				if index >= 0 && proofs[index].Presence == bus.SequenceUnknown {
@@ -385,34 +396,43 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 			}
 		}
 	}
+	pass.unknownConstrained = firstUnknown < len(page)
 	retryBefore := len(page)
 	for i, r := range page {
-		if ctx.Err() != nil || started == requests {
+		if ctx.Err() != nil || pass.started == requests {
 			break
 		}
 		if i == firstUnknown {
-			return min(processed, retryBefore), started, true, proofs[proofIndex[i]].Err
+			pass.processed = min(pass.processed, retryBefore)
+			return pass, proofs[proofIndex[i]].Err
 		}
 		if r.skippable {
 			if err := s.skipLossReceipt(ctx, r.receiptDebt); err != nil {
-				return min(processed, retryBefore), started, false, err
+				pass.canceled = ctx.Err() != nil
+				pass.databaseFailed = true
+				pass.processed = min(pass.processed, retryBefore)
+				return pass, err
 			}
 		} else if key := receiptObjectKey(r.object); !seen[key] {
 			if interiorThrough != 0 {
 				index := proofIndex[i]
 				if index < 0 {
-					processed++
+					pass.processed++
 					continue
 				}
 				proof := proofs[index]
 				if proof.Presence == bus.SequencePresent {
-					processed++
+					pass.processed++
 					continue
 				}
 			}
 			seen[key] = true
-			started++
+			pass.started++
 			if sent, err := s.readExpiredReceipt(ctx, r.receiptDebt, interiorThrough != 0); err != nil {
+				var databaseErr *receiptDatabaseError
+				if errors.As(err, &databaseErr) {
+					pass.databaseFailed = true
+				}
 				if interiorThrough != 0 && !sent {
 					retryBefore = min(retryBefore, i)
 				}
@@ -421,15 +441,17 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 					"attempt", r.object.Attempt, "context", r.object.Name, "error", err)
 			}
 		}
-		processed++
+		pass.processed++
 	}
 	if err := ctx.Err(); err != nil {
-		return min(processed, retryBefore), started, false, err
+		pass.canceled = true
+		pass.processed = min(pass.processed, retryBefore)
+		return pass, err
 	}
-	if retryBefore < processed && firstUnknown < len(page) {
-		return retryBefore, started, false, nil
+	if pass.unknownConstrained {
+		pass.processed = min(pass.processed, retryBefore)
 	}
-	return processed, started, false, nil
+	return pass, nil
 }
 
 func selectInteriorReceipts(page []lossReceipt, seen map[lanerepair.Object]bool, through int64) ([]int, int) {
