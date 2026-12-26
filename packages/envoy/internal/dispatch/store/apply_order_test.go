@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -174,7 +175,11 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 	}
 	if difference := applyOrderDifference(t, ctx, deployed[0], fresh, result.varying); difference.summary != "" {
 		t.Logf("apply order: whole-set difference: %s", difference.summary)
-		differences = append(differences, divergentPair(t, ctx, admin, seeded, head, pairs, result.varying, difference))
+		schemaMismatch := difference.schemas != [2]string{}
+		report := divergentPair(t, ctx, pairs, difference, func(ctx context.Context, pair applyOrderPair) (applyOrderEvidence, error) {
+			return replayApplyOrderPair(t, ctx, admin, seeded, head, pair, result.varying, schemaMismatch)
+		})
+		differences = append(differences, report)
 	}
 	result.difference = strings.Join(differences, "\n")
 	return result
@@ -428,7 +433,7 @@ func readApplyOrderDifference(ctx context.Context, deployed, fresh *Store, varyi
 	return evidence, nil
 }
 
-func divergentPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pairs []applyOrderPair, varying runVaryingColumns, whole applyOrderEvidence) string {
+func divergentPair(t *testing.T, ctx context.Context, pairs []applyOrderPair, whole applyOrderEvidence, replay func(context.Context, applyOrderPair) (applyOrderEvidence, error)) string {
 	t.Helper()
 	const replayBudget = 2 * time.Minute
 	deadline := time.Now().Add(replayBudget)
@@ -437,14 +442,13 @@ func divergentPair(t *testing.T, ctx context.Context, admin url.URL, seeded stri
 	}
 	replayCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	schemaMismatch := whole.schemas != [2]string{}
 	attempted := 0
 	for _, pair := range pairs {
 		if replayCtx.Err() != nil {
 			break
 		}
 		attempted++
-		difference, err := replayApplyOrderPair(t, replayCtx, admin, seeded, head, pair, varying, schemaMismatch)
+		difference, err := replay(replayCtx, pair)
 		if err != nil {
 			t.Logf("apply order: could not replay %s and %s: %v", pair.added.Name, pair.base.Name, err)
 			continue
@@ -480,6 +484,7 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 				continue
 			}
 			if err := dropApplyOrderReplayCopy(admin, copy.name, copy.store); err != nil {
+				// Report cleanup separately so attribution can use the completed comparison.
 				t.Logf("apply order: drop replay database %s: %v", copy.name, err)
 				t.Cleanup(func() {
 					if err := dropApplyOrderReplayCopy(admin, copy.name, nil); err != nil {
@@ -2501,12 +2506,77 @@ func TestTheApplyOrderTestRetainsWholeEvidenceAfterReplayBudgetStops(t *testing.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	pairs := []applyOrderPair{{}}
-	got := divergentPair(t, ctx, url.URL{}, "", nil, pairs, nil, applyOrderEvidence{
-		summary: "the rows of t differ",
-	})
+	got := divergentPair(t, ctx, pairs, applyOrderEvidence{summary: "the rows of t differ"}, nil)
 	if want := "Pair replay stopped after attempting 0 of 1 pairs (context canceled). Whole-set difference: the rows of t differ"; got != want {
 		t.Errorf("replay report = %q, want %q", got, want)
 	}
+}
+
+// TestTheApplyOrderTestAttributesThePairAfterItsReplayBudgetStops cancels after replay has evidence to return.
+func TestTheApplyOrderTestAttributesThePairAfterItsReplayBudgetStops(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pair := applyOrderPair{
+		added: pgmigrate.Migration{Name: "0002_added.up.sql"},
+		base:  pgmigrate.Migration{Name: "0003_merged.up.sql"},
+	}
+	whole := applyOrderEvidence{summary: "the schemas differ", schemas: [2]string{"default 1", "default 2"}}
+	got := divergentPair(t, ctx, []applyOrderPair{pair}, whole, func(replayCtx context.Context, _ applyOrderPair) (applyOrderEvidence, error) {
+		cancel()
+		if err := replayCtx.Err(); !errors.Is(err, context.Canceled) {
+			t.Fatalf("replay context after cancellation: %v", err)
+		}
+		return whole, nil
+	})
+	if want := "the pair 0002_added.up.sql and 0003_merged.up.sql reproduces the whole-set difference: the schemas differ"; got != want {
+		t.Errorf("replay report = %q, want %q", got, want)
+	}
+}
+
+type replayRowDescription struct{}
+
+type cancelAfterReplayRowDescription struct{ cancel context.CancelFunc }
+
+func (c cancelAfterReplayRowDescription) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "select t.*::text from (") {
+		return context.WithValue(ctx, replayRowDescription{}, true)
+	}
+	return ctx
+}
+
+func (c cancelAfterReplayRowDescription) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(replayRowDescription{}) != nil && data.Err == nil {
+		c.cancel()
+	}
+}
+
+// TestTheApplyOrderTestKeepsCompletedRowEvidenceAfterCancellation waits for PostgreSQL to finish the last row read.
+func TestTheApplyOrderTestKeepsCompletedRowEvidenceAfterCancellation(t *testing.T) {
+	t.Parallel()
+	deployed := openEmptyTestStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fresh := openIsolatedStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = cancelAfterReplayRowDescription{cancel: cancel}
+	})
+	for i, database := range []*Store{deployed, fresh} {
+		if _, err := database.Pool.Exec(ctx, fmt.Sprintf("create table t (n integer); insert into t values (%d)", i+1)); err != nil {
+			t.Fatalf("seed comparison database %d: %v", i, err)
+		}
+	}
+	evidence, err := readApplyOrderDifference(ctx, deployed, fresh, nil)
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("the comparison did not cancel after reading the diagnostic row")
+	}
+	if err != nil {
+		t.Fatalf("completed row comparison returned %v", err)
+	}
+	if pair, ok := evidence.tables["t"]; !ok || pair[0] == pair[1] || pair[0].rows != 1 || pair[1].rows != 1 {
+		t.Fatalf("expected two different one-row digests for t, got %v", evidence.tables)
+	}
+	requireDifferenceNames(t, applyOrderResult{difference: evidence.summary},
+		"the rows of t differ", "(1) in the deployed order and (2) in the fresh order")
 }
 
 // TestTheApplyOrderTestCancelsSchemaDump checks that a replay deadline reaches pg_dump.
