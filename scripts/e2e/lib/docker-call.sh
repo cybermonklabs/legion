@@ -96,11 +96,16 @@ docker_call_unreported() {
 }
 
 docker_call_read_wire() {
-  local LC_ALL=C wire alphabet=$'^[a-zA-Z0-9.,:/_+ \n-]*$'
+  local wire
   [ -r "$1" ] || return 1
-  # Normal Bash reads discard NUL. With NUL as the delimiter, finding one is an error.
-  { if IFS= read -r -d '' wire; then return 1; fi; } <"$1" || return 1
-  [[ $wire =~ $alphabet && ( -z $wire || $wire == *$'\n' ) ]] || return 1
+  # Bash discards NULs. Mark forbidden bytes before capture and check the reader's status.
+  # The final dot keeps command substitution from stripping the record's trailing newline.
+  # Keep the input opener alive while tr reads; procfs files can depend on its address space.
+  wire=$(
+    { LC_ALL=C tr -c 'a-zA-Z0-9.,:/_+ \n-' '!' && printf '.'; } <"$1"
+  ) || return 1
+  wire=${wire%.}
+  [[ $wire != *'!'* && ( -z $wire || $wire == *$'\n' ) ]] || return 1
   printf -v "$2" '%s' "$wire"
 }
 

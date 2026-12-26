@@ -125,6 +125,12 @@ done <"$rig_docker_reason_file"`
 for (const [damage, change] of [
   ["missing", 'rm "$3/result"'],
   ["truncated", 'printf "v1 %s exit complete 0 yes" "$id" >"$3/result"'],
+  [
+    "read-error",
+    `target=/proc/self/mem
+[ -r "$target" ] && : <"$target" 2>/dev/null || target=$STATE
+ln -sfnT "$target" "$3/result"`,
+  ],
   ["wrong identity", 'printf "v1 foreign exit complete 0 yes\\n" >"$3/result"'],
   ["wrong observed status", 'printf "v1 %s exit complete 7 yes\\n" "$id" >"$3/result"'],
   ["inconsistent kind and status", 'printf "v1 %s deadline complete 0 no\\n" "$id" >"$3/result"'],
@@ -183,6 +189,49 @@ until_true 20 "result fixture" sample`
     { kind: "exit", status: 0, calls: ["docker ps"], delivered: true, refused: false },
     { kind: "ex\\000it", status: 1, calls: ["docker ps"], delivered: true, refused: true },
     { kind: "ex!it", status: 1, calls: ["docker ps"], delivered: true, refused: true },
+  ]);
+});
+
+test("an I/O error reading a poll journal cannot hide an incomplete call", () => {
+  const outcomes = ["intact", "read error", "empty"].map((mode) => {
+    const ran = run(
+      scene(`printf partial\nkill -TERM "$$"`),
+      `${untilTrue}
+work=$STATE evidence=$STATE rig_backend=docker timeout_hook=
+note() { :; }
+fail() { printf '%s\\n' "$*" >>"$LOG"; exit 1; }
+sample() {
+  local answer status=0 target=/proc/self/mem
+  printf 'poll\\n' >>"$LOG"
+  if [ "${mode}" = empty ]; then
+    [ ! -s "$rig_docker_reason_file" ] || exit 2
+    [ -e "$STATE/retried" ] && return 0
+    : >"$STATE/retried"
+    return 1
+  fi
+  answer=$(docker_call 8 '' docker ps) || status=$?
+  printf 'client %s %s\\n' "$status" "$answer" >>"$LOG"
+  if [ "${mode}" = 'read error' ]; then
+    # Sandboxes without /proc/self/mem give the same read failure on an open directory.
+    [ -r "$target" ] && : <"$target" 2>/dev/null || target=$STATE
+    ln -sfnT "$target" "$rig_docker_reason_file" || exit 2
+  fi
+  return 0
+}
+until_true 25 "result fixture" sample`
+    );
+    return {
+      mode,
+      code: ran.code,
+      events: ran.lines.filter((line) => /^(poll$|docker |client )/.test(line)),
+      readError: ran.lines.some((line) => line.includes("could not read the Docker call result")),
+    };
+  });
+  const incomplete = ["poll", "docker ps", "client 143 partial"];
+  expect(outcomes).toEqual([
+    { mode: "intact", code: 1, events: incomplete, readError: false },
+    { mode: "read error", code: 1, events: incomplete, readError: true },
+    { mode: "empty", code: 0, events: ["poll", "poll"], readError: false },
   ]);
 });
 
