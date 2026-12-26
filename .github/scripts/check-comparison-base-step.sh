@@ -32,16 +32,20 @@
 #
 # It catches an honest mistake: a name a writer forgot to put in `env:`, which is what #13945
 # was. It is not a defence against an author who wants to hide an unbound read, and three review
-# rounds settled that it should not try to become one. Known ways a determined writer still gets
-# past it, each found by a reviewer and left here on purpose rather than patched:
+# rounds settled that it should not try to become one. The limits below were each checked by
+# running them, after a reviewer found that two limits an earlier revision claimed did not
+# exist: ShellCheck reports `${!NAME}` and `$((NAME + 0))` as SC2154, so neither is a way past.
 #
 #   - `: "$DISPLAY"` and other names ShellCheck treats as a shell's own environment but
 #     SHELL_ASSUMED does not list. The list closes the ones a step might plausibly reach for.
-#   - `${!NAME}`, which expands a name held in another variable, and `$((NAME + 0))`, which reads
-#     one in arithmetic. ShellCheck reports neither as SC2154.
+#   - `$((TMPDIR + 0))`, and the same for any other SHELL_ASSUMED name: ASSUMED_READ looks for
+#     `$NAME` and `${NAME}`, and arithmetic needs neither.
+#   - An `env:` on the job or the workflow rather than the step. This check reads the step's own
+#     `env:` only, so a name set there and read here is reported as missing. That is a false
+#     report rather than a miss, and neither copy of the step relies on one today.
 #
-# Each costs the writer a deliberate act with no reason behind it. The fault this exists to stop
-# costs a writer nothing and happened once already.
+# Each of the first two costs the writer a deliberate act with no reason behind it. The fault
+# this exists to stop costs a writer nothing and happened once already.
 set -euo pipefail
 
 SHELLCHECK=${SHELLCHECK:-$(command -v shellcheck)}

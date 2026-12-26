@@ -145,6 +145,27 @@ tool_harness_test(
 )
 
 # keep
+tool_harness_test(
+    name = "check_comparison_base_step_probe",
+    size = "small",
+    src = ".github/scripts/check-comparison-base-step.probe.sh",
+    args = [
+        "$(location .github/scripts/check-comparison-base-step.sh)",
+        ".",
+    ],
+    data = [
+        ".github/scripts/check-comparison-base-step.sh",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/main-cache.yaml",
+    ] + glob([".github/scripts/testdata/comparison-base-step/**"]),
+    tags = ["block-network"],
+    tools = [
+        "pyyaml",
+        "shellcheck",
+    ],
+)
+
+# keep
 harness_test(
     name = "ci_failed_targets_test",
     size = "small",
