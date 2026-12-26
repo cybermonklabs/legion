@@ -76,7 +76,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 			if err != nil {
 				return closeView{}, err
 			}
-			view.facts.Merges = scoped.Merges
+			view.facts.PullRequestSet = scoped.PullRequestSet
 			if view.facts.OpenChildren, err = e.openChildren(ctx, tx, answer.Children, members); err != nil {
 				return closeView{}, err
 			}

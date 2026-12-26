@@ -12,7 +12,8 @@ import (
 
 func TestRepositoryScopedBranchChecksKeepTheirOwnSubjects(t *testing.T) {
 	t.Parallel()
-	source := Merge{Number: 9, Repo: cwLinkedRepo, Head: cwOtherHead, SHA: cwEarlierSHA, Base: "source-release", MergedAt: cwEntered.Add(-time.Hour)}
+	source := PullRequest{Number: 9, Repo: cwLinkedRepo, HeadSHA: cwOtherHead, MergeSHA: cwEarlierSHA, Base: "source-release",
+		MergedAt: cwEntered.Add(-time.Hour), State: PullRequestMerged, Linked: true}
 	for _, tc := range []struct {
 		name, repo, head, answer, reason string
 		merged                           bool
@@ -45,7 +46,7 @@ func TestRepositoryScopedBranchChecksKeepTheirOwnSubjects(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			facts := CloseFacts{Repo: cwRepo, Merge: cwMerge(), Merges: []Merge{source}, Entered: cwEntered,
+			facts := CloseFacts{Repo: cwRepo, Merge: cwMerge(), PullRequestSet: []PullRequest{source}, Entered: cwEntered,
 				Renames: ghrepo.MustRenames(ghrepo.MustRename("acme/old-infra", cwLinkedRepo)),
 				Read:    &CheckRead{ReadAt: cwEntered.Add(time.Minute), Answer: encoded}}
 			if got := CloseWaitOf(facts); !reflect.DeepEqual(got, tc.want) {

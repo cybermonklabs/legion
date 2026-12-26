@@ -30,7 +30,7 @@ func OverdueCheckReceipt(project, issue string, merge Merge) (source, eventID st
 type CloseFacts struct {
 	Repo                  string
 	Merge                 Merge
-	Merges                []Merge
+	PullRequestSet        []PullRequest
 	Renames               ghrepo.Renames
 	Entered               time.Time
 	EnteredGeneration     uint64
@@ -65,11 +65,7 @@ func CloseCheckFacts(ctx context.Context, records Store, tx pgx.Tx, issue Issue,
 	if err != nil {
 		return CloseFacts{}, err
 	}
-	for _, pull := range sets[issue.Key] {
-		if IssueMerged(&pull) {
-			facts.Merges = append(facts.Merges, pull.MergeSnapshot())
-		}
-	}
+	facts.PullRequestSet = sets[issue.Key]
 	return facts, nil
 }
 
@@ -82,17 +78,19 @@ func (f CloseFacts) CheckMerge(check dispatch.CheckBlock) (Merge, bool) {
 	if _, err := ghrepo.Parse("check repository", scope); err != nil {
 		return Merge{}, false
 	}
-	if partner, paired := f.Renames.Partner(scope); paired && !f.hasMergeIn(scope) {
+	if partner, paired := f.Renames.Partner(scope); paired && !f.hasPullRequestIn(scope) {
 		scope = partner.String()
 	}
 	var newest Merge
 	if strings.EqualFold(scope, f.Merge.Repo) {
 		newest = f.Merge
 	}
-	for _, merge := range f.Merges {
-		if !strings.EqualFold(scope, merge.Repo) || merge.Number == newest.Number {
+	for i := range f.PullRequestSet {
+		pull := &f.PullRequestSet[i]
+		if !strings.EqualFold(scope, pull.Repo) || pull.Number == newest.Number || !IssueMerged(pull) {
 			continue
 		}
+		merge := pull.MergeSnapshot()
 		if newest.Merged() && (newest.MergedAt.IsZero() || merge.MergedAt.IsZero()) {
 			return Merge{}, false
 		}
@@ -103,17 +101,20 @@ func (f CloseFacts) CheckMerge(check dispatch.CheckBlock) (Merge, bool) {
 	return newest, newest.Merged()
 }
 
-func (f CloseFacts) hasMergeIn(repo string) bool {
+func (f CloseFacts) hasPullRequestIn(repo string) bool {
 	if f.Merge.Merged() && strings.EqualFold(repo, f.Merge.Repo) {
 		return true
 	}
-	return slices.ContainsFunc(f.Merges, func(merge Merge) bool {
-		return merge.Merged() && strings.EqualFold(repo, merge.Repo)
-	})
+	for i := range f.PullRequestSet {
+		if strings.EqualFold(repo, f.PullRequestSet[i].Repo) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f CloseFacts) matchesMergeRepository(repo, recorded string) bool {
-	return strings.EqualFold(repo, recorded) || f.Renames.Same(repo, recorded) && !f.hasMergeIn(repo)
+	return strings.EqualFold(repo, recorded) || f.Renames.Same(repo, recorded) && !f.hasPullRequestIn(repo)
 }
 
 func (f CloseFacts) basisRepository(basis dispatch.CheckBasis) string {

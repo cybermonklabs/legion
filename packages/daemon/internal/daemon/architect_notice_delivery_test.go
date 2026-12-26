@@ -258,16 +258,18 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			seedLinkedMerges := func(issue string, merges ...record.Merge) {
+			linkedMerge := func(merge record.Merge) record.PullRequest {
+				return record.PullRequest{Repo: merge.Repo, Number: merge.Number, Base: merge.Base, Branch: "fix/deploy",
+					HeadSHA: merge.Head, MergeSHA: merge.SHA, MergedAt: merge.MergedAt, State: record.PullRequestMerged}
+			}
+			seedLinkedPulls := func(issue string, pulls ...record.PullRequest) {
 				t.Helper()
 				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-					links := make([]record.PullRequestLink, 0, len(merges))
-					for _, merge := range merges {
-						links = append(links, record.PullRequestLink{Repo: merge.Repo, Number: merge.Number})
-						if err := runner.records.PutPullRequest(ctx, tx, record.PullRequest{
-							Issue: issue, Repo: merge.Repo, Number: merge.Number, Base: merge.Base, Branch: "fix/deploy",
-							HeadSHA: merge.Head, MergeSHA: merge.SHA, MergedAt: merge.MergedAt, State: record.PullRequestMerged, Linked: true,
-						}); err != nil {
+					links := make([]record.PullRequestLink, 0, len(pulls))
+					for _, pull := range pulls {
+						pull.Issue, pull.Linked = issue, true
+						links = append(links, record.PullRequestLink{Repo: pull.Repo, Number: pull.Number})
+						if err := runner.records.PutPullRequest(ctx, tx, pull); err != nil {
 							return err
 						}
 					}
@@ -462,7 +464,7 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 			const linkedRepo = "acme/tools"
 			linked := second
 			linked.Repo = linkedRepo
-			seedLinkedMerges(overdue, linked)
+			seedLinkedPulls(overdue, linkedMerge(linked))
 			scoped := answers[overdue]
 			scoped.Results.Checks = append(scoped.Results.Checks, wireCheck(dispatch.CheckBlock{
 				BlockID: linkedBlock.ID, ArtifactID: "verification", When: dispatch.CheckAfterMerge, CIRepo: linkedRepo,
@@ -565,7 +567,7 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 			now = now.Add(time.Second)
 			reused := beforeRename
 			reused.Repo, reused.Head, reused.MergedAt = repo, strings.Repeat("9", 40), now.Add(-24*time.Hour)
-			seedLinkedMerges(overdue, linked, reused)
+			seedLinkedPulls(overdue, linkedMerge(linked), linkedMerge(reused))
 			scoped.Results.Checks[0].CIRepo = repo
 			scoped.Results.Checks[0].ComparedWith = []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Repo: repo, Branch: "main", MergeCommit: reused.SHA}}
 			answers[overdue] = scoped
@@ -629,34 +631,99 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 			sweep("LEGION", "parent-approved-child-restart", child)
 			runNotices()
 			checkChild("parent-approved child after restart")
-			for i, state := range []string{"pair removed", "pair retained"} {
-				pairedIssue := fmt.Sprintf("LEGION-%d", 5+i)
-				now = now.Add(time.Second)
-				to := record.Merge{Repo: renamedRepo, Base: "main", Number: 45 + i, Head: second.Head,
-					SHA: secondSHA, MergedAt: now.Add(-24 * time.Hour)}
-				from := to
-				from.Repo, from.Head, from.MergedAt = repo, reused.Head, to.MergedAt.Add(-time.Second)
-				initialWait, err := json.Marshal(record.StoredWait{Entered: to.MergedAt.Add(time.Minute), EnteredGeneration: 1})
+			seedScopedMerge := func(issue string, merge record.Merge) {
+				t.Helper()
+				initialWait, err := json.Marshal(record.StoredWait{Entered: merge.MergedAt.Add(time.Minute), EnteredGeneration: 1})
 				if err != nil {
 					t.Fatal(err)
 				}
 				putOutboxIssue(t, runner.pool, runner.records, record.Issue{
-					Key: pairedIssue, Tree: pairedIssue, Project: "LEGION", Title: pairedIssue, Repo: renamedRepo,
-					GitHubRepo: renamedRepo, DefaultBranch: "main", Generation: 1, Rank: "U",
+					Key: issue, Tree: issue, Project: "LEGION", Title: issue, Repo: merge.Repo,
+					GitHubRepo: merge.Repo, DefaultBranch: merge.Base, Generation: 1, Rank: "U",
 					Phase: phase.Verifying, Status: "testing", DispatchStatus: "testing", CloseWait: initialWait,
 				})
 				if tc.gate == config.DesignGateRootIssues {
 					if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 						return runner.records.PutGate(ctx, tx, record.DesignGate{
-							Issue: pairedIssue, ArtifactID: "spec-" + pairedIssue, LatestVersion: 1, ApprovedVersion: new(1),
+							Issue: issue, ArtifactID: "spec-" + issue, LatestVersion: 1, ApprovedVersion: new(1),
 						})
 					}); err != nil {
 						t.Fatal(err)
 					}
 				}
-				seedMerge(pairedIssue, to)
-				seedLinkedMerges(pairedIssue, from)
-				listener.holds(string(mustClaimToken(t, pairedIssue, claim.RoleArchitect)), "ses_paired_architect")
+				seedMerge(issue, merge)
+				listener.holds(string(mustClaimToken(t, issue, claim.RoleArchitect)), "ses_scoped_architect")
+			}
+			for i, state := range []string{"pair removed", "pair retained"} {
+				rename = [2]string{}
+				if i == 1 {
+					rename = [2]string{repo, renamedRepo}
+				}
+				now = now.Add(time.Second)
+				primary := record.Merge{Repo: renamedRepo, Base: "main", Number: 43, Head: second.Head,
+					SHA: secondSHA, MergedAt: now.Add(-24 * time.Hour)}
+				openIssue := fmt.Sprintf("LEGION-%d", 7+i)
+				seedScopedMerge(openIssue, primary)
+				open := record.PullRequest{Repo: repo, Number: 47 + i, Base: "trunk", Branch: "fix/deploy",
+					HeadSHA: reused.Head, State: record.PullRequestOpen}
+				seedLinkedPulls(openIssue, open)
+				readBranch := func(id, scope, branch, commit string) {
+					t.Helper()
+					agreed := dispatch.DocumentBlock{Type: "check", ID: id, Text: "The repository responds."}
+					answers[openIssue] = record.CheckReadAnswer{
+						Results: dispatch.IssueResults{Issue: openIssue, VerificationArtifactID: "verification",
+							Checks: []dispatch.CheckBlock{wireCheck(dispatch.CheckBlock{
+								BlockID: id, ArtifactID: "verification", When: dispatch.CheckDefaultBranch, CIRepo: scope,
+								PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult},
+								ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Repo: scope, Branch: branch, MergeCommit: commit}},
+							}, 1, 1)}},
+						Approval: &record.CheckApproval{Version: 1, Approved: []dispatch.DocumentBlock{agreed}, Current: []dispatch.DocumentBlock{agreed}},
+					}
+					sweep("LEGION", id+"-"+openIssue, openIssue)
+					runNotices()
+				}
+				readBranch("reused-trunk", open.Repo, open.Base, "")
+				var openWait record.StoredWait
+				if err := json.Unmarshal(readIssue(t, runner.pool, openIssue).CloseWait, &openWait); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.ContainsFunc(openWait.PullRequests, func(pull record.WaitPullRequest) bool {
+					return pull.Repo == open.Repo && pull.Number == open.Number && pull.Hold == record.PullRequestHoldOpen
+				}) {
+					t.Fatalf("%s: close wait did not read back the open link %s#%d: %+v", state, open.Repo, open.Number, openWait.PullRequests)
+				}
+				eventID := fmt.Sprintf("%s:acme/gizmos#43:%s", openIssue, primary.SHA)
+				primaryReceipt := func() bool {
+					t.Helper()
+					var receipt bool
+					if err := runner.pool.QueryRow(ctx, `select exists(select 1 from processed_events where source = $1 and event_id = $2)`,
+						noticeKind+":LEGION", eventID).Scan(&receipt); err != nil {
+						t.Fatal(err)
+					}
+					return receipt
+				}
+				earlyReceipt, earlyNotices := primaryReceipt(), acceptedFor(openIssue)
+				t.Logf("%s with a real open link: primary receipt %t, %d notices accepted", state, earlyReceipt, len(earlyNotices))
+				if earlyReceipt || len(earlyNotices) != 0 {
+					t.Errorf("%s: the open link must not spend the primary merge's notice; receipt %t, notices %+v", state, earlyReceipt, earlyNotices)
+				}
+				now = now.Add(time.Second)
+				readBranch("own-main", primary.Repo, primary.Base, primary.SHA)
+				delivered := acceptedFor(openIssue)[len(earlyNotices):]
+				receipt := primaryReceipt()
+				t.Logf("%s after the primary read: receipt %t, %d new notices accepted", state, receipt, len(delivered))
+				if !receipt || len(delivered) != 1 || !strings.Contains(delivered[0].Payload, "merge of acme/gizmos#43.") ||
+					!strings.Contains(delivered[0].Payload, "own-main") || strings.Contains(delivered[0].Payload, "reused-trunk") {
+					t.Errorf("%s: expected the primary receipt and one new notice for the primary check; receipt %t, notices %+v", state, receipt, delivered)
+				}
+				now = now.Add(time.Second)
+				pairedIssue := fmt.Sprintf("LEGION-%d", 5+i)
+				to := record.Merge{Repo: renamedRepo, Base: "main", Number: 45 + i, Head: second.Head,
+					SHA: secondSHA, MergedAt: now.Add(-24 * time.Hour)}
+				from := to
+				from.Repo, from.Head, from.MergedAt = repo, reused.Head, to.MergedAt.Add(-time.Second)
+				seedScopedMerge(pairedIssue, to)
+				seedLinkedPulls(pairedIssue, linkedMerge(from))
 				checks := []dispatch.CheckBlock{
 					wireCheck(dispatch.CheckBlock{BlockID: linkedBlock.ID, ArtifactID: "verification", When: dispatch.CheckAfterMerge, CIRepo: to.Repo,
 						PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult},
@@ -668,9 +735,6 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 				answers[pairedIssue] = record.CheckReadAnswer{
 					Results:  dispatch.IssueResults{Issue: pairedIssue, VerificationArtifactID: "verification", Checks: checks},
 					Approval: scoped.Approval,
-				}
-				if i == 1 {
-					rename = [2]string{repo, renamedRepo}
 				}
 				sweep("LEGION", "first-read-"+pairedIssue, pairedIssue)
 				var pairedWait record.StoredWait

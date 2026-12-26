@@ -911,8 +911,9 @@ func TestCloseWaitsForAncestryOfAnAfterMergeLanding(t *testing.T) {
 
 func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
 	t.Parallel()
-	source := Merge{Number: 9, Repo: cwLinkedRepo, Head: cwOtherHead, SHA: cwEarlierSHA, Base: "source-release", MergedAt: cwEntered.Add(-time.Hour)}
-	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge(), Merges: []Merge{source},
+	source := PullRequest{Number: 9, Repo: cwLinkedRepo, HeadSHA: cwOtherHead, MergeSHA: cwEarlierSHA, Base: "source-release",
+		MergedAt: cwEntered.Add(-time.Hour), State: PullRequestMerged, Linked: true}
+	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge(), PullRequestSet: []PullRequest{source},
 		Renames: ghrepo.MustRenames(ghrepo.MustRename("acme/old-infra", cwLinkedRepo))}
 	check := cwCheck("source", dispatch.CheckAfterMerge, cwPass,
 		cwBranch("main", cwMergeSHA), cwLinkedBranch(cwLinkedRepo, "source-release", cwEarlierSHA))
@@ -925,7 +926,7 @@ func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
 	if _, counts := facts.AfterMergeBasis(check, wrong); counts {
 		t.Fatal("primary ancestry authorized a different repository's merge")
 	}
-	right := []MergeAncestry{{Repo: cwLinkedRepo, Base: source.Base, RecordedMerge: source.SHA, BasisMerge: cwLaterSHA}}
+	right := []MergeAncestry{{Repo: cwLinkedRepo, Base: source.Base, RecordedMerge: source.MergeSHA, BasisMerge: cwLaterSHA}}
 	if _, counts := facts.AfterMergeBasis(check, right); !counts {
 		t.Fatal("the source's own bound ancestry did not count")
 	}
@@ -957,7 +958,7 @@ func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
 		}
 	}
 	check.CIRepo = cwLinkedRepo
-	facts.Merges = nil
+	facts.PullRequestSet = nil
 	if _, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); fresh {
 		t.Fatal("a missing recorded source merge counted")
 	}
@@ -966,10 +967,11 @@ func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
 func TestTheMergeOfEachPairedRepositoryUsesItsOwnEvidence(t *testing.T) {
 	t.Parallel()
 	const from, to = "acme/widgets", "acme/gizmos"
-	old := Merge{Repo: from, Number: 43, Base: "main", SHA: cwMergeSHA, MergedAt: cwEntered.Add(-time.Hour)}
-	moved := old
+	old := PullRequest{Repo: from, Number: 43, Base: "main", MergeSHA: cwMergeSHA, MergedAt: cwEntered.Add(-time.Hour),
+		State: PullRequestMerged, Linked: true}
+	moved := old.MergeSnapshot()
 	moved.Repo, moved.MergedAt = to, cwEntered
-	facts := CloseFacts{Repo: to, Merge: moved, Merges: []Merge{old},
+	facts := CloseFacts{Repo: to, Merge: moved, PullRequestSet: []PullRequest{old},
 		Renames: ghrepo.MustRenames(ghrepo.MustRename(from, to))}
 	for _, pair := range [][2]string{{from, to}, {to, from}} {
 		t.Run(pair[0], func(t *testing.T) {
