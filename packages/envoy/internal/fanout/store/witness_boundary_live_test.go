@@ -20,22 +20,37 @@ import (
 )
 
 func TestAcquisitionWitnessPreservesRecoveredBytesBeforeActivation(t *testing.T) {
-	w := startWorld(t)
+	for _, row := range []struct {
+		name     string
+		frontier time.Time
+	}{
+		{"frontier-bearing recovered checkpoint", time.Date(2026, 12, 12, 4, 0, 0, 123456789, time.UTC)},
+		{"frontier-free recovered checkpoint", time.Time{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			w := startWorld(t)
+			a, _, _ := w.acquire(t, 0, config(0, holderA))
+			checkpoint := w.checkpointAt(t, w.source(t, 0))
+			checkpoint.EndsFrontierAt = row.frontier
+			witnessBoundaryRecoveredCheckpoint(t, w, a, checkpoint)
+		})
+	}
+}
+
+func witnessBoundaryRecoveredCheckpoint(t *testing.T, w *world, a *store.Owner, checkpoint listenerwire.FanoutCheckpoint) {
+	t.Helper()
 	const p = 0
 	ctx, cancel := context.WithCancel(testnats.Context(t))
 	defer cancel()
-	a, _, _ := w.acquire(t, 0, config(p, holderA))
 	checkpointSubject := stateSubject(listenerwire.CheckpointKey(p))
 	ownerSubject := stateSubject(store.OwnerKey(p))
-	checkpoint := w.checkpointAt(t, w.source(t, p))
-	checkpoint.EndsFrontierAt = time.Date(2026, 12, 12, 4, 0, 0, 123456789, time.UTC)
 	key := contextKey(t, p)
 	value := stateValue(t, checkpoint.SourceSeq)
 	if err := a.Advance(ctx, checkpoint, map[string][]byte{key: value}); err != nil {
-		t.Fatalf("advance the frontier-bearing checkpoint: %v", err)
+		t.Fatalf("advance the seeded checkpoint: %v", err)
 	}
 	if err := a.Checkpoint(ctx); err != nil {
-		t.Fatalf("commit the frontier-bearing checkpoint: %v", err)
+		t.Fatalf("commit the seeded checkpoint: %v", err)
 	}
 	original := w.rawRecord(t, "checkpoint", "progress commit", stateStream, map[string]any{"last_by_subj": checkpointSubject})
 	_, priorWitness, err := a.WitnessCheckpoint(ctx)
@@ -158,6 +173,18 @@ func TestAcquisitionWitnessPreservesRecoveredBytesBeforeActivation(t *testing.T)
 	}
 	if read.Message.Subject != checkpointSubject || read.Message.Seq != before.seq || !bytes.Equal(read.Message.Header, before.header) || !bytes.Equal(read.Message.Data, before.data) {
 		t.Fatalf("acquisition's leader read=%+v; want subject=%s current_revision=%d raw_header=%q raw_body=%q", read.Message, checkpointSubject, before.seq, before.header, before.data)
+	}
+	acquisitionCheckpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](read.Message.Data)
+	if err != nil || !acquisitionCheckpoint.EndsFrontierAt.Equal(checkpoint.EndsFrontierAt) || acquisitionCheckpoint.SourceSeq != checkpoint.SourceSeq {
+		t.Fatalf("acquisition's decoded checkpoint=%+v, %v; want source %d and frontier %s", acquisitionCheckpoint, err, checkpoint.SourceSeq, checkpoint.EndsFrontierAt)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(read.Message.Data, &fields); err != nil {
+		t.Fatalf("acquisition's checkpoint fields=%q: %v", read.Message.Data, err)
+	}
+	_, frontierPresent := fields["ends_frontier_at"]
+	if frontierPresent != !checkpoint.EndsFrontierAt.IsZero() {
+		t.Fatalf("acquisition's checkpoint frontier present=%v in raw_body=%q; want present=%v and frontier %s", frontierPresent, read.Message.Data, !checkpoint.EndsFrontierAt.IsZero(), checkpoint.EndsFrontierAt)
 	}
 	acquiringReply := witnessBoundaryReply(t, acquiring)
 	acquiringAck := witnessBoundaryDecodeAck(t, acquiringReply.Data)
