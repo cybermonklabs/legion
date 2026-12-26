@@ -873,6 +873,15 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		pgmigrate.LogSuperseded(ctx, conn, versionTable, migrations, migration)
 		return recorded, nil
 	}
+	for _, old := range migrations {
+		newer, superseded := pgmigrate.SupersededBy(migrations, old)
+		if superseded && newer.Version == migration.Version {
+			old.AppliedAs = migration.AppliedChecksum()
+			if err := pgmigrate.Record(ctx, conn, versionTable, old); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err := exec(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return nil, err
 	}
