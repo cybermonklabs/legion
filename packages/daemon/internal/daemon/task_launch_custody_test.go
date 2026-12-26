@@ -238,13 +238,15 @@ func (c *taskReleaseTestClient) CloseTaskRelease(_ context.Context, issue, task 
 
 func (c *taskReleaseTestClient) OpenTaskRelease(ctx context.Context, issue, task string, input dispatch.TaskReleaseOpen) (dispatch.TaskRelease, error) {
 	if issue != custodyTestIssue || task != "build" || input.TeamRun != c.team ||
-		input.ReleaseID != custodyTestRelease || len(input.Ended) != 1 ||
-		input.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: custodyTestAttempt, Number: 1}) {
+		input.ReleaseID != custodyTestRelease || len(input.Ended) != 1 {
 		return dispatch.TaskRelease{}, errors.New("the release has no exact proof for the confirmed launch")
 	}
 	launch, found, err := c.store.LatestTaskLaunch(ctx, issue, task, custodyTestAttempt)
 	if err != nil || !found || launch.EndedAt == nil {
 		return dispatch.TaskRelease{}, errors.New("the daemon opened custody before the process end was durable")
+	}
+	if input.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: custodyTestAttempt, Number: 1, BindingID: launch.BindingID}) {
+		return dispatch.TaskRelease{}, errors.New("the release did not attest the recorded launch binding")
 	}
 	c.opened = true
 	return dispatch.TaskRelease{Task: task, ReleaseID: custodyTestRelease}, nil

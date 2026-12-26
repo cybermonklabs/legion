@@ -2,10 +2,13 @@ package admit
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -45,11 +48,48 @@ func (a *operation) judged(read passRead, rows map[string]blockers.Row, facts re
 }
 
 func (a *operation) judge(ctx context.Context, tx pgx.Tx, read passRead) (*passJudgement, error) {
-	rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, a.store, a.project, read.issues, record.OwnSlots(read.issues, read.slots), read.facts, nil, a.now())
+	rows, facts, line, dropped, err := a.judgeAdmissionLine(ctx, tx, read.issues, read.slots, read.facts, nil)
 	if err != nil {
 		return nil, err
 	}
 	return a.judged(read, rows, facts, line, dropped), nil
+}
+
+func (a *operation) judgeAdmissionLine(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
+	facts record.LineFacts, rows map[string]blockers.Row,
+) (map[string]blockers.Row, record.LineFacts, []record.LineEntry, []record.HeldIssue, error) {
+	if a.taskAdmission != nil {
+		facts.TaskIssueWaits = make(map[string][]string, len(issues))
+		for _, issue := range issues {
+			read, known := knownTaskAdmission(ctx, issue)
+			if known && dispatch.NoRouteAtV2(read.err) {
+				continue
+			}
+			var waiting []string
+			if known && read.err == nil {
+				waiting = read.facts.BlockedBy
+			}
+			facts.TaskIssueWaits[issue.Key] = waiting
+		}
+	}
+	return blockers.JudgeLineForAdmission(ctx, tx, a.store, a.project, issues,
+		record.OwnSlots(issues, slots), facts, rows, a.now(), a.taskAdmissionLine(ctx))
+}
+
+func (a *operation) taskAdmissionLine(ctx context.Context) func(record.Issue) bool {
+	if a.taskAdmission == nil {
+		return nil
+	}
+	return func(issue record.Issue) bool {
+		if issue.Phase != phase.Admitted {
+			return false
+		}
+		if read, known := knownTaskAdmission(ctx, issue); known {
+			return read.err == nil && read.facts.Eligible
+		}
+		// A rank answer orders the issue. Promotion still owes a current eligibility read.
+		return slices.Contains(a.rankedStarting, issue.Key)
+	}
 }
 
 func (a *operation) finalJudgement(ctx context.Context, tx pgx.Tx) (*passJudgement, error) {

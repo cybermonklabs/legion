@@ -852,14 +852,15 @@ func (c *rigClients) write(client, method string, args ...any) clientAnswer {
 }
 
 type proxyRecord struct {
-	At      time.Time
-	Address string
-	Method  string
-	Route   string
-	Scheme  string
-	Token   string
-	Status  int
-	Code    string
+	At          time.Time
+	Address     string
+	Method      string
+	Route       string
+	Scheme      string
+	Token       string
+	Status      int
+	Code        string
+	HeldAttempt string
 }
 
 type recordingProxy struct {
@@ -901,6 +902,22 @@ func (p *recordingProxy) at(address string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		record := proxyRecord{At: time.Now(), Address: address, Method: request.Method, Route: request.URL.RequestURI()}
 		record.Scheme, record.Token = p.credential(request.Header.Get("Authorization"))
+		if request.Method == http.MethodPost && strings.HasPrefix(request.URL.Path, "/api/v2/issues/") &&
+			strings.HasSuffix(request.URL.Path, "/take") && request.Body != nil {
+			body, err := io.ReadAll(request.Body)
+			_ = request.Body.Close()
+			if err != nil {
+				http.Error(w, "read the fixture's task take", http.StatusBadGateway)
+				return
+			}
+			request.Body = io.NopCloser(bytes.NewReader(body))
+			var take struct {
+				HeldAttempt string `json:"held_attempt"`
+			}
+			if json.Unmarshal(body, &take) == nil {
+				record.HeldAttempt = take.HeldAttempt
+			}
+		}
 		p.mu.Lock()
 		ready := p.target != nil
 		index := len(p.records)

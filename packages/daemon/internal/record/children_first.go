@@ -187,6 +187,15 @@ func ChildWaitsOf(facts LineFacts) map[string]ChildWait {
 	return facts.childrenFirst
 }
 
+// SuppressImplicitChildWaits prevents open children from creating an issue-wide wait.
+// An existing wait still follows its own completion path.
+func (facts *LineFacts) SuppressImplicitChildWaits(issue Issue) {
+	delete(facts.childrenFirst, issue.Key)
+	if !issue.WaitsOnChildren() {
+		delete(facts.StartedParentWaits, issue.Key)
+	}
+}
+
 func judgeChildren(ctx context.Context, tx pgx.Tx, store Store, project string, pass *passChain,
 	children map[string][]DispatchIssueRow,
 ) (map[string]ChildWait, error) {

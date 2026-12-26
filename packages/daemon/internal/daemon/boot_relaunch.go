@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -134,9 +135,38 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if !ok {
 		return true, fmt.Errorf("the runtime cannot locate an unfinished task process of %s", c.Token)
 	}
-	loc, found, err := finder.FindTaskProcess(ctx, c.Token, c.Generation)
+	launches, err := st.TaskClaimLaunches(ctx, c.Token)
 	if err != nil {
 		return true, err
+	}
+	loc, found, readErr := finder.FindTaskProcess(ctx, c.Token, c.Generation)
+	for _, launch := range launches {
+		if launch.ProcessGeneration != c.Generation || !isOutsideTaskLaunch(launch) || launch.ProcessLocator == nil {
+			continue
+		}
+		expected := *launch.ProcessLocator
+		if readErr == nil && found && loc.Claim == expected.Claim && loc.Incarnation == expected.Incarnation {
+			return true, m.AdoptTaskProcess(ctx, c.Generation, expected)
+		}
+		if reader, ok := s.runtime.(runtime.TaskScopeEndReader); ok {
+			ended, err := reader.TaskScopeEnd(ctx, expected, c.Generation)
+			if err != nil {
+				return true, errors.Join(readErr, err)
+			}
+			if ended {
+				if err := st.RecordObservedTaskExit(ctx, launch, runtime.Observation{
+					Locator: expected, Kind: runtime.Gone, At: s.supervisor.deps.Clock.Now(),
+				}); err != nil {
+					return true, err
+				}
+				_, err = m.ReleaseUncertainLaunch(ctx)
+				return true, err
+			}
+		}
+		return true, errors.Join(readErr, fmt.Errorf("the launcher has not reported the bound outside process %s/%s", expected.Claim, expected.Incarnation))
+	}
+	if readErr != nil {
+		return true, readErr
 	}
 	if found {
 		return true, m.AdoptTaskProcess(ctx, c.Generation, loc)

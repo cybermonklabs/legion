@@ -61,37 +61,46 @@ func (p taskLifecyclePayload) canChangeWork() bool {
 }
 
 // ReadTaskIssueLifecycle takes the transition from the event Dispatch committed.
-func ReadTaskIssueLifecycle(ctx context.Context, read func(context.Context, string, int64) (json.RawMessage, bool, error), hint IssueHint) (TaskIssueLifecycle, error) {
+func ReadTaskIssueLifecycle(ctx context.Context, read func(context.Context, string, int64) (json.RawMessage, bool, error), hint IssueHint) (TaskIssueLifecycle, DispatchIssue, error) {
 	if !hint.Lifecycle || hint.Kind != "issue.updated" {
-		return TaskIssueLifecycle{}, nil
+		return TaskIssueLifecycle{}, DispatchIssue{}, nil
 	}
 	raw, found, err := read(ctx, hint.Issue, hint.Event)
 	if err != nil || !found {
-		return TaskIssueLifecycle{}, err
+		return TaskIssueLifecycle{}, DispatchIssue{}, err
 	}
 	var event dispatchEvent
 	if err := json.Unmarshal(raw, &event); err != nil {
-		return TaskIssueLifecycle{}, fmt.Errorf("decode Dispatch lifecycle event %d: %w", hint.Event, err)
+		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("decode Dispatch lifecycle event %d: %w", hint.Event, err)
 	}
 	payload, err := taskLifecyclePayloadOf(event)
 	if err != nil {
-		return TaskIssueLifecycle{}, fmt.Errorf("decode the issue of Dispatch lifecycle event %d: %w", hint.Event, err)
+		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("decode the issue of Dispatch lifecycle event %d: %w", hint.Event, err)
 	}
 	if event.ID != hint.Event || event.Seq != hint.Revision || event.Type != hint.Kind ||
 		event.IssueKey != hint.Issue || payload.Key != hint.Issue {
-		return TaskIssueLifecycle{}, fmt.Errorf("Dispatch lifecycle event %d does not match the notification for %s at revision %d", hint.Event, hint.Issue, hint.Revision)
+		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch lifecycle event %d does not match the notification for %s at revision %d", hint.Event, hint.Issue, hint.Revision)
+	}
+	var unread []string
+	fact, err := decodeDispatchEvent(event, &unread)
+	if err != nil {
+		return TaskIssueLifecycle{}, DispatchIssue{}, err
+	}
+	issue, ok := fact.(DispatchIssue)
+	if !ok {
+		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch lifecycle event %d carries no issue fact", hint.Event)
 	}
 	if payload.LegionLabelChange == "removed" {
-		return TaskIssueLifecycle{RemovedLabel: true}, nil
+		return TaskIssueLifecycle{RemovedLabel: true}, issue, nil
 	}
 	if !statusChanged(event.Type, payload.Changed) {
-		return TaskIssueLifecycle{}, nil
+		return TaskIssueLifecycle{}, issue, nil
 	}
 	personOrController := personOf(dispatch.Actor(event.Actor)) != "" || payload.StatusRole == "controller"
 	return TaskIssueLifecycle{
 		Parked:  personOrController && taskIssueParked(payload.Status),
 		Resumed: personOrController && payload.Status == "todo",
-	}, nil
+	}, issue, nil
 }
 
 func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(string) bool) (IssueHint, bool, error) {

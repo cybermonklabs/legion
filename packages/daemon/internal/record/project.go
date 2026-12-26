@@ -334,22 +334,24 @@ type LineEntry struct {
 }
 
 type LineFacts struct {
-	Lifecycles          map[string]treelifecycle.Lifecycle
-	Gates               map[string]TreeGate
-	Owed                map[string]OwedStart
-	OwedRows            []OwedStart
-	Parents             map[string]Issue
-	Roots               map[string]Issue
-	Now                 time.Time
-	RankState           RankState
-	RankCurrent         bool
-	RankRanked          int
-	RankRefresh         bool
-	RankReason          string
-	RankFallback        bool
-	Held                map[string][]string
-	ChildWaits          map[string]ChildWait
-	Waits               map[string]StartedWait
+	Lifecycles   map[string]treelifecycle.Lifecycle
+	Gates        map[string]TreeGate
+	Owed         map[string]OwedStart
+	OwedRows     []OwedStart
+	Parents      map[string]Issue
+	Roots        map[string]Issue
+	Now          time.Time
+	RankState    RankState
+	RankCurrent  bool
+	RankRanked   int
+	RankRefresh  bool
+	RankReason   string
+	RankFallback bool
+	Held         map[string][]string
+	ChildWaits   map[string]ChildWait
+	Waits        map[string]StartedWait
+	// An empty entry supplies no reason to release a slot. An absent entry uses legacy issue links.
+	TaskIssueWaits      map[string][]string
 	DeclaredWaits       map[string]RunWait
 	DeclaredWaitReturns map[string]struct{}
 	Rule                SlotRule

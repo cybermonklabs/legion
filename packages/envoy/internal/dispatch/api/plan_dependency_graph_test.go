@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -271,6 +272,214 @@ func TestPlanDependencyTargetRemovalAndRegistration(t *testing.T) {
 			}
 			producer.assertSelected(t, removeID)
 		})
+	}
+}
+
+func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.T) {
+	for _, test := range []struct {
+		name              string
+		privateDependency bool
+		privateWaiter     bool
+	}{
+		{name: "public dependency"},
+		{name: "inaccessible dependency", privateDependency: true},
+		{name: "inaccessible waiting issue", privateWaiter: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const architect = "session-removal-current-architect"
+			const publicComment = "This edit leaves a public record."
+			listener := newRoleRouteListener(t)
+			broker := ciphertokentest.NewStubBroker(t)
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+				envoyURL: listener.server.URL, relay: true, testHooks: true, admins: []string{"alice"},
+				brokerTokens: stubBrokerTokens(t, broker), privacyStores: privacyTestStores(),
+			})
+			tour := &routeTour{handler: handler, database: database, served: served, brokerTokens: broker}
+			producer := newDependencyPlanIssue(t, tour, "target", "remaining")
+			waiter := newDependencyPlanIssue(t, tour, "one", "two")
+			taker, team := activeTaskTeam(t, tour)
+			privateProject := legionProjectOf(taker.issue.Key)
+			makeDependencyNoticeProjectPrivate(t, tour, privateProject)
+
+			ref := producer.need("target")
+			waitPlan := uuid.NewString()
+			wantStatus(t, "select two waits for the same original task", tour.serve(waiter.selection(t, waitPlan, 2,
+				graphTask("one", ref), graphTask("two", ref))), http.StatusOK)
+			setDefaultRepository(t, handler, legionProjectOf(waiter.issue.Key), "acme/source")
+			setIssueStatus(t, handler, waiter.issue.Key, "backlog")
+			before := decodeBody[issueWorkflowSnapshot](t, wantStatus(t, "read the public waiting issue’s plan task",
+				waiter.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+			if before.PlanCustody == nil || !before.PlanCustody.Ready {
+				t.Fatalf("missing open plan custody on the waiting issue: %+v", before.PlanCustody)
+			}
+			grant := decodeBody[taskTakeResult](t, wantStatus(t, "take the public waiting issue’s plan from the private project",
+				waiter.call(t, http.MethodPost, "/tasks/@plan/take", taker.daemon, outsideTaskTakeBody(taker.issue.Key,
+					team, before.PlanCustody.ReadinessRevision, "acme/source", "planner")), http.StatusOK))
+			if grant.Attempt == "" || grant.TeamRun != team {
+				t.Fatalf("the mounted take did not grant custody to the private team: %+v", grant)
+			}
+			wantStatus(t, "record the taking team’s replacement architect", taker.call(t, http.MethodPut,
+				"/role-holder-session-set", taker.daemon,
+				map[string]any{"holders": []map[string]string{{"role": "architect", "session": architect}}}), http.StatusOK)
+			role := legionRoleTokenOf(taker.issue.Key, "architect")
+			listener.claim(role, architect, true)
+			current := taker.worker(t, architect)
+			if test.privateDependency {
+				makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(producer.issue.Key))
+				wantStatus(t, "the taking architect cannot read the private dependency",
+					producer.call(t, http.MethodGet, "", current, nil), http.StatusNotFound)
+			}
+			if test.privateWaiter {
+				makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(waiter.issue.Key))
+				wantStatus(t, "the taking architect cannot read the now-private waiting issue",
+					waiter.call(t, http.MethodGet, "", current, nil), http.StatusNotFound)
+			}
+			wantStatus(t, "a public reader cannot open the private team issue",
+				taker.call(t, http.MethodGet, "", tourPerson("bob"), nil), http.StatusNotFound)
+			path := "/api/v1/issues/" + waiter.issue.Key + "/comments"
+			if !test.privateWaiter {
+				wantStatus(t, "post a known public comment", dispatchRequest(t, handler, http.MethodPost, path,
+					map[string]string{"body": publicComment}, "alice"), http.StatusCreated)
+			}
+
+			removeID := uuid.NewString()
+			for range 2 {
+				wantStatus(t, "remove the original dependency and repeat the selection", tour.serve(
+					producer.selection(t, removeID, 2, graphTask("remaining"))), http.StatusOK)
+			}
+			waiter.assertSelected(t, waitPlan)
+			var waiting int
+			for _, slot := range readDependencyWorkflow(t, waiter.taskWorkflowRig).Tasks {
+				if slot.ID == "one" || slot.ID == "two" {
+					waiting++
+					if slot.Ready || slot.Cancelled {
+						t.Errorf("the original dependent no longer waits: %+v", slot)
+					}
+				}
+			}
+			if waiting != 2 {
+				t.Errorf("found %d original waiting slots, want two", waiting)
+			}
+			if !test.privateWaiter {
+				public := wantStatus(t, "read the public comments as a nonmember", dispatchRequest(t, handler,
+					http.MethodGet, path, nil, "bob"), http.StatusOK)
+				if !strings.Contains(public.Body.String(), publicComment) {
+					t.Fatal("the public comment reader did not return the known visible comment")
+				}
+				activity := wantStatus(t, "read the public issue's activity as a nonmember", waiter.call(t, http.MethodGet,
+					"/events", tourPerson("bob"), nil), http.StatusOK)
+				for _, response := range []*httptest.ResponseRecorder{public, activity} {
+					body := strings.ToLower(response.Body.String())
+					if strings.Contains(body, strings.ToLower(taker.issue.Key)) || strings.Contains(body, strings.ToLower(role)) {
+						t.Errorf("public waiting issue disclosed the private taking architect %s", role)
+					}
+				}
+			}
+
+			private := decodeBody[page[model.Comment]](t, wantStatus(t, "read the taking team's issue as its proven architect",
+				taker.call(t, http.MethodGet, "/comments", current, nil), http.StatusOK))
+			notices := slices.DeleteFunc(private.Items, func(comment model.Comment) bool {
+				return comment.Author.ID != "task-dependencies"
+			})
+			if len(notices) != 1 {
+				t.Fatalf("the private team has %d removal notices for the repeated dependency, want one", len(notices))
+			}
+			notice := notices[0]
+			if strings.Contains(notice.Body, waiter.issue.Key) == test.privateWaiter {
+				t.Errorf("the notice should name the waiting issue only when visible to the taking project: %s", notice.Body)
+			}
+			if test.privateDependency {
+				if strings.Contains(notice.Body, producer.issue.Key) || strings.Contains(notice.Body, ref) {
+					t.Errorf("the private team’s notice disclosed its inaccessible dependency: %s", notice.Body)
+				}
+			} else if !strings.Contains(notice.Body, ref) {
+				t.Errorf("the private team’s notice did not identify its accessible dependency: %s", notice.Body)
+			}
+			if attempts := settledCommentDeliveries(t, database, notice.ID); len(attempts) != 1 ||
+				attempts[0].Target != "role:"+role || attempts[0].State != "sent" ||
+				attempts[0].SessionID == nil || *attempts[0].SessionID != architect {
+				t.Fatalf("delivery settled as %+v, want one notice sent to %s", attempts, architect)
+			}
+		})
+	}
+}
+
+func TestPlanDependencyRemovalUsesThePublicWaitersVisibility(t *testing.T) {
+	for _, example := range []struct {
+		name           string
+		makePrivate    bool
+		producerStatus int
+	}{
+		{name: "producer becomes private", makePrivate: true, producerStatus: http.StatusNotFound},
+		{name: "producer stays public", producerStatus: http.StatusOK},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			tour := newRouteTour(t)
+			producer := newDependencyPlanIssue(t, tour, "target", "remaining")
+			waiter := newDependencyPlanIssue(t, tour, "one", "two")
+			ref := producer.need("target")
+			waitPlan := uuid.NewString()
+			wantStatus(t, "select two waits while the producer is public", tour.serve(waiter.selection(t, waitPlan, 2,
+				graphTask("one", ref), graphTask("two", ref))), http.StatusOK)
+			reader := tourPerson("bob")
+			wantStatus(t, "verify the producer is initially visible to the reader",
+				producer.call(t, http.MethodGet, "", reader, nil), http.StatusOK)
+			if example.makePrivate {
+				makeDependencyNoticeProjectPrivate(t, tour, legionProjectOf(producer.issue.Key))
+			}
+			wantStatus(t, "check whether the reader can still open the producer",
+				producer.call(t, http.MethodGet, "", reader, nil), example.producerStatus)
+
+			before := readDependencyWorkflow(t, waiter.taskWorkflowRig)
+			if before.PlanCustody != nil && before.PlanCustody.Attempt != "" {
+				t.Fatalf("the public waiter already has plan custody: %+v", before.PlanCustody)
+			}
+			removeID := uuid.NewString()
+			for range 2 {
+				wantStatus(t, "remove the dependency and replay the selection",
+					tour.serve(producer.selection(t, removeID, 2, graphTask("remaining"))), http.StatusOK)
+			}
+			waiter.assertSelected(t, waitPlan)
+			comments := decodeBody[page[model.Comment]](t, wantStatus(t, "read the waiting issue as the public reader",
+				waiter.call(t, http.MethodGet, "/comments", reader, nil), http.StatusOK))
+			notices := slices.DeleteFunc(comments.Items, func(comment model.Comment) bool {
+				return comment.Author.ID != "task-dependencies"
+			})
+			if len(notices) != 1 {
+				t.Fatalf("got %d removal notices for the same dependency after replay, want one", len(notices))
+			}
+			notice := notices[0]
+			if role := "role:" + legionRoleTokenOf(waiter.issue.Key, "architect"); len(notice.Mentions) != 1 || notice.Mentions[0].Target != role {
+				t.Fatalf("got mentions %+v, want the waiting issue's own architect %s", notice.Mentions, role)
+			}
+			if example.makePrivate {
+				if strings.Contains(strings.ToLower(notice.Body), strings.ToLower(producer.issue.Key)) {
+					t.Errorf("public removal notice disclosed the now-private producer %s", producer.issue.Key)
+				}
+			} else if !strings.Contains(notice.Body, ref) {
+				t.Errorf("public removal notice omitted the still-public dependency %s: %s", ref, notice.Body)
+			}
+		})
+	}
+}
+
+func makeDependencyNoticeProjectPrivate(t *testing.T, tour *routeTour, project string) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := tour.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	if _, _, err := access.SetOwner(ctx, tx, tour.served.deps.Events, project, actor.ID, actor); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := access.SetVisibility(ctx, tx, tour.served.deps.Events, project, model.ProjectPrivate, actor); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 

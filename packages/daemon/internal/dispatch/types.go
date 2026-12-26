@@ -780,6 +780,11 @@ func NoRoute(err error) bool {
 		strings.HasPrefix(refusal.Message, noRouteMessagePrefix)
 }
 
+func NoRouteAtV2(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteCodeV2
+}
+
 const (
 	noRouteCodeV1        = "NOT_FOUND"
 	noRouteCodeV2        = "NO_ROUTE"

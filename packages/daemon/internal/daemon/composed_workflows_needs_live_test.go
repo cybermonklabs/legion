@@ -86,12 +86,10 @@ func composedNeeds(t *testing.T) {
 	f.dependencyRemoval()
 	f.home.boot()
 	f.other.boot()
-	for _, item := range []struct {
-		rig   *personHandoverRig
-		issue scratchIssue
-	}{{f.home, parent}, {f.home, child}, {f.home, sibling}, {f.other, foreign}} {
-		f.admitWithApprovedSpec(item.rig, item.issue)
-	}
+	f.admitWithApprovedSpec(f.home, parent)
+	f.admitPlannedChild(f.home, child)
+	f.admitPlannedChild(f.home, sibling)
+	f.admitWithApprovedSpec(f.other, foreign)
 	a := f.worker(f.home, parent.Key, claim.RoleImplementer)
 	c := f.worker(f.home, parent.Key, claim.RoleTester)
 	e := f.worker(f.home, child.Key, claim.RoleTester)
@@ -218,9 +216,11 @@ func composedChildWaitDefaults(t *testing.T, verified bool) {
 		doc := f.document(child.Key, "original")
 		f.ownerPlan("original-child-plan", child.Key, doc, 1, composedOutsideTask("original"))
 	}
+	defaultNoInput := f.prepareChildNoInput("default", false, nil)
+	ownerNoInput := f.prepareChildNoInput("owner", true, listener)
 	f.home.boot()
 	f.admitWithApprovedSpec(f.home, parent)
-	f.admitWithApprovedSpec(f.home, child)
+	f.admitPlannedChild(f.home, child)
 	first := f.worker(f.home, parent.Key, claim.RoleImplementer)
 	original := f.worker(f.home, child.Key, claim.RoleImplementer)
 	view := f.workflow("before-later-plan", parent.Key)
@@ -232,7 +232,7 @@ func composedChildWaitDefaults(t *testing.T, verified bool) {
 	markdown := strings.Join([]string{
 		":::plan_task{#preceding}", "Preceding work.", ":::",
 		`:::plan_task{#delegated issue="dispatch://` + child.Key + `"}`, "Use the original child.", ":::",
-		`:::plan_task{#waiting needs="delegated"}`, "Wait for the child result.", ":::",
+		`:::plan_task{#waiting needs="` + composedOutsideRef(parent.Key, "delegated") + `"}`, "Wait for the child result.", ":::",
 		":::plan_task{#independent}", "New independent work.", ":::", "",
 	}, "\n")
 	manager := f.planTeam(f.home, parent.Key)
@@ -259,8 +259,8 @@ func composedChildWaitDefaults(t *testing.T, verified bool) {
 	if f.home.issue(child.Key).Status == "done" {
 		t.Fatal("the child's work report alone counted as verified close")
 	}
-	f.childNoInput("default", false, nil)
-	f.childNoInput("owner", true, listener)
+	f.childNoInput(defaultNoInput, nil)
+	f.childNoInput(ownerNoInput, listener)
 	if current := f.workflow("child-awaits-verified-close", parent.Key).slot(t, "waiting"); current.Ready || current.Attempt != "" {
 		t.Fatal("default consumer started before observed verified child close")
 	}
@@ -270,7 +270,7 @@ func composedChildWaitDefaults(t *testing.T, verified bool) {
 		if slot := f.workflow("after-protected-merge-before-close", parent.Key).slot(t, "waiting"); slot.Ready || slot.Attempt != "" {
 			t.Fatal("the protected merge alone released the verified child dependency")
 		}
-		evidence := f.verifyClose(f.planTeam(f.home, child.Key))
+		evidence := f.verifyClose(composedTeam{rig: f.home, issue: child.Key})
 		waitingWorker := f.worker(f.home, parent.Key, claim.RoleTester)
 		resumed := f.workflow("default-consumer-after-verified-close", parent.Key)
 		f.assertStart(waitingWorker, parent.Key, resumed.slot(t, "waiting"))
@@ -287,7 +287,14 @@ func composedChildWaitDefaults(t *testing.T, verified bool) {
 	t.Log("UNKNOWN: verified child close and aggregate close require the Dispatch verified-close writer")
 }
 
-func (f *composedOutside) childNoInput(source string, explicit bool, listener *statesListener) {
+type composedChildNoInput struct {
+	source string
+	parent scratchIssue
+	child  scratchIssue
+	pull   composedPull
+}
+
+func (f *composedOutside) prepareChildNoInput(source string, explicit bool, listener *statesListener) composedChildNoInput {
 	f.t.Helper()
 	p := f.issue(f.home, source+" parent without a child input", "backlog", "")
 	q := f.issue(f.home, source+" unbound child still open", "backlog", p.Key)
@@ -303,6 +310,12 @@ func (f *composedOutside) childNoInput(source string, explicit bool, listener *s
 		}
 	}
 	f.selectAs(source+"-no-input", composedTeam{rig: f.home}, p.Key, uuid.NewString(), composedPlanBody(source, artifact, 1, tasks...), http.StatusOK)
+	return composedChildNoInput{source: source, parent: p, child: q, pull: pull}
+}
+
+func (f *composedOutside) childNoInput(fixture composedChildNoInput, listener *statesListener) {
+	f.t.Helper()
+	source, p, q, pull := fixture.source, fixture.parent, fixture.child, fixture.pull
 	f.admitWithApprovedSpec(f.home, p)
 	w := f.worker(f.home, p.Key, claim.RoleImplementer)
 	f.assertStart(w, p.Key, f.workflow(source+"-no-input-start", p.Key).slot(f.t, "independent"))

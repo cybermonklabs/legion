@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -120,7 +121,7 @@ func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r 
 			Launches: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1}}}
 	case "POST " + issuePath + "/tasks/build/release/open":
 		var open dispatch.TaskReleaseOpen
-		wantEnded := []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1}}
+		wantEnded := []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1, BindingID: f.launch.BindingID}}
 		id := f.closeID.Load()
 		if err := json.NewDecoder(r.Body).Decode(&open); err != nil || id == nil || open.TeamRun != f.launch.TeamRun ||
 			open.ReleaseID != *id || !slices.Equal(open.Ended, wantEnded) {
@@ -393,5 +394,17 @@ func TestBootResumesOnlyTheCloseOwnedByARecordedProjectRelease(t *testing.T) {
 				t.Fatalf("the recorded project operation opened custody = %t, want %t", f.opened.Load(), tc.own)
 			}
 		})
+	}
+}
+
+func TestProjectTaskOpenRefusesConfirmedLaunchWithoutLocalProof(t *testing.T) {
+	t.Parallel()
+	f := newProjectReleaseCustodyFixture(t, false, false)
+	w := &workflowRuntime{bootStore: f.store, outbox: &outbox{supervisor: f.rig.sup}}
+	closed := dispatch.TaskRelease{Task: "build", ReleaseID: custodyTestRelease, ClosedAt: &f.closeAt,
+		Launches: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 2}}}
+	err := w.openTaskGrant(t.Context(), f.client, custodyTestIssue, f.launch.TeamRun, closed)
+	if !errors.Is(err, store.ErrTaskCustodyChanged) || f.opened.Load() {
+		t.Fatalf("release without a durable local row returned %v and opened = %t", err, f.opened.Load())
 	}
 }

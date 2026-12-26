@@ -306,7 +306,10 @@ func (w *TaskWorkflow) FilterTaskTeamIdentity(visible func(string) bool) {
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
 		if attempt.TeamProject != "" && attempt.TeamProject != w.Project && !visible(attempt.TeamProject) {
-			attempt.TeamProject, attempt.TeamIssue = "", ""
+			attempt.TeamProject, attempt.TeamIssue, attempt.TeamRun = "", "", ""
+			if slot := w.Slot(attempt.TaskKey); slot != nil && slot.Attempt == attempt.ID {
+				slot.TeamRun = ""
+			}
 		}
 	}
 }

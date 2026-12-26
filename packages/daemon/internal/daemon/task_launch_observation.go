@@ -23,23 +23,33 @@ func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervis
 		w.log.Warn("read task custody for the claim's observation", "claim", c.Token, "error", err)
 		return true
 	}
-	if exact && (state == supervise.StateFailed || state == supervise.StateReady || state == supervise.StateSuspended || state == supervise.StateIdle) {
-		go func() {
-			launches, err := w.bootStore.TaskClaimLaunches(ctx, c.Token)
-			if err != nil {
-				w.log.Warn("read original task launches for an observation", "claim", c.Token, "error", err)
-				return
+	if state == supervise.StateFailed || state == supervise.StateReady || state == supervise.StateSuspended || state == supervise.StateIdle {
+		if exact {
+			go w.wakeTaskClaimSlot(ctx, c)
+		} else if w.taskIssues != nil {
+			// A slot may still run a retained claim while its team takes an outside task.
+			for _, source := range w.taskIssues.outsideOfTeam(c.Issue) {
+				go w.wakeTaskObservation(ctx, source)
 			}
-			seen := make(map[string]bool)
-			for _, launch := range launches {
-				if !seen[launch.Issue] {
-					seen[launch.Issue] = true
-					w.wakeTaskObservation(ctx, launch.Issue)
-				}
-			}
-		}()
+		}
 	}
 	return exact
+}
+
+func (w *workflowRuntime) wakeTaskClaimSlot(ctx context.Context, c supervise.Claim) {
+	launches, err := w.bootStore.TaskClaimLaunches(ctx, c.Token)
+	if err != nil {
+		w.log.Warn("read original task launches for an observation", "claim", c.Token, "error", err)
+		return
+	}
+	seen := map[string]bool{c.Issue: true}
+	w.wakeTaskObservation(ctx, c.Issue)
+	for _, launch := range launches {
+		if !seen[launch.Issue] {
+			seen[launch.Issue] = true
+			w.wakeTaskObservation(ctx, launch.Issue)
+		}
+	}
 }
 
 func (w *workflowRuntime) wakeTaskObservation(ctx context.Context, issue string) {

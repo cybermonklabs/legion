@@ -65,7 +65,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	r.forget(spec.Claim)
+	taskPod := spec.TaskPodUID != ""
+	if !taskPod {
+		r.forget(spec.Claim)
+	}
 	release, err := r.lockPod(ctx, l.name)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)
@@ -107,6 +110,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if failed != nil && r.takeLostCreate(l.name) {
 			lostCreateDue = true
 		}
+		if taskPod && errors.Is(failed, runtime.ErrAwaitingPodRound) {
+			failed = fmt.Errorf("%w: %v", runtime.ErrTaskPodHeld, failed)
+		}
 		failed = appauth.LaunchFailure(tellDue(failed))
 	}()
 	fail := func(step string, err error) (runtime.Locator, error) {
@@ -114,16 +120,27 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	// A new issue of a repository the virtual block keeps warm pods of takes a ready one, which
 	// this launch then holds the turn of, rather than making its own (adoptGuest).
-	guestRelease, err := r.adoptGuest(bounded, &l)
-	if err != nil {
-		return fail("adopt a warm pod", err)
-	}
-	if guestRelease != nil {
-		defer guestRelease()
-	}
-	s, err := r.ensureSandbox(bounded, l)
-	if err != nil {
-		return fail("ensure its sandbox", err)
+	var s *sandbox
+	if taskPod {
+		s, err = r.storedSandbox(l.name)
+		if err != nil {
+			return fail("read the executing team's sandbox", err)
+		}
+		if s == nil {
+			return fail("read the executing team's sandbox", runtime.ErrTaskPodHeld)
+		}
+	} else {
+		guestRelease, err := r.adoptGuest(bounded, &l)
+		if err != nil {
+			return fail("adopt a warm pod", err)
+		}
+		if guestRelease != nil {
+			defer guestRelease()
+		}
+		s, err = r.ensureSandbox(bounded, l)
+		if err != nil {
+			return fail("ensure its sandbox", err)
+		}
 	}
 	if l.virtual != nil && keptVolume(l.kind, l.microVM, false) && ownsKeptVolume(s) {
 		l.virtual = nil
@@ -139,6 +156,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		lostCreate = s.UID
 	}
 	pod := r.storedPod(s.Name)
+	if taskPod && (pod == nil || string(pod.UID) != spec.TaskPodUID || !r.livePod(s, pod) || beforeLaunchers(pod)) {
+		return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
+	}
 	liveness := r.podLiveness(pod, s.UID, s.mode() == modeSuspended, ownsKeptVolume(s))
 	live := liveness.live
 	if live && liveness.stuck {
@@ -148,8 +168,18 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		live = false
 	}
 	if live && spec.TaskScope {
-		if repo, named := fetchRepository(pod); named && !r.renames.Same(repo.String(), l.spec.Repository.String()) {
-			return fail("locate the outside task workspace", fmt.Errorf("the executing team's pod holds %s, and the task needs %s", repo, l.spec.Repository))
+		repo, named := fetchRepository(pod)
+		if taskPod && !named {
+			return fail("read the executing team's repository", runtime.ErrTaskPodHeld)
+		}
+		if named && !r.renames.Same(repo.String(), l.spec.Repository.String()) {
+			if !taskPod || spec.TaskRepositoryCredential == nil {
+				return fail("locate the outside task workspace", fmt.Errorf("the executing team's pod holds %s, and the task needs %s", repo, l.spec.Repository))
+			}
+			l.virtual = nil
+			if err := l.kind.prepare(&l); err != nil {
+				return fail("locate the outside task workspace", err)
+			}
 		}
 	}
 	// The live pod of a warm pod its issue adopted is kept and given the issue's secrets over its
@@ -158,7 +188,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// whose init failed is, by an issue pod of the launch's own shape in the same Sandbox, which the
 	// issue keeps; a launch whose own bound or caller ended is failed instead.
 	guest := live && poolGuestSpec(pod.Spec)
-	if guest {
+	if guest && !taskPod {
 		if err := r.completeAdoption(bounded, &l, s, pod); err != nil {
 			if bounded.Err() != nil {
 				return fail("complete its warm pod's adoption", err)
@@ -203,7 +233,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		shape.virtual = liveVirtual
 	}
 	drifted := len(r.shapeDrift(s, shape)) > 0
-	moved := live && slices.ContainsFunc(l.roles, func(role claim.Role) bool { return len(r.movedInPod(pod, role)) > 0 })
+	judgedRoles := l.roles
+	if taskPod {
+		judgedRoles = []claim.Role{launcherOf(l.slot())}
+	}
+	moved := live && slices.ContainsFunc(judgedRoles, func(role claim.Role) bool { return len(r.movedInPod(pod, role)) > 0 })
 	var forced string
 	switch {
 	case !live:
@@ -250,7 +284,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	kind := launchReplacement
-	if !replace && covered && r.roundPodEnds != nil {
+	if !taskPod && !replace && covered && r.roundPodEnds != nil {
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
@@ -266,6 +300,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	if !replace {
 		if lacks.Any() {
+			if taskPod {
+				return fail("keep the selected role slot", runtime.ErrTaskPodHeld)
+			}
 			namesApp, err := r.namesApp(bounded, spec.Issue, spec.Role)
 			if err != nil {
 				return runtime.Locator{}, fmt.Errorf("launch %s: read the App of its role: %w", spec.Claim, err)
@@ -331,6 +368,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		l.spec.Plugins = r.plugins
 	}
 	if replace {
+		if taskPod {
+			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
+		}
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
@@ -443,6 +483,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 	}
 	loc := r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation)
+	if taskPod {
+		loc.Sandbox.TaskRepository = spec.Repository.String()
+	}
 	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, r.startBound(s), ownsKeptVolume(s))
 	if err != nil {
 		return fail("wait for its role launcher", err)
@@ -450,6 +493,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
 	defer cancel()
 	if ended {
+		if taskPod {
+			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
+		}
 		r.join(loc)
 		return loc, nil
 	}
@@ -458,7 +504,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			"sandbox %s's pod %s: its launcher has not said in its hello that it can look a session up by its id, so it was sent nothing: %w",
 			loc.Sandbox.Name, loc.Sandbox.PodUID, runtime.ErrSessionLookupUnavailable))
 	}
-	if state, connected := r.launchers.state(spec.Claim, string(pod.UID)); connected && state.Child != nil && state.Child.Generation < spec.Generation {
+	if state, connected := r.launchers.state(spec.Claim, string(pod.UID)); taskPod {
+		if !connected || state.Child != nil {
+			return fail("keep the selected role slot", runtime.ErrTaskPodHeld)
+		}
+	} else if connected && state.Child != nil && state.Child.Generation < spec.Generation {
 		stale := state.Child.Generation
 		if err := r.launchers.stop(starting, spec.Claim, string(pod.UID), r.stopFrame(stale)); err != nil {
 			return fail(fmt.Sprintf("stop its earlier generation %d", stale), err)
@@ -487,8 +537,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return fail("serve the shared public leak check", err)
 	}
 	var owners []string
-	if !replace {
-		credential, held, release, err := r.writeLaunchCredential(starting, pod, l, session.credentialWait, deadline)
+	if !replace || l.spec.TaskRepositoryCredential != nil {
+		credential, held, release, err := r.writeLaunchCredential(starting, pod, &l, session.credentialWait, deadline)
 		defer release()
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, err))
@@ -519,7 +569,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		specWithReach := l.spec
 		reach := "Your slot has no GitHub credentials."
-		if len(owners) > 0 {
+		if l.spec.TaskRepositoryCredential != nil {
+			reach = "Your slot has GitHub credentials for " + l.spec.Repository.String() + "."
+		} else if len(owners) > 0 {
 			reach = "Your slot has GitHub credentials for these owners: " + strings.Join(owners, ", ") +
 				". Each token reaches every repository in its GitHub App installation."
 		}
@@ -535,6 +587,17 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	if err := r.launchers.recordKeptPod(starting, session); err != nil {
 		return fail("record its pod with its kept volume", err)
+	}
+	if taskPod {
+		if current := r.storedPod(s.Name); current == nil || string(current.UID) != spec.TaskPodUID || !r.livePod(s, current) {
+			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
+		}
+		if spec.PrepareTaskPodStart != nil {
+			if err := spec.PrepareTaskPodStart(starting, loc); err != nil {
+				return fail("confirm the task in its selected role slot", errors.Join(runtime.ErrTaskPreparation, err))
+			}
+		}
+		r.forget(spec.Claim)
 	}
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
 		return fail("start through its authenticated launcher", errors.Join(err, r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)))

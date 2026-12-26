@@ -4,6 +4,9 @@
     "attempt": {
       "type": "string"
     },
+    "binding_id": {
+      "type": "string"
+    },
     "number": {
       "format": "int64",
       "minimum": 1,

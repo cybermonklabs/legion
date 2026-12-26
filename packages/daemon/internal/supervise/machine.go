@@ -1120,6 +1120,13 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 	if m.claim.Locator != nil || m.claim.State != StateLaunchUncertain && m.claim.State != StateFailed || m.claim.Generation != generation || m.claim.Token != loc.Claim {
 		return errors.New("the claim moved before its task process could be adopted")
 	}
+	if loc.Sandbox != nil && loc.Sandbox.TaskRepository != "" {
+		repo, err := ghrepo.Parse("the bound task repository", loc.Sandbox.TaskRepository)
+		if err != nil {
+			return err
+		}
+		m.claim.WorkingRepository = &repo
+	}
 	m.claim.Locator, m.claim.State = &loc, StateLaunching
 	m.armBoot()
 	return m.persist(ctx)
@@ -1127,7 +1134,7 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 
 type taskProcessPreparation struct{}
 
-var errTaskPreparation = errors.New("the task process was held before starting")
+var errTaskPreparation = runtime.ErrTaskPreparation
 
 func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 	prepare, _ := ctx.Value(taskProcessPreparation{}).(func(context.Context, uint64, string) error)
@@ -1154,6 +1161,9 @@ func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Con
 	}
 	starting, started := m.startable(ctx)
 	defer started()
+	if loc := m.claim.Locator; loc != nil && loc.Sandbox != nil && loc.Sandbox.TaskRepository != "" {
+		m.forgetSession("the shared slot ended its outside task process")
+	}
 	charged := m.claim.Budgets.LaunchFailures != 0
 	m.awaitRecord(m.letGo(ctx, noEnd))
 	boot, err := m.writeTry(starting, launchTry{charged: charged})
@@ -1179,7 +1189,7 @@ func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Con
 		return err
 	}
 	var missing runtime.MissingCheckout
-	if errors.Is(err, errTaskPreparation) || errors.As(err, &missing) {
+	if errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
 		m.claim.State = StateQueued
 		return errors.Join(err, m.persist(starting))
 	}
@@ -2832,6 +2842,12 @@ func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, res
 	if err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
 	}
+	if spec.TaskScope && (m.claim.Session != "" || m.claim.SessionFile != "") {
+		m.forgetSession("the outside task requires a new session in its own workspace")
+		if err := m.persist(ctx); err != nil {
+			return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
+		}
+	}
 	if m.claim.SessionFile == "" && m.claim.Session == "" {
 		loc, err := m.spawn(ctx, spec)
 		return loc, wayNone, spec.Repository, err
@@ -3004,6 +3020,9 @@ func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLos
 }
 
 func (m *Machine) workingRepository(ctx context.Context, loc runtime.Locator, launched ghrepo.Repository) *ghrepo.Repository {
+	if loc.Sandbox != nil && loc.Sandbox.TaskRepository != "" {
+		return &launched
+	}
 	named, err := m.deps.Runtime.PodRepository(ctx, runtime.Known{Claim: m.claim.Token, Locator: &loc})
 	if err == nil && named == "" {
 		return &launched

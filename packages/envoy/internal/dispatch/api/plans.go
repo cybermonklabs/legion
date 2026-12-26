@@ -237,8 +237,11 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		if holder.TeamIssue != "" && holder.TeamIssue != key {
 			owners = append(owners, store.IssueOwner(holder.TeamIssue))
 		}
-		for issue := range waiting {
+		for issue, waiter := range waiting {
 			owners = append(owners, store.IssueOwner(issue))
+			if waiter.noticeIssue != issue {
+				owners = append(owners, store.IssueOwner(waiter.noticeIssue))
+			}
 		}
 		err = store.LockOwnersAndRead(ctx, tx, owners,
 			`select project_key from issues where key = $1`, []any{key}, &project)
@@ -292,6 +295,14 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		if previous != nil && previous.Source == workflowstore.PlanSourceOwner &&
 			input.Source != nil && *input.Source == workflowstore.PlanSourceDefault &&
 			input.Generation != nil && previous.Generation >= *input.Generation {
+			tasks := make([]*workflowstore.PlanTask, len(previous.Tasks))
+			for i := range previous.Tasks {
+				tasks[i] = &previous.Tasks[i]
+			}
+			if _, err := redactVisiblePlanReferences(ctx, tx, tasks); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 			WriteJSON(w, http.StatusOK, planRecord(*previous))
 			return
 		}
@@ -403,15 +414,15 @@ type planCancellationWrite struct {
 }
 
 func (s *server) answerPlanCancellationReplay(w http.ResponseWriter, r *http.Request, q store.Queryer, sent *planCancellationWrite, release func()) bool {
-	const query = `
-		select saved->'body' = $4::jsonb, saved->'record',
-		       coalesce(saved->'event_ids', jsonb_build_array(saved->'event_id'))
-		from workflow_nodes, lateral jsonb_extract_path(plan_cancellation_answers, $3::bigint::text) saved
-		where kind = 'plan' and id = $2 and attributes->>'issue' = $1 and saved is not null`
 	var same bool
 	var record model.PlanRecord
 	var eventIDs []int64
-	err := q.QueryRow(r.Context(), query, sent.issue, sent.id, sent.version, sent.body).Scan(&same, &record, &eventIDs)
+	err := q.QueryRow(r.Context(), `
+		select saved->'body' = $4::jsonb, saved->'record',
+		       coalesce(saved->'event_ids', jsonb_build_array(saved->'event_id'))
+		from workflow_nodes, lateral jsonb_extract_path(plan_cancellation_answers, $3::bigint::text) saved
+		where kind = 'plan' and id = $2 and attributes->>'issue' = $1 and saved is not null`, sent.issue, sent.id, sent.version, sent.body).
+		Scan(&same, &record, &eventIDs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}
@@ -816,6 +827,17 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 	if err != nil {
 		return finishedIssuesRead{}, err
 	}
+	var tasks []*workflowstore.PlanTask
+	for _, issue := range finished.Issues {
+		if issue.Plan != nil {
+			for i := range issue.Plan.Tasks {
+				tasks = append(tasks, &issue.Plan.Tasks[i])
+			}
+		}
+	}
+	if _, err := redactVisiblePlanReferences(ctx, q, tasks); err != nil {
+		return finishedIssuesRead{}, err
+	}
 	read := finishedIssuesRead{
 		Issues:        make([]model.FinishedIssue, len(finished.Issues)),
 		Total:         finished.Total,
@@ -847,6 +869,33 @@ func projectFinishedIssues(ctx context.Context, q store.Queryer, project string,
 		read.Issues[index] = listed
 	}
 	return read, nil
+}
+
+func redactVisiblePlanReferences(ctx context.Context, q store.Queryer, tasks []*workflowstore.PlanTask) (bool, error) {
+	var issues []string
+	for _, task := range tasks {
+		issues = task.AppendReferenceIssues(issues)
+	}
+	if len(issues) == 0 {
+		return false, nil
+	}
+	seen, err := seenIssueKeys(ctx, q, issues)
+	if err != nil {
+		return false, err
+	}
+	if len(seen) == len(issues) {
+		return false, nil
+	}
+	visible := make(map[string]bool, len(seen))
+	for _, issue := range seen {
+		visible[issue] = true
+	}
+	sees := func(issue string) bool { return visible[issue] }
+	changed := false
+	for _, task := range tasks {
+		changed = task.FilterReferenceIssues(sees) || changed
+	}
+	return changed, nil
 }
 
 const projectPlansLimitMax = 100

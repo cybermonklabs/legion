@@ -2380,3 +2380,77 @@ func TestAnInflightMintCannotRestoreAReplacedInstallation(t *testing.T) {
 		t.Fatal("the mint did not finish after the original exchange was released")
 	}
 }
+
+func TestRepositoryTokenUsesTheExistingGitHubExchange(t *testing.T) {
+	t.Parallel()
+	_, privatePEM := testAppKey(t)
+	now := time.Now()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/app/installations/77":
+			fmt.Fprint(w, installationGranting("77", grantedEverythingAsked))
+		case "/app/installations/77/access_tokens":
+			var body struct {
+				Repositories []string          `json:"repositories"`
+				Permissions  map[string]string `json:"permissions"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode mint: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			switch {
+			case len(body.Repositories) == 0:
+				fmt.Fprint(w, mintedFor("ordinary-token", now.Add(time.Hour), body.Permissions, "source", "other"))
+			case slices.Equal(body.Repositories, []string{"source"}):
+				fmt.Fprint(w, mintedFor("source-token", now.Add(time.Hour), body.Permissions, "source"))
+			case slices.Equal(body.Repositories, []string{"other"}):
+				fmt.Fprint(w, mintedFor("wide-answer", now.Add(time.Hour), body.Permissions, "source", "other"))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		case "/app":
+			fmt.Fprint(w, `{"slug":"legion-implementer"}`)
+		case "/users/legion-implementer[bot]":
+			fmt.Fprint(w, `{"id":100000001}`)
+		case "/repos/acme/source", "/repos/acme/other":
+			if r.Header.Get("Authorization") != "token source-token" || r.URL.Path != "/repos/acme/source" {
+				w.WriteHeader(http.StatusNotFound)
+			}
+		default:
+			t.Errorf("unexpected GitHub route %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	manager := New(config.GitHubApps{Implement: config.GitHubApp{
+		AppID: "12345", PrivateKey: privatePEM, Installations: map[string]string{"acme": "77"},
+	}}, Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
+	defer manager.Close()
+	if old, err := manager.Token(t.Context(), Implement, "acme"); err != nil || old.Token != "ordinary-token" {
+		t.Fatalf("ordinary lease was not populated before the narrowed mint: %v", err)
+	}
+	role := RepositoryLeaseRole{App: Implement, Profile: "implementer"}
+	source, err := manager.RepositoryToken(t.Context(), role, ghrepo.MustParse("acme/source"))
+	if err != nil || source.Token == "" {
+		t.Fatalf("source lease: %v", err)
+	}
+	for path, want := range map[string]int{"/repos/acme/source": http.StatusOK, "/repos/acme/other": http.StatusNotFound} {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokenHeaders(request, source.Token)
+		answer, err := server.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer.Body.Close()
+		if answer.StatusCode != want {
+			t.Errorf("the source worker's token gets %d for %s, want %d", answer.StatusCode, path, want)
+		}
+	}
+	if other, err := manager.RepositoryToken(t.Context(), role, ghrepo.MustParse("acme/other")); err == nil || other.Token != "" {
+		t.Fatal("a mint that answered with two repositories released a worker token")
+	}
+}

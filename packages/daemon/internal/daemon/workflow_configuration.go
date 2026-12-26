@@ -38,6 +38,7 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 		return err
 	}
 	queue.prepare = w.prepareTaskWorkflow
+	queue.lifecycleHandlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
 	queue.retained = func(ctx context.Context, project string) ([]string, error) {
 		importing, err := w.bootStore.PendingTaskWorkflowImports(ctx, project)
 		if err != nil {
@@ -61,6 +62,7 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	queue.ready = w.taskReady
 	w.taskIssues = queue
 	w.admission.UseTaskReader(w.readAdmittedTask)
+	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
 	return nil
 }
 

@@ -116,6 +116,8 @@ type Conn struct {
 	log            *slog.Logger
 	events         *eventQueue
 
+	recordTaskScopeEnd func(context.Context, claim.Token, uint64, int) error
+
 	mu                sync.Mutex
 	pending           map[string]pendingRequest
 	acked             *ackedPrompt
@@ -209,6 +211,31 @@ func (c *Conn) TaskScopeEnded(ctx context.Context) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.taskScopeEnded
+}
+
+func (c *Conn) recordScopeEnd() {
+	peer, ok := any(c).(runtime.TaskScopeConn)
+	if !ok || c.recordTaskScopeEnd == nil {
+		_ = c.nc.Close()
+		return
+	}
+	pid, generation, err := peer.TaskScopePeer()
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), c.rpcTimeout)
+		defer cancel()
+		err = c.recordTaskScopeEnd(ctx, c.claim, generation, pid)
+	}
+	if err != nil {
+		c.log.Warn("worker-stream: could not record the task process scope ending", "claim", c.claim, "error", err)
+		_ = c.nc.Close()
+		return
+	}
+	c.mu.Lock()
+	c.taskScopeEnded = true
+	c.mu.Unlock()
+	if err := c.writer.WriteLine([]byte(shimwire.TaskScopeRecordedJSON)); err != nil {
+		_ = c.nc.Close()
+	}
 }
 
 func (c *Conn) Sequence() uint64 { return c.seq }
@@ -618,9 +645,7 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 		switch frame.Type {
 		case shimwire.TaskScopeEndedFrame:
 			if string(frame.JSON) == shimwire.TaskScopeEndedJSON {
-				c.mu.Lock()
-				c.taskScopeEnded = true
-				c.mu.Unlock()
+				c.recordScopeEnd()
 			}
 		case "extension_error":
 			var event struct {

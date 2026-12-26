@@ -18,7 +18,7 @@ func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) 
 			kept = append(kept, key)
 		}
 	}
-	for _, key := range UnfinishedStarted(rows, issue.Key) {
+	for _, key := range startedIssueLinks(rows, issue.Key, facts) {
 		keep(key)
 	}
 	for _, child := range facts.ChildWaits[issue.Key].Open {

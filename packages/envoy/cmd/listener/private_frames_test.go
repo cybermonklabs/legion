@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -367,4 +368,71 @@ func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {
 	if got := other.privateWithholds(service, message); got.action != framePass {
 		t.Errorf("service registration from another replica: action %v, want pass", got.action)
 	}
+}
+
+func TestRelayProjectsPlanReferencesAgainstCurrentPrivacy(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const subject = "notifications.dispatch.issue.INFRA.INFRA-1.plan.recorded"
+	const hiddenIssue = "PRIV-42"
+	const hiddenRef = "dispatch://PRIV-42/artifact/plan-md#b-produce@v3"
+	const publicRef = "dispatch://OPEN-7"
+	const localNeed = "local-work"
+	public := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	approved := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, subject), http.StatusOK, "subscribe without the producer project")
+	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "INFRA", "PRIV"), privOwner, subject), http.StatusOK, "subscribe with the producer project")
+	event := issueEvent("INFRA", "plan.recorded", map[string]any{
+		"issue": "INFRA-1", "source": "owner", "tasks": []map[string]any{
+			{"id": "dependent", "needs": []string{localNeed, hiddenRef, publicRef},
+				"qualified_needs": []map[string]string{
+					{"reference": hiddenRef, "issue": hiddenIssue, "task_key": "plan-md#produce@v3"},
+					{"reference": publicRef, "issue": "OPEN-7"},
+				},
+				"dependency_inputs": []map[string]string{
+					{"issue": hiddenIssue, "task_key": "plan-md#produce@v3", "evidence": "private-proof"},
+					{"issue": "OPEN-7", "evidence": "public-proof"},
+				},
+			},
+			{"id": "delegated", "child_issue": hiddenIssue},
+		},
+	})
+	publish := func(key string) {
+		t.Helper()
+		if _, err := rig.harness.client.JS().Publish(subject, routed(t, event, subject, key)); err != nil {
+			t.Fatalf("publish a stored plan: %v", err)
+		}
+	}
+	check := func(standIn *sessionStandIn, delivery string, visible bool) {
+		t.Helper()
+		frame := receiveFrames(t, standIn, 1)[0]
+		if frame.item.DedupeKey != delivery {
+			t.Fatalf("read delivery %q, want %q", frame.item.DedupeKey, delivery)
+		}
+		for _, text := range []string{"dependent", "delegated", localNeed, publicRef, "public-proof"} {
+			if !strings.Contains(frame.item.Payload, text) {
+				t.Errorf("delivery %s lost visible plan data %q", delivery, text)
+			}
+		}
+		for _, text := range []string{hiddenRef, hiddenIssue, "private-proof"} {
+			if present := strings.Contains(frame.item.Payload, text); present != visible {
+				if present {
+					t.Errorf("relay disclosed a newly private plan reference %q in %s", text, delivery)
+				} else {
+					t.Errorf("delivery %s hid authorized plan data %q", delivery, text)
+				}
+			}
+		}
+	}
+	prior, known := rig.private.current()
+	if !known || slices.Contains(prior, "PRIV") {
+		t.Fatalf("the original visibility reading is not public: %v, known=%t", prior, known)
+	}
+	publish("plan-before-private")
+	check(public, "plan-before-private", true)
+	check(approved, "plan-before-private", true)
+	rig.makePrivate(t, "PRIV")
+	publish("plan-after-private")
+	check(public, "plan-after-private", false)
+	check(approved, "plan-after-private", true)
 }

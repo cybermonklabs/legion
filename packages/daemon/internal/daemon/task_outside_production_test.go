@@ -15,24 +15,31 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestProductionOutsideTaskUsesExecutingAdmission(t *testing.T) {
 	t.Parallel()
-	t.Run("a snapshot leaves a stopped task closed", func(t *testing.T) { checkProductionOutsideTaskRelease(t, false) })
-	t.Run("the recorded lifecycle action resumes its own close", func(t *testing.T) { checkProductionOutsideTaskRelease(t, true) })
+	for _, first := range []string{"source reconcile", "team lifecycle", "operator"} {
+		t.Run(first, func(t *testing.T) { checkProductionOutsideTaskRelease(t, first) })
+	}
 }
 
-func checkProductionOutsideTaskRelease(t *testing.T, lifecycle bool) {
+func checkProductionOutsideTaskRelease(t *testing.T, firstActor string) {
 	t.Helper()
 	const teamIssue = "LEGION-209"
 	const sourceIssue = "LEGION-210"
 	const attemptID = "5a78e32f-ff9c-40b2-a9df-3ab4b0dc6dda"
+	const otherIssue = "LEGION-211"
+	const otherRun = "747d3ac3-cdf4-45b2-900b-6d8eb572b011"
+	const otherAttempt = "ed4a66b4-e1da-4e2e-8283-39286058693f"
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	rig := newIssueRig(t)
@@ -48,9 +55,9 @@ func checkProductionOutsideTaskRelease(t *testing.T, lifecycle bool) {
 		"plan_task":{"id":"@plan","key":"@plan","attempt":"plan-attempt","team_run":%[1]q},
 		"attempts":[{"id":"plan-attempt","task":"@plan","task_key":"@plan","team_project":"LEGION","team_issue":"LEGION-209","team_run":%[1]q,"current":true}]}`, team.TeamRun)
 	sourceJSON := fmt.Sprintf(`{"issue":"LEGION-210","project":"LEGION","open":true,"status":"backlog","approval":{"required":true,"approved":false},
-		"repository":"example/project","plan":{"tasks":[{"id":"build","role":"implementer"}]},
-		"tasks":[{"id":"build","key":"build","role":"implementer","attempt":%[2]q,"team_run":%[1]q,"readiness_revision":7,"launch_ready":true}],
-		"attempts":[{"id":%[2]q,"task":"build","task_key":"build","team_project":"LEGION","team_issue":"LEGION-209","team_run":%[1]q,"current":true,"definition":{"id":"build","role":"implementer"}}]}`, team.TeamRun, attemptID)
+		"repository":"example/project","plan":{"tasks":[{"id":"build","role":"generator","type":"implementation","role_prompt":"Build the generated client."}]},
+		"tasks":[{"id":"build","key":"build","role":"generator","attempt":%[2]q,"team_run":%[1]q,"readiness_revision":7,"launch_ready":true}],
+		"attempts":[{"id":%[2]q,"task":"build","task_key":"build","team_project":"LEGION","team_issue":"LEGION-209","team_run":%[1]q,"current":true,"definition":{"id":"build","role":"generator","type":"implementation","role_prompt":"Build the generated client."}}]}`, team.TeamRun, attemptID)
 	var source dispatch.WorkflowSnapshot
 	if err := json.Unmarshal([]byte(sourceJSON), &source); err != nil {
 		t.Fatal(err)
@@ -70,7 +77,23 @@ func checkProductionOutsideTaskRelease(t *testing.T, lifecycle bool) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	scope := &outsideScopeFixture{Runtime: rig.rt}
+	apps := roleApps(func(_ context.Context, issue string, name claim.Role) (record.PlanRole, bool, error) {
+		if issue == teamIssue && name == "generator" {
+			return record.PlanRole{Role: string(name), Type: stepplan.TypeTesting}, true, nil
+		}
+		return record.PlanRole{}, false, nil
+	})
+	scope := &outsideScopeFixture{Runtime: rig.rt, onSpawn: func(ctx context.Context, spec runtime.SpawnSpec) {
+		if app, err := apps.Of(ctx, spec.Issue, spec.Role); err != nil || app != appauth.Implement {
+			t.Errorf("outside implementation worker received App %q, error %v", app, err)
+		}
+		if app, err := apps.Of(t.Context(), spec.Issue, spec.Role); err != nil || app != appauth.Review {
+			t.Errorf("the team's own testing worker received App %q, error %v", app, err)
+		}
+		if _, err := apps.Of(ctx, "LEGION-211", spec.Role); !errors.Is(err, appauth.ErrRoleNotDefined) {
+			t.Errorf("an unrelated worker received outside-role authority: %v", err)
+		}
+	}}
 	rig.sup.deps.Runtime = scope
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -83,7 +106,11 @@ func checkProductionOutsideTaskRelease(t *testing.T, lifecycle bool) {
 		case "GET /api/v2/issues/LEGION-210/workflow":
 			current := source
 			current.Tasks = append([]dispatch.WorkflowTaskSlot{}, source.Tasks...)
-			if id := releaseID.Load(); id != nil {
+			if opened.Load() != 0 {
+				current.Tasks[0].Attempt, current.Tasks[0].TeamRun = "", ""
+				current.Tasks[0].Ready, current.Tasks[0].LaunchReady = true, false
+				current.Attempts = nil
+			} else if id := releaseID.Load(); id != nil {
 				current.Tasks[0].ClosedAt, current.Tasks[0].ReleaseID = &endedAt, *id
 			}
 			writeOutsideTaskTestJSON(t, w, current)
@@ -114,14 +141,29 @@ func checkProductionOutsideTaskRelease(t *testing.T, lifecycle bool) {
 		case "POST /api/v2/issues/LEGION-210/tasks/build/release/open":
 			var request dispatch.TaskReleaseOpen
 			id := releaseID.Load()
+			launch, found, readErr := st.LatestTaskLaunch(r.Context(), sourceIssue, "build", attemptID)
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.TeamRun != team.TeamRun || id == nil || request.ReleaseID != *id ||
-				len(request.Ended) != 1 || request.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: attemptID, Number: 1}) {
+				readErr != nil || !found || launch.EndedAt == nil ||
+				len(request.Ended) != 1 || request.Ended[0] != (dispatch.TaskLaunchEnd{Attempt: attemptID, Number: 1, BindingID: launch.BindingID}) {
 				t.Errorf("opened with the wrong stop proof: %+v, %v", request, err)
 				w.WriteHeader(http.StatusConflict)
 				return
 			}
 			opened.Add(1)
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: "build", ReleaseID: *id})
+		case "POST /api/v2/issues/LEGION-210/tasks/build/take":
+			var request dispatch.TaskTake
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||
+				request.TeamIssue != otherIssue || request.TeamRun != otherRun || request.ReadinessRevision != 7 {
+				t.Errorf("the second team's take = %+v, %v", request, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if opened.Load() == 0 {
+				http.Error(w, "the task remains closed", http.StatusConflict)
+				return
+			}
+			writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: "build", TeamRun: otherRun, Attempt: otherAttempt})
 		default:
 			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -165,11 +207,24 @@ func checkProductionOutsideTaskRelease(t *testing.T, lifecycle bool) {
 	}
 	teamStopped.Store(true)
 	first := func() error {
-		if lifecycle {
+		switch firstActor {
+		case "team lifecycle":
 			work.taskIssues = &taskIssueQueue{client: client}
 			return work.releaseExecutingTeamTasks(ctx, row, true)
+		case "operator":
+			if _, err := client.CloseTaskRelease(ctx, sourceIssue, "build", dispatch.TaskReleaseClose{
+				TeamRun: team.TeamRun, Attempt: attemptID,
+			}); err != nil {
+				return err
+			}
+			closedSource, err := client.WorkflowSnapshot(ctx, sourceIssue)
+			if err != nil {
+				return err
+			}
+			return work.applyTaskSnapshot(ctx, closedSource, client, nil)
+		default:
+			return work.applyTaskSnapshot(ctx, source, client, nil)
 		}
-		return work.applyTaskSnapshot(ctx, source, client, nil)
 	}
 	if err := first(); !errors.Is(err, wrongScope) || closed.Load() != 1 || opened.Load() != 0 {
 		t.Fatalf("unproved scope returned %v with %d closes and %d opens", err, closed.Load(), opened.Load())
@@ -193,12 +248,25 @@ func checkProductionOutsideTaskRelease(t *testing.T, lifecycle bool) {
 	if err := boot.outbox.suspendIssue(ctx, row, suspension); err != nil {
 		t.Fatal(err)
 	}
-	wantOpens := int32(0)
-	if lifecycle {
-		wantOpens = 1
+	wantOpens := int32(1)
+	if firstActor == "operator" {
+		wantOpens = 0
 	}
 	if opened.Load() != wantOpens {
 		t.Fatalf("the replayed lifecycle row made %d opens, want %d", opened.Load(), wantOpens)
+	}
+	if err := boot.outbox.suspendIssue(ctx, row, suspension); err != nil || opened.Load() != wantOpens {
+		t.Fatalf("retry changed standing custody: %v, %d opens, want %d", err, opened.Load(), wantOpens)
+	}
+	grant, err := client.TakeTask(ctx, sourceIssue, "build", dispatch.TaskTake{
+		TeamIssue: otherIssue, TeamRun: otherRun, RequestID: "16a251a2-2c29-4adb-950a-4a789130307c", ReadinessRevision: 7,
+	})
+	if firstActor == "operator" {
+		if !taskCustodyRefusal(err) || releaseID.Load() == nil || *releaseID.Load() != custodyTestRelease {
+			t.Fatalf("the operator's close did not stand: grant %+v, %v", grant, err)
+		}
+	} else if err != nil || grant.Attempt != otherAttempt || grant.TeamRun != otherRun {
+		t.Fatalf("another team could not take the released task: %+v, %v", grant, err)
 	}
 	var sourceAdmitted bool
 	if err := st.Pool().QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, sourceIssue).Scan(&sourceAdmitted); err != nil || sourceAdmitted {
@@ -208,7 +276,8 @@ func checkProductionOutsideTaskRelease(t *testing.T, lifecycle bool) {
 
 type outsideScopeFixture struct {
 	runtime.Runtime
-	prove func(context.Context, runtime.Locator, uint64) error
+	prove   func(context.Context, runtime.Locator, uint64) error
+	onSpawn func(context.Context, runtime.SpawnSpec)
 }
 
 func (r *outsideScopeFixture) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
@@ -221,4 +290,157 @@ func (r *outsideScopeFixture) SuspendIssue(ctx context.Context, _, _ string, aut
 		return errors.New("the superseded suspension may not stop the pod")
 	}
 	return err
+}
+
+func (r *outsideScopeFixture) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if r.onSpawn != nil {
+		r.onSpawn(ctx, spec)
+	}
+	return r.Runtime.Spawn(ctx, spec)
+}
+
+func TestOutsideLaunchesCannotBothBindTheSameRoleGeneration(t *testing.T) {
+	t.Parallel()
+	const teamIssue = "LEGION-209"
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, teamIssue); err != nil {
+		t.Fatal(err)
+	}
+	team, err := st.ReserveTaskTake(ctx, teamIssue, "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := claim.NewToken("legion", teamIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AdmitTaskClaim(ctx, supervise.Claim{Token: worker, Issue: teamIssue, Project: "legion",
+		Tree: teamIssue, Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1}); err != nil {
+		t.Fatal(err)
+	}
+	loc := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: worker, Incarnation: runtime.SandboxIncarnation("team-pod", 1),
+		Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "team", PodUID: "team-pod",
+			Container: runtime.IssuePodContainer, Generation: 1, TaskRepository: "example/project"}}
+	launches := make([]store.SavedTaskLaunch, 0, 2)
+	for _, attempt := range []claim.TaskLaunch{
+		{Issue: "LEGION-210", Task: "build", Attempt: "5a78e32f-ff9c-40b2-a9df-3ab4b0dc6dda", Launch: 1},
+		{Issue: "LEGION-211", Task: "build", Attempt: "24ba7cc0-9418-4c22-9ce0-52148a4bd885", Launch: 1},
+	} {
+		launch, err := st.ReserveTaskLaunch(ctx, attempt, team.TeamRun, worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		launches = append(launches, launch)
+	}
+	answers := make(chan error, len(launches))
+	for _, launch := range launches {
+		go func() { answers <- st.BindTaskProcessAt(ctx, launch, loc) }()
+	}
+	bound, refused := 0, 0
+	for range launches {
+		switch err := <-answers; {
+		case err == nil:
+			bound++
+		case errors.Is(err, store.ErrTaskCustodyChanged):
+			refused++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if bound != 1 || refused != 1 {
+		t.Fatalf("physical role generation binds = %d, refusals = %d", bound, refused)
+	}
+	for _, launch := range launches {
+		got, err := st.ReadTaskLaunch(ctx, launch.TaskLaunch, team.TeamRun)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.ProcessGeneration == 0 {
+			if err := st.EndUnstartedTaskLaunch(ctx, got); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if got.ProcessLocator == nil || got.ProcessLocator.Incarnation != loc.Incarnation ||
+			got.ProcessLocator.Claim != worker || got.EndedAt != nil {
+			t.Fatalf("bound physical slot lost its exact authority: %+v", got)
+		}
+	}
+}
+
+func TestOutsideRosterGrantRetainsItsExactReleaseStateAcrossRestart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, take := newOutsideBeforeReservation(t)
+	if _, err := st.Pool().Exec(ctx, `update issues set stopped_by = key where key = $1`, custodyTestIssue); err != nil {
+		t.Fatal(err)
+	}
+	const laterAttempt = "528c56f6-5aa4-4a2d-84b3-d05e2a389a23"
+	const laterRelease = "c17f51c8-ecde-4280-8646-b0c544c36929"
+	prior := store.OutsideTaskGrant{Issue: take.Issue, Task: take.Task, Attempt: custodyTestAttempt,
+		TeamRun: take.TeamRun, Team: custodyTestIssue}
+	later := prior
+	later.Attempt = laterAttempt
+
+	var reads atomic.Int32
+	var laterOnRoster atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v2/projects/LEGION/outside-task-grants":
+			standing := dispatch.OutsideTaskGrant{Issue: prior.Issue, Task: prior.Task, Attempt: prior.Attempt,
+				TeamRun: prior.TeamRun, TeamIssue: prior.Team, Revision: 7}
+			if laterOnRoster.Load() {
+				standing.Attempt, standing.Revision = later.Attempt, 8
+			}
+			writeOutsideTaskTestJSON(t, w, struct {
+				Grants []dispatch.OutsideTaskGrant `json:"grants"`
+			}{Grants: []dispatch.OutsideTaskGrant{standing}})
+		case "GET /api/v2/issues/" + take.Issue + "/workflow":
+			reads.Add(1)
+			http.Error(w, "source issue is private", http.StatusNotFound)
+		default:
+			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	newQueue := func(local *store.Store) *taskIssueQueue {
+		t.Helper()
+		client := dispatch.New(server.URL, 1, server.Client().Transport)
+		work := &workflowRuntime{pool: local.Pool(), bootStore: local, dispatch: client, dispatchProject: "LEGION", log: quietLogger()}
+		queue, err := newTaskIssueQueue(work, client, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return queue
+	}
+	readRoster := func(queue *taskIssueQueue, wantAttempt string) {
+		t.Helper()
+		if grants, err := queue.outsideGrants(ctx); err != nil || len(grants) != 1 || grants[0].Attempt != wantAttempt {
+			t.Fatalf("read exact roster observation %s: %+v, %v", wantAttempt, grants, err)
+		}
+	}
+
+	queue := newQueue(st)
+	readRoster(queue, prior.Attempt)
+	if err := st.RecordOutsideTaskRelease(ctx, prior, custodyTestRelease); err != nil {
+		t.Fatal(err)
+	}
+	laterOnRoster.Store(true)
+	readRoster(queue, later.Attempt)
+	restarted := newQueue(openOutboxStore(t, st.Pool()))
+	team := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION"}
+	if _, err := restarted.requireStopRelease(ctx, team, "restart-resume"); !dispatch.Missing(err) || reads.Load() != 1 {
+		t.Fatalf("the roster-only retake must fence resume after restart: %v, source reads %d", err, reads.Load())
+	}
+	if err := restarted.work.bootStore.RecordOutsideTaskRelease(ctx, later, laterRelease); err != nil {
+		t.Fatal(err)
+	}
+	readRoster(restarted, later.Attempt)
+	restarted = newQueue(openOutboxStore(t, st.Pool()))
+	if sources, err := restarted.requireStopRelease(ctx, team, "restart-resume"); err != nil || len(sources) != 0 || reads.Load() != 1 {
+		t.Fatalf("a stale roster entry for an acknowledged grant fenced resume after restart: %v, sources %v, source reads %d",
+			err, sources, reads.Load())
+	}
 }

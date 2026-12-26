@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -167,8 +168,9 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 		return anotherIssuesTaskPull(repository, task.PullRequest)
 	}
 	if observed != nil {
+		// PostgreSQL stores EventAt with microsecond precision.
 		if current.Head != observed.HeadSHA || current.Branch != observed.HeadRef ||
-			current.EventAt == nil || !current.EventAt.Equal(*observed.EventAt) {
+			current.EventAt == nil || observed.EventAt == nil || !current.EventAt.Equal(observed.EventAt.Truncate(time.Microsecond)) {
 			return errReportStale
 		}
 	}

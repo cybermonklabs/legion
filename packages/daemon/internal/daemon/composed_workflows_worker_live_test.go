@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,7 +29,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -38,22 +43,36 @@ type composedWorkerInput struct {
 }
 
 type composedWorkerStart struct {
-	PID        int         `json:"pid"`
-	StartTicks uint64      `json:"start_ticks"`
-	Claim      claim.Token `json:"claim"`
-	Issue      string      `json:"issue"`
-	Task       string      `json:"task"`
-	Attempt    string      `json:"attempt"`
-	Launch     uint64      `json:"launch"`
-	Session    string      `json:"session"`
-	Delivery   string      `json:"delivery"`
-	ChangedArchiveScope bool `json:"changed_archive_scope,omitempty"`
+	PID                 int         `json:"pid"`
+	StartTicks          uint64      `json:"start_ticks"`
+	Claim               claim.Token `json:"claim"`
+	Generation          uint64      `json:"generation"`
+	TeamIssue           string      `json:"team_issue"`
+	Issue               string      `json:"issue"`
+	Task                string      `json:"task"`
+	Attempt             string      `json:"attempt"`
+	Launch              uint64      `json:"launch"`
+	Session             string      `json:"session"`
+	Delivery            string      `json:"delivery"`
+	ChangedArchiveScope bool        `json:"changed_archive_scope,omitempty"`
 }
 
 type composedWorker struct {
-	start  composedWorkerStart
-	input  *json.Encoder
-	output *json.Decoder
+	start      composedWorkerStart
+	input      *json.Encoder
+	output     *json.Decoder
+	stdoutPath string
+}
+
+type composedWorkerOutput struct {
+	mu     sync.Mutex
+	reader io.Reader
+}
+
+func (o *composedWorkerOutput) Read(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.reader.Read(p)
 }
 
 type composedWorkerReportInput struct {
@@ -76,23 +95,322 @@ type composedWorkerMessage struct {
 	Error         string                 `json:"error,omitempty"`
 }
 
+type composedWorkerRuntime struct {
+	*fake.Runtime
+	mu        sync.Mutex
+	processes map[composedProcessKey]*composedProcess
+	launches  []*composedLaunch
+}
+
+type composedLaunch struct {
+	method      string
+	spec        runtime.SpawnSpec
+	sourceIssue string
+	teamIssue   string
+	task        string
+	attempt     string
+	teamRun     string
+	locator     runtime.Locator
+}
+
+type composedProcessKey struct {
+	claim       claim.Token
+	runtime     string
+	incarnation string
+}
+
+type composedProcess struct {
+	generation uint64
+	child      *composedChild
+	stopping   bool
+	stopped    bool
+}
+
+type composedChild struct {
+	command *exec.Cmd
+	done    chan struct{}
+	waitErr error
+	killed  atomic.Bool
+}
+
+func newComposedWorkerRuntime(rt *fake.Runtime) *composedWorkerRuntime {
+	return &composedWorkerRuntime{Runtime: rt, processes: make(map[composedProcessKey]*composedProcess)}
+}
+
+func composedProcessOf(loc runtime.Locator) composedProcessKey {
+	return composedProcessKey{claim: loc.Claim, runtime: string(loc.Runtime), incarnation: loc.Incarnation}
+}
+
+func (r *composedWorkerRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	launch := r.recordLaunch(ctx, "Spawn", spec)
+	loc, err := r.Runtime.Spawn(ctx, spec)
+	return r.rememberProcess(launch, loc, err)
+}
+
+func (r *composedWorkerRuntime) Resume(ctx context.Context, previous *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	launch := r.recordLaunch(ctx, "Resume", spec)
+	loc, err := r.Runtime.Resume(ctx, previous, spec)
+	return r.rememberProcess(launch, loc, err)
+}
+
+func (r *composedWorkerRuntime) recordLaunch(ctx context.Context, method string, spec runtime.SpawnSpec) *composedLaunch {
+	launch := &composedLaunch{method: method, spec: spec, sourceIssue: spec.Issue}
+	if task, ok := taskLaunchFrom(ctx); ok {
+		launch.sourceIssue, launch.teamIssue = task.Snapshot.Issue, task.WorkerIssue
+		for _, a := range task.Snapshot.Attempts {
+			if !a.Current || a.Definition.ID != task.Definition.ID || a.Definition.BlockID != task.Definition.BlockID {
+				continue
+			}
+			if launch.attempt != "" {
+				launch.task, launch.attempt, launch.teamRun = "", "", ""
+				break
+			}
+			launch.task, launch.attempt, launch.teamRun = a.TaskKey, a.ID, a.TeamRun
+		}
+	}
+	r.mu.Lock()
+	r.launches = append(r.launches, launch)
+	r.mu.Unlock()
+	return launch
+}
+
+func (r *composedWorkerRuntime) rememberProcess(launch *composedLaunch, loc runtime.Locator, err error) (runtime.Locator, error) {
+	if err == nil {
+		r.mu.Lock()
+		launch.locator = loc
+		r.processes[composedProcessOf(loc)] = &composedProcess{generation: launch.spec.Generation}
+		r.mu.Unlock()
+	}
+	return loc, err
+}
+
+func (r *composedWorkerRuntime) launchesFor(issue string) []composedLaunch {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var launches []composedLaunch
+	for _, launch := range r.launches {
+		if launch.sourceIssue == issue {
+			launches = append(launches, *launch)
+		}
+	}
+	return launches
+}
+
+func (r *composedWorkerRuntime) startWorker(ctx context.Context, spec runtime.SpawnSpec, command *exec.Cmd) (*composedChild, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	loc, found, err := r.Runtime.FindTaskProcess(ctx, spec.Claim, spec.Generation)
+	if err != nil {
+		return nil, err
+	}
+	p := r.processes[composedProcessOf(loc)]
+	if !found || p == nil || p.generation != spec.Generation || p.stopping || p.child != nil {
+		return nil, fmt.Errorf("the fixture cannot start a process for %s generation %d", spec.Claim, spec.Generation)
+	}
+	if err := command.Start(); err != nil {
+		return nil, err
+	}
+	child := &composedChild{command: command, done: make(chan struct{})}
+	p.child = child
+	go func() {
+		child.waitErr = command.Wait()
+		close(child.done)
+	}()
+	return child, nil
+}
+
+func (r *composedWorkerRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
+	return r.stopProcess(ctx, loc, 0)
+}
+
+func (r *composedWorkerRuntime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	if generation == 0 {
+		return errors.New("the fixture needs the recorded task process generation")
+	}
+	return r.stopProcess(ctx, loc, generation)
+}
+
+func (r *composedWorkerRuntime) stopProcess(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	r.mu.Lock()
+	p := r.processes[composedProcessOf(loc)]
+	if p == nil || generation != 0 && p.generation != generation {
+		r.mu.Unlock()
+		return fmt.Errorf("the fixture did not launch %s incarnation %s at the requested generation", loc.Claim, loc.Incarnation)
+	}
+	if p.stopped {
+		r.mu.Unlock()
+		return nil
+	}
+	p.stopping = true
+	child := p.child
+	r.mu.Unlock()
+
+	if child != nil {
+		if err := child.stop(ctx); err != nil {
+			return err
+		}
+	}
+	if err := r.Runtime.Suspend(ctx, loc); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	p.stopped = true
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *composedWorkerRuntime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
+	observed, err := r.Runtime.Probe(ctx, loc)
+	if err != nil {
+		return observed, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p := r.processes[composedProcessOf(loc)]; p != nil {
+		switch {
+		case p.stopped:
+			observed.Kind = runtime.Gone
+		case p.child != nil && (observed.Kind == runtime.Gone || observed.Kind == runtime.NotRecordedProcess):
+			observed.Kind = runtime.Uncertain
+		}
+	}
+	return observed, nil
+}
+
+func (c *composedChild) stop(ctx context.Context) error {
+	select {
+	case <-c.done:
+	default:
+		err := c.command.Process.Kill()
+		if err == nil {
+			c.killed.Store(true)
+		} else if !errors.Is(err, os.ErrProcessDone) {
+			return err
+		}
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.done:
+		if c.command.ProcessState == nil {
+			return fmt.Errorf("the fixture did not observe pid %d exit: %v", c.command.Process.Pid, c.waitErr)
+		}
+		return nil
+	}
+}
+
+func TestComposedWorkerRuntimeProvesOnlyTheStoppedGeneration(t *testing.T) {
+	ctx := testwait.Context(t)
+	rt := newComposedWorkerRuntime(fake.NewRuntime())
+	spawn := func(generation uint64) (runtime.SpawnSpec, runtime.Locator) {
+		t.Helper()
+		spec := runtime.SpawnSpec{Claim: "legion-other-other-1-planner", Generation: generation}
+		loc, err := rt.Spawn(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return spec, loc
+	}
+	start := func(spec runtime.SpawnSpec) *composedChild {
+		t.Helper()
+		cmd := exec.Command("/bin/sleep", "600")
+		child, err := rt.startWorker(ctx, spec, cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			<-child.done
+		})
+		return child
+	}
+	check := func(loc runtime.Locator, want runtime.ObservationKind) {
+		t.Helper()
+		read, err := rt.Probe(ctx, loc)
+		if err != nil || read.Kind != want {
+			t.Fatalf("probe for %s incarnation %s = %s (%v), want %s", loc.Claim, loc.Incarnation, read.Kind, err, want)
+		}
+	}
+	_, simulated := spawn(1)
+	targetSpec, target := spawn(2)
+	targetWorker := start(targetSpec)
+	otherSpec, other := spawn(3)
+	otherWorker := start(otherSpec)
+	otherPID := otherWorker.command.Process.Pid
+	otherTicks, running, err := startTicks(otherPID)
+	if err != nil || !running || otherTicks == 0 {
+		t.Fatalf("unrelated worker %d was not running before the stop: %v", otherPID, err)
+	}
+
+	check(simulated, runtime.Alive)
+	rt.FailSuspend(errors.New("fixture stop refusal"))
+	if err := rt.Suspend(ctx, simulated); err == nil {
+		t.Fatal("the fixture suppressed the simulated stop refusal")
+	}
+	check(simulated, runtime.Alive)
+	rt.FailSuspend(nil)
+	if err := rt.Suspend(ctx, simulated); err != nil {
+		t.Fatal(err)
+	}
+	check(simulated, runtime.Gone)
+	check(target, runtime.Alive)
+	if err := rt.StopTaskScope(ctx, target, otherSpec.Generation); err == nil {
+		t.Fatal("the runtime accepted a different recorded generation")
+	}
+	check(target, runtime.Alive)
+	if err := rt.StopTaskScope(ctx, target, targetSpec.Generation); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-targetWorker.done:
+		if targetWorker.command.ProcessState == nil {
+			t.Fatal("the recorded worker was not reaped")
+		}
+	default:
+		t.Fatal("the scope stop returned before the recorded worker exited")
+	}
+	check(target, runtime.Gone)
+	check(other, runtime.Alive)
+	gotTicks, running, err := startTicks(otherPID)
+	if err != nil || !running || gotTicks != otherTicks {
+		t.Fatalf("the unrelated worker %d changed after the stop: ticks %d, running %t, error %v", otherPID, gotTicks, running, err)
+	}
+}
+
 func (f *composedOutside) worker(r *personHandoverRig, issue string, role claim.Role, excluding ...claim.Token) composedWorker {
 	f.t.Helper()
-	var launch runtime.SpawnSpec
+	ctx := f.t.Context()
+	built := f.streams[r]
+	built.mu.Lock()
+	launchStore := built.store
+	built.mu.Unlock()
+	var launch composedLaunch
+	var bound store.SavedTaskLaunch
 	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the daemon's "+string(role)+" process start for "+issue, func() bool {
-		for _, call := range r.rt.Calls() {
-			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue &&
-				call.Spec.Role == role && !slices.Contains(excluding, call.Spec.Claim) {
-				launch = call.Spec
+		for _, candidate := range f.workerRuntimes[r].launchesFor(issue) {
+			if candidate.spec.Role != role || slices.Contains(excluding, candidate.spec.Claim) ||
+				candidate.locator.Incarnation == "" || candidate.task == "" || candidate.attempt == "" {
+				continue
+			}
+			saved, found, err := launchStore.LatestTaskLaunch(ctx, issue, candidate.task, candidate.attempt)
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			if found && saved.EndedAt == nil && saved.TeamRun == candidate.teamRun &&
+				saved.Claim == candidate.spec.Claim && saved.ProcessGeneration == candidate.spec.Generation &&
+				saved.ProcessLocator != nil && composedProcessOf(*saved.ProcessLocator) == composedProcessOf(candidate.locator) {
+				launch, bound = candidate, saved
 				return true
 			}
 		}
 		return false
 	})
-	if launch.Claim == "" || launch.BootToken == "" {
-		f.t.Fatalf("UNKNOWN: no observed %s process launch for %s", role, issue)
+	physical, ok := launch.spec.Claim.Issue()
+	if !ok || physical != launch.spec.Issue || physical != launch.teamIssue || !claim.KeyOfProject(r.cfg.Project, physical) || launch.spec.BootToken == "" {
+		f.t.Fatalf("the launch for %s/%s has claim %s in %s, want the executing issue %s in %s",
+			issue, launch.task, launch.spec.Claim, launch.spec.Issue, launch.teamIssue, r.cfg.Project)
 	}
-	return f.connectWorker(r, launch)
+	return f.connectWorker(r, launch.spec, bound)
 }
 
 func (f *composedOutside) registerRole(r *personHandoverRig, session string, generation uint64) *rigRole {
@@ -113,7 +431,7 @@ func (f *composedOutside) registerRole(r *personHandoverRig, session string, gen
 	return role
 }
 
-func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.SpawnSpec) composedWorker {
+func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.SpawnSpec, bound store.SavedTaskLaunch) composedWorker {
 	f.t.Helper()
 	session := "composed-" + uuid.NewString()
 	role := f.registerRole(r, session, launch.Generation)
@@ -127,46 +445,69 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 		cipherclient.BrokerURLVar+"="+f.broker.URL, cipherclient.IdentityVar+"="+cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar+"="+role.subject, cipherclient.KeyDirVar+"="+role.keyDir)
 	command.Stderr = evidenceFile(f.t, filepath.Join(composedEvidence(f.t), f.name+"-worker-"+session+".log"))
+	stdoutPath := filepath.Join(composedEvidence(f.t), f.name+"-worker-"+session+".stdout")
+	rawStdout := evidenceFile(f.t, stdoutPath)
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	stdout, err := command.StdoutPipe()
+	stdout, workerOutput, err := os.Pipe()
 	if err != nil {
-		f.t.Fatal(err)
-	}
-	if err := command.Start(); err != nil {
-		f.t.Fatal(err)
-	}
-	f.t.Cleanup(func() {
 		_ = stdin.Close()
-		done := make(chan error, 1)
-		go func() { done <- command.Wait() }()
+		f.t.Fatal(err)
+	}
+	command.Stdout = workerOutput
+	child, err := f.workerRuntimes[r].startWorker(f.t.Context(), launch, command)
+	_ = workerOutput.Close()
+	if err != nil {
+		_ = stdout.Close()
+		_ = stdin.Close()
+		f.t.Fatal(err)
+	}
+	output := &composedWorkerOutput{reader: io.TeeReader(stdout, rawStdout)}
+	f.t.Cleanup(func() {
+		defer stdout.Close()
+		drained := make(chan error, 1)
+		go func() {
+			_, err := io.Copy(io.Discard, output)
+			drained <- err
+		}()
+		_ = stdin.Close()
 		select {
-		case err := <-done:
-			if err != nil && !f.t.Failed() {
-				f.t.Errorf("worker %s (%d) failed: %v", session, command.Process.Pid, err)
+		case <-child.done:
+			if child.waitErr != nil && !child.killed.Load() && !f.t.Failed() {
+				f.t.Errorf("worker %s (%d) failed: %v", session, command.Process.Pid, child.waitErr)
 			}
 		case <-time.After(10 * time.Second):
 			_ = command.Process.Kill()
-			<-done
+			<-child.done
 			f.t.Errorf("worker %s (%d) did not exit after its input closed", session, command.Process.Pid)
+		}
+		if err := <-drained; err != nil && !f.t.Failed() {
+			f.t.Errorf("could not finish recording worker stdout to %s: %v", stdoutPath, err)
 		}
 	})
 	f.streams[r].mu.Lock()
 	stream := f.streams[r].address
+	launchStore := f.streams[r].store
 	f.streams[r].mu.Unlock()
-	worker := composedWorker{input: json.NewEncoder(stdin), output: json.NewDecoder(stdout)}
+	worker := composedWorker{input: json.NewEncoder(stdin), output: json.NewDecoder(output), stdoutPath: stdoutPath}
 	if err := worker.input.Encode(composedWorkerInput{
 		Stream: stream, Daemon: r.d.base, Dispatch: f.origin, Broker: f.broker.URL, Boot: launch.BootToken,
-		Session: session, SessionFile: filepath.Join(role.home, "session.jsonl"), Claim: launch.Claim, Generation: launch.Generation,
+		Session: session, SessionFile: filepath.Join(role.home, session+".jsonl"), Claim: launch.Claim, Generation: launch.Generation,
 	}); err != nil {
 		f.t.Fatal(err)
 	}
 	message := worker.read(f.t)
-	if message.Start == nil || message.Start.PID != command.Process.Pid || message.Start.Session != session || message.Start.Issue != launch.Issue ||
-		message.Start.Attempt == "" || message.Start.Launch == 0 || message.Start.Delivery == "" {
-		f.t.Fatalf("UNKNOWN: process did not receive canonical work for %s under its session: %+v", launch.Issue, message.Start)
+	if start := message.Start; start == nil || start.PID != command.Process.Pid || start.Session != session ||
+		start.Claim != launch.Claim || start.Generation != launch.Generation || start.TeamIssue != launch.Issue ||
+		start.Issue != bound.Issue || start.Task != bound.Task || start.Attempt != bound.Attempt || start.Launch != bound.Launch || start.Delivery == "" {
+		f.t.Fatalf("process %d for %s received %+v, want %s/%s attempt %s launch %d under session %s",
+			command.Process.Pid, launch.Claim, start, bound.Issue, bound.Task, bound.Attempt, bound.Launch, session)
+	}
+	registered, err := launchStore.ReadTaskLaunch(f.t.Context(), bound.TaskLaunch, bound.TeamRun)
+	if err != nil || registered.Session != session || registered.BindingID != bound.BindingID || registered.ProcessGeneration != launch.Generation {
+		f.t.Fatalf("the original launch did not record worker session %s: %+v (%v)", session, registered, err)
 	}
 	worker.start = *message.Start
 	ticks, _, err := startTicks(command.Process.Pid)
@@ -174,7 +515,6 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 		f.t.Fatalf("UNKNOWN: worker PID %d disappeared before its process observation: %v", command.Process.Pid, err)
 	}
 	worker.start.StartTicks = ticks
-	worker.start.Claim = launch.Claim
 	composedCapture(f.t, f.name+"-start-"+session+".json", worker.start)
 	return worker
 }
@@ -196,11 +536,11 @@ func (w composedWorker) read(t *testing.T) composedWorkerMessage {
 	select {
 	case result := <-read:
 		if result.err != nil || result.message.Error != "" {
-			t.Fatalf("UNKNOWN: worker observation: %s (%v)", result.message.Error, result.err)
+			t.Fatalf("UNKNOWN: worker observation: %s (%v). Raw stdout is in %s", result.message.Error, result.err, w.stdoutPath)
 		}
 		return result.message
 	case <-time.After(time.Minute):
-		t.Fatal("UNKNOWN: timed out reading the worker process's observation")
+		t.Fatalf("UNKNOWN: timed out reading the worker process's observation. Raw stdout is in %s", w.stdoutPath)
 	}
 	return composedWorkerMessage{}
 }
@@ -281,6 +621,10 @@ func composedWorkerProcess(t *testing.T) error {
 	if registration.ClaimToken != setup.Claim || registration.Generation != setup.Generation || registration.Secret == "" {
 		return errors.New("worker registration identified a different launch")
 	}
+	teamIssue, ok := registration.ClaimToken.Issue()
+	if !ok {
+		return errors.New("the worker's registered claim does not name its executing team issue")
+	}
 	if err := daemon("/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: setup.Claim, SessionID: setup.Session, Secret: registration.Secret, Generation: setup.Generation,
 	}, nil, http.StatusNoContent); err != nil {
@@ -315,6 +659,7 @@ func composedWorkerProcess(t *testing.T) error {
 	stream.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
 	start := composedWorkerStart{
 		PID: os.Getpid(), Session: setup.Session, Delivery: prompt.DeliveryID,
+		Claim: registration.ClaimToken, Generation: registration.Generation, TeamIssue: teamIssue,
 		Issue: launch.Issue, Task: launch.Task, Attempt: launch.Attempt, Launch: launch.Launch,
 		ChangedArchiveScope: strings.Contains(prompt.Message, frozenV3RecoveryInstructions),
 	}

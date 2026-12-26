@@ -2392,6 +2392,8 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		body = []any{}
 	case r.URL.Path == "/api/v1/projects":
 		body = []map[string]string{{"key": project}}
+	case r.URL.Path == "/api/v2/projects/" + project + "/outside-task-grants":
+		body = map[string]any{"grants": []any{}}
 	default:
 		return false
 	}
