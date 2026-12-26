@@ -1,0 +1,53 @@
+kind: Fixed
+body: |-
+  After a session switch, the session switched to follows only its own topics: the ones its
+  session file records, each one it subscribed whose record in that file is not yet written, the
+  ones the listener holds for it, and those of a role it holds that continues into it. It no longer
+  follows or registers the topics of the session it left; it still follows the agent subject of
+  each session this process knows, until a pass forgets that session, as before. A return to a
+  session in the same process follows the topics its session file records at once, also while its
+  first pass still waits on the listener or on a role claim, and even when its transcript is empty;
+  when its first read of its listener row fails, it reads the row again at each later pass. A
+  subscribe belongs to the session the host was on when it was called, also after a move that no
+  session event announced, and a role claim that lands after the host left its session takes
+  effect for that session, not for the one the host is on.
+  Topic removals and unsubscribes cancel only the addressed session's pending, accepted,
+  saved and recorded follows, before an eager return or reconnect can restore them.
+  A fresh addressed removal cancels those rights even when the topic is already not live,
+  without deleting unrelated recorded or accepted-but-unwritten topics that another caller
+  made non-live. Cancellation waits for the owning session's transcript before being recorded;
+  it never writes into another session's file. Forgetting an agent subject cancels every
+  session's rights to it. Removing a topic from one session's live follows does not cancel
+  another caller's pending follow, which is credited when the registration carrying it is
+  accepted. Registration acceptance settles only the pending operations the send represented,
+  at their call-time owners, for the captured subjects, including qualifying private local-only
+  subjects omitted from the wire. Earned credit stays with a waiting operation through its
+  final tool result, so a later refusal removes that operation's earlier credit too.
+  Refusal still reaches every waiting operation told it, including one created after the
+  refused send, without cancelling a distinct prior accepted interest or a future operation
+  for the same topic. Surviving credit becomes ordinary ownership when the tool finishes;
+  operation history is not retained. Private follows saved on departure belong only to that
+  session's recorded or accepted interests, not another caller's live follow. Cancelling a
+  saved private follow does not cancel another owner's independent follow or unrelated saved
+  topics. Genuine private interests still return in the same process, stay out of wire topics,
+  replay-topic records and listener rows, and remain excluded from cold-process restoration.
+  A role opening changes ownership only for the session it names; a continuing hold keeps
+  its topics live without making them independently owned by the arriving session.
+  Recording a recovered topic preserves that session's independent topics even while another
+  session has a role opening or pending follow on them. A topic recovered from the listener
+  stays that session's own across another departure even when it was already live at recovery
+  and its listener row cannot be read on the next return. An unheld saved opening is restored
+  only after its evidence check, before the first registration. Saved opening proof is separate
+  from independent rights, so an unsubscribe that reports its topics kept cancels independent
+  ownership without erasing that proof. An unknown role-holder read preserves the opening
+  only for the same listener role identity, including equivalent default-project spellings,
+  when every configured subject remains in its saved opening proof and known listener row.
+  Its subjects do not become independently owned and end with the opening unless another
+  right survives. Recovery invalidates decisions superseded by cancellation, refusal or another
+  ownership change, even after the cancellation markers or operation credit retire. It refreshes
+  the listener row and current owner facts within the same pass deadline before following or
+  promoting ownership. If replacement evidence is unavailable, recovery stays owed instead of
+  restoring a cancelled or refused interest from an old row.
+time: 2026-12-25T00:47:47Z
+custom:
+    Issue: INFRA-9352
