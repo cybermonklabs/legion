@@ -79,4 +79,4 @@ drop table if exists blocker_merge_reads;
 
 alter table pull_requests drop column if exists forward_read;
 
-alter table submitted_reviews add column assigned boolean not null default false;
+alter table submitted_reviews add column if not exists assigned boolean not null default false;
