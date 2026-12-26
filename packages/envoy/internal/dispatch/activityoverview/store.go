@@ -28,12 +28,17 @@ const noPass = "no pass has read the issue rows yet"
 func (t *Tables) LastPass(ctx context.Context) (Source, error) {
 	ctx, cancel := context.WithTimeout(ctx, passTimeout)
 	defer cancel()
-	var observed, latest time.Time
+	// The pass row alone says what the last pass read. An earlier form also selected
+	// max(changed_at) over the issue rows and scanned it into a non-nullable time: a pass that
+	// finished over an empty table answers null there, so a successful empty fill made every
+	// read of this surface fail. The aggregate decided nothing, so it is gone rather than given
+	// an empty case.
+	var observed time.Time
 	var completeFrom *time.Time
 	var reason *string
-	err := t.Pool.QueryRow(ctx, `select observed_at, complete_from, failed_reason,
-		(select max(changed_at) from activity_overview_issue) from activity_overview_pass`).
-		Scan(&observed, &completeFrom, &reason, &latest)
+	err := t.Pool.QueryRow(ctx,
+		`select observed_at, complete_from, failed_reason from activity_overview_pass`).
+		Scan(&observed, &completeFrom, &reason)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return Source{Missing: true, Reason: noPass}, nil
@@ -59,13 +64,17 @@ type counts struct {
 func (t *Tables) Counts(ctx context.Context, selection Selection) (counts, error) {
 	ctx, cancel := context.WithTimeout(ctx, passTimeout)
 	defer cancel()
+	all, sees := selection.sees()
 	var read counts
 	err := t.Pool.QueryRow(ctx, `select count(*),
 			count(*) filter (where state = 'open'), count(*) filter (where state = 'done'),
 			count(*) filter (where state = 'closed_other'), count(*) filter (where state = 'unknown'),
 			count(*) filter (where blocked)
 		from activity_overview_issue
-		where project_key = $1 and filed_at < $2`, selection.Project, selection.To).
+		where project_key = $1 and filed_at < $2
+			-- the caller's access, inside the selection and before the counts above aggregate
+			and ($3::boolean or project_key = any($4::text[]))`,
+		selection.Project, selection.To, all, sees).
 		Scan(&read.Total, &read.Open, &read.Done, &read.ClosedOther, &read.Unknown, &read.Blocked)
 	if err != nil {
 		return counts{}, err

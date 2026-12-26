@@ -1,0 +1,174 @@
+package activityoverview
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// These tests run against a database carrying this tree's own migrations (storetest.Open), so the
+// statements of this package are executed rather than read. A unit test with no database cannot
+// tell a statement that runs from one that Postgres rejects, which is how a read of a relation
+// this schema does not have stood in the pass until a reader found it.
+
+// TestMain is what storetest.Open needs to resolve its migrated template: the house form.
+func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+
+// seeded is a project, its issues and their links, written through the schema's own tables.
+type seeded struct {
+	database *store.Store
+	tables   *Tables
+}
+
+func openSeeded(t *testing.T) seeded {
+	t.Helper()
+	database := storetest.Open(t)
+	return seeded{database: database, tables: &Tables{Pool: database.Pool}}
+}
+
+// project writes one project and returns its key.
+func (s seeded) project(t *testing.T, key string) string {
+	t.Helper()
+	if _, err := s.database.Pool.Exec(context.Background(),
+		`insert into projects (key, name, default_assignee) values ($1, $1, 'nobody@example.test')
+		 on conflict (key) do nothing`, key); err != nil {
+		t.Fatalf("seed the project %s: %v", key, err)
+	}
+	return key
+}
+
+// issue writes one issue of a project with a status, and returns its key.
+func (s seeded) issue(t *testing.T, project, key, status string) string {
+	t.Helper()
+	if _, err := s.database.Pool.Exec(context.Background(),
+		`insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at)
+		 values ($1, $2, $3, $1, $4, '{"kind":"user","id":"seed"}'::jsonb, $1, now(), now())
+		 on conflict (key) do update set status = excluded.status`,
+		key, project, len(key)+int(key[len(key)-1]), status); err != nil {
+		t.Fatalf("seed the issue %s: %v", key, err)
+	}
+	return key
+}
+
+// blocks writes a blocked_by link: issue waits on target.
+func (s seeded) blocks(t *testing.T, issue, target string) {
+	t.Helper()
+	if _, err := s.database.Pool.Exec(context.Background(),
+		`insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)
+		 on conflict do nothing`, issue, target); err != nil {
+		t.Fatalf("seed the link %s blocked_by %s: %v", issue, target, err)
+	}
+}
+
+// TestTheFillRunsAgainstTheMigratedSchema is the test whose absence let a read of a relation this
+// schema does not have stand: it executes the pass rather than reading it.
+func TestTheFillRunsAgainstTheMigratedSchema(t *testing.T) {
+	seed := openSeeded(t)
+	project := seed.project(t, "OVR")
+	seed.issue(t, project, "OVR-1", "open")
+	if _, err := seed.tables.fill(context.Background(), time.Now().UTC()); err != nil {
+		t.Fatalf("the pass does not run against this schema: %v", err)
+	}
+}
+
+// TestBlockedIsALinkWhoseTargetIsStillOpen holds the blocker rule against the real issue_links:
+// a prerequisite stops blocking when its own issue is done, and when the link is removed, because
+// this schema has no cleared column.
+func TestBlockedIsALinkWhoseTargetIsStillOpen(t *testing.T) {
+	seed := openSeeded(t)
+	ctx := context.Background()
+	project := seed.project(t, "BLK")
+	waiting := seed.issue(t, project, "BLK-1", "open")
+	openTarget := seed.issue(t, project, "BLK-2", "open")
+	doneTarget := seed.issue(t, project, "BLK-3", "done")
+	onlyDone := seed.issue(t, project, "BLK-4", "open")
+	seed.blocks(t, waiting, openTarget)
+	seed.blocks(t, onlyDone, doneTarget)
+	if _, err := seed.tables.fill(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("fill: %v", err)
+	}
+	selection := Selection{Project: project, To: time.Now().UTC().Add(time.Hour), Reads: Access{All: true}}
+	counts, err := seed.tables.Counts(ctx, selection)
+	if err != nil {
+		t.Fatalf("counts: %v", err)
+	}
+	// One issue waits on an open prerequisite; the one whose prerequisite is done does not.
+	if counts.Blocked != 1 {
+		t.Errorf("blocked = %d, want the one issue whose prerequisite is still open", counts.Blocked)
+	}
+	// Removing the link clears the prerequisite, which is how this schema clears one.
+	if _, err := seed.database.Pool.Exec(ctx,
+		`delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, waiting); err != nil {
+		t.Fatalf("remove the link: %v", err)
+	}
+	if _, err := seed.tables.fill(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("fill after the link went: %v", err)
+	}
+	after, err := seed.tables.Counts(ctx, selection)
+	if err != nil {
+		t.Fatalf("counts after: %v", err)
+	}
+	if after.Blocked != 0 {
+		t.Errorf("blocked = %d after the link was removed, want none: removing the link is how a prerequisite is cleared here", after.Blocked)
+	}
+}
+
+// TestNoFigureCountsAProjectTheCallerCannotSee is finding 1's proof, executed: the access rule
+// stands inside each selection, so a caller who does not read a project receives no count, no
+// key and no blocked figure of it — not a filtered answer computed over its rows.
+func TestNoFigureCountsAProjectTheCallerCannotSee(t *testing.T) {
+	seed := openSeeded(t)
+	ctx := context.Background()
+	seen := seed.project(t, "SEEN")
+	hidden := seed.project(t, "HIDDEN")
+	seed.issue(t, seen, "SEEN-1", "open")
+	seed.issue(t, hidden, "HIDDEN-1", "open")
+	seed.issue(t, hidden, "HIDDEN-2", "open")
+	if _, err := seed.tables.fill(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("fill: %v", err)
+	}
+	to := time.Now().UTC().Add(time.Hour)
+	// A caller who reads only SEEN, asking for HIDDEN: every figure of it reads empty, and no
+	// count of its rows reaches the answer.
+	narrow := Selection{Project: hidden, To: to, Checkpoint: to.Add(-24 * time.Hour),
+		Reads: Access{Sees: []string{seen}}}
+	counts, err := seed.tables.Counts(ctx, narrow)
+	if err != nil {
+		t.Fatalf("counts: %v", err)
+	}
+	if counts.Total != 0 || counts.Open != 0 {
+		t.Errorf("counts = %+v for a project this caller does not read, want none of its rows counted", counts)
+	}
+	keys, err := seed.tables.issueKeys(ctx, narrow)
+	if err != nil {
+		t.Fatalf("issue keys: %v", err)
+	}
+	if len(keys) != 0 {
+		t.Errorf("issue keys = %v, want none: a key of a project the caller does not read is the leak", keys)
+	}
+	// The control: the same selection for a caller who does read it answers its rows, so the
+	// check above is not passing because the seed is empty or the statement is broken.
+	wide := narrow
+	wide.Reads = Access{All: true}
+	readable, err := seed.tables.Counts(ctx, wide)
+	if err != nil {
+		t.Fatalf("counts for a caller who reads it: %v", err)
+	}
+	if readable.Total != 2 {
+		t.Fatalf("counts = %+v for a caller who reads the project, want its two issues: the check above proves nothing otherwise", readable)
+	}
+	// And a caller named on the project reads it, which is the same rule by its other arm.
+	named := narrow
+	named.Reads = Access{Sees: []string{seen, hidden}}
+	byName, err := seed.tables.Counts(ctx, named)
+	if err != nil {
+		t.Fatalf("counts for a named caller: %v", err)
+	}
+	if byName.Total != 2 {
+		t.Errorf("counts = %+v for a caller that names the project, want its two issues", byName)
+	}
+}

@@ -43,10 +43,13 @@ type shouldMove struct {
 func (s *ShouldMoveReader) read(ctx context.Context, selection Selection) (shouldMove, error) {
 	ctx, cancel := context.WithTimeout(ctx, passTimeout)
 	defer cancel()
+	all, sees := selection.sees()
 	var oldest *time.Time
 	if err := s.Tables.Pool.QueryRow(ctx,
-		`select min(changed_at_source) from activity_overview_issue where project_key = $1`,
-		selection.Project).Scan(&oldest); err != nil {
+		`select min(changed_at_source) from activity_overview_issue where project_key = $1
+			-- the caller's access, inside the selection and before min() aggregates
+			and ($2::boolean or project_key = any($3::text[]))`,
+		selection.Project, all, sees).Scan(&oldest); err != nil {
 		return shouldMove{}, fmt.Errorf("read the oldest change the overview rows hold: %w", err)
 	}
 	if oldest == nil {
@@ -62,8 +65,10 @@ func (s *ShouldMoveReader) read(ctx context.Context, selection Selection) (shoul
 			count(*) filter (where changed_at_source <= $3), count(*)
 		from activity_overview_issue
 		where project_key = $1 and filed_at < $2 and state = 'open' and not blocked and not claimed
-			and priority is not null and priority <= $4`,
-		selection.Project, selection.To, selection.Checkpoint, shouldMoveTopPriority).
+			and priority is not null and priority <= $4
+			-- the caller's access, inside the selection and before the two counts aggregate
+			and ($5::boolean or project_key = any($6::text[]))`,
+		selection.Project, selection.To, selection.Checkpoint, shouldMoveTopPriority, all, sees).
 		Scan(&card.Count, &card.Unclaimed)
 	if err != nil {
 		return shouldMove{}, fmt.Errorf("read the issues that should move: %w", err)

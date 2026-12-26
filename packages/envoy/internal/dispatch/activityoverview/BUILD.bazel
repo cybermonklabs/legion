@@ -25,11 +25,17 @@ go_test(
     name = "activityoverview_test",
     srcs = [
         "claims_test.go",
+        "database_test.go",
         "overview_test.go",
+        "relations_test.go",
     ],
     embed = [":activityoverview"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL), so the
+    # statements of this package are executed against this tree's own migrations rather than read.
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
     ],
 )

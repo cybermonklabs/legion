@@ -39,8 +39,19 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 			"name the project whose issues the Overview reads, as project=<key>: "+contracts.ProjectKeyRule)
 		return
 	}
-	if _, err := s.callerViewer(r); err != nil {
+	// The caller's own access, carried into the read boundary rather than used here alone: every
+	// statement of the Overview filters by it before it aggregates, because a count or a rank
+	// computed over rows the caller cannot see leaks them whatever is filtered from the answer.
+	viewer, err := s.callerViewer(r)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	// A project this caller does not read is answered as one that does not exist, which is what
+	// every other read of this server answers (readsProjectOf, project_controller.go): not an
+	// empty Overview, and not a refusal that tells the caller the project is there.
+	if !viewerReads(viewer, project) {
+		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
 	to := time.Now().UTC()
@@ -67,6 +78,7 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 	}
 	answer, err := reader.Read(r.Context(), activityoverview.Selection{
 		Project: project, Checkpoint: checkpoint, To: to,
+		Reads: activityoverview.Access{All: viewer.All, Sees: viewer.Sees},
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)

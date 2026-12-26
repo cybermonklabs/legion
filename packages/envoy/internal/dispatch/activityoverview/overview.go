@@ -3,6 +3,7 @@ package activityoverview
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -165,12 +166,51 @@ type Overview struct {
 	DoneHaveMore bool         `json:"doneHaveMore"`
 }
 
-// Selection is one read: the project the page shows, the checkpoint its lists start from and the
-// cut they are true through.
+// Selection is one read: the project the page shows, the checkpoint its lists start from, the cut
+// they are true through, and the caller the figures are read for.
+//
+// Reads is the caller's own access, carried into the read boundary rather than left at the route:
+// every statement of this package filters by it before it aggregates, because a count, a key or a
+// rank of a project the caller cannot see is a leak whether or not its rows are returned.
 type Selection struct {
 	Project    string
 	Checkpoint time.Time
 	To         time.Time
+	Reads      Access
+}
+
+// Access is the caller's visibility, as this server resolves it (model.Viewer): All is a caller
+// that reads every project, and Sees names the projects of one that does not.
+//
+// It is applied inside every source selection of this package, before anything aggregates. That
+// is the whole point of carrying it here rather than filtering what a read returns: a count, a
+// rank, an ordering and a "newest" are computed over the rows a statement selects, so a filter
+// applied to the returned rows leaves every one of those figures computed over rows the caller
+// cannot see. The leak survives any amount of output filtering, and it survives it silently,
+// because the number that leaks looks exactly like the number that does not.
+//
+// So: no selection of this package may widen to rows outside this value, and no repair may move
+// the rule from the selection to the result. A simplification that turns these predicates into a
+// filter over returned rows reintroduces the defect this comment exists to prevent.
+type Access struct {
+	All  bool
+	Sees []string
+}
+
+// Reads reports whether this caller reads the project, which is the server's own rule
+// (api.viewerReads). A selection of a project the caller does not read is answered as missing,
+// as every other read of this server answers one, never as an empty figure.
+func (a Access) Reads(project string) bool {
+	return a.All || slices.Contains(a.Sees, project)
+}
+
+// sees are the two arguments every statement of this package carries: whether the caller reads
+// every project, and the projects it reads otherwise.
+func (s Selection) sees() (bool, []string) {
+	if s.Reads.Sees == nil {
+		return s.Reads.All, []string{}
+	}
+	return s.Reads.All, s.Reads.Sees
 }
 
 // Reader answers the Overview from the derived tables a pass fills, and from the event store for
