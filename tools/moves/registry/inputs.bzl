@@ -311,7 +311,7 @@ registry_head_bazel = repository_rule(
 )
 
 def _gazelle_cache_resources(_os, _inputs):
-    return {"cpu": 4, "memory": 1478}
+    return {"cpu": 4, "memory": 2048}
 
 def _registry_gazelle_cache_impl(ctx):
     disk_cache = ctx.actions.declare_directory(ctx.label.name + ".disk-cache")
