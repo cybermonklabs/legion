@@ -457,7 +457,7 @@ test("the issue rows give each issue its merges, order by merges then newest mer
     expect(first.rows[0]).toMatchObject({
       title: "Issue VLX-5013",
       href: dispatchLink(origin, "VLX-5013"),
-      agentMs: 0,
+      agentMs: null,
       openByReason: [],
     });
     expect(checkin.counts?.finished).toBe(8);
@@ -556,8 +556,9 @@ test("a row counts only its own open pull requests, and says when the agent hour
     for (const row of shown)
       for (const { reason, label } of row.openByReason)
         expect([reason, label]).toEqual([reason, labels.get(reason) ?? expect.unreachable()]);
-    // The prepared hours cover this generation, so a tree with no recorded hour reads zero.
-    expect(byKey.get("VLX-5011")?.agentMs).toBe(0);
+    // This tree has no prepared row, so it gets no number: a zero would claim that nothing was
+    // worked, which the prepared data does not say.
+    expect(byKey.get("VLX-5011")?.agentMs).toBeNull();
     expect(checkin.claims.agentHours.state).toBe("complete");
 
     f.dropHours();

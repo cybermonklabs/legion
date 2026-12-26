@@ -521,7 +521,9 @@ class CheckinRead {
               b.count - a.count ||
               notMergedReasons.indexOf(a.reason) - notMergedReasons.indexOf(b.reason)
           ),
-        agentMs: agent === null ? null : (agent.get(key) ?? 0),
+        // No measured work for this tree is not a zero: the Timeline reads no total for it
+        // either, so the row stays without a number.
+        agentMs: agent?.get(key) ?? null,
       }))
       .sort(
         (a, b) =>
