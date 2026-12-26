@@ -218,7 +218,10 @@ A fact passes through one pipeline:
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch:
   the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
-  The daemon's delivery of a task changes no working copy, except that a launch can provision the issue's working copy first: on tmux the daemon does (`provisionIn` in `internal/daemon/outbox.go`), and under Kubernetes the pod's `workspace-init` does.
+  In a virtual pod, secondary tasks' working copies live on the issue volume and the issue's working copy uses the virtual path.
+  The daemon's delivery of a task changes no working copy.
+  Before delivery, a launch can provision the issue's working copy: on tmux the daemon does (`provisionIn` in `internal/daemon/outbox.go`), and under Kubernetes the pod's `workspace-init` does.
+  A replacement issue pod restores the working copy of each running task with a branch on origin before its role starts.
   The daemon queues no standalone issue-branch creation or reset.
   The implementer can run `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory.
   The command creates a missing branch on origin at that revision, or at the head of origin's default branch if `--from` is omitted.
@@ -237,6 +240,10 @@ A fact passes through one pipeline:
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
   A pod's home and `/tmp` go with the pod.
   Where the pod's launcher runs watchman as jj's file monitor for the issue's workspace, it runs it for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
+
+- A tmux pane's worker shim adopts its detached descendants and stops them before it reports the session ended.
+  Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
+  Stopping a run does not save the working copy or change its pull request's place in the merge queue.
 
 - Idle release ends the role processes and keeps each claim's session, phase and pending task.
   It deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch.
@@ -287,7 +294,7 @@ A fact passes through one pipeline:
 ## Build and deploy
 
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`, when `.github/scripts/release-plan.sh` finds a new version in the commits since the last public release, from their Changie fragments or from those of them on Legion's paths, by their types and the patch paths they touch.
-`docker/worker.Dockerfile` builds `ghcr.io/cybermonklabs/legion-worker` in `release.yaml` for production and `worker-image-build.yaml` for tests.
+`release.yaml` builds the same worker image for pushes to `main` and for manual test runs on other refs.
 An issue's agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
 ## Where to start

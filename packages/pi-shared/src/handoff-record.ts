@@ -206,6 +206,9 @@ function taskDir(
       `the daemon serves the step on ${JSON.stringify(bookmark)}, which is not a branch of ${own.bookmark}`
     );
   }
+  if (stateDir === "/vws") {
+    return path.join("/legion", "workspaces", owner, repository, `${name}.${part}`);
+  }
   return `${workspace}.${part}`;
 }
 

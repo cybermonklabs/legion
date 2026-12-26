@@ -296,7 +296,7 @@ func newAdmittedCloseRootRig(t *testing.T, d *mnwDispatch, client *dispatch.HTTP
 	sup, _ := newOutboxSupervisor(t, mnwToken, t.TempDir())
 	machine, _, err := createPinnedForTest(t, sup, r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: root, Issue: root,
 		Role: claim.RoleArchitect, State: supervise.StateReady, Session: "ses-key-committed-owner",
-		CapabilityHash: []byte("key-committed-owner-capability"), PluginContract: api.DaemonAPIVersion()}, "")
+		CapabilityHash: []byte("key-committed-owner-capability"), PluginContract: api.DaemonAPIVersion()})
 	if err != nil {
 		t.Fatal(err)
 	}

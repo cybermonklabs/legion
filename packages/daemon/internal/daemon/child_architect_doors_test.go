@@ -316,7 +316,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			holdSlot(t, rig.pool, parent)
 			held, _, err := createPinnedForTest(t, rig.sup, rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
 				Tree: doorRoot, Issue: parent, Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1,
-				State: tc.state, SuspendedBy: tc.by, Session: "ses-parent-architect", SessionFile: doorSessionFile("ses-parent-architect")}, "")
+				State: tc.state, SuspendedBy: tc.by, Session: "ses-parent-architect", SessionFile: doorSessionFile("ses-parent-architect")})
 			if err != nil {
 				t.Fatalf("create the architect of %s: %v", parent, err)
 			}
