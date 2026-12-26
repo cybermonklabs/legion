@@ -156,8 +156,14 @@ func (s *Service) runBlockIndexReconciliation(ctx context.Context, leases duty.L
 		})
 		return
 	}
+	first := true
 	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, BlockIndexLease, interval, func(ctx context.Context, _ time.Duration) time.Duration {
-		return pass(ctx)
+		if !first {
+			return time.Hour
+		}
+		first = false
+		pass(ctx)
+		return time.Hour
 	})
 }
 
