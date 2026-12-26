@@ -933,11 +933,17 @@ func listRunsStartedIn(ctx context.Context, q store.Queryer, repo string, kind D
 }
 
 func listRunsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, names []string) (RunsWithJobs, error) {
+	return runsWithJobsStartedIn(ctx, q, repo, kind, branch, event, from, to, func(runIDs []int64) (map[int64][]DeliveryRunJob, error) {
+		return ListRunJobsForRuns(ctx, q, repo, runIDs, names)
+	})
+}
+
+func runsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to time.Time, jobs func(runIDs []int64) (map[int64][]DeliveryRunJob, error)) (RunsWithJobs, error) {
 	runs, err := listRunsStartedIn(ctx, q, repo, kind, branch, event, from, to)
 	if err != nil {
 		return RunsWithJobs{}, err
 	}
-	byRun, err := ListRunJobsForRuns(ctx, q, repo, runIDsOf(runs), names)
+	byRun, err := jobs(runIDsOf(runs))
 	if err != nil {
 		return RunsWithJobs{}, err
 	}
