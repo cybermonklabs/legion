@@ -50,6 +50,7 @@ Without a base, the test checks against the seed alone unless the configuration 
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
+
 Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files.
 Gazelle's Go rules call it; hand-written BUILD files call it directly.
 A target that reads a directory tree uses a flat group declared with `workspace_sources()` at the tree's root.
@@ -89,6 +90,23 @@ Give it an explicit Bazel label to test the invocation without running the whole
 ## How many tests an edit reruns
 
 [List the tests an edit reaches and find their measured durations](bazel-edit-impact.md).
+
+The quality tool compares each TypeScript check with a filesystem twin before accepting its reached paths, input bytes and diagnostics.
+The twin preserves symlinks and shares the original root's parent, so generated output can belong to both trees even when their source files are separate.
+Checks overlap across trees only when they have no build or clean steps and none can write output.
+Plain checks use `--noEmit --incremental false`; an effective `generateTrace` option, including one inherited from another config, still makes a check a writer.
+Composite checks can write build info despite `--noEmit`, including a shared explicit `tsBuildInfoFile`.
+If any selected check can write, all checks within that tree run sequentially through reached-input hashing.
+Genuinely nonwriting plain checks retain bounded parallel execution.
+Planning's `--listFilesOnly` invocations also run sequentially when any listed program enables tracing, using the effective configs already read by `--showConfig`.
+TypeScript 5.9.3's ordinary nonincremental `generateTrace` listing path can fail when stopping tracing with its lazy checker uninitialized.
+Serializing listings does not repair that compiler limitation.
+Build and writing-check paths finish the original tree's clean, build, strict checks and input hashing before independently cleaning and checking the twin.
+On success, error or cancellation, final cleanup attempts to clean both roots sequentially while their configs still exist, then removes the twin.
+These operations share one cancellation-independent cleanup context and total timeout; a cleanup failure does not skip later attempts or replace the primary run error.
+Cleaning each root removes its own cleanable outputs, which can escape the twin under a different filename; deleting the twin alone does not remove them.
+Serialized trace-producing commands retain last-writer replacement of the trace files.
+TypeScript's `--clean` does not remove trace artifacts, and cleanup does not delete shared output directories or unrelated files.
 
 ## Optional servers for a target
 

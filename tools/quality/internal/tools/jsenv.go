@@ -88,6 +88,18 @@ var (
 	prepareJSRoots = map[string]*prepareJSRoot{}
 )
 
+type prepareJSScript struct {
+	mu      sync.Mutex
+	done    bool
+	version string
+	err     error
+}
+
+var (
+	prepareJSVersionsMu sync.Mutex
+	prepareJSVersions   = map[string]*prepareJSScript{}
+)
+
 func jsPackageAt(root string) bool {
 	_, err := os.Stat(filepath.Join(root, "package.json"))
 	return err == nil
@@ -153,6 +165,27 @@ func prepareJSRun(ctx context.Context, root string) error {
 }
 
 func prepareJSToolVersion(ctx context.Context, dir, script string) (string, error) {
+	prepareJSVersionsMu.Lock()
+	state, ok := prepareJSVersions[script]
+	if !ok {
+		state = &prepareJSScript{}
+		prepareJSVersions[script] = state
+	}
+	prepareJSVersionsMu.Unlock()
+
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.done {
+		return state.version, state.err
+	}
+	version, err := prepareJSVersionRun(ctx, dir, script)
+	if ctx.Err() == nil {
+		state.done, state.version, state.err = true, version, err
+	}
+	return version, err
+}
+
+func prepareJSVersionRun(ctx context.Context, dir, script string) (string, error) {
 	out, err := command(ctx, dir, nil, "bun", script, "--version")
 	if err != nil {
 		return "", err
