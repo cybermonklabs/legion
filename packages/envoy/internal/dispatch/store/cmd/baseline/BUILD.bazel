@@ -34,6 +34,7 @@ go_binary(
 go_test(
     name = "baseline_test",
     srcs = [
+        "column_order_test.go",
         "compare_test.go",
         "cut_test.go",
         "driver_fixture_test.go",
@@ -55,6 +56,11 @@ go_test(
         ]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_test.tsv",
+    data = [
+        "//packages/envoy/internal/dispatch/store:testdata/pgdump/column-order-a.sql",  # keep
+        "//packages/envoy/internal/dispatch/store:testdata/pgdump/column-order-common.sql",  # keep
+        "//packages/envoy/internal/dispatch/store:testdata/pgdump/column-order-z.sql",  # keep
+    ],
     embed = [":baseline_lib"],
     services = ["postgres"],  # keep
     tags = [

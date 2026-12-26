@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The migration apply-order test compares table columns and row values by column name, so
+  migrations that only add columns in different orders agree. Other schema and row differences
+  still fail, including ordered keys, indexes, composite fields, function arguments and view
+  outputs. The down-file test and baseline command keep their exact column-order comparisons.
+  No stored table layout or migration changes.
+time: 2026-12-26T07:41:55Z
+custom:
+  Issue: INFRA-8755

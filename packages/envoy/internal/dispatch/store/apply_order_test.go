@@ -353,8 +353,14 @@ func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVa
 
 func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *Store, varying runVaryingColumns) string {
 	t.Helper()
-	deployedSchema := schemaDump(t, deployed.Pool.Config().ConnString())
-	freshSchema := schemaDump(t, fresh.Pool.Config().ConnString())
+	deployedSchema, err := normalizeApplyOrderSchema(schemaDump(t, deployed.Pool.Config().ConnString()))
+	if err != nil {
+		t.Fatalf("normalize the deployed order's schema: %v", err)
+	}
+	freshSchema, err := normalizeApplyOrderSchema(schemaDump(t, fresh.Pool.Config().ConnString()))
+	if err != nil {
+		t.Fatalf("normalize the fresh order's schema: %v", err)
+	}
 	if diff := schemaDiff(deployedSchema, freshSchema); diff != "" {
 		return "the schemas differ; the deployed order's dump (-, before) against the fresh order's (+, after):\n" + diff
 	}

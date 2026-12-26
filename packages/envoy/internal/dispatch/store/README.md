@@ -33,6 +33,12 @@ Its key holds the two sets of migrations and no commit, so a new base with the s
 `DISPATCH_MIGRATION_BASE` and `DISPATCH_MIGRATION_HEAD` are for a person's run by hand: each, only where it is set, names a commit whose migrations the test reads with git in place of the base's or the head's.
 CI never sets them, and the Bazel target inherits neither.
 Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
+The apply-order comparison matches each table's column definitions and row values by column name, ignoring only a column's position in its table.
+It preserves every other schema difference, including column comments and privileges, and the order within keys, indexes, composite types, function arguments and views.
+Rows remain a multiset of whole rows, so exchanging values between columns or rows still fails.
+Unrecognized comparison input fails the test.
+The down-file test and `cmd/baseline` keep their exact schema comparisons, including column positions.
+This changes no stored table layout; positional SQL, such as an `INSERT` without a column list, can still behave differently in the two orders.
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
 `schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied, or, for a file that a baseline among the migrations both orders share covers, the applied text that baseline pins, since the seeded database started from that baseline.
 A difference fails the test and names the pair and its two files, with the schemas' diff or the first table and row that differ; where no pair alone differs, it names every pair, with the difference of the whole orders.
