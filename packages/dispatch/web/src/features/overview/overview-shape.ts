@@ -111,13 +111,14 @@ export interface OverviewRead {
     readonly groups: readonly NotMergedGroup[];
   } | null;
   readonly openWork: { readonly open: number; readonly blocked: number } | null;
-  readonly shouldMove: {
-    readonly count: number;
-    readonly unclaimed: number;
-  } | null;
-  readonly rows: readonly IssueRow[];
-  readonly rowsTotal: number;
+  readonly shouldMove: { readonly count: number; readonly unclaimed: number } | null;
+  /**
+   * Null where nothing read the list, and an empty list where a source answered and named no
+   * row: an empty list says none exist, and absent data must say it was not read.
+   */
+  readonly rows: readonly IssueRow[] | null;
+  readonly rowsTotal: number | null;
   readonly rowsHaveMore: boolean;
-  readonly doneByIssue: readonly DoneIssue[];
+  readonly doneByIssue: readonly DoneIssue[] | null;
   readonly doneHaveMore: boolean;
 }

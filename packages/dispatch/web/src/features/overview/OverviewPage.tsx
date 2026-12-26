@@ -315,7 +315,13 @@ function IssueRows({ read, onMore }: { onMore: () => void; read: OverviewRead })
           )}
         </Claimed>
       </p>
-      {read.rows.length === 0 ? (
+      {/* Null is "nothing read this list", which the claim explains; an empty list is a source
+          that answered and named no row. The two must not read the same. */}
+      {read.rows === null ? (
+        <p className={`text-sm ${textMutedOnCanvas}`} data-rows="unread">
+          The issue rows were not read.
+        </p>
+      ) : read.rows.length === 0 ? (
         <EmptyState
           label="Issue rows empty state"
           message="No merge or issue done recorded after this checkpoint."
@@ -338,24 +344,43 @@ function Lists({ read, onMore }: { onMore: () => void; read: OverviewRead }): Re
     <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
       <section aria-label="Done" id="overview-done">
         <h2 className={`text-[17px] font-semibold ${textPrimaryOnCanvas}`}>Done</h2>
-        <Claimed block claim={read.claims.finished} figure="finished" quiet value={read.doneByIssue}>
-          {(rows) =>
-            rows.length === 0 ? (
-              <EmptyState label="Done empty state" message="Nothing reached done after this checkpoint." />
-            ) : (
-              <ul>
-                {rows.map((issue) => (
-                  <li className={`border-t py-2 ${borderDefault}`} data-done-issue={issue.key} key={issue.key}>
-                    <a className={`${linkText} ${linkHoverText}`} href={issue.href}>
-                      {issue.key}
-                    </a>
-                    {issue.title !== null && ` · ${issue.title}`}
-                  </li>
-                ))}
-              </ul>
-            )
-          }
-        </Claimed>
+        {read.doneByIssue === null ? (
+          <p className={`text-sm ${textMutedOnCanvas}`} data-done-list="unread">
+            The Done list was not read.
+          </p>
+        ) : (
+          <Claimed
+            block
+            claim={read.claims.finished}
+            figure="finished"
+            quiet
+            value={read.doneByIssue}
+          >
+            {(rows) =>
+              rows.length === 0 ? (
+                <EmptyState
+                  label="Done empty state"
+                  message="Nothing reached done after this checkpoint."
+                />
+              ) : (
+                <ul>
+                  {rows.map((issue) => (
+                    <li
+                      className={`border-t py-2 ${borderDefault}`}
+                      data-done-issue={issue.key}
+                      key={issue.key}
+                    >
+                      <a className={`${linkText} ${linkHoverText}`} href={issue.href}>
+                        {issue.key}
+                      </a>
+                      {issue.title !== null && ` · ${issue.title}`}
+                    </li>
+                  ))}
+                </ul>
+              )
+            }
+          </Claimed>
+        )}
         <ShowMore fetching={false} hasMore={read.doneHaveMore} onFetch={onMore} />
       </section>
       <section aria-label="Not merged" id="overview-not-merged">

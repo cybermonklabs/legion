@@ -2453,6 +2453,18 @@ export class DispatchApiClient {
   getNewIssueSettings(): Promise<NewIssueSettings> {
     return this.json<NewIssueSettings>("/api/v1/settings/new-issue");
   }
+
+  /**
+   * The Overview of one project at one cut. `project`, `since` and `to` are the page's address;
+   * the route reads them from the query, and its OpenAPI row declares only `session`, so the
+   * document checks the answer's shape but not these three.
+   */
+  getActivityOverview(
+    query: { project?: string; since?: string; to?: string },
+    signal?: AbortSignal
+  ) {
+    return this.get("/api/v2/overview", {}, query as never, { signal });
+  }
 }
 
 export function createApiClient(

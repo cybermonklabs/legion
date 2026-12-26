@@ -162,7 +162,7 @@ describe("the Overview route's claim rules", () => {
   test("no zero is shown as a fact: a tree with no measured hours names the figure and a reason", () => {
     const base = read();
     const container = show(
-      read({ rows: [{ ...(base.rows[0] ?? expect.unreachable()), agentMs: null }] })
+      read({ rows: [{ ...(base.rows?.[0] ?? expect.unreachable()), agentMs: null }] })
     );
     const cell = container.querySelector('[data-row-hours="none"]') ?? expect.unreachable();
     expect(cell.textContent).toContain("agent hours");
@@ -210,5 +210,23 @@ describe("the Overview route's claim rules", () => {
     }
     // The sweep read something: one that enumerated nothing would pass while saying nothing.
     expect(checked).toBeGreaterThan(0);
+  });
+  test("an unread list says it was not read; an empty one says there is nothing", () => {
+    // Null is "nothing read this list"; an empty list is a source that answered and named no
+    // row. The server tells them apart, so the page must too.
+    const unread = show(read({ doneByIssue: null, rows: null, rowsTotal: null }));
+    expect(unread.querySelector('[data-rows="unread"]')?.textContent).toContain("not read");
+    expect(unread.querySelector('[data-done-list="unread"]')?.textContent).toContain("not read");
+    expect(unread.querySelector("[data-issue-row]")).toBeNull();
+    expect(unread.querySelector("[data-done-issue]")).toBeNull();
+    // No empty-list text stands for a list nobody read.
+    expect(unread.textContent).not.toContain("No merge or issue done recorded");
+    expect(unread.textContent).not.toContain("Nothing reached done");
+
+    const empty = show(read({ doneByIssue: [], rows: [], rowsTotal: 0 }));
+    expect(empty.querySelector('[data-rows="unread"]')).toBeNull();
+    expect(empty.querySelector('[data-done-list="unread"]')).toBeNull();
+    expect(empty.textContent).toContain("No merge or issue done recorded");
+    expect(empty.textContent).toContain("Nothing reached done");
   });
 });
