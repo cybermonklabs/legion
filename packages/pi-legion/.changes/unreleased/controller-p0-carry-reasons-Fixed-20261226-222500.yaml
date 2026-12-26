@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    Send the reason of a carried check result to the controller-p0 credential judge, and read its source commit as a code reference.
+    Mark a recorded Dispatch write whose JSON repeats a member name, or holds too many names to check, as incomplete, so text lost in parsing fails the clause that needed it and does not pass unread.
+    Bind a browser-request verdict to the evidence it judged, so changed evidence needs a fresh verdict.
+    A reader of the writes log or of a controller judgment that predates these fields rejects them: update it before the proxy and the rubric.
+time: 2026-12-26T22:25:00Z
+custom:
+    Issue: INFRA-9601
