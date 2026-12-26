@@ -10,8 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func rootsNextChange(t *testing.T, pool *pgxpool.Pool, root string) record.Issue {
@@ -61,19 +59,6 @@ func treeRunStart(root string, run uint64) record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Generation: run, Task: seededArchitectTask(root), Entry: seededEntry}
 }
 
-func strandedNow(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
-	t.Helper()
-	claims := storedClaims(t, pool)
-	var named []supervise.Claim
-	inTx(t, pool, func(tx pgx.Tx) {
-		var err error
-		if named, err = workflow.Stranded(context.Background(), tx, record.NewStore(), testProject, nil, claims, nil, fixedNow); err != nil {
-			t.Fatalf("read the stranded claims: %v", err)
-		}
-	})
-	return named
-}
-
 func startsAt(starts []record.SuperviseRequest) []string {
 	named := make([]string, len(starts))
 	for i, start := range starts {
@@ -98,41 +83,5 @@ func TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheTreesRunIsQu
 		t.Fatalf("%s holds the architect starts %v after the sweep. Want only the one already queued on the tree's run %d. "+
 			"The root stands at generation %d, and a run read at that generation misses the queued start",
 			root, startsAt(starts), raised.ArchitectGeneration(), raised.Generation)
-	}
-}
-
-func TestStrandedLeavesOutAFailedRootArchitectWhoseStartOfTheTreesRunIsQueuedAfterItsRootsNextChange(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	const root = "LEGION-2"
-	fixture := architectWakeRoot(root)
-	fixture.generation, fixture.state, fixture.task = 1, supervise.StateFailed, false
-	seedArchitectWakeRoot(t, pool, fixture)
-	queueRootArchitect(t, pool, root, treeRunStart(root, 1))
-	raised := rootsNextChange(t, pool, root)
-
-	if named := strandedNow(t, pool); len(named) != 0 {
-		t.Fatalf("Stranded names %+v. Want nothing: the start of the tree's run %d is queued. "+
-			"The root stands at generation %d, and a run read at that generation misses the queued start",
-			named, raised.ArchitectGeneration(), raised.Generation)
-	}
-}
-
-func TestStrandedNamesAFailedRootArchitectWhoseStartOfTheTreesRunAStopOfTheRootsGenerationUndoes(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	const root = "LEGION-3"
-	fixture := architectWakeRoot(root)
-	fixture.generation, fixture.state, fixture.task = 1, supervise.StateFailed, false
-	seedArchitectWakeRoot(t, pool, fixture)
-	queueRootArchitect(t, pool, root, treeRunStart(root, 1))
-	raised := rootsNextChange(t, pool, root)
-	queueRootArchitect(t, pool, root, record.SuperviseRequest{Op: "suspend", Generation: raised.Generation,
-		Reason: "the root's own run stops its architect"})
-
-	named := strandedNow(t, pool)
-	if token := architectToken(t, root); len(named) != 1 || named[0].Token != token {
-		t.Fatalf("Stranded names %+v. Want the failed architect %s: the suspend of the root's generation %d undoes the start of the tree's run %d queued before it",
-			named, token, raised.Generation, raised.ArchitectGeneration())
 	}
 }

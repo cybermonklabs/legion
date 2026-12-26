@@ -63,3 +63,5 @@ Bazel keeps an `exclusive` test off any executor (`no-remote-exec`), and sends a
 
 Bazel runs a test tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or one whose rule sets `local = True`, on the machine that runs Bazel, and `--noremote_local_fallback` does not stop it.
 The full-suite runner must allow this for the tests tagged `requires-docker` or `requires-userns`: `bazel/sh/defs.bzl` adds `no-remote-exec` to both, so they use the runner's test Docker or unprivileged user namespaces rather than a remote worker.
+`property-sets.json` lists no pool with egress, so a build action that reads the network runs there too: `GoModuleProxy` and `BaselineHistory` carry `no-remote-exec` beside `requires-network`.
+When the remote cache holds no result for one, that machine needs egress to `proxy.golang.org` and the hosts its downloads redirect to (such as `storage.googleapis.com`), to `sum.golang.org` and to `github.com`.
