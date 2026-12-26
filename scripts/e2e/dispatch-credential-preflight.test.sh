@@ -156,13 +156,18 @@ exit 79
         path.write_text(recorder)
         path.chmod(0o755)
     os.symlink(python, bins / "python3")
+    compose_checkout = scratch / "compose-checkout"
+    shutil.copytree(checkout, compose_checkout)
+    (compose_checkout / entries["dev-stack"]).write_text(recorder)
     passed = 0
     failed = 0
     sequence = 0
 
-    def run(entry, dsn, *, origin="LEGION_TEST_PG_DSN", tree=checkout, args=None, fallback=None):
+    def run(entry, dsn, *, origin="LEGION_TEST_PG_DSN", tree=None, args=None, fallback=None):
         global sequence
         sequence += 1
+        if tree is None:
+            tree = compose_checkout if entry == "compose-credential" else checkout
         case = scratch / f"case-{sequence}"
         case.mkdir()
         (case / "home").mkdir()
@@ -305,7 +310,7 @@ exit 79
         for entry, relative in entries.items():
             for mutation in ("guard-removed", "opt-in-removed"):
                 tree = scratch / f"{entry}-{mutation}"
-                shutil.copytree(checkout, tree)
+                shutil.copytree(compose_checkout if entry == "compose-credential" else checkout, tree)
                 path = tree / relative
                 text = path.read_text()
                 if mutation == "opt-in-removed":

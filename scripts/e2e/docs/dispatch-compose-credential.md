@@ -93,6 +93,7 @@ bazel test --config=ci //packages/envoy/deploy/scripts:compose_nats_token_test
 
 The guard label exercises real libpq parsing and the opt-in passphrase policy.
 The preflight label executes the three entries and checks that unsafe effective inputs reach no client or build.
+The compose rows replace the delegated dev-stack with a recording stand-in; the dev-stack rows execute the real script.
 The no-daemon render label uses the shared writer and both pinned Compose versions to check dollar preservation and proof limits.
 It also executes the manual entry through URI construction to check that unrelated libpq settings survive: every case on Compose 2.40.3, and the encoded-space and encoded-byte cases again on 2.12.2, since URI construction does not depend on the Compose version.
 Independent verification removes dollar escaping or either limit in temporary copies and requires the render check to fail; the label does not run those mutations itself.
