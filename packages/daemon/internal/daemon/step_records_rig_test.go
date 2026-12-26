@@ -429,6 +429,12 @@ func (r *stepRecordsRig) restartWith(between func()) {
 
 func (r *stepRecordsRig) reboot() {
 	r.t.Helper()
+	for _, c := range r.claims {
+		if !c.exited.Load() && r.letGo(c.token) {
+			c.closeConn()
+			c.exited.Store(true)
+		}
+	}
 	rebindHeldPorts(r.t, &r.cfg)
 	r.boot()
 	for _, c := range r.claims {
@@ -436,6 +442,24 @@ func (r *stepRecordsRig) reboot() {
 			c.reconnect()
 		}
 	}
+}
+
+func (r *stepRecordsRig) letGo(token claim.Token) bool {
+	r.t.Helper()
+	calls := r.rt.Calls()
+	for i := len(calls) - 1; i >= 0; i-- {
+		switch call := calls[i]; {
+		case (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token:
+			return false
+		case call.Method == "Stop" && call.Locator.Claim == token, call.Method == "Release" && call.Released.Claim == token:
+			stored, found, err := r.st.ReadClaim(context.Background(), token)
+			if err != nil {
+				r.t.Fatalf("read the claim %s: %v", token, err)
+			}
+			return found && stored.Locator == nil
+		}
+	}
+	return false
 }
 
 func (r *stepRecordsRig) plan() {
@@ -1098,6 +1122,8 @@ type stepClaimant struct {
 	sh             *shim
 	open           []string
 	inTurn         bool
+	busyTurn       bool
+	busied         int
 	startMark      int
 	alone          []string
 	aloneTurns     aloneTurnQueue
@@ -1124,12 +1150,26 @@ func (r *stepRecordsRig) worker(role claim.Role) *stepClaimant {
 }
 
 func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
-	t := r.t
-	t.Helper()
+	r.t.Helper()
 	token := r.tokenOf(issue, role)
 	if c, ok := r.claims[token]; ok {
 		return c
 	}
+	return r.launched(token, issue, role, false)
+}
+
+func (r *stepRecordsRig) workerInATurn(role claim.Role) *stepClaimant {
+	r.t.Helper()
+	token := r.tokenOf(r.key, role)
+	if _, ok := r.claims[token]; ok {
+		r.t.Fatalf("%s is registered already, so its agent cannot be in a turn of its own as it says ready", token)
+	}
+	return r.launched(token, r.key, role, true)
+}
+
+func (r *stepRecordsRig) launched(token claim.Token, issue string, role claim.Role, busyTurn bool) *stepClaimant {
+	t := r.t
+	t.Helper()
 	r.awaitLaunch(token)
 	launch := lastLaunch(t, r.rt, token)
 	r.built.mu.Lock()
@@ -1140,7 +1180,7 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 		model = stepRecordsModel
 	}
 	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: r.newSession(string(role)), model: model,
-		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8), busyTurn: busyTurn}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
@@ -1224,7 +1264,7 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
 			c.mu.Lock()
-			streaming := len(c.open) > 0 || c.aloneTurns.streaming()
+			streaming := len(c.open) > 0 || c.aloneTurns.streaming() || c.busyTurn
 			c.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
@@ -1253,6 +1293,16 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 				reply(c.readTotals(f.ID))
 			}
 		case shimwire.Prompt:
+			c.mu.Lock()
+			busy := c.busyTurn
+			if busy {
+				c.busied++
+			}
+			c.mu.Unlock()
+			if busy {
+				reply(busyAnswer(f))
+				continue
+			}
 			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
 			if c.workAlone(sh, d, reply, f) {
 				continue
@@ -1515,13 +1565,13 @@ func (c *stepClaimant) ownTurnStarted() {
 
 func (c *stepClaimant) waitState(state supervise.ClaimState) {
 	c.r.t.Helper()
-	var published string
+	var served api.OperatorClaim
 	var stored supervise.ClaimState
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
-		published, stored = c.r.d.claim(c.token).State, storedClaimState(c.r.t, c.r.st.Pool(), c.token)
-		return published == string(state) && stored == state
+		served, stored = c.r.d.claim(c.token), storedClaimState(c.r.t, c.r.st.Pool(), c.token)
+		return claimHeldIn(served, state, func() supervise.ClaimState { return stored })
 	}) {
-		c.r.t.Fatalf("%s is %s, and %s in the store, want %s in both", c.token, published, stored, state)
+		c.r.t.Fatalf("%s is served %s (inTurn %t), and %s in the store, want %s in both", c.token, served.State, served.InTurn, stored, state)
 	}
 }
 
@@ -1556,6 +1606,26 @@ func (c *stepClaimant) endTurn() {
 	for _, id := range ended {
 		c.send(shimwire.PromptResult{ID: id, AgentInvoked: true, Status: "completed"})
 	}
+}
+
+func (c *stepClaimant) endBusyTurn() {
+	c.mu.Lock()
+	busy, sh := c.busyTurn, c.sh
+	c.mu.Unlock()
+	if !busy {
+		c.r.t.Fatalf("%s's agent is in no turn of its own to end", c.token)
+	}
+	c.reportActivity(c.r.d, sh, claim.BackgroundWork{})
+	c.mu.Lock()
+	c.busyTurn = false
+	c.mu.Unlock()
+	c.send(shimwire.AgentEnd{})
+}
+
+func (c *stepClaimant) busyRefusals() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.busied
 }
 
 func (c *stepClaimant) grant() string {
