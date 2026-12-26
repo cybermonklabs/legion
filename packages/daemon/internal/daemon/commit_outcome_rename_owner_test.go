@@ -28,8 +28,9 @@ func newRenameRig(t *testing.T) *renameRig {
 	seedRenameRecords(t, direct, "LEGION", renameSeed{key: "LEGION-1", repo: renameFrom, branch: "release/shared"},
 		renameSeed{key: "LEGION-2", repo: renameTo, branch: "release/shared"})
 	logs, log := watchedLog()
-	w := &workflowRuntime{pool: faulted, dispatchProject: "LEGION", stateDir: t.TempDir(), repositories: transferredRepositories(),
+	w := &workflowRuntime{pool: faulted, dispatchProject: "LEGION", stateDir: t.TempDir(),
 		liveWake: make(chan struct{}, 16), log: log}
+	useConfirmedRename(t, w)
 	return &renameRig{w: w, pass: w.renamePass(func(string, []string) string { return "" }), direct: direct, fault: fault, logs: logs}
 }
 

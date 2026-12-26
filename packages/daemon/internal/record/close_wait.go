@@ -125,23 +125,22 @@ func (f CloseFacts) CheckMerge(check dispatch.CheckBlock) (Merge, bool) {
 		f.recordsRepository(scope) {
 		return f.checkMergeRecordedIn(scope)
 	}
-	var other string
+	var selected Merge
 	for _, transfer := range f.mergeRenames {
-		if name := transfer.other(scope); name != "" && name != other {
-			if other != "" {
-				return Merge{}, false
-			}
-			other = name
+		other := transfer.other(scope)
+		if other == "" || strings.EqualFold(other, selected.Repo) {
+			continue
 		}
+		merge, known := f.checkMergeRecordedIn(other)
+		if !known || merge.Number != transfer.Number || !sameCommit(merge.SHA, transfer.SHA) {
+			continue
+		}
+		if selected.Merged() {
+			return Merge{}, false
+		}
+		selected = merge
 	}
-	if other == "" {
-		return Merge{}, false
-	}
-	merge, known := f.checkMergeRecordedIn(other)
-	if !known || !f.transferredMerge(scope, merge.Repo, merge.Number, merge.SHA) {
-		return Merge{}, false
-	}
-	return merge, true
+	return selected, selected.Merged()
 }
 
 func (f CloseFacts) checkMergeRecordedIn(scope string) (Merge, bool) {

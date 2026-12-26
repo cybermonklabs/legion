@@ -1,0 +1,208 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
+	const project, issue, oldRepo, newRepo, finalRepo, checkID = "LEGION", "LEGION-1", "acme/widgets", "acme/gizmos", "acme/tools", "c-transfer"
+	for _, tc := range []struct {
+		name, recorded, scope          string
+		keep, oldInstalled, redirected bool
+		foreign, secondTransfer        bool
+		want                           int
+	}{
+		{name: "moved before first read", recorded: newRepo, scope: oldRepo, redirected: true, want: 1},
+		{name: "kept workspace", recorded: oldRepo, scope: newRepo, keep: true, redirected: true, want: 1},
+		{name: "pair alone", recorded: oldRepo, scope: newRepo, oldInstalled: true},
+		{name: "unrelated destination with both Apps installed", recorded: oldRepo, scope: newRepo, keep: true, foreign: true},
+		{name: "two transfers in sequence", recorded: finalRepo, scope: newRepo, redirected: true, secondTransfer: true, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			merge := record.Merge{Repo: oldRepo, Base: "main", Number: 43, SHA: strings.Repeat("6", 40),
+				Head: strings.Repeat("7", 40), MergedAt: now.Add(-25 * time.Hour)}
+			wait, err := json.Marshal(record.StoredWait{Entered: merge.MergedAt.Add(time.Minute), EnteredGeneration: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, _ := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
+			r.supervisor, _ = newOutboxSupervisor(t, "legion", t.TempDir())
+			listener := newNoticeListener()
+			listener.holds(string(mustClaimToken(t, issue, claim.RoleArchitect)), "ses_architect")
+			listener.refuseUnheldRoles()
+			server := httptest.NewServer(listener)
+			t.Cleanup(server.Close)
+			r.notices = notify.New(server.URL, "")
+			putOutboxIssue(t, r.pool, r.records, record.Issue{Key: issue, Tree: issue, Project: project,
+				Repo: oldRepo, GitHubRepo: oldRepo, DefaultBranch: "main", Title: issue, Generation: 1,
+				Rank: "U", Phase: phase.Verifying, Status: "testing", DispatchStatus: "testing", CloseWait: wait})
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				written, err := r.records.PutMergeSnapshot(ctx, tx, issue, merge)
+				if err != nil || !written {
+					return fmt.Errorf("seed pre-transfer merge: written=%t, err=%v", written, err)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runRename := func(from, to, oldAnswer string, installed, keep bool) {
+				t.Helper()
+				renames := ghrepo.MustRenames(ghrepo.MustRename(from, to))
+				repos := newRepositories(project, renames)
+				answerInstalled(repos, from, installed)
+				answerInstalled(repos, to, true)
+				repos.recordRepository(to, ghbranch.Repository{Name: ghrepo.MustParse(to)})
+				names := map[string]string{to: to + "@main"}
+				if oldAnswer != "" {
+					names[from] = oldAnswer
+				}
+				github := newNamedGitHub(t, names)
+				runtime := &workflowRuntime{repositories: repos, githubAPI: github.url, tokens: &workflowTokenRecorder{}}
+				pass := renamePass{pool: r.pool, project: project, renames: renames, transferred: runtime.renameTransfer,
+					keep: func(string, []string) string {
+						if keep {
+							return "kept workspace"
+						}
+						return ""
+					},
+					written: func() {}, log: quietLogger()}
+				pass.run(ctx, nil)
+			}
+			if tc.recorded == newRepo {
+				runRename(oldRepo, newRepo, "", false, false)
+				if got := readIssue(t, r.pool, issue); got.Merge.Repo != oldRepo {
+					t.Fatalf("an unread old name moved the merge to %s; want it kept at %s for a later pass", got.Merge.Repo, oldRepo)
+				}
+				t.Log("unread old name kept the merge available for retry")
+			}
+			oldAnswer := oldRepo + "@main"
+			if tc.redirected {
+				oldAnswer = "301 " + newRepo
+			}
+			runRename(oldRepo, newRepo, oldAnswer, tc.oldInstalled, tc.keep)
+			if tc.secondTransfer {
+				if got := readIssue(t, r.pool, issue); got.Merge.Repo != newRepo {
+					t.Fatalf("first deployment recorded merge under %s, want %s", got.Merge.Repo, newRepo)
+				}
+				runRename(newRepo, finalRepo, "301 "+finalRepo, false, false)
+			}
+			merge.Repo = tc.recorded
+			if got := readIssue(t, r.pool, issue); got.Repo != tc.recorded || got.Merge != merge {
+				t.Fatalf("record after transfer: repo=%s merge=%+v, want repo=%s merge=%+v", got.Repo, got.Merge, tc.recorded, merge)
+			}
+			var pair [2]string
+			if tc.recorded == oldRepo {
+				pair = [2]string{oldRepo, newRepo}
+			}
+			const noticeKind = "post-merge-check-overdue"
+			wantMerge := tc.recorded + "#43"
+			receiptCount := func() int {
+				t.Helper()
+				var receipts int
+				err := r.pool.QueryRow(ctx, `select count(*) from processed_events where source = $1 and event_id in ($2, $3, $4)`,
+					noticeKind+":"+project, issue+":"+oldRepo+"#43:"+merge.SHA, issue+":"+newRepo+"#43:"+merge.SHA,
+					issue+":"+finalRepo+"#43:"+merge.SHA).Scan(&receipts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return receipts
+			}
+			if got := receiptCount(); got != 0 {
+				t.Fatalf("before the first read: %d receipts, want 0", got)
+			}
+			type readStage struct {
+				name, scope, check, when, branch, commit string
+				want                                     int
+			}
+			first := readStage{"first read", tc.scope, checkID, dispatch.CheckAfterMerge, "main", merge.SHA, tc.want}
+			second := first
+			second.name = "restarted read"
+			if tc.foreign {
+				first.when, first.branch, first.commit = dispatch.CheckDefaultBranch, "trunk", ""
+				second = readStage{"genuine read", oldRepo, "c-genuine", dispatch.CheckAfterMerge, "main", merge.SHA, 1}
+			}
+			for _, stage := range []readStage{first, second} {
+				now = now.Add(time.Second)
+				block := dispatch.DocumentBlock{Type: "check", ID: stage.check, Text: "The repository responds.",
+					Attributes: map[string]string{"ci_repo": stage.scope, "when": stage.when}}
+				answer := record.CheckReadAnswer{
+					Results: dispatch.IssueResults{Issue: issue, VerificationArtifactID: "verification", Checks: []dispatch.CheckBlock{{
+						BlockID: stage.check, ArtifactID: "verification", CIRepo: stage.scope, When: stage.when,
+						ApprovedVerificationVersion: 1,
+						ComparedWith:                []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Repo: stage.scope, Branch: stage.branch, MergeCommit: stage.commit}},
+						PassStands:                  dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult},
+					}}},
+					Approval: &record.CheckApproval{Version: 1, Approved: []dispatch.DocumentBlock{block}, Current: []dispatch.DocumentBlock{block}},
+				}
+				overdueReadInput{DSN: r.pool.Config().ConnString(), Project: project, ID: stage.name, WantIssues: []string{issue},
+					Now: now, Design: config.DesignGateOff, Answers: map[string]record.CheckReadAnswer{issue: answer}, Rename: pair}.runAndKill(t)
+				rows, err := r.listDue(ctx, "", []record.OutboxKind{record.OutboxKindNotice}, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, row := range rows {
+					if err := r.runRow(ctx, row); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var notices []listenerPublish
+				for _, got := range listener.acceptedOn(architectTopic(t, issue)) {
+					if got.Message == noticeKind+" on "+issue {
+						notices = append(notices, got)
+					}
+				}
+				receipts := receiptCount()
+				t.Logf("%s: scope=%s merge=%s receipts=%d accepted=%d", stage.name, stage.scope, wantMerge, receipts, len(notices))
+				for _, sent := range notices {
+					t.Logf("%s: accepted payload %s", stage.name, sent.Payload)
+				}
+				if receipts != stage.want || len(notices) != stage.want {
+					t.Errorf("%s: got %d receipts and %d accepted notices, want %d of each", stage.name, receipts, len(notices), stage.want)
+					continue
+				}
+				if stage.want != 0 {
+					var receipt bool
+					err := r.pool.QueryRow(ctx, `select exists(select 1 from processed_events where source = $1 and event_id = $2)`,
+						noticeKind+":"+project, issue+":"+wantMerge+":"+merge.SHA).Scan(&receipt)
+					if err != nil || !receipt {
+						t.Fatalf("%s: exact receipt for %s not written: %t, %v", stage.name, wantMerge, receipt, err)
+					}
+					sent := notices[0]
+					var payload record.Notice
+					if err := json.Unmarshal([]byte(sent.Payload), &payload); err != nil {
+						t.Fatalf("%s: invalid architect payload: %v", stage.name, err)
+					}
+					since := now
+					if !tc.foreign && stage.name == second.name {
+						since = now.Add(-time.Second)
+					}
+					wantReason := fmt.Sprintf("Agreed checks of %s still have no pass 24 hours after the merge of %s.\n- %s: no (no_result), since %s.\nRead their results in Dispatch.",
+						issue, wantMerge, stage.check, since.Format(time.RFC3339))
+					if payload.Kind != noticeKind || payload.Role != claim.RoleArchitect || payload.Reason != wantReason || sent.DedupeKey == "" {
+						t.Errorf("%s: got payload %q, want one architect notice with reason %q and a delivery key", stage.name, sent.Payload, wantReason)
+					}
+				}
+			}
+		})
+	}
+}

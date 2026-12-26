@@ -1153,9 +1153,12 @@ What each part is for:
   So such an issue keeps its old name until no kept volume is left.
   The pass at the issue's close, or a later boot, writes it then.
   Until it does, the pass's `left` count can stay above 0.
-  The daemon writes a pair only once GitHub shows the transfer, both role Apps installed on the
-  `to` and neither on the `from`, and writes the `to` as GitHub spells it;
-  until then it leaves the pair's records as they are and logs one `rename pass: left …` line, so a
+  The daemon writes a pair only after GitHub redirects an exact read of `from` to `to`, both
+  role Apps are installed on `to`, and neither is installed on `from`. It reads the old name
+  with the destination's implement App token and writes `to` as GitHub spells it. If the
+  old name cannot be read, including when the token has no access, the daemon does not
+  assume a transfer. A later boot or pod end retries it.
+  Until then it leaves the pair's records as they are and logs one `rename pass: left …` line, so a
   pair may still be configured before the transfer. Each run logs one `rename pass: …` line per
   table, with the rows it wrote, the rows whose write failed and the rows still `left` on each
   `from`. A record keeps the name it was recorded under until the pass writes it, so keep a pair

@@ -15,10 +15,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -292,16 +294,27 @@ func (w *workflowRuntime) renameTransfer(ctx context.Context, pair ghrepo.Rename
 	case len(from.missing()) != len(appauth.Roles):
 		return ghrepo.Repository{}, stillInstalledOn(from.appInstallations, pair.From.String())
 	}
-	spelled := to.recorded.Name
-	if !strings.EqualFold(spelled.String(), pair.To.String()) {
-		read, why, _ := w.readName(ctx, pair.To, false)
-		switch {
-		case why != "":
-			return ghrepo.Repository{}, why
-		case !strings.EqualFold(read.Name.String(), pair.To.String()):
-			return ghrepo.Repository{}, fmt.Sprintf("GitHub names %s as %s, another repository", pair.To, read.Name)
-		}
-		spelled = read.Name
+	read, cancel := context.WithTimeout(ctx, w.reads().attempt)
+	defer cancel()
+	github, err := implementClient(read, w.tokens, w.githubAPI, pair.To)
+	if err != nil {
+		return ghrepo.Repository{}, fmt.Sprintf("the implement App token on %s could not be read: %s", pair.To, storetext.FarSideError(err.Error()))
+	}
+	github.API = githubrest.RepositoryAPI(w.githubAPI, pair.From)
+	var repository struct {
+		FullName string `json:"full_name"`
+	}
+	redirected, err := github.GetOnOrigin(read, "", &repository)
+	if err != nil {
+		return ghrepo.Repository{}, fmt.Sprintf("GitHub's exact old name %s could not be read with the implement App on %s: %s",
+			pair.From, pair.To, storetext.FarSideError(err.Error()))
+	}
+	if !redirected || !strings.EqualFold(repository.FullName, pair.To.String()) {
+		return ghrepo.Repository{}, fmt.Sprintf("GitHub did not redirect %s to %s", pair.From, pair.To)
+	}
+	spelled, err := ghrepo.Parse("the repository GitHub redirected to", repository.FullName)
+	if err != nil {
+		return ghrepo.Repository{}, err.Error()
 	}
 	return spelled, ""
 }
