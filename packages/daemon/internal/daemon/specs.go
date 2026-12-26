@@ -156,6 +156,11 @@ func OwnsPlan(c supervise.Claim) bool {
 
 func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	task, exact := taskLaunchFrom(ctx)
+	if exact {
+		if err := s.checkTaskWorkspace(task.Task, task.Placement.Workspace); err != nil {
+			return runtime.SpawnSpec{}, err
+		}
+	}
 	spec := runtime.SpawnSpec{Env: map[string]string{}, Secrets: maps.Clone(s.secrets)}
 	var resolved claimRole
 	if !exact {

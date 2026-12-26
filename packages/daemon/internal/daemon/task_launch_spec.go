@@ -37,6 +37,13 @@ func taskLaunchFrom(ctx context.Context) (taskLaunchSpec, bool) {
 	return task, ok
 }
 
+func (s specs) checkTaskWorkspace(task, workspace string) error {
+	if s.runtimeName == "tmux" && workspace == string(runtime.PlacePod) {
+		return fmt.Errorf("task %s asks for a pod of its own, and this deployment runs no pods", task)
+	}
+	return nil
+}
+
 // taskPlace reads the place from the launch binding rather than the plan, so every launch of an
 // attempt starts where its first launch did. The branch of a task's own copy fixes its path, which
 // is the path a role's own copy of that branch takes. It is named for the binding's place key,

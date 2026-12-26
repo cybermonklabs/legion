@@ -206,7 +206,7 @@ func checkTakeTaskPlacement(t *testing.T, deployment, workspace string) {
 		branches := newNamedGitHub(t, map[string]string{repository: repository + "@main"})
 		w.defaultBranches = newDefaultBranches(roleTokens{}, nil, branches.url, defaultBranchTTL, time.Now)
 		sup.deps.TaskClaim = r.st.HasTaskClaim
-		sup.deps.Specs = specs{stateDir: t.TempDir(), project: r.project, prompts: composer, appOwners: noAppOwners}
+		sup.deps.Specs = specs{stateDir: t.TempDir(), project: r.project, prompts: composer, appOwners: noAppOwners, runtimeName: deployment}
 		w.outbox = &outbox{supervisor: sup}
 		var observed, issueDir string
 		if deployment == "tmux" {

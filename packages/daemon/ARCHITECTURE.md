@@ -179,6 +179,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   The task brief names the working copy and the exact checkout it should use.
   A launch that names a task's place starts its process in that task's own working copy, which the runtime finds, or makes at the launch's revision, and `LEGION_WORKSPACE` still names the issue's.
+  A tmux deployment refuses a launch whose binding requires a pod, even if it accepted the task before an edit changed a later attempt's placement. A relaunch still uses the binding of its own attempt.
   The daemon's delivery of a task changes no working copy.
   The daemon queues no standalone issue-branch creation or reset.
   The implementer runs `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory.

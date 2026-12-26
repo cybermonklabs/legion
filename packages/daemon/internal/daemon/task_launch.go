@@ -367,7 +367,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
-	architectInIssue := cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect && role == claim.RoleArchitect && name == string(claim.RoleArchitect) &&
+	architectInIssue := readyProcess && c.Session != "" && name == string(claim.RoleArchitect) &&
+		cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect &&
 		(launch.ProcessGeneration != c.Generation || launch.Session != "")
 	if readyProcess {
 		if live, elsewhere := liveLaunchElsewhere(snapshot, held, c, launch, attempt); elsewhere && !architectInIssue {

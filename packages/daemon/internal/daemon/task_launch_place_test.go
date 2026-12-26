@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -330,6 +332,120 @@ func (c *placedAttemptsClient) ConfirmTaskLaunch(_ context.Context, issue, attem
 	return report.Confirmation{}, &dispatch.Error{Status: 409}
 }
 
+type editedOutsidePlacementClient struct {
+	placedAttemptsClient
+	dispatch.RunReports
+	dispatch.TaskPlanClient
+	teamSnapshot dispatch.WorkflowSnapshot
+}
+
+func (c *editedOutsidePlacementClient) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	if issue != c.teamSnapshot.Issue {
+		return dispatch.WorkflowSnapshot{}, fmt.Errorf("unexpected snapshot of %s", issue)
+	}
+	return c.teamSnapshot, nil
+}
+
+func (*editedOutsidePlacementClient) RetireReportLaunch(context.Context, string, string, uint64) (report.Retirement, error) {
+	return report.Retirement{}, nil
+}
+
+func TestTakenTaskRelaunchKeepsItsCopyButTheNewAttemptCannotStartAnUnsupportedPod(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const source, teamIssue, repo = "SOURCE-210", custodyTestIssue, "acme/widgets"
+	st := taskCustodyTestStore(t)
+	if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, teamIssue); err != nil {
+		t.Fatal(err)
+	}
+	take, err := st.ReserveTaskTake(ctx, teamIssue, "@plan", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.TaskClaim = st.HasTaskClaim
+	r.sup.deps.Runtime = &outsideScopeFixture{Runtime: r.rt, prove: func(context.Context, runtime.Locator, uint64) error { return nil }}
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sup.deps.Specs = specs{stateDir: t.TempDir(), project: r.project, prompts: composer, appOwners: noAppOwners, runtimeName: "tmux"}
+	worktree, pod := "worktree", "pod"
+	first := report.Placement{Workspace: worktree, PlaceKey: source + "/build", Repository: repo, Revision: placedRevision}
+	next := first
+	next.Workspace = pod
+	client := &editedOutsidePlacementClient{
+		placedAttemptsClient: placedAttemptsClient{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun},
+			issue: source, first: first, next: next, sessions: map[string]string{}},
+		teamSnapshot: dispatch.WorkflowSnapshot{Issue: teamIssue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress",
+			PlanTask: &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Attempt: "plan-attempt", TeamRun: take.TeamRun},
+			Attempts: []dispatch.WorkflowAttempt{{ID: "plan-attempt", TaskKey: "@plan", TeamRun: take.TeamRun,
+				TeamProject: "LEGION", TeamIssue: teamIssue, Current: true}}},
+	}
+	github := newNamedGitHub(t, map[string]string{repo: repo + "@main"})
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
+		outbox: &outbox{supervisor: r.sup}, defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)}
+	definition := dispatch.WorkflowTask{ID: "build", Role: "implementer", Workspace: &worktree}
+	a := dispatch.WorkflowAttempt{ID: custodyTestAttempt, Task: "build", TaskKey: "build", TeamRun: take.TeamRun,
+		TeamProject: "LEGION", TeamIssue: teamIssue, Current: true, Definition: definition}
+	slot := dispatch.WorkflowTaskSlot{ID: "build", Key: "build", TeamRun: take.TeamRun, Attempt: a.ID, LaunchReady: true, ReadinessRevision: 6}
+	snapshot := dispatch.WorkflowSnapshot{Issue: source, Project: "SOURCE", Open: true, Repository: new(repo),
+		Plan: &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{definition}}, Attempts: []dispatch.WorkflowAttempt{a}}
+	if err := w.applyOutsideTask(ctx, snapshot, slot, a, client); err != nil {
+		t.Fatal(err)
+	}
+	stop := func(number uint64) {
+		t.Helper()
+		launched, found, err := st.LatestTaskLaunch(ctx, source, slot.Key, a.ID)
+		if err != nil || !found || launched.Launch != number || launched.ProcessLocator == nil {
+			t.Fatalf("launch %d of the taken attempt = %+v, found %t, err %v", number, launched, found, err)
+		}
+		m, unpin, exists, err := r.sup.MachineOf(ctx, launched.Claim)
+		if err != nil || !exists {
+			t.Fatalf("read the claim for launch %d: found %t, err %v", number, exists, err)
+		}
+		defer unpin()
+		r.rt.ScriptProbeOf(launched.Claim, fake.ProbeResult{Kind: runtime.Gone})
+		if err := m.StopTaskProcess(ctx, launched.ProcessGeneration); err != nil {
+			t.Fatal(err)
+		}
+		a.Launches = append(a.Launches, dispatch.WorkflowLaunch{Number: number, Placement: &first})
+	}
+	stop(1)
+	snapshot.Plan.Tasks[0].Workspace = &pod
+	snapshot.Attempts[0] = a
+	if err := w.applyOutsideTask(ctx, snapshot, slot, a, client); err != nil {
+		t.Fatalf("relaunch after the source plan edit: %v", err)
+	}
+	starts := r.rt.CallsOf("Spawn")
+	if len(starts) != 2 || starts[0].Spec.Place.Kind != runtime.PlaceWorktree || starts[1].Spec.Place != starts[0].Spec.Place {
+		t.Fatalf("the original attempt and its relaunch started at %+v, want both in the same worktree", starts)
+	}
+	stop(2)
+	fix := a
+	a.Current = false
+	fix.ID, fix.Previous, fix.Launches, fix.Definition = nextPlacedAttempt, a.ID, nil, snapshot.Plan.Tasks[0]
+	snapshot.Attempts = []dispatch.WorkflowAttempt{a, fix}
+	slot.Attempt, slot.ReadinessRevision = fix.ID, 7
+	err = w.applyOutsideTask(ctx, snapshot, slot, fix, client)
+	if starts := r.rt.CallsOf("Spawn"); len(starts) == 3 {
+		spec := starts[2].Spec
+		actual, observed, issueDir := tmuxForTakenPlacement(t, r.project, teamIssue, ghrepo.MustParse(repo), r.sup.deps.Conns)
+		if _, err := actual.Spawn(ctx, spec); err != nil {
+			t.Fatalf("the daemon attempted the unsupported spawn %+v; the tmux runtime then returned %v", spec.Place, err)
+		}
+		cwd := testwait.Until(t, "the amended attempt's pane directory", func() (string, bool) {
+			got, err := os.ReadFile(observed)
+			return strings.TrimSpace(string(got)), err == nil && len(got) > 0
+		})
+		t.Fatalf("the new %s binding started a tmux pane in %s (issue copy: %s); want the attempt refused", spec.Place.Kind, cwd, issueDir)
+	}
+	if len(r.rt.CallsOf("Spawn")) != 2 || err == nil || !strings.Contains(err.Error(), "runs no pods") {
+		t.Fatalf("the amended pod attempt returned %v with %d starts in all, want refusal without a third start", err, len(r.rt.CallsOf("Spawn")))
+	}
+}
+
 // A task's next attempt that its binding places elsewhere than the live session of its claim does
 // not run in that session: the session's process ends, and the attempt starts in its own place. A
 // next attempt in the same place goes to the live session, as before. A task another issue's team
@@ -559,10 +675,12 @@ func TestAPlacedTaskTheOwnerOwnsRunsInTheArchitectsLiveSession(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
+		agent   string
 		earlier bool
 	}{
-		{name: "a session carrying no task launch"},
-		{name: "a session carrying an earlier task of the architect's", earlier: true},
+		{name: "owner reuses a session carrying no task launch", agent: "owner"},
+		{name: "owner reuses a session carrying an earlier task", agent: "owner", earlier: true},
+		{name: "implementer names a live architect carrying no task launch", agent: "architect"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -593,6 +711,10 @@ func TestAPlacedTaskTheOwnerOwnsRunsInTheArchitectsLiveSession(t *testing.T) {
 			if err := m.Handle(ctx, supervise.RequestSpawn{Claim: owner}); err != nil {
 				t.Fatal(err)
 			}
+			starts := r.rt.CallsOf("Spawn")
+			if len(starts) != 1 || starts[0].Spec.Place.OwnCopy() {
+				t.Fatalf("the architect did not start in the issue copy: %+v", starts)
+			}
 			r.sayReady(owner, m)
 			live := m.View().Claim
 			if live.State != supervise.StateReady || live.Session == "" {
@@ -607,7 +729,7 @@ func TestAPlacedTaskTheOwnerOwnsRunsInTheArchitectsLiveSession(t *testing.T) {
 			}
 			worktree := "worktree"
 			attempts := []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
-				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner", Workspace: &worktree}}}
+				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: tc.agent, Workspace: &worktree}}}
 			if tc.earlier {
 				earlier, err := st.ReserveTaskTake(ctx, custodyTestIssue, "plan", 4)
 				if err != nil {
