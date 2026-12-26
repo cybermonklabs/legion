@@ -32,6 +32,8 @@ export type OpenPull = {
   url: string;
   hold: PullHold | null;
   behind: boolean;
+  /** The newest review decision on the pull request at the cutoff; null when none is recorded. */
+  decision: PullAt["decision"];
 };
 export type MergedPull = {
   repo: string;
@@ -200,7 +202,7 @@ function continuation<T>(
  * `through` is that preparation's census read, and the row is `partial` while a credited pull
  * request in the selection is not loaded.
  *
- * Each list has at most `limit` rows (50 at most, and by default), and an opaque continuation bound
+ * Each list has at most `limit` rows (50 by default), and an opaque continuation bound
  * to the generation, scope, window, cutoff, `since` and list. With `openAfter` the open list
  * continues and the merged list has no rows; with `mergedAfter`, the reverse. A continuation from
  * another generation throws 409 `stale_generation`; one from another selection or list throws
@@ -219,7 +221,7 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
   if (!Number.isFinite(since)) throw invalidParameter("since");
   const limit = options.limit ?? pageSize;
   if (!Number.isInteger(limit) || limit < 1) throw invalidParameter("limit");
-  const size = Math.min(limit, pageSize);
+  const size = limit;
   const cut = pulledCut(db);
   const { generation, scope } = read.receipt;
   if (openAfter !== undefined && mergedAfter !== undefined)
@@ -310,6 +312,7 @@ export function readPullHolds(db: Database, read: SelectionRead, options: Option
           updatedAt: pull.updated === null ? null : iso(pull.updated),
           url: pullUrl(pull.repo, pull.number),
           behind: behind.keys.has(`${pull.repo}#${pull.number}`),
+          decision: pull.decision,
           hold:
             hold === null
               ? null

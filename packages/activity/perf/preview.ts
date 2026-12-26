@@ -124,13 +124,21 @@ async function verifyAssets(base: URL, artifact: string) {
   );
 }
 
-/** Paths of the built files that `text` (HTML, JavaScript or CSS at `from`) refers to. */
+/**
+ * Paths of the built files that `text` (HTML, JavaScript or CSS at `from`) refers to. "./x.js" and
+ * "../x.js" are relative to the file that names them. "assets/x.js" is relative to the site: Vite
+ * writes the chunks a lazy import preloads (its `__vite__mapDeps` list) that way and loads them
+ * from its base URL, so the same text inside `assets/index.js` still means `assets/x.js`.
+ */
 function references(text: string, from: string): string[] {
   const found: string[] = [];
-  // Only an explicit path counts: "./x.js", "../x.js", "/assets/x.js" or "assets/x.js".
   const pattern = /["'`(]((?:\.{1,2}\/|\/assets\/|assets\/)[\w.-]+\.(?:js|css))["'`)]/g;
   for (const [, reference] of text.matchAll(pattern)) {
-    const resolved = new URL(reference as string, new URL(from || "index.html", "http://web/"));
+    const relativeTo = (reference as string).startsWith("assets/") ? "" : from;
+    const resolved = new URL(
+      reference as string,
+      new URL(relativeTo || "index.html", "http://web/")
+    );
     const path = resolved.pathname.replace(/^\//, "");
     // Vite writes every built script and stylesheet under assets/.
     if (resolved.host === "web" && path.startsWith("assets/")) found.push(path);

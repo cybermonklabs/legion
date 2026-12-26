@@ -96,6 +96,7 @@ describe("the open list", () => {
         updatedAt: iso(at("08:00:00")),
         url: pullUrl(41),
         behind: false,
+        decision: null,
         hold: {
           kind: "check",
           label: "build",
@@ -343,13 +344,15 @@ describe("pages", () => {
     153,
   ];
 
-  test("hold 50 rows by default and at most, and continue one list at a time", async () => {
+  test("hold 50 rows by default and every row up to a larger limit, and continue one list at a time", async () => {
     await publishRows(rows, ({ holds }) => {
       const first = holds();
       expect(first.open.rows.map(({ number }) => number)).toEqual(openOrder.slice(0, 50));
       expect(first.merged.rows.map(({ number }) => number)).toEqual(mergedNumbers.slice(0, 50));
       expect([first.open.total, first.open.held, first.merged.total]).toEqual([54, 3, 53]);
-      expect(holds({ limit: 500 }).open.rows).toHaveLength(50);
+      const whole = holds({ limit: 500 });
+      expect(whole.open.rows.map(({ number }) => number)).toEqual(openOrder);
+      expect([whole.open.next, whole.merged.next]).toEqual([null, null]);
       assert(first.open.next && first.merged.next, "Both lists must continue.");
       const opened = holds({ openAfter: first.open.next });
       expect(opened.open.rows.map(({ number }) => number)).toEqual(openOrder.slice(50));
