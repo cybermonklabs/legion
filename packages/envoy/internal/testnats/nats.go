@@ -367,14 +367,14 @@ type serverStop struct {
 }
 
 func startStop(server *Server) *serverStop {
-	return startStopOn(server, server.detach())
+	return startStopOn(server, server.detach(), time.Now())
 }
 
-func startStopOn(server *Server, srv *natsserver.Server) *serverStop {
+func startStopOn(server *Server, srv *natsserver.Server, began time.Time) *serverStop {
 	if srv == nil {
 		return nil
 	}
-	stop := &serverStop{server: server, began: time.Now(), down: make(chan struct{})}
+	stop := &serverStop{server: server, began: began, down: make(chan struct{})}
 	go func() {
 		srv.Shutdown()
 		srv.WaitForShutdown()
@@ -419,20 +419,19 @@ func stopInTurn(t testing.TB, servers []*Server, end time.Time, bounded bool, cu
 				return
 			}
 		}
-		if bounded && !time.Now().Before(end) {
+		var observed *natsserver.Server
+		if live {
+			observed = handles[i]
+		}
+		srv, began, admission := pending[i].admitStop(observed, live, end, bounded)
+		switch admission {
+		case stopChanged:
+			continue
+		case stopRefused:
 			reportLate(t, nil, stopped, pending, cutoff)
 			return
 		}
-		var stop *serverStop
-		if live {
-			srv, observed := pending[i].detachObserved(handles[i])
-			if !observed {
-				continue
-			}
-			stop = startStopOn(pending[i], srv)
-		} else {
-			stop = startStop(pending[i])
-		}
+		stop := startStopOn(pending[i], srv, began)
 		pending = slices.Delete(pending, i, i+1)
 		if stop == nil {
 			continue
@@ -697,15 +696,33 @@ func (s *Server) detach() *natsserver.Server {
 	return srv
 }
 
-func (s *Server) detachObserved(observed *natsserver.Server) (*natsserver.Server, bool) {
+type stopAdmission uint8
+
+const (
+	stopAdmitted stopAdmission = iota
+	stopChanged
+	stopAbsent
+	stopRefused
+)
+
+func (s *Server) admitStop(observed *natsserver.Server, live bool, end time.Time, bounded bool) (*natsserver.Server, time.Time, stopAdmission) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.srv != observed {
-		return nil, false
+	matches := !live || s.srv == observed
+	began := time.Now()
+	if bounded && !began.Before(end) {
+		return nil, began, stopRefused
 	}
+	if !matches {
+		return nil, began, stopChanged
+	}
+	if s.srv == nil {
+		return nil, began, stopAbsent
+	}
+	srv := s.srv
 	s.srv = nil
 	s.monitor = ""
-	return observed, true
+	return srv, began, stopAdmitted
 }
 
 func (s *Server) LameDuck() error {

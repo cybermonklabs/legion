@@ -12,6 +12,10 @@ body: |-
   wait. One absolute deadline bounds observation, polling and shutdown, and a late stop
   names running and unbegun servers, completed-stop timings and any last unresolved
   dependency or incomplete read.
+  Each ordinary stop samples one admission instant under the member mutex; a live
+  selection also validates its handle. At or after the deadline it remains pending for the
+  unconditional fallback and unbegun report. An admitted stop records that same
+  instant as its begin time.
 time: 2026-12-26T08:58:00Z
 custom:
   Issue: testnats-cleanup-live-dependencies

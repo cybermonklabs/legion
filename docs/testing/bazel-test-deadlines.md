@@ -17,7 +17,6 @@ Its bounds come in this order, so a Go test that hangs inside `m.Run` prints eve
    Observation, polling and shutdown share the same absolute end, with no extra duration cap or stability delay; without a test binary deadline, all remain unbounded.
    If that end arrives, cleanup starts the remaining stops and reports begun and not-yet-begun stops with completed-member timings; only when it reports a late server does it also name the last unresolved member, account, stream and observed live leader, or the unknown or unfinished read.
    Only one observation can remain unfinished, and cleanup neither replaces a blocked reader nor joins it after the end.
-   Explicit single-member operations, shared-server cleanup and standalone-server cleanup retain their existing wait paths.
 
 3. Go test's alarm (`-test.timeout`) panics the binary with every goroutine's stack no later than the end of `deadline.sh`'s budget, 5 s before its TERM.
    `deadline.sh` exports that budget as `TEST_TIMEOUT` (at least 1 s), and its end, in epoch seconds, as `LEGION_DEADLINE_END`.
