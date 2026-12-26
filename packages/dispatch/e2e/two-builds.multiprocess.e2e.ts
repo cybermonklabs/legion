@@ -54,7 +54,15 @@ import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
-import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  test,
+} from "./test";
 import {
   type Dist,
   distCommit,
@@ -333,8 +341,13 @@ async function visitInboxOverlays(page: Page, seed: Seeded, dist: Dist): Promise
   if (hasChunk(dist, "GoingCard")) {
     await page.keyboard.press(`${await modKey(page)}+k`);
     const search = page.getByRole("dialog", { name: "Search" });
-    await search.getByRole("combobox", { name: "Search" }).fill("rollout canary");
-    await expect(search.getByTestId("going-answer-text")).toHaveText(shown.answer);
+    const query = search.getByRole("combobox", { name: "Search" });
+    await query.fill("rollout canary");
+    const answer = search.getByTestId("going-answer");
+    await expect(answer).toHaveAttribute("data-state", "ended");
+    await expect(answer.getByTestId("going-answer-text")).toHaveText(shown.answer);
+    await query.press("Escape");
+    await expect(search).toBeHidden();
   }
 }
 
@@ -771,6 +784,24 @@ function measuredLoad<T>(
   );
 }
 
+async function prepareWalkingContext(context: BrowserContext, dist: Dist): Promise<void> {
+  if (!hasChunk(dist, "GoingCard")) return;
+  expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
+  expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
+  await setModelRules([
+    {
+      model: "stand-in-command-bar",
+      reply: {
+        text: JSON.stringify({
+          answer: shown.answer,
+          block: { kind: "none", title: "", spec: "" },
+        }),
+      },
+    },
+  ]);
+  await withAnswerCard(context, "alice");
+}
+
 async function walk(
   browser: Browser,
   pageProcess: DispatchProcess,
@@ -778,22 +809,11 @@ async function walk(
 ): Promise<void> {
   const dist = given.dists[pageProcess];
   const planned = walkOf(await seedEveryRoute(), dist);
-  const hasAnswerCard = hasChunk(dist, "GoingCard");
-  if (hasAnswerCard) {
-    expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
-    expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
-    await setModelRules([
-      {
-        model: "stand-in-command-bar",
-        reply: { text: JSON.stringify({ answer: shown.answer, block: { kind: "none" } }) },
-      },
-    ]);
-  }
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
-  if (hasAnswerCard) await withAnswerCard(context, "alice");
+  await prepareWalkingContext(context, dist);
   await signIn(context, "alice");
   const offOriginRum = new Set<string>();
   await context.route(
@@ -917,17 +937,17 @@ async function walk(
 const walkTimeout = 300_000;
 
 // SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch A and every asset from Dispatch B", async ({
-  browser,
-}) => {
+test("every route renders with its page from Dispatch A and every asset from Dispatch B", {
+  tag: "@two-builds-page-a",
+}, async ({ browser }) => {
   test.setTimeout(walkTimeout);
   await walk(browser, "a", "b");
 });
 
 // SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch B and every asset from Dispatch A", async ({
-  browser,
-}) => {
+test("every route renders with its page from Dispatch B and every asset from Dispatch A", {
+  tag: "@two-builds-page-b",
+}, async ({ browser }) => {
   test.setTimeout(walkTimeout);
   await walk(browser, "b", "a");
 });
@@ -962,9 +982,9 @@ async function focusedTab(
   return { builds, page };
 }
 
-test("a tab of build A focused while A and B are both live shows no new-version notice", async ({
-  browser,
-}) => {
+test("a tab of build A focused while A and B are both live shows no new-version notice", {
+  tag: "@two-builds-page-a",
+}, async ({ browser }) => {
   const { builds: answer, page } = await focusedTab(browser, "a");
   try {
     expect(answer).toEqual({
@@ -978,9 +998,9 @@ test("a tab of build A focused while A and B are both live shows no new-version 
   }
 });
 
-test("a tab of build B focused once only build A is live shows the new-version notice", async ({
-  browser,
-}) => {
+test("a tab of build B focused once only build A is live shows the new-version notice", {
+  tag: "@two-builds-page-b",
+}, async ({ browser }) => {
   const { a, b } = given.dists;
   for (const entry of [a.entry, b.entry]) {
     expect(entry, "an entry chunk path safe to name in SQL").toMatch(/^\/assets\/[\w.-]+$/);
@@ -1071,6 +1091,7 @@ async function roll(
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
+  await prepareWalkingContext(context, from.dist);
   await signIn(context, "alice");
   const page = await context.newPage();
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
@@ -1213,6 +1234,7 @@ async function roll(
             return true;
           })
           .toBe(true);
+        if (refused.length === before.refused) await visit.after?.(page);
       } catch (error) {
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
@@ -1249,9 +1271,9 @@ async function roll(
 }
 
 // SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-test("a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A", async ({
-  browser,
-}) => {
+test("a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A", {
+  tag: "@two-builds-roll-a",
+}, async ({ browser }) => {
   test.setTimeout(walkTimeout);
   try {
     await roll(
@@ -1266,9 +1288,9 @@ test("a tab of build A loads each of its lazy files from build B after a roll th
 });
 
 // SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-test("a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B", async ({
-  browser,
-}) => {
+test("a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B", {
+  tag: "@two-builds-roll-b",
+}, async ({ browser }) => {
   test.setTimeout(walkTimeout);
   try {
     await roll(
@@ -1282,9 +1304,9 @@ test("a tab of build B loads each of its lazy files from build A after a roll th
   }
 });
 
-test("a missing asset answers 404 with a JSON body from each build's process, never HTML", async ({
-  page,
-}) => {
+test("a missing asset answers 404 with a JSON body from each build's process, never HTML", {
+  tag: "@two-builds-roll-a",
+}, async ({ page }) => {
   const missing = "/assets/index-missing.js";
   for (const target of dispatchProcesses) {
     const from = `GET ${missing} from Dispatch ${target.toUpperCase()}`;
@@ -1457,16 +1479,16 @@ test.describe(() => {
   }
 
   // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
-  test("a tab of build A loads each of its lazy files from the retention build R after a roll that stopped every process of A, beside the retention pair", async ({
-    browser,
-  }) => {
+  test("a tab of build A loads each of its lazy files from the retention build R after a roll that stopped every process of A, beside the retention pair", {
+    tag: "@two-builds-roll-a",
+  }, async ({ browser }) => {
     await rollBesideRetention(browser, "a");
   });
 
   // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
-  test("a tab of the retention build R loads each of its lazy files from build A after a roll that stopped every process of R, beside the retention pair", async ({
-    browser,
-  }) => {
+  test("a tab of the retention build R loads each of its lazy files from build A after a roll that stopped every process of R, beside the retention pair", {
+    tag: "@two-builds-roll-b",
+  }, async ({ browser }) => {
     await rollBesideRetention(browser, "b");
   });
 });

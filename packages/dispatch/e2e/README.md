@@ -597,8 +597,12 @@ It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E
 The Bazel comparison runs in the test sandbox. Chromium preloads `e2e/chromium-netlink.c` so
 address changes do not interrupt page requests.
 
-The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
-served by this tree's server. To supply B's web app outside Bazel:
+The `e2e_multiprocess_two_builds_*` targets serve the declared previous release's web app for B using this tree's server.
+The first two targets walk the routes and check version notices for pages from A and B.
+Each of the next two targets tests one rollout direction and its retention fallback.
+The final target also runs any case without an assignment to the other three.
+
+To supply B's web app outside Bazel:
 
 ```bash
 DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web \
