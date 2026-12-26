@@ -19,6 +19,7 @@ import (
 const (
 	decisionApp          = "EXAMPLE_APP"
 	decisionRead         = "EXAMPLE_READ"
+	decisionReview       = "EXAMPLE_REVIEW"
 	decisionOwner        = "ada@example.com"
 	decisionService      = "example-service"
 	decisionGroup        = "eng@example.com"
@@ -418,5 +419,122 @@ func TestDecisionGateCatchesChangedDenialReason(t *testing.T) {
 		if diff.Before != "deny: project-not-named" || diff.After != "deny: project-missing" {
 			t.Fatalf("wanted only denial reason changes, got %+v", diff)
 		}
+	}
+}
+
+// Both sides must read the same membership facts: the legacy evaluator reads the set's own
+// reader (policy.Set.Groups), and the converted side the reader the gate holds.
+func TestGateDecidesGroupMembershipFromTheSameReader(t *testing.T) {
+	in := decisionFixture(t, "group:"+decisionGroup, policy.TierAgent, nil, policytest.ProfilesFile(decisionProfile))
+	secret, ok := in.Set.Secrets[decisionRead]
+	if !ok {
+		t.Fatalf("fixture does not serve %s", decisionRead)
+	}
+	directory, ok := in.Groups.(*groupstest.Directory)
+	if !ok {
+		t.Fatalf("fixture group reader is %T", in.Groups)
+	}
+	snapshot := decisionSnapshot(t, decisionRows(t, in))
+	member := policy.Requester{Holder: "member-session", Operator: decisionOwner}
+	nonmember := policy.Requester{Holder: "nonmember-session", Operator: "bob@example.com"}
+	approval := decisionResult{Kind: "person", Approver: "group:" + decisionGroup, Seconds: 43200}
+	for _, tc := range []struct {
+		name  string
+		r     policy.Requester
+		stale bool
+		want  decisionResult
+	}{
+		{"member", member, false, decisionResult{Kind: policy.Automatic, Seconds: 43200}},
+		{"nonmember", nonmember, false, approval},
+		{"stale membership", member, true, approval},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.stale {
+				directory.MarkStale(decisionGroup)
+				defer directory.Set(decisionGroup, decisionOwner)
+			}
+			before, err := legacyDecision(in.Set, secret, tc.r, decisionLifetime{}, false)
+			if err != nil || before != tc.want {
+				t.Fatalf("legacy = %+v, %v; want %+v", before, err, tc.want)
+			}
+			after, err := convertedDecision(snapshot, in.Groups, secret, tc.r, decisionLifetime{}, false)
+			if err != nil || after != tc.want {
+				t.Fatalf("converted = %+v, %v; want %+v", after, err, tc.want)
+			}
+		})
+	}
+}
+
+// The converted side's unsigned default lifetime must come from the converted rows alone, so the
+// gate shows that a profile keeps its own tier once the profiles file is gone.
+func TestGateReadsTheProfileTierFromTheConvertedRows(t *testing.T) {
+	for _, tc := range []struct {
+		name, file, profile string
+		seconds             int
+		drop                bool
+	}{
+		{name: "explicit human tier", file: decisionHumanProfile, profile: decisionReview, seconds: 900},
+		{name: "tier inherited from the credential", file: decisionProfile, profile: decisionRead, seconds: 43200},
+		{name: "conversion drops the tier", file: decisionHumanProfile, profile: decisionReview, seconds: 900, drop: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := decisionFixture(t, decisionOwner, policy.TierAgent, nil, policytest.ProfilesFile(tc.file))
+			secret, ok := in.Set.Secrets[tc.profile]
+			if !ok {
+				t.Fatalf("fixture does not serve %s", tc.profile)
+			}
+			rows := decisionRows(t, in)
+			if tc.drop {
+				// With today's file still in the inputs, only a converted-side read of it can
+				// hide the dropped tier.
+				changeProfile(t, &rows, tc.profile, func(row *policyrev.ProfileRow) { row.Tier = "" })
+			} else {
+				in.Profiles = policy.Profiles{}
+			}
+			requester := policy.Requester{Person: true, Operator: decisionOwner}
+			before, err := legacyDecision(in.Set, secret, requester, decisionLifetime{}, false)
+			if err != nil || before.Seconds != tc.seconds {
+				t.Fatalf("legacy unsigned default = %+v, %v; want %d seconds", before, err, tc.seconds)
+			}
+			var report Report
+			if err := compareDecisions(t.Context(), in, decisionSnapshot(t, rows), []policy.Requester{requester}, &report); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.drop {
+				if len(report.Differences) != 0 {
+					t.Fatalf("converted rows alone did not reproduce the default lifetime: %+v", report.Differences)
+				}
+				return
+			}
+			if !slices.ContainsFunc(report.Differences, func(d Difference) bool {
+				return d.Case.Profile == tc.profile && d.Case.Variant == "unsigned" &&
+					strings.HasSuffix(d.Before, "for 900s") && strings.HasSuffix(d.After, "for 43200s")
+			}) {
+				t.Fatalf("dropping the converted tier registered no difference: %+v", report.Differences)
+			}
+		})
+	}
+}
+
+// A refused login alias leaves its source served by its own name, with no profile and so no
+// converted permit. The comparison must report that, not skip the credential.
+func TestGateComparesAnAppServedByItsOwnName(t *testing.T) {
+	stored := policytest.TypeSecret(decisionApp, decisionOwner, policy.TierAgent, policy.TypeGitHubAppKMS, policytest.TypeValue(policy.TypeGitHubAppKMS))
+	stored.Tags[policy.TagGitHubOwners] = "acme"
+	in := decisionFixtureFrom(t, stored, policytest.ProfilesFile(`{"name":"EXAMPLE_LOGIN","source":"`+decisionApp+`","loginAlias":true}`))
+	served, ok := in.Set.Secrets[decisionApp]
+	if !ok || served.Profile != nil {
+		t.Fatalf("fixture does not serve %s by its own name: %+v", decisionApp, in.Set.Secrets)
+	}
+	owner := policy.Requester{Person: true, Operator: decisionOwner}
+	var report Report
+	if err := compareDecisions(t.Context(), in, decisionSnapshot(t, decisionRows(t, in)), []policy.Requester{owner}, &report); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(report.Differences, func(d Difference) bool {
+		return d.Case.Credential == decisionApp && d.Case.Profile == decisionApp &&
+			strings.HasPrefix(d.Before, "automatic ") && strings.HasPrefix(d.After, "deny")
+	}) {
+		t.Fatalf("the by-name credential was compared by nothing: %+v", report.Differences)
 	}
 }

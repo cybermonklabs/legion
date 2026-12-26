@@ -78,6 +78,34 @@ func TestGitHubAppConversionSourcesReadTheSameListing(t *testing.T) {
 	}
 }
 
+// A login alias leaves its source served by its own name (Profiles.ReplacesSource), even when
+// the alias itself is refused, so the conversion sources must not call that source unserved.
+func TestGitHubAppServedByItsOwnNameIsNotUnserved(t *testing.T) {
+	const name = "WIDGETS_APP"
+	store := memory.New(policytest.TypeSecret(name, "ada@example.com", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
+	loader := policytest.Loader(store)
+	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(`{"name":"WIDGETS_LOGIN","source":"`+name+`","loginAlias":true}`))
+	raw, err := loader.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied := loader.ApplyProfiles(raw)
+	served, ok := applied.Secrets[name]
+	if !ok {
+		t.Fatalf("the applied set does not serve %s by its own name: %v", name, applied.Refused)
+	}
+	if served.Profile != nil {
+		t.Fatalf("%s is served through a profile, not by its own name: %+v", name, served.Profile)
+	}
+	decision, err := applied.Evaluate(name, policy.Requester{Person: true, Operator: "ada@example.com"})
+	if err != nil || decision.Outcome != policy.Automatic {
+		t.Fatalf("today's evaluator answers %+v (%v) for the owner; want an automatic grant", decision, err)
+	}
+	if _, unserved := raw.GitHubAppConversionSources(policytest.Prefix, applied); unserved[name] != "" {
+		t.Fatalf("%s is served by its own name and must not be reported unserved: %q", name, unserved[name])
+	}
+}
+
 // TestLoadRefusesEachUnservableSecretByNameWithTheExactLine pins every reason a secret under the
 // prefix is refused, each handed to the set under its whole name in the store with its reason
 // and its owner tag, while every other secret is still served: one person's malformed tag never

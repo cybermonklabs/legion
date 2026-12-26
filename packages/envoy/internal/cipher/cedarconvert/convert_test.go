@@ -769,3 +769,23 @@ type administrationTestGroups struct{}
 func (administrationTestGroups) Membership(group, login string) (bool, bool) {
 	return group == "team@example.com" && login == "ada@example.com", true
 }
+
+func TestProfileRowKeepsTheFileEntrysTier(t *testing.T) {
+	in := fixture("ada@example.com")
+	read := in.Set.Secrets["EXAMPLE_READ"]
+	review := read
+	review.Name, review.Tier = "EXAMPLE_REVIEW", policy.TierHuman
+	entry := *read.Profile
+	entry.Name, entry.Tier = review.Name, policy.TierHuman
+	review.Profile = &entry
+	in.Set = policy.NewSet(map[string]policy.Secret{read.Name: read, review.Name: review})
+	got := map[string]string{}
+	for _, row := range converted(t, in).Profiles {
+		got[row.Name] = row.Tier
+	}
+	// An empty tier inherits the credential's, as Profiles.serve does.
+	want := map[string]string{"EXAMPLE_READ": "", "EXAMPLE_REVIEW": policy.TierHuman}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("converted profile tiers = %v, want %v", got, want)
+	}
+}

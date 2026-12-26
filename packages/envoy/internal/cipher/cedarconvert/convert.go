@@ -263,7 +263,7 @@ func (c *conversion) addProfile(p *policy.Profile, proxy string) error {
 	if err != nil {
 		return fmt.Errorf("profile %s proxy allow: %w", p.Name, err)
 	}
-	c.profiles[p.Name] = policyrev.ProfileRow{Name: p.Name, Credential: p.Source, GitHub: github, Allow: allow, ProxyKind: proxy}
+	c.profiles[p.Name] = policyrev.ProfileRow{Name: p.Name, Credential: p.Source, GitHub: github, Allow: allow, ProxyKind: proxy, Tier: p.Tier}
 	return nil
 }
 

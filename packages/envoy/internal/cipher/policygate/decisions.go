@@ -201,10 +201,8 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 		converted := secret
 		attr := credentials[convertedSource]
 		converted.SessionDefault = attr.Legacy[policy.TagDefaultGrant] == policy.DefaultGrantSession
-		converted.Tier = attr.Tier
-		if p := in.Profiles.Lookup(name); p != nil && p.Tier != "" {
-			converted.Tier = p.Tier
-		}
+		// An empty row tier inherits the converted credential's, as Profiles.serve does.
+		converted.Tier = cmp.Or(convertedProfile.Tier, attr.Tier)
 		lifetimes := decisionLifetimes(secret, snapshot)
 		tableOwner := policy.CanonicalConversionOwner(in.Owners[credential])
 		for _, r := range principals {
@@ -224,6 +222,35 @@ func compareDecisions(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snap
 				if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed, r, lifetimes, true, report); err != nil {
 					return err
 				}
+			}
+		}
+	}
+	// An App the applied set still serves by its own name (a refused login alias leaves it so)
+	// carries no profile, so the loop above never compares it; the conversion grants it no use
+	// permit, so today's by-name grant becomes a difference the gate must report.
+	for _, name := range slices.Sorted(maps.Keys(in.Set.Secrets)) {
+		secret := in.Set.Secrets[name]
+		if secret.Profile != nil || !policy.ActsAsGitHubApp(secret.Type()) {
+			continue
+		}
+		if _, known := legacy[name]; known || (in.controlCredential != "" && name != in.controlCredential) || !in.Served(name) {
+			continue
+		}
+		converted := secret
+		if attr, ok := credentials[name]; ok {
+			converted.SessionDefault = attr.Legacy[policy.TagDefaultGrant] == policy.DefaultGrantSession
+			converted.Tier = attr.Tier
+		}
+		_, convertedServed := profiles[name]
+		lifetimes := decisionLifetimes(secret, snapshot)
+		tableOwner := policy.CanonicalConversionOwner(in.Owners[name])
+		for _, r := range principals {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			c := Case{Principal: principalLabel(r), Credential: name, Profile: name, Operation: string(policy.ActionUse)}
+			if err := compareProfileDecisions(in, snapshot, c, secret, converted, tableOwner, convertedServed && in.Served(name), r, lifetimes, in.Set.Withholds(r, name), report); err != nil {
+				return err
 			}
 		}
 	}

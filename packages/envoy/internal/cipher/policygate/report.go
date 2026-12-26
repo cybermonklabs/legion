@@ -188,6 +188,10 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 	maps.Copy(report.Sources, in.SourcesCount)
 	for _, name := range slices.Sorted(maps.Keys(in.NotCompared)) {
 		report.NotCompared = append(report.NotCompared, ComparisonRefusal{Credential: name, Reason: in.NotCompared[name]})
+		// A required credential whose binding this process cannot verify is compared by no gate,
+		// so no recorded decision for R6 can be kept: unavailable evidence, not an expected
+		// refusal. Fail closed rather than switch blind.
+		report.missingPopulation("comparison for GitHub App " + name + ": " + in.NotCompared[name])
 	}
 	if in.Convert == nil {
 		in.Convert = cedarconvert.Convert

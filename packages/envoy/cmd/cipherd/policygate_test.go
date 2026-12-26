@@ -402,7 +402,8 @@ func TestGateNotComparedKeepsAppID(t *testing.T) {
 			if tc.reason != "" {
 				want = append(want, refusal{"WIDGETS_APP", tc.reason})
 			}
-			out := f.run(t, 0)
+			// A credential no gate could compare is unavailable evidence, not an expected refusal.
+			out := f.run(t, 3)
 			dec := json.NewDecoder(strings.NewReader(out))
 			var summary struct {
 				NotCompared int `json:"not_compared"`
@@ -410,6 +411,7 @@ func TestGateNotComparedKeepsAppID(t *testing.T) {
 			var report struct {
 				Sources     map[string]int `json:"sources"`
 				NotCompared []refusal      `json:"not_compared"`
+				Unknown     []string       `json:"unknown"`
 				Differences []json.RawMessage
 				Unserved    []json.RawMessage
 			}
@@ -421,6 +423,11 @@ func TestGateNotComparedKeepsAppID(t *testing.T) {
 			}
 			if summary.NotCompared != len(want) || !slices.Equal(report.NotCompared, want) {
 				t.Fatalf("summary count %d, not_compared %+v; want %d and %+v", summary.NotCompared, report.NotCompared, len(want), want)
+			}
+			for _, refused := range want {
+				if unknown := "comparison for GitHub App " + refused.Credential + ": " + refused.Reason; !slices.Contains(report.Unknown, unknown) {
+					t.Errorf("missing %q among %v", unknown, report.Unknown)
+				}
 			}
 			if len(report.Differences) != 0 || len(report.Unserved) != 0 || report.Sources["credentials"] != 2 || report.Sources["profiles"] < 2 {
 				t.Fatalf("gate did not keep both Apps in the conversion without changing the verdict: %s", out)

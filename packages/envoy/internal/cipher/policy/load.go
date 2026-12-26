@@ -414,12 +414,18 @@ func ConversionOwnerProblem(owner string) string {
 func (s *Set) GitHubAppConversionSources(prefix string, applied *Set) (map[string]Secret, map[string]string) {
 	sources := make(map[string]Secret)
 	unserved := make(map[string]string)
-	var hasProfile map[string]bool
+	var servedByApplied map[string]bool
 	if applied != nil {
-		hasProfile = make(map[string]bool)
-		for _, entry := range applied.Secrets {
-			if entry.Profile != nil && ActsAsGitHubApp(entry.Type()) {
-				hasProfile[entry.Profile.Source] = true
+		servedByApplied = make(map[string]bool)
+		for name, entry := range applied.Secrets {
+			if !ActsAsGitHubApp(entry.Type()) {
+				continue
+			}
+			// A login alias leaves its source served by its own name, with no profile.
+			if entry.Profile == nil {
+				servedByApplied[name] = true
+			} else {
+				servedByApplied[entry.Profile.Source] = true
 			}
 		}
 	}
@@ -435,7 +441,7 @@ func (s *Set) GitHubAppConversionSources(prefix string, applied *Set) (map[strin
 		}
 		if entry, served := s.Secrets[name]; served && entry.Type() == kind {
 			sources[name] = entry
-			if applied != nil && !hasProfile[name] {
+			if applied != nil && !servedByApplied[name] {
 				unserved[name] = cmp.Or(applied.Refused[id].Reason, applied.profileRefused[name].Reason, ReasonGitHubAppByName)
 			}
 			continue
@@ -623,7 +629,7 @@ func (l Loader) loadListed(ctx context.Context, listings []secretstore.Listing, 
 			versions[secret.Name] = ls.Version
 		}
 	}
-	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed}), nil
+	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed, groups: l.Groups}), nil
 }
 
 // refusalOf is the Refusal of the secret ls lists for reason, with detail: its owner tag as the

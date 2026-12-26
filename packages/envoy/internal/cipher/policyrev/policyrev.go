@@ -80,6 +80,7 @@ type ProfileRow struct {
 	GitHub       json.RawMessage `json:"github"` // encoded policy.GitHubBlock, without importing policy
 	Allow        json.RawMessage `json:"allow"`  // null if the profile leaves the kind's rules unchanged
 	ProxyKind    string          `json:"proxy_kind"`
+	Tier         string          `json:"tier,omitempty"` // empty inherits the credential's tier
 	BindingAppID string          `json:"binding_app_id,omitempty"`
 }
 
