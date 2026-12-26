@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +31,7 @@ type loggingPacing struct {
 
 var loggingQuota = loggingPacing{every: time.Minute / loggingPerMinute, retry: 10 * time.Second}
 
-const requestFilter = `resource.type="k8s_container" resource.labels.namespace_name="dispatch" resource.labels.container_name="envoy-dispatch" (textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")`
+var requestFilter = `resource.type="k8s_container" resource.labels.namespace_name="dispatch" resource.labels.container_name="envoy-dispatch" (textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request" OR ` + jsonTextFilter("message", "dispatch: request") + `)`
 
 const logEntryFilter = `metric.type="logging.googleapis.com/log_entry_count" AND resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch"`
 
@@ -40,14 +41,27 @@ func timeFilter(from, to time.Time) string {
 	return fmt.Sprintf(`timestamp>=%q timestamp<%q`, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 }
 
+func jsonTextFilter(field, value string) string {
+	const space = `[ \t\r\n]*`
+	const text = `"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"`
+	const scalar = `(?:` + text + `|true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)`
+	const member = text + space + `:` + space + scalar
+	pattern := `^` + space + `\{` + space + `(?:` + member + space + `,` + space + `)*` +
+		regexp.QuoteMeta(strconv.Quote(field)) + space + `:` + space + regexp.QuoteMeta(strconv.Quote(value)) +
+		`(?:` + space + `,` + space + member + `)*` + space + `\}` + space + `$`
+	return "textPayload=~" + strconv.Quote(pattern)
+}
+
 func routeFilter(method, route string) string {
 	text := "route=" + route + " "
 	members := "jsonPayload.route=" + strconv.Quote(route)
+	encoded := jsonTextFilter("route", route)
 	if method != "" {
 		text = "method=" + method + " " + text
 		members = "jsonPayload.method=" + strconv.Quote(method) + " " + members
+		encoded = jsonTextFilter("method", method) + " " + encoded
 	}
-	return "(textPayload:" + strconv.Quote(text) + " OR (" + members + "))"
+	return "(textPayload:" + strconv.Quote(text) + " OR (" + members + ") OR (" + encoded + "))"
 }
 
 type loggingReader struct {

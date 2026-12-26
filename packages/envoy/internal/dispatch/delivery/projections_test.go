@@ -716,6 +716,96 @@ func TestTheCIIntakeTimesItsRelocatedProjections(t *testing.T) {
 			t.Fatalf("two webhook origins added %g journal samples totaling %g s, want two totaling between %g and %g s",
 				addedCount, addedSeconds, minimum, maximum)
 		}
+
+		for i, row := range []struct {
+			name           string
+			status         int
+			conclusion     string
+			changed        bool
+			journalSamples float64
+		}{
+			{"a failed same-run repair retains the replay origin", 503, "failure", false, 1},
+			{"a same-run repair replacement excludes the replay origin", 200, "success", true, 0},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				id, seq := int64(809+i), uint64(14+2*i)
+				now := time.Now()
+				original := now.Add(-time.Hour)
+				replayed := windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: head, name: "build", id: id, app: 15368,
+					status: "completed", conclusion: "failure"}, fmt.Sprintf("delivery-%d", id))
+				replay := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+					Kind: contracts.GithubCheckRun, Repo: "octo-org/octo-repo", Reason: contracts.RepairReplay, Delivery: replayed.SourceEventID,
+					ReplayOf: &contracts.ReplayOf{PublishedAt: original, StreamEpoch: epoch, StreamSeq: seq},
+					Body:     json.RawMessage(replayed.Payload),
+				})
+				var body struct {
+					Run json.RawMessage `json:"check_run"`
+				}
+				if row.status == 200 {
+					repaired := windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: head, name: "build", id: id, app: 15368,
+						status: "completed", conclusion: row.conclusion}, fmt.Sprintf("repair-body-%d", id))
+					if err := json.Unmarshal([]byte(repaired.Payload), &body); err != nil {
+						t.Fatal(err)
+					}
+				}
+				repair := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+					Kind: contracts.GithubCheckRun, Repo: "octo-org/octo-repo", ObjectID: id, Need: "1", HeadSHA: head,
+					Reason: contracts.RepairOverdue, Boundary: seq, BoundaryEpoch: epoch, ReadAt: now,
+					Phase: contracts.RepairPhaseObject, Status: row.status, Body: body.Run,
+				})
+				raws := []cievents.Raw{
+					{Subject: replay.Topic, Data: ciMessage(t, replay).Data, StreamEpoch: epoch, StreamSeq: seq, PublishedAt: now},
+					{Subject: repair.Topic, Data: ciMessage(t, repair).Data, StreamEpoch: epoch, StreamSeq: seq + 1, PublishedAt: now},
+				}
+				beforeCounts, beforeSums := projectionSeries(t, met)
+				results, origins, err := intake.commit(ctx, epoch, raws, false, seq+1, now)
+				if err != nil || len(results) != 2 {
+					t.Fatalf("commit the same-run batch: %v, %v; want two results", results, err)
+				}
+				for j, result := range results {
+					if len(result.Applied) != 1 || result.Applied[0].CheckRunID != id ||
+						result.Applied[0].Changed != (j == 0 || row.changed) || !result.Applied[0].EvidenceChanged() {
+						t.Fatalf("same-run result %d = %+v; want run %d with changed %t and changed evidence",
+							j, result, id, j == 0 || row.changed)
+					}
+				}
+				intake.recordWindow(ctx, results, origins)
+				var status, conclusion string
+				var readStatus int
+				if err := mixed.pool.QueryRow(ctx, `select status, conclusion, read_status from ci_check_runs where check_run_id = $1`, id).
+					Scan(&status, &conclusion, &readStatus); err != nil || status != "completed" || conclusion != row.conclusion || readStatus != row.status {
+					t.Fatalf("run %d stored %s/%s and read status %d (%v), want completed/%s and %d",
+						id, status, conclusion, readStatus, err, row.conclusion, row.status)
+				}
+				view, held := windowViewRow(t, ctx, mixed.pool, window[0], 7, head)
+				served := false
+				for _, run := range view.Runs {
+					if run.ID == id && run.Status == "completed" && run.Conclusion == row.conclusion && !run.Unresolved {
+						served = true
+					}
+				}
+				if !held || !served {
+					t.Fatalf("the same-run window view = %+v, held %t; want completed run %d with %s", view, held, id, row.conclusion)
+				}
+				if err := mixed.pool.QueryRow(ctx, `select count(*) from merge_window_events
+					where kind = 'check_run' and source_id = $1 and event_at = '2026-12-19T05:01:00Z'::timestamptz`,
+					strconv.FormatInt(id, 10)).Scan(&journal); err != nil || journal != 1 {
+					t.Fatalf("run %d committed %d completion journal rows (%v), want one", id, journal, err)
+				}
+				counts, sums := projectionSeries(t, met)
+				want := maps.Clone(beforeCounts)
+				want[projectionSample{otherProjectionEvent, projectionCheckStatesOwed}]++
+				want[projectionSample{otherProjectionEvent, projectionWindowFacts}]++
+				want[sample] += row.journalSamples
+				minimum := row.journalSamples * now.Sub(original).Seconds()
+				maximum := minimum + row.journalSamples*time.Since(now).Seconds()
+				addedSeconds := sums[sample] - beforeSums[sample]
+				if !maps.Equal(counts, want) || addedSeconds < minimum || addedSeconds > maximum {
+					t.Fatalf("the same-run batch observed %v, added journal age %g s; want %v and age between %g and %g s",
+						counts, addedSeconds, want, minimum, maximum)
+				}
+			})
+		}
 	})
 
 	t.Run("operator control is not a webhook", func(t *testing.T) {

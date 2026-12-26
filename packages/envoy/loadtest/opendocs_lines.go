@@ -95,7 +95,7 @@ func (f openDocsLogFilter) String() string {
 		parts = append(parts, fmt.Sprintf(`labels."k8s-pod/dispatch-loadtest/run"=%q`, f.RunID))
 	}
 	parts = append(parts,
-		`(textPayload:"route=/ws/doc/{room}" OR jsonPayload.route="/ws/doc/{room}")`,
+		routeFilter("", openDocsDocRoute),
 		fmt.Sprintf(`timestamp>=%q`, f.From.UTC().Format(time.RFC3339Nano)),
 		fmt.Sprintf(`timestamp<%q`, f.To.UTC().Format(time.RFC3339Nano)),
 	)

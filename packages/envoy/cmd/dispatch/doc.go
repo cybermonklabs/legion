@@ -352,8 +352,7 @@
 // or none. resource is the budget GitHub's X-RateLimit-Resource named (core, graphql, search or
 // any other), or none where the answer named none or there was no answer. caller is the caller
 // kind the rate reading's own counts use. status_class is 2xx, 3xx, 4xx, 5xx, or error for a call
-// that got no answer. The GitHub calls by installation that GitHub charges are sum by
-// (installation) (envoy_dispatch_github_requests_total{status_class!="error"}).
+// that got no answer.
 //
 // envoy_dispatch_github_request_seconds{resource, caller} is the seconds from each call to its
 // answer's headers or its error, in buckets up to 20 s, githubapp.RequestTimeout, the client's own
@@ -366,88 +365,6 @@
 //
 // An answer of 304 Not Modified and a call to GET /rate_limit cost nothing and are in none of the
 // three series. No label holds a repository, a path or a token.
-//
-// The series below are each process's own. No label holds an issue key, a session id, a person
-// or a role, so the count of series grows with the code, never with the data. A figure of the
-// database itself is the same on every replica: read it with max, never sum.
-//
-// envoy_dispatch_db_statement_seconds{module, statement} is each SQL statement's time, from its
-// send to its end, on every pool of the store, the statements of store.Open's boot included. A
-// batch's statements are observed one each, from the batch's start or the previous statement's
-// result to its own result and the last to the batch's end, so they add up to the batch's time;
-// a statement pgx read no result for, after a failed result callback, takes an equal share of
-// the time left at the batch's end. A copy, and a text of several statements sent in one call,
-// is one statement. The owner is the function that sent the statement, or for a statement queued
-// into a store.Batch the function that queued it; the store's types and helpers that only pass on
-// their caller's SQL or transaction are never the owner. module is the owner's package below
-// internal/dispatch/ (api, legion/metrics), or below the module root for any other package
-// (cmd/dispatch, internal/pgmigrate). statement is <function>/<fingerprint>: the function with
-// its receiver, a closure folded into the function that holds it, and the first 8 hex digits of
-// the SHA-256 of the normalized text (store.StatementFingerprint), which keeps every value, every
-// double-quoted name and each repetition of a term out of it.
-//
-// envoy_dispatch_horizon_lag_seconds is the age in whole seconds of the oldest observation the
-// API server's safe event horizon has not passed, 0 when none waits, observed every 5 s.
-//
-// envoy_dispatch_db_xid_next, envoy_dispatch_db_xid_age, envoy_dispatch_db_wal_bytes and
-// envoy_dispatch_db_sampled_at_seconds come from one read-only statement each process runs every
-// 60 s: pg_current_xact_id(), age(datfrozenxid) of Dispatch's database,
-// pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0') and the database's clock. They leave together,
-// and none has a sample before the first read or once the last is more than 3 minutes old. The
-// transaction ids of the hour that ends at T are max(envoy_dispatch_db_xid_next) less the same
-// with offset 1h (testdata/xid-per-hour.rules.yaml), never delta().
-//
-// envoy_dispatch_db_table_bytes{table} is each table's bytes with its TOAST and its indexes
-// (pg_total_relation_size), and envoy_dispatch_db_index_bytes{index} each index's
-// (pg_relation_size), read at the process's start and then every 24 h, off the request path,
-// each relation in a statement of its own under a 5 s lock_timeout. A partition is counted under
-// its partitioned table, a partition's index under its parent index, and a partition's index
-// with no parent under <table>_<pg_am.amname>. A relation the read cannot size keeps its last
-// size. envoy_dispatch_db_sizes_read_at_seconds is the database's time at which the last complete
-// read began; an incomplete read is read again a minute later.
-//
-// envoy_dispatch_events_committed_total{type} counts each event a write of the process committed,
-// by its type (any type Dispatch does not write is other). Issue creates are type="issue.created".
-// Writers call events.Broker.Committed or Publish once after a successful commit to count the
-// events; neither call supplies or changes their commit time. Event appends register a
-// store.CommitHook that records that time when PostgreSQL confirms COMMIT. The hook also sends
-// stamps for one-shot commands without a live-delivery timer.
-//
-// envoy_dispatch_outbox_send_seconds{destination} is the time from an event's commit to the
-// bus's answer to each send of it that reached its destination, by destination (owner_topic,
-// session, role_forward, role_kept); a send that failed is not observed, so its _count is the
-// outbox's sends that reached each destination. A send whose commit stamp has not come within
-// 60 s is observed in +Inf. envoy_dispatch_outbox_events_published_total counts each
-// event the outbox closed, once, at the statement that set its published_at.
-//
-// envoy_dispatch_webhook_projection_seconds{event, projection} is the time from the listener's
-// store of a GitHub webhook in its stream to the commit of each write the delivery intake made of
-// it that committed something: event is the envelope's kind (pr, workflow, push, review, checks or
-// merge_group, and other for any other kind), projection the write
-// (delivery.WebhookProjectionMetric).
-//
-// envoy_dispatch_room_round_trip_seconds{outcome} is the server's part of an editor's round trip
-// for each update of a document socket, from the moment the socket handed the message's last
-// frame to the websocket reader to the return of the room's update hook; outcome is applied or
-// refused. envoy_dispatch_rooms is the rooms the process holds, envoy_dispatch_sockets{kind} its
-// open live and document sockets, envoy_dispatch_document_editors its writable document sockets,
-// envoy_dispatch_room_resident_bytes the encoded bytes of the loaded rooms' histories (not the Go
-// heap they take), envoy_dispatch_room_append_queue_max_updates the most updates one room waits
-// to store, and envoy_dispatch_room_sync_sends_total{channel} each notification a room sends to
-// the other processes, by channel.
-//
-// envoy_dispatch_db_pool_connections{pool, state} is each open pool's connections from
-// pgxpool.Stat(), state acquired, idle, constructing or max.
-//
-// envoy_dispatch_ci_oldest_unread_head_seconds and envoy_dispatch_ci_unread_undated_heads come
-// from the newest CI reconcile pass that read the heads owed a CI read: the age of the oldest
-// dated owed head, and the count of owed heads with no event time. Neither has a sample where no
-// pass read its heads in the 15 minutes before the read, and
-// envoy_dispatch_ci_oldest_unread_head_seconds also has no sample when only undated heads are owed.
-//
-// envoy_dispatch_access_lines_total{outcome} counts each access line by its writer's outcome.
-// The access writer's bounds, outcomes and shutdown behavior are documented in
-// docs/site/src/content/docs/dispatch/server/access-log.md#access-writer.
 //
 // The github_api_rate_limit_used, remaining, limit, reset_timestamp_seconds, utilization_ratio
 // and observed_timestamp_seconds gauges describe one upstream response: the highest used/limit

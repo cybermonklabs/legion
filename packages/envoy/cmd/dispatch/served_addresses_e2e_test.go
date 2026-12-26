@@ -495,7 +495,15 @@ func e2eProof(t *testing.T, caller *ciphertokentest.Caller, origin, token string
 func e2eDispatchCLI(t *testing.T) (bun, cli string) {
 	t.Helper()
 	cli = os.Getenv(e2eDispatchCLIEnv)
-	if cli == "" {
+	if root := os.Getenv("TEST_SRCDIR"); root != "" {
+		if cli == "" {
+			t.Fatal("missing declared Dispatch command bundle")
+		}
+		if !filepath.IsLocal(filepath.FromSlash(cli)) {
+			t.Fatalf("%s must name a declared runfile", e2eDispatchCLIEnv)
+		}
+		cli = filepath.Join(root, filepath.FromSlash(cli), "dispatch.js")
+	} else if cli == "" {
 		var err error
 		if cli, err = filepath.Abs("../../../envoy-client/bin/dispatch.ts"); err != nil {
 			t.Fatal(err)
@@ -738,7 +746,6 @@ func (s *e2eServer) rebuildRefs(t *testing.T) string {
 	return strings.TrimSpace(string(output))
 }
 
-// If this test fails because it is brittle, delete it.
 func TestServedAddressesLive(t *testing.T) {
 	rig := newE2ERig(t)
 	server := rig.start(t, rig.dispatchBin, rig.servedSettings())
@@ -1179,7 +1186,6 @@ func (r *e2eRig) proxySettings(ranges string) map[string]string {
 	return settings
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTrustedProxyLive(t *testing.T) {
 	rig := newE2ERig(t)
 	server := rig.start(t, rig.dispatchBin, rig.proxySettings("127.0.0.1/32"))

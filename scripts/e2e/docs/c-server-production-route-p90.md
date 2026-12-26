@@ -20,8 +20,10 @@ This public repository names no such project, so the script refuses an unset or 
 it prints `required environment variable LOGGING_PROJECT is unset or empty` on stderr and exits 2.
 
 For each route the script runs one `gcloud logging read` of the containers of the `dispatch` namespace in the window, for the access lines (`dispatch: request`) whose method and route are the route's, with `--limit=200000` and `--format=json`, so `gcloud` prints each entry whole.
-It reads each line in either form the server wrote it, by its members' names: the JSON object the server writes now (`logging.NewCloudHandler`), which Logging keeps as the entry's `jsonPayload`, or the text line of slog's text handler, which a build before it wrote and a rollback writes again, kept as the entry's `textPayload`.
-The filter matches each member in both forms, and the script then keeps only the lines whose own `method` and `route` are the route's, so a line the filter matched inside another field, such as a quoted user agent, counts for nothing.
+It reads each line by its members' names: a JSON object in the entry's `jsonPayload`, a flat JSON object encoded as the entry's `textPayload` string, or slog's historical `key=value` text in `textPayload`.
+Encoded objects may use JSON whitespace, any member order and escaped string contents, but no nested objects or arrays.
+The outgoing filter selects all three forms; the script then requires the JSON object's top-level `message`, or the historical text line's `msg`, to equal `dispatch: request` exactly.
+It keeps only lines whose own `method` and `route` match the route, so a warning or a line the filter matched inside another field, such as a quoted user agent, counts for nothing.
 The first five routes read the web app's requests alone, the lines that carry `web_build` (the page's own build), which are the check's cohort;
 the sixth reads the ask read for every caller.
 
@@ -70,4 +72,4 @@ It exits 2 too, before it reads anything, for a run without exactly two argument
 It judges no bound: the check compares each route's 90th percentile with 100 ms.
 A `gcloud` read that succeeds passes its error output, such as a warning, through to stderr.
 
-`bazel test --config=ci //scripts/e2e/lib:dispatch_access_log_test` checks a mixed JSON/text window, excludes warnings and fields inside quoted user agents, and rejects nonnumeric timing members.
+`bazel test --config=ci //scripts/e2e/lib:dispatch_access_log_test` checks outgoing filters against a mixed historical-text, structured-JSON and encoded-JSON window, checks web and all-caller counts and percentiles, excludes warnings and fields inside quoted user agents, and rejects nonnumeric timing members.

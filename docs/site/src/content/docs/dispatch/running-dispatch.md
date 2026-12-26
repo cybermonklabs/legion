@@ -754,8 +754,11 @@ every client names one, and `envoy_dispatch_file_replacements_unguarded_total` c
 files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
-stored; each of those searches still answered. What each of the four logs is in
-[`cmd/dispatch/doc.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/doc.go).
+stored; each of those searches still answered.
+Their log messages and fields are defined beside the counters in
+[`api/unguarded_replacements.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/unguarded_replacements.go),
+[`api/result_roles_named.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/result_roles_named.go)
+and [`api/search_record.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search_record.go).
 
 The other three series count this server's calls to GitHub, from every part of Dispatch, the calls
 signed with the App's own credential included. `envoy_dispatch_github_requests_total` counts each
@@ -775,6 +778,13 @@ none for an answer with none before it, such as the first of an hour. GitHub's u
 the whole installation, so a rise can include points another server or program spent. An answer
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
+
+For the cumulative count of charged calls by installation across processes, use
+`sum by (installation) (envoy_dispatch_github_requests_total{status_class!="error"})`.
+For a usage rate, apply `rate` to each process's counter before summing by installation, so
+process restarts are handled before aggregation.
+The [GitHub metric registration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/metrics_github.go)
+defines the labels and the exclusion of calls that cost nothing.
 
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time

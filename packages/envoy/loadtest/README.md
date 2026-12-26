@@ -121,7 +121,8 @@ It carries `open-docs-2026-11-30.json` ([Standing inputs](#standing-inputs), fro
 `loadgen open-docs-series` records Dispatch memory and open documents; `loadgen open-docs-judge` requires each process below 80% memory and documents at least 95% of target from warm-up through the window, with no missing reading.
 On the cluster copy, `cluster.sh open-docs`, `--open-docs M`, and the pre-window phase (`loadgen open-docs-lists`) use the binary's reading, and `cluster.sh` reads its rows and bands from `loadgen open-docs-reading`.
 Each command's `-h` gives its rules, files and fields.
-Access-log and Cloud Logging socket evidence requires the exact top-level request message, `dispatch: request`, in JSON objects, JSON strings containing those objects, or historical access text.
+Access-log socket evidence requires the exact top-level request message, `dispatch: request`, in JSON objects, JSON strings containing those objects, or historical access text.
+Cloud Logging socket evidence applies the same message check after selecting historical textPayload lines, structured jsonPayload objects, or flat request JSON objects held in textPayload.
 The separate extracted-socket file format needs no request message.
 
 ## Replay

@@ -84,8 +84,8 @@ type LiveDelivery struct {
 	paths          map[DeliveryPath]*metrics.HistogramSeries
 	beforeStart    *metrics.Counter
 	mu             sync.Mutex
-	stamps         map[int64]time.Time
-	kept           []keptStamp
+	stamps         map[int64]keptStamp
+	kept           []int64
 	keptFrom       int
 	waiting        map[int64][]*waitingDelivery
 	order          waitingDeliveries
@@ -104,7 +104,7 @@ type LiveDelivery struct {
 }
 
 type keptStamp struct {
-	id      int64
+	commit  time.Time
 	arrived time.Time
 }
 
@@ -160,7 +160,7 @@ func NewLiveDelivery(registry *metrics.Registry, c clock.Clock) *LiveDelivery {
 		clock:          c,
 		paths:          pathSeries(histogram),
 		beforeStart:    beforeStart,
-		stamps:         map[int64]time.Time{},
+		stamps:         map[int64]keptStamp{},
 		waiting:        map[int64][]*waitingDelivery{},
 		resolved:       make(chan struct{}),
 		outgoingSignal: make(chan struct{}, 1),
@@ -263,10 +263,10 @@ func (d *LiveDelivery) committed(ids []int64) {
 }
 
 // Delivered observes the delivery of event id, whose created_at is created (zero when the caller
-// has none), on path, made at at: from the event's commit when its stamp is here, or once the
-// stamp comes, or, when none comes within StampWait, as giveUpLocked says. It answers the time
-// from the commit to at, a negative one as none, and true where the stamp is here; where the
-// delivery waits for its stamp it answers false, and the time is known only to the series.
+// has none), on path, made at at. A stamp must arrive strictly before at+StampWait to time the
+// delivery from its commit, even when this call is made later. A missing or late stamp uses
+// giveUpLocked's fallback. It answers the nonnegative time from commit to at and true only when
+// a timely stamp is already here; otherwise it answers zero and false.
 func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, created, at time.Time) (time.Duration, bool) {
 	if d == nil {
 		return 0, false
@@ -275,7 +275,8 @@ func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, created, at time.T
 }
 
 // DeliveredOn observes a delivery on another histogram, waiting for its commit stamp.
-// A missing stamp is observed in the +Inf bucket after StampWait, without a created_at fallback.
+// A stamp arriving at or after at+StampWait is missing, regardless of when this call is made.
+// A missing stamp is observed in the +Inf bucket, without a created_at fallback.
 func (d *LiveDelivery) DeliveredOn(series *metrics.HistogramSeries, id int64, at time.Time) {
 	if d == nil {
 		return
@@ -286,8 +287,12 @@ func (d *LiveDelivery) DeliveredOn(series *metrics.HistogramSeries, id int64, at
 func (d *LiveDelivery) deliver(series *metrics.HistogramSeries, path DeliveryPath, id int64, created, at time.Time) (time.Duration, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if commit, ok := d.stamps[id]; ok {
-		took := max(at.Sub(commit), 0)
+	if stamp, ok := d.stamps[id]; ok {
+		if stamp.arrived.Sub(at) >= StampWait {
+			d.observeMissingStampLocked(series, path, id, created, at)
+			return 0, false
+		}
+		took := max(at.Sub(stamp.commit), 0)
 		observeFrom(series, took)
 		return took, true
 	}
@@ -326,10 +331,10 @@ func (d *LiveDelivery) stampLocked(id int64, commit, arrived time.Time) {
 	if _, ok := d.stamps[id]; ok {
 		return
 	}
-	d.stamps[id] = commit
-	d.kept = append(d.kept, keptStamp{id: id, arrived: arrived})
-	for len(d.kept)-d.keptFrom > stampKeepEvents || arrived.Sub(d.kept[d.keptFrom].arrived) > stampKeep {
-		delete(d.stamps, d.kept[d.keptFrom].id)
+	d.stamps[id] = keptStamp{commit: commit, arrived: arrived}
+	d.kept = append(d.kept, id)
+	for len(d.kept)-d.keptFrom > stampKeepEvents || arrived.Sub(d.stamps[d.kept[d.keptFrom]].arrived) > stampKeep {
+		delete(d.stamps, d.kept[d.keptFrom])
 		d.keptFrom++
 	}
 	if d.keptFrom > len(d.kept)/2 {
@@ -387,12 +392,16 @@ func (d *LiveDelivery) giveUpLocked(delivery *waitingDelivery) {
 	} else {
 		d.waiting[delivery.id] = remaining
 	}
-	if d.hearing && delivery.id <= d.hearsFrom && !delivery.created.IsZero() {
-		observeFrom(delivery.series, delivery.at.Sub(delivery.created))
-		d.beforeStart.Inc([2]string{"path", string(delivery.path)})
+	d.observeMissingStampLocked(delivery.series, delivery.path, delivery.id, delivery.created, delivery.at)
+}
+
+func (d *LiveDelivery) observeMissingStampLocked(series *metrics.HistogramSeries, path DeliveryPath, id int64, created, at time.Time) {
+	if d.hearing && id <= d.hearsFrom && !created.IsZero() {
+		observeFrom(series, at.Sub(created))
+		d.beforeStart.Inc([2]string{"path", string(path)})
 		return
 	}
-	delivery.series.Observe(unstampedSeconds)
+	series.Observe(unstampedSeconds)
 	d.unstamped++
 	d.logUnstampedLocked()
 }

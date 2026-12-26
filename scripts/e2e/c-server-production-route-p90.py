@@ -11,11 +11,10 @@ and prints the count, the 50th, 90th and 99th percentile of the handler's server
   web app       a request whose log line carries web_build (the page's own build), the check's cohort
   all callers   every caller, for the sixth route, the ask read for all callers
 
-It reads each access line in either form the server wrote it, by its members' names: the JSON
-object the server writes now (logging.NewCloudHandler), which Logging keeps as the entry's
-jsonPayload, or the text line of slog's text handler, which a build before it wrote and a rollback
-writes again, kept as its textPayload. A route's lines are those whose method and route are the
-route's, and for the web app those that carry web_build.
+It reads each access line by its members' names: a JSON object in jsonPayload, a flat JSON object
+encoded in textPayload, or slog's historical key=value text in textPayload. A JSON object's
+top-level message, or the text line's msg, must be exactly dispatch: request. A route's lines are
+those whose method and route are the route's, and for the web app those that carry web_build.
 A route with fewer than 20 lines that carry a number in elapsed_ms is pending and names its count.
 Each percentile is the value at rank ceil(p n) of the n values in ascending order, counting from 1.
 A route whose read reaches the 200000-entry limit may be cut short: it is incomplete and prints no
@@ -44,10 +43,23 @@ MESSAGE = "dispatch: request"
 TEXT_FIELD = re.compile(r'(?:^| )([^ =]+)=("(?:[^"\\]|\\.)*"|[^ ]*)')
 
 
+def encoded_term(member, value=None):
+    """The filter term for a flat JSON object's MEMBER in textPayload, optionally equal to VALUE."""
+    space = r"[ \t\r\n]*"
+    text = r'"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"'
+    scalar = rf"(?:{text}|true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)"
+    field = text + space + ":" + space + scalar
+    selected = re.escape(json.dumps(member)) + space + ":" + space
+    selected += scalar if value is None else re.escape(json.dumps(value)).replace(r"\ ", " ")
+    pattern = (r"^" + space + r"\{" + space + "(?:" + field + space + "," + space + ")*" +
+               selected + "(?:" + space + "," + space + field + ")*" + space + r"\}" + space + "$")
+    return "textPayload=~" + json.dumps(pattern)
+
+
 def term(member, value):
-    """The filter term for an access line whose MEMBER is VALUE, in either form: a whole field of
-    the text line, or the JSON line's member."""
-    return f'(textPayload:" {member}={value} " OR jsonPayload.{member}="{value}")'
+    """The filter term for MEMBER equal to VALUE in historical text or either JSON payload form."""
+    return (f'(textPayload:" {member}={value} " OR jsonPayload.{member}="{value}" '
+            f'OR {encoded_term(member, value)})')
 
 
 def read(project, start, end, method, route, web):
@@ -55,10 +67,11 @@ def read(project, start, end, method, route, web):
     the read failed, None and why on one line."""
     query = ('resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" '
              f'AND timestamp>="{start}" AND timestamp<"{end}" '
-             f'AND (textPayload:"msg=\\"{MESSAGE}\\"" OR jsonPayload.message="{MESSAGE}") '
+             f'AND (textPayload:"msg=\\"{MESSAGE}\\"" OR jsonPayload.message="{MESSAGE}" '
+             f'OR {encoded_term("message", MESSAGE)}) '
              f'AND {term("method", method)} AND {term("route", route)}')
     if web:
-        query += ' AND (textPayload:" web_build=" OR jsonPayload.web_build:*)'
+        query += f' AND (textPayload:" web_build=" OR jsonPayload.web_build:* OR {encoded_term("web_build")})'
     try:
         ran = subprocess.run(["gcloud", "logging", "read", query, f"--project={project}", f"--limit={READ_LIMIT}",
                               "--format=json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -77,8 +90,8 @@ def read(project, start, end, method, route, web):
 
 
 def members(entry):
-    """The members of the access line ENTRY holds, by name: the jsonPayload of the JSON line, or each
-    field of the text line in its textPayload; None for an entry that holds no access line."""
+    """The access line's own members from either JSON payload form or historical text; None for an
+    entry without the exact request message."""
     if not isinstance(entry, dict):
         return None
     payload = entry.get("jsonPayload")
@@ -87,6 +100,14 @@ def members(entry):
     text = entry.get("textPayload")
     if not isinstance(text, str):
         return None
+    if text.lstrip().startswith("{"):
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(payload, dict) or any(isinstance(value, (dict, list)) for value in payload.values()):
+            return None
+        return payload if payload.get("message") == MESSAGE else None
     line = {}
     for key, value in TEXT_FIELD.findall(text):
         if value.startswith('"'):

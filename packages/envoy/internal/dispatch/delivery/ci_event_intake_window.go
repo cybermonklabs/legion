@@ -68,7 +68,7 @@ func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result, 
 			} else if origin.before(heads[at].origin) {
 				heads[at].origin = origin
 			}
-			if heads[at].runs != nil && applied.CheckRunID != 0 {
+			if heads[at].runs != nil && applied.CheckRunID != 0 && applied.Changed {
 				heads[at].runs[applied.CheckRunID] = origin
 			}
 		}

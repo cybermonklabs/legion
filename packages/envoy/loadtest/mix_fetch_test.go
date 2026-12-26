@@ -68,7 +68,7 @@ type fakeFilterParser struct {
 	i int
 }
 
-var fakeFieldOp = regexp.MustCompile(`^([A-Za-z_.]+)(:|>=|<|=)`)
+var fakeFieldOp = regexp.MustCompile(`^([A-Za-z_.]+)(=~|:|>=|<|=)`)
 
 func (p *fakeFilterParser) space() {
 	for p.i < len(p.s) && p.s[p.i] == ' ' {
@@ -79,6 +79,9 @@ func (p *fakeFilterParser) space() {
 func (p *fakeFilterParser) and() (fakeFilter, error) {
 	var all []fakeFilter
 	for p.space(); p.i < len(p.s) && p.s[p.i] != ')'; p.space() {
+		if strings.HasPrefix(p.s[p.i:], "AND ") {
+			p.i += len("AND ")
+		}
 		f, err := p.or()
 		if err != nil {
 			return nil, err
@@ -150,6 +153,12 @@ func fakeTerm(field, op, value string) (fakeFilter, error) {
 		return func(e loggingEntry) bool { return e.Timestamp.Before(at) == (op == "<") }, nil
 	case field == "textPayload" && op == ":":
 		return func(e loggingEntry) bool { return e.TextPayload != "" && strings.Contains(e.TextPayload, value) }, nil
+	case field == "textPayload" && op == "=~":
+		pattern, err := regexp.Compile(value)
+		if err != nil {
+			return nil, err
+		}
+		return func(e loggingEntry) bool { return e.TextPayload != "" && pattern.MatchString(e.TextPayload) }, nil
 	case isMember && op == "=":
 		return func(e loggingEntry) bool {
 			var members map[string]json.RawMessage
@@ -700,12 +709,37 @@ func jsonFixtureLine(t *testing.T, name string) string {
 	return strings.TrimSuffix(string(b), "\n")
 }
 
-// TestRequestFilterTakesBothForms: the request filter selects a request line in either form and no
-// other line of the container in either form, and a route's clause selects that route's lines in
-// both forms and no other route's.
+//nolint:paralleltest // it sends on http.DefaultTransport (mixFetchCommand's client), whose idle connections another test's httptest.Server.Close closes.
 func TestRequestFilterTakesBothForms(t *testing.T) {
+	jsonText := func(name string) loggingEntry {
+		e := jsonFixture(t, name)
+		e.TextPayload = jsonFixtureLine(t, name)
+		e.JSONPayload = nil
+		return e
+	}
+	issueText := jsonText("issue-read")
+	spaced := issueText
+	spaced.TextPayload = string(jsonFixture(t, "issue-read").JSONPayload)
 	closed := loggingEntry{JSONPayload: json.RawMessage(`{"message":"dispatch: request closed by its client","method":"GET","route":"/api/v1/issues/{key}"}`)}
 	warning := loggingEntry{TextPayload: `time=2026-12-18T17:42:11Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2 address=192.0.2.1 user_agent=x path=/api/v1/whoami`}
+	wrongMessage := issueText
+	wrongMessage.TextPayload = strings.Replace(issueText.TextPayload, `"message":"dispatch: request"`, `"message":"dispatch: request closed by its client"`, 1)
+	missingMessage := issueText
+	missingMessage.TextPayload = strings.Replace(issueText.TextPayload, `"message":"dispatch: request",`, "", 1)
+	nestedMessage := issueText
+	nestedMessage.TextPayload = strings.Replace(issueText.TextPayload, `"message":"dispatch: request"`, `"details":{"message":"dispatch: request"}`, 1)
+	stringMessage := issueText
+	stringMessage.TextPayload = strings.Replace(issueText.TextPayload, `"message":"dispatch: request"`, `"details":"\"message\":\"dispatch: request\""`, 1)
+	prefixed := issueText
+	prefixed.TextPayload = "prefix " + issueText.TextPayload
+	suffixed := issueText
+	suffixed.TextPayload = issueText.TextPayload + " trailing"
+	wrongMethod := issueText
+	wrongMethod.TextPayload = strings.Replace(issueText.TextPayload, `"method":"GET"`, `"method":"PATCH"`, 1)
+	escapedRoute := `/api/v1/files/{key}.json?copy="a\b"`
+	escaped := loggingEntry{TextPayload: `{"message":"dispatch: request","route":` + strconv.Quote(escapedRoute) + `,"method":"GET"}`}
+	otherEscaped := escaped
+	otherEscaped.TextPayload = strings.Replace(escaped.TextPayload, ".json", "Xjson", 1)
 	for _, c := range []struct {
 		filter, what string
 		entry        loggingEntry
@@ -713,17 +747,33 @@ func TestRequestFilterTakesBothForms(t *testing.T) {
 	}{
 		{requestFilter, "the text form", mixFixture(t, "issue-read"), true},
 		{requestFilter, "the JSON form", jsonFixture(t, "issue-read"), true},
+		{requestFilter, "a JSON object held as textPayload", issueText, true},
+		{requestFilter, "a spaced JSON object held as textPayload", spaced, true},
 		{requestFilter, "the server's JSON line of another message", jsonFixture(t, "envelope-dispatch-rate-reading"), false},
 		{requestFilter, "a text line whose message starts with the request line's", warning, false},
 		{requestFilter, "a JSON line whose message starts with the request line's", closed, false},
+		{requestFilter, "a JSON text line whose message starts with the request line's", wrongMessage, false},
+		{requestFilter, "a JSON text line without a message", missingMessage, false},
+		{requestFilter, "a JSON text line with only a nested request message", nestedMessage, false},
+		{requestFilter, "a JSON text line quoting a request message inside another string", stringMessage, false},
+		{requestFilter, "a JSON request object after unrelated text", prefixed, false},
+		{requestFilter, "a JSON request object followed by unrelated text", suffixed, false},
 		{routeFilter("GET", "/api/v1/issues/{key}"), "the issue read's text form", mixFixture(t, "issue-read"), true},
 		{routeFilter("GET", "/api/v1/issues/{key}"), "the issue read's JSON form", jsonFixture(t, "issue-read"), true},
+		{routeFilter("GET", "/api/v1/issues/{key}"), "the issue read's JSON text form", issueText, true},
+		{routeFilter("GET", "/api/v1/issues/{key}"), "the issue read's spaced JSON text form", spaced, true},
 		{routeFilter("GET", "/api/v1/issues/{key}"), "a key hole's text form", mixFixture(t, "key-hole"), false},
 		{routeFilter("GET", "/api/v1/issues/{key}"), "a key hole's JSON form", jsonFixture(t, "key-hole"), false},
+		{routeFilter("GET", "/api/v1/issues/{key}"), "a key hole's JSON text form", jsonText("key-hole"), false},
+		{routeFilter("GET", "/api/v1/issues/{key}"), "another method on the issue read's route in JSON text", wrongMethod, false},
 		{routeFilter("GET", "/api/v1/issues/{key}"), "an issue create's JSON form", jsonFixture(t, "issue-create"), false},
+		{routeFilter("GET", escapedRoute), "a JSON text route with regex and JSON escapes in reordered members", escaped, true},
+		{routeFilter("GET", escapedRoute), "a different JSON text route at a regex metacharacter", otherEscaped, false},
 		{routeFilter("", "/ws/doc/{room}"), "a mount's text form", mixFixture(t, "ws-doc"), true},
 		{routeFilter("", "/ws/doc/{room}"), "a mount's JSON form", jsonFixture(t, "ws-doc"), true},
+		{routeFilter("", "/ws/doc/{room}"), "a mount's JSON text form", jsonText("ws-doc"), true},
 		{routeFilter("", "/ws/doc/{room}"), "another mount's JSON form", jsonFixture(t, "ws-live"), false},
+		{routeFilter("", "/ws/doc/{room}"), "another mount's JSON text form", jsonText("ws-live"), false},
 	} {
 		match, err := parseFakeFilter(requestFilter + " " + c.filter)
 		if err != nil {
@@ -733,6 +783,46 @@ func TestRequestFilterTakesBothForms(t *testing.T) {
 			t.Errorf("%s selects %s: %t, want %t", c.filter, c.what, got, c.want)
 		}
 	}
+	t.Run("request and timestamp-only census", func(t *testing.T) {
+		hour := time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC)
+		logging := &fakeLogging{maxPage: 2, entries: []loggingEntry{
+			mixFixture(t, "issue-read"), jsonFixture(t, "issue-read"), spaced,
+			jsonText("key-hole"), wrongMethod, wrongMessage, missingMessage, nestedMessage, stringMessage, prefixed, suffixed,
+		}}
+		for i := range logging.entries {
+			logging.entries[i].Timestamp = hour.Add(7*time.Minute + time.Duration(i)*time.Second)
+		}
+		srv := httptest.NewServer(logging)
+		defer srv.Close()
+		tokens, err := cloudsqlTestTokens(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader := &loggingReader{client: srv.Client(), base: srv.URL, tokens: tokens, views: []string{mixTestView}}
+		schedule, err := captureMixSchedule(context.Background(), reader, mixTestView, hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if schedule.Total != 5 || schedule.Counts[7] != 5 || !schedule.Source.Complete {
+			t.Errorf("timestamp-only census = total %d, minute 7 %d, complete %t; want 5, 5, true", schedule.Total, schedule.Counts[7], schedule.Source.Complete)
+		}
+		run := runMixFetchAgainst(t, logging)
+		if run.err != nil {
+			t.Fatal(run.err)
+		}
+		issue := run.route(t, "GET", "/api/v1/issues/{key}")
+		if issue.RequestsPerDay != 3 || issue.Basis != mixBasisExact {
+			t.Errorf("issue read census = %g (%s), want 3 (exact)", issue.RequestsPerDay, issue.Basis)
+		}
+		if got := run.route(t, "GET", "/api/v1/issues/{key}/events").RequestsPerDay; got != 1 {
+			t.Errorf("events census = %g, want 1", got)
+		}
+		for _, secret := range []string{"host-1.example.internal", "192.0.2.1", "dispatch: request closed by its client"} {
+			if strings.Contains(run.json, secret) || strings.Contains(run.md, secret) {
+				t.Errorf("the mix retains private or non-request text %q", secret)
+			}
+		}
+	})
 }
 
 // TestParseRequestLineReadsEachForm: each raw JSON capture parses to the values its README row

@@ -474,7 +474,7 @@ func execLock(lockSQL string) func(context.Context, pgx.Tx) error {
 	}
 }
 
-func execLockWait(lockSQL string) func(context.Context, pgx.Tx) error {
+func execLockWaitStep(lockSQL string) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error { return ExecLockWait(ctx, tx, lockSQL) }
 }
 
@@ -512,7 +512,7 @@ func beginLockWaitPair(t *testing.T, holderPool *Pool, hold func(context.Context
 func assertLockWaitLiftsDefault(t *testing.T, holderPool *Pool, waiterConn lockWaitBeginner, lockSQL string, wantDefault, waitPast time.Duration) {
 	t.Helper()
 	ctx := context.Background()
-	holder, waiter := beginLockWaitPair(t, holderPool, execLock(lockSQL), waiterConn, execLockWait(lockSQL))
+	holder, waiter := beginLockWaitPair(t, holderPool, execLock(lockSQL), waiterConn, execLockWaitStep(lockSQL))
 	if before := lockWaitTimeoutIn(t, waiter); before != wantDefault {
 		t.Fatalf("the waiter's transaction starts at statement_timeout %s, want %s", before, wantDefault)
 	}
@@ -543,7 +543,7 @@ func assertLockWaitLiftsDefault(t *testing.T, holderPool *Pool, waiterConn lockW
 func assertLockWaitKeepsOwnBound(t *testing.T, holderPool *Pool, waiterConn lockWaitBeginner, lockSQL string, wantDefault, ownBound, pastBound time.Duration) {
 	t.Helper()
 	ctx := context.Background()
-	holder, waiter := beginLockWaitPair(t, holderPool, execLock(lockSQL), waiterConn, execLockWait(lockSQL))
+	holder, waiter := beginLockWaitPair(t, holderPool, execLock(lockSQL), waiterConn, execLockWaitStep(lockSQL))
 	if initial := lockWaitTimeoutIn(t, waiter); initial != wantDefault {
 		t.Fatalf("the waiter's transaction starts at statement_timeout %s, want %s", initial, wantDefault)
 	}

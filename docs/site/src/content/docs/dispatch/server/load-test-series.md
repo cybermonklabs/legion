@@ -70,7 +70,91 @@ A sampled peak is not the true maximum: a peak shorter than the scrape interval 
 
 ## The server's series
 
-Alongside these five and the judge's other three, `/metrics` serves the series listed under "Prometheus metrics" in [`cmd/dispatch/doc.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/doc.go), each process's own.
-That reference defines the statement ownership and fingerprint labels, database and horizon samples, relation-size folding and retry, committed events, outbox sends, webhook projections, room and socket instruments, pool connections and CI-head samples.
-It also gives the rules for combining database figures across replicas and computing transaction ids used per hour.
+Alongside these five and the judge's other three, `/metrics` exports the instruments each server process registers.
+Use that build's `/metrics` output for its registered names, help text, labels and bucket bounds, emitted from the instruments' registrations by [`metrics.Registry`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/metrics/metrics.go).
 The [access writer reference](/legion/dispatch/server/access-log/#access-writer) defines `envoy_dispatch_access_lines_total`, its outcome values and shutdown bounds.
+
+### Combining replicas
+
+Dispatch's request, committed-event and room-sync counters count each process's own work and restart with that process.
+For a deployment-wide counter rate, take each process's rate before summing, so a restart is handled before the values are combined.
+Room, socket and pool gauges describe each process alone; the load test's sampled peaks above intentionally take a maximum rather than a deployment total.
+
+The [database sampler](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/db_sampler.go), its CI-head readings and the [relation-size reader](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/db_sizes.go) read shared database state at different times.
+Combine equivalent database-wide figures across replicas with `max`, never `sum`: another replica does not mean another copy of the data or another set of transaction ids.
+The expressions below assume the input selects only replicas of one database.
+
+### Hourly transaction ids
+
+`envoy_dispatch_db_xid_next` is the transaction id assigned to the sampler's own read by `pg_current_xact_id()`.
+It advances with assignments across the whole Postgres cluster, including other databases and transactions still open, not just Dispatch's committed writes.
+Each process reads at startup and then every 60 s on the shared pool, in a read-only transaction bounded by 5 s.
+That read itself consumes a transaction id, so each continuously running process adds 60 ids an hour.
+
+Take the maximum at each boundary before subtracting:
+
+```promql
+max(envoy_dispatch_db_xid_next) - max(envoy_dispatch_db_xid_next offset 1h)
+```
+
+The processes at the start and end need not be the same, so the expression still works across a rollout that replaces every process.
+Do not use `delta(...[1h])`: it omits the sample at the left boundary and extrapolates from the rest, which can omit a burst in the first interval.
+The [hourly XID rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/testdata/xid-per-hour.rules.yaml) also define `dispatch:xid_window_start_seconds` and `dispatch:xid_window_end_seconds`.
+Use those to report the actual database-clock read times behind the count, rather than treating scrape times as read times.
+Each boundary time comes from the same process's sample as that boundary's largest id; taking the largest timestamp independently can select another read.
+The example rules identify a process by its `pod` label.
+A burst after the read behind an hour's end is counted in the next window that includes it.
+
+### Missing and stale samples
+
+The database sampler serves the XID, frozen-XID age, WAL position and `envoy_dispatch_db_sampled_at_seconds` from one read together.
+A failed read logs a warning and leaves the previous read in place, with another attempt a minute later.
+All four samples are absent before the first successful read and once the last successful read is more than 3 minutes old.
+An absent sample means unknown, not zero usage.
+
+The CI-head gauges also need a fresh database sample and a CI reconcile pass that read its owed heads within the 15 minutes before that sample.
+`envoy_dispatch_ci_oldest_unread_head_seconds` is `0` when that pass owed no heads.
+When it owed only heads with no event time, the age is absent and `envoy_dispatch_ci_unread_undated_heads` gives their count.
+When no sufficiently recent pass read the heads, both gauges are absent; that does not mean the backlog is empty.
+The outbox-age series has its separate holder, failure and 30 s freshness rules described above.
+
+### Relation-size freshness
+
+Every process reads sizes at startup and then every 24 h, off the request path, using a shared-pool connection.
+A rollout therefore starts a size read on each new process.
+Each relation is sized in its own statement under a 5 s lock timeout.
+The [size reader's queries](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/db_sizes.go) define how table sizes include TOAST and indexes, and how partitions and their indexes are grouped.
+Do not add the index gauges to the table gauges to obtain total storage: the table figures already include their indexes.
+
+A relation skipped because of a lock keeps its previous size; if it has never been sized, it has no sample.
+A read is incomplete while any such name has no size, and retries a minute later rather than waiting 24 h.
+Failed reads also retry a minute later.
+`envoy_dispatch_db_sizes_read_at_seconds` is the database time at which the last complete read began, and is absent until a complete read exists.
+Here, complete means every name has either a newly read size or a retained size.
+The timestamp can therefore advance even when a locked relation kept an older value; the size-read warning lists `skipped` and `never_sized` names.
+Unlike the minute sampler's values, size samples do not expire after a freshness bound.
+Use each process's `read_at` and warnings to distinguish an old retained size from a recent measurement.
+
+### Delivery timing and clocks
+
+[`envoy_dispatch_outbox_send_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/outbox/send_time.go) measures from an event's commit to the bus's acknowledgement of each successful destination send.
+The end is the acknowledgement's own time, not when a later outbox settlement reads the answer.
+Failed sends add no observation, and `_count` counts successful destination sends, not unique events or all attempts.
+`envoy_dispatch_outbox_events_published_total` separately counts each event the outbox marked published.
+
+The commit stamp is taken when Postgres answers `COMMIT`, on the committing process's clock; the delivery time is on the delivering process's clock.
+Those clocks must agree for the interval to be meaningful.
+The [delivery correlator](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/events/live_delivery.go) accepts a stamp only if it arrived strictly before the delivery's time plus 60 s.
+For an outbox send, that deadline is acknowledgement time plus 60 s, even if registration with the correlator is delayed.
+A cached stamp that arrived before the deadline remains timely despite delayed registration; a stamp that arrived at or after it does not become timely because registration happened later.
+Without a timely stamp, the destination histogram records the send in `+Inf`, with no `created_at` fallback.
+This is distinct from the live-delivery histogram's fallback for events committed before its listener started, described above: that fallback includes the transaction's duration and also assumes agreement between the database's clock and the delivering process's.
+An unstamped `+Inf` observation means the start time was unavailable, not a measured delivery duration.
+
+[`envoy_dispatch_webhook_projection_seconds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/projections.go) starts at the webhook's stream-store timestamp, read from the [intake message's metadata](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go), and ends at each projection write's commit.
+It includes time waiting in the stream and the intake's work before that commit, not time before the listener stored the webhook.
+One webhook can produce several samples; a write that changes nothing or rolls back contributes none.
+A missing stream timestamp also supplies no projection sample, rather than a zero-duration observation.
+The stream's clock and the Dispatch process's clock must agree.
+The projection timer and delivery correlator clamp negative durations to zero, so clock skew can hide or inflate latency.
+

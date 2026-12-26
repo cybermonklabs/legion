@@ -1,5 +1,5 @@
-# `promtool test rules` of xid-per-hour.rules.yaml, run with the promtool of the Prometheus v3.9.1
-# release. Each input is an hour or two of one-minute scrapes of envoy_dispatch_db_xid_next from
+# `promtool test rules` of xid-per-hour.rules.yaml, run with the pinned promtool of
+# `.github/ci-tools.yaml`. Each input is an hour or two of one-minute scrapes of envoy_dispatch_db_xid_next from
 # Dispatch processes (pod), each serving the same cluster-wide counter.
 rule_files:
   - xid-per-hour.rules.yaml

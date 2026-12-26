@@ -240,6 +240,49 @@ func TestAFrameWithNoStampIn60SecondsIsTopBucket(t *testing.T) {
 			}
 		})
 	}
+	for _, tc := range []struct {
+		name    string
+		arrival time.Duration
+		stamped bool
+	}{
+		{"cached stamp just before cutoff", StampWait - time.Nanosecond, true},
+		{"cached stamp at cutoff", StampWait, false},
+		{"cached stamp after cutoff", StampWait + time.Nanosecond, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+			fake := clocktest.New(at)
+			registry := metrics.New()
+			d := NewLiveDelivery(registry, fake)
+			payload := strconv.FormatInt(at.Add(-100*time.Millisecond).UnixMicro(), 10) + ":70"
+			d.Delivered(DeliveredSocket, 71, time.Time{}, at)
+			fake.Advance(tc.arrival)
+			d.Heard("", payload+",71")
+			fake.Advance(10 * time.Second)
+			d.Heard("", strconv.FormatInt(at.Add(-time.Second).UnixMicro(), 10)+":70,71")
+			took, stamped := d.Delivered(DeliveredSocket, 70, time.Time{}, at)
+			wantTook, wantWithin, wantUnstamped, wantSum := time.Duration(0), int64(0), int64(2), 2*unstampedSeconds
+			if tc.stamped {
+				wantTook, wantWithin, wantUnstamped, wantSum = 100*time.Millisecond, 2, 0, 0.2
+			}
+			if took != wantTook || stamped != tc.stamped {
+				t.Errorf("cached stamp answers %v (stamped %v), want %v (stamped %v)", took, stamped, wantTook, tc.stamped)
+			}
+			if waiting := d.Waiting(); waiting != 0 {
+				t.Errorf("%d deliveries still wait after their stamp arrived, want none", waiting)
+			}
+			d.GiveUpWaiting()
+			fake.Advance(StampWait)
+			d.Heard("", payload+",71")
+			if series := deliverySeriesOf(t, registry, DeliveredSocket); series.count != 2 || series.buckets["0.1"] != wantWithin ||
+				series.buckets["60"] != wantWithin || series.buckets["+Inf"] != 2 || math.Abs(series.sum-wantSum) > 1e-9 {
+				t.Errorf("cached and waiting stamps produced %+v, want two observations, %d at 0.1 s, summing %g s", series, wantWithin, wantSum)
+			}
+			if total := d.Unstamped(); total != wantUnstamped {
+				t.Errorf("unstamped deliveries %d, want %d", total, wantUnstamped)
+			}
+		})
+	}
 }
 
 func (d *LiveDelivery) stampLate(id int64) {
@@ -291,8 +334,8 @@ func TestEveryStampOfABigCommitIsSentWithinTheNotificationBound(t *testing.T) {
 	}
 	for _, stamp := range []commitStamp{big, small} {
 		for _, id := range stamp.ids {
-			if got, ok := d.stamps[id]; !ok || !got.Equal(stamp.at) {
-				t.Fatalf("event %d read back stamped %v (%v), want %v", id, got, ok, stamp.at)
+			if got, ok := d.stamps[id]; !ok || !got.commit.Equal(stamp.at) {
+				t.Fatalf("event %d read back stamped %v (%v), want %v", id, got.commit, ok, stamp.at)
 			}
 		}
 	}
@@ -436,8 +479,8 @@ func TestAnEventATimedBrokerCommitsIsStampedThoughNeverPublished(t *testing.T) {
 	stamps, queued := maps.Clone(committing.stamps), slices.Clone(committing.outgoing)
 	committing.mu.Unlock()
 	for _, event := range appended {
-		if stamp, ok := stamps[event.ID]; !ok || !stamp.Equal(at) {
-			t.Fatalf("event %d is stamped %v (%t), want the commit's moment %v", event.ID, stamp, ok, at)
+		if stamp, ok := stamps[event.ID]; !ok || !stamp.commit.Equal(at) {
+			t.Fatalf("event %d is stamped %v (%t), want the commit's moment %v", event.ID, stamp.commit, ok, at)
 		}
 	}
 	if _, stamped := stamps[99]; stamped {
@@ -576,6 +619,76 @@ func TestDestinationDeliveryKeepsItsSeriesAndNeverUsesTheLiveBeforeStartFallback
 			}
 			if total := d.Unstamped(); total != 1 {
 				t.Errorf("unstamped deliveries %d, want only the earlier ACK", total)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name      string
+		arrival   time.Duration
+		within    string
+		busSum    float64
+		before    int64
+		unstamped int64
+	}{
+		{"cached stamp just before cutoff", StampWait - time.Nanosecond, "1", 0.1, 0, 0},
+		{"cached stamp at cutoff", StampWait, "0", 3, 1, 1},
+		{"cached stamp after cutoff", StampWait + time.Nanosecond, "0", 3, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+			fake := clocktest.New(at)
+			registry := metrics.New()
+			d := NewLiveDelivery(registry, fake)
+			if err := d.HearFrom(context.Background(), newestEvent(100)); err != nil {
+				t.Fatal(err)
+			}
+			destination := registry.NewHistogram("test_destination_seconds", "Destination delivery times", metrics.LimitBuckets).
+				Series([2]string{"destination", "session"})
+			payload := strconv.FormatInt(at.Add(-100*time.Millisecond).UnixMicro(), 10) + ":90"
+			fake.Advance(tc.arrival)
+			d.Heard("", payload)
+			fake.Advance(10 * time.Second)
+			d.Heard("", strconv.FormatInt(at.Add(-time.Second).UnixMicro(), 10)+":90")
+			d.Delivered(DeliveredBus, 90, at.Add(-3*time.Second), at)
+			d.DeliveredOn(destination, 90, at)
+			if waiting := d.Waiting(); waiting != 0 {
+				t.Errorf("%d deliveries still wait after their stamp arrived, want none", waiting)
+			}
+			d.GiveUpWaiting()
+			fake.Advance(StampWait)
+			d.Heard("", payload)
+			text := string(registry.Text("test_destination_seconds"))
+			if !strings.Contains(text, "test_destination_seconds_count{destination=\"session\"} 1\n") ||
+				!strings.Contains(text, "test_destination_seconds_bucket{destination=\"session\",le=\"0.1\"} "+tc.within+"\n") ||
+				!strings.Contains(text, "test_destination_seconds_bucket{destination=\"session\",le=\"60\"} "+tc.within+"\n") ||
+				!strings.Contains(text, "test_destination_seconds_bucket{destination=\"session\",le=\"+Inf\"} 1\n") {
+				t.Errorf("cached stamp did not retain its destination's deadline and once-only observation:\n%s", text)
+			}
+			wantSum := 0.1
+			if tc.unstamped != 0 {
+				wantSum = unstampedSeconds
+			}
+			var sum float64
+			for line := range strings.SplitSeq(text, "\n") {
+				if value, found := strings.CutPrefix(line, `test_destination_seconds_sum{destination="session"} `); found {
+					var err error
+					if sum, err = strconv.ParseFloat(value, 64); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if math.Abs(sum-wantSum) > 1e-9 {
+				t.Errorf("destination sum %g s, want %g s, never the live created_at fallback:\n%s", sum, wantSum, text)
+			}
+			if bus := deliverySeriesOf(t, registry, DeliveredBus); bus.count != 1 || math.Abs(bus.sum-tc.busSum) > 1e-9 ||
+				bus.buckets["60"] != 1 || bus.buckets["+Inf"] != 1 {
+				t.Errorf("live bus observations %+v, want one summing %g s", bus, tc.busSum)
+			}
+			if total := beforeStartOf(t, registry, DeliveredBus); total != tc.before {
+				t.Errorf("before-start live deliveries %d, want %d", total, tc.before)
+			}
+			if total := d.Unstamped(); total != tc.unstamped {
+				t.Errorf("unstamped deliveries %d, want %d", total, tc.unstamped)
 			}
 		})
 	}
