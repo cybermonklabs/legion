@@ -14,15 +14,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
-	scopeOtherProject = "ICOTHER"
-	scopePodClient    = "/etc/legion-issue-create/scope.js"
+	scopeOtherProject    = "ICOTHER"
+	scopePodClient       = "/etc/legion-issue-create/scope.js"
+	scopeFreshSessionAge = time.Second
 )
 
 func TestIssueCreateScopeKind(t *testing.T) {
@@ -74,16 +74,18 @@ func TestIssueCreateScopeKind(t *testing.T) {
 				if other.exchangeTokenFile == "" {
 					t.Fatal("missing project B's daemon exchange identity")
 				}
-				runIssueCreate(t, other, issueCreateArm{name: "scope-b", namespace: "legion-other", modelFiles: modelFiles, board: a.r.scratch, front: a.front, controllerOnly: true}, func(b *issueCreateLive) {
+				runIssueCreate(t, other, issueCreateArm{name: "scope-b", namespace: "legion-other", modelFiles: modelFiles, board: a.r.scratch, front: a.front, controllerOnly: true,
+					controllerSessionMaxAge: scopeFreshSessionAge}, func(b *issueCreateLive) {
 					b.scopeCredential(t, b.controller, scopeOtherProject, "issue-create")
 					b.scopeCreates(t, "6", b.controller, scopeOtherProject, in.project, "", http.StatusCreated)
+					b.scopeRelaunchController(t, firstMessagePodClaim(t, b.r, b.controller), true)
+					b.scopeCredential(t, b.controller, scopeOtherProject, "issue-create")
+					b.scopeCreates(t, "9-fresh", b.controller, scopeOtherProject, in.project, "", http.StatusCreated)
 				})
 			})
 			before := firstMessagePodClaim(t, a.r, a.controller)
 			a.scopeRelaunchController(t, before, false)
 			a.scopeCreates(t, "9-resume", a.controller, in.project, scopeOtherProject, "", http.StatusCreated)
-			a.scopeRelaunchController(t, firstMessagePodClaim(t, a.r, a.controller), true)
-			a.scopeCreates(t, "9-fresh", a.controller, in.project, scopeOtherProject, "", http.StatusCreated)
 		})
 	})
 	if control != "" {
@@ -155,25 +157,10 @@ func (f *issueCreateLive) scopeCredential(t *testing.T, token claim.Token, proje
 
 func (f *issueCreateLive) scopeRelaunchController(t *testing.T, original supervise.Claim, fresh bool) {
 	t.Helper()
-	path := "/legion/v1/operator/claims/" + string(f.controller)
-	for _, op := range []struct {
-		name string
-		body any
-	}{{"suspend", nil}, {"forget-session", api.ForgetSessionRequest{Session: original.Session}}, {"resume", nil}} {
-		if op.name == "forget-session" && !fresh {
-			continue
-		}
-		if status, body := f.r.d.request(http.MethodPost, path+"/"+op.name, op.body, true); status != http.StatusOK && status != http.StatusAccepted {
-			t.Fatalf("controller %s: HTTP %d %s", op.name, status, body)
-		}
-		if op.name == "suspend" {
-			testwait.WithinPolling(t, time.Minute, 200*time.Millisecond, "the operator's suspension to settle", func() bool {
-				got, ok := firstMessageRecordedClaim(t, f.r, f.controller)
-				return ok && got.State == supervise.StateSuspended
-			})
-		}
+	if status, body := f.r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(f.controller)+"/stop", nil, true); status != http.StatusOK && status != http.StatusAccepted {
+		t.Fatalf("controller stop: HTTP %d %s", status, body)
 	}
-	testwait.WithinPolling(t, 10*time.Minute, 200*time.Millisecond, "the controller's new launch to register", func() bool {
+	testwait.WithinPolling(t, 10*time.Minute, 200*time.Millisecond, "the controller keeper's new launch of the stopped controller to register", func() bool {
 		got, ok := firstMessageRecordedClaim(t, f.r, f.controller)
 		if !ok || got.Generation <= original.Generation || got.Session == "" || got.SessionFile == "" || got.Locator == nil || got.Locator.Sandbox == nil {
 			return false

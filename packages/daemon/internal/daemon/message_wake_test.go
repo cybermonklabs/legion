@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -23,25 +21,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type priorityWakeRig struct {
-	t       *testing.T
-	pool    *store.Pool
-	st      *store.Store
-	records record.Store
-	clock   *waveClock
-	rt      *waveRuntime
-	sup     *supervisor
-	runner  *outbox
-	logged  *syncBuffer
-	issue   int
+	t        *testing.T
+	pool     *store.Pool
+	st       *store.Store
+	records  record.Store
+	stateDir string
+	clock    *waveClock
+	rt       *waveRuntime
+	sup      *supervisor
+	runner   *outbox
+	logged   *syncBuffer
+	issue    int
 }
 
 func newPriorityWakeRig(t *testing.T) *priorityWakeRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	r := &priorityWakeRig{t: t, pool: pool, st: outboxTreeStore(t, pool), records: record.NewStore()}
+	r := &priorityWakeRig{t: t, pool: pool, st: outboxTreeStore(t, pool), records: record.NewStore(), stateDir: t.TempDir()}
 	r.open()
 	return r
 }
@@ -62,7 +62,11 @@ func (r *priorityWakeRig) open() {
 	r.sup = sup
 	r.t.Cleanup(sup.stop)
 	r.runner = &outbox{log: log, pool: r.pool, records: r.records, supervisor: sup, trees: r.st,
-		project: "legion", dispatchProject: "LEGION", now: r.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now}
+		project: "legion", dispatchProject: "LEGION", now: r.clock.Now, tokens: outboxTokens{}, stateDir: r.stateDir,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock.Now,
+		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: r.t.TempDir(), Bookmark: "legion/" + request.Issue}, nil
+		}}}
 	if _, out := sup.deps.WakePace.Pacer.Join(wakepace.Second).Let(); !out {
 		r.t.Fatal("the fresh bucket did not let its burst out")
 	}
@@ -70,9 +74,14 @@ func (r *priorityWakeRig) open() {
 
 func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 	r.t.Helper()
+	return r.seedRole(state, claim.RoleImplementer)
+}
+
+func (r *priorityWakeRig) seedRole(state supervise.ClaimState, role claim.Role) supervise.Claim {
+	r.t.Helper()
 	r.issue++
 	issue := fmt.Sprintf("LEGION-%d", r.issue)
-	token := mustClaimToken(r.t, issue, claim.RoleImplementer)
+	token := mustClaimToken(r.t, issue, role)
 	putOutboxIssue(r.t, r.pool, r.records, record.Issue{Key: issue, Tree: issue, Project: "LEGION", Title: issue,
 		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", Rank: "U"})
@@ -80,11 +89,9 @@ func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 		r.t.Fatal(err)
 	}
 	c := liveClaim(r.issue, token, r.sup.deps.PluginContract)
-	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, "legion", issue, issue, claim.RoleImplementer
+	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, "legion", issue, issue, role
 	c.State, c.ServingGeneration = state, 1
-	if state == supervise.StateSuspended {
-		c.Locator, c.SuspendedBy = nil, supervise.SuspendedByReleased
-	} else if state == supervise.StateQueued || state == supervise.StateLaunching {
+	if state == supervise.StateQueued || state == supervise.StateLaunching {
 		c.Locator = nil
 	}
 	if _, _, err := createPinnedForTest(r.t, r.sup, r.t.Context(), c); err != nil {
@@ -95,7 +102,7 @@ func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 
 func (r *priorityWakeRig) start(kind string) supervise.Claim {
 	r.t.Helper()
-	c := r.seed(supervise.StateSuspended)
+	c := r.seed(supervise.StateQueued)
 	r.runStart(c, kind)
 	return c
 }
@@ -270,14 +277,7 @@ func TestARestartKeepsTheMessageMark(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
 	older := r.start(pods.WakeChecks)
-	message := r.seed(supervise.StateSuspended)
-	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := store.RecordPodWakeTx(ctx, tx, store.PodResume{Project: "legion", Issue: message.Issue,
-			Role: string(message.Role), Claim: string(message.Token), Kind: pods.WakeRoleMessage, At: r.clock.Now()})
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	message := r.seed(supervise.StateQueued)
 	r.runStart(message, pods.WakeRoleMessage)
 	r.restart(older.Token, message.Token)
 }

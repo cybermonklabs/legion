@@ -34,59 +34,23 @@ import (
 type ClaimState string
 
 const (
-	StateQueued          ClaimState = "queued"
-	StateLaunchUncertain ClaimState = "launch_uncertain"
-	StateLaunching       ClaimState = "launching"
-	StateShimConnected   ClaimState = "shim_connected"
-	StateRegistered      ClaimState = "registered"
-	StateReady           ClaimState = "ready"
-	StateWorking         ClaimState = "working"
-	StateIdle            ClaimState = "idle"
-	StateSuspended       ClaimState = "suspended"
-	StateFailed          ClaimState = "failed"
-	StateRetired         ClaimState = "retired"
+	StateQueued        ClaimState = "queued"
+	StateLaunching     ClaimState = "launching"
+	StateShimConnected ClaimState = "shim_connected"
+	StateRegistered    ClaimState = "registered"
+	StateReady         ClaimState = "ready"
+	StateWorking       ClaimState = "working"
+	StateIdle          ClaimState = "idle"
+	StateFailed        ClaimState = "failed"
 )
 
 var allStates = []ClaimState{
-	StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered, StateReady,
-	StateWorking, StateIdle, StateSuspended, StateFailed, StateRetired,
+	StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady,
+	StateWorking, StateIdle, StateFailed,
 }
 
 func States() []ClaimState {
 	return slices.Clone(allStates)
-}
-
-type SuspendSource string
-
-const (
-	SuspendedByUnknown        SuspendSource = "unknown"
-	SuspendedByOperator       SuspendSource = "operator"
-	SuspendedByController     SuspendSource = "controller"
-	SuspendedByDaemon         SuspendSource = "daemon"
-	SuspendedByExit           SuspendSource = "exit"
-	SuspendedByReleased       SuspendSource = "released"
-	SuspendedByProjectRelease SuspendSource = "project_release"
-)
-
-var allSuspendSources = []SuspendSource{
-	SuspendedByUnknown, SuspendedByOperator, SuspendedByController,
-	SuspendedByDaemon, SuspendedByExit, SuspendedByReleased, SuspendedByProjectRelease,
-}
-
-func SuspendSources() []SuspendSource {
-	return slices.Clone(allSuspendSources)
-}
-
-func (s SuspendSource) ByRule() bool {
-	return s == SuspendedByDaemon || s == SuspendedByExit
-}
-
-func (s SuspendSource) Holds() bool {
-	return s == SuspendedByOperator || s == SuspendedByController
-}
-
-func (s SuspendSource) RetiresPhaseTask() bool {
-	return !s.Holds() && s != SuspendedByReleased && s != SuspendedByProjectRelease
 }
 
 type SessionLoss string
@@ -119,13 +83,12 @@ type Claim struct {
 	WorkRevisionOp               string
 	WorkAdvance                  WorkAdvance
 	CompletionWrite              PhaseCompletion
-	RetirementMark               int64 `json:"-"`
-	RetireNoStop                 bool  `json:"-"`
 	SessionAgent                 plan.AgentID
-	StepSuspended                bool
 	Abandoned                    AbandonedSession
 	SessionRun                   SessionRun
 	EndedWork                    EndedWork
+	EndKeptTask                  bool
+	ProjectReleaseStopped        bool
 	ServingGeneration            uint64
 	GivenEntry                   int64
 	ServedEntry                  int64
@@ -141,6 +104,7 @@ type Claim struct {
 	Enrollment                   *Enrollment
 	PodSessionRegistered         string
 	State                        ClaimState
+	Over                         bool `json:"-"`
 	Budgets                      Budgets
 	LaunchFailureTimes           []time.Time
 	Readmissions                 Readmissions
@@ -164,10 +128,6 @@ type Claim struct {
 	TerminalCapabilityHash       []byte `json:"-"`
 	TerminalCapabilityGeneration uint64 `json:"-"`
 	UncertainStreak              int
-	SuspendedBy                  SuspendSource
-	SuspensionHeld               bool
-	SuspensionHeldBy             SuspendSource
-	SuspensionHeldStep           bool
 	SessionLost                  SessionLoss
 	Compacting                   bool
 	ProcessGone                  bool
@@ -335,66 +295,17 @@ func (m *Machine) EndSignOffMark(ctx context.Context, row int64) error {
 	return m.persist(ctx)
 }
 
-func (c Claim) RuleMayResume() bool {
-	return c.State == StateSuspended && !c.SuspendedBy.Holds()
-}
-
 func (c Claim) PassedOverByRound() bool {
-	return c.RuleMayResume()
-}
-
-func (c Claim) Released() bool {
-	return c.State == StateSuspended && c.SuspendedBy == SuspendedByReleased
+	return c.State == StateQueued && c.Launched()
 }
 
 func (c Claim) ProjectReleased() bool {
-	return c.State == StateSuspended && c.SuspendedBy == SuspendedByProjectRelease
-}
-
-func (c Claim) ExitSuspended() bool {
-	return c.State == StateSuspended && c.SuspendedBy == SuspendedByExit
-}
-
-func (c Claim) RuleHolds() bool {
-	return c.Holder().Holds()
-}
-
-func (c Claim) StepSuspends() bool {
-	return c.StepSuspended && c.State == StateSuspended || c.SuspensionHeldStep
-}
-
-func (c Claim) HeldAgainst(by SuspendSource) error {
-	if by == SuspendedByController && c.Holder() == SuspendedByOperator {
-		return ErrOperatorHolds
-	}
-	return nil
-}
-
-func (c Claim) Holder() SuspendSource {
-	if c.SuspensionHeld {
-		return c.SuspensionHeldBy
-	}
-	if c.State == StateSuspended {
-		return c.SuspendedBy
-	}
-	return ""
-}
-
-func (c Claim) RuleHoldError() error {
-	switch holder := c.Holder(); holder {
-	case SuspendedByController:
-		return fmt.Errorf("the claim is suspended by %s; its agent waits for the controller's or the operator's resume: %w", SuspendedByController, ErrHeldByController)
-	case SuspendedByOperator:
-		return fmt.Errorf("the claim is suspended by %s; its agent waits for the operator's resume: %w", SuspendedByOperator, ErrHeldByOperator)
-	default:
-		return fmt.Errorf("the claim is held by %q, which is no source whose suspension holds, so no resume its agent waits for can be named", holder)
-	}
+	return c.State == StateQueued && c.ProjectReleaseStopped
 }
 
 type ClaimView struct {
 	Claim
 	Stopping    bool
-	OwedStops   []PauseStop
 	WakeWaiting *WakeWaiting
 }
 
@@ -405,19 +316,17 @@ type Event interface{ isEvent() }
 type Store interface {
 	AdmitClaim(ctx context.Context, c Claim) (Claim, error)
 	CheckLaunch(ctx context.Context, c Claim) error
-	PutClaim(ctx context.Context, c Claim) error
-	StampStop(ctx context.Context, token claim.Token, mark int64) (bool, error)
-	NextRetirementMark(ctx context.Context) (int64, error)
+	PutClaim(ctx context.Context, c Claim) (bool, error)
 	PutDelivery(ctx context.Context, token claim.Token, d Delivery) error
-	PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error
-	RetireDelivery(ctx context.Context, c Claim, deliveryID string) error
+	PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) (bool, error)
+	RetireDelivery(ctx context.Context, c Claim, deliveryID string) (bool, error)
 	MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error
 	PutClaimStep(ctx context.Context, token claim.Token, step StepRecord) (bool, error)
 	HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error)
 	ReleasePodReplacement(ctx context.Context, token claim.Token, hold PodReplacementHold) error
 	HoldSessions(ctx context.Context, project string, token claim.Token, holds []Hold) ([]claim.Token, error)
 	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]Hold, error)
-	ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error)
+	ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error)
 	ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error)
 	TellAnsweredFailures(ctx context.Context, token claim.Token, d Delivery, tell func(context.Context) error) (bool, error)
 }
@@ -521,9 +430,7 @@ type Deps struct {
 	PromptAnswersReached    func(ctx context.Context, c Claim, reason string) (bool, error)
 	ClaimWriteRefused       func(WriteRefusal)
 	Paused                  func() (int64, bool)
-	PauseStopped            func(ctx context.Context, c Claim, stop PauseStop) error
-	WakeLetOut              func(token claim.Token, issue string, role claim.Role, at time.Time)
-	WakeQueued              func(token claim.Token, issue string, role claim.Role)
+	PausedController        func() (int64, bool)
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
 }
@@ -589,25 +496,17 @@ func (e *RefusedError) Unwrap() error { return e.Err }
 
 var ErrDeliveryPending = wait.New("a delivery is already pending")
 
-var ErrRootStop = errors.New("the tree's root claim ends only when its tree closes")
-
 var ErrForeignUpdateRound = errors.New("the answer names an update round this claim is not in")
 
 var ErrLeftPodRound = errors.New("the answer comes from a process in another pod than the update round's own")
 
 var ErrRetryNotTheController = errors.New("the operator's retry does not relaunch the daemon's controller")
 
-var ErrHeldByOperator = wait.New("the suspension holds until the operator resumes the agent")
-
-var ErrHeldByController = wait.New("the suspension holds until the controller or the operator resumes the agent")
-
-var ErrOperatorHolds = errors.New("the operator's suspension holds the agent, and only the operator's resume lifts it")
-
 var ErrNoSuchDelivery = errors.New("the claim holds no such delivery")
 
 var ErrOtherDelivery = errors.New("the claim's row holds another delivery")
 
-var ErrEvicted = errors.New("the retired claim machine was evicted")
+var ErrEvicted = errors.New("the machine of a claim that is over was evicted")
 
 type Machine struct {
 	mu              sync.Mutex
@@ -654,6 +553,7 @@ type Machine struct {
 	reviewRaising         bool
 	reviewRaisedFor       reviewAt
 	reviewRefused         string
+	refreshCredit         *RefreshCredit
 	committing            rolePhase
 	refusedEarlierRelease uint64
 	outstanding           *awaitedPrompt
@@ -673,8 +573,6 @@ type Machine struct {
 	sendAsked             func()
 	askFirst              bool
 	unansweredAsks        int
-	held                  *RequestSuspend
-	heldLaunch            bool
 	staleRelaunch         *string
 	floorHeld             string
 	turnRepoint           *runtime.Observation
@@ -686,7 +584,6 @@ type Machine struct {
 	carried               sentences
 	compacting            *compacting
 	lostCompaction        *compacting
-	heldStopBack          ClaimState
 	processGone           bool
 	goneDeath             runtime.Observation
 	previous              *runtime.Locator
@@ -694,6 +591,7 @@ type Machine struct {
 	relaunch              *waitingRelaunch
 	launchCheckWaiting    bool
 	bootRelaunchOwed      bool
+	bootReleaseRefused    bool
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
 	startStopped          bool
@@ -706,10 +604,8 @@ type Machine struct {
 	podLoad               *podHold
 	podPark               *podHold
 	wake                  *wake
-	queueTold             bool
 	parkedWake            parkedWake
 	pluginRelaunch        *pluginIntent
-	refreshCredit         *RefreshCredit
 	identity              *heldIdentity
 	enrollmentSent        bool
 	heldNames             map[Hold]bool
@@ -722,6 +618,7 @@ type Machine struct {
 	registrationRefused   registrationKey
 	helloKey              helloKey
 	stale                 map[string]bool
+	endRetires            string
 	goroutines            int
 	idle                  *sync.Cond
 	registrationEvents    atomic.Int64
@@ -799,7 +696,7 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 			return nil, fmt.Errorf("restore claim %s wake position: %w", c.Token, err)
 		}
 	}
-	if c.State == StateRetired && c.AnsweredModel != "" {
+	if c.State == StateQueued && c.Launched() && c.AnsweredModel != "" {
 		m.answer.Store(&sessionAnswer{Answer: Answer{Model: c.AnsweredModel}, session: c.Session})
 	}
 	return m, nil
@@ -824,9 +721,9 @@ func (m *Machine) build(c Claim, event string) {
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
 	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
-	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, false, nil, nil, false
+	m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, nil, false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
-	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
+	m.compacting, m.lostCompaction = nil, nil
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
 	m.wake, m.pluginRelaunch = nil, nil
@@ -841,6 +738,7 @@ func (m *Machine) build(c Claim, event string) {
 		m.floorHeld = ""
 	}
 	m.admitted.Store(nil)
+	m.endRetires = endRetiresOf(c)
 	m.restoredDoubt = restoredDoubt{}
 	if p := c.Pending; p != nil && !p.ConfirmedAt.IsZero() && !p.Ran {
 		switch c.State {
@@ -862,6 +760,13 @@ func (m *Machine) build(c Claim, event string) {
 		m.askFirst = true
 	}
 	m.publish()
+}
+
+func endRetiresOf(c Claim) string {
+	if p := c.Pending; p != nil && p.Phase != "" && c.State == StateQueued && c.Launched() && c.Locator == nil && !c.EndKeptTask {
+		return p.ID
+	}
+	return ""
 }
 
 func (m *Machine) Handle(ctx context.Context, ev Event) error {
@@ -927,17 +832,16 @@ func (m *Machine) awaitWritten(ctx context.Context, a *answering) {
 }
 
 func askedByHolder(ev Event) bool {
+	var by Asker
 	switch r := ev.(type) {
 	case RequestStop:
-		return r.By.Holds()
-	case RequestSuspend:
-		return r.By.Holds()
-	case RequestResume:
-		return r.By.Holds()
+		by = r.By
 	case RequestAskedRetry:
-		return r.By.Holds()
+		by = r.By
+	default:
+		return false
 	}
-	return false
+	return by == AskedByOperator || by == AskedByController
 }
 
 func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched chan struct{}, answered *answering) (err error) {
@@ -945,23 +849,20 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return ErrEvicted
 	}
 	ev = storetext.Strings(ev)
-	if request, suspending := ev.(RequestSuspend); suspending && !m.pauseStopEnded(request) && m.View().HeldAgainst(request.By) == nil {
+	if request, ending := ev.(RequestEnd); ending && !m.pauseEnded(request) {
 		if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 			return err
 		}
-		if m.stopStart("a suspension of the claim is waiting for its start", nil) {
+		if m.stopStart("an end of the claim's session is waiting for its start", nil) {
 			startCancelled(ctx)
 		}
 	}
-	if request, stopping := ev.(RequestStop); stopping && request.Asked && request.By.Holds() {
-		if view := m.View(); !view.Claim.treeRoot() && view.Claim.Role != claim.RoleController && view.HeldAgainst(request.By) == nil {
+	if request, stopping := ev.(RequestStop); stopping && request.Asked && askedByHolder(ev) {
+		if m.View().Claim.Role != claim.RoleController {
 			if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 				return err
 			}
-			request.retirementMark = m.reserveStopMark(ctx, request.Claim)
-			request.markAttempted = true
-			ev = request
-			if request.retirementMark != 0 && m.stopStart("a stop of the claim is waiting for its start", ErrStartStopped) {
+			if m.stopStart("a stop of the claim is waiting for its start", ErrStartStopped) {
 				startCancelled(ctx)
 			}
 		}
@@ -1035,7 +936,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		m.windowEnded(timer)
 		return nil
 	}
-	m.dropEndedPauseHold()
 	if err := m.settle(ctx); err != nil {
 		return err
 	}
@@ -1068,19 +968,26 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if !ok {
 		return fmt.Errorf("supervise: no row for %s in %s", k.kind, k.state)
 	}
-	if r.act == nil {
+	act, ignore := r.act, r.ignore
+	parked := retriesParkedLaunch(ev, dropped)
+	if act != nil && parked && !m.claim.Launched() {
+		act, ignore = nil, parkedLaunchRetry
+	}
+	if act == nil || parked {
 		if ran, err := m.runDroppedLaunchForRetry(ctx, ev, dropped); ran {
 			return err
 		}
+	}
+	if act == nil {
 		var refusal error
 		if name, ok := requestName(ev); ok {
-			refusal = &RefusedError{State: m.claim.State, Request: name, Reason: r.ignore}
+			refusal = &RefusedError{State: m.claim.State, Request: name, Reason: ignore}
 		}
 		m.reparkWake(ctx, dropped)
 		return refusal
 	}
-	from, held := m.claim.State, m.held != nil
-	err = r.act(m, ctx, ev)
+	from := m.claim.State
+	err = act(m, ctx, ev)
 	if m.refusal == nil {
 		err = errors.Join(err, m.settle(ctx))
 	}
@@ -1090,13 +997,13 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		return err
 	}
-	err = errors.Join(err, m.outsideRow(r, from, held))
+	err = errors.Join(err, m.outsideRow(r, from))
 	m.reparkWake(ctx, dropped)
 	return err
 }
 
-func (m *Machine) outsideRow(r rule, from ClaimState, held bool) error {
-	if to := m.claim.State; to != from && !slices.Contains(r.to, to) && (!held || to != StateSuspended) {
+func (m *Machine) outsideRow(r rule, from ClaimState) error {
+	if to := m.claim.State; to != from && !slices.Contains(r.to, to) {
 		return fmt.Errorf("supervise: row %q moved %s from %s to %s, %w %v",
 			r.name, m.claim.Token, from, to, errOutsideRow, r.to)
 	}
@@ -1105,24 +1012,40 @@ func (m *Machine) outsideRow(r rule, from ClaimState, held bool) error {
 
 var errOutsideRow = errors.New("outside the states its row names")
 
-func (m *Machine) ReleaseUncertainLaunch(ctx context.Context) (bool, error) {
+const parkedLaunchRetry = "an agent whose claim is queued is spawned, not retried: its first launch waits its turn in the pacing"
+
+func retriesParkedLaunch(ev Event, dropped *wake) bool {
+	if dropped == nil || dropped.state != StateQueued {
+		return false
+	}
+	switch ev.(type) {
+	case RequestRetry, RequestAskedRetry:
+		return true
+	}
+	return false
+}
+
+func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
-	m.section = "ReleaseUncertainLaunch"
+	m.section = "ReleaseUnfinishedLaunch"
 	if err := m.rereadWait(); err != nil {
 		return false, err
 	}
-	if m.claim.State != StateLaunchUncertain || m.claim.Locator != nil {
+	if !m.claim.UnfinishedLaunch() || m.launchMet() {
 		return false, nil
 	}
 	if until, waits := m.writesWait(); waits {
 		return false, writesHeldUntil(until)
 	}
+	restored := m.claim.State
 	m.claim.State = StateQueued
 	if err := m.persist(ctx); err != nil && writeFailureOf(err) == WriteRefused {
-		m.claim.State = StateLaunchUncertain
+		m.claim.State = restored
+		m.bootReleaseRefused = true
 		return false, err
 	}
+	m.bootReleaseRefused = false
 	m.bootRelaunchOwed = true
 	return true, nil
 }
@@ -1140,7 +1063,7 @@ const (
 	UpdateAskUndelivered
 	UpdateAskAlreadyDelivered
 	UpdateAskOutOfRound
-	UpdateAskSuspended
+	UpdateAskSessionEnded
 	UpdateAskAnswered
 )
 
@@ -1169,7 +1092,7 @@ func (m *Machine) PublishUpdateAsk(ctx context.Context, round string, publish fu
 	case m.claim.UpdateSignalledAt != nil:
 		return UpdateAskAnswered, nil
 	case m.claim.PassedOverByRound():
-		return UpdateAskSuspended, nil
+		return UpdateAskSessionEnded, nil
 	}
 	delivered, err := publish(ctx)
 	if err != nil {
@@ -1222,10 +1145,6 @@ func (m *Machine) markRound(ctx context.Context, round string, mark **time.Time)
 	return true, nil
 }
 
-func (c Claim) ReleasedLaunch() bool {
-	return c.State == StateQueued && c.Launched() && c.Locator == nil
-}
-
 func (c Claim) Launched() bool { return c.Generation > 0 }
 
 func (c Claim) Unstarted() bool {
@@ -1233,61 +1152,24 @@ func (c Claim) Unstarted() bool {
 }
 
 func (c Claim) UnfinishedLaunch() bool {
-	return (c.Locator == nil && slices.Contains(live, c.State)) || c.ReleasedLaunch()
+	return c.Locator == nil && slices.Contains(live, c.State)
 }
 
-func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver, checkRetirement func(context.Context) error) error {
+func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver) error {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "StartedBy"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	if err := m.repairAndCheckRetirement(ctx, checkRetirement); err != nil {
-		return err
-	}
-	m.dropEndedPauseHold()
-	if m.current().RuleHolds() {
-		return fmt.Errorf("start row %d of %s: %w", row, m.claim.Token, m.current().RuleHoldError())
-	}
 	if row <= m.claim.LastStartRow {
 		return m.releaseHeld(ctx, row, task)
 	}
 	m.claim.LastStartRow = row
-	switch {
-	case m.held == nil:
-	case m.held.Pause != 0:
-		m.log.Info("supervise: a start keeps the held suspension of the open pause", "row", row,
-			"pause", m.held.Pause, "reason", m.held.Reason)
-	default:
-		m.log.Info("supervise: a start drops the held suspension", "row", row, "reason", m.held.Reason)
-		m.dropHeld()
-	}
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
 	return m.releaseHeld(ctx, row, task)
-}
-
-func (m *Machine) repairAndCheckRetirement(ctx context.Context, check func(context.Context) error) error {
-	if check != nil && m.claim.State == StateRetired && m.owedWrite != nil {
-		m.repair(ctx)
-		if err := m.refused(); err != nil {
-			m.settleRefusal(ctx)
-			return err
-		}
-	}
-	return m.checkStartRetirement(ctx, check)
-}
-
-func (m *Machine) checkStartRetirement(ctx context.Context, check func(context.Context) error) error {
-	if check == nil || m.claim.State != StateRetired {
-		return nil
-	}
-	if m.owedWrite != nil {
-		return ErrRetryWaitsForRetirement
-	}
-	return check(ctx)
 }
 
 func (m *Machine) releaseHeld(ctx context.Context, row int64, task *RequestDeliver) error {
@@ -1367,10 +1249,13 @@ func (c Claim) servedAnything() bool {
 	return c.ServingGeneration != 0 || c.ServedEntry != 0 || c.ServingCheckLook != (CheckLook{}) || c.ServingRetroRun != 0
 }
 
-func deliveredRun(d Delivery) uint64          { return d.Generation }
-func deliveredEntry(d Delivery) int64         { return d.Entry }
+func deliveredRun(d Delivery) uint64 { return d.Generation }
+
+func deliveredEntry(d Delivery) int64 { return d.Entry }
+
 func deliveredCheckLook(d Delivery) CheckLook { return d.CheckLook }
-func deliveredRetroRun(d Delivery) RetroRun   { return d.RetroRun }
+
+func deliveredRetroRun(d Delivery) RetroRun { return d.RetroRun }
 
 func serving[T comparable](pending *Delivery, carried func(Delivery) T, retired T, servedOlder, held bool) T {
 	var none T
@@ -1406,7 +1291,6 @@ func (m *Machine) View() ClaimView {
 	if p.WakeWaiting != nil {
 		v.WakeWaiting = &WakeWaiting{Kind: p.WakeWaiting.Kind, At: p.due()}
 	}
-	v.OwedStops = slices.Clone(p.OwedStops)
 	return v
 }
 
@@ -1423,12 +1307,29 @@ func (m *Machine) SignOffLaunchOwed() bool {
 	return c.State != StateQueued || p.bootRelaunchOwed
 }
 
+func (m *Machine) BootRelaunchOwed() bool {
+	p := m.view.Load()
+	return p.bootRelaunchOwed || p.Claim.UnfinishedLaunch()
+}
+
 func (m *Machine) WaitingWake() *WaitingWake {
 	p := m.view.Load()
 	if p.WakeWaiting == nil {
 		return nil
 	}
 	return &WaitingWake{Claim: p.Token, Issue: p.Issue, Role: p.Role, Kind: p.WakeWaiting.Kind, At: p.due()}
+}
+
+type RegistrationWatch struct {
+	Claim              claim.Token
+	Incarnation        string
+	Deadline           time.Time
+	LaunchFailureLimit int
+}
+
+func (m *Machine) RegistrationWatch() (RegistrationWatch, bool) {
+	p := m.view.Load()
+	return p.registration, p.watching
 }
 
 func (m *Machine) AwaitsPod() (*runtime.Locator, time.Time) {
@@ -1454,9 +1355,6 @@ func (m *Machine) decide(ev Event) {
 
 func (m *Machine) current() Claim {
 	c := copyClaim(m.claim)
-	if m.held != nil {
-		c.SuspensionHeld, c.SuspensionHeldBy, c.SuspensionHeldStep = true, m.held.By, m.held.StepSuspend
-	}
 	c.Compacting = m.compacting != nil
 	c.ProcessGone = m.processGone
 	c.AwaitsPod, c.AwaitsPodSince = nil, time.Time{}
@@ -1468,21 +1366,22 @@ func (m *Machine) current() Claim {
 }
 
 func StoredClaim(c Claim) Claim {
-	c.Pending, c.SuspensionHeld, c.SuspensionHeldBy, c.SuspensionHeldStep, c.Compacting, c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods =
-		nil, false, "", false, false, false, nil, time.Time{}, RegisteredPods{}
+	c.Pending, c.Compacting, c.ProcessGone, c.AwaitsPod, c.AwaitsPodSince, c.RegisteredPods =
+		nil, false, false, nil, time.Time{}, RegisteredPods{}
 	return c
 }
 
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
 		bootRelaunchOwed: m.bootRelaunchOwed}
-	if owed := m.owedStops(); len(owed) > 0 {
-		view.OwedStops = slices.Clone(owed)
-	}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
 		view.until, view.WakeWaiting = m.relaunch.until, &WakeWaiting{Kind: WakeLaunchHeld}
+	}
+	if a, watching := m.timers[TimerRegistration]; watching && m.claim.Locator != nil {
+		view.registration, view.watching = RegistrationWatch{Claim: m.claim.Token, Incarnation: m.claim.Locator.Incarnation,
+			Deadline: a.due, LaunchFailureLimit: m.deps.Limits.LaunchFailures}, true
 	}
 	m.view.Store(view)
 }
@@ -1498,6 +1397,8 @@ type publishedView struct {
 	ClaimView
 	place            *wakepace.Place
 	until            time.Time
+	registration     RegistrationWatch
+	watching         bool
 	bootRelaunchOwed bool
 }
 
@@ -1531,7 +1432,6 @@ func (m *Machine) unlock() {
 	m.endPodPark()
 	m.endPodLoad()
 	m.endLoggedWake()
-	m.tellWakeQueue()
 	if m.rereadOwed == "" {
 		m.publish()
 	}
@@ -1544,8 +1444,28 @@ func (m *Machine) unlock() {
 	}
 }
 
+func ClaimOver(c *Claim) bool { return c.State == StateQueued && c.Over }
+
+func overMoved(m *Machine, ctx context.Context, _ Event) error {
+	return m.rereadOver(ctx)
+}
+
+func (m *Machine) rereadOver(ctx context.Context) error {
+	reading, cancel := m.bounded(ctx)
+	stored, found, err := m.deps.Store.ReadClaim(reading, m.claim.Token)
+	cancel()
+	switch {
+	case err != nil:
+		m.claim.Over = false
+		return fmt.Errorf("read the over mark of claim %s after its issue moved; the claim is taken as not over: %w", m.claim.Token, err)
+	case found:
+		m.claim.Over = stored.Over
+	}
+	return nil
+}
+
 func (m *Machine) evictableLocked() bool {
-	return m.claim.State == StateRetired && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
+	return ClaimOver(&m.claim) && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
 }
 
 func (m *Machine) quiescentLocked() func(*Machine) {
@@ -1574,7 +1494,8 @@ func (m *Machine) OnQuiescent(callback func(*Machine)) {
 
 func (m *Machine) Evict() bool {
 	if !m.mu.TryLock() {
-		if m.Published().State == StateRetired && m.evictionWaiting.CompareAndSwap(false, true) {
+		published := m.Published()
+		if ClaimOver(&published) && m.evictionWaiting.CompareAndSwap(false, true) {
 			go m.retryEvictionAfterUnlock()
 		}
 		return false
@@ -1834,7 +1755,7 @@ func fenceClaimRequest(c *Claim, request string, generation uint64, session stri
 }
 
 func RetiredRegistrationRefusal(c *Claim, generation uint64, session string) (error, bool) {
-	if c.State != StateRetired {
+	if !ClaimOver(c) {
 		return nil, false
 	}
 	if pass, err := fenceClaimRequest(c, "register", generation, session); !pass {
@@ -1844,9 +1765,9 @@ func RetiredRegistrationRefusal(c *Claim, generation uint64, session string) (er
 }
 
 func retiredRequestRefusal(c *Claim, kind eventKind, request string) error {
-	r, ok := table[key{StateRetired, kind}]
+	r, ok := table[key{c.State, kind}]
 	if !ok || r.ignore == "" {
-		return fmt.Errorf("the retired %s request has no refusal in the transition table", request)
+		return fmt.Errorf("the %s request of a claim that is over has no refusal in the transition table", request)
 	}
 	return &RefusedError{State: c.State, Request: request, Reason: r.ignore}
 }
@@ -1907,7 +1828,7 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 }
 
 func (m *Machine) startLeftWhileParked(ctx context.Context, kind WakeKind, again func(context.Context) error) (bool, error) {
-	if m.claim.Locator != nil || (m.claim.State != StateLaunching && !m.claim.ReleasedLaunch()) {
+	if m.claim.Locator != nil || (m.claim.State != StateLaunching && !m.bootRelaunchOwed) {
 		return false, nil
 	}
 	start := m.claim.Start
@@ -1946,10 +1867,10 @@ func (m *Machine) pendingWorkHolds(ctx context.Context) (bool, error) {
 }
 
 func (m *Machine) startLeft(ctx context.Context, err error) error {
-	m.log.Info("supervise: the launch this start waited for is of work its issue has left; suspending the claim with no process started", "error", err)
+	m.log.Info("supervise: the launch this start waited for is of work its issue has left; ending the claim's session with no process started", "error", err)
 	m.claim.Start = StartWork{}
 	m.claim.endSignOffMark()
-	return errors.Join(err, m.suspended(ctx, SuspendedByDaemon, nil, stopOwed))
+	return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 }
 
 func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string) error {
@@ -2760,7 +2681,7 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 	if m.previous == nil {
 		return nil
 	}
-	if err := m.deps.Runtime.Suspend(ctx, *m.previous); err != nil {
+	if err := m.deps.Runtime.Stop(ctx, *m.previous); err != nil {
 		m.stopUnconfirmed = true
 		return fmt.Errorf("stop the process %s let go before its relaunch: %w", m.previous.Incarnation, err)
 	}
@@ -2768,9 +2689,8 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 	return nil
 }
 
-func (m *Machine) retiresWhileChildrenWait(ctx context.Context) bool {
-	if m.claim.Role == claim.RoleArchitect || m.claim.Role == claim.RoleController ||
-		m.held != nil || m.deps.WaitsOnChildren == nil {
+func (m *Machine) endsWhileChildrenWait(ctx context.Context) bool {
+	if m.claim.Role == claim.RoleArchitect || m.claim.Role == claim.RoleController || m.deps.WaitsOnChildren == nil {
 		return false
 	}
 	waits, err := m.deps.WaitsOnChildren(ctx, m.claim)
@@ -2789,13 +2709,12 @@ func (m *Machine) retiresWhileChildrenWait(ctx context.Context) bool {
 	return !holds
 }
 
-func (m *Machine) retireWhileChildrenWait(ctx context.Context) (bool, error) {
-	if !m.retiresWhileChildrenWait(ctx) {
+func (m *Machine) endWhileChildrenWait(ctx context.Context) (bool, error) {
+	if !m.endsWhileChildrenWait(ctx) {
 		return false, nil
 	}
-	m.log.Info("supervise: the claim's process ended while its issue waits on its open children, and the claim works none of the issue's running steps; the claim is retired with its session kept, nothing charged")
-	m.claim.RetireNoStop = true
-	return true, m.retire(ctx, noEnd, releaseOwed, 0)
+	m.log.Info("supervise: the claim's process ended while its issue waits on its open children, and the claim works none of the issue's running steps; the claim is queued with its session kept, nothing charged")
+	return true, m.ended(ctx, exitEnd, releaseAfter)
 }
 
 func (m *Machine) died(ctx context.Context, observation runtime.Observation) error {
@@ -2814,10 +2733,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	if err := m.interrupted(ctx, "the process died in the task's turn", observation.OutOfMemory); err != nil {
 		return err
 	}
-	if m.held != nil {
-		return m.endHeld(ctx, false, stopSent)
-	}
-	if retired, err := m.retireWhileChildrenWait(ctx); retired {
+	if ended, err := m.endWhileChildrenWait(ctx); ended {
 		return err
 	}
 	o := m.endOutcome(runtime.OutcomeProcessDied, "died")
@@ -2865,12 +2781,12 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 	case m.takeEarlierPlace(recorded.Place):
 		relaunching()
 		return nil
-	case m.launchMet() || m.held != nil:
-		m.log.Info("supervise: the recorded death already has its relaunch, or a held suspension that its report ends; the boot raises nothing",
-			"launchWaiting", m.launchMet(), "heldSuspension", m.held != nil)
+	case m.launchMet():
+		m.log.Info("supervise: the recorded death already has its relaunch; the boot raises nothing",
+			"launchWaiting", m.launchMet())
 		return nil
 	}
-	if retired, err := m.retireWhileChildrenWait(ctx); retired {
+	if ended, err := m.endWhileChildrenWait(ctx); ended {
 		return err
 	}
 	relaunching()
@@ -3045,49 +2961,13 @@ func (m *Machine) release(ctx context.Context) error {
 	return nil
 }
 
-func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
-	if err := m.deps.Runtime.Suspend(ctx, *m.claim.Locator); err != nil {
+func (m *Machine) stopProcess(ctx context.Context, cause string) error {
+	if err := m.deps.Runtime.Stop(ctx, *m.claim.Locator); err != nil {
 		return err
 	}
 	m.awaitRecord(m.letGo(ctx, cause))
 	return nil
 }
-
-func (m *Machine) retire(ctx context.Context, cause string, released bool, mark int64) error {
-	loc := cloneLocator(m.claim.Locator)
-	after := m.letGo(ctx, cause)
-	if !released {
-		after.stops = []processStop{{loc: loc, release: true}}
-	}
-	m.awaitRecord(after)
-	m.claim.State = StateRetired
-	m.claim.RetirementMark = mark
-	m.claim.StepSuspended = false
-	drops := m.dropsUpdateTask()
-	if drops {
-		m.log.Info("supervise: the claim retires holding its round's ask, which nothing of it will answer; the ask goes with the round",
-			"round", m.claim.UpdateRound, "delivery", m.claim.Pending.ID)
-	}
-	m.claim.MessageMarkAt = time.Time{}
-	m.claim.endSignOffMark()
-	if err := m.writeLeavingRound(ctx, drops); err != nil {
-		return err
-	}
-	return m.answerAskFirstAfterDrop(ctx)
-}
-
-func (m *Machine) writeLeavingRound(ctx context.Context, drops bool) error {
-	m.clearUpdate()
-	if drops {
-		return m.retirePending(ctx)
-	}
-	return m.persist(ctx)
-}
-
-const (
-	releaseMade = true
-	releaseOwed = false
-)
 
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	if keepsWakePlace(cause) {
@@ -3111,7 +2991,6 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	if p := m.claim.Pending; p != nil && m.copyTurnNews(p) {
 		m.unsaved = true
 	}
-	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint = nil, nil
 	m.busyTurn = false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", false, "", sentences{}, ""
@@ -3267,19 +3146,19 @@ func (m *Machine) persistEndedObservation(ctx context.Context) error {
 	observed, token := m.claim.ProcessEnded, m.claim.Token
 	ended := EndedProcess{At: observed.At, Generation: observed.Generation, Incarnation: observed.Incarnation}
 	owed, owedGeneration := m.claim.OwedStartSince(), m.claim.StartOwedGeneration
-	err := m.writeClaim(ctx, func(ctx context.Context) error {
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
 		stored, found, err := m.deps.Store.ReadClaim(ctx, token)
 		if err != nil {
-			return fmt.Errorf("read claim %s before recording its observed process end: %w", token, err)
+			return false, fmt.Errorf("read claim %s before recording its observed process end: %w", token, err)
 		}
 		if !found {
-			return nil
+			return m.claim.Over, nil
 		}
 		recorded := stored.ProcessEnded
 		already := !stored.ProcessEndedAt().IsZero()
 		stored.ProcessEnded = ended
 		if stored.ProcessEndedAt().IsZero() {
-			return nil
+			return stored.Over, nil
 		}
 		if already {
 			stored.ProcessEnded = recorded
@@ -3504,13 +3383,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 		return m.putClaimAndPending(ctx)
 	}
 	c := m.stored()
-	if len(m.owedStops()) > 0 {
-		err := m.putStops(ctx, c)
-		m.publishAnswered(err)
-		m.recorded(ctx, err)
-		return err
-	}
-	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaim(ctx, c) })
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.PutClaim(ctx, c) })
 	m.publishAnswered(err)
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
@@ -3549,7 +3422,7 @@ func (m *Machine) forStore(d Delivery) Delivery {
 
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
 	d = m.forStore(d)
-	return m.writeClaim(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) }))
+	return m.writeDelivery(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) }))
 }
 
 func (m *Machine) markDeliveryRan(ctx context.Context) error {
@@ -3557,7 +3430,7 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 		return nil
 	}
 	token, id := m.claim.Token, m.claim.Pending.ID
-	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.MarkDeliveryRan(ctx, token, id) })
+	err := m.writeDelivery(ctx, func(ctx context.Context) error { return m.deps.Store.MarkDeliveryRan(ctx, token, id) })
 	if err == nil || errors.Is(err, ErrNoSuchDelivery) || errors.Is(err, ErrOtherDelivery) {
 		return nil
 	}
@@ -3566,7 +3439,15 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
 	d = m.forStore(d)
-	if err := m.writeClaim(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) })); err != nil {
+	var over bool
+	write := m.withOwedEvents(func(ctx context.Context) (err error) {
+		over, err = m.deps.Store.PutClaimAndDelivery(ctx, c, d)
+		return err
+	})
+	if err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
+		err := write(ctx)
+		return over, err
+	}); err != nil {
 		return err
 	}
 	m.confirmWork(c.WorkAdvance)
@@ -3576,16 +3457,6 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 
 func (m *Machine) putClaimAndPending(ctx context.Context) error {
 	c, pending := m.stored(), *m.claim.Pending
-	if len(m.owedStops()) > 0 {
-		c.Pending = &pending
-		err := m.putStops(ctx, c)
-		m.publishAnswered(err)
-		if err == nil {
-			m.wroteCarried()
-		}
-		m.recorded(ctx, err)
-		return err
-	}
 	err := m.putClaimAndDelivery(ctx, c, pending)
 	m.publishAnswered(err)
 	if err == nil {
@@ -3603,8 +3474,6 @@ func (m *Machine) persist(ctx context.Context) error {
 
 func (m *Machine) claimWriteMethod() string {
 	switch {
-	case len(m.owedStops()) > 0:
-		return "PauseStopped"
 	case m.carriesPending():
 		return "PutClaimAndDelivery"
 	default:
@@ -3613,9 +3482,6 @@ func (m *Machine) claimWriteMethod() string {
 }
 
 func (m *Machine) pendingWriteMethod() string {
-	if len(m.owedStops()) > 0 {
-		return "PauseStopped"
-	}
 	return "PutClaimAndDelivery"
 }
 
@@ -3684,15 +3550,6 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 		(c.TerminalCapabilityGeneration != 0 || len(c.TerminalCapabilityHash) != 0) {
 		c.TerminalCapabilityHash, c.TerminalCapabilityGeneration, changed = nil, 0, true
 	}
-	if c.State != StateSuspended && c.SuspendedBy != "" {
-		c.SuspendedBy, changed = "", true
-	}
-	if c.State != StateSuspended && c.StepSuspended {
-		c.StepSuspended, changed = false, true
-	}
-	if c.State != StateRetired {
-		c.RetireNoStop = false
-	}
 	if c.Locator != nil && c.Start != (StartWork{}) {
 		c.Start, changed = StartWork{}, true
 	}
@@ -3738,7 +3595,7 @@ func (m *Machine) stored() Claim {
 	if enrollment, _ := NormalizeClaim(&m.claim); enrollment != nil {
 		m.awaitRecord(afterRecord{revoke: []Enrollment{*enrollment}})
 	}
-	m.claim.AnsweredModel = m.retiredAnswer()
+	m.claim.AnsweredModel = m.endedAnswer()
 	c := StoredClaim(m.claim)
 	c.WorkAdvance = m.workAdvance
 	if m.deps.WakePace.Pacer != nil {
@@ -3756,13 +3613,10 @@ func HoldsCapability(state ClaimState) bool {
 	}
 }
 
-func HoldsRole(state ClaimState, by SuspendSource) bool {
+func HoldsRole(state ClaimState) bool {
 	switch state {
-	case "", StateFailed, StateRetired:
+	case "", StateFailed:
 		return false
-	case StateSuspended:
-		held := Claim{State: state, SuspendedBy: by}
-		return held.Released() || held.ProjectReleased()
 	}
 	return true
 }
@@ -3827,11 +3681,9 @@ func claimOf(ev Event) claim.Token {
 		return ev.Claim
 	case RequestReady:
 		return ev.Claim
-	case RequestSuspend:
+	case RequestEnd:
 		return ev.Claim
-	case RequestResume:
-		return ev.Claim
-	case RequestRuleResume:
+	case RequestFreshSession:
 		return ev.Claim
 	case RequestStop:
 		return ev.Claim
@@ -3847,8 +3699,6 @@ func claimOf(ev Event) claim.Token {
 		return ev.Claim
 	case RequestAskedRetry:
 		return ev.Claim
-	case RequestForgetSession:
-		return ev.Claim
 	case RequestDeliver:
 		return ev.Claim
 	case RequestExit:
@@ -3863,9 +3713,13 @@ func claimOf(ev Event) claim.Token {
 		return ev.Claim
 	case MessageMarked:
 		return ev.Claim
+	case OverMoved:
+		return ev.Claim
 	case SignOffMarked:
 		return ev.Claim
 	case PodSessionTaken:
+		return ev.Claim
+	case SessionConflict:
 		return ev.Claim
 	}
 	return ""

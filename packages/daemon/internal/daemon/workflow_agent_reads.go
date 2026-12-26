@@ -50,7 +50,7 @@ func (w *workflowRuntime) storedStepAgent(ctx context.Context, tx pgx.Tx, r *out
 		w.log.Warn("legion step record names no agent: the read of its claim failed", "claim", string(token), "error", err)
 		return workflow.StepAgent{}
 	}
-	if !found || c.State != supervise.StateRetired {
+	if !found || !supervise.ClaimOver(&c) {
 		return workflow.StepAgent{}
 	}
 	session := c.Session

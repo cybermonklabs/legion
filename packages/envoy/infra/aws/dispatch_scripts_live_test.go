@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -130,7 +131,10 @@ func newRig(t *testing.T) *rig {
 	require.NoError(t, os.WriteFile(filepath.Join(r.root, "pgpass"), []byte("root\n"), 0o600))
 	r.pg(t, "initdb", "-D", "db", "-U", "postgres", "--pwfile=pgpass", "--auth-local=trust",
 		"--auth-host=scram-sha-256", "--locale=C", "-E", "UTF8", "--no-sync")
-	r.port = reservePostgresPort(t)
+	fd, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, syscall.Close(fd)) })
+	r.port = strconv.Itoa(port)
 	r.pg(t, "pg_ctl", "-D", filepath.Join(r.root, "db"), "-l", "postgres.log", "-w", "-t", "10", "start",
 		"-o", "-p "+r.port+" -c listen_addresses=127.0.0.1 -c unix_socket_directories= -c fsync=off -c jit=off -c dynamic_shared_memory_type=mmap"+
 			" -c ssl=on -c ssl_cert_file=../server.crt -c ssl_key_file=../server.key")
@@ -145,18 +149,6 @@ func newRig(t *testing.T) *rig {
 	r.sql(t, "postgres", roles.String())
 	r.stub(t, "psql", verifiedThroughTestCA("psql"))
 	return r
-}
-
-func reservePostgresPort(t *testing.T) string {
-	t.Helper()
-	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, syscall.IPPROTO_TCP)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, syscall.Close(fd)) })
-	require.NoError(t, syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1))
-	require.NoError(t, syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}))
-	addr, err := syscall.Getsockname(fd)
-	require.NoError(t, err)
-	return strconv.Itoa(addr.(*syscall.SockaddrInet4).Port)
 }
 
 func (r *rig) pg(t *testing.T, name string, args ...string) string {
