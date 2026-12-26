@@ -1,0 +1,60 @@
+name: Probe worker BuildKit cache
+on:
+  push:
+    branches: [INFRA-10139/worker-cache-proof]
+permissions: {}
+cache-mode: read
+
+env:
+  DOCKER_BUILD_SUMMARY: 'false'
+
+jobs:
+  cold:
+    name: Build worker base and export cache
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    cache-mode: write
+    steps:
+      - &source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          filter: blob:none
+          persist-credentials: false
+      - &builder
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          file: packages/daemon/docker/worker.Dockerfile
+          target: worker-base
+          platforms: linux/amd64
+          provenance: false
+          cache-to: type=gha,scope=worker-cache-proof-${{ github.run_id }},mode=max
+      - &tripwire
+        run: .github/scripts/release-push.sh no-credential
+  warm:
+    name: Import cache into a fresh worker builder
+    needs: cold
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - *source
+      - *builder
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          file: packages/daemon/docker/worker.Dockerfile
+          target: worker-base
+          platforms: linux/amd64
+          provenance: false
+          cache-from: type=gha,scope=worker-cache-proof-${{ github.run_id }}
+      - *tripwire
