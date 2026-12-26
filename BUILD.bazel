@@ -300,6 +300,13 @@ tool_harness_test(
 )
 
 # keep
+filegroup(
+    name = "workflows",
+    srcs = glob([".github/workflows/*.y*ml"]),
+    visibility = ["//packages/envoy/internal/dispatch/mergebot:__pkg__"],
+)
+
+# keep
 tool_harness_test(
     name = "release_push_test",
     size = "medium",

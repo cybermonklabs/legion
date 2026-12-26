@@ -892,6 +892,9 @@ const DispatchWebCapabilitiesHeader = "Dispatch-Web-Capabilities"
 const WebCapabilitiesParam = "web_capabilities"
 const WebCapabilityDocumentDelete = "document-delete"
 
+// WebCapabilitySendAtCommit opts a direct browser Send in to the pending attempt at commit.
+const WebCapabilitySendAtCommit = "send-at-commit"
+
 // DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
 // returns the fresh ID the request's access-log line names as request_id.
 const DispatchTimingHeader = "Dispatch-Timing"

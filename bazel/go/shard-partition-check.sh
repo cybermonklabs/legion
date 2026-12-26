@@ -2,8 +2,18 @@
 set -euo pipefail
 
 say() { printf 'shard-partition-check: %s\n' "$*"; }
-inner=${1:?usage: shard-partition-check.sh <inner test binary> <shards>}
-shards=${2:?usage: shard-partition-check.sh <inner test binary> <shards>}
+usage='usage: shard-partition-check.sh <inner test binary> <shards> [--case=NAME]'
+inner=${1:?$usage}
+shards=${2:?$usage}
+case_name=
+case_shard=
+if [ "$#" -gt 2 ]; then
+  if [[ $# != 3 || $3 != --case=?* ]]; then
+    say "$usage"
+    exit 2
+  fi
+  case_name=${3#--case=}
+fi
 if ! [[ $shards =~ ^[1-9][0-9]*$ ]] || [ "$shards" -lt 2 ]; then
   say "$shards is no count of shards: give a whole number of 2 or more"
   exit 2
@@ -57,7 +67,11 @@ for ((first = 0; first < shards; first += batch)); do
     fi
     say "shard $((index + 1)) of $shards (TEST_SHARD_INDEX=$index): $count tests"
     while IFS= read -r name; do
-      say "deal $((index + 1)) $name"
+      if [ -z "$case_name" ]; then
+        say "deal $((index + 1)) $name"
+      elif [ "$name" = "$case_name" ]; then
+        case_shard=$((index + 1))
+      fi
     done < "$work/shard.$index"
     if [ "$count" -eq "$total" ] && [ "$total" -gt 1 ]; then
       say "shard $((index + 1)) lists all $total tests: the binary does not read its shard"
@@ -90,3 +104,10 @@ if [ "$failed" -ne 0 ]; then
   exit 1
 fi
 say "each of the $total tests runs in exactly one of the $shards shards"
+if [ -n "$case_name" ]; then
+  if [ -z "$case_shard" ]; then
+    say "no shard lists case $case_name"
+    exit 1
+  fi
+  say "case $case_name: shard $case_shard of $shards"
+fi

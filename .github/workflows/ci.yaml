@@ -28,11 +28,17 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     cache-mode: read
-    timeout-minutes: 45
+    timeout-minutes: 100
+    env:
+      BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
+    defaults:
+      run:
+        working-directory: ${{ github.event_name == 'pull_request' && 'source' || '.' }}
     steps:
       - name: Free disk space
         id: free-disk
         background: true
+        working-directory: .
         run: |
           df -h /
           sudo rm -rf -- \
@@ -45,6 +51,16 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.after }}
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Check out the pull request merge commit
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
           fetch-depth: 1
           filter: blob:none
           persist-credentials: false
@@ -54,6 +70,7 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_HEAD: ${{ github.event.after }}
         run: |
           set -euo pipefail
@@ -77,6 +94,14 @@ jobs:
             git update-ref "refs/remotes/origin/$PR_BASE_REF" "$base"
             kind=pull-request
             registry_mode='head'
+            # The merge bot ties a run that stopped at its limit to the pull request whose event
+            # started it by this record (INFRA-7964's R16). GitHub's pull_requests field of a run
+            # can name another pull request of the same head branch.
+            mkdir -p -- "$RUNNER_TEMP/bazel-bep"
+            jq -n --argjson pull_request "$PR_NUMBER" --arg base_ref "$PR_BASE_REF" --arg base_sha "$PR_BASE" \
+              --arg head_sha "$head" --arg kind "$kind" --arg base "$base" \
+              '{pull_request: $pull_request, base_ref: $base_ref, base_sha: $base_sha, head_sha: $head_sha, kind: $kind, base: $base}' \
+              > "$RUNNER_TEMP/bazel-bep/event.json"
           else
             if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/heads/automation/merge-bot/* ||
                   ! "$PUSH_HEAD" =~ ^[a-f0-9]{40}$ || "$head" != "$PUSH_HEAD" || "$head" != "$GITHUB_SHA" ]]; then
@@ -111,6 +136,38 @@ jobs:
             printf 'TESTED_SHA=%s\n' "$head"
           } >> "$GITHUB_ENV"
 
+      - name: Verify CI helper paths
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          git -c protocol.version=2 fetch --no-tags --filter=blob:none --refmap= origin "refs/heads/$GITHUB_BASE_REF"
+          if ! git merge-base --is-ancestor "$LEGION_BASE_SHA" FETCH_HEAD; then
+            echo '::error::The inventory comparison revision is outside the history of the pull request target.'
+            exit 1
+          fi
+          bazel_version=$(<"$GITHUB_WORKSPACE/.bazelversion")
+          printf 'USE_BAZEL_VERSION=%s\n' "$bazel_version" >> "$GITHUB_ENV"
+          for path in .github/actions/setup-bazel/action.yml .github/actions/remote-cache-drain/action.yml \
+            bazel/stage-change-base.py bazel/check-inventory.sh bazel/test-inventory.sh .github/scripts/ci-selection-inputs.py \
+            .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
+            base_entry=$(git ls-tree "$LEGION_BASE_SHA" -- "$path")
+            head_entry=$(git ls-tree HEAD -- "$path")
+            head_mode=${head_entry%% *}
+            if [[ -z "$head_entry" && -n "$base_entry" ]]; then
+              printf '::error::The pull request removed the CI helper %s.\n' "$path"
+              exit 1
+            fi
+            if [[ -z "$head_entry" ]]; then
+              printf '::notice::Using the target branch copy of %s, which neither comparison tree tracks.\n' "$path"
+            elif [[ "$head_mode" != 100644 && "$head_mode" != 100755 ]]; then
+              printf '::error::The CI helper %s must be a regular file.\n' "$path"
+              exit 1
+            elif [[ "$path" == .github/scripts/ci-oom-kills.sh && ( "$head_mode" != 100755 || ! -x "$path" ) ]]; then
+              printf '::error::The CI helper %s must be executable.\n' "$path"
+              exit 126
+            fi
+          done
+
       - uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: 'true'
@@ -124,11 +181,67 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
 
+      - name: Use the pull request build toolchain
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          # Read the proposed pins as data with the target's loader. For a Bazel upgrade, verify
+          # the pinned bytes against the release publisher before inventory reads the new graph.
+          source "$GITHUB_WORKSPACE/.github/scripts/ci-tools.sh"
+          reader="$GITHUB_WORKSPACE/.github/actions/setup-bazel"
+          target_bazel="$BAZELISK_HOME/downloads/sha256/$BAZELISK_VERIFY_SHA256/bin/bazel"
+          binary=$target_bazel
+          export PYTHONSAFEPATH=1
+          if ! cmp -s .bazelversion "$GITHUB_WORKSPACE/.bazelversion" ||
+             ! cmp -s .github/ci-tools.yaml "$GITHUB_WORKSPACE/.github/ci-tools.yaml"; then
+            export CI_TOOLS_MANIFEST="$PWD/.github/ci-tools.yaml"
+            case "$(uname -m)" in
+              x86_64) row=bazel; machine=x86_64 ;;
+              aarch64 | arm64) row=bazel-aarch64; machine=arm64 ;;
+              *) echo '::error::No Bazel pin for this runner architecture.'; exit 1 ;;
+            esac
+            version=$(ci_tools_field "$row" version)
+            if [[ ! "$version" =~ ^[0-9][A-Za-z0-9._-]*$ || "$version" != "$(tr -d '[:space:]' < .bazelversion)" ]]; then
+              echo '::error::The pull request must pin the same Bazel version in .bazelversion and .github/ci-tools.yaml.'
+              exit 1
+            fi
+            digest=$(ci_tools_digest "$row")
+            [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+            binary="$BAZELISK_HOME/downloads/sha256/$digest/bin/bazel"
+            mkdir -p "$(dirname "$binary")"
+            if [[ "$version" != "$USE_BAZEL_VERSION" || "$digest" != "$BAZELISK_VERIFY_SHA256" ]]; then
+              asset="bazel-$version-linux-$machine"
+              release="$(curl --fail --silent --show-error --location --max-time 30 \
+                "https://releases.bazel.build/$version/release/$asset.sha256")"
+              if [[ "${release%%[[:space:]]*}" != "$digest" ]]; then
+                echo '::error::The proposed Bazel checksum does not match the official release.'
+                exit 1
+              fi
+              ci_tools_fetch "$row" "$binary"
+              chmod +x "$binary"
+            fi
+            [[ "$(sha256sum "$binary" | cut -d' ' -f1)" == "$digest" ]]
+          fi
+          [[ -x "$target_bazel" && -x "$binary" ]]
+          printf 'BAZEL=%s\nLEGION_TARGET_BAZEL=%s\n' "$binary" "$target_bazel" >> "$GITHUB_ENV"
+          head_go=$(bash "$reader/go-version.sh" "$PWD/go.work")
+          target_go=$(bash "$reader/go-version.sh")
+          if [[ "$head_go" != "$target_go" ]]; then
+            printf 'LEGION_BUILD_GO_VERSION=%s\n' "$head_go" >> "$GITHUB_ENV"
+          fi
+
       - name: Stage the base files used by sandboxed tests
         run: |
           set -euo pipefail
           snapshots="$RUNNER_TEMP/change-base"
-          python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$snapshots"
+          python3 -I - "$GITHUB_WORKSPACE/bazel/stage-change-base.py" "$LEGION_BASE_SHA" "$snapshots" <<'PY'
+          from pathlib import Path
+          import runpy
+          import sys
+
+          stage = runpy.run_path(sys.argv[1])["stage"]
+          stage(Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)
+          PY
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
 
       - name: Check test inventory against the comparison base
@@ -136,7 +249,52 @@ jobs:
         run: |
           set -euo pipefail
           : "${LEGION_BASE_SHA:?Missing CI comparison base}"
-          bash bazel/check-inventory.sh
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            exec bash bazel/check-inventory.sh
+          fi
+          scratch=$(mktemp -d "$RUNNER_TEMP/inventory-check.XXXXXXXX")
+          tree=$scratch/source
+          git worktree add --quiet --detach "$tree" "$TESTED_SHA"
+          trap 'git worktree remove --force "$tree"' EXIT
+          checker_paths() {
+            git -C "$1" ls-tree -rz --name-only HEAD -- bazel/ |
+              awk -v RS='\0' -v ORS='\0' '/^bazel\/(.*\.(py|pyc|so)|(.+\/)?__init__\.[^/]+|(.+\/)?__pycache__\/[^/]+|(check|test)-inventory\.sh|change-base(-archive)?\.sh|casecap\/[^/]+\.cjs|casecap\/census\/[^/]+\.go)$/ && !/_test\.py$/'
+          }
+          checker_paths "$tree" > "$scratch/head-checkers"
+          checker_paths "$GITHUB_WORKSPACE" > "$scratch/trusted-checkers"
+          LC_ALL=C sort -zu -- "$scratch/head-checkers" "$scratch/trusted-checkers" > "$scratch/checkers"
+          while IFS= read -r -d '' path; do
+            parent="$tree/${path%/*}"
+            if [[ "$(realpath -m -- "$parent")" != "$parent" ]]; then
+              printf '::error::The inventory checker path %s has a symlink parent.\n' "$path"
+              exit 1
+            fi
+            rm -f -- "$tree/$path"
+          done < "$scratch/checkers"
+          tar -C "$GITHUB_WORKSPACE" --null -T "$scratch/trusted-checkers" -cf - | tar -xf - -C "$tree"
+          base_checker=$(git ls-tree "$LEGION_BASE_SHA" -- bazel/check-inventory.sh)
+          head_checker=$(git ls-tree "$TESTED_SHA" -- bazel/check-inventory.sh)
+          args=()
+          if [[ -z "$base_checker" && -z "$head_checker" ]]; then args=(--legacy); fi
+          # Both the current and historical Bun checker load this compiler as executable JavaScript.
+          cat > "$scratch/inventory-bazel" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          case "$*" in
+            'build //bazel/bun:typescript'|'info bazel-bin')
+              cd "$GITHUB_WORKSPACE"
+              exec "$LEGION_TARGET_BAZEL" "$@"
+              ;;
+          esac
+          exec "$LEGION_INVENTORY_BAZEL" "$@"
+          SH
+          chmod +x "$scratch/inventory-bazel"
+          (
+            cd "$tree"
+            export LEGION_INVENTORY_BAZEL="$BAZEL"
+            export BAZEL="$scratch/inventory-bazel"
+            exec bash bazel/check-inventory.sh "${args[@]}"
+          )
 
       - name: Select affected targets with bazel-diff
         run: |
@@ -149,7 +307,7 @@ jobs:
           # Bazel's graph does not see these, and a change to one changes how every target builds or
           # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
           # the step rather than selecting less.
-          shared=$(python3 .github/scripts/ci-selection-inputs.py shared "$LEGION_BASE_SHA" "$TESTED_SHA")
+          shared=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" shared "$LEGION_BASE_SHA" "$TESTED_SHA")
           if [[ -n "${LEGION_SELECT_ALL:-}" ]]; then
             printf 'No comparison base whose run passed (%s); select all targets.\n' "$LEGION_SELECT_ALL"
             printf '//...\n' > "$selected"
@@ -165,7 +323,7 @@ jobs:
             printf '//...\n' > "$selected"
           else
             git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
-            bazel_bin=$(command -v bazel)
+            bazel_bin=${BAZEL:-$(command -v bazel)}
             bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
               --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
               --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
@@ -176,7 +334,7 @@ jobs:
               --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
             # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
             # it: when the selection holds that program's rule, every test is affected.
-            run_under=$(python3 .github/scripts/ci-selection-inputs.py run-under "$TESTED_SHA")
+            run_under=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" run-under "$TESTED_SHA")
             runner_match=1
             if [[ -n "$run_under" && "$run_under" != '//...' ]]; then
               sed -E 's/^@@?//' "$selected" > "$scratch/normalized-targets.txt"
@@ -197,19 +355,38 @@ jobs:
           # The build step accepts "no eligible tests" only for a selection this step completed.
           printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
 
+      - name: Install the proposed Go release for the build
+        if: github.event_name == 'pull_request' && env.LEGION_BUILD_GO_VERSION != ''
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.LEGION_BUILD_GO_VERSION }}
+          cache: false
+
+      - name: Export the Go release used by the build
+        if: github.event_name == 'pull_request' && env.LEGION_BUILD_GO_VERSION != ''
+        run: |
+          set -euo pipefail
+          unset GOROOT
+          [[ "$(go env GOVERSION)" == "go$LEGION_BUILD_GO_VERSION" ]]
+          printf 'GOROOT=%s\n' "$(go env GOROOT)" >> "$GITHUB_ENV"
+
       - name: Locate Bazel test reports
-        run: bazel info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+        run: '"${BAZEL:-bazel}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"'
 
       - name: Start isolated test Docker
         id: test-docker
         run: |
           set -euo pipefail
-          settings=$(bash bazel/tools/test-docker.sh start)
+          settings=$(bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" start)
           if [[ -z "$settings" ]]; then
             echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
             exit 1
           fi
           printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          # with-tools.sh moves each requires-docker test into this cgroup to close its network,
+          # and linux-sandbox mounts /sys read-only, so the test may write this one directory.
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
 
       - wait: free-disk
 
@@ -217,17 +394,18 @@ jobs:
         run: df -h /
 
       - name: Build and test
-        # Leave time in the job to upload the Build Event Protocol even when this step times out.
-        timeout-minutes: 20
+        # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
+        timeout-minutes: 60
         run: |
           set -euo pipefail
-          if [[ -f .github/scripts/ci-build-and-test.sh ]]; then
-            source .github/scripts/ci-build-and-test.sh
-            ci_bazel_prepare 1190
+          if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
+            source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+            PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
             bazel() { ci_bazel_run "$@"; }
           else
             mkdir -p "$BEP_DIR"
-            .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
+            "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
+            bazel() { command "${BAZEL:-bazel}" "$@"; }
           fi
           # A remote cache lookup holds a job slot without reserving local execution resources.
           bazel_flags=(--config=ci --remote_download_minimal
@@ -250,6 +428,7 @@ jobs:
           patterns="--target_pattern_file=$selected"
           # Affected labels can include native Arm tests not runnable on this x86 runner.
           # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
+          # Preserve the invocation syntax read by the deadline inventory.
           bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
             --build_event_json_file="$BEP_DIR/build.json" \
             --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
@@ -264,7 +443,7 @@ jobs:
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
-        run: bash bazel/tools/test-docker.sh stop
+        run: bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
 
       - name: Collect test reports
         if: always()
@@ -273,20 +452,20 @@ jobs:
           set -euo pipefail
           capture_cache_access() {
             [[ "$GITHUB_JOB" == ci ]] || return 0
-            bash .github/actions/setup-bazel/remote-cache.sh capture ||
+            bash "$GITHUB_WORKSPACE/.github/actions/setup-bazel/remote-cache.sh" capture ||
               printf '%s\n' '::warning::Could not record the Bazel cache access trace.'
           }
           trap capture_cache_access EXIT
           export BEP_DIR="$RUNNER_TEMP/bazel-bep"
           # Run after a failure or step timeout as well as after a successful Bazel exit.
           if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
-            .github/scripts/ci-oom-kills.sh "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
+            "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
           fi
           [[ -f "$BEP_DIR/bep.json" ]] || exit 0
           [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
           TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
           export TESTLOGS
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import hashlib
           import http.client
           import json
@@ -404,6 +583,19 @@ jobs:
           (dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\n')
           PY
 
+      - name: Check for runner out-of-memory kills
+        if: always()
+        run: |
+          set -euo pipefail
+          [[ -s "$RUNNER_TEMP/oom-kills-before" ]] || exit 0
+          if ! jq -e 'all(.vmstat, .cgroup; type == "object" and has("before") and has("after")
+            and all(.before, .after; . == null or (type == "number" and . >= 0))
+            and (.before == null or .after == null or .after <= .before))' \
+            "$RUNNER_TEMP/bazel-bep/oom-kills.json" >/dev/null; then
+            echo '::error::The runner recorded more out-of-memory kills, or its recorded counts could not be read.'
+            exit 1
+          fi
+
       - name: Record failed targets and how Bazel ended
         if: always()
         continue-on-error: true
@@ -411,8 +603,8 @@ jobs:
         env:
           CI_TEST_HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}
         run: |
-          if [[ -f .github/scripts/ci-build-and-test.sh ]]; then
-            bash .github/scripts/ci-build-and-test.sh record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
+          if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
+            bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
           elif [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" && -f "$RUNNER_TEMP/bazel-bep/build.json" ]]; then
             mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
           fi
