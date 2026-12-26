@@ -51,7 +51,7 @@ import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { runDispatch } from "./dispatch-cli";
 import { pinnedUser } from "./document-delete-processes";
-import { type ClientClockRange, carriesClocks, updateClocks } from "./document-frames";
+import type { ClientClockRange } from "./document-frames";
 import {
   connectedDot,
   type DocumentTransport,
@@ -70,7 +70,6 @@ import {
   pagePinCookie,
   pinnedTo,
   processPinCookie,
-  responseAttributionHeader,
   webDistOf,
 } from "./harness-processes";
 import { type HeldRequests, holdRequests } from "./held-press";
@@ -99,6 +98,7 @@ import {
   rowsStay,
   type SavedEditDocument,
   type StoredEditRow,
+  savedTextClocks,
   seedRows,
   storedRows,
   typedOffline,
@@ -130,6 +130,15 @@ import {
   watchLiveSockets,
 } from "./live-socket-watch";
 import { killProcess, restoreProcesses, startProcess, stopProcess } from "./process-control";
+import {
+  documentSockets,
+  isDocumentSocketUrl,
+  matchProxyResponse,
+  pageSockets,
+  proxyRequests,
+  proxySockets,
+  socketStates,
+} from "./proxy-client";
 import { databaseUrl, sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
 import type {
@@ -141,9 +150,8 @@ import type {
 import {
   deleteWrittenDocument,
   documentRemovalRequest,
-  documentText,
   newestVersionMarkdown,
-  readCompleteStoredDocument,
+  observeStoredText,
   restoreWrittenDocument,
   seedUnknownIssueEvent,
   servesSafeDelete,
@@ -151,6 +159,7 @@ import {
   setSafeDeleteSwitches,
   storedHolds,
   storedText,
+  withStoredDocument,
 } from "./safe-delete";
 import { assetsContain, pageWritable } from "./schema-admission";
 import { restoreRetiredBuilds, retireTheStoppedBuild, sqlLiteral } from "./seed";
@@ -177,7 +186,12 @@ import {
   watchDocumentSockets,
 } from "./witness/doc-wire";
 import { frameOf, openRoomProbe, type RoomProbe } from "./witness/room-probe";
-import { containsUpdate } from "./witness/shadow";
+import {
+  clocksIn,
+  documentText,
+  documentTextWithUpdates,
+  updateMembership,
+} from "./witness/shadow";
 import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
 
 const builds: Record<DispatchProcess, string> = {
@@ -288,14 +302,12 @@ function watchLiveSocket(page: Page): { sent: LiveClientFrame[]; received: LiveS
   return frames;
 }
 
-async function proxiedRequests(): Promise<ProxiedRequest[]> {
-  const response = await fetch(new URL("/_proxy/requests", baseUrl));
-  expect(response.status).toBe(200);
-  return (await response.json()) as ProxiedRequest[];
+function proxiedRequests(): Promise<ProxiedRequest[]> {
+  return proxyRequests(baseUrl);
 }
 
-async function socketsProxied(): Promise<ProxiedSocket[]> {
-  return (await (await fetch(new URL("/_proxy/sockets", baseUrl))).json()) as ProxiedSocket[];
+function socketsProxied(): Promise<ProxiedSocket[]> {
+  return proxySockets(baseUrl);
 }
 
 async function liveSocketsProxied(): Promise<ProxiedSocket[]> {
@@ -3019,27 +3031,43 @@ function unknown(why: string): never {
   throw new Error(reason);
 }
 
-async function checkedStoredDocument(document: SavedEditDocument, when: string): Promise<Y.Doc> {
-  const stored = await readCompleteStoredDocument(document.id).catch((error: unknown) => {
+function storedReading<T>(reading: Promise<T>): Promise<T> {
+  return reading.catch((error: unknown) => {
     if (error instanceof Error && error.message.startsWith("UNKNOWN: ")) {
       unknown(error.message.slice("UNKNOWN: ".length));
     }
     throw error;
   });
-  if (!documentText(stored).includes(document.shows)) {
-    stored.destroy();
-    unknown(`doc_updates did not return the original fixture text ${when}`);
-  }
-  return stored;
 }
 
-async function checkedStoredText(document: SavedEditDocument, when: string): Promise<string> {
-  const stored = await checkedStoredDocument(document, when);
-  try {
-    return documentText(stored);
-  } finally {
-    stored.destroy();
+function checkFixtureText(text: string, document: SavedEditDocument, when: string): string {
+  if (!text.includes(document.shows)) {
+    unknown(`doc_updates did not return the original fixture text ${when}`);
   }
+  return text;
+}
+
+function checkedStoredDocument<T>(
+  document: SavedEditDocument,
+  when: string,
+  inspect: (doc: Y.Doc, text: string) => T
+): Promise<T> {
+  return storedReading(
+    withStoredDocument(document.id, (doc) =>
+      inspect(doc, checkFixtureText(documentText(doc), document, when))
+    )
+  );
+}
+
+function checkedStoredText(
+  document: SavedEditDocument,
+  when: string,
+  until?: (text: string) => boolean
+): Promise<string> {
+  if (until === undefined) return checkedStoredDocument(document, when, (_doc, text) => text);
+  return storedReading(
+    observeStoredText(document.id, (text) => until(checkFixtureText(text, document, when)))
+  );
 }
 
 async function requireEarlierBuild(): Promise<void> {
@@ -3147,7 +3175,6 @@ async function closeDocumentSocketOnOffline(page: Page, id: string): Promise<voi
       constructor(address: string | URL, protocols?: string | string[]) {
         super(address, protocols);
         if (new URL(address, location.href).pathname !== `/ws/doc/${artifactId}`) return;
-        // End the existing connection without intercepting the browser's later handshake.
         const close = () => this.close(4000, "offline");
         window.addEventListener("offline", close);
         this.addEventListener("close", () => window.removeEventListener("offline", close), {
@@ -3165,16 +3192,8 @@ async function focusReturnedPage(page: Page): Promise<void> {
   });
 }
 
-function isDocumentSocket(path: string, id: string): boolean {
-  return new URL(path, baseUrl).pathname === `/ws/doc/${id}`;
-}
-
-async function documentSockets(id: string): Promise<ProxiedSocket[]> {
-  return (await socketsProxied()).filter((socket) => isDocumentSocket(socket.path, id));
-}
-
 async function documentCloses(id: string): Promise<number[]> {
-  return (await documentSockets(id)).flatMap((socket) => socket.closed?.code ?? []);
+  return (await documentSockets(baseUrl, id)).flatMap((socket) => socket.closed?.code ?? []);
 }
 
 function expectNoProhibitedCloses(sockets: readonly ProxiedSocket[], message: string): void {
@@ -3187,25 +3206,13 @@ function expectNoProhibitedCloses(sockets: readonly ProxiedSocket[], message: st
 }
 
 async function expectNoDeleteCloses(id: string): Promise<void> {
-  const sockets = await documentSockets(id);
+  const sockets = await documentSockets(baseUrl, id);
   if (sockets.length === 0) unknown(`the proxy recorded no document socket for ${id}`);
   expectNoProhibitedCloses(sockets, "no 4409 and no 4410 close");
 }
 
-async function pageSockets(id: string) {
-  const sockets = await socketsProxied();
-  return {
-    doc: sockets.filter(({ path }) => isDocumentSocket(path, id)),
-    live: sockets.filter(({ path }) => isLiveSocketUrl(new URL(path, baseUrl))),
-  };
-}
-
-function socketStates(sockets: readonly ProxiedSocket[]) {
-  return sockets.map(({ closed, id, open }) => ({ closed, id, open }));
-}
-
 async function expectNoLifecycleCloses(id: string): Promise<void> {
-  const { doc, live } = await pageSockets(id);
+  const { doc, live } = await pageSockets(baseUrl, id);
   if (doc.length === 0 || live.length === 0) {
     unknown(
       `the proxy lost its socket records for ${id}: ${doc.length} document, ${live.length} live`
@@ -3251,14 +3258,16 @@ async function witnessOldReplay(
 async function waitForEarlierRefusal(id: string, returnedAt: number): Promise<void> {
   const failed = await waitForReading(
     async () => {
-      const refusal = (await refusedUpgrades()).find(
-        (entry) =>
+      const refusal = (await refusedUpgrades()).find((entry) => {
+        const url = new URL(entry.path, baseUrl);
+        return (
           entry.upstream === "a" &&
           entry.at >= returnedAt &&
-          isDocumentSocket(entry.path, id) &&
-          !new URL(entry.path, baseUrl).searchParams.has(WEB_CAPABILITIES_PARAM)
-      );
-      const opened = (await documentSockets(id)).find(
+          isDocumentSocketUrl(url, id) &&
+          !url.searchParams.has(WEB_CAPABILITIES_PARAM)
+        );
+      });
+      const opened = (await documentSockets(baseUrl, id)).find(
         (socket) =>
           socket.upstream === "a" &&
           socket.openedAt >= returnedAt &&
@@ -3380,19 +3389,14 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     const loadedAt = Date.now();
     await olderContext.setOffline(true);
     const olderRows = await typedRows(older, document.id, typed.b);
-    const baseline = await checkedStoredDocument(document, "before the cutover");
-    try {
-      expect(documentText(baseline), "Postgres has not stored B's offline typing").not.toContain(
-        typed.b
-      );
-      const snapshot = Y.snapshot(baseline);
+    await checkedStoredDocument(document, "before the cutover", (baseline, text) => {
+      expect(text, "Postgres has not stored B's offline typing").not.toContain(typed.b);
+      const inPostgres = updateMembership(baseline);
       expect(
-        olderRows.filter((row) => Y.snapshotContainsUpdate(snapshot, Uint8Array.from(row.update))),
+        olderRows.filter((row) => inPostgres(Uint8Array.from(row.update))),
         "B's saved offline rows are absent from Postgres before the cutover"
       ).toEqual([]);
-    } finally {
-      baseline.destroy();
-    }
+    });
     await stopProcess("b");
 
     let newer:
@@ -3445,17 +3449,15 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
       if (textAnswer === undefined) {
         unknown("build B's open editor did not read the text from build A after coming online");
       }
-      const attribution = await textAnswer.headerValue(responseAttributionHeader);
-      const { id } = JSON.parse(attribution ?? "{}") as { id?: string };
-      const read = (await proxiedRequests()).find(
-        (entry) =>
-          entry.id === id &&
-          entry.upstream === "a" &&
-          entry.method === "GET" &&
-          new URL(entry.path, baseUrl).pathname === textPath
-      );
-      if (read === undefined)
-        unknown("the proxy did not record build B's returning text read on A");
+      const { attribution, request: read } = await proxiedRequests()
+        .then((requests) =>
+          matchProxyResponse(textAnswer, requests, { method: "GET", process: "a" })
+        )
+        .catch((error: unknown) => unknown(`could not read the returning text capture: ${error}`));
+      if (attribution === null) {
+        unknown("build B's returning text read had no valid proxy attribution");
+      }
+      if (read === null) unknown("the proxy did not record build B's returning text read on A");
       const body: unknown = await textAnswer.json();
       note("returning text read", JSON.stringify({ read, status: textAnswer.status() }));
       expectEarlierPage(named);
@@ -3502,6 +3504,8 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
       expect(stored, `the queued write is not stored: ${marker}`).not.toContain(marker);
       expect(version, `the newest version lacks the queued write: ${marker}`).not.toContain(marker);
     }
+    expect(stored, "doc_updates lacks B's offline typing").not.toContain(typed.b);
+    expect(version, "the newest version lacks B's offline typing").not.toContain(typed.b);
     if (restored) {
       await checkTextOnReturn();
       await waitForEarlierRefusal(document.id, returnedAt);
@@ -3634,19 +3638,6 @@ test("safe delete: flag and capability: flag: off refuses both operations, proje
   }
 });
 
-async function observeStoredText(
-  document: SavedEditDocument,
-  when: string,
-  found: (text: string) => boolean
-): Promise<string> {
-  const deadline = Date.now() + 5_000;
-  for (;;) {
-    const text = await checkedStoredText(document, when);
-    if (found(text) || Date.now() >= deadline) return text;
-    await sleep(100);
-  }
-}
-
 // SLOW(>=2s): an open earlier editor crosses a flag change and two mutations, then reconnects.
 test("safe delete: flag and capability: already open: the flag does not reconnect either socket and the earlier page keeps its unsent edits across a delete and restore", async ({
   browser,
@@ -3678,7 +3669,7 @@ test("safe delete: flag and capability: already open: the flag does not reconnec
     await loadEarlierPage(page, "a", document, named);
     const loadedAt = Date.now();
     const initial = await waitForReading(async () => {
-      const { doc, live } = await pageSockets(document.id);
+      const { doc, live } = await pageSockets(baseUrl, document.id);
       return live.some(({ open }) => open) &&
         doc.some(({ open }) => open) &&
         sockets[0] !== undefined &&
@@ -3688,7 +3679,7 @@ test("safe delete: flag and capability: already open: the flag does not reconnec
     }, "the page did not start with a live socket and a writable document socket");
     await setDocumentDeleteFlag("a", "project:XB");
     await sleep(1_000);
-    const afterFlag = await pageSockets(document.id);
+    const afterFlag = await pageSockets(baseUrl, document.id);
     expect(
       socketStates(afterFlag.live),
       "the flag left the same live socket open without reconnecting it"
@@ -3730,21 +3721,17 @@ test("safe delete: flag and capability: already open: the flag does not reconnec
       note("post-restore send", JSON.stringify({ rows: rows.length, sent }));
     }
     if (openFlagControl) {
-      await observeStoredText(document, "after the restore", (text) => text.includes(typed));
+      await checkedStoredText(document, "after the restore", (text) => text.includes(typed));
     }
-    const storedRowsBeforeReturn = await checkedStoredDocument(document, "after the restore");
-    try {
-      const stored = documentText(storedRowsBeforeReturn);
-      expect(stored, "no update of the page is stored").not.toContain(typed);
-      expect(stored, "no update of the page is stored").not.toContain(typedWhileDeleted);
-      const snapshot = Y.snapshot(storedRowsBeforeReturn);
+    await checkedStoredDocument(document, "after the restore", (doc, text) => {
+      expect(text, "no update of the page is stored").not.toContain(typed);
+      expect(text, "no update of the page is stored").not.toContain(typedWhileDeleted);
+      const inPostgres = updateMembership(doc);
       expect(
-        rows.filter((row) => Y.snapshotContainsUpdate(snapshot, Uint8Array.from(row.update))),
+        rows.filter((row) => inPostgres(Uint8Array.from(row.update))),
         "no update of the page is stored"
       ).toEqual([]);
-    } finally {
-      storedRowsBeforeReturn.destroy();
-    }
+    });
     await expectNoLifecycleCloses(document.id);
     await rowsStay(page, document.id, rows, "the saved rows stay while still open");
 
@@ -4184,7 +4171,7 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
         sent.map(({ frame }) => updateText(frame)).find((text) => /\d/u.test(text))
       );
       await sameEditor();
-      const stored = await observeStoredText(document, "after the restore", (text) =>
+      const stored = await checkedStoredText(document, "after the restore", (text) =>
         /\d/u.test(text)
       );
       expect(stored, "doc_updates holds nothing that the page typed after the delete").not.toMatch(
@@ -4198,19 +4185,17 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
 
     const closes = await documentCloses(document.id);
     const rows = await storedRows(page, document.id);
-    const stored = await checkedStoredDocument(document, "after the earlier page typed");
-    const kept = new Y.Doc();
-    let storedTextBeforeReload: string;
-    let keptText: string;
-    try {
-      storedTextBeforeReload = documentText(stored);
-      Y.applyUpdate(kept, Y.encodeStateAsUpdate(stored));
-      for (const row of rows) Y.applyUpdate(kept, new Uint8Array(row.update));
-      keptText = documentText(kept);
-    } finally {
-      stored.destroy();
-      kept.destroy();
-    }
+    const { keptText, storedTextBeforeReload } = await checkedStoredDocument(
+      document,
+      "after the earlier page typed",
+      (stored, text) => ({
+        keptText: documentTextWithUpdates(
+          stored,
+          rows.map(({ update }) => Uint8Array.from(update))
+        ),
+        storedTextBeforeReload: text,
+      })
+    );
     const { accepted, pressed, shown } = typed;
     const afterDelete = accepted.replace(/\D/gu, "");
     note(
@@ -4260,49 +4245,17 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
   }
 });
 
-function savedTextClocks(rows: readonly StoredEditRow[], text: string): ClientClockRange[] {
-  const strings = rows.flatMap(({ update }) =>
-    Y.decodeUpdate(Uint8Array.from(update)).structs.flatMap((item) =>
-      item instanceof Y.Item && item.content instanceof Y.ContentString
-        ? [{ client: item.id.client, clock: item.id.clock, text: item.content.str }]
-        : []
-    )
-  );
-  const start = strings
-    .map((item) => item.text)
-    .join("")
-    .indexOf(text);
-  if (start < 0) unknown("the saved rows did not contain the offline text's item clocks");
-  let offset = 0;
-  return strings.flatMap((item) => {
-    const from = Math.max(0, start - offset);
-    const to = Math.min(item.text.length, start + text.length - offset);
-    offset += item.text.length;
-    return from < to ? [{ client: item.client, from: item.clock + from, to: item.clock + to }] : [];
-  });
-}
-
-function clocksIn(doc: Y.Doc, wanted: readonly ClientClockRange[]): ClientClockRange[] {
-  // The full state also encodes pending structs, which have no rendered text.
-  const stored = updateClocks(Y.encodeStateAsUpdate(doc));
-  return wanted.filter((clock) => carriesClocks(stored, clock));
-}
-
 async function expectNoStoredTextB(
   document: SavedEditDocument,
   typed: string,
   clocks: readonly ClientClockRange[],
   when: string
 ): Promise<string> {
-  const stored = await checkedStoredDocument(document, when);
-  try {
+  return checkedStoredDocument(document, when, (stored, text) => {
     expect(clocksIn(stored, clocks), "text B is not in doc_updates").toEqual([]);
-    const text = documentText(stored);
     expect(text, "text B is not in doc_updates").not.toContain(typed);
     return text;
-  } finally {
-    stored.destroy();
-  }
+  });
 }
 
 // SLOW(>=2s): a restore settles a stored draft before either editor opens its next socket.
@@ -4312,7 +4265,8 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
   test.setTimeout(210_000);
   await requireEarlierBuild();
   if (restoreReplayControl) await requireV44ReplayControl();
-  const [document] = await savedEditDocuments("Three texts across a restore", ["Three texts"]);
+  const heading = "Three texts";
+  const [document] = await savedEditDocuments("Three texts across a restore", [heading]);
   if (document === undefined) throw new Error("one document");
   const versionedA = document.shows;
   const unsettledA = "Alpha stored before the delete";
@@ -4336,6 +4290,9 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
     const counts = rows.map((row) => ("deletes" in row ? (row.deletes ?? 0) : 0));
     if (counts.some((count) => count !== 0)) unknown(`text B was not saved at count 0: ${counts}`);
     const textBClocks = savedTextClocks(rows, textB);
+    if (textBClocks === undefined) {
+      unknown("the saved rows did not contain the offline text's item clocks");
+    }
     note("text B saved offline", JSON.stringify({ counts, text: insertedText(rows) }));
 
     const writer = await openWritable(newer, document);
@@ -4353,7 +4310,7 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
     await deleteWrittenDocument(onA, document.id);
     await writer.close();
     const beforeRestore = await waitForReading(async () => {
-      const open = (await documentSockets(document.id)).filter((socket) => socket.open);
+      const open = (await documentSockets(baseUrl, document.id)).filter((socket) => socket.open);
       return open.length === 0 ? open : undefined;
     }, "a document socket was still open before the restore");
     note("open document sockets before restore", JSON.stringify(beforeRestore));
@@ -4386,7 +4343,7 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
       });
       await sameEditor();
       expectEarlierPage(named);
-      await observeStoredText(document, "after the replay", (text) => text.includes(textB));
+      await checkedStoredText(document, "after the replay", (text) => text.includes(textB));
       await expectNoStoredTextB(document, textB, textBClocks, "after the replay");
     }
     expectEarlierPage(named);
@@ -4417,10 +4374,9 @@ test("safe delete: three texts: restore settles text A, keeps offline text B, an
       .toContain(textC);
     const version = await newestVersionMarkdown(document.id);
     expect(version, "text B is not in the newest version").not.toContain(textB);
-    expect(
-      version.split("\n").filter((line) => line.startsWith(textB.charAt(0))),
-      "text B is not in the newest version"
-    ).toEqual([]);
+    expect(version, "text B is not in the newest version").toBe(
+      [`# ${heading}`, versionedA, unsettledA, textC].join("\n\n")
+    );
     for (const text of [versionedA, unsettledA, textC]) {
       expect(version, "A and C are in the newest version").toContain(text);
     }
@@ -4699,9 +4655,14 @@ test("safe delete: pages", async ({ browser }) => {
     }
     const answer = await reply;
     if (answer === undefined) unknown("the previous page's queued count-0 batch did not answer");
-    const attribution = await answer.headerValue(responseAttributionHeader);
-    const { id } = JSON.parse(attribution ?? "{}") as { id?: string };
-    const captured = (await readCapturedEdits(editsPath)).answers.find((entry) => entry.id === id);
+    const { attribution, request: captured } = await matchProxyResponse(
+      answer,
+      (await readCapturedEdits(editsPath)).answers,
+      { method: "POST", process: "a" }
+    );
+    if (attribution === null) {
+      unknown("the previous page's queued count-0 batch had no valid proxy attribution");
+    }
     expect(captured, "the proxy captured the seeded batch's answer from Dispatch A").toMatchObject({
       upstream: "a",
     });
@@ -4720,19 +4681,17 @@ test("safe delete: pages", async ({ browser }) => {
         .toBeGreaterThan(before[api]);
       await expect(connectedDot(page)).toHaveText("connected");
       const present = await storedRows(page, document.id);
-      const doc = await checkedStoredDocument(document, "after the page reconnected");
-      try {
+      await checkedStoredDocument(document, "after the page reconnected", (doc) => {
+        const inPostgres = updateMembership(doc);
         for (const row of rows) {
-          const inPostgres = containsUpdate(doc, Uint8Array.from(row.update));
+          const stored = inPostgres(Uint8Array.from(row.update));
           expect(
-            { held: hasSavedEdit(present, row) || inPostgres, page: typed, row: rowName(row) },
+            { held: hasSavedEdit(present, row) || stored, page: typed, row: rowName(row) },
             "the page's saved edit bytes are in IndexedDB or doc_updates"
           ).toMatchObject({ held: true });
-          expect(inPostgres, "doc_updates holds no stale write").toBe(false);
+          expect(stored, "doc_updates holds no stale write").toBe(false);
         }
-      } finally {
-        doc.destroy();
-      }
+      });
     }
   } finally {
     for (const context of contexts) await context.close();

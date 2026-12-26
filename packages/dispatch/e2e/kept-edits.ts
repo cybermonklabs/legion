@@ -15,6 +15,7 @@ import {
 } from "@playwright/test";
 
 import { baseUrl, userHeaders } from "./api";
+import type { ClientClockRange } from "./document-frames";
 import {
   connectedDot,
   documentEditor,
@@ -24,6 +25,7 @@ import {
 } from "./editor";
 import { type HeldRequests, holdRequests } from "./held-press";
 import { sql } from "./psql";
+import { textInUpdate, textItemsInUpdate } from "./witness/doc-wire";
 
 export interface StoredEditRow {
   readonly artifactId: string;
@@ -701,14 +703,27 @@ export async function storedTree(id: string): Promise<string> {
 }
 
 export function insertedText(rows: readonly Pick<StoredEditRow, "update">[]): string {
-  return rows
-    .flatMap((row) => Y.decodeUpdate(Uint8Array.from(row.update)).structs)
-    .map((struct) =>
-      struct instanceof Y.Item && struct.content instanceof Y.ContentString
-        ? struct.content.str
-        : ""
-    )
-    .join("");
+  return rows.map(({ update }) => textInUpdate(Uint8Array.from(update))).join("");
+}
+
+export function savedTextClocks(
+  rows: readonly Pick<StoredEditRow, "update">[],
+  text: string
+): ClientClockRange[] | undefined {
+  if (text.length === 0) return undefined;
+  const items = rows.flatMap(({ update }) => textItemsInUpdate(Uint8Array.from(update)));
+  const start = items
+    .map((item) => item.text)
+    .join("")
+    .indexOf(text);
+  if (start < 0) return undefined;
+  let offset = 0;
+  return items.flatMap((item) => {
+    const from = Math.max(0, start - offset);
+    const to = Math.min(item.text.length, start + text.length - offset);
+    offset += item.text.length;
+    return from < to ? [{ client: item.client, from: item.clock + from, to: item.clock + to }] : [];
+  });
 }
 
 export interface DocumentSocketRecord {

@@ -1,11 +1,13 @@
-import { Y } from "@legion/proof-editor/sync-wire";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import type { Y } from "@legion/proof-editor/sync-wire";
 
 import type { Artifact } from "../web/src/api/types";
 import { baseUrl, userHeaders } from "./api";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
-import { containsUpdate, FRAGMENT, readStored } from "./witness/shadow";
+import { containsUpdate, documentText, readStored } from "./witness/shadow";
 import { processHook } from "./witness/surfaces";
 
 export interface DocumentApi {
@@ -124,19 +126,7 @@ export async function seedUnknownIssueEvent(
   return eventId;
 }
 
-export function documentText(doc: Y.Doc): string {
-  const textOf = (node: unknown): string => {
-    if (node instanceof Y.XmlText) {
-      const runs: { readonly insert: unknown }[] = node.toDelta();
-      return runs.map(({ insert }) => (typeof insert === "string" ? insert : "")).join("");
-    }
-    if (node instanceof Y.XmlElement) return node.toArray().map(textOf).join("");
-    return "";
-  };
-  return doc.getXmlFragment(FRAGMENT).toArray().map(textOf).join("\n");
-}
-
-export async function readCompleteStoredDocument(id: string): Promise<Y.Doc> {
+async function readCompleteStoredDocument(id: string): Promise<Y.Doc> {
   const { above, doc, rows } = await readStored(id);
   if (above !== 0) {
     doc.destroy();
@@ -149,22 +139,33 @@ export async function readCompleteStoredDocument(id: string): Promise<Y.Doc> {
   return doc;
 }
 
-export async function storedText(id: string): Promise<string> {
+export async function withStoredDocument<T>(id: string, read: (doc: Y.Doc) => T): Promise<T> {
   const doc = await readCompleteStoredDocument(id);
   try {
-    return documentText(doc);
+    return read(doc);
   } finally {
     doc.destroy();
   }
 }
 
-export async function storedHolds(id: string, update: Uint8Array): Promise<boolean> {
-  const doc = await readCompleteStoredDocument(id);
-  try {
-    return containsUpdate(doc, update);
-  } finally {
-    doc.destroy();
+export function storedText(id: string): Promise<string> {
+  return withStoredDocument(id, documentText);
+}
+
+export async function observeStoredText(
+  id: string,
+  found: (text: string) => boolean
+): Promise<string> {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    const text = await storedText(id);
+    if (found(text) || Date.now() >= deadline) return text;
+    await sleep(100);
   }
+}
+
+export function storedHolds(id: string, update: Uint8Array): Promise<boolean> {
+  return withStoredDocument(id, (doc) => containsUpdate(doc, update));
 }
 
 export async function newestVersionMarkdown(id: string): Promise<string> {
