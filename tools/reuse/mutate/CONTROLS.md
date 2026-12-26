@@ -16,43 +16,43 @@ moved function fails a test instead of leaving this document naming a mutant tha
 
 ## Reads only the first record
 
-`decide:139:2:loop-once` appends `break` to the end of `Decide`'s `for i := range snap.records`, so
+`decide:142:2:loop-once` appends `break` to the end of `Decide`'s `for i := range snap.records`, so
 the decision judges the first record of the store and no other. A request whose first record is
 refused and whose second holds then runs the unit where the rule reuses the second record.
 
 ```
-go run ./reuse/mutate -run -only decide:139:2:loop-once
+go run ./reuse/mutate -run -only decide:142:2:loop-once
 ```
 
-## Reads only the last record
+## Reads only the last record it could reuse
 
-`decide:137:4:return-delete` deletes the `return decision` inside that loop's `ReasonReused`
+`decide:140:4:return-delete` deletes the `return decision` inside that loop's `ReasonReused`
 branch, so a decision that has found a record it may reuse keeps judging the records behind it and
-reports the last one it could reuse. A request whose first and second records both hold, with
-different results, then takes the result of the second.
+reports the last one it could reuse, not the last record of the store. A request whose first and
+second records both hold, with different results, then takes the result of the second.
 
 ```
-go run ./reuse/mutate -run -only decide:137:4:return-delete
+go run ./reuse/mutate -run -only decide:140:4:return-delete
 ```
 
 ## Ignores which unit a record belongs to
 
-`decide:211:2:case-delete` deletes `case !sameUnit(rec.Unit, snap.unit):` from `judge`, so a record
+`decide:214:2:case-delete` deletes `case !sameUnit(rec.Unit, snap.unit):` from `judge`, so a record
 of another unit is judged on its completeness, its writer and its answers like a record of the unit
 asked about, and is reused when they hold. A request whose only record carries a foreign unit name
 then reuses it.
 
 ```
-go run ./reuse/mutate -run -only decide:211:2:case-delete
+go run ./reuse/mutate -run -only decide:214:2:case-delete
 ```
 
 ## Reuses a record with one different answer
 
-`decide:245:23:range-second` makes `firstDifference`'s `for _, read := range rec.Reads` read
+`decide:248:23:range-second` makes `firstDifference`'s `for _, read := range rec.Reads` read
 `rec.Reads[min(1, len(rec.Reads)):]`, so the first question a record recorded is never compared
 against the answer of now. A request whose record read one question, and whose world answers that
 question otherwise, then reuses the record.
 
 ```
-go run ./reuse/mutate -run -only decide:245:23:range-second
+go run ./reuse/mutate -run -only decide:248:23:range-second
 ```

@@ -111,13 +111,14 @@ type Decision struct {
 //
 // Decide copies the request into a snapshot before it calls back into the caller at all — the
 // unit, the records, the invalidation list and the freshness — and reads the caller's request no
-// more. Resolving trust is itself a callback, so it comes after every copy: a Trust that edits
-// the invalidation list, the records or the unit while it answers changes nothing the decision
-// goes on to read. It asks the trust of a writer once and never asks one writer twice. It does
-// not copy the answers: it asks each question when it first needs the answer, not before, and
-// remembers that answer for the rest of the decision. An Answers or a Trust that edits any of
-// those values midway therefore changes nothing it has judged, and the unit a decision reports is
-// the unit of the record it reused.
+// more, so a Trust or an Answers that edits those values changes nothing the decision goes on to
+// read. Resolving trust is itself a callback, so it comes after every copy: Decide asks the
+// trust of each distinct writer exactly once, all of them before its first question, and judges
+// by those answers alone. It cannot freeze a Trust that changes its own mind: a provider asked
+// about one writer may move its answer for another, and the decision takes each writer's answer
+// as it stood when that writer was asked, in record order. It does not copy the answers: it asks
+// each question when it first needs the answer, not before, and remembers that answer for the
+// rest of the decision. The unit a decision reports is the unit of the record it reused.
 func Decide(req Request) Decision {
 	snap := snapshotOf(req)
 	decision := Decision{Unit: snap.unit}
