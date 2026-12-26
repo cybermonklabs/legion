@@ -191,22 +191,22 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}, false); status != http.StatusOK {
 		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", free, status, answer)
 	}
-	state, body = settled(t, d, "record the design gate of "+free+" open and its row given back", func(s api.State) bool {
+	state, body = settled(t, d, "record the design gate of "+free+" open while it keeps its slot and waits", func(s api.State) bool {
 		gate := s.Issues[free].DesignGate
 		if gate == nil || gate.ApprovedVersion == nil {
 			return false
 		}
 		_, named := blockedOn(s, free)
-		return named && !slices.Contains(s.Admission.Active, free)
+		return named && slices.Contains(s.Admission.Active, free)
 	})
 	t.Logf("the state once the design gate of %s, in its slot and linked to %s after its admission, opened:\n%s", free, pending, body)
 	if got := state.Issues[free].Phase; got != phase.Admitted {
 		t.Fatalf("Legion opened the design gate of %s and left it at %s; want it still at %s, waiting on %s with nothing of its "+
 			"own first phase started\nstate %s", free, got, phase.Admitted, pending, body)
 	}
-	if slices.Contains(state.Admission.Active, free) || !slices.Contains(state.Admission.Waiting, free) {
-		t.Fatalf("Legion keeps %s in active = %v and out of the waiting line %v once its gate opened; an issue waiting on another "+
-			"holds no slot and stands in the line\nstate %s", free, state.Admission.Active, state.Admission.Waiting, body)
+	if !slices.Contains(state.Admission.Active, free) {
+		t.Fatalf("Legion took %s out of active = %v once its gate opened; an issue admitted before Dispatch reported it blocked keeps its slot "+
+			"through the wait (record.MainRule.KeepsSlotIn, TestASlotHolderKeepsItsSlotThroughEveryWait)\nstate %s", free, state.Admission.Active, body)
 	}
 	if waits, ok := blockedOn(state, free); !ok || len(waits) != 0 {
 		t.Fatalf("the state's admission.blocked is %v once the gate of %s opened; want %s listed as blocked with no blocker named (R68)\nstate %s",
