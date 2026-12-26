@@ -80,6 +80,28 @@ The allowlist pins the original code objects and module globals, not a frame's c
 Nested comprehension/generator code, fixture replacements and foreign functions are not allowed frames.
 No exception message, source text, filename, chain, frame object, local/global value or procfs content is serialized by this projection.
 The exact guard, fixture and README hashes remain in the existing `launch.json` source identities and in the proof's before/after identity comparison; a site line is meaningful only with that guard identity.
+A `process_tgid` identity refusal, including an integer-parser `ValueError`, also adds `supervisor_error.identity_refusal` with exactly four fixed-label fields:
+
+| Field | Meaning and allowed values |
+| --- | --- |
+| `pid_class` | `missing` if the parsed identity has no `Pid`, `match` if it equals the requested task, otherwise `mismatch`. |
+| `tgid_class` | The `Tgid` is `missing`, `positive`, `zero`, `negative` or `nonnumeric`. |
+| `caller` | The nearest pinned guard frame calling `process_tgid`: `OwnedRun.track`, `OwnedRun.thread_owner` or `OwnedRun.reap_adopted`; any other caller is `unknown`. |
+| `phase` | The initiating owned-run phase, `supervision` or `teardown`, snapshotted before handler-driven teardown. |
+
+The refusal condition still rejects a missing or mismatched `Pid`, or a missing/nonpositive `Tgid`.
+Integer conversion still raises its original `ValueError` for a nonnumeric field.
+Both operands are classified, including when more than one is defective; the valid `match`/`positive` pair is never a refusal diagnostic.
+The error keeps its original type and message, but the message is not serialized.
+The projection requires the original `process_tgid` code object and module globals at the end of the exception's own traceback.
+Fixture and foreign frames cannot supply an allowed caller or origin.
+An unapproved caller, including `OwnedRun.signal_owned`, is reported as `unknown`, never as an approved caller.
+An unknown caller or malformed diagnostic cannot authorize qualification; the original refusal and no-exporter qualification checks remain unchanged.
+The exception carries only fixed operand labels, not raw identity values.
+Disappeared status reads and unrelated failures do not acquire this field.
+Discovery and teardown errors recorded by `OwnedRun.note_error` keep their existing shape; they cannot replace the initiating `supervisor_error`.
+The new field adds no PID, TID, TGID, raw procfs text, message, exception chain, traceback, local or environment data.
+
 `ownership.threads` records verified nonleader membership with task ID/start, owning TGID/start, parent/group, phase and `thread-covered-by-owned-pidfd` classification.
 
 Qualification requires observed timeout and exporter zero exits, no guard reason, the matching source identities, a complete adjacent receipt, exact corpus bytes/hash and an independent issue/pair/direction census.
@@ -104,7 +126,7 @@ The outer real pod lock serializes the proof, while per-case private locks permi
 Complete synthetic proof — parent command, NOT RUN:
 
 ```bash
-flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --output /legion/scratch/tmp/a54-race-lifecycle-proof
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --output /legion/scratch/tmp/g321-life
 ```
 
 The expected proof exit is zero only if all cases pass.
@@ -144,11 +166,11 @@ The proof's success pair is synthetic and can only set `synthetic_qualified`, ne
 Smallest direct owned-process regression — parent command, NOT RUN:
 
 ```bash
-flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --case pidfd-enoent-ended --output /legion/scratch/tmp/a54-race-direct-proof
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --case pidfd-enoent-ended --output /legion/scratch/tmp/g321-direct
 ```
 
 The real syscall variant uses `--case pidfd-exit-before-track` with another fresh destination.
-`--ownership-only --output /legion/scratch/tmp/a54-race-ownership-proof` selects all eight ownership cases while retaining wrong-input, render-only, production-override, source-identity and unrelated-process controls.
+`--ownership-only --output /legion/scratch/tmp/g321-own` selects all eight ownership cases while retaining wrong-input, render-only, production-override, source-identity and unrelated-process controls.
 Only a complete invocation exercises all 13 existing cases and the normal case's four raw-zero qualification controls.
 No command may overwrite `/legion/scratch/tmp/a54-guard-proof` or `/legion/scratch/tmp/a54-guard-parent-proof`; their original failed attempt remains read-only evidence.
 
@@ -172,9 +194,9 @@ Parent-only selected cases and controls — NOT RUN:
 
 ```bash
 flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B -c 'import ast,pathlib; p=pathlib.Path("/legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py"); ast.parse(p.read_text(),filename=str(p))'
-flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --thread-rejection-only --output /legion/scratch/tmp/a54-v305-selected-proof
-flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --thread-rejection-control thread-membership-rejected --output /legion/scratch/tmp/a54-v305-membership-control
-flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --thread-rejection-control thread-owner-pin-rejected --output /legion/scratch/tmp/a54-v305-owner-pin-control
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --thread-rejection-only --output /legion/scratch/tmp/g321-threads
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --thread-rejection-control thread-membership-rejected --output /legion/scratch/tmp/g321-member
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --thread-rejection-control thread-owner-pin-rejected --output /legion/scratch/tmp/g321-pin
 ```
 
 The syntax command and two-case selection are expected to exit 0.
@@ -211,9 +233,9 @@ They retain no message or traceback object.
 Parent-only selected proof and sensitivity controls — NOT RUN:
 
 ```bash
-flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --attribution-only --output /legion/scratch/tmp/a59-v311-attribution-selected
-flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --attribution-control missing-site --output /legion/scratch/tmp/a59-v311-attribution-missing-control
-flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --attribution-control wrong-line --output /legion/scratch/tmp/a59-v311-attribution-wrong-control
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --attribution-only --output /legion/scratch/tmp/g321-attr
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --attribution-control missing-site --output /legion/scratch/tmp/g321-am
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --attribution-control wrong-line --output /legion/scratch/tmp/g321-aw
 ```
 
 Use new immediate-child destinations if any named destination already exists; never reuse an attempt directory.
@@ -235,8 +257,9 @@ No full lifecycle suite, exporter composite, live proxy/export, credential acces
 ### Selected local procfs identity diagnosis
 
 `--identity-only` selects 14 local diagnostic cases and no retained lifecycle or exporter matrix.
-The production guard is unchanged at SHA-256 `16a99b0e827b81b0fe10311649d61316c65b0a1f73e7e5fcb3628d1d250e38a0`.
-This fixture does not repair its identity refusal or qualify a corpus.
+The current guard adds fixed operand, allowlisted caller and phase labels to its existing identity-refusal errors, including the integer-parser failure.
+The fixture compares the complete actual source identities before, in each attempt's `launch.json`, and afterward; it does not pin the guard to an earlier unchanged-source hash.
+This diagnostic change preserves the refusal and does not qualify a corpus.
 The consumed plan313 attempt remains failed and unqualified; neither injected inconsistencies nor a consistent local run establish its cause.
 
 Each case uses the existing isolated `run_attempt` supervisor, which enables subreaping before it starts any children.
@@ -262,13 +285,30 @@ No successful pidfd, stat identity, exit or wait status is fabricated.
 | `identity-tgid-zero` | Set only `Tgid` to zero at that boundary. |
 | `identity-tgid-negative` | Set only `Tgid` to a negative value at that boundary. |
 | `identity-status-disappeared` | Raise one test-only status-read ENOENT for that live task; require fail-closed unverified ownership, not a fabricated end. |
-| `identity-nonnumeric` | Substitute one nonnumeric `Tgid`; require the real integer-parser failure, distinct from the explicit identity refusal. |
+| `identity-nonnumeric` | Substitute one nonnumeric `Tgid`; require the original integer-parser `ValueError` and site plus the fixed `nonnumeric` classification. |
 | `identity-owner-refusal` | Mismatched `Pid` at `thread_owner`'s real owning-leader status read. |
 | `identity-member-refusal` | Mismatched `Pid` at `thread_owner`'s post-pin member status read. |
 | `identity-adopted-valid` | Real status and independent WNOWAIT observation before the real adopted-helper reap. |
 | `identity-adopted-refusal` | One mismatched `Pid` at that adopted-exit boundary; teardown must still verify and reap the real exit. |
 | `identity-thread-exit` | Release the worker after the real candidate stat and before its status read, acknowledge through the pipe, then read real procfs once. |
 | `identity-process-exit` | Release the helper at the corresponding leader stat/status boundary, acknowledge through the pipe, then read real procfs once. |
+
+All nine injected refusals, including the integer-parser failure, require `supervisor_error.identity_refusal` in phase `supervision`.
+
+| Cases | `pid_class` | `tgid_class` | `caller` |
+| --- | --- | --- | --- |
+| `identity-pid-missing` | `missing` | `positive` | `OwnedRun.track` |
+| `identity-pid-mismatch` | `mismatch` | `positive` | `OwnedRun.track` |
+| `identity-tgid-missing` | `match` | `missing` | `OwnedRun.track` |
+| `identity-tgid-zero` | `match` | `zero` | `OwnedRun.track` |
+| `identity-tgid-negative` | `match` | `negative` | `OwnedRun.track` |
+| `identity-nonnumeric` | `match` | `nonnumeric` | `OwnedRun.track` |
+| `identity-owner-refusal`, `identity-member-refusal` | `mismatch` | `positive` | `OwnedRun.thread_owner` |
+| `identity-adopted-refusal` | `mismatch` | `positive` | `OwnedRun.reap_adopted` |
+
+The nonnumeric case must retain its integer-parser site and actual operand/caller classification without serializing the rejected string.
+The fixture distinguishes a bypassed refusal from a missing or malformed diagnostic, wrong operand classification, wrong caller or wrong phase.
+The valid case also checks that a foreign caller is reported as `unknown` and malformed operand labels are omitted, without replacing the refusal.
 
 Status substitution applies once, only to the selected owned PID/TID, caller and status path.
 Every other identity and read remains real.
@@ -291,18 +331,25 @@ The attempt lock stays held through finalization, is checked released afterward,
 Independent WNOWAIT leader observation must match the original raw timeout wait; the exporter status must stay `null` because no exporter ran.
 No corpus exists, so every case must remain unqualified even when the raw timeout is zero.
 
-Parent-only final syntax, unchanged production render, selected good fixture and targeted control — NOT RUN:
+Proof destinations must leave the full per-case `run.*/d.sock` path within the existing 107-byte Unix socket guard, even on the no-socket identity route.
+The short immediate-child names below leave room for the longest selected case; choose another equally short fresh name if one exists.
+Parent-only syntax, production render, selected fixture and sensitivity controls — NOT RUN:
 
 ```bash
-flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B -c 'import ast,pathlib; p=pathlib.Path("/legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py"); ast.parse(p.read_text(),filename=str(p))'
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B -c 'import ast,pathlib,sys; [ast.parse(pathlib.Path(p).read_text(), filename=p) for p in sys.argv[1:]]' /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/export_guard.py /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py
 flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/export_guard.py render
-flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --identity-only --output /legion/scratch/tmp/a59-v314-identity-selected
-flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --identity-refusal-control --output /legion/scratch/tmp/a59-v314-identity-control
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --identity-only --output /legion/scratch/tmp/g321-id
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --identity-refusal-control --output /legion/scratch/tmp/g321-safe
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --identity-diagnostic-control missing --output /legion/scratch/tmp/g321-miss
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --identity-diagnostic-control malformed --output /legion/scratch/tmp/g321-form
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --identity-diagnostic-control wrong-operand --output /legion/scratch/tmp/g321-op
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --identity-diagnostic-control wrong-caller --output /legion/scratch/tmp/g321-call
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --identity-diagnostic-control wrong-phase --output /legion/scratch/tmp/g321-phase
 ```
 
 Run serially after writers stop and use fresh immediate-child destinations.
 Expected, not observed: syntax and render exit 0; the selected fixture exits 0 with `cases: 14`, `mode: synthetic-only` and `status: pass`.
-The control selects only `identity-pid-mismatch`.
+The refusal-bypass control selects only `identity-pid-mismatch`.
 It compiles an in-memory copy of `process_tgid` with only its explicit identity-refusal condition disabled for that selected call.
 All nonselected calls still use the original function and all production bytes stay unchanged.
 After shared raw-status, drain, lock, inherited-limit, source-identity and unrelated-survival checks, it must exit 1 with exactly:
@@ -313,6 +360,23 @@ After shared raw-status, drain, lock, inherited-limit, source-identity and unrel
 
 Any other nonzero result is not fault-sensitivity evidence.
 `identity-check.json` must retain `identity_safety_observed: false` and `control_failure: identity-refusal-bypassed`.
+The five `--identity-diagnostic-control` selections preserve the real refusal and mutate only an in-memory copy of its operand classifier or projection.
+Each is expected to exit 1 with `error_type: AssertionError` and exactly the following `error`:
+
+| Control | Selected case | Mutation | Required error |
+| --- | --- | --- | --- |
+| `missing` | `identity-pid-mismatch` | Omit the identity diagnostic. | `identity-diagnostic-missing` |
+| `malformed` | `identity-pid-mismatch` | Replace the diagnostic object with an empty object. | `identity-diagnostic-fields-differ` |
+| `wrong-operand` | `identity-tgid-zero` | Classify zero `Tgid` as negative. | `identity-diagnostic-operand-wrong` |
+| `wrong-caller` | `identity-owner-refusal` | Report `OwnedRun.track` instead of `OwnedRun.thread_owner`. | `identity-diagnostic-caller-wrong` |
+| `wrong-phase` | `identity-pid-mismatch` | Report `teardown` instead of `supervision`. | `identity-diagnostic-phase-wrong` |
+
+These controls must retain `identity_safety_observed: true`, `identity_diagnostic_observed: false` and the matching `control_failure`.
+The same shared raw-status, drain, lock, inherited-limit, complete source-identity, unrelated-survival and sentinel-leakage checks run before every specific control assertion.
+`identity-check.json` records expected/observed fixed-label diagnostics and the complete actual source identities, including on the expected control failure.
+`identity-diagnostic-control.json` names the in-memory mutation and records `production_file_changed: false`.
+Any other nonzero result does not establish diagnostic sensitivity.
+
 Successful selections write `results.json` with the explicit case names, `retained_21_reattested: false` and `accepted_exporter_matrix_executed: false`.
 Individual cases remain selectable with `--case <identity-case>`.
 Existing default, ownership, thread-rejection and attribution selections are unchanged.

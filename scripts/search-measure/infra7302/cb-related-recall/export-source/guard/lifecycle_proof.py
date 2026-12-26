@@ -52,8 +52,21 @@ IDENTITY_CASES = {
     'identity-thread-exit': ('track', 'thread', 'thread-exit'),
     'identity-process-exit': ('track', 'leader', 'process-exit'),
 }
-IDENTITY_REFUSALS = {'pid-missing', 'pid-mismatch', 'tgid-missing', 'tgid-zero', 'tgid-negative'}
-IDENTITY_GUARD_SHA = '16a99b0e827b81b0fe10311649d61316c65b0a1f73e7e5fcb3628d1d250e38a0'
+IDENTITY_REFUSALS = {
+    'pid-missing': ('missing', 'positive'),
+    'pid-mismatch': ('mismatch', 'positive'),
+    'tgid-missing': ('match', 'missing'),
+    'tgid-zero': ('match', 'zero'),
+    'tgid-negative': ('match', 'negative'),
+    'nonnumeric': ('match', 'nonnumeric'),
+}
+IDENTITY_DIAGNOSTIC_CONTROLS = {
+    'missing': 'identity-pid-mismatch',
+    'malformed': 'identity-pid-mismatch',
+    'wrong-operand': 'identity-tgid-zero',
+    'wrong-caller': 'identity-owner-refusal',
+    'wrong-phase': 'identity-pid-mismatch',
+}
 
 
 def write_json(path, value):
@@ -677,6 +690,45 @@ def identity_refusal_control(guard, case):
     return namespace['process_tgid']
 
 
+def identity_diagnostic_control(guard, mutation, case):
+    name = 'identity_refusal_error' if mutation == 'wrong-operand' else 'guard_identity_refusal'
+    tree = ast.parse(textwrap.dedent(inspect.getsource(getattr(guard, name))))
+    function = tree.body[0]
+    if mutation == 'wrong-operand':
+        labels = [node for node in ast.walk(function)
+                  if isinstance(node, ast.Constant) and node.value == 'zero']
+        if len(labels) != 1:
+            raise ValueError('identity-diagnostic-control-operand-shape-differs')
+        labels[0].value = 'negative'
+    else:
+        returns = [node for node in function.body if isinstance(node, ast.Return)
+                   and isinstance(node.value, ast.Dict)]
+        if len(returns) != 1:
+            raise ValueError('identity-diagnostic-control-projection-shape-differs')
+        returned = returns[0]
+        if mutation == 'missing':
+            returned.value = ast.Constant(value=None)
+        elif mutation == 'malformed':
+            returned.value = ast.Dict(keys=[], values=[])
+        elif mutation in ('wrong-caller', 'wrong-phase'):
+            field = 'caller' if mutation == 'wrong-caller' else 'phase'
+            indexes = [index for index, key in enumerate(returned.value.keys)
+                       if isinstance(key, ast.Constant) and key.value == field]
+            if len(indexes) != 1:
+                raise ValueError('identity-diagnostic-control-field-shape-differs')
+            returned.value.values[indexes[0]] = ast.Constant(
+                value='OwnedRun.track' if mutation == 'wrong-caller' else 'teardown')
+        else:
+            raise ValueError('identity-diagnostic-control-unknown')
+    ast.fix_missing_locations(tree)
+    namespace = {}
+    exec(compile(tree, '<synthetic-identity-diagnostic-control>', 'exec'), vars(guard), namespace)
+    write_json(case / 'identity-diagnostic-control.json', {
+        'mutation': mutation, 'production_file_changed': False,
+    })
+    setattr(guard, name, namespace[name])
+
+
 def install_identity_fault(guard, scenario, case, bypass):
     caller, role, effect = IDENTITY_CASES[scenario]
     real_path, real_tgid = guard.Path, guard.process_tgid
@@ -712,7 +764,7 @@ def install_identity_fault(guard, scenario, case, bypass):
                     'selected_read': None, 'adopted_exit_observed': False, 'raw_adopted_returncode': None,
                     'pipe_thread_release': False, 'pipe_process_release': False}
     codes = {getattr(guard.OwnedRun, name).__code__: name
-             for name in ('track', 'thread_owner', 'reap_adopted', 'signal_owned')}
+             for name in ('track', 'thread_owner', 'reap_adopted')}
 
     def record():
         write_json(case / 'identity-fault.json', observations)
@@ -952,7 +1004,8 @@ def assert_identity(case, outcome, code, unrelated, output, sources):
         raise AssertionError('identity-raw-status-or-refusal-finalization-differs')
     if unrelated.poll() is not None or (output / 'unrelated-term.json').exists():
         raise AssertionError('identity-unrelated-process-did-not-survive')
-    if guard.source_identities() != sources or guard.file_identity(HERE / 'export_guard.py')['sha256'] != IDENTITY_GUARD_SHA:
+    launch_sources = json.loads((root / 'launch.json').read_text())['sources']
+    if guard.source_identities() != sources or launch_sources != sources:
         raise AssertionError('identity-source-identities-changed')
     selected = fault['selected_read']
     if (not fault.get('ready_identity_distinct') or not fault.get('real_membership_start_matched')
@@ -967,16 +1020,40 @@ def assert_identity(case, outcome, code, unrelated, output, sources):
         raise AssertionError('identity-selected-read-source-differs')
     tree = ast.parse((HERE / 'export_guard.py').read_text())
     function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'process_tgid')
-    refusal_line = next(node.lineno for node in ast.walk(function) if isinstance(node, ast.Raise))
-    numeric_line = next(node.lineno for node in ast.walk(function) if isinstance(node, ast.DictComp))
+    refusal = next(node for node in function.body if isinstance(node, ast.If))
+    refusal_line = next(node.lineno for node in refusal.body if isinstance(node, ast.Raise))
+    parse_loop = next(node for node in function.body if isinstance(node, ast.For))
+    parse_try = next(node for node in ast.walk(parse_loop) if isinstance(node, ast.Try))
+    numeric_line = next(node.lineno for node in ast.walk(parse_try.body[0])
+                        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'int')
     branch = selected['branch']
     error = outcome['supervisor_error']
     expected_error = {'operation': 'OwnedRun.discover', 'type': 'ValueError', 'errno': None,
                       'site': {'function': 'process_tgid',
                                'line': numeric_line if branch == 'nonnumeric' else refusal_line}}
     identity_safe = True
-    if branch in IDENTITY_REFUSALS or branch == 'nonnumeric':
-        identity_safe = outcome['guard_reason'] == 'supervisor-error' and error == expected_error
+    diagnostic_failure = None
+    expected_diagnostic = None
+    observed_diagnostic = error.get('identity_refusal') if isinstance(error, dict) else None
+    if branch in IDENTITY_REFUSALS:
+        base_error = ({key: value for key, value in error.items() if key != 'identity_refusal'}
+                      if isinstance(error, dict) else error)
+        identity_safe = outcome['guard_reason'] == 'supervisor-error' and base_error == expected_error
+        pid_class, tgid_class = IDENTITY_REFUSALS[branch]
+        expected_diagnostic = {'pid_class': pid_class, 'tgid_class': tgid_class,
+                               'caller': 'OwnedRun.' + caller, 'phase': 'supervision'}
+        if selected['phase'] != expected_diagnostic['phase']:
+            raise AssertionError('identity-selected-phase-differs')
+        if observed_diagnostic is None:
+            diagnostic_failure = 'identity-diagnostic-missing'
+        elif not isinstance(observed_diagnostic, dict) or set(observed_diagnostic) != set(expected_diagnostic):
+            diagnostic_failure = 'identity-diagnostic-fields-differ'
+        elif any(observed_diagnostic[key] != expected_diagnostic[key] for key in ('pid_class', 'tgid_class')):
+            diagnostic_failure = 'identity-diagnostic-operand-wrong'
+        elif observed_diagnostic['caller'] != expected_diagnostic['caller']:
+            diagnostic_failure = 'identity-diagnostic-caller-wrong'
+        elif observed_diagnostic['phase'] != expected_diagnostic['phase']:
+            diagnostic_failure = 'identity-diagnostic-phase-wrong'
     elif effect == 'status-disappeared':
         identity_safe = (outcome['guard_reason'] == 'ownership-unverified' and error is None
                          and 'live-without-pidfd' in fault['selected_unverified'])
@@ -998,21 +1075,56 @@ def assert_identity(case, outcome, code, unrelated, output, sources):
         raise AssertionError('identity-real-adopted-exit-not-verified')
     if natural and (not fault['pipe_thread_release'] or not fault['pipe_process_release']):
         raise AssertionError('identity-natural-exit-pipe-boundary-not-released')
-    captured = (case / 'stdout.json').read_bytes() + (case / 'stderr.bin').read_bytes()
-    if BODY in captured or PROXY_MARKER.encode() in captured or DIAGNOSTIC_SENTINEL.encode() in captured:
+    captured = ((case / 'stdout.json').read_bytes() + (case / 'stderr.bin').read_bytes()
+                + (root / 'guard-result.json').read_bytes())
+    if (BODY in captured or PROXY_MARKER.encode() in captured or DIAGNOSTIC_SENTINEL.encode() in captured
+            or b'not-an-integer' in captured):
         raise AssertionError('identity-private-sentinel-leaked')
+    failure = 'identity-refusal-bypassed' if not identity_safe else diagnostic_failure
     check = {'scenario': scenario, 'selected_read': selected, 'identity_safety_observed': identity_safe,
-             'control_failure': None if identity_safe else 'identity-refusal-bypassed',
+             'identity_diagnostic_observed': (identity_safe and diagnostic_failure is None
+                                              if branch in IDENTITY_REFUSALS else None),
+             'expected_identity_refusal': expected_diagnostic, 'observed_identity_refusal': observed_diagnostic,
+             'source_identities': sources, 'control_failure': failure,
              'raw_timeout_returncode': observed_raw, 'raw_exporter_returncode': None, 'wrapper_exit': code,
              'owned_children_remaining': 0, 'lock_held_at_finalization': True, 'unrelated_survived': True,
              'natural_exit_observation': natural,
-             'natural_inconsistency_observed': natural and (branch in IDENTITY_REFUSALS or branch == 'nonnumeric'),
+             'natural_inconsistency_observed': natural and branch in IDENTITY_REFUSALS,
              'original_attempt_cause': 'inconclusive',
              'pending': fault['selected_pending'], 'unverified': fault['selected_unverified'],
              'verified_ended': fault['selected_ended']}
     write_json(case / 'identity-check.json', check)
-    if not identity_safe:
-        raise AssertionError('identity-refusal-bypassed')
+    if failure is not None:
+        raise AssertionError(failure)
+    if scenario == 'identity-valid':
+        class SyntheticStatus:
+            def read_text(self):
+                return 'Pid:\t0\nTgid:\t0\n'
+
+        class ProjectionRun:
+            phase = 'supervision'
+
+        real_path = guard.Path
+        guard.Path = lambda *_: SyntheticStatus()
+        try:
+            try:
+                guard.process_tgid(0)
+            except ValueError as error:
+                unknown = guard.guard_identity_refusal(error, ProjectionRun())
+                error.identity_operands = ('match',)
+                malformed = guard.guard_identity_refusal(error, ProjectionRun())
+            else:
+                raise AssertionError('identity-projection-input-did-not-refuse')
+        finally:
+            guard.Path = real_path
+        if unknown != {'pid_class': 'match', 'tgid_class': 'zero',
+                       'caller': 'unknown', 'phase': 'supervision'}:
+            raise AssertionError('identity-projection-unknown-caller-forged')
+        if malformed is not None:
+            raise AssertionError('identity-projection-malformed-operands-accepted')
+        write_json(case / 'identity-projection-check.json', {
+            'unknown_caller_refusal': unknown, 'malformed_operands_refusal': malformed,
+        })
 
 
 def synthetic_child(project, output):
@@ -1181,6 +1293,9 @@ def synthetic_attempt(spec_path):
     real_site = guard.guard_exception_site
     if spec.get('attribution_control') is not None:
         guard.guard_exception_site = attribution_control(guard, spec['attribution_control'], case)
+    real_refusal_error, real_identity_projection = guard.identity_refusal_error, guard.guard_identity_refusal
+    if spec.get('identity_diagnostic_control') is not None:
+        identity_diagnostic_control(guard, spec['identity_diagnostic_control'], case)
 
     try:
         code, outcome = guard.run_attempt(
@@ -1189,6 +1304,7 @@ def synthetic_attempt(spec_path):
             exporter=HERE / 'synthetic-exporter.sh', project=spec['scenario'], admission_probe=admission)
     finally:
         guard.guard_exception_site = real_site
+        guard.identity_refusal_error, guard.guard_identity_refusal = real_refusal_error, real_identity_projection
         if originals is not None:
             originals()
     print(json.dumps(outcome, sort_keys=True))
@@ -1200,7 +1316,7 @@ def assert_dead(pid):
         raise AssertionError('owned descendant remains after lock release')
 
 
-def proof(output, selection=None, bypass=None, site_control=None, identity_control=False):
+def proof(output, selection=None, bypass=None, site_control=None, identity_control=False, diagnostic_control=None):
     import export_guard as guard
     with POD_LOCK.open('a+b') as lock_probe:
         try:
@@ -1292,6 +1408,11 @@ def proof(output, selection=None, bypass=None, site_control=None, identity_contr
                 write_json(case / 'spec.json', {
                     'scenario': name, 'limits': {'wall_seconds': 8.0, 'kill_seconds': 0.3, **limits},
                     'identity_refusal_bypass': True,
+                })
+            if name in IDENTITY_CASES and diagnostic_control is not None:
+                write_json(case / 'spec.json', {
+                    'scenario': name, 'limits': {'wall_seconds': 8.0, 'kill_seconds': 0.3, **limits},
+                    'identity_diagnostic_control': diagnostic_control,
                 })
             environment = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8',
                            'PYTHONDONTWRITEBYTECODE': '1', PROXY_MARKER: 'present'}
@@ -1517,6 +1638,7 @@ def proof(output, selection=None, bypass=None, site_control=None, identity_contr
                    'retained_21_reattested': False, 'thread_rejection_control': bypass,
                    'attribution_control': site_control,
                    'identity_refusal_control': identity_control,
+                   'identity_diagnostic_control': diagnostic_control,
                    'accepted_exporter_matrix_executed': False, 'unrelated_survived': True})
         print(json.dumps({'status': 'pass', 'cases': len(results), 'results': str(output / 'results.json'),
                           'mode': 'synthetic-only'}, sort_keys=True))
@@ -1555,6 +1677,7 @@ def main():
     selection = None
     site_control = None
     identity_control = False
+    diagnostic_control = None
     if len(sys.argv) == 4 and sys.argv[1] == '--ownership-only' and sys.argv[2] == '--output':
         selection, output = set(OWNERSHIP_CASES), sys.argv[3]
     elif len(sys.argv) == 4 and sys.argv[1] == '--thread-rejection-only' and sys.argv[2] == '--output':
@@ -1565,6 +1688,10 @@ def main():
         selection, output = set(IDENTITY_CASES), sys.argv[3]
     elif len(sys.argv) == 4 and sys.argv[1] == '--identity-refusal-control' and sys.argv[2] == '--output':
         selection, output, identity_control = {'identity-pid-mismatch'}, sys.argv[3], True
+    elif (len(sys.argv) == 5 and sys.argv[1] == '--identity-diagnostic-control'
+          and sys.argv[2] in IDENTITY_DIAGNOSTIC_CONTROLS and sys.argv[3] == '--output'):
+        diagnostic_control = sys.argv[2]
+        selection, output = {IDENTITY_DIAGNOSTIC_CONTROLS[diagnostic_control]}, sys.argv[4]
     elif (len(sys.argv) == 5 and sys.argv[1] == '--attribution-control'
           and sys.argv[2] in ('missing-site', 'wrong-line') and sys.argv[3] == '--output'):
         selection, output, site_control = {'pidfd-teardown-exit'}, sys.argv[4], sys.argv[2]
@@ -1577,11 +1704,11 @@ def main():
     elif len(sys.argv) == 3 and sys.argv[1] == '--output':
         output = sys.argv[2]
     else:
-        print('usage: lifecycle_proof.py [--ownership-only | --thread-rejection-only | --attribution-only | --identity-only | --identity-refusal-control | --case <selected-case> | --thread-rejection-control <thread-case> | --attribution-control <missing-site|wrong-line>] --output /legion/scratch/tmp/<fresh-name>', file=sys.stderr)
+        print('usage: lifecycle_proof.py [--ownership-only | --thread-rejection-only | --attribution-only | --identity-only | --identity-refusal-control | --identity-diagnostic-control <missing|malformed|wrong-operand|wrong-caller|wrong-phase> | --case <selected-case> | --thread-rejection-control <thread-case> | --attribution-control <missing-site|wrong-line>] --output /legion/scratch/tmp/<fresh-name>', file=sys.stderr)
         return 2
     try:
         bypass = next(iter(selection)) if sys.argv[1] == '--thread-rejection-control' else None
-        return proof(Path(output), selection, bypass, site_control, identity_control)
+        return proof(Path(output), selection, bypass, site_control, identity_control, diagnostic_control)
     except (AssertionError, OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(json.dumps({'status': 'fail', 'error_type': type(error).__name__, 'error': str(error)}, sort_keys=True))
         return 1

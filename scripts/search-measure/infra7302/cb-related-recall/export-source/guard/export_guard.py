@@ -317,16 +317,41 @@ def process_stat(pid):
     return read_process_stat(Path('/proc', str(pid), 'stat'))
 
 
+def identity_refusal_error(identity, pid):
+    tgid = identity.get('Tgid')
+    error = ValueError('procfs task identity is incomplete or inconsistent')
+    error.identity_operands = (
+        'missing' if 'Pid' not in identity else 'match' if identity['Pid'] == pid else 'mismatch',
+        'missing' if tgid is None else 'nonnumeric' if tgid == 'nonnumeric' else
+        'positive' if tgid > 0 else 'zero' if tgid == 0 else 'negative',
+    )
+    return error
+
+
 def process_tgid(pid):
     try:
         lines = Path('/proc', str(pid), 'status').read_text().splitlines()
     except (FileNotFoundError, ProcessLookupError):
         return None
-    identity = {name: int(value.strip()) for line in lines
-                for name, separator, value in [line.partition(':')]
-                if separator and name in ('Pid', 'Tgid')}
+    identity = {}
+    for line in lines:
+        name, separator, value = line.partition(':')
+        if separator and name in ('Pid', 'Tgid'):
+            try:
+                identity[name] = int(value.strip())
+            except ValueError as error:
+                diagnostic = {}
+                for field in lines:
+                    key, separator, value = field.partition(':')
+                    if separator and key in ('Pid', 'Tgid'):
+                        try:
+                            diagnostic[key] = int(value.strip())
+                        except ValueError:
+                            diagnostic[key] = 'nonnumeric'
+                error.identity_operands = identity_refusal_error(diagnostic, pid).identity_operands
+                raise
     if identity.get('Pid') != pid or identity.get('Tgid', 0) <= 0:
-        raise ValueError('procfs task identity is incomplete or inconsistent')
+        raise identity_refusal_error(identity, pid)
     return identity['Tgid']
 
 
@@ -346,6 +371,46 @@ def children_of(pid):
                 raise
             continue
     return result
+
+
+def guard_exception_site(error):
+    site = {'function': None, 'line': None}
+    trace = error.__traceback__
+    while trace is not None:
+        code = trace.tb_frame.f_code
+        identifier = next((name for allowed, name in _GUARD_SITE_CODES if code is allowed), None)
+        if identifier is not None and trace.tb_frame.f_globals is globals():
+            site = {'function': identifier, 'line': trace.tb_lineno}
+        trace = trace.tb_next
+    return site
+
+
+def guard_identity_refusal(error, owned):
+    operands = getattr(error, 'identity_operands', None)
+    if (type(error) is not ValueError or not isinstance(operands, tuple) or len(operands) != 2
+            or operands[0] not in ('missing', 'match', 'mismatch')
+            or operands[1] not in ('missing', 'positive', 'zero', 'negative', 'nonnumeric')
+            or operands == ('match', 'positive') or owned is None
+            or owned.phase not in ('supervision', 'teardown')):
+        return None
+    frames = []
+    trace = error.__traceback__
+    origin = None
+    while trace is not None:
+        code = trace.tb_frame.f_code
+        origin = next((name for allowed, name in _GUARD_SITE_CODES if code is allowed), None)
+        if trace.tb_frame.f_globals is not globals():
+            origin = None
+        if origin is not None:
+            frames.append(origin)
+        trace = trace.tb_next
+    if origin != 'process_tgid':
+        return None
+    caller = frames[-2] if len(frames) >= 2 else None
+    if caller not in ('OwnedRun.track', 'OwnedRun.thread_owner', 'OwnedRun.reap_adopted'):
+        caller = 'unknown'
+    return {'pid_class': operands[0], 'tgid_class': operands[1],
+            'caller': caller, 'phase': owned.phase}
 
 
 def enable_ownership():
@@ -694,15 +759,20 @@ def run_attempt(*, mode, envelope, root_parent, lock_path, proxy_prefix, exporte
         peak = 0
         samples = 0
         started_at = time.monotonic()
+        operation = 'OwnedRun.__init__'
         try:
             owned = OwnedRun(manifest['timeout_argv'], root)
             result.update(started=True, owned_pgid=owned.leader)
             while True:
+                operation = 'OwnedRun.discover'
                 owned.discover()
+                operation = 'time.monotonic'
                 now = time.monotonic()
+                operation = 'OwnedRun.raw_exit'
                 raw = owned.raw_exit()
                 if last_sample is None or now - last_sample >= envelope.sample_seconds or raw is not None and not final_sampled:
                     try:
+                        operation = 'directory_size'
                         measured = directory_size(root)
                         peak = max(peak, measured)
                         samples += 1
@@ -713,13 +783,16 @@ def run_attempt(*, mode, envelope, root_parent, lock_path, proxy_prefix, exporte
                             reason = 'observer-error'
                     last_sample = now
                     final_sampled = raw is not None
+                operation = 'supervision'
                 if requested and reason is None:
                     reason = 'signal-' + signal.Signals(requested[0]).name
                 if reason is None and now - started_at >= envelope.wall_seconds:
                     reason = 'wall-expiry'
+                operation = 'OwnedRun.remaining'
                 remaining = owned.remaining()
                 if raw is not None and remaining and reason is None:
                     reason = 'descendants-after-exit'
+                operation = 'OwnedRun.ownership_failed'
                 if reason is None and owned.ownership_failed():
                     reason = 'ownership-unverified'
                 if reason is not None:
@@ -727,16 +800,27 @@ def run_attempt(*, mode, envelope, root_parent, lock_path, proxy_prefix, exporte
                     if stop_at is None:
                         stop_at = (started_at + envelope.wall_seconds if reason == 'wall-expiry' else now) + envelope.kill_seconds
                     number = signal.SIGKILL if now >= stop_at else signal.SIGTERM
+                    operation = 'OwnedRun.signal_owned'
                     owned.signal_owned(number, include_group=reason != 'wall-expiry' or raw is not None or now >= stop_at)
+                operation = 'OwnedRun.drained'
                 if raw is not None and owned.drained():
+                    operation = 'OwnedRun.finish'
                     result['raw_timeout_returncode'] = owned.finish()
+                    operation = 'OwnedRun.evidence'
                     ownership = owned.evidence()
                     owned = None
                     break
+                operation = 'time.sleep'
                 time.sleep(0.02)
         except (OSError, ValueError, RuntimeError) as error:
             reason = reason or 'supervisor-error'
-            result['supervisor_error'] = {'type': type(error).__name__, 'errno': getattr(error, 'errno', None)}
+            result['supervisor_error'] = {
+                'operation': operation, 'type': type(error).__name__, 'errno': getattr(error, 'errno', None),
+                'site': guard_exception_site(error),
+            }
+            identity_refusal = guard_identity_refusal(error, owned)
+            if identity_refusal is not None:
+                result['supervisor_error']['identity_refusal'] = identity_refusal
         finally:
             if owned is not None:
                 reason = reason or 'supervisor-error'
@@ -797,6 +881,33 @@ def run_attempt(*, mode, envelope, root_parent, lock_path, proxy_prefix, exporte
         for number, handler in prior_handlers.items():
             signal.signal(number, handler)
         return code, result
+
+
+_GUARD_SITE_CODES = (
+    (directory_size.__code__, 'directory_size'),
+    (read_process_stat.__code__, 'read_process_stat'),
+    (process_stat.__code__, 'process_stat'),
+    (process_tgid.__code__, 'process_tgid'),
+    (children_of.__code__, 'children_of'),
+    (OwnedRun.__init__.__code__, 'OwnedRun.__init__'),
+    (OwnedRun.note_error.__code__, 'OwnedRun.note_error'),
+    (OwnedRun.ended_basis.__code__, 'OwnedRun.ended_basis'),
+    (OwnedRun.note_ended.__code__, 'OwnedRun.note_ended'),
+    (OwnedRun.note_pending.__code__, 'OwnedRun.note_pending'),
+    (OwnedRun.thread_owner.__code__, 'OwnedRun.thread_owner'),
+    (OwnedRun.track.__code__, 'OwnedRun.track'),
+    (OwnedRun.current.__code__, 'OwnedRun.current'),
+    (OwnedRun.reap_adopted.__code__, 'OwnedRun.reap_adopted'),
+    (OwnedRun.discover.__code__, 'OwnedRun.discover'),
+    (OwnedRun.remaining.__code__, 'OwnedRun.remaining'),
+    (OwnedRun.drained.__code__, 'OwnedRun.drained'),
+    (OwnedRun.ownership_failed.__code__, 'OwnedRun.ownership_failed'),
+    (OwnedRun.raw_exit.__code__, 'OwnedRun.raw_exit'),
+    (OwnedRun.signal_owned.__code__, 'OwnedRun.signal_owned'),
+    (OwnedRun.evidence.__code__, 'OwnedRun.evidence'),
+    (OwnedRun.finish.__code__, 'OwnedRun.finish'),
+    (run_attempt.__code__, 'run_attempt'),
+)
 
 
 def main():
