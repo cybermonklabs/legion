@@ -68,7 +68,9 @@ export function githubRepository(
             entry.type === "blob" &&
             (entry.path === programFile || entry.path.endsWith(`/${programFile}`))
         )
-        .map((entry) => entry.path.slice(0, Math.max(0, entry.path.length - programFile.length - 1)))
+        .map((entry) =>
+          entry.path.slice(0, Math.max(0, entry.path.length - programFile.length - 1))
+        )
         .filter((folder) => folder !== "");
     },
     async changedPaths(repository, commit, signal) {
