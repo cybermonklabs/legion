@@ -69,6 +69,12 @@
     "report": {
       "$ref": "#/components/schemas/Receipt"
     },
+    "review_checks": {
+      "items": {
+        "$ref": "#/components/schemas/ReviewCheckReadiness"
+      },
+      "type": "array"
+    },
     "role_type": {
       "type": "string"
     },

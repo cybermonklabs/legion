@@ -34,13 +34,17 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		cases = "readers"
 	}
 	available := map[string]func(*testing.T){
-		"readers":             composedReaders,
-		"child-wait-defaults": func(t *testing.T) { composedChildWaitDefaults(t, true) },
-		"needs":               composedNeeds,
-		"unplanned-takeover":  composedUnplannedTakeover,
-		"handover":            composedHandover,
-		"subset":              composedSubset,
-		"obsolete-holds":      composedObsoleteHolds,
+		"readers":                       composedReaders,
+		"child-wait-defaults":           func(t *testing.T) { composedChildWaitDefaults(t, true) },
+		"needs":                         composedNeeds,
+		"unplanned-takeover":            composedUnplannedTakeover,
+		"handover":                      composedHandover,
+		"subset":                        composedSubset,
+		"review-pass-first":             composedReviewPassFirst,
+		"review-pass-merge-only":        composedReviewPassMergeOnly,
+		"review-pass-ci-ok":             composedReviewPassCIOK,
+		"review-pass-ci-ok-after-merge": composedReviewPassCIOKAfterMerge,
+		"obsolete-holds":                composedObsoleteHolds,
 	}
 	seen := map[string]bool{}
 	for _, name := range strings.Split(cases, ",") {

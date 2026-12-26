@@ -331,6 +331,8 @@ func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 			select issue_key, null from check_state_serials where (`+checkStateIssueBasisOwed+`) and not issue_key = any($2)
 			union all
 			select issue_key, null from check_state_serials where parent_verification_owed is not null and not issue_key = any($2)
+			union all
+			select issue_key, null from workflow_review_checks_owed where not issue_key = any($2)
 		) owed
 		group by issue_key order by min(first) nulls last, issue_key limit $1`, c.schedule.batch, c.refused.list())
 	if err != nil {
@@ -479,7 +481,8 @@ func holdsCheckStatesToPublish(ctx context.Context, q queryer, issue string) (bo
 			or exists (select 1 from check_state_sets where issue_key = $1 and event_seq = 0)
 			or exists (select 1 from check_state_sets where issue_key = $1 and verification_serial is null)
 			or exists (select 1 from check_state_serials where issue_key = $1 and
-				((`+checkStateIssueBasisOwed+`) or parent_verification_owed is not null))`, issue).Scan(&held); err != nil {
+				((`+checkStateIssueBasisOwed+`) or parent_verification_owed is not null))
+			or exists (select 1 from workflow_review_checks_owed where issue_key = $1)`, issue).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether %s has check states to publish: %w", issue, err)
 	}
 	return held, nil
@@ -1135,7 +1138,24 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return nil, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
 		}
 	}
-	if taskWorkflow && (len(taskHeads) > 0 || restamp) {
+	// Stamp only the generation visible before reading normalized CI. A later commit
+	// leaves a different generation owing even if another build consumes its ordinary mark.
+	reviewReads, err := tx.Exec(ctx, `
+		update workflow_run_reports r set review_check_generation = owed.generation
+		from workflow_review_checks_owed owed where owed.issue_key = $1 and r.id = owed.receipt`, issue)
+	if err != nil {
+		return nil, fmt.Errorf("advance the review check evidence generation of %s: %w", issue, err)
+	}
+	waitingReview := reviewReads.RowsAffected() != 0
+	if taskWorkflow && !waitingReview && len(marks) != 0 && len(taskHeads) == 0 && !restamp {
+		if err := tx.QueryRow(ctx, `select exists (
+			select 1 from workflow_run_reports
+			where issue_key = $1 and task_decision = 'waiting' and verdict = 'pass' and state in ('accepted', 'applied')
+		)`, issue).Scan(&waitingReview); err != nil {
+			return nil, fmt.Errorf("read reviews waiting on the checks of %s: %w", issue, err)
+		}
+	}
+	if taskWorkflow && (len(taskHeads) > 0 || restamp || waitingReview) {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 		if err != nil {
 			return nil, err
@@ -1146,6 +1166,15 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			})
 			if err != nil {
 				return nil, err
+			}
+			reviews, err := workflow.SettleReviewChecks(ctx, tx)
+			if err != nil {
+				return nil, err
+			}
+			for _, task := range reviews {
+				if !slices.Contains(changed, task) {
+					changed = append(changed, task)
+				}
 			}
 			if len(changed) != 0 && hasJoinedMerge(workflow) {
 				if _, err := tx.Exec(ctx, `select check_states_owe($1)`, issue); err != nil {

@@ -100,6 +100,9 @@ func (s *server) readIssueWorkflowFor(ctx context.Context, key string, caller *m
 			return err
 		}
 		if caller != nil {
+			if err := workflow.ProjectReviewChecks(ctx, tx); err != nil {
+				return err
+			}
 			answer.Approval, err = readWorkflowApproval(ctx, tx, key)
 			if err != nil {
 				return err
@@ -1080,6 +1083,15 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical, true)
 	if err != nil {
 		return nil, err
+	}
+	if !historical && decision == "pass" && facts.Verdict == "pass" && a.Definition.ReviewsWork() {
+		pending, err := workflow.ReviewChecksPending(ctx, write.tx, a, launch.Placement, facts.Commit)
+		if err != nil {
+			return nil, err
+		}
+		if pending {
+			decision = "waiting"
+		}
 	}
 	return &taskReportWrite{workflow: workflow, attempt: a, decision: decision, serial: serial, failed: failed, historical: historical}, nil
 }

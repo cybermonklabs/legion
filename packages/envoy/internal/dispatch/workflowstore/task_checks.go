@@ -7,9 +7,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestedHead uses the reported commit or the confirmed launch revision when the report omits it.
@@ -217,6 +221,167 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		}
 	}
 	return changed, TaskReadinessChanged(ctx, tx, w.Plan, changed)
+}
+
+func (task PlanTask) ReviewsWork() bool {
+	return task.Role != "acceptance" && !task.Testing() &&
+		(task.Role == "reviewer" || task.Type == "review" || task.Type == "reviewing")
+}
+
+func (w *TaskWorkflow) reviewPulls(a *TaskAttempt, placement *report.Placement, head string) []*TaskPull {
+	if placement.PullRequest > 0 {
+		if pull := w.Pull(placement.Repository, placement.PullRequest); pull != nil {
+			return []*TaskPull{pull}
+		}
+		return nil
+	}
+	var pulls []*TaskPull
+	for _, edge := range a.Inputs {
+		input := w.Attempt(edge.Attempt)
+		if !edge.Attests || input == nil || !input.Definition.ProducesWork() || input.Report == nil ||
+			input.Report.Commit != head {
+			continue
+		}
+		pull := w.ReportedPull(input)
+		if pull != nil && strings.EqualFold(pull.Repository, placement.Repository) && !slices.Contains(pulls, pull) {
+			pulls = append(pulls, pull)
+		}
+	}
+	return pulls
+}
+
+type ReviewCheckReadiness struct {
+	Repository string   `json:"repository"`
+	Number     int      `json:"number"`
+	Head       string   `json:"head"`
+	Reason     string   `json:"reason"`
+	Checks     []string `json:"checks,omitempty"`
+}
+
+func reviewChecksHold(reads []ReviewCheckReadiness) bool {
+	return slices.ContainsFunc(reads, func(read ReviewCheckReadiness) bool {
+		return read.Reason == "checks_pending" || read.Reason == "checks_unread" || read.Reason == "pull_not_current"
+	})
+}
+
+func (w *TaskWorkflow) ReviewChecksPending(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement, head string) (bool, error) {
+	reads, err := w.readReviewChecks(ctx, q, a, placement, head)
+	return reviewChecksHold(reads), err
+}
+
+func (w *TaskWorkflow) ProjectReviewChecks(ctx context.Context, q store.Queryer) error {
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		launch := a.LatestLaunch()
+		if !a.Current || !a.Definition.ReviewsWork() || a.Report == nil || a.Report.Verdict != "pass" ||
+			launch == nil || launch.Retired || launch.Placement == nil ||
+			!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) {
+			continue
+		}
+		read, err := w.readReviewChecks(ctx, q, a, launch.Placement, a.Report.Commit)
+		if err != nil {
+			return err
+		}
+		a.ReviewChecks = read
+	}
+	return nil
+}
+
+func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a *TaskAttempt, placement *report.Placement, head string) ([]ReviewCheckReadiness, error) {
+	if head == "" || head != placement.Revision || !a.Definition.ReviewsWork() {
+		return nil, nil
+	}
+	pulls := w.reviewPulls(a, placement, head)
+	if len(pulls) == 0 && (a.storedDecision == "waiting" || placement.PullRequest > 0) {
+		return []ReviewCheckReadiness{{Repository: placement.Repository, Number: placement.PullRequest, Head: head, Reason: "pull_not_current"}}, nil
+	}
+	var reads []ReviewCheckReadiness
+	for _, pull := range pulls {
+		read := ReviewCheckReadiness{Repository: pull.Repository, Number: pull.Number, Head: head}
+		switch {
+		case pull.Head != head || pull.State == "closed":
+			read.Reason = "pull_not_current"
+		case pull.State == "open" || pull.State == "merged":
+			held, err := cievents.Read(ctx, q, pull.Repository, head)
+			if err != nil {
+				return nil, err
+			}
+			if !held.Known && a.storedDecision != "waiting" {
+				continue
+			}
+			read.Reason, read.Checks = reviewCheckReason(held)
+		default:
+			continue
+		}
+		reads = append(reads, read)
+	}
+	return reads, nil
+}
+
+func reviewCheckReason(held cievents.Head) (string, []string) {
+	if !held.Known {
+		return "checks_unread", nil
+	}
+	type checkSource struct {
+		name string
+		app  int64
+	}
+	newest := make(map[checkSource]cievidence.CheckRun)
+	for _, run := range held.Runs {
+		source := checkSource{run.Name, run.AppID}
+		if run.ID > newest[source].ID {
+			newest[source] = run
+		}
+	}
+	var pending, mergeChecks []string
+	for _, run := range newest {
+		if run.Status == cievidence.RunCompleted && !run.Unresolved && !run.Held {
+			continue
+		}
+		if checknames.DispatchWritten(run.Name) {
+			mergeChecks = append(mergeChecks, run.Name)
+			continue
+		}
+		pending = append(pending, run.Name)
+	}
+	if len(pending) > 0 {
+		slices.Sort(pending)
+		return "checks_pending", slices.Compact(pending)
+	}
+	if len(mergeChecks) > 0 {
+		slices.Sort(mergeChecks)
+		return "merge_checks_pending", slices.Compact(mergeChecks)
+	}
+	return "checks_complete", nil
+}
+
+func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	var changed []string
+	if !w.Open {
+		return changed, nil
+	}
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		launch := a.LatestLaunch()
+		if !a.Current || !a.Definition.ReviewsWork() || a.storedDecision != "waiting" || a.Report == nil ||
+			a.Report.Verdict != "pass" || launch == nil || launch.Retired || launch.Placement == nil ||
+			a.Report.Commit != launch.Placement.Revision ||
+			!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) || !w.InputsCurrent(a) {
+			continue
+		}
+		pending, err := w.ReviewChecksPending(ctx, tx, a, launch.Placement, a.Report.Commit)
+		if err != nil {
+			return nil, err
+		}
+		if pending {
+			continue
+		}
+		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, "pass", 0, nil); err != nil {
+			return nil, err
+		}
+		changed = unionTaskIDs(changed, []string{a.Task})
+	}
+	return changed, nil
 }
 
 func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *TaskAttempt) error {
