@@ -146,7 +146,7 @@ func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsA
 	}
 	out.WriteString("The daemon put the claim back to the row in the store, and it asks the agent for its state. ")
 	if tellsArchitect {
-		out.WriteString("Architect: if the role stays stuck for more than one probe interval (probe_interval_seconds), send the claim and this notice to the controller with the legion tool's escalate. ")
+		out.WriteString("Architect: send the project's controller a message with the claim and this notice. ")
 	}
 	fmt.Fprintf(&out, "Operator: treat this as a defect of the daemon. In the daemon's log, find the lines %s and %s for this claim. "+
 		"File the defect with the claim, the SQLSTATE and the constraint.", strconv.Quote(supervise.RefusedWriteLine), strconv.Quote(supervise.RereadLine))

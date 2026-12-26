@@ -498,3 +498,32 @@ func TestKeptWorkComesBeforeAShimRefusal(t *testing.T) {
 		})
 	}
 }
+
+func TestANoReaderArchitectMessagesTheControllerToStartARole(t *testing.T) {
+	t.Parallel()
+	const issue, pod = "LEGION-1", "pod-uid-1"
+	for _, shows := range []noReaderCase{noReaderKeptWork, noReaderUnasked} {
+		architect := noReaderArchitectSteps(issue, pod, shows)
+		if !strings.Contains(architect, "send the project's controller a message to start one with its fresh_session.") ||
+			!strings.Contains(architect, "Name issue "+issue+" and pod "+pod+" in the message.") ||
+			strings.Contains(architect, "Dispatch ask") || strings.Contains(architect, "escalate") {
+			t.Errorf("case %d: the architect's steps do not ask the controller to start a role:\n%s", shows, architect)
+		}
+		if controller := noReaderControllerSteps(issue, pod, shows); !strings.Contains(controller, "fresh_session") {
+			t.Errorf("case %d: the controller's steps do not start a role with fresh_session:\n%s", shows, controller)
+		}
+	}
+}
+
+func TestKeptWorkspaceNoticesTellTheArchitectToMessageTheController(t *testing.T) {
+	t.Parallel()
+	const issue, pod = "LEGION-208", "pod-a"
+	for _, tc := range []struct{ name, notice string }{
+		{"left pod", keptMessage(issue, pod, nil, runtime.WorkspaceWork{}, nil)},
+		{"update round", roundKeptMessage(issue, pod, podUpdateDrift, nil, runtime.WorkspaceWork{}, nil)},
+	} {
+		if !strings.Contains(tc.notice, "send the project's controller a message to start one in this pod") || strings.Contains(tc.notice, "`escalate`") {
+			t.Errorf("%s: the notice does not tell the architect to message the controller instead of using the removed route: %q", tc.name, tc.notice)
+		}
+	}
+}

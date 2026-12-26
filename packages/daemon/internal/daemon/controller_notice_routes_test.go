@@ -61,8 +61,6 @@ func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.
 		{"controller-wake.json", "LEGION", record.ControllerNotice{Kind: record.TickNotice}, "wake"},
 		{"controller-escalation.json", "LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing,
 			Reason: string(record.HoldEscalated), Escalation: "the plan needs a person's decision on the storage choice"}, "escalation"},
-		{"controller-architect-escalation.json", "LEGION-3", record.ControllerNotice{Kind: record.ArchitectEscalationNotice,
-			Role: claim.RoleArchitect, Reason: "stop the implementer of LEGION-4: it rewrites the schema the spec keeps"}, "escalation"},
 	} {
 		t.Run(tc.golden, func(t *testing.T) {
 			t.Parallel()
@@ -105,7 +103,6 @@ var alertKinds = []record.ControllerNotice{
 	{Kind: record.ClaimWriteRefusedNotice, Role: claim.RoleImplementer, Reason: "the store refused the write of the implementer's claim"},
 	{Kind: "session-store-fault", Role: claim.RoleImplementer, Phase: phase.Implementing, Reason: "the session store could not be asked"},
 	{Kind: "worker-stalled", Role: claim.RoleArchitect, Reason: "silent 3,600 s past its bound; the stop was not confirmed"},
-	{Kind: record.StallStoppedNotice, Role: claim.RoleArchitect, Reason: "the architect of LEGION-208 has a `bash` call that its stall watch cannot recover from on its own"},
 	{Kind: record.CoreObligationAlertNotice, Reason: "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open at its alert point; no agent carries it",
 		Obligation: &record.ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
 }
@@ -221,8 +218,6 @@ func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 			Reason: "the architect took nothing: LEGION-4 holds an untaken task"}, record.ClassWake},
 		{"LEGION-2", record.ControllerNotice{Kind: "held", Phase: phase.Implementing, Reason: string(record.HoldEscalated),
 			Escalation: "the plan needs a person's decision on the storage choice"}, record.ClassEscalation},
-		{"LEGION-3", record.ControllerNotice{Kind: record.ArchitectEscalationNotice, Role: claim.RoleArchitect,
-			Reason: "stop the implementer of LEGION-4: it rewrites the schema the spec keeps"}, record.ClassEscalation},
 	} {
 		for _, withTopic := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, alert topic %t", tc.notice.Kind, withTopic), func(t *testing.T) {

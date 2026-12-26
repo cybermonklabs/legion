@@ -966,11 +966,10 @@ The daemon [sends it to the alert topic](/legion/legion/running-legion/#alerts).
 The controller never hears it.
 A refusal of the controller's own claim is told to nobody. Its log lines are the whole record.
 A second refusal of the same claim at the same generation with the same SQLSTATE and constraint
-tells nobody, even after a restart. The architect acts only when the role stays stuck for more
-than one probe interval (`probe_interval_seconds`).
-The architect sends the claim and notice to the controller with the `legion` tool's `escalate`, as the notice says.
-The operator files the daemon defect, including the claim, its two log lines, SQLSTATE and constraint.
-The notice tells the operator where to find those lines.
+tells nobody, even after a restart. The architect sends the project's controller a message with
+the claim and the notice.
+When reporting the daemon defect, include the claim, its two log lines, the SQLSTATE code and the constraint name.
+The notice says where to find the log lines.
 
 **When the memory guard of the controller's own pod ends one of the controller's programs**, the
 controller is told of that kill, as `memory-guard-kill on <PROJECT>`, under the project key as a
@@ -992,10 +991,10 @@ of a step, with no time window: once `launch_failure_limit` of them have fallen 
 however far apart, whatever ended them and whether or not the agent reached ready in between, it
 starts that worker no more and tells the architect once, with a `worker-restarts-stopped` notice. So
 a worker that never reaches ready, whose failures the hold below spaces about an hour apart, is
-stopped as surely as one that fails every minute. A new run of the step counts from none. That
-notice names the claim and the run, and the way on: the architect finds what ends the sessions,
-then escalates (the legion tool's `escalate`) so the controller retries the claim (`legion claims
-retry`). A retry starts the worker once more, but the failures already counted still count.
+stopped as surely as one that fails every minute. A new run of the step counts from none.
+The notice names the claim and the run. Fix the cause, then send the project's controller a
+message to retry the claim, as `legion claims retry --claim <token>` does for an operator. A retry
+starts the worker once more but does not reset the failure count.
 Separately, a claim whose launches failed
 `launch_failure_limit` times within the hour is not launched again until the oldest of those
 failures is an hour old (the line `supervise: this claim's launches failed launch_failure_limit
@@ -1114,8 +1113,8 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, archit
 
 A failed worker does not change its issue's phase. The claim's `state` is `failed` with its
 `failure` beside it until the workflow starts it again. If the same step run reaches its restart
-limit, the architect receives `worker-restarts-stopped` and can use `escalate` to ask the
-controller for a retry after the cause is fixed.
+limit, the architect receives `worker-restarts-stopped`. Fix the cause, then send the project's
+controller a message to retry the claim, as `legion claims retry --claim <token>` does for an operator.
 A root's architect that failed (`architect.state` is `failed` on the root) is started again by
 the daemon while it runs the root's tree: the daemon queues a start of it and retries that start on its
 backoff. Its `worker-died`, with the failure, goes to the architect's own role and not to the
@@ -1586,6 +1585,7 @@ An architect whose plugin was built before the daemon API contract entry that ad
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
 Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.
 A root architect that fails at its acceptance starts again in the same way. Its `worker-died` notice goes to the architect's own role, not to the controller.
+If the restart fails and the architect remains stalled, the daemon does not open a Dispatch ask or move the issue to `backlog`.
 
 ## Which role made a commit
 

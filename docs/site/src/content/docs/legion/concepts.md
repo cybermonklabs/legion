@@ -87,11 +87,9 @@ without a controller until someone runs the command again.
 Under `controller: daemon` the daemon launches it and relaunches it when it dies, as a pod in the
 cluster or a pane under tmux.
 A person reaches it through Dispatch.
-The daemon wakes it when something needs a judgment no tree owns:
-
-- a `triage` issue labelled `legion` by an agent session, to admit, park or leave to you (a
-  person's label is queued by the daemon: the issue moves to `todo` without the controller);
-- a tree its own architect escalated, or one whose architect ran out of launches.
+The daemon wakes it about a `triage` issue an agent labelled `legion`, so it can admit the issue, park it or leave it to a person.
+A person's label moves the issue to `todo` without the controller.
+The controller also receives [late check failures and unread merge outcomes](#what-changes-a-check-and-who-else-closes-an-issue).
 
 The daemon also wakes it when an admission slot frees and on a timer, every
 `controller_wake_interval_seconds` (an hour by default), and on its first turn of each UTC day the
@@ -145,8 +143,9 @@ Give the link with `--blocked-by <sibling>` on the `dispatch issue` that files t
 starts an architect on that child; no agent starts one. That architect owns the child to its close
 as the root's architect owns the root: it files the child's own children under the child, releases
 them, decides when a phase of the child gets stuck, and accepts the child. It registers no design
-gate and asks you nothing. The architect above it reviews each version of the child's spec, and a
-question only you can answer goes up to the root's architect, which asks it on the root. Until the
+gate: the architect above it reviews each version of the child's spec, and a change to what the
+child delivers goes up into the root's spec, which you approve on the root. For any other decision
+only you can make, the child's architect asks you itself, in a Dispatch ask on the child. Until the
 child's first phase starts, the architect above it keeps the child.
 
 A ready child can start after an ancestor signs off, without waiting for the ancestor to merge.
@@ -1226,8 +1225,8 @@ its default branch lacks, and no pull request of it is open. Every other held ro
 its workflow or a person.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
-A `fail` recorded later on an issue that Legion closed by its checks sends the controller one
-notice, `closed-check-failed`.
+If an agreed check records a `fail` after Legion closed the issue on its checks, the daemon sends the controller one `closed-check-failed` notice.
+The issue stays closed, and the daemon does not open an ask.
 
 **New work on a merged issue.**
 A request for new work on a closed issue whose work merged starts one next change of it, never a
@@ -1254,6 +1253,7 @@ that the work is done.
 Where the record shows no merge, Legion first looks for one: in the issue's links, in its checks'
 results in Dispatch, and on GitHub.
 Where it finds none, it starts nothing and tells the controller (`merge-unread`).
+The first controller tick of each later UTC day repeats the notice while the request still waits.
 A person then ends the wait in one of two ways.
 They link the merged pull request to the issue (`dispatch issue-update --external-links`).
 A link counts only in the issue's own repository, or in the one Dispatch resolves it to.
@@ -1470,17 +1470,23 @@ and the agent is kept. The count and the notice's mark stay with the task, so a 
 drops the count nor tells twice, and a notice whose write failed is told at a later sweep. When a
 phase worker runs out of a budget, its claim fails without holding its task.
 The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
-the same run. At the limit, the architect receives `worker-restarts-stopped` and can escalate to
-the controller for a retry.
+the same run.
+At the limit, the architect receives `worker-restarts-stopped`.
+Once the cause is fixed, the architect sends the project's controller a message to retry the claim.
 When a root's architect runs out while the daemon runs its tree, the daemon queues a start of it as
 it records the failure, and the outbox retries that start on its backoff until a launch takes.
 The architect's next session receives the `worker-died`, with the failure; the controller is told
 nothing.
+A root architect's watchdog records a stopped recovery in its transcript and log without sending an alert.
 A child's architect that runs out holds nothing.
 The architect above it is told and takes
 the child's notices. The daemon starts the child's architect again, with fresh budgets, at the
 child's next phase start.
 [Troubleshooting](/legion/legion/troubleshooting/) shows how to see each of these.
+
+An architect that needs a decision from the architect of its parent issue sends that architect a message.
+For a decision only a person can make, the architect opens a Dispatch ask on its own issue itself, a child's architect too.
+The daemon routes neither.
 
 **A claim whose launches keep failing waits out the hour.** The daemon also keeps the moment of
 each launch failure it counts. A claim with `launch_failure_limit` failed launches within the last

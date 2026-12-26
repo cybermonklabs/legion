@@ -876,6 +876,15 @@ func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error
 }
 
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
+	if row.Kind == record.OutboxKindControllerNotice {
+		if stored := record.StoredNoticeOf(row); record.RetiredControllerNoticeKind(stored.Kind) {
+			if record.RetiredNoticeHasNoOtherReader(stored.Kind) {
+				r.log.Warn(retiredNoticeDropped, "row", row.ID, "issue", row.Issue, "kind", stored.Kind,
+					"role", stored.Role, "reason", stored.Reason)
+			}
+			return nil
+		}
+	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
@@ -2438,6 +2447,8 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, t
 	}
 	return err == nil, err
 }
+
+const retiredNoticeDropped = "outbox dropped a controller notice of a kind this release retired; the words are here because the row is not kept"
 
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
 	class, _ := record.ControllerNoticeClass(payload.Kind)

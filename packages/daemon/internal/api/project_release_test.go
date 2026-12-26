@@ -331,8 +331,6 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/controller/secret":                        hands,
 		"POST /legion/v1/controller/github-credential":             hands,
 		"POST /legion/v1/controller/notice":                        reads,
-		"POST /legion/v1/escalations":                              rolesOwn,
-		"POST /legion/v1/stall/stopped":                            rolesOwn,
 		"POST /legion/v1/handoff/complete":                         rolesOwn,
 		"POST /legion/v1/issues/status":                            rolesOwn,
 		"POST /legion/v1/agents/stop":                              stops,

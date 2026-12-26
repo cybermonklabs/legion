@@ -87,7 +87,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "stop_task",
     "release_children",
     "request_backward_move",
-    "escalate",
     "sign_off",
     "report_defect",
     "submit_review",
@@ -132,7 +131,6 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_plan: ["issue", "artifactId", "version"],
   stop_task: ["issue", "task"],
   release_children: ["issues"],
-  escalate: ["reason"],
   sign_off: ["issue", "task"],
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
@@ -508,7 +506,7 @@ function toolSchema(pi: PiApi): unknown {
     reason: z
       .string()
       .describe(
-        "close_root's and request_backward_move's why, escalate's evidence, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, confirm_pod_release's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
+        "close_root's and request_backward_move's why, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, confirm_pod_release's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
       )
       .optional(),
     summary: phaseOp.summary,
@@ -819,12 +817,10 @@ export function createLegionTool(deps: {
         "open request, and refuses any other with a code that names what Dispatch shows; the tool refuses one while your " +
         "document holds an open ask block, as dispatch request-approval does. " +
         "When a worker fails, the daemon does not put its task on hold: the task stays at the step it stood at. If the daemon's " +
-        "notice says the worker reached its restart limit, fix the cause, then retry the worker with legion claims retry. " +
-        "escalate (reason) asks the controller of your project for what only the controller does: an action on an agent, " +
-        "or a move of a tree to the backlog. reason names the agent or the tree, the action and the evidence. The daemon " +
-        "queues it for the controller as an architect-escalation notice on your own issue, which the controller is sent " +
-        "as the daemon's other notices are, and changes nothing itself. A call the tool sends again after a daemon " +
-        "restart queues one notice. " +
+        "notice says the worker reached its restart limit, fix the cause, then send the project's controller a message to retry the worker. " +
+        "When the architect of your parent issue must decide for your issue, send that architect a message: say what you need " +
+        "decided and what you will do with each answer. For a decision only a person can make, open a Dispatch ask on your own issue yourself, also as a child's architect. " +
+        "For an action on an agent or a move of a tree to the backlog, send the controller a message with the evidence. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
         "Its `steps` lists the roles in execution order: built-in step roles, roles its `plan_role` blocks define, or roles a file " +
@@ -1419,21 +1415,6 @@ export function createLegionTool(deps: {
             }
             const grantId = await mintClaimGrant(client, active);
             return jsonSuccess(await client.waveRelease({ grantId, issues }));
-          }
-          case "escalate": {
-            const reason = requiredString(parameters, operation, "reason");
-            const requestId = crypto.randomUUID();
-            await retryWhileDaemonRestarts(
-              "escalate",
-              async () =>
-                client.escalate({
-                  grantId: await mintClaimGrant(client, active),
-                  requestId,
-                  reason,
-                }),
-              restart
-            );
-            return jsonSuccess({});
           }
           case "sign_off": {
             const issue = requiredString(parameters, operation, "issue");

@@ -311,6 +311,7 @@ go_test(
         "release_stopped_start_test.go",
         "released_held_test.go",
         "rename_test.go",
+        "retired_notice_kinds_test.go",
         "retry_outbox_nul_test.go",
         "review_assignments_test.go",
         "review_heads_test.go",

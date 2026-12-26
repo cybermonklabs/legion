@@ -1,6 +1,4 @@
-import type { LegionStallStoppedRequest } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
-import type { z } from "zod";
 import type {
   ToolCallEvent,
   ToolExecutionEndEvent,
@@ -92,12 +90,15 @@ export interface StallWatchdogTeller {
   readonly tellStopped: (call: StallCall, stop: StallStop) => Promise<void> | void;
 }
 
-export type StallStopKind = z.output<typeof LegionStallStoppedRequest>["stop"];
+export type StallStopKind =
+  | "evidence-unwritten"
+  | "exit-count-unreadable"
+  | "exit-count-unwritable"
+  | "exit-cap";
 
 export interface StallStop {
   readonly kind: StallStopKind;
   readonly reason: string;
-  readonly exits?: number;
 }
 
 export interface StallWatchdogAborter {
@@ -386,7 +387,6 @@ export function createStallWatchdog(deps: StallWatchdogDeps): StallWatchdog {
     if (made >= STALL_EXIT_CAP) {
       return stopShort({
         kind: "exit-cap",
-        exits: made,
         reason:
           `this worker has already ended itself ${made} times for a stuck call, which is its cap ` +
           `of ${STALL_EXIT_CAP}; the process was not ended`,

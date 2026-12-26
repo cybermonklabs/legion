@@ -26,7 +26,6 @@ import {
   LEGION_PLUGIN_LOADED_KEY,
   readEnvoyPluginInterface,
 } from "@legion/pi-shared/interface";
-import { mintClaimGrant } from "@legion/pi-shared/legion-phase-ops";
 import {
   createPhaseReminder,
   type EnvoyPublish,
@@ -428,11 +427,6 @@ export default function legionExtension(pi: PiApi): void {
         project: process.env.LEGION_PROJECT,
         readOwed: (input, signal) => roleDaemon().owed(input, { signal }),
         publisher,
-        reportStopped: async (claim, report) => {
-          const daemon = roleDaemon();
-          const grantId = await mintClaimGrant(daemon, claim);
-          await daemon.stallStopped({ grantId, ...report });
-        },
         appendEntry: (customType, data) => pi.appendEntry(customType, data),
         log: logger,
       }),

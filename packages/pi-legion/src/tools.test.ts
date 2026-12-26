@@ -588,12 +588,11 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   });
 });
 
-test("architect legion refuses retry_or_escalate without contacting the daemon", async () => {
-  const accepted = { status: 200, body: {} };
+test("architect legion refuses escalate and retry_or_escalate without contacting the daemon", async () => {
   const { posted, daemon } = goldenDaemon({
     "/legion/v1/grants": "grant.json",
-    "/legion/v1/escalations": accepted,
-    "/legion/v1/phase/retry": accepted,
+    "/legion/v1/escalations": { status: 202, body: {} },
+    "/legion/v1/phase/retry": { status: 200, body: {} },
   });
   const tool = createLegionTool({
     pi,
@@ -607,31 +606,14 @@ test("architect legion refuses retry_or_escalate without contacting the daemon",
   });
   const ctx = context();
 
-  const reason = "The worker reached its restart limit.";
-  await expect(
-    tool.execute("", { op: "escalate", reason }, undefined, undefined, ctx)
-  ).resolves.toMatchObject({ details: {} });
-  expect(posted).toEqual([
-    [
-      "/legion/v1/grants",
-      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
-    ],
-    [
-      "/legion/v1/escalations",
-      { grantId: "grant-for-one-command", requestId: expect.any(String), reason },
-    ],
-  ]);
-
-  const before = posted.length;
-  const retired = await tool.execute(
-    "",
+  for (const parameters of [
+    { op: "escalate", reason: "The worker reached its restart limit." },
     { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" },
-    undefined,
-    undefined,
-    ctx
-  );
-  expect(posted.slice(before).map(([route]) => route)).toEqual([]);
-  expect(retired.isError).toBe(true);
+  ]) {
+    const retired = await tool.execute("", parameters, undefined, undefined, ctx);
+    expect(retired.isError).toBe(true);
+  }
+  expect(posted).toEqual([]);
 });
 
 // If this test fails because it is brittle, delete it.
@@ -3528,7 +3510,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "stop_task",
       "release_children",
       "request_backward_move",
-      "escalate",
       "sign_off",
       "report_defect",
       "submit_review",

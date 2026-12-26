@@ -388,18 +388,16 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 		steps = []string{
 			"Ask no person whether the pod may go.",
 			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
-			"If no such role runs, ask the project's controller to start one with its fresh_session.",
-			"Ask it with the `legion` tool's `escalate`.",
-			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
+			"If no such role runs, send the project's controller a message to start one with its fresh_session.",
+			fmt.Sprintf("Name issue %s and pod %s in the message.", issue, pod),
 			"Ask a person only after a later read finds that work gone.",
 			noReaderCarryWork,
 		}
 	case noReaderUnasked:
 		steps = []string{
 			"Ask no person whether the pod may go.",
-			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, ask the project's controller to start one with its fresh_session.", issue),
-			"Ask it with the `legion` tool's `escalate`.",
-			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
+			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, send the project's controller a message to start one with its fresh_session.", issue),
+			fmt.Sprintf("Name issue %s and pod %s in the message.", issue, pod),
 			"The shim of that role then reads the workspace.",
 		}
 	default:
@@ -408,8 +406,8 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 		steps = append(steps,
 			"If an architect is above you in the tree, open no ask.",
 			"Send the question to that architect.",
-			"On `Done`, tell the controller with the `legion` tool's `escalate`.",
-			"Make `Pod release answered` the reason's first line.",
+			"On `Done`, send the controller a message.",
+			"Make `Pod release answered` the message's first line.",
 			fmt.Sprintf("Name issue %s, pod %s and the reference of the ask on its next lines.", issue, pod),
 			"On `Can't`, tell nobody.")
 	}
@@ -449,8 +447,8 @@ func noReaderControllerSteps(issue, pod string, shows noReaderCase) string {
 			"If its architectNotice.outcome starts with `not delivered`, ask the person yourself, in one dispatch ask on the root issue of the tree.",
 		}, noReaderAsk(issue, pod, "the failed read from this notice")...)
 		steps = append(steps,
-			"Otherwise, after a `Done`, the architect uses the `legion` tool's `escalate`.",
-			fmt.Sprintf("The reason starts with `Pod release answered` and names issue %s, pod %s and its ask.", issue, pod))
+			"Otherwise, after a `Done`, the architect sends you a message.",
+			fmt.Sprintf("It starts with `Pod release answered` and names issue %s, pod %s and its ask.", issue, pod))
 		steps = append(steps, noReaderDaily(issue, pod)...)
 		steps = append(steps, fmt.Sprintf("If its architectNotice.outcome then starts with `not delivered`, and you have opened no ask about pod %s, ask the person yourself as above.", pod))
 		steps = append(steps, noReaderConfirm(issue, pod)...)
@@ -613,7 +611,7 @@ func keptMessage(issue, pod string, claims store.ClaimStates, work runtime.Works
 		"The launcher could not read the workspace",
 		"The daemon does not push this work and does not save it. The pod stays until a later read finds nothing that origin does not hold, the runtime makes another pod for the issue, or the issue closes, or its tree closes or lingers. "+
 			"The daemon reads the workspace again after a role of the issue starts or runs a turn.",
-		fmt.Sprintf("To keep the work, a role of %s must run in this pod and push the work to legion/%s. Ask the project's controller with the `legion` tool's `escalate` to start one in this pod. "+
+		fmt.Sprintf("To keep the work, a role of %s must run in this pod and push the work to legion/%s. If no such role runs, send the project's controller a message to start one in this pod. "+
 			"You are told this once for this pod.", issue, issue))
 }
 
