@@ -87,7 +87,7 @@ func SessionLiveSubject(sid, ctx string) (string, error) {
 	return underContext(SessionLivePrefix, sid, ctx)
 }
 
-func repositoryToken(part string) (string, error) {
+func repositoryToken(part string, lowerASCII bool) (string, error) {
 	if !utf8.ValidString(part) {
 		return "", fmt.Errorf("native: repository part %q is not UTF-8", part)
 	}
@@ -95,7 +95,7 @@ func repositoryToken(part string) (string, error) {
 		switch {
 		case strings.ContainsRune(subjectSegmentReplaced, r):
 			return '_'
-		case 'A' <= r && r <= 'Z':
+		case lowerASCII && 'A' <= r && r <= 'Z':
 			return r + ('a' - 'A')
 		}
 		return r
@@ -107,11 +107,11 @@ func repositoryToken(part string) (string, error) {
 }
 
 func RepositoryAuthoritySubject(owner, repo string) (string, error) {
-	ownerToken, err := repositoryToken(owner)
+	ownerToken, err := repositoryToken(owner, true)
 	if err != nil {
 		return "", err
 	}
-	repoToken, err := repositoryToken(repo)
+	repoToken, err := repositoryToken(repo, true)
 	if err != nil {
 		return "", err
 	}
@@ -275,4 +275,100 @@ func Families() []string {
 		CatchupVisibilitySubject,
 		RetirePrefix + ">",
 	}
+}
+
+// BrokerWakeSubject is the secrets broker's wake of session sid; only the broker-wake kind
+// publishes it.
+func BrokerWakeSubject(sid string) (string, error) {
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return BrokerWakePrefix + sid, nil
+}
+
+func ParseBrokerWakeSubject(subject string) (sid string, ok bool) {
+	sid, ok = strings.CutPrefix(subject, BrokerWakePrefix)
+	if !ok || !ValidNativeSessionID(sid) {
+		return "", false
+	}
+	return sid, true
+}
+
+func underProjectSession(prefix, project, sid string) (string, error) {
+	if project != noProject && !projectKeyPattern.MatchString(project) {
+		return "", fmt.Errorf("native: %q is not a project key", project)
+	}
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return prefix + project + "." + sid, nil
+}
+
+func NoticeSubject(project, sid string) (string, error) {
+	return underProjectSession(NoticePrefix, project, sid)
+}
+
+func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
+	rest, ok := strings.CutPrefix(subject, NoticePrefix)
+	if !ok {
+		return "", "", false
+	}
+	project, sid, ok = strings.Cut(rest, ".")
+	if !ok || (project != noProject && !projectKeyPattern.MatchString(project)) || !ValidNativeSessionID(sid) {
+		return "", "", false
+	}
+	return project, sid, true
+}
+
+// DispatchAgentSubject is Dispatch's copy for session sid under project.
+func DispatchAgentSubject(project, sid string) (string, error) {
+	return underProjectSession(DispatchAgentPrefix, project, sid)
+}
+
+func ParseDispatchAgentSubject(subject string) (project, sid string, ok bool) {
+	rest, ok := strings.CutPrefix(subject, DispatchAgentPrefix)
+	if !ok {
+		return "", "", false
+	}
+	project, sid, ok = strings.Cut(rest, ".")
+	if !ok || (project != noProject && !projectKeyPattern.MatchString(project)) || !ValidNativeSessionID(sid) {
+		return "", "", false
+	}
+	return project, sid, true
+}
+
+func validPullRequestNumber(n string) bool {
+	return n != "" && n[0] != '0' && strings.Trim(n, "0123456789") == ""
+}
+
+// MergeStateSubject is the subject of the merge-state copy for session sid of pull request
+// pullRequest of owner/repo.
+func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
+	ownerToken, err := repositoryToken(owner, false)
+	if err != nil {
+		return "", err
+	}
+	repoToken, err := repositoryToken(repo, false)
+	if err != nil {
+		return "", err
+	}
+	if !validPullRequestNumber(pullRequest) {
+		return "", fmt.Errorf("native: %q is not a pull request number", pullRequest)
+	}
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return bounded(GithubMergeStatePrefix + sid + "." + ownerToken + "." + repoToken + "." + pullRequest)
+}
+
+func ParseMergeStateSubject(subject string) (owner, repo, pullRequest, sid string, ok bool) {
+	rest, ok := strings.CutPrefix(subject, GithubMergeStatePrefix)
+	if !ok || len(subject) > SubjectMaxBytes {
+		return "", "", "", "", false
+	}
+	tokens := strings.Split(rest, ".")
+	if len(tokens) != 4 || !ValidNativeSessionID(tokens[0]) || !ValidSubjectToken(tokens[1]) || !ValidSubjectToken(tokens[2]) || !validPullRequestNumber(tokens[3]) {
+		return "", "", "", "", false
+	}
+	return tokens[1], tokens[2], tokens[3], tokens[0], true
 }
