@@ -151,7 +151,7 @@ func TestALastStartFailureCarriesItsTimeUntilReady(t *testing.T) {
 	}
 	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateQueued,
-	}, "role prompt")
+	})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -204,7 +204,7 @@ func TestAHeldLaunchServesGitHubsRefusalAsItsLastStartFailure(t *testing.T) {
 	}
 	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateQueued,
-	}, "role prompt")
+	})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}

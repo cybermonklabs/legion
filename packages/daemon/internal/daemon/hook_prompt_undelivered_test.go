@@ -113,7 +113,7 @@ func failedClaim(t *testing.T, sup *supervisor, role claim.Role) {
 	t.Helper()
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
 		Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: role, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateFailed}, ""); err != nil {
+		State: supervise.StateFailed}); err != nil {
 		t.Fatalf("create the failed %s's claim: %v", role, err)
 	}
 }

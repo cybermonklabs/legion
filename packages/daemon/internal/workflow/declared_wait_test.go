@@ -279,7 +279,6 @@ func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
 	}
 }
 
-
 func TestDeclaredWaitTimeStartsTheClaimButAReplacedTimeSendsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)

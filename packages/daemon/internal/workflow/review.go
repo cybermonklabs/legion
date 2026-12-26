@@ -451,10 +451,21 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil {
 		return err
 	}
-	checks, statuses := ciListed(*pr, statusesUnread)
-	body := "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(now.shown) + statuses + ciMessageEnd
+	delivered, err := deliveredCheckFailures(ctx, tx, *pr)
+	if err != nil {
+		return err
+	}
+	bodyOf := func(pr record.PullRequest) string {
+		checks, statuses := ciListed(pr, statusesUnread)
+		return "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(settledViewOf(pr).shown) + statuses + ciMessageEnd
+	}
+	body := bodyOf(*pr)
 	for _, to := range addressed {
-		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
+		message := body
+		if remaining := withoutDeliveredCheckFailures(*pr, delivered[string(to.token)]); len(remaining.Failing) != len(pr.Failing) {
+			message = bodyOf(remaining) + " Failures already reported are omitted from this summary."
+		}
+		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: message}); err != nil {
 			return err
 		}
 	}

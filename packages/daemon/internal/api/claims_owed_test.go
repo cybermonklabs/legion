@@ -979,7 +979,7 @@ func TestACompletionWorkerReadsOnlyItsGenerationsRun(t *testing.T) {
 func liveClaimOnRole(t *testing.T, h *harness, issue string, token claim.Token, role claim.Role) liveClaim {
 	t.Helper()
 	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: issue, Issue: issue, Role: role,
-		State: supervise.StateQueued}, "role prompt")
+		State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
