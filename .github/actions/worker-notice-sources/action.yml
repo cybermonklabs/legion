@@ -1,0 +1,32 @@
+name: Stage worker notice sources
+description: Restore the Bazel repository cache and stage the worker's checksum-pinned notices.
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-bazel
+      with:
+        restore-repository-cache: 'false'
+    - name: Restore the worker notice repository cache
+      id: notice-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/worker-notice-repository-cache
+        key: >-
+          worker-notice-repository-${{ runner.os }}-${{ runner.arch }}-${{
+          hashFiles('bazel/images/worker_notice_sources.bzl', '.omp-pin', 'packages/daemon/docker/worker.Dockerfile',
+          'packages/daemon/docker/codegraph/package.json', 'packages/daemon/docker/codegraph/bun.lock') }}
+        restore-keys: worker-notice-repository-${{ runner.os }}-${{ runner.arch }}-
+    - name: Build the worker notice source context
+      shell: bash
+      run: |
+        prefix="$RUNNER_TEMP/worker-notice-bazel-"
+        bazel build --symlink_prefix="$prefix" --repository_cache="$RUNNER_TEMP/worker-notice-repository-cache" \
+          //bazel/images:worker_notice_sources
+        mkdir "$RUNNER_TEMP/worker-notice-sources"
+        tar -xf "${prefix}bin/bazel/images/worker-notice-sources.tar" -C "$RUNNER_TEMP/worker-notice-sources"
+    - name: Save the worker notice repository cache on main
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.notice-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/worker-notice-repository-cache
+        key: ${{ steps.notice-cache.outputs.cache-primary-key }}

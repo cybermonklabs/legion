@@ -499,5 +499,32 @@ check "checks the path of a file with clean contents" \
 check "does not read lockfile contents" "$(is "$(contains "$out" 'docs/bun\.lock')" false)"
 check "does not follow a named tree's file symlink" "$(is "$(contains "$out" 'docs/linked\.md')" false)"
 
+echo "case: the read-only Bazel scan reads linked inputs without copying them"
+runfiles="$work/runfiles"
+runroot="$runfiles/_main"
+run_tmp="$work/run-tmp"
+mkdir -p "$runroot/.github/scripts" "$runroot/docs" "$run_tmp"
+printf 'A clean %s.\n' "$company" > "$work/clean.md"
+printf 'Use listener.%s.%s for the service.\n' "$internal" "$private_host_suffix" > "$work/planted.md"
+ln -s "$check_script" "$runroot/.github/scripts/check-private-names.sh"
+ln -s "$work/clean.md" "$runroot/docs/clean.md"
+ln -s "$work/planted.md" "$runroot/docs/planted.md"
+ln -s "$work/planted.md" "$runroot/docs/go.sum"
+run_bazel_scan() {
+  env -u PRIVATE_NAME_TERMS TEST_SRCDIR="$runfiles" TEST_TMPDIR="$run_tmp" \
+    LEGION_HARNESS_READONLY_RUNFILES=yes PRIVATE_NAME_PUBLIC_ONLY=yes \
+    bash "$script_dir/../../bazel/sh/harness.sh" .github/scripts/check-private-names.sh .
+}
+status=0
+out=$(run_bazel_scan 2>&1) || status=$?
+check "the linked violation is reported at its logical path" \
+  "$(is "$status:$(contains "$out" 'docs/planted\.md:1: names a private internal host')" 1:true)"
+check "the clean link and lockfile pass" "$(is "$(contains "$out" 'docs/(clean\.md|go\.sum):')" false)"
+check "the runfiles tree is not copied" "$(test ! -e "$run_tmp/root" && echo true || echo false)"
+ln -s "$runroot/docs/no-such-input" "$runroot/docs/broken.md"
+status=0
+out=$(run_bazel_scan 2>&1) || status=$?
+check "an unresolved runfile refuses the scan" "$(is "$status" 2)"
+
 finish_self_log
 summary "check-private-names.sh"

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -43,6 +44,8 @@ var errNoticeWaits = wait.New("the notice waits for its architect")
 var errNoticeUnroutable = errors.New("the notice has no architect to go to")
 
 var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
+
+var errGoalCheckEnded = errors.New("the goal-check notice's opening no longer stands")
 
 var errDesignGateReminderObsolete = errors.New("the design-gate reminder no longer applies")
 
@@ -106,6 +109,7 @@ type treeSnapshot struct {
 	noticeRoute
 	earlier   []record.OutboxRow
 	phaseRead *closeWaitRead
+	goalPlan  record.PlanVersion
 }
 
 func closeWaitHolds(kind record.NoticeKind, issue record.Issue) (holds, judged bool) {
@@ -144,9 +148,28 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if err := r.stillOwed(ctx, tx, row, payload); err != nil {
 			return err
 		}
+		if payload.GoalCheck != nil {
+			goal, err := r.records.GoalCheckOf(ctx, tx, row.Issue)
+			if err != nil {
+				return err
+			}
+			if goal == nil || goal.Opening != payload.GoalCheck.Opening {
+				return errGoalCheckEnded
+			}
+		}
 		var err error
 		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
 			return err
+		}
+		if payload.GoalCheck != nil {
+			if tree.root.Key != row.Issue {
+				return errGoalCheckEnded
+			}
+			plans, err := r.records.PlanVersionsInUse(ctx, tx, []string{row.Issue})
+			if err != nil {
+				return err
+			}
+			tree.goalPlan = plans[row.Issue]
 		}
 		if payload.Kind == record.DesignGateOverdueNotice {
 			if issue.Key != tree.root.Key || issue.TreeRun() != payload.TreeGeneration {
@@ -191,6 +214,26 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		return record.Issue{}, treeSnapshot{}, nil, fmt.Errorf("read the tree of notice row %d: %w", row.ID, err)
 	}
 	return issue, tree, recomposed, nil
+}
+
+func (r *outbox) goalCheckPlanLink(ctx context.Context, issue string, plan record.PlanVersion) string {
+	if plan.ArtifactID == "" {
+		return ""
+	}
+	byID := fmt.Sprintf("`dispatch doc-read --issue %s --artifact %s --version %d`", issue, plan.ArtifactID, plan.Version)
+	if r.dispatch == nil {
+		return byID
+	}
+	metadata, err := r.dispatch.Approval(ctx, plan.ArtifactID)
+	if err == nil && (metadata.IssueKey != issue || metadata.Slug == "") {
+		err = fmt.Errorf("the plan document is on %q with slug %q", metadata.IssueKey, metadata.Slug)
+	}
+	if err != nil {
+		r.log.Warn("outbox goal-check notice names its plan by id: Dispatch did not give the plan document's slug on its issue",
+			"issue", issue, "artifact", plan.ArtifactID, "version", plan.Version, "error", err)
+		return byID
+	}
+	return fmt.Sprintf("%s@v%d", dispatch.DocumentRef(issue, false, metadata.Slug), plan.Version)
 }
 
 func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, routes map[string]noticeRoute) (record.Issue, noticeRoute, error) {
@@ -260,7 +303,7 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 		}
 		return notice.Claim, nil
 	}
-	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
+	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)

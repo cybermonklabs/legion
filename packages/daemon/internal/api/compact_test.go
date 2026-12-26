@@ -693,7 +693,7 @@ func TestACompactionOfAControllerFailedForCyberPolicyNamesItsKeeper(t *testing.T
 		Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
 		Session: "ses_controller", SessionFile: "/tmp/controller.jsonl", FailureCause: supervise.CauseCyberPolicy,
 		Failure: "a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content",
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatalf("create the failed controller: %v", err)
 	}
 

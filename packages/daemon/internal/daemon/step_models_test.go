@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -374,6 +375,137 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 	})
 }
 
+func TestAStepAwaitsBothFinalsThatStartedAfterTheSample(t *testing.T) {
+	r := newStepRecordsRig(t, 1)
+	planner := r.worker(claim.RolePlanner)
+	planner.takeQuietly()
+	first := r.d.claim(planner.token).Generation
+	owner := r.worker(claim.RoleArchitect).token
+
+	middleStarted := make(chan stream.FinalTotals, 1)
+	lastStarted := make(chan stream.FinalTotals, 1)
+	middleHeld, lastHeld := make(chan struct{}), make(chan struct{})
+	keepMiddle := sync.OnceFunc(func() { close(middleHeld) })
+	keepLast := sync.OnceFunc(func() { close(lastHeld) })
+	t.Cleanup(keepMiddle)
+	t.Cleanup(keepLast)
+	r.tune = func(o *overrides) {
+		o.beforeKeepFinal = func(final stream.FinalTotals) {
+			if final.Claim != planner.token {
+				return
+			}
+			switch final.Generation {
+			case first + 1:
+				middleStarted <- final
+				<-middleHeld
+			case first + 2:
+				lastStarted <- final
+				<-lastHeld
+			}
+		}
+	}
+	r.restart()
+	planner.exit(true)
+	r.relaunchTakes(planner)
+
+	sampled := make(chan record.LaunchRead, 1)
+	sampleHeld, settleHeld := make(chan struct{}), make(chan struct{})
+	allowSample := sync.OnceFunc(func() { close(sampleHeld) })
+	allowSettlement := sync.OnceFunc(func() { close(settleHeld) })
+	t.Cleanup(allowSample)
+	t.Cleanup(allowSettlement)
+	var held atomic.Bool
+	r.onRead(func(_ []claim.Token, reads workflow.FactReads) {
+		if sample, ok := reads[record.LaunchKey{Claim: planner.token, Generation: first + 1}]; ok && held.CompareAndSwap(false, true) {
+			sampled <- sample
+			<-sampleHeld
+		}
+	})
+	const eventID = "stop-after-two-workers-send-finals"
+	beforeSettle := make(chan struct{}, 1)
+	restore := intake.UseTestHooks(intake.TestHooks{AfterPullRequestKeys: func(_ context.Context, source, id string, _ intake.Fact) {
+		if source == "test" && id == eventID {
+			beforeSettle <- struct{}{}
+			<-settleHeld
+		}
+	}})
+	defer restore()
+	stopped := make(chan error, 1)
+	go func() {
+		result, err := r.apply(t.Context(), "test", eventID, intake.TaskStopped{
+			Issue: r.key, Task: "default", By: owner, Generation: 1,
+		})
+		if err == nil && result.Refusal != nil {
+			err = fmt.Errorf("stop refused: %v", result.Refusal)
+		}
+		stopped <- err
+	}()
+
+	sample := testwait.Receive(t, "one call sampled on the second launch", sampled)
+	if want := []shimwire.ModelCount{{Model: stepRecordsModel, Calls: 1}}; !slices.Equal(sample.Totals.Counts, want) {
+		t.Fatalf("sampled calls %v, want %v", sample.Totals.Counts, want)
+	}
+	planner.answer()
+	planner.exit(true)
+	middle := testwait.Receive(t, "the second launch's held final write", middleStarted)
+	if want := []shimwire.ModelCount{{Model: stepRecordsModel, Calls: 2}}; !slices.Equal(middle.Totals.Counts, want) {
+		t.Fatalf("the second launch sent %v, want %v", middle.Totals.Counts, want)
+	}
+	r.relaunchTakes(planner)
+	allowSample()
+	testwait.Receive(t, "the stop entering its transaction after sampling", beforeSettle)
+
+	planner.mu.Lock()
+	planner.read++
+	totals := planner.totalsLocked()
+	planner.mu.Unlock()
+	planner.send(shimwire.ModelTotalsFinal{Totals: totals})
+	last := testwait.Receive(t, "the third launch's final write beginning during settlement", lastStarted)
+	if want := []shimwire.ModelCount{{Model: stepRecordsModel, Calls: 1}}; !slices.Equal(last.Totals.Counts, want) {
+		t.Fatalf("the third launch sent %v, want %v", last.Totals.Counts, want)
+	}
+	var generation int64
+	var live bool
+	var pendingFinals int
+	if err := r.st.Pool().QueryRow(t.Context(), `select generation, locator is not null,
+		(select count(*) from claim_launches where claim = $1 and generation in ($2, $3) and final is not null)
+		from claims where token = $1`, string(planner.token), int64(middle.Generation), int64(last.Generation)).
+		Scan(&generation, &live, &pendingFinals); err != nil {
+		t.Fatal(err)
+	}
+	if generation != int64(last.Generation) || !live || pendingFinals != 0 {
+		t.Fatalf("at settlement the current launch was %d, live %t, with %d finals stored, want live launch %d with neither final stored",
+			generation, live, pendingFinals, last.Generation)
+	}
+	allowSettlement()
+	if err := testwait.Receive(t, "the stop with both finals still held", stopped); err != nil {
+		t.Fatal(err)
+	}
+
+	var step string
+	var awaits []int64
+	wantAwaits := []int64{int64(middle.Generation), int64(last.Generation)}
+	if err := r.st.Pool().QueryRow(t.Context(), `select id, awaits from step_late_counts where issue = $1 and agent = $2`,
+		r.key, string(planner.token)).Scan(&step, &awaits); err != nil || !slices.Equal(awaits, wantAwaits) {
+		t.Fatalf("the stopped step awaits %v (%v), want both uncommitted finals %v", awaits, err, wantAwaits)
+	}
+	keepLast()
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "only the second launch's final to remain pending", func() bool {
+		var pending []int64
+		err := r.st.Pool().QueryRow(t.Context(), `select awaits from step_late_counts where id = $1`, step).Scan(&pending)
+		return err == nil && slices.Equal(pending, wantAwaits[:1])
+	})
+	keepMiddle()
+	r.waitStepsOf(r.key, "the stopped step to count both delayed finals", func(read stepRecordsRead) error {
+		got := read.find("step", 1, 1)
+		if got.ID != step || got.Result != "stopped" || !sameAnswers(got.Answers, answerList(answerOf(stepRecordsModel, 3))) {
+			return fmt.Errorf("the planning step %s ended as %s with answers %s, want stopped step %s with three calls",
+				got.ID, got.Result, answersText(got.Answers), step)
+		}
+		return nil
+	})
+}
+
 func TestABootEnablesStreamPasses(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -578,6 +710,109 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 		testwait.Receive(t, "the fact's read while another claim's write is under way", walk.reads())
 		walk.unbounded(t)
 	})
+}
+
+func TestATotalsReadKeepsTheReplacementConnectionsGeneration(t *testing.T) {
+	t.Parallel()
+	walk := newTotalsWalk(t, nil)
+	counts := []shimwire.ModelCount{{Model: stepRecordsModel, Calls: 1}}
+	totals := shimwire.Totals{Read: 1, SetModel: stepRecordsModel, Counts: counts}
+	reads, pending := readTotalsFromReplacement(t, walk, shimwire.ModelTotalsResult{OK: true, Totals: &totals}, nil)
+	key := record.LaunchKey{Claim: totalsPlanner, Generation: 3}
+	if got, ok := reads[key]; len(reads) != 1 || !ok || got.Totals.Read != 1 || !slices.Equal(got.Totals.Counts, counts) {
+		t.Fatalf("totals read returned %#v, want one call keyed to the planner on launch 3", reads)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("the successful reply still awaited final totals for %v", pending)
+	}
+	walk.unbounded(t)
+}
+
+func TestAnExitingReplacementConnectionMarksItsOwnLaunch(t *testing.T) {
+	t.Parallel()
+	walk := newTotalsWalk(t, nil)
+	reads, pending := readTotalsFromReplacement(t, walk, shimwire.ModelTotalsResult{Error: shimwire.ModelTotalsExited}, func() {
+		testwait.Receive(t, "the sampler waiting for the exiting worker's final", walk.waits())
+		walk.clock.advance(streamDrainBound)
+		if fired := walk.clock.fire(streamDrainBound); fired != 1 {
+			t.Fatalf("firing the read bound ran %d timers, want one", fired)
+		}
+	})
+	key := record.LaunchKey{Claim: totalsPlanner, Generation: 3}
+	if len(reads) != 0 || len(pending) != 1 || !pending[key] {
+		t.Fatalf("the refused read returned %v and awaits %v, want only the final for %v", reads, pending, key)
+	}
+}
+
+func readTotalsFromReplacement(t *testing.T, walk *totalsWalk, reply shimwire.ModelTotalsResult, afterReply func()) (workflow.FactReads, workflow.FactPendingFinals) {
+	t.Helper()
+	listener, err := stream.Listen(t.Context(), "tcp://127.0.0.1:0", func(bootToken string) (claim.Token, uint64, bool, bool, error) {
+		switch bootToken {
+		case "first-launch":
+			return totalsPlanner, 2, false, true, nil
+		case "replacement-launch":
+			return totalsPlanner, 3, false, true, nil
+		default:
+			return "", 0, false, false, nil
+		}
+	}, stream.Options{RPCTimeout: time.Second, Log: quietLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := dialHelloUntilAcked(t, listener.Addr(), shimwire.Hello2{BootToken: "first-launch", ModelTotals: true})
+	if got := testwait.Receive(t, "the original worker registration", listener.Events()); got != (stream.Hello{Claim: totalsPlanner, Generation: 2}) {
+		t.Fatalf("the original registration was %#v, want the planner on launch 2", got)
+	}
+
+	lookup, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(resume)
+	walk.sup.deps.Conns = totalsConnLookup(func(token claim.Token) (runtime.Conn, bool) {
+		close(lookup)
+		<-release
+		return listener.Conn(token)
+	})
+	type result struct {
+		reads   workflow.FactReads
+		pending workflow.FactPendingFinals
+	}
+	sampled := make(chan result, 1)
+	go func() {
+		reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner})
+		sampled <- result{reads, pending}
+	}()
+
+	testwait.Receive(t, "the totals reader reaching the connection lookup", lookup)
+	if err := old.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the original worker disconnecting", listener.Events()); got != (stream.Closed{Claim: totalsPlanner}) {
+		t.Fatalf("the listener reported %#v, want the original planner disconnect", got)
+	}
+	replacement := dialHelloUntilAcked(t, listener.Addr(), shimwire.Hello2{BootToken: "replacement-launch", ModelTotals: true})
+	if got := testwait.Receive(t, "the replacement worker registration", listener.Events()); got != (stream.Hello{Claim: totalsPlanner, Generation: 3}) {
+		t.Fatalf("the replacement registration was %#v, want the planner on launch 3", got)
+	}
+
+	resume()
+	frame := replacement.next()
+	read, ok := frame.(shimwire.ModelTotals)
+	if !ok {
+		t.Fatalf("the replacement received %#v, want a model totals request", frame)
+	}
+	reply.ID = read.ID
+	replacement.send(reply)
+	if afterReply != nil {
+		afterReply()
+	}
+	got := testwait.Receive(t, "the replacement worker's totals result", sampled)
+	return got.reads, got.pending
+}
+
+type totalsConnLookup func(claim.Token) (runtime.Conn, bool)
+
+func (lookup totalsConnLookup) Conn(token claim.Token) (runtime.Conn, bool) {
+	return lookup(token)
 }
 
 const totalsPlanner = claim.Token("planner")

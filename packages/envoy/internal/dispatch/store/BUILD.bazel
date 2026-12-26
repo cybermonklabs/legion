@@ -67,7 +67,6 @@ go_test(
     services = ["postgres"],
     shards = 30,  # keep
     tags = ["cpu:3"],  # keep
-    # stored_order_export_delta_test.go's bash runs jq.
     tools = [
         "jq",
         "postgresql",
@@ -121,6 +120,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/pgmigrate/gitfs",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",

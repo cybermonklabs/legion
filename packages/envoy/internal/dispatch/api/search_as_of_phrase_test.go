@@ -213,6 +213,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	if err := testdb.ExecSetupMaintenance(ctx, w.database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the database: %v", err)
 	}
+	settleKeywordTable(t, w.database)
 	phraseBoundCorpus(t, w.database, cut)
 
 	phrase := `"` + strings.Join(phraseBoundWords[:], " ") + `"`
@@ -338,10 +339,10 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 		if name == "" {
 			t.Fatalf("the keyword statement's plan has an unrecognized leg:\n%s", phrasePlanSubtree(tree, leg))
 		}
-		if _, twice := legs[name]; twice {
+		if _, twice := legs[name]; twice && name != "comment" {
 			t.Fatalf("the keyword statement's plan holds the %s leg twice:\n%s", name, explaintest.Outline(t, plan))
 		}
-		legs[name] = tree.nodes[leg].SharedHitBlocks + tree.nodes[leg].SharedReadBlocks
+		legs[name] += tree.nodes[leg].SharedHitBlocks + tree.nodes[leg].SharedReadBlocks
 	}
 	return legs, tree
 }

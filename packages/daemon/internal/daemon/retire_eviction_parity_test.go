@@ -70,7 +70,7 @@ func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Pr
 	}
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	machine, release, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, TreeEpoch: life.Epoch, State: supervise.StateQueued}, "")
+		Role: claim.RoleImplementer, TreeEpoch: life.Epoch, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("keep=%t: create the implementer claim: %v", keep, err)
 	}

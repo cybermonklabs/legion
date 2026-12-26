@@ -99,7 +99,7 @@ func failedController(t *testing.T, h *harness) claim.Token {
 		Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
 		Session: "ses_controller", SessionFile: "/sessions/ses_controller.jsonl", FailureCause: supervise.CauseProviderError,
 		Failure: "a provider error that cannot clear ended this claim's turn",
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatalf("create the failed controller: %v", err)
 	}
 	return token

@@ -2,6 +2,8 @@
 
 Production builds run in `release.yaml` on pushes to `main`.
 The build exports an image archive without registry credentials.
+Both worker build workflows stage third-party notice sources from Bazel's repository cache.
+When a bundled tool changes its notice bytes, update the source digest in `bazel/images/worker_notice_sources.bzl`.
 The protected job in `worker-image.yaml` publishes and attests the worker digest after Pi Envoy and Pi Legion publication and any required Claude Envoy content scan.
 Claude Envoy or Codex Envoy publication failures do not stop the worker.
 It assigns `sha-<first 12 hex of commit>` before adding the Legion version tag and publishing the Legion archives.

@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/cievidence"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -23,6 +26,9 @@ type checkStateHead struct {
 	pullRequests []checkStatePullRequest
 	ciMap        cichecks.Map
 	mapFailed    error
+	keepExpired  bool
+	merged       bool
+	resultStore  *store.Pool
 }
 
 type checkStatePullRequest struct {
@@ -33,8 +39,15 @@ type checkStatePullRequest struct {
 }
 
 type checkStateCI struct {
-	ci     *model.CheckCI
-	result *displaymodel.CheckResult
+	ci         *model.CheckCI
+	result     *displaymodel.CheckResult
+	fallback   bool
+	failedJobs cichecks.FailedRuns
+}
+
+func (h checkStateHead) usesBridge(check displaymodel.CheckBlock) bool {
+	return validCICheck(check, hasOrdinaryResult(check.Results)) &&
+		(cichecks.IsWholeSuiteJob(docs.CheckAttributesOfBlock(check).CICheck) || hasCIAbsenceAt(&check, h.repo, h.sha))
 }
 
 func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cievents.DispatchChecks, head checkStateHead) (map[string]checkStateCI, error) {
@@ -44,7 +57,7 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	}
 	var proved []provedCheck
 	for _, check := range head.checks {
-		if validCICheck(check, len(check.Results) > 0) {
+		if validCICheck(check, hasOrdinaryResult(check.Results)) {
 			proved = append(proved, provedCheck{check: check, name: docs.CheckAttributesOfBlock(check).CICheck})
 		}
 	}
@@ -93,20 +106,66 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	slices.Sort(names)
 	names = slices.Compact(names)
 	selected, byID := ciSelect(recorded, dispatch, head.ciMap, names, current, at)
-	answers := make(map[string]checkStateCI, len(proved))
-	for _, p := range proved {
-		ci, result := ciAnswerOfSelection(p.check, p.name, at, selected[p.name], byID, words, ciCaseReadFailed)
-		if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
-			ci.Case = ciCaseFailure
+	var failures map[string]cichecks.FailedRuns
+	if current && slices.ContainsFunc(recorded.Runs, func(run cievidence.CheckRun) bool {
+		return string(run.Status) == ciRunCompleted && run.Conclusion.Class() == cievidence.ClassFail
+	}) {
+		observed := recorded
+		if slices.ContainsFunc(observed.Missing, incompleteCISuite) {
+			observed.Missing = slices.DeleteFunc(slices.Clone(observed.Missing), incompleteCISuite)
 		}
-		answers[p.check.BlockID] = checkStateCI{ci: ci, result: result}
+		input, _ := ciSelectionInput(observed, dispatch, head.ciMap, current, at)
+		failures = cichecks.SelectFailures(input, names)
 	}
-	return answers, nil
+	var verified, checkedAbsence bool
+	answers := make(map[string]checkStateCI, len(proved))
+	var bridgeErr error
+	for _, p := range proved {
+		selection := selected[p.name]
+		hasFallback := hasCIAbsenceAt(&p.check, head.repo, head.sha)
+		var answer checkStateCI
+		if hasFallback || cichecks.IsWholeSuiteJob(p.name) {
+			if !checkedAbsence {
+				verified, checkedAbsence = eventAbsenceVerified(recorded), true
+			}
+			var err error
+			answer, err = eventBridgeCIAnswer(ctx, head.resultStore, verified, selection, byID, p.check, p.name, at, true, words)
+			if err != nil {
+				bridgeErr = errors.Join(bridgeErr, err)
+				answer = bridgeUnread(p.check, p.name, at, "Dispatch could not preserve the named job's authority.", words)
+			} else {
+				answer = checkStatesBridgeAnswer(answer, hasFallback, p.check, p.name, at, words)
+			}
+		} else {
+			ci, result := ciAnswerOfSelection(p.check, p.name, at, selection, byID, words, ciCaseReadFailed)
+			if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
+				ci.Case = ciCaseFailure
+			}
+			answer = checkStateCI{ci: ci, result: result}
+		}
+		answer.failedJobs = failures[p.name]
+		answers[p.check.BlockID] = answer
+	}
+	return answers, bridgeErr
+}
+
+func incompleteCISuite(gap cievents.Gap) bool {
+	switch gap.Reason {
+	case cievents.GapSuiteRunning, cievents.GapSuiteMissing, cievents.GapSuiteShort:
+		return true
+	default:
+		return false
+	}
+}
+
+func ciSelectionInput(recorded cievents.Head, dispatch cievents.DispatchChecks, ciMap cichecks.Map, current bool, head delivery.NewestHead) (cichecks.Head, []string) {
+	input, writtenOnly := cievents.SelectionInput(recorded, dispatch)
+	input.Map, input.OpenCurrent, input.Repo, input.Place = ciMap, current, head.Repo, ciHeadPlace(head)
+	return input, writtenOnly
 }
 
 func ciSelect(recorded cievents.Head, dispatch cievents.DispatchChecks, ciMap cichecks.Map, names []string, current bool, head delivery.NewestHead) (map[string]cichecks.Answer, map[int64]*ciRun) {
-	input, writtenOnly := cievents.SelectionInput(recorded, dispatch)
-	input.Map, input.OpenCurrent, input.Repo, input.Place = ciMap, current, head.Repo, ciHeadPlace(head)
+	input, writtenOnly := ciSelectionInput(recorded, dispatch, ciMap, current, head)
 	byID := make(map[int64]*ciRun, len(recorded.Runs))
 	for _, run := range recorded.Runs {
 		byID[run.ID] = ciRunOfRecord(run)
@@ -126,13 +185,59 @@ const ciDispatchWritesNoProof = "Its only runs there are ones Dispatch writes it
 func ciRunOfRecord(run cievidence.CheckRun) *ciRun {
 	return &ciRun{
 		id: run.ID, name: run.Name, status: string(run.Status), conclusion: string(run.Conclusion),
-		completedAt: run.CompletedAt, htmlURL: run.URL, title: run.Output.Title, summary: run.Output.Summary,
+		startedAt: run.StartedAt, completedAt: run.CompletedAt, htmlURL: run.URL, title: run.Output.Title, summary: run.Output.Summary,
 		app: ciApp{id: run.AppID, slug: run.AppSlug},
 	}
 }
 
 func ciRecordUnreadDetail(subject, sha string, err error) string {
 	return fmt.Sprintf("Dispatch could not read its CI record of %s at %s: %v.", subject, sha, err)
+}
+
+func checkStatesBridgeAnswer(answer checkStateCI, hasFallback bool, check displaymodel.CheckBlock, name string, at delivery.NewestHead, words lineWords) checkStateCI {
+	if answer.ci != nil {
+		if answer.ci.State == model.CIStateFail && !cicase.Ended(answer.ci.Case) {
+			answer.ci.Case = ciCaseFailure
+		}
+		return answer
+	}
+	if hasFallback {
+		answer.fallback = true
+	} else {
+		answer.ci = ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent, wholeCIJobAbsentText, words)
+	}
+	return answer
+}
+
+func bridgeUnread(check displaymodel.CheckBlock, name string, at delivery.NewestHead, detail string, words lineWords) checkStateCI {
+	return checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateUnread, ciCaseReadFailed, detail, words)}
+}
+
+func settledCIAnswer(check displaymodel.CheckBlock, name string, at delivery.NewestHead, run *ciRun, words lineWords) checkStateCI {
+	if ciOKProvesNothing(run) {
+		return checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent,
+			"This ci-ok run proves no check.", words)}
+	}
+	ci, result := ciAnswerOf(check, name, at, run, false, words)
+	return checkStateOfLegacyRun(ci, result, run)
+}
+
+func checkStateOfLegacyRun(ci *model.CheckCI, result *displaymodel.CheckResult, run *ciRun) checkStateCI {
+	if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
+		ci.Case = ciCaseFailure
+	}
+	answer := checkStateCI{ci: ci, result: result}
+	if ci.State == model.CIStateFail && run.id > 0 && cievidence.Conclusion(ci.Case).Class() == cievidence.ClassFail {
+		answer.failedJobs = cichecks.FailedRuns{IDs: []int64{run.id}, Conclusion: ci.Case}
+	}
+	return answer
+}
+
+func recordedStart(started string, observed time.Time) time.Time {
+	if at, err := time.Parse(time.RFC3339Nano, started); err == nil {
+		return at
+	}
+	return observed
 }
 
 const ciCaseFailure = string(cievidence.ConclusionFailure)

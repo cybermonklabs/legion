@@ -1,0 +1,171 @@
+import Cores.AgentSession.Step
+
+/-!
+# `AgentSession.Props`: the eight properties, each of any step, accept or admit
+
+Each property takes the function it holds of, so a planted fault (`Faults/`) can state that its
+faulted function breaks it, and `Proofs` that the copy's own holds it. The words are those of the
+plan's contract.
+-/
+
+namespace AgentSession
+
+/-- `e` is a log fact that call `id` started or finished. -/
+def Event.reports : Event → String → Bool
+  | .toolStarted _ c, id => c == id
+  | .toolResult _ c _, id => c == id
+  | _, _ => false
+
+def Event.isCheckpoint : Event → Bool
+  | .checkpoint .. => true
+  | _ => false
+
+def Event.isRecovered : Event → Bool
+  | .recovered .. => true
+  | _ => false
+
+/-- The inputs the session still holds: those that started the turn (`started`), those a reply's
+request held (`taken`), those a later model call took whose reply is not in (`joined`), and those
+waiting for a call. -/
+def pending (s : State) : List Int64 :=
+  s.started ++ (s.taken ++ (s.joined ++ s.waiting))
+
+/-- The input an event adds to the session: a committed wake input of an open session. -/
+def admits (s : State) : Event → List Int64
+  | .input q wake => if wake && decide (s.seq < q) && s.session == .active && !s.lost then [q] else []
+  | _ => []
+
+/-- The inputs a log record lists as a turn's: a `turn_ended` of the current turn lists those its
+`EndTurn` settled (`started ++ taken` while it is ending), and otherwise what its code's rule
+lists, since no `EndTurn` came first. -/
+def listsAt (s : State) : Event → List Int64
+  | .turnEnded q t code =>
+    if !s.lost && decide (s.seq < q) && s.phase != .idle && t == s.turn then
+      endListed (if s.phase == .ending then s else settleInputs s code)
+    else []
+  | _ => []
+
+/-- `noLostInput`: a committed wake input is listed by exactly one `turn_ended` or still held.
+(1) After any event but `Recovered`, the inputs the session holds, and the one the event admits,
+are the inputs its `turn_ended` lists and the ones it still holds: no input is dropped, listed
+twice or invented. (2) Every `EndTurn` lists what its code's rule lists: the inputs that started
+the turn and those a reply's request held, and those a later model call took unless the turn ends
+on its cost limit or the session is closing, when they wait again. -/
+def NoLostInput (st : State → Event → State × List Effect) : Prop :=
+  (∀ s e, e.isRecovered = false →
+    pending s ++ admits s e = listsAt s e ++ pending (st s e).1) ∧
+  (∀ s e code ins by_, .endTurn code ins by_ ∈ (st s e).2 → ins = endListed (st s e).1)
+
+/-- A status that shows the call started: started, marked may-have-run, or done. -/
+def CallStatus.settled : CallStatus → Bool
+  | .started | .marking | .done => true
+  | _ => false
+
+/-- The state knows call `id` as started, marked may-have-run or done. -/
+def startedOrDone (calls : List Call) (id : String) : Bool :=
+  calls.any fun c => c.id == id && c.status.settled
+
+/-- `noSecondRun`: no `RunTool` for a call already started, finished or may-have-run. Within a
+window (no checkpoint among the earlier events, as a checkpoint forgets the calls it covers), a
+step emits `RunTool id` only when neither the start state nor an earlier event nor the event itself
+shows `id` started or finished. -/
+def NoSecondRun (st : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (pre : List Event) (e : Event) (id : String),
+    (∀ x ∈ pre, x.isCheckpoint = false) →
+    .runTool id ∈ (st (runWith st s pre).1 e).2 →
+    startedOrDone s.calls id = false ∧ (∀ x ∈ pre, x.reports id = false) ∧ e.reports id = false
+
+/-- `noEffectAfterLeaseLost`: after `LeaseLost`, no step of any run emits an effect. -/
+def NoEffectAfterLeaseLost (st : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (pre post : List Event),
+    (runWith st s (pre ++ .leaseLost :: post)).2 = (runWith st s pre).2
+
+/-- A checkpoint covering up to `b` would cover the reply that made the call (its `opened`) and
+not the call's result. -/
+def Splits (c : Call) (b : Int64) : Prop :=
+  c.opened ≤ b ∧ (c.status ≠ .done ∨ b < c.closed)
+
+instance (c : Call) (b : Int64) : Decidable (Splits c b) := by unfold Splits; infer_instance
+
+/-- `checkpointKeepsPairs`: no `Compact.CoversTo` between the reply that made a call (the last
+`Reply` before its `ToolPlanned`) and the call's result, none at or below the newest checkpoint's,
+and none above the newest event applied. The second half ties a call's `opened` to that reply: the
+step of a reply records each call it plans with `opened` = the reply's seq, before its
+`ToolPlanned`. -/
+def CheckpointKeepsPairs (st : State → Event → State × List Effect) : Prop :=
+  (∀ (s : State) (e : Event) (m : String) (b : Int64),
+    .compact m b ∈ (st s e).2 → s.floor < b ∧ b ≤ s.seq ∧ ∀ c ∈ s.calls, ¬ Splits c b) ∧
+  (∀ (s : State) (q t k : Int64) (cs : List ToolCall) (f : Bool) (u : Fault) (id : String)
+      (p : Placement),
+    .planTool id p ∈ (st s (.reply q t k cs f u)).2 →
+    ∃ c ∈ (st s (.reply q t k cs f u)).1.calls, c.id = id ∧ c.opened = q ∧ c.status = .planning)
+
+/-- A call that may have a process: its `RunTool` was emitted, or it started. -/
+def mayHaveProcess (c : Call) : Bool :=
+  c.status == .planned || c.status == .started
+
+/-- `cancelKillsRunning`: the step of a cancel that applies kills each call that may have a
+process and runs none; while a cancel stands no step runs a call; and a cancel stands until a new
+turn starts. -/
+def CancelKillsRunning (st : State → Event → State × List Effect) : Prop :=
+  (∀ (s : State) (q : Int64), s.lost = false → s.seq < q →
+      (s.phase = .starting ∨ s.phase = .running) → s.cancel = .none →
+      (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s (.cancelRequested q)).2) ∧
+      (st s (.cancelRequested q)).1.cancel ≠ .none) ∧
+  (∀ (s : State) (e : Event) (id : String), s.cancel ≠ .none → .runTool id ∉ (st s e).2) ∧
+  (∀ (s : State) (e : Event), s.cancel ≠ .none →
+      (st s e).1.cancel ≠ .none ∨ ∃ t ins, (st s e).2 = [.startTurn t ins])
+
+/-- A result cannot advance the turn while another call is open. The last result ends the turn
+`done` by the turn-ending call, without another model call. -/
+def EndsTurnAfterAllResults (st : State → Event → State × List Effect) : Prop :=
+  (∀ (s : State) (q : Int64) (id : String) (r : ResultStatus),
+    anyOpen (st s (.toolResult q id r)).1.calls = true →
+    (st s (.toolResult q id r)).2 = []) ∧
+  (∀ (s : State) (q : Int64) (id : String) (r : ResultStatus),
+    s.lost = false → s.phase = .running → s.calling = false → s.cancel = .none →
+    hasOpen s.calls id = true →
+    (∀ c ∈ (st s (.toolResult q id r)).1.calls, c.status = .done) →
+    (∃ c ∈ (st s (.toolResult q id r)).1.calls, c.turn = s.turn ∧ c.endsTurn = true) →
+    ∃ who ins, (st s (.toolResult q id r)).2 = [.endTurn .done ins who] ∧
+      ∃ c ∈ (st s (.toolResult q id r)).1.calls, c.id = who ∧ c.turn = s.turn ∧ c.endsTurn = true)
+
+/-- `limitKillsRunning`, in three parts. A cost limit on the starting or running turn emits the
+stop's records (`cancel_applied` with `cost_limit`, a kill of each call that may have a process),
+runs no call and changes no state, so the stop applies at its `cancel_applied` alike for the holder
+and a replay. A failed compaction stops the turn at its own record: `cancel_applied` with
+`context_overflow`, the kills, no run, a standing cancel with that code, and the turn's end at once
+when no call is open. A `cancel_applied` of the current turn, with or without a standing cancel,
+leaves a standing cancel with its code, runs no call, and ends a running turn with that code at once
+when no call has a process left. -/
+def LimitKillsRunning (st : State → Event → State × List Effect) : Prop :=
+  (∀ s : State, s.lost = false → (s.phase = .starting ∨ s.phase = .running) → s.cancel = .none →
+    (∃ ks, .applyCancel s.turn ks .costLimit ∈ (st s (.limitReached s.turn)).2) ∧
+    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s (.limitReached s.turn)).2) ∧
+    (∀ id, .runTool id ∉ (st s (.limitReached s.turn)).2) ∧
+    (st s (.limitReached s.turn)).1 = s) ∧
+  (∀ s : State, s.lost = false → (s.phase = .starting ∨ s.phase = .running) → s.cancel = .none →
+    (∃ ks, .applyCancel s.turn ks .contextOverflow ∈ (st s .compactFailed).2) ∧
+    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s .compactFailed).2) ∧
+    (∀ id, .runTool id ∉ (st s .compactFailed).2) ∧
+    (st s .compactFailed).1.cancel ≠ .none ∧ (st s .compactFailed).1.code = .contextOverflow ∧
+    (s.phase = .running → (∀ c ∈ s.calls, c.status = .done) →
+      ∃ ins, .endTurn .contextOverflow ins "" ∈ (st s .compactFailed).2)) ∧
+  (∀ (s : State) (q : Int64) (code : TurnCode), s.lost = false → s.seq < q → s.phase ≠ .idle →
+    s.cancel ≠ .cancelled →
+    (st s (.cancelApplied q s.turn code)).1.cancel = .cancelled ∧
+    (st s (.cancelApplied q s.turn code)).1.code = code ∧
+    (∀ id, .runTool id ∉ (st s (.cancelApplied q s.turn code)).2) ∧
+    (s.phase = .running → (∀ c ∈ s.calls, c.status ≠ .started ∧ c.status ≠ .marking) →
+      ∃ ins, .endTurn code ins "" ∈ (st s (.cancelApplied q s.turn code)).2))
+
+/-- `ackAfterCommit`: the gateway's ack carries only the seq of the entry the input reached. -/
+def AckAfterCommit (adm : Entry → Ack) : Prop :=
+  ∀ e, (adm e).seq = e.seq ∧ (adm e).dup = e.dup
+
+/-- `noStaleWrite`: a fenced write commits exactly under the head's epoch before its lease
+expires: never with a lower (or any other) epoch, never at or after `expiresAt`. -/
+def NoStaleWrite (acc : Head → Write → Int64 → Bool) : Prop :=
+  ∀ h w now, acc h w now = true ↔ (w.epoch = h.epoch ∧ now < h.expiresAt)
+
+end AgentSession
