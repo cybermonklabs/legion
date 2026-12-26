@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// attestersPlan is a plan whose steps attest across tasks: a and b implement; c, which needs both
-// and implements nothing, tests and reviews them and ends in the owner's acceptance, which attests
-// nothing; d, which needs a, implements and reviews its own work; e, which needs c and a, tests the
-// implementations it reads through them; and f opens with a critic before its implementer, which
-// attests nothing, and a reviewer after it.
 func attestersPlan(attestations bool) *StoredPlan {
 	return &StoredPlan{TaskAttestations: attestations, Tasks: []PlanTask{
 		{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}}, {Task: "d", Needs: []string{"a"}},
@@ -25,12 +20,6 @@ func attestersPlan(attestations bool) *StoredPlan {
 	}}
 }
 
-// Each task's attesters are the steps the engine's own rule (AttestedInputs) says attest it, and
-// no other: asked of every step of every task, a step attests a task exactly where the task's
-// attesters name that step. On the plan with attesting steps that is a and b by c's tester and
-// reviewer and e's tester, d by its own reviewer, f by its reviewer after its implementer, and none
-// of c, e or the acceptance. With the run's task attestations off the engine attests nothing, and
-// every task's attesters are [], none required, never nil.
 func TestPlanAttestersAgreeWithTheEnginesAttestedInputs(t *testing.T) {
 	t.Parallel()
 	agree := func(t *testing.T, p *StoredPlan, attesters map[string][]PlanAttester) {
@@ -74,5 +63,23 @@ func TestPlanAttestersAgreeWithTheEnginesAttestedInputs(t *testing.T) {
 
 	if got := (*StoredPlan)(nil).PlanAttesters(); got != nil {
 		t.Fatalf("a nil plan's attesters = %v, want nil", got)
+	}
+}
+
+func TestCurrentAttestationPassReadsThePlanWithoutTheCarriedMark(t *testing.T) {
+	t.Parallel()
+	p := attestersPlan(true)
+	p.Tasks[0].EndedUnmerged = true
+	if got := p.AttestedInputs("c", 1); !slices.Equal(got, []string{"b"}) {
+		t.Fatalf("c's runtime attested inputs = %v, want b alone", got)
+	}
+
+	pass := Attestation{Task: "a", Attester: "c", Position: 1, SourceHead: "h1", Verdict: "pass"}
+	if !p.CurrentAttestationPass(pass, "h1") {
+		t.Error("c's pass for a no longer applies because a is marked carried, though c's plan still names a")
+	}
+	p.Tasks[2].Needs = []string{"b"}
+	if p.CurrentAttestationPass(pass, "h1") {
+		t.Error("c's pass for a still applies after c's plan no longer names a")
 	}
 }

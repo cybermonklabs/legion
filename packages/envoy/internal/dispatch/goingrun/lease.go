@@ -28,6 +28,10 @@ const (
 		greatest(` + workingBudgetMS + ` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)`
 )
 
+func lockInstanceRuns(ctx context.Context, tx pgx.Tx, instance string) error {
+	return store.ExecLockWait(ctx, tx, instanceLock, instance)
+}
+
 var (
 	ErrDecisionCallBudget = errors.New("the run has spent its model calls")
 	ErrDecisionTimeBudget = errors.New("the run has spent its working time")
@@ -65,7 +69,7 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 	}
 	defer tx.Rollback(ctx)
 	if limit > 0 {
-		if _, err := tx.Exec(ctx, instanceLock, instance); err != nil {
+		if err := lockInstanceRuns(ctx, tx, instance); err != nil {
 			return nil, fmt.Errorf("lock the instance's runs: %w", err)
 		}
 		var held int64
@@ -209,7 +213,7 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 		return time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, instanceLock, instance); err != nil {
+	if err := lockInstanceRuns(ctx, tx, instance); err != nil {
 		return time.Time{}, err
 	}
 	var login string
@@ -218,7 +222,7 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 	}
 	// Serialize renewals with both claimant counts: at the old deadline neither count should
 	// miss a renewal that has extended the lease but not yet committed.
-	if _, err := tx.Exec(ctx, personLock, login); err != nil {
+	if err := lockPersonRuns(ctx, tx, login); err != nil {
 		return time.Time{}, err
 	}
 	if err := lockLease(ctx, tx, id, token); err != nil {
@@ -320,7 +324,10 @@ type NewStep struct {
 	Frames []Frame
 	// PrepareFrames can edit frames under the same lease and transaction as the step.
 	PrepareFrames func(context.Context, pgx.Tx, []Frame) error
-	// Confirm checks authority after appending frames and before committing.
+	// Confirm runs under the lease lock, before anything of the step is written: where a caller
+	// rechecks an authority that must hold at the moment of publication, not merely before it.
+	// The planner's clarification check reads only the authority, so running it here rather than
+	// after the frames are appended holds the same grant to the same commit.
 	Confirm func(context.Context, pgx.Tx) error
 }
 
@@ -340,6 +347,11 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 	defer tx.Rollback(ctx)
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return 0, err
+	}
+	if step.Confirm != nil {
+		if err := step.Confirm(ctx, tx); err != nil {
+			return 0, err
+		}
 	}
 	tag, err := tx.Exec(ctx, `
 		with saved as (
@@ -380,8 +392,8 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 }
 
 // Append saves frames without a step, for example the start of a tool call. It uses the same
-// lease check and sequence as Step.
-func Append(ctx context.Context, pool *store.Pool, id, token string, frames []Frame) (int64, error) {
+// lease check, confirmation and sequence as Step.
+func Append(ctx context.Context, pool *store.Pool, id, token string, frames []Frame, confirm func(context.Context, pgx.Tx) error) (int64, error) {
 	if err := validateWorkerFrames(frames); err != nil {
 		return 0, err
 	}
@@ -392,6 +404,11 @@ func Append(ctx context.Context, pool *store.Pool, id, token string, frames []Fr
 	defer tx.Rollback(ctx)
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return 0, err
+	}
+	if confirm != nil {
+		if err := confirm(ctx, tx); err != nil {
+			return 0, err
+		}
 	}
 	sequence, err := appendFrames(ctx, tx, id, frames)
 	if err != nil {

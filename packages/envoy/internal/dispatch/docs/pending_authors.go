@@ -25,11 +25,6 @@ type inflightCredit struct {
 	consumed  bool
 }
 
-// UpdateCredit is a browser update's in-flight credit as it crosses VersionedStore: the store
-// takes it in the transaction that appends the update, under the document's advisory lock (take),
-// and reports it landed before it releases that lock (landed). Its fields are unexported, so a
-// test store in another package can only pass it on. A nil credit is an update no browser edit
-// credited, whose append writes no author.
 type UpdateCredit struct {
 	service    *Service
 	room       string
@@ -155,23 +150,55 @@ type uploadHold struct {
 	hold *roomHold
 }
 
-func (s *Service) capturePendingAuthors(ctx context.Context, tx pgx.Tx, room string, write *liveWrite, actor *model.Actor, through uint64) (authorCapture, error) {
+type creditBound struct {
+	through    uint64
+	stored     []*UpdateCredit
+	storedHere map[*inflightCredit]struct{}
+}
+
+func (s *Service) readCreditBound(ctx context.Context, room string, through uint64, point roomPoint) creditBound {
+	bound := creditBound{through: through}
+	if point.cursor == nil {
+		return bound
+	}
+	after := ledgerFrom(ctx).flushOf(room, point.cursor).storedThrough(point.seq, bound.add)
+	_, classes, stored := s.measureUnstored(room, point.cursor, after, point.seq, s.beforeCaptureMeasure)
+	for index, class := range classes {
+		bound.add(class, stored[index].credit)
+	}
+	return bound
+}
+
+func (bound *creditBound) add(class *queuedClass, credit *UpdateCredit) {
+	if credit != nil {
+		bound.stored = append(bound.stored, credit)
+	}
+	if class.credit == nil {
+		return
+	}
+	if bound.storedHere == nil {
+		bound.storedHere = make(map[*inflightCredit]struct{})
+	}
+	bound.storedHere[class.credit.record] = struct{}{}
+}
+
+func (s *Service) capturePendingAuthors(ctx context.Context, tx pgx.Tx, room string, write *liveWrite, actor *model.Actor, bound creditBound) (authorCapture, error) {
 	owed, err := transactionPendingAuthors(ctx, tx, room)
 	if err != nil {
 		return authorCapture{}, err
 	}
-	durableLatest, err := readLastPerson(ctx, tx, room)
+	durableLatest, err := transactionLastPerson(ctx, tx, room)
 	if err != nil {
 		return authorCapture{}, err
 	}
 	state := s.lockState(room)
 	defer s.unlockState(room, state)
-	return captureAuthors(state, owed, durableLatest, write, actor, through), nil
+	return captureAuthors(state, owed, durableLatest, write, actor, bound), nil
 }
 
-const everyCredit = math.MaxUint64
+var everyCredit = creditBound{through: math.MaxUint64}
 
-func captureAuthors(state *roomState, owed map[string]model.Actor, durableLatest *model.Actor, write *liveWrite, actor *model.Actor, through uint64) authorCapture {
+func captureAuthors(state *roomState, owed map[string]model.Actor, durableLatest *model.Actor, write *liveWrite, actor *model.Actor, bound creditBound) authorCapture {
 	capture := authorCapture{
 		state:    state,
 		authors:  make(map[string]model.Actor, len(owed)+1),
@@ -181,7 +208,7 @@ func captureAuthors(state *roomState, owed map[string]model.Actor, durableLatest
 		mergeAuthor(capture.authors, author)
 		capture.rAuthors = append(capture.rAuthors, author)
 	}
-	capture.inflight = state.unconsumedInflightLocked(through)
+	capture.inflight = state.takenCreditsLocked(bound)
 	for _, record := range capture.inflight {
 		mergeAuthors(capture.authors, record.authors)
 	}
@@ -196,19 +223,14 @@ func captureAuthors(state *roomState, owed map[string]model.Actor, durableLatest
 	return capture
 }
 
-func latestEditSource(inflight []*inflightCredit, write *liveWrite, durable *model.Actor) *model.Actor {
-	sources := make([]editSource, 0, len(inflight)+1)
-	for _, record := range inflight {
-		sources = append(sources, editSource{
-			seq: record.seq, sender: record.lastActor, creditsPerson: anyPerson(record.authors),
-		})
+func latestEditSource(taken []*inflightCredit, write *liveWrite, durable *model.Actor) *model.Actor {
+	sources := make([]editSource, 0, len(taken)+1)
+	if write != nil && write.edited {
+		sources = append(sources, editSource{sender: write.actor, creditsPerson: anyPerson(write.credits)})
 	}
-	if write != nil && write.creditSeq > 0 {
-		sources = append(sources, editSource{
-			seq: write.creditSeq, sender: write.actor, creditsPerson: anyPerson(write.credits),
-		})
+	for index := len(taken) - 1; index >= 0; index-- {
+		sources = append(sources, editSource{sender: taken[index].lastActor, creditsPerson: anyPerson(taken[index].authors)})
 	}
-	slices.SortFunc(sources, func(a, b editSource) int { return cmp.Compare(b.seq, a.seq) })
 	for _, source := range sources {
 		switch {
 		case source.sender == nil && source.creditsPerson:
@@ -226,7 +248,6 @@ func latestEditSource(inflight []*inflightCredit, write *liveWrite, durable *mod
 }
 
 type editSource struct {
-	seq           uint64
 	sender        *model.Actor
 	creditsPerson bool
 }
@@ -275,14 +296,15 @@ func (capture authorCapture) roomAuthors() []model.Actor {
 	return actorSlice(authors)
 }
 
-func pendingRoomAuthors(ctx context.Context, tx pgx.Tx, room string, write *liveWrite) ([]model.Actor, error) {
+func (s *Service) pendingRoomAuthors(ctx context.Context, tx pgx.Tx, room string, write *liveWrite) ([]model.Actor, error) {
 	authors, err := transactionPendingAuthors(ctx, tx, room)
 	if err != nil {
 		return nil, err
 	}
 	if write != nil && !write.cold && write.state != nil {
+		bound := s.readCreditBound(ctx, room, write.forkSeq, write.point)
 		write.state.mu.Lock()
-		for _, record := range write.state.unconsumedInflightLocked(write.forkSeq) {
+		for _, record := range write.state.takenCreditsLocked(bound) {
 			mergeAuthors(authors, record.authors)
 		}
 		write.state.mu.Unlock()
@@ -310,6 +332,22 @@ func (state *roomState) unconsumedInflightLocked(through uint64) []*inflightCred
 		}
 	}
 	return records
+}
+
+func (state *roomState) takenCreditsLocked(bound creditBound) []*inflightCredit {
+	var taken []*inflightCredit
+	for _, record := range state.unconsumedInflightLocked(bound.through) {
+		if _, storedHere := bound.storedHere[record]; !storedHere {
+			taken = append(taken, record)
+		}
+	}
+	slices.SortFunc(taken, func(a, b *inflightCredit) int { return cmp.Compare(a.seq, b.seq) })
+	for _, credit := range bound.stored {
+		if !credit.record.consumed {
+			taken = append(taken, credit.record)
+		}
+	}
+	return taken
 }
 
 func (capture authorCapture) consumeLocked() {
@@ -340,6 +378,12 @@ type owedUpdates struct {
 	setPerson bool
 }
 
+func (o *owedUpdates) fold(lastActor *model.Actor, authors map[string]model.Actor) {
+	if len(authors) > 0 || lastActor != nil {
+		o.credit(lastActor, anyPerson(authors))
+	}
+}
+
 func (o *owedUpdates) credit(lastActor *model.Actor, creditsPerson bool) {
 	o.credited, o.lastActor = true, lastActor
 	if person, set := latestPersonOf(lastActor, creditsPerson); set {
@@ -351,12 +395,28 @@ func updateOwedStatement(room string, owed owedUpdates) (writeStatement, error) 
 	return settlementPendingStatement([]string{room}, owed.lastActor, owed.credited, true, owed.person, owed.setPerson)
 }
 
+func queueOwedUpdates(ctx context.Context, tx pgx.Tx, plan *appendPlan, room string, owed owedUpdates) error {
+	return queueSettlementPending(ctx, tx, plan, []string{room}, owed.lastActor, owed.credited, true, owed.person, owed.setPerson)
+}
+
 func markSettlementPending(ctx context.Context, tx pgx.Tx, rooms []string, lastActor *model.Actor, setLastActor, updateMarkedAt bool, person *model.Actor, setPerson bool) error {
+	var plan appendPlan
+	if err := queueSettlementPending(ctx, tx, &plan, rooms, lastActor, setLastActor, updateMarkedAt, person, setPerson); err != nil {
+		return err
+	}
+	return plan.send(ctx, tx)
+}
+
+func queueSettlementPending(ctx context.Context, tx pgx.Tx, plan *appendPlan, rooms []string, lastActor *model.Actor, setLastActor, updateMarkedAt bool, person *model.Actor, setPerson bool) error {
 	statement, err := settlementPendingStatement(rooms, lastActor, setLastActor, updateMarkedAt, person, setPerson)
 	if err != nil {
 		return err
 	}
-	return statement.write(ctx, tx)
+	plan.add(statement)
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		ledger.queuedOwedRows(rooms, lastActor, setLastActor, person, setPerson)
+	}
+	return nil
 }
 
 func latestPersonOf(sender *model.Actor, creditsPerson bool) (person *model.Actor, set bool) {
@@ -397,6 +457,18 @@ func settlementPendingStatement(rooms []string, lastActor *model.Actor, setLastA
 	}, nil
 }
 
+type queuedOwedRow struct {
+	sourceSet, personSet bool
+	source, person       *model.Actor
+}
+
+func queuedOwedRowOf(ctx context.Context, tx pgx.Tx, room string) queuedOwedRow {
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		return ledger.owedRows[room]
+	}
+	return queuedOwedRow{}
+}
+
 func encodeActor(actor *model.Actor) (any, error) {
 	if actor == nil {
 		return nil, nil
@@ -426,6 +498,13 @@ func readLastPerson(ctx context.Context, q store.Queryer, room string) (*model.A
 	return &actor, nil
 }
 
+func transactionLastPerson(ctx context.Context, tx pgx.Tx, room string) (*model.Actor, error) {
+	if queued := queuedOwedRowOf(ctx, tx, room); queued.personSet {
+		return queued.person, nil
+	}
+	return readLastPerson(ctx, tx, room)
+}
+
 func readOwedSettlement(ctx context.Context, q store.Queryer, room string) (owed bool, lastActor *model.Actor, err error) {
 	var encoded []byte
 	err = q.QueryRow(ctx, `
@@ -447,18 +526,14 @@ func readOwedSettlement(ctx context.Context, q store.Queryer, room string) (owed
 	return true, &actor, nil
 }
 
-func readSettlementEditSource(ctx context.Context, q store.Queryer, room string) (recorded *model.Actor, kept bool, err error) {
-	var encoded []byte
-	err = q.QueryRow(ctx, `
-		select p.last_actor, coalesce(p.last_actor = kept.last_actor, false)
-		from doc_settlements_pending p
-			left join doc_closed_edit_sources kept on kept.artifact_id = p.artifact_id
-		where p.artifact_id = $1
-	`, room).Scan(&encoded, &kept)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
-	}
+func readSettlementEditSource(ctx context.Context, tx pgx.Tx, room string) (recorded *model.Actor, kept bool, err error) {
+	queued := queuedOwedRowOf(ctx, tx, room)
+	source, err := encodeActor(queued.source)
 	if err != nil {
+		return nil, false, fmt.Errorf("encode the document's queued edit source: %w", err)
+	}
+	var encoded []byte
+	if err := tx.QueryRow(ctx, settlementEditSourceQuery, room, source, queued.sourceSet).Scan(&encoded, &kept); err != nil {
 		return nil, false, fmt.Errorf("read the document's latest edit source: %w", err)
 	}
 	if encoded == nil {
@@ -470,6 +545,17 @@ func readSettlementEditSource(ctx context.Context, q store.Queryer, room string)
 	}
 	return &actor, kept, nil
 }
+
+const settlementEditSourceQuery = `
+	select source.last_actor, coalesce(source.last_actor = kept.last_actor, false)
+	from (select $1::uuid as id) document
+		left join doc_settlements_pending p on p.artifact_id = document.id
+		left join doc_closed_edit_sources kept on kept.artifact_id = document.id
+		cross join lateral (select case
+			when $3::boolean then $2::jsonb
+			when p.artifact_id is not null then p.last_actor
+			else kept.last_actor
+		end as last_actor) source`
 
 type settlementRowFacts struct {
 	present   bool

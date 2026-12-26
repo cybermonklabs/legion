@@ -1,41 +1,5 @@
 //go:build e2e
 
-// The live proof of v-holders-published (dispatch://INFRA-3994), with real role sessions: the
-// driver of scripts/e2e/role-holders-real-sessions.sh.
-//
-// The check reads the set of role sessions Dispatch holds for an issue at four moments: the start
-// of a role, the end of a claim, an end whose write failed first, and a restart of the daemon.
-// After each, the set must name each session that holds a role, and no other. Dispatch's set is
-// GET /api/v1/issues/<key>/role-holders on the real Dispatch server this checkout builds
-// (startHandoffDispatch); the sessions that hold a role are what the daemon's own operator listing
-// says is live for that issue at that moment (rhrLiveStates).
-//
-// Every role session is a real agent process. Each claim runs a real `omp --mode rpc` under the
-// real `legion worker-shim`, started by the package's local runtime (localruntime_live_test.go),
-// with this checkout's @sjawhar/pi-envoy and @sjawhar/pi-legion in an Oh My Pi profile of the run's
-// own. The plugin registers the session, reports ready, takes the daemon's tasks and reports each
-// turn over the daemon's own routes and worker stream. A suspension, a stop or a fresh-session
-// retry ends the real process; a resume starts it again over the session it kept; a daemon
-// restart leaves the processes running and their shims dial the new daemon.
-//
-// What stands in, and nothing else: each pane's model endpoint (rhrPane, one per claim), Envoy's
-// listener as the pane sees it (newPaneListener), GitHub's REST API, and, in the fault modes, a
-// proxy between the daemon and Dispatch that can hold or refuse a role-holder PUT. The model
-// endpoint has no part in registering, readying, suspending, stopping or restarting a claim; it
-// answers each turn with one line of plain prose, and, for the U tester and the failing planner,
-// the one answer a step sets.
-//
-// One thing is the proof's own and no part of a pane: the start of each seeded claim is held at
-// the runtime (rhrGatedRuntime) until the step that drives it opens it, as the fake-runtime
-// driver this proof replaces held each claim's registration. The process that starts then is
-// the real one, and it registers and readies by itself.
-//
-// RH_MODE picks the run: "" (the start of a role, the end of a claim, and the restart), "owed" (an
-// end whose write the daemon owes, made by the claim's next decision with no new request), "r4"
-// (the restart's three faults: a PUT held in flight, a refused outbox insert, and a deleted publish
-// row), "landed" (a walk of one issue's roles through registration, ready, suspension, resume, a
-// relaunch in a fresh session, a refused end and a claim that fails), and "stale" (a stop whose
-// outbox insert the store refused, the stop asked again, and a restart).
 package daemon
 
 import (
@@ -67,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -76,42 +41,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// rhrBulk is the fleet that readies at once in mode "", each its own issue in planning.
 const rhrBulk = 50
 
-// rhrLiveStates are the states in which the daemon's listing counts a claim's session as holding
-// its role, as the fake-runtime driver counted it.
-var rhrLiveStates = []string{"registered", "ready", "working", "idle"}
+const rhrDoneBound = outboxLease + 15*time.Second
 
-// rhrRun is one run of the proof.
+const rhrR4Linger = time.Hour
+
 type rhrRun struct {
 	liveAgentProof
-	gate     *rhrGatedRuntime
-	dispatch *handoffDispatch
-	root     string
-	mode     string
-	github   string
-	o        overrides
-	logger   *slog.Logger
-	// panes is each claim's own model endpoint, by token.
-	panes map[claim.Token]*rhrPane
-	// tester is the U tester's one armed call: its testing turn calls the legion tool's
-	// handoff_complete with verdict pass once the step lets the turn go.
-	tester *paneCall
-	// t1 and u are in testing on open pull requests; v to z are in planning; bulk is the fleet.
+	gate                 *rhrGatedRuntime
+	dispatch             *handoffDispatch
+	root                 string
+	mode                 string
+	github               string
+	o                    overrides
+	logger               *slog.Logger
+	panes                map[claim.Token]*rhrPane
+	tester               *paneCall
 	t1, u, v, w, x, y, z string
 	bulk                 []string
 	failed               []string
-	// The proxy in front of Dispatch in the fault modes: fault is what it answers each role-holder
-	// PUT with, nil to pass it through; puts is every role-holder PUT it saw.
-	faultMu sync.Mutex
-	fault   *rhrFault
-	puts    []rhrPut
+	faultMu              sync.Mutex
+	fault                *rhrFault
+	puts                 []rhrPut
 }
 
-// TestRoleHoldersRealSessionsLive runs the steps RH_MODE names against one daemon over real panes
-// and one real Dispatch.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment (fixtureenv.Live).
 func TestRoleHoldersRealSessionsLive(t *testing.T) {
 	fixtureenv.Live(t)
@@ -120,36 +74,32 @@ func TestRoleHoldersRealSessionsLive(t *testing.T) {
 	case "":
 		r.step("7-a-row-of-an-old-kind-queued-before-the-boot-runs", r.oldKindRow)
 		r.step("1-the-try-each-running-role-is-listed", r.try)
-		r.step("1b-a-suspended-role-leaves-the-list", r.endBySuspend)
-		r.step("1c-a-stopped-role-leaves-the-list", r.endByStop)
+		r.step("1c-a-stopped-role-keeps-its-session-listed", r.endByStop)
 		r.step("1d-a-role-the-daemon-starts-is-listed", r.daemonStartedRole)
 		r.step("5c-the-enqueue-fails-at-the-boot-ready", r.enqueueFailsAtReady)
 		r.step("5a-dispatch-is-down-when-a-claim-starts", r.dispatchDownAtStart)
-		r.step("4-a-burst-ready-suspend-resume-ready-on-one-issue", r.burst)
+		r.step("4-a-burst-ready-stop-retry-ready-on-one-issue", r.burst)
 		r.step("5e-the-fleet-readies-at-once", r.bulkReady)
-		r.step("5d-the-daemon-stops-between-an-end-and-its-publication-and-5e-the-restart", r.stopBetweenEndAndPublication)
+		r.step("5d-the-daemon-stops-between-a-done-and-its-publication-and-5e-the-restart", r.stopBetweenEndAndPublication)
 	case "owed":
-		r.step("r3-1c-an-end-whose-write-the-daemon-owes-suspend", func() { r.refusedEndOwed(r.bulk[4], "suspend") })
-		r.step("r3-1d-an-end-whose-write-the-daemon-owes-stop", func() { r.refusedEndOwed(r.bulk[5], "stop") })
+		r.step("r3-1d-a-stop-whose-write-the-daemon-owes-then-the-done", func() { r.refusedEndOwed(r.bulk[5], "stop") })
 	case "r4":
-		r.step("r4-4a-the-daemon-stops-after-the-commit-before-the-put", func() { r.stopBeforePut(r.bulk[0]) })
-		r.step("r4-4b-the-store-refuses-the-outbox-insert", func() { r.refusedQueue(r.bulk[1]) })
-		r.step("r4-c-a-deleted-row-the-boot-publishes", func() { r.deletedRowBoot(r.bulk[2]) })
+		r.step("r4-4a-the-daemon-stops-after-the-done-commits-before-the-put", func() { r.stopBeforePut(r.bulk[0]) })
+		r.step("r4-4b-the-store-refuses-the-outbox-insert-of-the-done", func() { r.refusedQueue(r.bulk[1]) })
+		r.step("r4-c-a-deleted-row-of-the-done-the-boot-publishes", func() { r.deletedRowBoot(r.bulk[2]) })
 	case "landed":
-		r.step("r3-1-an-end-whose-first-write-the-store-refused-suspend", func() { r.refusedEnd(r.bulk[0], "suspend") })
-		r.step("r3-1b-an-end-whose-first-write-the-store-refused-stop", func() { r.refusedEnd(r.bulk[1], "stop") })
+		r.step("r3-1b-a-stop-whose-first-write-the-store-refused-then-the-done", func() { r.refusedEnd(r.bulk[1], "stop") })
 		r.step("r3-2-a-registration-and-a-fresh-session-relaunch", func() { r.freshRelaunch(r.bulk[2]) })
 		r.step("r3-2b-a-same-session-relaunch", func() { r.sameSessionRelaunch(r.bulk[3]) })
 		r.step("f-a-claim-whose-turn-the-provider-refuses-fails", func() { r.claimFails(r.bulk[6]) })
 	case "stale":
-		r.step("s-a-restart-after-a-refused-stop-and-a-second-stop", func() { r.restartAfterRefusedStop(r.bulk[1]) })
+		r.step("s-a-restart-after-a-refused-done-and-its-redelivery", func() { r.restartAfterRefusedStop(r.bulk[1]) })
 	}
 	if len(r.failed) > 0 {
 		t.Fatalf("checks that failed:\n  %s", strings.Join(r.failed, "\n  "))
 	}
 }
 
-// check records a failed check without ending the run, so one run reads every item.
 func (r *rhrRun) check(ok bool, format string, args ...any) {
 	if ok {
 		return
@@ -159,8 +109,6 @@ func (r *rhrRun) check(ok bool, format string, args ...any) {
 	r.note("CHECK FAILED: %s", line)
 }
 
-// ---- the run's setup -------------------------------------------------------------------------------
-
 func newRHRRun(t *testing.T) *rhrRun {
 	t.Helper()
 	omp := os.Getenv(liveOmpPathEnv)
@@ -168,8 +116,6 @@ func newRHRRun(t *testing.T) *rhrRun {
 		t.Skipf("%s is unset, so there is no Oh My Pi for a pane to run; scripts/e2e/role-holders-real-sessions.sh requires it", liveOmpPathEnv)
 	}
 	proof := newLiveProof(t, "scripts/e2e/role-holders-real-sessions.sh")
-	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
-	// project, so the run's project is a short one of its own.
 	proof.cfg.Project = "RR" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 100
@@ -182,6 +128,9 @@ func newRHRRun(t *testing.T) *rhrRun {
 	case "", "owed", "r4", "landed", "stale":
 	default:
 		t.Fatalf("RH_MODE %q is none of \"\", owed, r4, landed, stale", r.mode)
+	}
+	if r.mode == "r4" {
+		r.cfg.Linger = rhrR4Linger
 	}
 	version, err := exec.Command(omp, "--version").Output()
 	if err != nil {
@@ -212,7 +161,6 @@ func newRHRRun(t *testing.T) *rhrRun {
 
 	rt := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, home, profile)
 	rt.daemonURL, rt.envoyURL, rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
-	// Each pane is told the real Dispatch, as the tmux runtime tells every pane its daemon's.
 	rt.dispatchURL, rt.dispatchTokenFile = r.dispatch.base, r.cfg.DispatchTokenFile
 	rt.overlays = func(token claim.Token) []string { return overlays[token] }
 	r.rt = rt
@@ -224,13 +172,10 @@ func newRHRRun(t *testing.T) *rhrRun {
 
 	r.seed()
 	if r.mode == "" {
-		// Item 7: a row of a kind main already had, in main's payload format, queued before the boot.
 		r.exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('dispatch_message', $1::text, jsonb_build_object('body', 'a dispatch_message row in the payload format of main, queued before the boot'), 0, now(), '')`, r.bulk[1])
 	}
 
-	// The API port is held for the whole run and handed to every boot, so the daemon a restart
-	// starts serves where each pane's LEGION_DAEMON_URL already points, as a deployment's does.
 	socket := takeHeldSocket(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(r.cfg.Port)))
 	r.o = rt.daemonOverrides(r.gate)
 	r.o.listen = heldSocketListen(socket, r.cfg.Port)
@@ -250,9 +195,6 @@ func (r *rhrRun) boot() time.Time {
 	return at
 }
 
-// startProxy puts a proxy in front of the real Dispatch for the daemon: every request passes
-// through, except a role-holder PUT (rhrRolePutIssue) while a fault is set, which the proxy answers
-// itself. Each role-holder PUT's body is recorded with its time and the fault it is answered with.
 func (r *rhrRun) startProxy() {
 	target, err := url.Parse(r.dispatch.base)
 	if err != nil {
@@ -283,7 +225,6 @@ func (r *rhrRun) startProxy() {
 	r.cfg.DispatchURL = proxy.URL
 }
 
-// setUpDispatch creates the run's project, default repository and issues on Dispatch.
 func (r *rhrRun) setUpDispatch() {
 	t := r.t
 	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Role holders with real sessions"}, http.StatusCreated, nil)
@@ -303,8 +244,6 @@ func (r *rhrRun) setUpDispatch() {
 	}
 }
 
-// rhrSeeded is one issue the seed records: its phase, the roles whose claims it holds mid-launch,
-// and its open pull request's number, none when 0.
 type rhrSeeded struct {
 	key   string
 	phase phase.Phase
@@ -328,7 +267,6 @@ func (r *rhrRun) seededIssues() []rhrSeeded {
 	return issues
 }
 
-// prNumber is the open pull request of t1 and u: a number of the run's own, one apart.
 func (r *rhrRun) prNumber(issue string) int {
 	n, err := strconv.ParseInt(strings.TrimPrefix(r.cfg.Project, "RR"), 16, 64)
 	if err != nil {
@@ -340,7 +278,6 @@ func (r *rhrRun) prNumber(issue string) int {
 	return int(n) + 1
 }
 
-// seededTokens is every claim the seed records mid-launch.
 func (r *rhrRun) seededTokens() []claim.Token {
 	var tokens []claim.Token
 	for _, s := range r.seededIssues() {
@@ -351,8 +288,6 @@ func (r *rhrRun) seededTokens() []claim.Token {
 	return tokens
 }
 
-// paneTokens is every claim that may run a pane: the seeded ones and the reviewer the daemon
-// starts on u.
 func (r *rhrRun) paneTokens() []claim.Token {
 	return append(r.seededTokens(), r.token(r.u, claim.RoleReviewer))
 }
@@ -366,14 +301,8 @@ func (r *rhrRun) token(issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// seed records each issue as the root of its own tree with its slot, each claim a launch a
-// previous daemon began, which the boot relaunches once the proof opens its start, and the U
-// tester's testing task, which its start left pending.
 func (r *rhrRun) seed() {
 	t := r.t
-	// U's tester passes, and the reviewer that pass starts is launched at the head the record holds,
-	// a full commit ID, over the base tip GitHub answers for that pull request (readReviewBase), so
-	// GitHub answers U's pull request whole. Each seeded head is a full commit ID of its issue.
 	u := handoffRecordsPull{number: r.prNumber(r.u), branch: "legion/" + r.u, head: headCommit(r.u, "test round"), base: headCommit(r.u, "base tip")}
 	r.github = handoffRecordsDaemonGitHub(t, u.branch, u.number, &handoffRecordsHead{sha: u.head}, u)
 	ctx := context.Background()
@@ -424,17 +353,11 @@ func (r *rhrRun) seed() {
 	}); err != nil {
 		t.Fatalf("record the task the U tester's start left pending: %v", err)
 	}
-	// A short operator prompt for every pane: nothing here reads a role prompt, and a short one
-	// keeps 58 Oh My Pi processes light.
 	for _, token := range r.paneTokens() {
 		writePrompt(t, r.cfg, token)
 	}
 }
 
-// writeProfile writes the profile every pane shares: one stand-in provider per claim, one model
-// each, and the settings a pane needs to run unattended; and each claim's overlays: the
-// operator's, which turns Oh My Pi's own retry off so every failed turn reaches the daemon, then
-// the claim's own, naming its one model.
 func (r *rhrRun) writeProfile(work, home, profile string) map[claim.Token][]string {
 	t := r.t
 	agent := filepath.Join(home, ".omp", "profiles", profile, "agent")
@@ -467,14 +390,6 @@ func (r *rhrRun) writeProfile(work, home, profile string) map[claim.Token][]stri
 	return overlays
 }
 
-// ---- the held starts ---------------------------------------------------------------------------------
-
-// rhrGatedRuntime is the local runtime with the start of each claim the proof names held until the
-// step that drives that claim opens it. A held start is a Spawn or Resume that has not returned
-// yet, as a Sandbox launch that waits out its pod is; the daemon's launch decision waits in it.
-// Once a claim's start is opened, its later starts go at once until a step holds that claim again
-// (hold): mode landed's same-session relaunch holds its claim's resume, reads the set the held
-// start leaves, and opens it.
 type rhrGatedRuntime struct {
 	*localRuntime
 	mu    sync.Mutex
@@ -531,12 +446,6 @@ func (g *rhrGatedRuntime) Resume(ctx context.Context, prev *runtime.Locator, spe
 	return g.localRuntime.Resume(ctx, prev, spec)
 }
 
-// ---- each pane's model endpoint -------------------------------------------------------------------
-
-// rhrPane is one claim's model endpoint: the late-completion proof's stand-in, which answers every
-// turn with one line of plain prose unless a call is armed, with the arrival of each Messages
-// request recorded, and a switch that has it refuse every turn with an invalid_request_error,
-// which fails the claim.
 type rhrPane struct {
 	provider string
 	stand    *completionStandin
@@ -576,7 +485,6 @@ func (p *rhrPane) serveHTTP(w http.ResponseWriter, req *http.Request) {
 	writeInvalidRequest(w, anthropicRefusal("messages: unexpected role"))
 }
 
-// firstAskedAfter is the first Messages request at or after at.
 func (p *rhrPane) firstAskedAfter(at time.Time) (time.Time, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -587,8 +495,6 @@ func (p *rhrPane) firstAskedAfter(at time.Time) (time.Time, bool) {
 	}
 	return time.Time{}, false
 }
-
-// ---- reads -------------------------------------------------------------------------------------------
 
 type rhrPair struct{ Role, Session string }
 
@@ -608,18 +514,36 @@ func rhrNames(ps []rhrPair, session string) bool {
 	return slices.ContainsFunc(ps, func(p rhrPair) bool { return p.Session == session })
 }
 
-// live is what the daemon's operator listing says holds a role of issue now.
 func (r *rhrRun) live(issue string) []rhrPair {
 	out := []rhrPair{}
 	for _, c := range r.d.claims() {
-		if c.Issue == issue && c.Session != "" && c.Role != claim.RoleController && slices.Contains(rhrLiveStates, c.State) {
+		if c.Issue == issue && c.Session != "" && c.Role != claim.RoleController && r.inLiveState(c) {
 			out = append(out, rhrPair{string(c.Role), c.Session})
 		}
 	}
 	return rhrSort(out)
 }
 
-// holders is Dispatch's GET of issue's role holders: the status and, on 200, the set.
+func (r *rhrRun) listedClaim(token claim.Token) (api.OperatorClaim, bool) {
+	claims := r.d.claims()
+	if i := slices.IndexFunc(claims, func(c api.OperatorClaim) bool { return c.Token == token }); i >= 0 {
+		return claims[i], true
+	}
+	return api.OperatorClaim{}, false
+}
+
+func (r *rhrRun) inLiveState(c api.OperatorClaim) bool {
+	return !claimHeldIn(c, supervise.StateFailed, nil) && !r.over(c.Token)
+}
+
+func (r *rhrRun) over(token claim.Token) bool {
+	var over bool
+	if err := r.st.Pool().QueryRow(context.Background(), `select over from claims where token = $1`, string(token)).Scan(&over); err != nil {
+		r.t.Fatalf("read the over mark of %s: %v", token, err)
+	}
+	return over
+}
+
 func (r *rhrRun) holders(issue string) (int, []rhrPair, string) {
 	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+"/api/v1/issues/"+issue+"/role-holders", nil)
 	if err != nil {
@@ -656,8 +580,6 @@ func (r *rhrRun) listed(issue string) []rhrPair {
 	return got
 }
 
-// converge waits up to within for Dispatch's set of issue to equal the daemon's live set, and
-// answers how long it took; a set that never equals it is a failed check naming both.
 func (r *rhrRun) converge(issue string, within time.Duration) time.Duration {
 	start := time.Now()
 	var got, want []rhrPair
@@ -676,8 +598,6 @@ func (r *rhrRun) converge(issue string, within time.Duration) time.Duration {
 	return time.Since(start)
 }
 
-// up opens the held start of role's claim on issue and waits for its real pane to start Oh My Pi,
-// register and report ready. It answers the claim as the daemon lists it then.
 func (r *rhrRun) up(role claim.Role, issue string) api.OperatorClaim {
 	r.t.Helper()
 	token := r.token(issue, role)
@@ -690,25 +610,22 @@ func (r *rhrRun) up(role claim.Role, issue string) api.OperatorClaim {
 	return held
 }
 
-// idle waits for token's claim to be idle: the task its ready brought has been answered, and a
-// suspension is not held for a turn.
 func (r *rhrRun) idle(token claim.Token) {
 	r.t.Helper()
-	r.await(string(token)+" idle", 2*time.Minute, func() bool { return r.claim(token).State == string(supervise.StateIdle) })
+	r.await(string(token)+" idle", 2*time.Minute, func() bool {
+		return claimHeldIn(r.claim(token), supervise.StateIdle, func() supervise.ClaimState { return storedClaimState(r.t, r.st.Pool(), token) })
+	})
 }
 
-// settled waits for token's claim to be in no turn: idle, or ready holding no task, as a role
-// that is not its issue's phase worker stays (the t1 implementer in testing is sent none).
 func (r *rhrRun) settled(token claim.Token) {
 	r.t.Helper()
 	r.await(string(token)+" idle, or ready with no task", 2*time.Minute, func() bool {
 		c := r.claim(token)
-		return c.State == string(supervise.StateIdle) || (c.State == string(supervise.StateReady) && c.Pending == nil)
+		stored := func() supervise.ClaimState { return storedClaimState(r.t, r.st.Pool(), token) }
+		return claimHeldIn(c, supervise.StateIdle, stored) || (claimHeldIn(c, supervise.StateReady, stored) && c.Pending == nil)
 	})
 }
 
-// idleUp brings the planner of issue up, waits for its first task's turn to end and for Dispatch
-// to list it.
 func (r *rhrRun) idleUp(issue string) api.OperatorClaim {
 	r.t.Helper()
 	held := r.up(claim.RolePlanner, issue)
@@ -717,14 +634,20 @@ func (r *rhrRun) idleUp(issue string) api.OperatorClaim {
 	return held
 }
 
-func (r *rhrRun) waitState(token claim.Token, states ...string) string {
+func (r *rhrRun) waitState(token claim.Token, states ...supervise.ClaimState) supervise.ClaimState {
 	r.t.Helper()
-	var state string
+	var held supervise.ClaimState
 	r.await(fmt.Sprintf("%s in %v", token, states), 2*time.Minute, func() bool {
-		state = r.claim(token).State
-		return slices.Contains(states, state)
+		served := r.claim(token)
+		stored := func() supervise.ClaimState { return storedClaimState(r.t, r.st.Pool(), token) }
+		i := slices.IndexFunc(states, func(state supervise.ClaimState) bool { return claimHeldIn(served, state, stored) })
+		if i < 0 {
+			return false
+		}
+		held = states[i]
+		return true
 	})
-	return state
+	return held
 }
 
 func (r *rhrRun) operator(token claim.Token, action string) {
@@ -736,14 +659,11 @@ func (r *rhrRun) operator(token claim.Token, action string) {
 	r.note("operator %s of %s: %d", action, token, status)
 }
 
-// operatorStatus sends an operator claim request and answers its status and body, failing nothing.
 func (r *rhrRun) operatorStatus(token claim.Token, action string, body any) (int, string) {
 	status, answer := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/"+action, body, true)
 	return status, strings.TrimSpace(string(answer))
 }
 
-// operatorStatusLong is operatorStatus on a client of its own with a long timeout, for a request
-// that waits on a held row.
 func (r *rhrRun) operatorStatusLong(token claim.Token, action string) (int, string) {
 	request, err := http.NewRequest(http.MethodPost, r.d.base+"/legion/v1/operator/claims/"+string(token)+"/"+action, nil)
 	if err != nil {
@@ -790,10 +710,11 @@ func (r *rhrRun) count(statement string, args ...any) int {
 	return n
 }
 
-// refuseRolePublications makes the daemon's own store refuse every role_holders_publish row.
+const rhrRefusedPublication = "acceptance: the store refuses this role_holders_publish row"
+
 func (r *rhrRun) refuseRolePublications() {
 	r.exec(`create or replace function acc_refuse_role_holders() returns trigger language plpgsql as $$
-		begin raise exception 'acceptance: the store refuses this role_holders_publish row'; end $$`)
+		begin raise exception '` + rhrRefusedPublication + `'; end $$`)
 	r.exec(`create trigger acc_refuse_role_holders before insert on outbox for each row
 		when (new.kind = 'role_holders_publish') execute function acc_refuse_role_holders()`)
 	r.note("the daemon's store now refuses every role_holders_publish insert (trigger acc_refuse_role_holders)")
@@ -804,7 +725,6 @@ func (r *rhrRun) allowRolePublications() {
 	r.note("the trigger is dropped: the store takes role_holders_publish rows again")
 }
 
-// accessLine is one line of Dispatch's access log.
 type rhrAccess struct {
 	at                                  time.Time
 	method, route, path, caller, status string
@@ -812,7 +732,6 @@ type rhrAccess struct {
 
 var rhrAccessPattern = regexp.MustCompile(`time=(\S+) level=INFO msg="dispatch: request" method=(\S+) route=(\S+) path=(\S+) caller_kind=\S+ caller=(\S*) .* status=(\d+)`)
 
-// accessLog is every request line Dispatch has logged since at.
 func (r *rhrRun) accessLog(since time.Time) []rhrAccess {
 	var out []rhrAccess
 	for line := range strings.Lines(r.dispatch.output.String()) {
@@ -829,10 +748,6 @@ func (r *rhrRun) accessLog(since time.Time) []rhrAccess {
 	return out
 }
 
-// rhrRolePutIssue is the issue whose role sessions path publishes, and whether path is the route
-// the daemon publishes them to: PUT /api/v2/issues/{key}/role-holder-session-set
-// (dispatch.HTTPClient.PutRoleHolders), matched as servedBootCall matches it. The read this proof
-// compares with is another route (holders).
 func rhrRolePutIssue(path string) (string, bool) {
 	key, ok := strings.CutPrefix(path, "/api/v2/issues/")
 	if !ok {
@@ -860,7 +775,6 @@ func (r *rhrRun) daemonLog() string {
 	return string(body)
 }
 
-// paneLogs is every line of token's panes' own output, every launch's.
 func (r *rhrRun) paneLogs(token claim.Token) string {
 	paths, _ := filepath.Glob(filepath.Join(r.rt.paneLogs, string(token)+".*.log"))
 	var all strings.Builder
@@ -871,8 +785,6 @@ func (r *rhrRun) paneLogs(token claim.Token) string {
 	return all.String()
 }
 
-// launchedFrom says whether the runtime started token's claim at generation or later within the
-// wait, and answers the newest such start's generation.
 func (r *rhrRun) launchedFrom(token claim.Token, generation uint64, within time.Duration) (uint64, bool) {
 	var newest uint64
 	ok := false
@@ -899,23 +811,17 @@ func (r *rhrRun) newestGeneration(token claim.Token) uint64 {
 	return newest
 }
 
-// registeredAfter is the daemon's own line for the next registration of token after mark, waited
-// for up to within.
 func (r *rhrRun) registeredAfter(token claim.Token, mark int, within time.Duration) *loggedRecord {
 	return r.awaitLogFrom("the registration of "+string(token), mark, within, func(l loggedRecord) bool {
 		return l.Message == "api: claim registered" && l.Attrs["claim"] == string(token)
 	})
 }
 
-// ---- the proxy's record of role-holder PUTs ----------------------------------------------------------
-
 type rhrPut struct {
 	at      time.Time
 	issue   string
 	holders []rhrPair
-	// fault is the fault the proxy answered the PUT with itself, nil for a PUT it passed to
-	// Dispatch.
-	fault *rhrFault
+	fault   *rhrFault
 }
 
 type rhrFault struct {
@@ -935,9 +841,6 @@ func (r *rhrRun) setFault(f *rhrFault) {
 	}
 }
 
-// recordPut records the role-holder PUT for issue the proxy took, with the fault set when it took it,
-// and answers that fault, which the proxy then answers the PUT with: the fault is read under the
-// lock the record is made under, so the record names the fault that answered it.
 func (r *rhrRun) recordPut(issue string, body []byte) *rhrFault {
 	var sent struct {
 		Holders []struct {
@@ -984,7 +887,6 @@ func (r *rhrRun) notePuts(issue string, since time.Time, label string) []rhrPut 
 	return puts
 }
 
-// gone waits up to within for Dispatch's set of issue to name session no more, and answers how long.
 func (r *rhrRun) gone(issue, session string, within time.Duration) (time.Duration, bool) {
 	start := time.Now()
 	deadline := start.Add(within)
@@ -997,7 +899,99 @@ func (r *rhrRun) gone(issue, session string, within time.Duration) (time.Duratio
 	return time.Since(start), false
 }
 
-// rowLease says how the issue's role_holders_publish row stands now: none, or its lease and due time.
+func (r *rhrRun) kept(issue, session string, dwell time.Duration, after string) {
+	r.t.Helper()
+	var status int
+	var got []rhrPair
+	var body string
+	dropped := testwait.Holds(dwell, 250*time.Millisecond, func() bool {
+		status, got, body = r.holders(issue)
+		return status != http.StatusOK || !rhrNames(got, session)
+	})
+	if dropped {
+		r.check(false, "%s: %s, Dispatch lists %v (%d %s), want the kept session %s still listed: a queued claim holds its role",
+			issue, after, got, status, body, session)
+		return
+	}
+	r.note("%s: %s, Dispatch named the kept session %s at every read for %s", issue, after, session, dwell)
+}
+
+func (r *rhrRun) refusedDone(d rhrDone, mark int, within time.Duration) {
+	r.t.Helper()
+	var refused *loggedRecord
+	seen := testwait.Holds(within, 100*time.Millisecond, func() bool {
+		refused = r.daemon.firstAfter(mark, func(l loggedRecord) bool {
+			return l.Attrs["event_id"] == d.id && strings.Contains(fmt.Sprint(l.Attrs["error"]), rhrRefusedPublication)
+		})
+		return refused != nil
+	})
+	r.check(seen, "%s: within %s of its delivery no attempt to apply the done %s failed on the store's refusal", d.issue, within, d.id)
+	if seen {
+		r.note("%s: the intake's attempt to apply %s failed on the refusal: %s (error %v)", d.issue, d.id, refused.Message, refused.Attrs["error"])
+	}
+}
+
+type rhrDone struct {
+	issue, subject, id, payload string
+}
+
+func (r *rhrRun) personDone(issue, session string) rhrDone {
+	r.t.Helper()
+	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, http.StatusOK, nil)
+	type logged struct {
+		ID   int64  `json:"id"`
+		Seq  int64  `json:"seq"`
+		Type string `json:"type"`
+	}
+	const page = 200
+	var closed logged
+	for after := int64(0); ; {
+		var events []logged
+		r.dispatch.agentGet(fmt.Sprintf("/api/v1/issues/%s/events?after=%d&limit=%d", issue, after, page), &events)
+		for _, e := range events {
+			after = e.Seq
+			if e.Type == "issue.closed" {
+				closed = e
+			}
+		}
+		if len(events) < page {
+			break
+		}
+	}
+	if closed.ID == 0 {
+		r.t.Fatalf("%s: Dispatch's log holds no issue.closed event after the person's done", issue)
+	}
+	var stored []json.RawMessage
+	r.dispatch.agentGet(fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", issue, closed.ID), &stored)
+	if len(stored) != 1 {
+		r.t.Fatalf("%s: Dispatch answered %d events for id %d, want its one issue.closed", issue, len(stored), closed.ID)
+	}
+	_, got, body := r.holders(issue)
+	r.note("%s: the person wrote done on Dispatch (event %d, seq %d); before the daemon is told, Dispatch lists %v (%s)", issue, closed.ID, closed.Seq, got, body)
+	r.check(rhrNames(got, session), "%s: once done is written on Dispatch and before the daemon is told, Dispatch lists %v (%s), want %s still listed: a drop then would be Dispatch's own and prove nothing of the daemon's publication",
+		issue, got, body, session)
+	return rhrDone{issue: issue, subject: "notifications.dispatch.issue." + issue + "." + closed.Type, id: intake.DispatchEventID(closed.ID), payload: string(stored[0])}
+}
+
+func (r *rhrRun) deliver(d rhrDone) {
+	r.t.Helper()
+	r.publishEnvelope(d.subject, "dispatch", d.id, d.payload)
+	r.note("%s: its done is delivered to the daemon's intake as %s (%s)", d.issue, d.id, d.subject)
+}
+
+func (r *rhrRun) applied(d rhrDone) bool {
+	return r.count(`select count(*) from processed_events where source = 'dispatch' and event_id = $1`, d.id) > 0
+}
+
+func (r *rhrRun) doneApplied(d rhrDone, token claim.Token, within time.Duration) {
+	r.t.Helper()
+	start := time.Now()
+	ok := r.holdsWithin(within, func() bool { return r.applied(d) && r.over(token) })
+	applied, over := r.applied(d), r.over(token)
+	r.note("%s: %s after its done was delivered the daemon has applied it: %t; %s is over: %t", d.issue, time.Since(start).Round(time.Millisecond), applied, token, over)
+	r.check(ok, "%s: %s after its done was delivered, applied %t and %s over %t, want both", d.issue, within, applied, token, over)
+}
+
 func (r *rhrRun) rowLease(issue string) string {
 	var out string
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -1027,9 +1021,6 @@ func (r *rhrRun) rowLease(issue string) string {
 	return out
 }
 
-// ---- mode "": the start of a role, the end of a claim, the restart -----------------------------------
-
-// Item 7: the dispatch_message row queued before the boot runs on this head's daemon.
 func (r *rhrRun) oldKindRow() {
 	var posted []rhrAccess
 	ran := false
@@ -1037,7 +1028,7 @@ func (r *rhrRun) oldKindRow() {
 	for time.Now().Before(deadline) {
 		posted = nil
 		for _, l := range r.accessLog(time.Time{}) {
-			if l.method == "POST" && l.path == "/api/v1/issues/"+r.bulk[1]+"/messages" && strings.HasPrefix(l.caller, "legion-daemon:") {
+			if l.method == "POST" && l.path == "/api/v1/issues/"+r.bulk[1]+"/comments" && strings.HasPrefix(l.caller, "legion-daemon:") {
 				posted = append(posted, l)
 			}
 		}
@@ -1054,7 +1045,6 @@ func (r *rhrRun) oldKindRow() {
 	}
 }
 
-// Item 1: on a running issue the set names the session of each running role.
 func (r *rhrRun) try() {
 	r.up(claim.RoleTester, r.t1)
 	r.up(claim.RoleImplementer, r.t1)
@@ -1064,30 +1054,21 @@ func (r *rhrRun) try() {
 	r.note("curl-equivalent: GET %s/api/v1/issues/%s/role-holders -> %s", r.dispatch.base, r.t1, body)
 }
 
-func (r *rhrRun) endBySuspend() {
-	token := r.token(r.t1, claim.RoleImplementer)
-	r.settled(token)
-	session := r.claim(token).Session
-	r.operator(token, "suspend")
-	r.waitState(token, "suspended")
-	r.converge(r.t1, 90*time.Second)
-	r.check(!rhrNames(r.listed(r.t1), session), "the suspended session %s is still listed on %s", session, r.t1)
-}
-
 func (r *rhrRun) endByStop() {
 	token := r.token(r.t1, claim.RoleTester)
 	r.settled(token)
 	session := r.claim(token).Session
 	r.operator(token, "stop")
-	state := r.waitState(token, "retired", "failed", "suspended")
+	state := r.waitState(token, supervise.StateQueued, supervise.StateFailed)
 	r.note("the tester's claim is now %s", state)
 	r.converge(r.t1, 90*time.Second)
-	r.check(!rhrNames(r.listed(r.t1), session), "the stopped tester's session %s is still listed on %s", session, r.t1)
+	if state == supervise.StateFailed {
+		r.check(!rhrNames(r.listed(r.t1), session), "the failed tester's session %s is still listed on %s", session, r.t1)
+		return
+	}
+	r.kept(r.t1, session, 5*time.Second, "after the tester's stop")
 }
 
-// A role the daemon starts itself: the real tester's own legion tool completes testing with a
-// pass and its report, the issue moves to reviewing, and the daemon launches the reviewer, whose
-// real pane readies.
 func (r *rhrRun) daemonStartedRole() {
 	r.up(claim.RoleTester, r.u)
 	r.converge(r.u, 90*time.Second)
@@ -1107,11 +1088,6 @@ func (r *rhrRun) daemonStartedRole() {
 	r.converge(r.u, 90*time.Second)
 }
 
-// Item 5c: the store refuses the queue of the planner's first ready: 503, no task goes; the
-// plugin's own retry of the ready is taken and the publication lands. The refusal is one-shot and
-// of the ready alone: the first role_holders_publish insert of the issue made in a transaction
-// that writes no claims row of it, which is the ready route's own (workflow's
-// roleHoldersChanged); the registration's queue rides its claim write and is taken.
 func (r *rhrRun) enqueueFailsAtReady() {
 	token := r.token(r.v, claim.RolePlanner)
 	r.exec(`create sequence if not exists acc_rhr_ready_refusals`)
@@ -1150,8 +1126,6 @@ func (r *rhrRun) enqueueFailsAtReady() {
 	r.converge(r.v, 90*time.Second)
 }
 
-// Item 5a: Dispatch is down while a claim starts; the ready does not wait for it, and the
-// publication lands once Dispatch is back.
 func (r *rhrRun) dispatchDownAtStart() {
 	token := r.token(r.w, claim.RolePlanner)
 	r.dispatch.stop()
@@ -1160,7 +1134,8 @@ func (r *rhrRun) dispatchDownAtStart() {
 	r.gate.open(token)
 	r.awaitReady(token)
 	readyAt := time.Now()
-	r.note("the planner of %s is %s as session %s while Dispatch is down, %s after the stop", r.w, r.claim(token).State, r.claim(token).Session, readyAt.Sub(down).Round(time.Millisecond))
+	held := r.claim(token)
+	r.note("the planner of %s is %s as session %s while Dispatch is down, %s after the stop", r.w, held.State, held.Session, readyAt.Sub(down).Round(time.Millisecond))
 	asked, ok := r.panes[token].firstAskedAfter(down)
 	deadline := time.Now().Add(30 * time.Second)
 	for !ok && time.Now().Before(deadline) {
@@ -1186,33 +1161,28 @@ func (r *rhrRun) dispatchDownAtStart() {
 	}
 }
 
-// Item 4: a ready, a suspension, a resume and the next ready of one issue; after each the set
-// Dispatch holds is the live set. The suspension ends the real process, and the resume starts Oh
-// My Pi again over the session it kept.
 func (r *rhrRun) burst() {
 	held := r.up(claim.RolePlanner, r.x)
 	r.idle(held.Token)
 	r.converge(r.x, 90*time.Second)
 	pid := held.Locator.Label()
-	r.operator(held.Token, "suspend")
-	r.waitState(held.Token, "suspended")
-	r.note("suspended; the process %s is gone: %v", pid, r.claim(held.Token).Locator == nil || r.claim(held.Token).Locator.Label() != pid)
+	r.operator(held.Token, "stop")
+	r.waitState(held.Token, supervise.StateQueued)
+	r.note("stopped; the process %s is gone: %v", pid, r.claim(held.Token).Locator == nil || r.claim(held.Token).Locator.Label() != pid)
 	r.converge(r.x, 90*time.Second)
 	before := r.newestGeneration(held.Token)
 	mark := r.daemon.count()
-	r.operator(held.Token, "resume")
+	r.operator(held.Token, "retry")
 	if _, ok := r.launchedFrom(held.Token, before+1, 2*time.Minute); !ok {
-		r.t.Fatalf("the resume started no generation %d of %s's planner", before+1, r.x)
+		r.t.Fatalf("the retry started no generation %d of %s's planner", before+1, r.x)
 	}
 	registered := r.registeredAfter(held.Token, mark, paneReady)
-	r.note("the resumed pane registered as session %v (the session before the suspension: %s)", registered.Attrs["session"], held.Session)
-	r.check(registered.Attrs["session"] == held.Session, "the resumed planner of %s registered as %v, not the session it kept, %s", r.x, registered.Attrs["session"], held.Session)
+	r.note("the retried pane registered as session %v (the session before the stop: %s)", registered.Attrs["session"], held.Session)
+	r.check(registered.Attrs["session"] == held.Session, "the retried planner of %s registered as %v, not the session it kept, %s", r.x, registered.Attrs["session"], held.Session)
 	r.awaitReady(held.Token)
 	r.converge(r.x, 90*time.Second)
 }
 
-// Item 5e, first half: the fifty planners' starts are opened at once, and each real pane
-// registers and readies by itself, each ready queueing its issue's publication.
 func (r *rhrRun) bulkReady() {
 	start := time.Now()
 	var tokens []claim.Token
@@ -1234,10 +1204,6 @@ func (r *rhrRun) bulkReady() {
 	}
 }
 
-// Items 5d and 5e: Y's end whose queue fails, the fleet's first issue's end whose queue fails (its
-// claim then reads as last changed eight days ago), Z's end whose row is queued while Dispatch is
-// down, then the daemon stops before either lands. The real panes keep running across the
-// restart, and their shims dial the new daemon. The next boot publishes the ends.
 func (r *rhrRun) stopBetweenEndAndPublication() {
 	y := r.up(claim.RolePlanner, r.y)
 	z := r.up(claim.RolePlanner, r.z)
@@ -1246,52 +1212,60 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.converge(r.y, 90*time.Second)
 	r.converge(r.z, 90*time.Second)
 
+	r.operator(y.Token, "stop")
+	r.waitState(y.Token, supervise.StateQueued)
+	r.kept(r.y, y.Session, 3*time.Second, "after Y's stop")
+	yDone := r.personDone(r.y, y.Session)
 	r.refuseRolePublications()
-	status, answer := r.operatorStatus(y.Token, "suspend", nil)
-	r.note("operator suspend of %s with the store refusing the queue: %d %.220s", y.Token, status, answer)
+	r.deliver(yDone)
 	time.Sleep(3 * time.Second)
-	ys, _ := r.storedState(y.Token)
-	r.note("3 s later the store holds %s for %s; the daemon's machine shows %s", ys, y.Token, r.claim(y.Token).State)
 	for line := range strings.Lines(r.daemonLog()) {
-		if strings.Contains(line, "queue the role-holder publication of ") && strings.Contains(line, "issue="+r.y+" ") {
-			r.note("daemon log: %.260s", strings.TrimSpace(line))
+		if strings.Contains(line, yDone.id) && strings.Contains(line, "level=WARN") {
+			r.note("daemon log: %.300s", strings.TrimSpace(line))
 		}
 	}
+	yApplied, yOver := r.applied(yDone), r.over(y.Token)
 	_, got, _ := r.holders(r.y)
-	r.note("Dispatch lists %v on %s; the daemon's live set is %v", got, r.y, r.live(r.y))
+	r.note("3 s after Y's done was delivered with the store refusing the queue: applied %t; %s over %t; Dispatch lists %v; the daemon's live set is %v", yApplied, y.Token, yOver, got, r.live(r.y))
+	r.check(!yApplied && !yOver, "%s: the store refused the outbox insert of its done, yet the daemon applied it (%t) or marked %s over (%t): the change stands with no publication owed",
+		r.y, yApplied, y.Token, yOver)
+	r.check(rhrNames(got, y.Session), "%s: with its done refused, Dispatch lists %v, want the kept session %s", r.y, got, y.Session)
 	oldToken := r.token(r.bulk[0], claim.RolePlanner)
 	r.idle(oldToken)
-	status, answer = r.operatorStatus(oldToken, "suspend", nil)
-	r.note("operator suspend of %s with the store refusing the queue: %d %.160s", oldToken, status, answer)
+	status, answer := r.operatorStatus(oldToken, "stop", nil)
+	r.note("operator stop of %s: %d %.160s", oldToken, status, answer)
 	time.Sleep(3 * time.Second)
 	r.allowRolePublications()
 
+	r.operator(z.Token, "stop")
+	r.waitState(z.Token, supervise.StateQueued)
+	r.kept(r.z, z.Session, 3*time.Second, "after Z's stop")
+	zDone := r.personDone(r.z, z.Session)
 	r.dispatch.stop()
-	r.operator(z.Token, "suspend")
-	r.waitState(z.Token, "suspended")
+	r.deliver(zDone)
 	time.Sleep(3 * time.Second)
-	rows := r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, r.z)
-	r.note("with Dispatch down, %s's publication row is queued: %d row(s)", r.z, rows)
-	r.check(rows == 1, "%d role_holders_publish rows of %s, want 1 queued", rows, r.z)
+	zApplied, zOver := r.applied(zDone), r.over(z.Token)
+	r.note("with Dispatch down, 3 s after Z's done was delivered: applied %t; %s over %t", zApplied, z.Token, zOver)
+	r.check(!zApplied && !zOver, "%s: with Dispatch down the daemon applied its done (%t) or marked %s over (%t), though it cannot read the event back", r.z, zApplied, z.Token, zOver)
 
 	r.d.stop()
-	r.note("daemon stopped with %s's end unpublished and %s's row unrun; the real panes still run", r.y, r.z)
+	r.note("daemon stopped with %s's done refused once and %s's done unread; the real panes still run", r.y, r.z)
 	r.exec(`update claims set updated_at = now() - interval '8 days' where token = $1`, string(oldToken))
 	r.note("%s's claim now reads as last changed eight days ago (claims.updated_at)", r.bulk[0])
 	r.dispatch.start()
 	queuedBefore := r.count(`select count(*) from outbox where kind = 'role_holders_publish'`)
 	booted := r.boot()
 	r.note("daemon booted again at %s on the same port; %d role_holders_publish rows were in the outbox before the boot", booted.UTC().Format(time.RFC3339Nano), queuedBefore)
+	r.doneApplied(yDone, y.Token, 150*time.Second)
+	r.doneApplied(zDone, z.Token, 150*time.Second)
 	r.converge(r.y, 150*time.Second)
 	r.converge(r.z, 150*time.Second)
 	gotY, gotZ := r.listed(r.y), r.listed(r.z)
-	r.check(slices.Equal(gotY, r.live(r.y)) && len(gotZ) == 0, "after the restart Dispatch lists %v on %s (the daemon's live set %v) and %v on %s, want the live set and []", gotY, r.y, r.live(r.y), gotZ, r.z)
-	ys, _ = r.storedState(y.Token)
+	r.check(len(gotY) == 0 && len(gotZ) == 0 && len(r.live(r.y)) == 0 && len(r.live(r.z)) == 0,
+		"after the restart Dispatch lists %v on %s and %v on %s (the daemon's live sets %v and %v), want [] for both: each is done, and its stopped claim over", gotY, r.y, gotZ, r.z, r.live(r.y), r.live(r.z))
+	ys, _ := r.storedState(y.Token)
 	r.note("after the restart the store holds %s for %s and Dispatch lists %v", ys, r.y, gotY)
 
-	// The boot's publications settle: Dispatch logs a role-holder PUT since the boot, and then 10 s
-	// with no other. A wait whose 3 m run out with no PUT, or with PUTs that never went quiet, fails
-	// the step: nothing settled for the reading below to compare.
 	var puts []rhrAccess
 	quiet := false
 	deadline := time.Now().Add(3 * time.Minute)
@@ -1315,9 +1289,6 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 		r.check(quiet, "the restart: Dispatch logged %d role-holder PUTs since the boot, the last at +%s after it, and never 10 s with no other in the 3 m this step waits",
 			len(puts), puts[len(puts)-1].at.Sub(booted).Round(time.Millisecond))
 	}
-	// Every issue agrees with the daemon within the bound converge gives this step after the boot:
-	// a claim the boot relaunches is live again only once its new pane registers, which can come
-	// after the boot's last PUT. At the bound, each issue that still disagrees is named.
 	all := append([]string{r.t1, r.u, r.v, r.w, r.x, r.y, r.z}, r.bulk[1:]...)
 	within := 150 * time.Second
 	start := time.Now()
@@ -1345,17 +1316,10 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.note("after the boot's PUTs settled, %s: Dispatch lists %v (%s); the daemon's live set is %v", r.bulk[0], gotOld, body, r.live(r.bulk[0]))
 }
 
-// ---- mode owed ---------------------------------------------------------------------------------------
-
-// refusedEndOwed: another transaction holds the claim's row until the end's request has answered,
-// so its write always runs out its deadline and is owed: the request answers that failure while
-// memory holds the end and the row does not, which is what tells an owed write from a refused one
-// (a refusal puts memory back to the row). The lock is then released and no request is made: the
-// claim's next decision makes the owed write, whichever decision that is, and the end is published.
 func (r *rhrRun) refusedEndOwed(issue, action string) {
 	c := r.idleUp(issue)
 	session := c.Session
-	ended := map[string]string{"suspend": "suspended", "stop": "retired"}[action]
+	ended := supervise.StateQueued
 	locked, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
 		done <- store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -1380,8 +1344,6 @@ func (r *rhrRun) refusedEndOwed(issue, action string) {
 		status, body := r.operatorStatusLong(c.Token, action)
 		answered <- answer{status, body, time.Since(start)}
 	}()
-	// The row stays held until the request has answered, so its write cannot land late: a release
-	// at a fixed time let a write whose deadline had not yet run land after it, and answer 200.
 	var first answer
 	select {
 	case first = <-answered:
@@ -1389,31 +1351,37 @@ func (r *rhrRun) refusedEndOwed(issue, action string) {
 		r.check(false, "%s: the %s with the row held did not answer within 60 s", issue, action)
 	}
 	stored, _ := r.storedState(c.Token)
-	memory := string(r.claim(c.Token).State)
-	r.note("with the row still held, operator %s answered %d in %s: %.300s; the store holds %s; the daemon's machine shows %s; the pane's process %s",
-		action, first.status, first.took.Round(time.Millisecond), first.body, stored, memory, r.processOf(c.Token))
+	served := r.claim(c.Token)
+	r.note("with the row still held, operator %s answered %d in %s: %.300s; the store holds %s; the daemon's machine shows %s (inTurn %t); the pane's process %s",
+		action, first.status, first.took.Round(time.Millisecond), first.body, stored, served.State, served.InTurn, r.processOf(c.Token))
 	r.check(first.status == http.StatusInternalServerError && strings.Contains(first.body, "deadline exceeded"),
 		"%s: the %s with the row held answered %d %.200s, want the 500 of a write that ran out its deadline, which is owed", issue, action, first.status, first.body)
-	r.check(stored != ended, "%s: with the row held the store already holds %s, so no write of the %s was owed", issue, stored, action)
-	r.check(memory == ended, "%s: after the %s's write was owed the daemon's machine shows %s, want %s: memory that holds the row's state is a refusal, which no decision writes again", issue, action, memory, ended)
+	r.check(stored != string(ended), "%s: with the row held the store already holds %s, so no write of the %s was owed", issue, stored, action)
+	r.check(claimHeldIn(served, ended, nil), "%s: after the %s's write was owed the daemon's machine shows %s (inTurn %t), want %s: memory that holds the row's state is a refusal, which no decision writes again",
+		issue, action, served.State, served.InTurn, api.ClaimWordOf(ended))
 	close(release)
 	if err := testwait.Receive(r.t, "the row lock's transaction to end", done); err != nil {
 		r.t.Fatalf("the row lock's transaction: %v", err)
 	}
 	released := time.Now()
 	r.note("the lock is released; no request is made from here on")
-	if !r.holdsWithin(30*time.Second, func() bool { s, _ := r.storedState(c.Token); return s == ended }) {
+	if !r.holdsWithin(30*time.Second, func() bool { s, _ := r.storedState(c.Token); return s == string(ended) }) {
 		s, _ := r.storedState(c.Token)
 		r.check(false, "%s: 30 s after the row was released, with no new request, the store holds %s, want %s: the owed write was not made", issue, s, ended)
 	}
 	stored, _ = r.storedState(c.Token)
-	r.note("%s after the lock was released, with no new request: the store holds %s; the daemon's machine shows %s",
-		time.Since(released).Round(time.Millisecond), stored, r.claim(c.Token).State)
-	took, ok := r.gone(issue, session, 30*time.Second)
+	served = r.claim(c.Token)
+	r.note("%s after the lock was released, with no new request: the store holds %s; the daemon's machine shows %s (inTurn %t)",
+		time.Since(released).Round(time.Millisecond), stored, served.State, served.InTurn)
+	r.kept(issue, session, 5*time.Second, "after the owed "+action+" write landed")
+	d := r.personDone(issue, session)
+	r.deliver(d)
+	r.doneApplied(d, c.Token, 60*time.Second)
+	took, ok := r.gone(issue, session, rhrDoneBound)
 	_, after, gb := r.holders(issue)
-	r.note("after the owed write landed, within %s Dispatch lists %v (%s); the daemon's live set is %v",
+	r.note("after the done was applied, within %s Dispatch lists %v (%s); the daemon's live set is %v",
 		took.Round(time.Millisecond), after, gb, r.live(issue))
-	r.check(ok, "%s: 30 s after the owed %s write landed, Dispatch still lists the ended session %s", issue, action, session)
+	r.check(ok, "%s: %s after its done was applied, Dispatch still lists the session %s of its over claim", issue, rhrDoneBound, session)
 	r.notePuts(issue, start, "PUTs from the owed "+action+" on")
 	for line := range strings.Lines(r.daemonLog()) {
 		if strings.Contains(line, string(c.Token)) && strings.Contains(line, "level=WARN") {
@@ -1422,7 +1390,6 @@ func (r *rhrRun) refusedEndOwed(issue, action string) {
 	}
 }
 
-// processOf says whether the runtime still runs a process for token.
 func (r *rhrRun) processOf(token claim.Token) string {
 	r.rt.mu.Lock()
 	pane, ok := r.rt.panes[token]
@@ -1449,26 +1416,29 @@ func (r *rhrRun) holdsWithin(within time.Duration, want func() bool) bool {
 	return want()
 }
 
-// ---- mode r4 -----------------------------------------------------------------------------------------
+func (r *rhrRun) stopKept(issue string, c api.OperatorClaim) {
+	r.t.Helper()
+	status, body := r.operatorStatus(c.Token, "stop", nil)
+	r.note("operator stop: %d %.160s", status, body)
+	r.waitState(c.Token, supervise.StateQueued)
+	_, session := r.storedState(c.Token)
+	r.check(session == c.Session, "%s: after the stop the store holds session %q, want the kept session %s", issue, session, c.Session)
+	r.kept(issue, c.Session, 3*time.Second, "after the stop")
+}
 
-// Item 4a: the claim write and its row commit, the PUT is in flight at the proxy and never reaches
-// Dispatch, and the daemon stops; the next boot publishes the end. The daemon is stopped only once
-// the stop's PUT has reached the proxy, which holds it: stopped with nothing in flight, the next
-// boot's publication would pass the check below and the step would prove nothing of a PUT lost in
-// flight.
 func (r *rhrRun) stopBeforePut(issue string) {
 	c := r.idleUp(issue)
+	r.stopKept(issue, c)
+	d := r.personDone(issue, c.Session)
 	hold := make(chan struct{})
 	r.setFault(&rhrFault{name: "hold", hold: hold})
 	start := time.Now()
-	status, body := r.operatorStatus(c.Token, "stop", nil)
-	r.note("operator stop with every role-holder PUT held at the proxy: %d %.120s", status, body)
-	inFlight := r.holdsWithin(10*time.Second, func() bool { return len(r.putsOf(issue, start)) > 0 })
-	stored, _ := r.storedState(c.Token)
-	r.note("%s after the stop: the store holds %s; %s; PUTs that reached the proxy since the stop: %d (held, never forwarded); Dispatch lists %v; the pane's process %s",
-		time.Since(start).Round(time.Millisecond), stored, r.rowLease(issue), len(r.putsOf(issue, start)), r.listed(issue), r.processOf(c.Token))
-	r.check(inFlight, "%s: no role-holder PUT of the stop reached the proxy within 10 s, so the daemon would stop with nothing in flight", issue)
-	r.check(stored == "retired", "%s: the stop's claim write did not commit: the store holds %s", issue, stored)
+	r.deliver(d)
+	r.doneApplied(d, c.Token, 60*time.Second)
+	inFlight := r.holdsWithin(rhrDoneBound, func() bool { return len(r.putsOf(issue, start)) > 0 })
+	r.note("%s after the done was delivered: %s; PUTs that reached the proxy since: %d (held, never forwarded); Dispatch lists %v; the pane's process %s",
+		time.Since(start).Round(time.Millisecond), r.rowLease(issue), len(r.putsOf(issue, start)), r.listed(issue), r.processOf(c.Token))
+	r.check(inFlight, "%s: no role-holder PUT of the done reached the proxy within %s, so the daemon would stop with nothing in flight", issue, rhrDoneBound)
 	r.d.stop()
 	r.note("the daemon stopped with the PUT in flight; then: %s; Dispatch lists %v", r.rowLease(issue), r.listed(issue))
 	r.setFault(nil)
@@ -1477,51 +1447,56 @@ func (r *rhrRun) stopBeforePut(issue string) {
 	took, ok := r.gone(issue, c.Session, 90*time.Second)
 	r.note("booted again; %s after the boot Dispatch lists %v", took.Round(time.Millisecond), r.listed(issue))
 	r.notePuts(issue, booted, "PUTs after the boot")
-	r.check(ok, "%s: 90 s after the restart Dispatch still lists the stopped session %s", issue, c.Session)
+	r.check(ok, "%s: 90 s after the restart Dispatch still lists the session %s of the over claim", issue, c.Session)
 }
 
-// Item 4b: the store refuses the outbox insert, so the end's claim write must fail with it.
 func (r *rhrRun) refusedQueue(issue string) {
 	c := r.idleUp(issue)
+	r.stopKept(issue, c)
+	d := r.personDone(issue, c.Session)
 	before := r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, issue)
 	r.refuseRolePublications()
-	status, body := r.operatorStatus(c.Token, "stop", nil)
-	r.note("operator stop with the store refusing the outbox insert: %d %.260s", status, body)
-	time.Sleep(2 * time.Second)
-	stored, storedSession := r.storedState(c.Token)
+	mark := r.daemon.count()
+	r.deliver(d)
+	r.refusedDone(d, mark, 60*time.Second)
+	applied, over := r.applied(d), r.over(c.Token)
 	rows := r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, issue)
+	var status string
+	if err := r.st.Pool().QueryRow(context.Background(), `select status from issues where key = $1`, issue).Scan(&status); err != nil {
+		r.t.Fatalf("read the stored status of %s: %v", issue, err)
+	}
 	listed := r.listed(issue)
-	r.note("then: the store holds %s with session %q; role_holders_publish rows of the issue %d (before the stop %d); Dispatch lists %v; the daemon's machine shows %s; the pane's process %s",
-		stored, storedSession, rows, before, listed, r.claim(c.Token).State, r.processOf(c.Token))
-	r.check(stored != "retired", "%s: the store took the stop's claim write though it refused its outbox row", issue)
-	r.check(rhrNames(listed, c.Session) == (stored != "retired"), "%s: Dispatch lists %v while the store holds %s", issue, listed, stored)
+	r.note("once the store refused the done's outbox insert: applied %t; the store holds the issue %s and the claim over %t; role_holders_publish rows of the issue %d (before %d); Dispatch lists %v",
+		applied, status, over, rows, before, listed)
+	for line := range strings.Lines(r.daemonLog()) {
+		if strings.Contains(line, d.id) && strings.Contains(line, "level=WARN") {
+			r.note("   daemon log: %.300s", strings.TrimSpace(line))
+		}
+	}
+	r.check(!applied && !over && status != "done", "%s: the store took the done (applied %t, status %s, claim over %t) though it refused its outbox row", issue, applied, status, over)
+	r.check(rhrNames(listed, c.Session), "%s: with the done refused, Dispatch lists %v, want the kept session %s", issue, listed, c.Session)
 	r.allowRolePublications()
-	status, _ = r.operatorStatus(c.Token, "stop", nil)
-	stored, _ = r.storedState(c.Token)
-	took, ok := r.gone(issue, c.Session, 60*time.Second)
-	r.note("a second stop with the insert allowed: %d; the store holds %s; Dispatch drops the session in %s (%v)", status, stored, took.Round(time.Millisecond), ok)
-	r.check(ok, "%s: 60 s after the second stop Dispatch still lists %s", issue, c.Session)
+	r.doneApplied(d, c.Token, 90*time.Second)
+	took, ok := r.gone(issue, c.Session, rhrDoneBound)
+	r.note("with the insert allowed, the redelivered done is applied; Dispatch drops the session in %s (%v)", took.Round(time.Millisecond), ok)
+	r.check(ok, "%s: %s after the redelivered done was applied Dispatch still lists %s", issue, rhrDoneBound, c.Session)
 }
 
-// The boot pass: the end's row is queued while Dispatch answers 503, the daemon stops, the row is
-// deleted with the statement the rollback section offers, and the daemon starts again. Only the
-// boot's own pass can publish the end now. Before stopping, this step requires a PUT for this issue
-// that the proxy answered with this step's 503 fault. A normal publication does not count.
 func (r *rhrRun) deletedRowBoot(issue string) {
 	c := r.idleUp(issue)
+	r.stopKept(issue, c)
+	d := r.personDone(issue, c.Session)
 	refusal := &rhrFault{name: "503", status: http.StatusServiceUnavailable}
 	r.setFault(refusal)
 	start := time.Now()
-	status, _ := r.operatorStatus(c.Token, "suspend", nil)
-	r.waitState(c.Token, "suspended")
-	time.Sleep(2 * time.Second)
-	refused := r.holdsWithin(10*time.Second, func() bool {
+	r.deliver(d)
+	r.doneApplied(d, c.Token, 60*time.Second)
+	refused := r.holdsWithin(rhrDoneBound, func() bool {
 		return slices.ContainsFunc(r.putsOf(issue, start), func(p rhrPut) bool { return p.fault == refusal })
 	})
-	stored, _ := r.storedState(c.Token)
-	r.note("operator suspend while Dispatch answers 503: %d; the store holds %s; %s; the pane's process %s", status, stored, r.rowLease(issue), r.processOf(c.Token))
-	r.notePuts(issue, start, "PUTs from the suspend on, before the daemon stops")
-	r.check(refused, "%s: no role-holder PUT reached the proxy and was answered by this step's 503 fault in the 12 s after the suspension, so the daemon would stop with no publication refused", issue)
+	r.note("the done applied while Dispatch answers 503: %s; the pane's process %s", r.rowLease(issue), r.processOf(c.Token))
+	r.notePuts(issue, start, "PUTs from the done on, before the daemon stops")
+	r.check(refused, "%s: no role-holder PUT reached the proxy and was answered by this step's 503 fault within %s of the done, so the daemon would stop with no publication refused", issue, rhrDoneBound)
 	r.d.stop()
 	r.exec(`delete from outbox where kind = 'role_holders_publish'`)
 	r.note("the daemon stopped; delete from outbox where kind = 'role_holders_publish' (the rollback section's statement); rows of the issue now %d",
@@ -1531,16 +1506,12 @@ func (r *rhrRun) deletedRowBoot(issue string) {
 	took, ok := r.gone(issue, c.Session, 90*time.Second)
 	r.note("booted again; %s after the boot Dispatch lists %v; the daemon's live set %v", took.Round(time.Millisecond), r.listed(issue), r.live(issue))
 	r.notePuts(issue, booted, "PUTs after the boot")
-	r.check(ok, "%s: 90 s after the restart Dispatch still lists the suspended session %s, whose row was deleted", issue, c.Session)
+	r.check(ok, "%s: 90 s after the restart Dispatch still lists the session %s of the over claim, whose row was deleted", issue, c.Session)
 }
 
-// ---- mode landed -------------------------------------------------------------------------------------
-
-// An end whose first write the store refused: the repair at the claim's next request lands it,
-// and the daemon publishes the set without the ended session, with no restart.
 func (r *rhrRun) refusedEnd(issue, action string) {
 	c := r.idleUp(issue)
-	ended := map[string]string{"suspend": "suspended", "stop": "retired"}[action]
+	ended := supervise.StateQueued
 	r.exec(`create or replace function acc_refuse_claim_end() returns trigger language plpgsql as $$
 		begin raise exception 'acceptance: the store refuses this claim write'; end $$`)
 	r.exec(fmt.Sprintf(`create trigger acc_refuse_claim_end before insert or update on claims for each row
@@ -1551,37 +1522,38 @@ func (r *rhrRun) refusedEnd(issue, action string) {
 	r.note("operator %s with the store refusing the write: %d %.300s", action, status, body)
 	time.Sleep(3 * time.Second)
 	stored, _ := r.storedState(c.Token)
-	r.note("3 s later: the store holds %s; the daemon's machine shows %s; Dispatch lists %v; the daemon's live set is %v; the pane's process %s",
-		stored, r.claim(c.Token).State, r.listed(issue), r.live(issue), r.processOf(c.Token))
+	served := r.claim(c.Token)
+	r.note("3 s later: the store holds %s; the daemon's machine shows %s (inTurn %t); Dispatch lists %v; the daemon's live set is %v; the pane's process %s",
+		stored, served.State, served.InTurn, r.listed(issue), r.live(issue), r.processOf(c.Token))
 	r.exec(`drop trigger if exists acc_refuse_claim_end on claims`)
 	r.note("the trigger is dropped: the store takes the write again")
 	status, body = r.operatorStatus(c.Token, action, nil)
 	r.note("a second operator %s, the claim's next request: %d %.300s", action, status, body)
-	// The write the store refused was made after the runtime had already stopped the process, so
-	// the claim the daemon rebuilt over the row has no process and the daemon launches it again.
-	// A request that meets that launch is held for it (202) and written when it ends, so the row
-	// reaching the end is measured by the wait below rather than inside ten seconds. Any other
-	// answer must write the end at once: that is what the window after a refused write no longer
-	// holds back.
-	held := status == http.StatusAccepted && r.claim(c.Token).State == "launching"
-	if !held && !r.holdsWithin(10*time.Second, func() bool { s, _ := r.storedState(c.Token); return s == ended }) {
+	held := status == http.StatusAccepted && claimHeldIn(r.claim(c.Token), supervise.StateLaunching, nil)
+	if !held && !r.holdsWithin(10*time.Second, func() bool { s, _ := r.storedState(c.Token); return s == string(ended) }) {
 		s, _ := r.storedState(c.Token)
 		r.check(false, "%s: after the second %s the store holds %s, want %s", issue, action, s, ended)
 	}
 	if held {
 		r.note("the second %s is held for the launch the rebuild started; the row takes the end when that launch ends", action)
 	}
-	took, ok := r.gone(issue, c.Session, 30*time.Second)
-	stored, _ = r.storedState(c.Token)
-	r.note("after the repair the store holds %s; within %s Dispatch lists %v; the daemon's live set is %v", stored, took.Round(time.Millisecond), r.listed(issue), r.live(issue))
-	r.check(stored == ended, "%s: after the %s was repaired the store holds %s, want %s", issue, action, stored, ended)
-	r.check(ok, "%s: 30 s after the repair of the %s's write, Dispatch still lists the ended session %s", issue, action, c.Session)
+	if !r.holdsWithin(60*time.Second, func() bool { s, _ := r.storedState(c.Token); return s == string(ended) }) {
+		s, _ := r.storedState(c.Token)
+		r.check(false, "%s: 60 s after the second %s the store holds %s, want %s", issue, action, s, ended)
+	}
+	stored, session := r.storedState(c.Token)
+	r.note("after the repair the store holds %s with session %q; Dispatch lists %v; the daemon's live set is %v", stored, session, r.listed(issue), r.live(issue))
+	r.check(stored == string(ended) && session == c.Session, "%s: after the %s was repaired the store holds %s with session %q, want %s with the kept session %s", issue, action, stored, session, ended, c.Session)
+	r.kept(issue, c.Session, 5*time.Second, "after the repaired "+action)
+	d := r.personDone(issue, c.Session)
+	r.deliver(d)
+	r.doneApplied(d, c.Token, 60*time.Second)
+	took, ok := r.gone(issue, c.Session, rhrDoneBound)
+	r.note("after the done was applied, within %s Dispatch lists %v; the daemon's live set is %v", took.Round(time.Millisecond), r.listed(issue), r.live(issue))
+	r.check(ok, "%s: %s after its done was applied, Dispatch still lists the session %s of its over claim", issue, rhrDoneBound, c.Session)
 	r.notePuts(issue, start, "PUTs from the refused "+action+" on")
 }
 
-// A registration and ready, then a relaunch in a fresh session: the daemon ends the real process
-// and starts Oh My Pi again with no session to resume, so the pane registers a session Oh My Pi
-// mints anew. Every set sent after the relaunch began must not name the old session.
 func (r *rhrRun) freshRelaunch(issue string) {
 	start := time.Now()
 	c := r.idleUp(issue)
@@ -1605,48 +1577,39 @@ func (r *rhrRun) freshRelaunch(issue string) {
 	}
 }
 
-// A relaunch in the same session: a suspension ends the real process, and a resume starts Oh My Pi
-// again over the session it kept, which registers again. After the suspension Dispatch's set names
-// the session no more. The resumed process's start is then held at the runtime, so no registration
-// can be made: a claim launched again over the session it kept holds its role through the launch
-// (supervise.HoldsRole), so while the start is held the set names the session again, with nothing
-// registered. Once the start is let go, the pane registers and readies, and the set is the live set.
 func (r *rhrRun) sameSessionRelaunch(issue string) {
 	c := r.idleUp(issue)
 	start := time.Now()
-	r.operator(c.Token, "suspend")
-	r.waitState(c.Token, "suspended")
+	r.operator(c.Token, "stop")
+	r.waitState(c.Token, supervise.StateQueued)
 	r.converge(issue, 30*time.Second)
-	r.check(!rhrNames(r.listed(issue), c.Session), "%s: after the suspension Dispatch still lists the session %s", issue, c.Session)
+	r.kept(issue, c.Session, 3*time.Second, "after the stop")
 	before := r.newestGeneration(c.Token)
 	r.gate.hold(c.Token)
 	answered := make(chan string, 1)
 	go func() {
-		status, body := r.operatorStatusLong(c.Token, "resume")
+		status, body := r.operatorStatusLong(c.Token, "retry")
 		answered <- fmt.Sprintf("%d %.200s", status, body)
 	}()
 	want := []rhrPair{{string(claim.RolePlanner), c.Session}}
 	listed := r.holdsWithin(15*time.Second, func() bool { return slices.Equal(r.listed(issue), want) })
 	stored, storedSession := r.storedState(c.Token)
 	_, held, body := r.holders(issue)
-	r.note("the resume's start held at the runtime: the store holds %s with session %q; Dispatch lists %v (%s)", stored, storedSession, held, body)
-	r.check(storedSession == c.Session && listed, "%s: while the resumed process's start is held, the store holds %s with session %q and Dispatch lists %v; want the kept session %s listed, as a launch over a kept session holds its role", issue, stored, storedSession, held, c.Session)
+	r.note("the retry's start held at the runtime: the store holds %s with session %q; Dispatch lists %v (%s)", stored, storedSession, held, body)
+	r.check(storedSession == c.Session && listed, "%s: while the retried process's start is held, the store holds %s with session %q and Dispatch lists %v; want the kept session %s listed, as a launch over a kept session holds its role", issue, stored, storedSession, held, c.Session)
 	mark := r.daemon.count()
 	r.gate.open(c.Token)
-	r.note("the start is let go; operator resume answered %s", <-answered)
+	r.note("the start is let go; operator retry answered %s", <-answered)
 	if _, ok := r.launchedFrom(c.Token, before+1, 2*time.Minute); !ok {
-		r.t.Fatalf("the resume started no generation %d of %s", before+1, issue)
+		r.t.Fatalf("the retry started no generation %d of %s", before+1, issue)
 	}
 	registered := r.registeredAfter(c.Token, mark, paneReady)
-	r.note("the resumed pane registered as session %v (the session it kept: %s)", registered.Attrs["session"], c.Session)
+	r.note("the retried pane registered as session %v (the session it kept: %s)", registered.Attrs["session"], c.Session)
 	r.awaitReady(c.Token)
 	r.converge(issue, 60*time.Second)
-	r.notePuts(issue, start, "the suspend, resume, registration and ready")
+	r.notePuts(issue, start, "the stop, retry, registration and ready")
 }
 
-// A claim that fails: the operator delivers a task, the real pane's turn is refused by its model
-// with an invalid_request_error, which no retry clears, and the daemon fails the claim. The set
-// must then name the session no more.
 func (r *rhrRun) claimFails(issue string) {
 	c := r.idleUp(issue)
 	pane := r.panes[c.Token]
@@ -1656,34 +1619,31 @@ func (r *rhrRun) claimFails(issue string) {
 	r.note("the planner's model endpoint now refuses every turn 400 invalid_request_error")
 	task := "FAIL-PROBE: answer this task."
 	r.note("legion claims deliver --claim %s --task %q:\n%s", c.Token, task, indentOutput(r.legionClaims("deliver", "--claim", string(c.Token), "--task", task)))
-	state := r.waitState(c.Token, "failed")
+	state := r.waitState(c.Token, supervise.StateFailed)
 	r.note("the claim is %s", state)
 	r.converge(issue, 60*time.Second)
 	r.check(!rhrNames(r.listed(issue), c.Session), "%s: the failed planner's session %s is still listed", issue, c.Session)
 }
 
-// ---- mode stale --------------------------------------------------------------------------------------
-
-// restartAfterRefusedStop is r4-4b's end carried across a restart: a stop whose outbox insert the
-// store refused (500), the same stop asked again with the insert allowed, and then the daemon stops
-// and boots again. The store must hold the claim retired after the second stop, the restarted
-// daemon must start it nowhere and list it in no live state, and Dispatch must list its session no
-// more.
 func (r *rhrRun) restartAfterRefusedStop(issue string) {
 	c := r.idleUp(issue)
+	r.stopKept(issue, c)
+	d := r.personDone(issue, c.Session)
 	r.refuseRolePublications()
-	status, body := r.operatorStatus(c.Token, "stop", nil)
-	r.note("operator stop with the store refusing the outbox insert: %d %.200s", status, body)
+	mark := r.daemon.count()
+	r.deliver(d)
+	r.refusedDone(d, mark, 60*time.Second)
+	applied, over := r.applied(d), r.over(c.Token)
+	r.note("once the store refused the done's outbox insert: applied %t; the claim over %t; Dispatch lists %v", applied, over, r.listed(issue))
+	r.check(!applied && !over, "%s: the store took the done (applied %t, claim over %t) though it refused its outbox row", issue, applied, over)
 	r.allowRolePublications()
-	status, body = r.operatorStatus(c.Token, "stop", nil)
-	r.note("a second operator stop with the insert allowed: %d %.120s", status, body)
-	time.Sleep(2 * time.Second)
+	r.doneApplied(d, c.Token, 90*time.Second)
 	stored, storedSession := r.storedState(c.Token)
-	held := r.claim(c.Token)
+	_, listedAfterDone := r.listedClaim(c.Token)
 	before := r.newestGeneration(c.Token)
-	r.note("2 s later: the store holds %s with session %q; the daemon's listing shows %s; the pane's process %s; newest launch generation %d; Dispatch lists %v",
-		stored, storedSession, held.State, r.processOf(c.Token), before, r.listed(issue))
-	r.check(stored == "retired", "%s: after the second stop answered %d the store holds %s, not retired", issue, status, stored)
+	r.note("the redelivered done is applied: the store holds %s with session %q; the daemon's listing holds the claim: %t; the pane's process %s; newest launch generation %d; Dispatch lists %v",
+		stored, storedSession, listedAfterDone, r.processOf(c.Token), before, r.listed(issue))
+	r.check(stored == "queued", "%s: after the done the store holds %s, not queued", issue, stored)
 
 	r.d.stop()
 	stored, _ = r.storedState(c.Token)
@@ -1691,18 +1651,17 @@ func (r *rhrRun) restartAfterRefusedStop(issue string) {
 	booted := r.boot()
 	generation, relaunched := r.launchedFrom(c.Token, before+1, 90*time.Second)
 	if relaunched {
-		// A started pane registers and readies by itself; give it the time a pane takes here.
 		time.Sleep(20 * time.Second)
 	}
-	after := r.claim(c.Token)
+	after, listed := r.listedClaim(c.Token)
 	stored, storedSession = r.storedState(c.Token)
-	r.note("90 s after the boot: relaunched %v (generation %d); the daemon's listing shows %s in session %q; the store holds %s with session %q; the pane's process %s; Dispatch lists %v",
-		relaunched, generation, after.State, after.Session, stored, storedSession, r.processOf(c.Token), r.listed(issue))
+	r.note("90 s after the boot: relaunched %v (generation %d); the daemon's listing holds the claim: %t (%s in session %q); the store holds %s with session %q; the pane's process %s; Dispatch lists %v",
+		relaunched, generation, listed, after.State, after.Session, stored, storedSession, r.processOf(c.Token), r.listed(issue))
 	for _, l := range r.logs(func(l loggedRecord) bool { return l.Attrs["claim"] == string(c.Token) && l.at.After(booted) }) {
 		r.note("   daemon after the boot: %s %v", l.Message, l.Attrs)
 	}
-	r.check(!relaunched, "%s: the restart started the claim the operator stopped twice again (generation %d), from its stored row %s", issue, generation, stored)
-	r.check(!slices.Contains(rhrLiveStates, after.State), "%s: after the restart the claim the operator stopped reads %s in session %q", issue, after.State, after.Session)
+	r.check(!relaunched, "%s: the restart started the over claim again (generation %d), from its stored row %s", issue, generation, stored)
+	r.check(!listed || !r.inLiveState(after), "%s: after the restart the over claim reads %s (inTurn %t) in session %q, and holds its role", issue, after.State, after.InTurn, after.Session)
 	r.converge(issue, 60*time.Second)
-	r.check(!rhrNames(r.listed(issue), c.Session), "%s: after the restart Dispatch still lists the stopped session %s", issue, c.Session)
+	r.check(!rhrNames(r.listed(issue), c.Session), "%s: after the restart Dispatch still lists the session %s of the over claim", issue, c.Session)
 }

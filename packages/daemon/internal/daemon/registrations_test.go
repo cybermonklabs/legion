@@ -21,14 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// podSessionRetention is how long the broker honours a registration past its last write
-// (oauthstore.PodSessionRetention), which the stub broker below holds registrations to.
 const podSessionRetention = 24 * time.Hour
 
-// expiringBroker is POST /v1/oauth/exchange/pod-sessions as the broker serves it, on the test's
-// clock: each write registers the pod its token names for the session until
-// podSessionRetention from that write, and an exchange is admitted only while a write of that pod
-// and session has not lapsed (oauthstore.PodSessionRegistered, `expires_at > now()`).
 type expiringBroker struct {
 	t     *testing.T
 	clock *waveClock
@@ -37,9 +31,6 @@ type expiringBroker struct {
 	writes []podSessionWrite
 }
 
-// podSessionWrite is one registration the broker took: the pod, the session, the moment on the
-// test's clock, the thumbprint it bound the registration to, and the bearer it was authenticated
-// with.
 type podSessionWrite struct {
 	pod, session, thumbprint, bearer string
 	at                               time.Time
@@ -72,8 +63,6 @@ func (b *expiringBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"pod_uid": pod, "session": body.Session, "thumbprint": body.Thumbprint, "expires_at": at.Add(podSessionRetention)})
 }
 
-// exchangeAdmitted is whether the broker's exchange, at the test clock's now, admits pod trading
-// under session: some write of them has not lapsed.
 func (b *expiringBroker) exchangeAdmitted(pod, session string) bool {
 	now := b.clock.Now()
 	b.mu.Lock()
@@ -92,7 +81,6 @@ func (b *expiringBroker) taken() []podSessionWrite {
 	return append([]podSessionWrite(nil), b.writes...)
 }
 
-// enrollsEveryPod is the broker's enrollment routes taking every enrollment.
 type enrollsEveryPod struct{}
 
 func (enrollsEveryPod) Enroll(_ context.Context, e supervise.PodEnrollment) (string, error) {
@@ -105,14 +93,6 @@ func (enrollsEveryPod) Carried(context.Context, []string) ([]supervise.CarriedEn
 	return []supervise.CarriedEnrollment{}, nil
 }
 
-// TestRegistrationsAreRenewedBeforeTheyLapse runs a role of an issue pod under the daemon's own
-// registrar (newRegistrar, with exchange_audience set) for 25 hours on the test's clock, against a
-// broker that holds each registration to the day past its last write. The daemon writes the
-// registration when the agent registers and again every cipher.RegistrationRenewal, each
-// time under its own ServiceAccount token, bound to the thumbprint the role's hello named and
-// presenting the token the pod's shim reads then, so at 25 hours — past the first write's day —
-// the broker still admits the pod's exchange under its session. Once the claim ends, nothing more
-// is written.
 func TestRegistrationsAreRenewedBeforeTheyLapse(t *testing.T) {
 	t.Parallel()
 	const (
@@ -155,7 +135,7 @@ func TestRegistrationsAreRenewedBeforeTheyLapse(t *testing.T) {
 	}
 	t.Cleanup(sup.stop)
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: project, Tree: "LEGION-840", Issue: "LEGION-840",
-		Role: claim.RoleTester, State: supervise.StateQueued}, "")
+		Role: claim.RoleTester, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -193,7 +173,7 @@ func TestRegistrationsAreRenewedBeforeTheyLapse(t *testing.T) {
 		}
 	}
 
-	if err := machine.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator}); err != nil {
 		t.Fatalf("stop %s: %v", token, err)
 	}
 	for range 30 {

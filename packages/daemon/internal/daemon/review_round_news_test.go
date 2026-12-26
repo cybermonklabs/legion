@@ -20,13 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// roundNewsHead is the commit the reviewer's own deciding review read in these cases
-// (record.PhaseRow.ReviewedHead): a full head, as the daemon records one.
 const roundNewsHead = "89abcdef0123456789abcdef0123456789abcdef"
 
-// wantRoundLast fails the test unless task is own (where own is not empty), a blank line, the news
-// of the spec from version 4 to 5, and then round: the sentence of the reviewer's round once, and
-// last, where the reviewer's prompt reads it.
 func wantRoundLast(t *testing.T, what, task, own, round string) {
 	t.Helper()
 	body, sentence, named := reviewround.Split(task)
@@ -41,19 +36,13 @@ func wantRoundLast(t *testing.T, what, task, own, round string) {
 	}
 }
 
-// A reviewer's task ends with the daemon's sentence of its review round, which its prompt reads as
-// the task's last: the commit its own newest deciding review read (reviewround.RoundSentence). A
-// reviewer's start that carries news of the approved design, from a task the queue named
-// (record.SuperviseRequest.RoundNamed), is rendered with the news between the start's own text and
-// that sentence, at the start and at the send of the held task again (renderNews), so the reviewer
-// still reads its commit.
 func TestAReviewersStartThatCarriesNewsKeepsTheRoundsSentenceLast(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	reviewed := r.member(reconcileChild, reconcileRoot, phase.Reviewing)
 	r.told(reconcileChild, record.AudienceHolder, 4)
 	r.record(record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}, "")
-	token := r.holder(reconcileChild, claim.RoleReviewer, supervise.StateIdle, "", 1)
+	token := r.holder(reconcileChild, claim.RoleReviewer, supervise.StateIdle, 1)
 	const own = "Review the change. Issue: LEGION-601. Phase: reviewing."
 	round := reviewround.RoundSentence(roundNewsHead)
 
@@ -78,8 +67,6 @@ func TestAReviewersStartThatCarriesNewsKeepsTheRoundsSentenceLast(t *testing.T) 
 	wantRoundLast(t, "the reviewer's task sent again", resent, own, round)
 }
 
-// A news-only start names the selected reviewer's own recorded review, not an unproven scalar head.
-// The control applies the same review without the daemon's submission record.
 func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -95,7 +82,7 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsReconcileRig(t)
 			r.told(reconcileRoot, record.AudienceHolder, 4)
-			token := r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 3)
+			token := r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 3)
 			at := time.Now().UTC().Add(-time.Minute)
 			var run record.Run
 			submitted := &record.SubmittedReview{
@@ -170,7 +157,7 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 				t.Fatalf("the news-only starts = %v, want the reviewer's", got)
 			}
 
-			machine := r.machine(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 3)
+			machine := r.machine(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 3)
 			if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
 				t.Fatalf("run the news-only start: %v", err)
 			}
@@ -183,13 +170,8 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 	}
 }
 
-// reviewStepRole is the role of the review step these cases run: a role outside Legion's six, of
-// the type review (plan.TypeReview).
 const reviewStepRole claim.Role = "critic"
 
-// reviewStep gives the critic, a role the plan defines, a named claim q with an open review-type
-// run of task a at entry 1. Its reviewed head is q's own review in that step's row's review
-// history (record.PhaseRow.Reviews); the task, entry and type belong to the stored run.
 func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 	r.t.Helper()
 	issue := r.member(reconcileRoot, "", phase.Admitted)
@@ -219,8 +201,8 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 			return err
 		}
 		if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
-			values ($1, 'legion', $2, $2, $3, 1, 'ses-q', '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1, '')`,
+			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
+			values ($1, 'legion', $2, $2, $3, 1, 'ses-q', '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1)`,
 			string(token), reconcileRoot, string(reviewStepRole)); err != nil {
 			return err
 		}
@@ -250,9 +232,6 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 	return token
 }
 
-// wantCommitSentenceLast fails the test unless task is own (where own is not empty) and a blank
-// line, then the news of the spec from version 4 to 5, and then sentence, the review step's one
-// sentence of its commit, once and last, where the step's prompt reads it.
 func wantCommitSentenceLast(t *testing.T, what, task, own, sentence string) {
 	t.Helper()
 	if !strings.HasSuffix(task, sentence) || strings.Count(task, reviewround.CommitLabel) != 1 {
@@ -267,15 +246,6 @@ func wantCommitSentenceLast(t *testing.T, what, task, own, sentence string) {
 	}
 }
 
-// A task of a review step of a role outside Legion's six ends with the daemon's one sentence of
-// the commit that step's newest run read (reviewround.CommitSentence), which the step reads as its
-// task's last. A phase start of such a step that carries news of the approved design, from a task
-// the queue named (record.SuperviseRequest.RoundNamed), is rendered with the news between the
-// start's own text and that sentence, at the start and at the send of the held task again
-// (renderNews), so the sentence stays last.
-//
-// Its control is Split reading no sentence: the render then keeps the task whole, the news comes
-// after the sentence, and the start's task fails wantCommitSentenceLast.
 func TestAReviewStepsStartThatCarriesNewsKeepsItsCommitSentenceLast(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -305,15 +275,6 @@ func TestAReviewStepsStartThatCarriesNewsKeepsItsCommitSentenceLast(t *testing.T
 	wantCommitSentenceLast(t, "the review step's task sent again", resent, own, sentence)
 }
 
-// A start of a review step of a role outside Legion's six queued for news alone carries no task,
-// so no queue named its sentence. The start executor names it from the record (workflow.RoundTask),
-// and the task is the news and then the commit the step's row holds, with nothing before the news,
-// so no line of it is that sentence standing alone; where the row holds no commit, the task is the
-// news alone. The delivery says the task is named either way, so its send adds nothing.
-//
-// Its control is Split reading no sentence: the render then keeps the named task, the sentence
-// alone, whole, and the task is that sentence on a line of its own, a blank line and the news, so
-// the row with a reviewed commit fails.
 func TestAReviewStepsNewsOnlyTaskEndsWithTheCommitItsRowHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -336,7 +297,7 @@ func TestAReviewStepsNewsOnlyTaskEndsWithTheCommitItsRowHolds(t *testing.T) {
 
 			machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: reconcileRoot,
 				Issue: reconcileRoot, Role: reviewStepRole, State: supervise.StateIdle, Generation: 1,
-				Session: "ses-q", SessionFile: "/sessions/agent.jsonl", GivenEntry: 1}, "")
+				Session: "ses-q", SessionFile: "/sessions/agent.jsonl", GivenEntry: 1})
 			if err != nil {
 				t.Fatalf("create the critic's named claim: %v", err)
 			}

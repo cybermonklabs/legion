@@ -17,34 +17,6 @@ func (p *PgVersioned) appendUpdateTxClass(ctx context.Context, tx pgx.Tx, room s
 	return version, err
 }
 
-// AppendRoomUpdatesTx appends inside tx the run of updates a room of this process has already
-// applied, in the room's commit order, with the class and the in-flight credit its update observer
-// recorded for each, as one append of flush, the run the appending transaction stores of that room
-// instance (flushThrough). The room decoded each when it applied it, so none is decoded again.
-// flush is what gates the append: the instance's cursor with the versions this flush has appended
-// for it folded in, since a transaction that flushes a room it holds no write of (a settlement, a
-// version's capture, the block-id backfill) gates its flush appends by that flush
-// (appendingCursor). The room's own persistence worker reaches the gate another way, in its
-// batch's first pipeline (queueAppendGate, PgVersioned.AppendRoomFlush).
-//
-// It takes no lock of its own: every flush runs under the room's advisory lock already, the
-// session-level one on the room's own persistence worker's connection and the transaction-level
-// one on every other writer's, taken before the head the flush is gated on was read
-// (Service.flushThrough states the rule and names the callers). A second acquisition would cost a
-// round trip and grant what the caller holds.
-//
-// It answers the first version the run stored and how many of the run it stored, which the caller
-// judges (Service.flushThrough): the gate admits a prefix of a browser's run and no more, cutting
-// it at the first update its document's closed issue no longer admits (gateAppend), and a flush
-// left short of its run fails with ErrIssueClosed, so the transaction that joined it rolls back
-// and stores nothing of the run. The prefix rule is the room's own batch path's (appendRoomTx),
-// which stores what the room took in time and leaves the refused rest queued, unstored and
-// unmarked, for its own call to meet the gate again, which refuses it and closes the room for its
-// issue.
-//
-// A run of an instance that holds an update the store never will is refused whole
-// (errRoomDroppedRefusal, roomCursor.refusalDropped), and so is every other append of that
-// instance in the transaction, the update a write derived and a repair included.
 func (p *PgVersioned) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (persistence.Version, int, error) {
 	return p.appendUpdatesTx(ctx, tx, room, updates, appendBrowser, flush, true, true)
 }
@@ -103,6 +75,9 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 		}
 	}
 	updates = updates[:admitted]
+	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
+		return 0, 0, err
+	}
 	plan, err := p.appendWrites(ctx, tx, tx, room, head, updates, owes)
 	if err != nil {
 		return 0, 0, err
@@ -189,10 +164,8 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		version := head + int64(index) + 1
 		versions[index], contents[index], classes[index] = version, appended.Update, appended.ContentChanged
 		updateAuthors, updateActor, include := appended.Credit.take()
-		if include && (len(updateAuthors) > 0 || updateActor != nil) {
-			owed.credit(updateActor, anyPerson(updateAuthors))
-		}
 		if include {
+			owed.fold(updateActor, updateAuthors)
 			authors = append(authors, pendingAuthorsAt(updateAuthors, persistence.Version(version))...)
 		}
 		for block, actor := range appended.Credit.takeAskAuthors() {
@@ -236,11 +209,9 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	if !owes {
 		return plan, nil
 	}
-	owedStatement, err := updateOwedStatement(room, owed)
-	if err != nil {
+	if err := queueOwedUpdates(ctx, tx, &plan, room, owed); err != nil {
 		return appendPlan{}, err
 	}
-	plan.add(owedStatement)
 	if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
 		return appendPlan{}, err
 	}

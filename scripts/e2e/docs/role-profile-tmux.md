@@ -47,7 +47,7 @@ The daemon boots five times through the function that `legion start` calls:
 Each leg seeds a root in planning, a child architect whose launch an earlier daemon left unfinished, and children for each phase worker.
 The full legs launch nine roles: controller, root and child architects, planner, implementer, tester, reviewer, merger and retro worker.
 The implementer runs Claude Code through `worker_backends`, and every other role runs Oh My Pi.
-The driver releases one held start at a time, reads its first request, then suspends it.
+The driver releases one held start at a time, reads its first request, then stops it through the operator's API.
 Every model request reaches the driver's Anthropic stand-in and is saved whole.
 The GitHub stand-in serves real Git trees and blobs from each scratch repository copy.
 Plain, overlay and replace copies have one role file per role, plus a skill under each repository skill directory.
@@ -127,6 +127,7 @@ bundle=$(mktemp -d "${TMPDIR:?}/role-profile-tmux-bundle.XXXXXXXX")
 go -C "$root/packages/envoy" build -o "$bundle/envoy-listener" ./cmd/listener || exit 1
 go -C "$root/packages/envoy" build -o "$bundle/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || exit 1
 go -C "$root/packages/daemon" build -o "$bundle/legion" ./cmd/legion || exit 1
+go -C "$root/packages/daemon" build -o "$bundle/legiond" ./cmd/legiond || exit 1
 go -C "$root/packages/daemon" test -c -tags e2e -o "$bundle/driver" ./internal/daemon || exit 1
 . "$root/scripts/e2e/lib/role-profile-controls.sh"
 note() { printf '   %s\n' "$*"; }

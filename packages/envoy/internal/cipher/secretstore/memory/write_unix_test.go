@@ -14,15 +14,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline: set, retag, delete and restore
-// each run under the writer's call deadline although the CLI hands them a context with no deadline,
-// so while another process holds the memory file's lock each stops waiting when the deadline
-// passes, answers before the lock is released that nothing was written, and the file is the same
-// after the release. Control: with the lock free, each write changes the file; the control rows
-// run under the default deadline, so a loaded machine's slow read of the file cannot make them
-// time out, while the held rows' 50ms deadline only has to pass, never to be met.
+// If this test fails because it is brittle, delete it.
 func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
 	t.Parallel()
 	const id = "test/held"
@@ -87,12 +82,9 @@ func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
 			before, _ := os.ReadFile(path)
 			done := make(chan error, 1)
 			go func() { done <- row.write(w) }()
-			var got error
-			select {
-			case got = <-done:
-			case <-time.After(2 * time.Second):
-				t.Fatal("the write was still waiting on the lock 2s after its 50ms call deadline")
-			}
+			// The lock stays held until the row lets it go below, so a write that waited on it past
+			// its call deadline would not return: the wait fails naming it, however slow the machine.
+			got := testwait.Receive(t, "the write waiting on the lock to end with its 50ms call deadline", done)
 			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
 				t.Fatal(err)
 			}
@@ -107,10 +99,6 @@ func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
 	}
 }
 
-// TestARetagOfASecretWithNoTagsIsConditional: a secret whose tags are empty, which a hand edit of
-// the file can leave, is retagged only while its tags are still empty, so another writer's retag
-// between this one's read and its write refuses it with ErrTagsChanged rather than being merged.
-// Control: with no other write between, the same retag writes.
 func TestARetagOfASecretWithNoTagsIsConditional(t *testing.T) {
 	for _, tags := range []string{`{}`, `null`} {
 		t.Run("tags "+tags, func(t *testing.T) {

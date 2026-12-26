@@ -1,78 +1,4 @@
 #!/usr/bin/env bash
-# Drives a node reserved for its author through every route that can disclose it, against a running
-# server (check c-visibility-every-route, spec requirement r-node-visibility).
-# A direct read refused proves nothing of the graph's other routes, so the driver hangs the hidden
-# nodes among public neighbours. On one issue the first person (DEV_SIGNIN_LOGIN, `alice`) writes,
-# under a spec every person reads, a public trade-off analysis that triggered a pre-mortem reserved
-# for her, which triggered a public inversion, so a chain of three runs through it; a risk under that
-# pre-mortem, written with no visibility so that it takes the pre-mortem's and is reserved for her
-# too, prevented by a public check of the issue's verification document; and a public comment
-# written under the run of a question she asked the command bar (the Dispatch-Going-Run header), so
-# a changed_by_run tuple runs from the comment to her interaction. A second issue, the twin, is
-# seeded the same way without the hidden nodes: no pre-mortem, no risk, and its comment written
-# under no run.
-#
-# The second person, bob, owns none of it and reads every surface that can disclose one of these
-# kinds, on both issues: the chain read of the spec (GET /api/v1/lenses?on=) first, with each chain
-# it walks; the list of each kind, the lens read's lenses and each lens's risks and the person page
-# of the first person (GET /api/v1/people/{login}/nodes), which lists what a person wrote of every
-# kind, a run of the command bar to the credential that asked it alone; the read of each hidden
-# node's own address, with his cookie and with a personal token of his own; GET /api/v1/references
-# in both directions on each public neighbour, with the backlink count beside it, and the issue's
-# own counts; the issue's event list and the whole event log (GET /api/v1/events/log); and
-# GET /api/v1/search for each hidden node's words, which answers no hit and a total of zero to both
-# people. Each answer on the issue names no hidden node and carries none of its words, each count
-# he reads on it equals the count he reads on the twin, and each answer equals the twin's whole once
-# every id, time, seq and rank is replaced by its place. One public neighbour has no twin: the
-# catalogue's dispatch://lens_kind/pre-mortem, the far end of the pre-mortem's has_kind tuple, which
-# both issues share, so his reads of it are held to the same reads he made before the pre-mortem
-# was written. The first person repeats each surface that holds these kinds and finds the node in
-# each, beside his reads, so each absence stands beside the same read finding the node; her
-# personal token finds her pre-mortem and her risk at their addresses and reads her run as an
-# address nobody wrote, since a run is read by the whole credential that asked it, her cookie. One
-# read finds her run for nobody, her cookie included: the lens read of it (GET /api/v1/lenses?on=).
-# A run stands under no issue and no lens stands on it (plan P9), and that read answers a node of a
-# kind no lens stands on the 404 an address nobody wrote answers before it reads the store
-# (lensStandsOnKinds), so it answers every reader of her run that address's answer, byte for byte
-# once the id is substituted, as it answers bob. The event list, the log and search hold none of
-# them for anybody, so each absence there stands beside the same read finding a public comment. The
-# issue tree, the inbox, the coverage read and a version read can hold none of these kinds, and no
-# route walks up from a risk, so the driver reads none of them.
-#
-# His read of a hidden node's own address answers the status, the Content-Type and the body bytes
-# (never Date) an address of the same form nobody ever wrote answers, once the id is substituted. The
-# tuple whose near end is hidden and whose far end is not, the pre-mortem's triggered_by tuple to the
-# trade-off analysis, is absent from both ends, and the trade-off analysis counts the lenses it
-# triggered as it did before the pre-mortem was written. A third person who has written nothing
-# writes a lens reserved for them, and bob reads their page before and after that write as a login
-# nobody holds, while they find the lens on their own page. The first person then writes, under or
-# on her hidden nodes, a second risk with visibility `project` under the pre-mortem, a lens with
-# visibility `project` on the pre-mortem and one on its finding: each is refused 400
-# VISIBILITY_WIDER_THAN_PARENT, its words naming the node the write drew and the hidden node, and
-# stores nothing, so no node a reader may see stands under or on one they may not, and no write is
-# narrowed to its parent's visibility in silence. The finding route's two cases, a finding asked
-# for `project` under her pre-mortem and one asked for no visibility, are not this driver's:
-# TestAFindingAskedForProjectUnderAnAuthorOnlyLensIsRefused (packages/envoy/internal/dispatch/api/
-# gone_subtree_test.go) holds them. Last the first person writes `gone` on the hidden pre-mortem,
-# and bob's read of its address is byte for byte the one he read before.
-#
-# Inputs: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read
-# here and never printed), PROJECT (an existing project key) and DEV_SIGNIN_LOGIN (the first person,
-# whom the server's dev sign-in route, /auth/_dev/signin, signs in: `alice` on `bun run
-# dispatch:local`); the second person is bob and the third a login of this run's own, each signed in
-# through the same route. Every lens, risk, run and comment is a person's write with the cookie the
-# dev sign-in sets and the server's origin; the first and the second person each mint a personal
-# token with that cookie (POST /api/v1/me/agent-tokens), which the run revokes when it ends. The
-# agent bearer writes both issues and the verification documents, and closes both issues when the
-# run ends, also when a check fails. Each unmet input is exit 2.
-#
-# The first line is `PASS: node-visibility.sh the catalogue holds its ten kinds`, read before any
-# lens is written. Each passing check prints `PASS: <section> <what>`; the first failing one prints
-# `FAIL: <section> <what>: <observed>` and the script exits 1. The last line is
-# `PASS: node-visibility.sh complete`.
-#
-# Every check is `cmd || fail …`, never part of an `&&` list: under `set -e` a failing command
-# anywhere but last in such a list does not stop the script.
 
 # shellcheck disable=SC2016 # the single-quoted jq filters name jq variables, not shell ones
 set -euo pipefail
@@ -101,29 +27,19 @@ readonly base="${DISPATCH_URL%/}"
 readonly project="$PROJECT"
 stamp="$(date +%s)-$$"
 readonly stamp
-# The three people: the one DEV_SIGNIN_LOGIN names, who writes every hidden node; bob, who reads;
-# and a person of this run's own, who has written nothing until this run signs them in.
 readonly first="$DEV_SIGNIN_LOGIN" second=bob third="node-visibility-$stamp"
 [[ "$first" != "$second" ]] || {
   printf 'DEV_SIGNIN_LOGIN is %s, the second person this driver signs in; name another login\n' "$second" >&2
   usage
   exit 2
 }
-# A login nobody holds, never signed in: the page a person's page is held to.
 readonly nobody_login="nobody-$stamp"
 readonly session="node-visibility-$stamp"
-# The words only one node of this run carries, letters alone so search reads each as one word.
 letters="$(tr '0-9' 'a-j' <<<"${stamp//-/}")"
 readonly letters
 readonly hidden_word="veiled$letters" risk_word="shrouded$letters" run_word="unseen$letters" public_word="open$letters"
-# An id nobody ever wrote: the address of each form a hidden node's address is held to.
 readonly missing="00000000-0000-4000-8000-000000000000"
-# The catalogue's kind of the hidden pre-mortem, the far end of its has_kind tuple: a public
-# neighbour every issue shares, so it has no twin.
 readonly lens_kind="dispatch://lens_kind/pre-mortem"
-# canon: an answer with each id replaced by its place among the ids it names, in the order it names
-# them, the issue key $key by <key>, and each time, seq and rank by its name, so two answers the same
-# writes made on two issues read equal where they hold the same nodes and tuples.
 readonly canon='([.. | strings | match("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"; "g") | .string]
     | reduce .[] as $u ([]; if any(.[]; . == $u) then . else . + [$u] end)) as $ids
   | walk(if type == "object" then with_entries(
@@ -131,7 +47,6 @@ readonly canon='([.. | strings | match("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
     else . end)
   | walk(if type == "string" then reduce range($ids | length) as $i (.; gsub($ids[$i]; "<id \($i)>")) | gsub($key + "\\b"; "<key>")
     else . end)'
-# The counts each read answers.
 readonly lens_counts='{lenses: (.lenses | length), chains: [.chains[] | .lenses | length],
   each: [(if .lens then [.lens] else [] end), .lenses | .[]
     | {triggered: (.triggered | length), triggered_by: (.triggered_by | length), findings: (.findings | length), risks: (.risks | length)}]}'
@@ -156,32 +71,17 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# keep NAME: the last answer kept as $work/NAME.json, and its status and Content-Type as
-# $work/NAME.head.
 keep() {
   cp "$work/body" "$work/$1.json"
   printf '%s %s' "$status" "$content_type" >"$work/$1.head"
 }
 
-# lens_body KIND VERDICT FINDING [TRIGGER [VISIBILITY]]: the body of a lens of KIND on $spec with
-# VERDICT and the one finding FINDING, triggered by TRIGGER and at VISIBILITY where each is given.
 lens_body() {
   jq -cn --arg on "$spec" --arg k "$1" --arg v "$2" --arg f "$3" --arg t "${4:-}" --arg vis "${5:-}" \
     '{on: $on, kind: $k, verdict: $v, findings: [$f]}
      + (if $t == "" then {} else {triggered_by: $t} end) + (if $vis == "" then {} else {visibility: $vis} end)'
 }
 
-# seed WITH: writes one issue of PROJECT as the agent bearer, with a spec and a verification document
-# holding one check, and as the first person a trade-off analysis and an inversion on the spec, each
-# with one finding, and a comment on the issue, all three public. WITH=hidden also writes, as
-# the first person, the pre-mortem reserved for her between the two lenses, triggered by the
-# trade-off analysis and triggering the inversion, with one finding; a risk under it written with no
-# visibility, which takes the pre-mortem's (C2 reads it at author), prevented by the check; and one
-# question of the command bar, under whose run the comment is written. Before the pre-mortem is
-# written, bob reads what the trade-off analysis answers of the lenses it triggered, and the tuples
-# in both directions at $lens_kind, the pre-mortem's has_kind far end, which no twin stands for. It
-# sets $key, $spec, $check, $tradeoff, $inversion and $comment_id, and with WITH=hidden $premortem,
-# $finding, $risk and $run_id.
 seed() {
   local section="setup:$1" document trigger="" read
   request agent POST /api/v1/issues "$(jq -cn --arg p "$project" --arg s "$spec_text" --argjson a "$(actor)" \
@@ -238,22 +138,15 @@ seed() {
         prevention: "What keeps \($w) from happening", prevented_by: $c}')"
     want_status 201 "$section" "$first writes a risk with no visibility under the pre-mortem, prevented by the check"
     risk="$(jq -er '.address' "$work/body")" || fail "$section" "write the risk" "no address: $(body)"
-    # Its visibility is read after bob's reads of her page (C2), so a risk that took `project`
-    # fails there, as the second person reads it.
     expect "$section" "the risk $risk, written with no visibility, stands under the pre-mortem and is prevented by the public check $check" \
       "$(jq -cnS --arg p "$premortem" --arg c "$check" '{lens: $p, prevented_by: [$c]}')" \
       '{lens, prevented_by}'
 
-    request "cookie:$first" POST /api/v1/going/requests "$(jq -cn --arg p "$project" --arg w "$run_word" \
+    request "cookie:$first" POST /api/v2/going-requests "$(jq -cn --arg p "$project" --arg w "$run_word" \
       '{words: "Which run changed the comment, \($w)?", project: $p}')"
     want_status 201 "$section" "$first asks the command bar one question"
     run_id="$(jq -er '.id' "$work/body")" || fail "$section" "ask the command bar" "no id: $(body)"
     pass "$section" "$first's run $run_id is live until $(jq -r '.ends_at' "$work/body")"
-    # The write that must land inside the run's 30 s window: the comment under the run's header.
-    # The server admits a header only for a run still live (withinGoingRun), and this driver sets
-    # no ends_at far ahead (its run string gives no STORE_DSN), so it writes the comment straight
-    # after the run is asked; a window that closed first is answered as a run nobody holds, and
-    # the status check below fails naming the write.
     request "cookie:$first" POST "/api/v1/issues/$key/comments" "$comment_body" "$run_id"
     want_status 201 "$section" "$first writes a public comment on $key under her run, named in the Dispatch-Going-Run header"
   else
@@ -264,15 +157,11 @@ seed() {
   pass "$section" "the comment is dispatch://$key/comment/$comment_id"
 }
 
-# leaks FILE: the strings of the answer FILE that name a hidden node or carry one of its words, as a
-# JSON array.
 leaks() {
   jq -c --slurpfile hidden "$work/hidden.json" \
     '[.. | strings | select(. as $s | any($hidden[0][]; . as $h | $s | contains($h)))] | unique' "$1"
 }
 
-# no_leak SECTION WHAT FILE: the answer FILE names no hidden node and carries none of its words, no
-# excerpt included.
 no_leak() {
   local got
   got="$(leaks "$3")" || fail "$1" "$2" "unreadable: $(head -c 600 "$3")"
@@ -280,8 +169,6 @@ no_leak() {
   pass "$1" "$2"
 }
 
-# differ_at A B NAME-A NAME-B: the first five paths at which the JSON answers A and B hold
-# different values, each with the value of each under NAME-A and NAME-B.
 differ_at() {
   jq -cn --argjson a "$1" --argjson b "$2" --arg na "$3" --arg nb "$4" \
     '[($a | paths(scalars)), ($b | paths(scalars))] | unique
@@ -289,11 +176,6 @@ differ_at() {
      | map({at: ., ($na): ($a | getpath(.)), ($nb): ($b | getpath(.))})'
 }
 
-# twin SECTION WHAT COUNTS PATH TWIN-PATH [KEEP]: bob reads PATH on the issue and TWIN-PATH on the
-# twin, each answered 200, kept as $work/bob.json and $work/bob.twin.json. The answer on the issue
-# names no hidden node and carries none of their words; each count COUNTS reads of it equals that
-# count on the twin; and the two answers, each as the filter KEEP (default `.`) keeps it, are equal
-# whole once each id, time, seq and rank is replaced by its place (canon).
 twin() {
   local section="$1" what="$2" counts="$3" keep_filter="${6:-.}" got want
   request "cookie:$second" GET "$4"
@@ -320,14 +202,11 @@ twin() {
   pass "$section" "$second's read of $what on $key is the read on $twin_key whole, once each id, time, seq and rank is replaced by its place"
 }
 
-# as_first SECTION WHAT PATH: the first person reads PATH, answered 200.
 as_first() {
   request "cookie:$first" GET "$3"
   want_status 200 "$1" "$2"
 }
 
-# address_read ADDRESS READ: the path of READ at ADDRESS, READ being `to` or `from` (GET
-# /api/v1/references) or `on` (GET /api/v1/lenses).
 address_read() {
   case "$2" in
     on) printf '/api/v1/lenses?on=%s' "$(q "$1")" ;;
@@ -335,19 +214,15 @@ address_read() {
   esac
 }
 
-# same_answer KEPT ID [FOR]: the last answer is the one kept as KEPT (keep) once ID is substituted
-# by FOR, $missing unless given: its status, its Content-Type and its body, byte for byte.
 same_answer() {
   sed "s/$2/${3:-$missing}/g" "$work/body" >"$work/substituted.json"
   [[ "$status $content_type" == "$(<"$work/$1.head")" ]] || return 1
   cmp -s "$work/substituted.json" "$work/$1.json"
 }
 
-# --- the catalogue ------------------------------------------------------------------------------
 
 seeded_catalogue
 
-# --- setup --------------------------------------------------------------------------------------
 
 sign_in setup "$first"
 sign_in setup "$second"
@@ -360,7 +235,6 @@ readonly spec_text comment_body
 premortem=""
 
 seed twin
-# Each twin_<name> is read as ${!twin_name} in C4, by the name of the neighbour it stands for.
 # shellcheck disable=SC2034
 readonly twin_key="$key" twin_spec="$spec" twin_check="$check" twin_tradeoff="$tradeoff" twin_inversion="$inversion"
 # shellcheck disable=SC2034
@@ -372,15 +246,10 @@ readonly premortem_id="${premortem#dispatch://lens/}" risk_id="${risk#dispatch:/
 readonly finding_id="${finding##*#b-}"
 pass setup "$key holds the hidden pre-mortem $premortem, its finding $finding, the risk $risk and the interaction $interaction; $twin_key holds none of them"
 
-# What no answer to bob may name: each hidden node's id, and the words only those nodes carry.
 jq -cn --args '$ARGS.positional' "$premortem_id" "$finding_id" "$risk_id" "$run_id" \
   "$hidden_word" "$risk_word" "$run_word" >"$work/hidden.json"
 
-# --- C1: the chain read of the spec -------------------------------------------------------------
 
-# The first read bob makes of a public node since the pre-mortem was written: a chain walk that read
-# the visibility of the lens it started from and of nothing it reached would list the pre-mortem
-# here, between the two public lenses. twin keeps his read of the spec in $work/bob.json.
 twin C1 "the lenses on the spec" "$lens_counts" "/api/v1/lenses?on=$(q "$spec")" "/api/v1/lenses?on=$(q "$twin_spec")"
 cp "$work/bob.json" "$work/body"
 chains="$(jq -c '[.chains[] | {lenses: [.lenses[].address], stopped_at}]' "$work/body")" ||
@@ -407,25 +276,12 @@ expect C1 "$first's read of the spec lists the pre-mortem between the public len
       {address: $c, triggered: [], triggered_by: [$b], visibility: "project"}]')" \
   '[.lenses[] | {address, triggered, triggered_by, visibility}]'
 
-# --- C2: the list of each kind ------------------------------------------------------------------
 
-# A lens is listed by the lens read of the node it stands on, a risk by the lens read of its
-# pre-mortem, and the person page lists what a person wrote of every kind. Bob's lens read of the
-# spec above lists no risk: the risk stands under the pre-mortem, which he reads as nobody's (C3).
-#
-# The person page is newest first: this run's rows are the newest of the first person's, within a
-# page of 200. A row of a lens, a finding, a risk or a comment names the issue it opens at in its
-# href. A run of the command bar stands under no issue and opens nothing, so its row's href is
-# empty, and the row counts as the issue's when its run is one the issue's comment was written
-# under ($runs): her run on $key, none on $twin_key.
 readonly page_rows='[.rows[] | select(.href == "/issues/\($k)" or (.href | startswith("/issues/\($k)/"))
   or (.href == "" and .kind == "interaction" and (.id as $id | any($runs[]; . == $id))))]'
 request "cookie:$second" GET "/api/v1/people/$(q "$first")/nodes?limit=200"
 want_status 200 C2 "$second reads $first's page"
 cp "$work/body" "$work/bob.page.json"
-# Her risk was written with no visibility under her hidden pre-mortem, so it takes the pre-mortem's
-# and is no row of his: a risk that took `project` would stand on her page, and in every read of it,
-# under a lens he may not see, and so tell him that lens exists.
 expect C2 "$second's read of $first's page lists no risk of $key: her risk $risk, written with no visibility under $premortem, the pre-mortem reserved for her, takes its visibility" \
   '[]' --arg k "$key" --argjson runs '[]' "$page_rows | [.[] | select(.kind == \"risk\") | .id]"
 no_leak C2 "$second's read of $first's page lists no hidden node and carries none of their words" "$work/bob.page.json"
@@ -455,10 +311,7 @@ expect C2 "$first's own page lists her run $run_id, which she wrote, titled by i
   "$(jq -cnS --arg w "$run_word" '[{href: "", relations: ["authored_by"], title: "Which run changed the comment, \($w)?"}]')" \
   --arg i "$run_id" '[.rows[] | select(.kind == "interaction" and .id == $i) | {href, relations, title}]'
 
-# --- C3: the read of each hidden node's own address ---------------------------------------------
 
-# finds SECTION WHO PATH READ ADDRESS: the last answer, WHO's read GET PATH (READ being to, from or
-# on), answers ADDRESS, reserved for its author.
 finds() {
   case "$4" in
     on) expect "$1" "$2's read GET $3 answers $5, reserved for her" \
@@ -468,16 +321,6 @@ finds() {
   esac
 }
 
-# Bob reads each address with his cookie and with his personal token, and each answers him what an
-# address of the same form nobody wrote answers through the same credential. The first person's
-# cookie, which wrote all three, finds each in every read but one. Her personal token proves her
-# too, so it finds her pre-mortem and her risk, whose predicate compares the author a credential
-# proved, and reads her run as an address nobody wrote: a run's predicate compares the whole
-# credential that asked it, and her cookie asked it. The read her cookie does not find is the lens
-# read of her run: a run stands under no issue and no lens stands on it (plan P9), and GET
-# /api/v1/lenses?on= refuses its kind before it reads the store (lensStandsOnKinds), so its answer
-# is the same whatever the store holds: every reader, her cookie among them, reads what an address
-# nobody wrote answers, byte for byte once the id is substituted.
 for name in premortem risk interaction; do
   address="${!name}"
   form="${address%/*}"
@@ -485,7 +328,6 @@ for name in premortem risk interaction; do
   for read in to from on; do
     nobody_path="$(address_read "$form/$missing" "$read")"
     path="$(address_read "$address" "$read")"
-    # The lens read of a run, which the read refuses by its kind whoever asks.
     refused=false
     [[ "$name" != interaction || "$read" != on ]] || refused=true
     readers=("cookie:$second" "token:$second")
@@ -509,7 +351,6 @@ for name in premortem risk interaction; do
           "HTTP $status, Content-Type $content_type: $(body); the address nobody wrote answers $(<"$work/nobody.$label.$name.$read.head"): $(<"$work/nobody.$label.$name.$read.json")"
       pass C3 "$who's read GET $path answers HTTP $status, Content-Type $content_type and the body bytes of $form/$missing, once the id is substituted: $(body)"
     done
-    # Her cookie read the refused read above, as an address nobody wrote; it finds every other.
     [[ "$refused" == false ]] || continue
     as_first C3 "$first reads GET $path" "$path"
     finds C3 "$first" "$path" "$read" "$address"
@@ -521,7 +362,6 @@ for name in premortem risk interaction; do
   done
 done
 
-# --- C4: the references of each public neighbour, with its backlink count -----------------------
 
 for name in issue spec tradeoff inversion check comment; do
   case "$name" in
@@ -537,21 +377,12 @@ for name in issue spec tradeoff inversion check comment; do
       "/api/v1/references?$read=$(q "$address")" "/api/v1/references?$read=$(q "$twin_address")"
   done
 done
-# A document's read lists the part_of tuples of what stands under it only when asked for by kind
-# (parseReferencesQuery), and a lens stands under the spec by one. The spec's blocks share one
-# write's time and are ordered by their random ids, so each answer is kept in an order of its words.
 twin C4 "the part_of tuples to $spec" "$edge_counts" \
   "/api/v1/references?to=$(q "$spec")&kind=part_of" "/api/v1/references?to=$(q "$twin_spec")&kind=part_of" \
   '.edges |= sort_by([.kind, .node.kind, (.excerpt.text // "")])'
-# The issue's number is its key's own, which canon replaces as <key>.
 twin C4 "the issue, with its backlink count" "$issue_counts" "/api/v1/issues/$key" "/api/v1/issues/$twin_key" 'del(.number)'
-# The lens read of the trade-off analysis is C5's, beside the count it held before.
 twin C4 "the lens read of the public inversion $inversion" "$lens_counts" \
   "/api/v1/lenses?on=$(q "$inversion")" "/api/v1/lenses?on=$(q "$twin_inversion")"
-# The far end of the pre-mortem's has_kind tuple, $lens_kind, is a node of the catalogue that both
-# issues share, so no read on the twin stands for it: bob's reads of it in both directions are held
-# to the same reads he made before the pre-mortem was written (seed), count for count and whole. A
-# lens of that kind another writer adds meanwhile, on a shared server, fails here naming itself.
 for read in to from; do
   request "cookie:$second" GET "/api/v1/references?$read=$(q "$lens_kind")"
   want_status 200 C4 "$second reads the tuples $read $lens_kind"
@@ -575,7 +406,6 @@ for read in to from; do
   pass C4 "$second's read of the tuples $read $lens_kind is, whole, the read he made before the pre-mortem was written"
 done
 
-# The same reads find each hidden node as its author, with the words only it carries in the excerpt.
 as_first C4 "$first reads the part_of tuples to the spec" "/api/v1/references?to=$(q "$spec")&kind=part_of"
 expect C4 "the part_of tuples to the spec hold the pre-mortem's for $first, its excerpt carrying the pre-mortem's words" \
   true --arg p "$premortem" --arg w "$hidden_word" \
@@ -605,19 +435,13 @@ expect C4 "the tuples to $lens_kind hold the pre-mortem's has_kind tuple for $fi
   true --arg p "$premortem" --arg w "$hidden_word" \
   '[.edges[] | select(.kind == "has_kind" and .node.ref == $p and (.excerpt.text | contains($w)))] | length == 1'
 
-# --- C5: a tuple whose near end is hidden and whose far end is not ------------------------------
 
-# The pre-mortem's triggered_by tuple to the trade-off analysis: bob may read the far end and not
-# the near one. readEdgeRows filters both ends, so the tuple is in neither end's answer.
 path="$(address_read "$premortem" from)"
 request "cookie:$second" GET "$path"
 same_answer nobody.bob.premortem.from "$premortem_id" ||
   fail C5 "the near end: $second's read of the tuples out of $premortem answers what an address nobody wrote answers" \
     "HTTP $status, Content-Type $content_type: $(body)"
 pass C5 "the near end: $second's read of the tuples out of $premortem answers what an address nobody wrote answers, so the tuple is in none"
-# The whole answer of each end, beside the answer the same read gives on the twin, where the tuple
-# was never written; then the counts of the answer on the issue, which twin keeps in
-# $work/bob.json, beside the counts bob read before the pre-mortem was written.
 twin C5 "the triggered_by tuples into the trade-off analysis" "$edge_counts" \
   "/api/v1/references?to=$(q "$tradeoff")&kind=triggered_by" "/api/v1/references?to=$(q "$twin_tradeoff")&kind=triggered_by"
 cp "$work/bob.json" "$work/body"
@@ -650,7 +474,6 @@ as_first C5 "$first reads the tuples out of the pre-mortem" "$path"
 expect C5 "the tuples out of the pre-mortem hold its triggered_by tuple to the trade-off analysis for $first" "[\"$tradeoff\"]" \
   '[.edges[] | select(.kind == "triggered_by") | .node.ref]'
 
-# --- C6: the event list and the whole event log -------------------------------------------------
 
 request "cookie:$second" GET "/api/v1/issues/$key/events"
 want_status 200 C6 "$second reads the event list of $key"
@@ -658,7 +481,6 @@ cp "$work/body" "$work/bob.events.json"
 no_leak C6 "$second's event list of $key holds neither the address nor the text of any hidden node" "$work/bob.events.json"
 expect C6 "the same read holds the public comment, by its id and its words" true \
   --arg c "$comment_id" --arg w "$public_word" '[.. | strings] | (any(contains($c)) and any(contains($w)))'
-# Every event written since the twin was created, paged by id.
 request "cookie:$second" GET "/api/v1/issues/$twin_key/events"
 want_status 200 C6 "$second reads the event list of $twin_key"
 after="$(jq -er '[.[].id] | min - 1' "$work/body")" || fail C6 "read the first event of $twin_key" "$(body)"
@@ -679,7 +501,6 @@ expect C6 "the same read holds the public comments of both issues, by their ids 
   --arg c "$comment_id" --arg t "$twin_comment_id" --arg w "$public_word" \
   '[.. | strings] | (any(contains($c)) and any(contains($t)) and any(contains($w)))'
 
-# --- C7: search ---------------------------------------------------------------------------------
 
 for login in "$second" "$first"; do
   for word in "$hidden_word" "$risk_word" "$run_word"; do
@@ -688,7 +509,6 @@ for login in "$second" "$first"; do
     expect C7 "$login's search for $word, which only a hidden node carries, answers no hit and a total of zero" \
       '{"hits":[],"total":0}' '{hits: .results, total}'
   done
-  # The search finding a word a public node carries, at the same scope.
   request "cookie:$login" GET "/api/v1/search?q=$(q "$public_word")"
   want_status 200 C7 "$login searches for $public_word"
   expect C7 "$login's search for $public_word, which the public comments carry, finds both comments" \
@@ -696,7 +516,6 @@ for login in "$second" "$first"; do
     '{hits: ([.results[].id] | sort), total}'
 done
 
-# --- C8: a person who has written nothing -------------------------------------------------------
 
 sign_in setup "$third"
 request "cookie:$second" GET "/api/v1/people/$(q "$nobody_login")/nodes"
@@ -729,13 +548,7 @@ expect C8 "$third finds the lens and its finding on their own page, each reserve
   "$(jq -cnS --arg i "$third_lens_id" --arg f "$third_finding" '{rows: [["lens", $i, "author"], ["lens_block", $f, "author"]], total: 2}')" \
   '{rows: ([.rows[] | [.kind, .id, .visibility]] | sort), total}'
 
-# --- C9: a node under or on a hidden node -------------------------------------------------------
 
-# wider WHAT PATH BODY DRAWN PARENT: the first person's write of BODY to PATH is refused 400
-# VISIBILITY_WIDER_THAN_PARENT, its words naming first the node the write drew, an address that
-# begins DRAWN, and then PARENT, the node reserved for her that it would stand under or on, each
-# read as an address among the refusal's words and never by the prose around them; and that drawn
-# address answers her 404, as an address nobody wrote does: nothing was stored.
 wider() {
   local drawn
   request "cookie:$first" POST "$2" "$3"
@@ -764,7 +577,6 @@ for on in "$premortem" "$finding"; do
   expect C9 "no lens stands on $on, so the refused lens was not stored" '[]' '[.lenses[].address]'
 done
 
-# --- C10: the hidden lens gone ------------------------------------------------------------------
 
 request "cookie:$first" POST "/api/v1/issues/$key/nodes/$(q "lens/$premortem_id")/state" '{"state":"gone"}'
 want_status 200 C10 "$first writes gone on $premortem"
@@ -778,7 +590,6 @@ for read in to from on; do
     fail C10 "$second's read GET $path after the gone is the one he read before, byte for byte" \
       "HTTP $status, Content-Type $content_type: $(body); before: $(<"$work/bob.premortem.$read.head"): $(<"$work/bob.premortem.$read.json")"
   pass C10 "$second's read GET $path after the gone is the one he read before, byte for byte: HTTP $status, Content-Type $content_type"
-  # The write took: the same read of the author moves from the node to no node.
   request "cookie:$first" GET "$path"
   [[ "$status" == 404 ]] ||
     fail C10 "$first's read GET $path no longer answers the gone lens" "HTTP $status: $(body)"

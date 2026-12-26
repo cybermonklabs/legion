@@ -14,8 +14,6 @@ import (
 
 type goingMutationKey struct{}
 
-// Only serveGoingWrite sets this context. The ordinary route still authenticates
-// the caller, takes its usual target locks and runs all its permission checks.
 type goingRouteMutation struct {
 	item          string
 	fields        []string
@@ -37,7 +35,6 @@ func goingMutation(ctx context.Context) *goingRouteMutation {
 	return m
 }
 
-// Take any command lock before the ordinary issue write takes its owner locks.
 func (m *goingRouteMutation) prepareIssueWrite(ctx context.Context, tx pgx.Tx) error {
 	if m == nil || m.beforeIssue == nil {
 		return nil
@@ -68,8 +65,6 @@ func (m *goingRouteMutation) guardDocument(ctx context.Context, artifact model.A
 	return docs.WithReviewedDocument(ctx, m.document.Token), nil
 }
 
-// goingIssueCommit returns nil for ordinary writes. The callback reads after
-// the route's queued writes and before the same transaction commits.
 func (s *server) goingIssueCommit(ctx context.Context, kind string, before model.Issue, key string, status int) func(context.Context, pgx.Tx) error {
 	m := goingMutation(ctx)
 	if m == nil {

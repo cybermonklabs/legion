@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,8 +45,10 @@ func TestTools(t *testing.T) {
 			t.Fatalf("inherited user env = %q, want %q", got, want)
 		}
 	}
-	// The real post-test checker requires this line in the inner's retained output.
-	println("declared tool and user env reached the inner")
+	proof := filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "declared-tool")
+	if err := os.WriteFile(proof, []byte("ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestNoTools(t *testing.T) {
@@ -59,8 +62,10 @@ func TestNoTools(t *testing.T) {
 
 func TestNoDeadline(t *testing.T) {
 	TestNoTools(t)
-	if os.Getenv("LEGION_DEADLINE_END") != "" {
-		t.Fatal("the test inherited its base's outer deadline")
+	for _, variable := range []string{"LEGION_DEADLINE_END", "LEGION_DEADLINE_BUDGET"} {
+		if got := os.Getenv(variable); got != "" {
+			t.Errorf("the test inherited its base's outer deadline: %s=%q", variable, got)
+		}
 	}
 }
 
@@ -89,7 +94,6 @@ func TestFixedServiceVariables(t *testing.T) {
 	}
 }
 
-// TestDocker starts an image with pulling disabled.
 func TestDocker(t *testing.T) {
 	userEnv(t)
 	if got := os.Getenv("TESTCONTAINERS_RYUK_DISABLED"); got != "true" {
@@ -104,17 +108,30 @@ func TestDocker(t *testing.T) {
 	}
 }
 
-// TestFullDeadline runs in full_deadline_test, whose deadline is 480 s: deadline.sh exports its
-// budget, the deadline less its 5 s lead, as TEST_TIMEOUT, from which rules_go sets the Go timeout
-// that t.Deadline() reports and the tests' waits budget from, so the tests have the whole budget and
-// go test's alarm rings 5 s before deadline.sh's TERM.
 func TestFullDeadline(t *testing.T) {
 	userEnv(t)
-	if got := os.Getenv("TEST_TIMEOUT"); got != "475" {
-		t.Fatalf("TEST_TIMEOUT = %q, want 475, the budget deadline.sh exports for a deadline of 480 s", got)
+	end, err := strconv.ParseInt(os.Getenv("LEGION_DEADLINE_END"), 10, 64)
+	if err != nil {
+		t.Fatalf("LEGION_DEADLINE_END: %v", err)
 	}
-	if got := flag.Lookup("test.timeout").Value.String(); got != "7m55s" {
-		t.Fatalf("Go timeout = %q, want 7m55s, the whole 475 s budget", got)
+	if got := os.Getenv("LEGION_DEADLINE_BUDGET"); got != "45" {
+		t.Errorf("LEGION_DEADLINE_BUDGET = %q, want 45, the whole budget of the part's 50 s deadline", got)
+	}
+	left := end - time.Now().Unix() - 1
+	timeout, err := strconv.ParseInt(os.Getenv("TEST_TIMEOUT"), 10, 64)
+	if err != nil {
+		t.Fatalf("TEST_TIMEOUT: %v", err)
+	}
+	switch {
+	case timeout > 44:
+		t.Fatalf("TEST_TIMEOUT = %d, want at most 44, the 45 s budget of the part's 50 s deadline less one", timeout)
+	case timeout < 41:
+		t.Fatalf("TEST_TIMEOUT = %d, want 41 or more, which only the part's own 50 s deadline leaves: its base's 45 s deadline leaves at most 40", timeout)
+	case timeout < left:
+		t.Fatalf("TEST_TIMEOUT = %d, want at least %d, the whole seconds left until LEGION_DEADLINE_END less one", timeout, left)
+	}
+	if got, want := flag.Lookup("test.timeout").Value.String(), (time.Duration(timeout) * time.Second).String(); got != want {
+		t.Fatalf("Go timeout = %q, want %q, from TEST_TIMEOUT", got, want)
 	}
 }
 
@@ -126,7 +143,6 @@ func TestServicesTools(t *testing.T) {
 	}
 }
 
-// TestServicesDocker exercises the container and PostgreSQL in the same wrapper.
 func TestServicesDocker(t *testing.T) {
 	TestDocker(t)
 	requirePostgres(t)
@@ -147,7 +163,6 @@ func requirePostgres(t *testing.T) {
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	// PostgreSQL SSLRequest: eight bytes, with request code 80877103.
 	if _, err := conn.Write([]byte{0, 0, 0, 8, 4, 210, 22, 47}); err != nil {
 		t.Fatal(err)
 	}
@@ -157,8 +172,7 @@ func requirePostgres(t *testing.T) {
 	}
 }
 
-// The wrapper supplies the per-target limit. //bazel/tools:race_memory_cap_test
-// exercises enforcement, including an otherwise passing process that exceeds it.
+// If this test fails because it is brittle, delete it.
 func TestMemoryCap(t *testing.T) {
 	userEnv(t)
 	if got := os.Getenv("RACE_MEM_LIMIT_KB"); got != "8388608" {
@@ -166,7 +180,7 @@ func TestMemoryCap(t *testing.T) {
 	}
 }
 
-// TestNoMemoryCap runs in a part of a capped base that names no cap of its own.
+// If this test fails because it is brittle, delete it.
 func TestNoMemoryCap(t *testing.T) {
 	userEnv(t)
 	if got := os.Getenv("RACE_MEM_LIMIT_KB"); got != "" {

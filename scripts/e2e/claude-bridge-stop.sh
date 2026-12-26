@@ -19,9 +19,9 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 # shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
 . "$root/scripts/e2e/lib/host-tools.sh"
 base=$(git -C "$root" rev-parse --verify --end-of-options "$2^{commit}") || refuse 'the base commit is not in the local Git object store'
-key_file=${CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE:-/var/run/model-gateway-key/key}
+key_file=${CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE:-/var/run/operator/token}
 [[ -f $key_file && -r $key_file && -s $key_file ]] || refuse 'the model key file is missing, unreadable or empty'
-key_file=$(realpath -- "$key_file")
+[[ $key_file = /* ]] || key_file=$PWD/$key_file
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
 work=$(mktemp -d "${TMPDIR%/}/cb.XXXXXXXX")
 printf 'claude-bridge-stop: evidence in %s\n' "$work"

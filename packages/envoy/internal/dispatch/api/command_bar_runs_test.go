@@ -43,7 +43,7 @@ func TestCommandBarRunCreateReadResumeAndStop(t *testing.T) {
 	if sequence, err := goingrun.Append(t.Context(), db.Pool, run, lease.LeaseToken, []goingrun.Frame{
 		{Name: "text", Data: []byte(`{"text":"first"}`)},
 		{Name: "text", Data: []byte(`{"text":"second"}`)},
-	}); err != nil || sequence != 2 {
+	}, nil); err != nil || sequence != 2 {
 		t.Fatalf("write with live lease: sequence=%d, %v", sequence, err)
 	}
 	for range 2 {
@@ -54,7 +54,7 @@ func TestCommandBarRunCreateReadResumeAndStop(t *testing.T) {
 	}
 	if _, err := goingrun.Append(t.Context(), db.Pool, run, lease.LeaseToken, []goingrun.Frame{
 		{Name: "text", Data: []byte(`{"text":"write after stop"}`)},
-	}); !errors.Is(err, pgx.ErrNoRows) {
+	}, nil); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("write with stopped run's lease: %v, want no rows", err)
 	}
 	request := newDispatchRequest(t, http.MethodGet, path+"/events", nil, "alice")

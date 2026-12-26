@@ -9,115 +9,62 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
-// maintainEvery is how many fetches, comparisons and forward-merge answers a repository runs
-// between two maintenance passes. Each fetch, and each blob a merge lacks, arrives from the
-// promisor remote as a pack of its own, so without a pass the volume and the pack count grow with
-// the worker's uptime. A pass rolls the small packs, those that came in since the packs above them
-// were written, into one while fetches and comparisons go on, and holds questions off only for its
-// third stage, when it moves the rolled packs aside, renames alone (maintain): the passes bound pack
-// growth. A pass keeps every kept result and deletes no loose object in the object store. The loose
-// objects that comparisons and forward-merge answers write into the shared object store live until
-// a comparison request moves the repository's base (enterBase), which moves them aside, and the
-// next pass deletes those. A pass falls wherever a base falls; 32768 bounds pack growth over uptime.
 var maintainEvery int64 = 32768
 
-// landingCacheSize bounds how many kept landings a repository retains in memory until its base
-// moves (enterBase).
+var storeBudget int64 = 2 << 30
+
+var storePackLimit = 1024
+
+var clonePackLimit = 256
+
+var storeCheckEvery int64 = 128
+
+const comparisonStore = "comparison-objects"
 const landingCacheSize = 8192
 
-// beforeCacheSize bounds how many kept step-2 base merges a repository retains in memory until its
-// base moves (enterBase).
 const beforeCacheSize = 8192
 
-// renameCacheSize bounds how many kept (base, change) rename maps a repository retains in memory
-// until its base moves (enterBase).
 const renameCacheSize = 8192
 
-// blobHashCacheSize bounds how many unlabelled blob hashes a repository retains in memory.
-// Blob OIDs are immutable content hashes, so entries never go stale, and a base move keeps them.
 const blobHashCacheSize = 65536
 
-// conflictMergeCacheSize bounds the re-merge verdicts kept per repository. Each verdict
-// depends only on its merge commit and names no loose object, so base moves keep it.
 const conflictMergeCacheSize = 8192
 
-// maxHaveCommits bounds how many known-present commit SHAs a repository caches in memory.
 const maxHaveCommits = 100_000
 
-// maintainTimeout bounds one maintenance pass, which no request's deadline governs. A pass holds
-// the questions off only during its third stage, while it moves the rolled packs aside, so a long
-// roll-up costs them nothing, while a pass the bound stops removes no pack and leaves the clone to
-// grow. A pass rolls what came in since the last pass and, where that holds more than half the
-// object count of a larger pack, that pack too (rollCount): most passes rewrite only the small
-// packs, a pass that takes in the largest pack rewrites the whole clone, and an object is
-// rewritten about log2 of the clone's growth times.
 const maintainTimeout = 30 * time.Minute
 
-// maintenanceTrash is the directory in a clone that holds the trash of each maintenance pass and
-// of each base move: on the clone's volume, so moving a pack file or a loose-object directory there
-// is a rename. git ignores a directory it does not know in a bare repository, and create's
-// RemoveAll of the clone takes it too.
 const maintenanceTrash = "maintenance-trash"
 
-// repackPause is nil in production. A test sets it (export_test.go's PauseRepack) to stop each
-// maintenance pass just before its roll-up (writeRollUp), where the pass holds no lock.
 var repackPause func()
 
-// baseMovePause is nil in production. A test sets it (export_test.go's PauseBaseMove) to stop
-// each enterBase just before it moves the base to base (moveBase), where it holds no lock.
 var baseMovePause func(base string)
 
-// remergePause is nil in production. A test sets it (export_test.go's PauseRemerge) to stop each
-// re-merge of a forward-merge answer, of the merge commit merge, just before its git merge-tree
-// (forwardMergeOnly), where it holds the store's read lock and the merge's flight in the re-merge
-// memo.
 var remergePause func(merge string)
 
-// gitWaitDelay bounds how long a git command takes to return once its context has ended, which
-// kills git, or once git has exited on its own (exec.Cmd.WaitDelay). A process git started, such
-// as the fetch of a lazy promisor blob read and that fetch's upload-pack, can live on holding
-// git's output pipes, and execute would otherwise wait for it to exit while its caller holds the
-// store's read lock, which keeps a base move and a maintenance pass's third stage, and then every
-// question, waiting. Once the delay has run, os/exec closes those pipes, whether or not that
-// process still runs, and execute returns what it read; a git that had exited with success then
-// answers an error that wraps exec.ErrWaitDelay, since its output may be cut short. A serial test
-// shortens it through export_test.go's SetGitWaitDelay.
 var gitWaitDelay = 10 * time.Second
 
-// fetchedRefs holds a ref for each commit the clone fetched, refs/fetched/<stamp>/<sha>, where
-// <stamp> is the fetch's time in nanoseconds since 1970, in 20 digits. git's fetch offers the
-// server the commits its refs reach, so with them a fetch transfers only what the clone lacks;
-// with none, every fetch would bring the whole history of what it asks for again.
+const defaultStall = 30 * time.Second
 const fetchedRefs = "refs/fetched/"
 
-// keepFetchedRefs is how many fetched refs a maintenance pass keeps: those of the latest fetches,
-// by their stamps. A commit's own dates are its author's to choose, so they order nothing here.
 var keepFetchedRefs = 1024
 
-// A repository is one owner/name's bare, blobless clone. fetch serializes fetches, a maintenance
-// pass's trash collection, ref pruning and pack listing, and a base move's renames, and is taken
-// before objects for the pass's third stage and for a base move, so no fetch runs while they move
-// files aside. objects lets comparisons read and write the shared object store together, and
-// gives a maintenance pass the store alone while it moves the rolled packs aside, and a base move
-// while it clears the kept results and moves the loose objects aside. base is the base whose
-// results the kept landings, step-2 merges, renames, change diffs and protected-head summaries
-// hold, nil before the first (enterBase). Comparisons borrow bare repositories from compPool under
-// scratch, so simultaneous questions cannot move each other's change, priority and landed names,
-// which also label conflict markers. maintaining is set while a pass runs, and maintenance counts
-// the running passes; maintainAt is the work count MaintainAfter placed the next pass at, 0 for
-// none. statsMu guards gitStats, passes and baseMoves, what the repository did for Stats.
 type repository struct {
+	gitSpace         func() error
 	fetch            sync.Mutex
 	objects          sync.RWMutex
 	work             atomic.Int64
@@ -129,6 +76,8 @@ type repository struct {
 	home             string
 	url              string
 	fileOrigin       bool
+	httpOrigin       bool
+	stall            time.Duration
 	haveCommits      map[string]bool
 	compMu           sync.Mutex
 	compPool         []string
@@ -145,15 +94,12 @@ type repository struct {
 	gitStats         map[string]GitCommandStats
 	passes           []MaintenancePass
 	baseMoves        []BaseMove
-	// format is the object format the repository's clone is made in, sha1 or sha256: the format
-	// of the commits a fetch names (objectFormatOf), else what the clone on disk reads as, recorded
-	// by create; nil before the first clone. Every comparison repository is made in it, since git
-	// fetches into no repository of another format. Written under r.fetch.
-	format atomic.Pointer[string]
+	format           atomic.Pointer[string]
 }
 
-// objectFormat is the object format the repository's clone and comparisons are made in: the one
-// create recorded, else sha1.
+func (r *repository) store() string {
+	return filepath.Join(r.dir, comparisonStore)
+}
 func (r *repository) objectFormat() string {
 	if format := r.format.Load(); format != nil {
 		return *format
@@ -161,8 +107,6 @@ func (r *repository) objectFormat() string {
 	return "sha1"
 }
 
-// objectFormatOf is the object format a whole commit id is spelled in: sha256 for 64 hex digits,
-// sha1 for 40, and "" for anything else (shaRule).
 func objectFormatOf(sha string) string {
 	switch {
 	case !shaRule.MatchString(sha):
@@ -174,8 +118,6 @@ func objectFormatOf(sha string) string {
 	}
 }
 
-// A gitRunner runs git in dir. A shared runner's dir is a comparison repository, whose objects
-// are the clone's. via is how its remote calls reach the origin.
 type gitRunner struct {
 	repo      *repository
 	dir       string
@@ -184,8 +126,6 @@ type gitRunner struct {
 	unchanged bool
 }
 
-// remote is how one request's git reaches the origin: the token its Basic credential carries, and
-// the proxy it goes through, nil for none.
 type remote struct {
 	token string
 	proxy *Proxy
@@ -202,8 +142,6 @@ type memoFlight[V any] struct {
 	err  error
 }
 
-// memoCache is a bounded LRU cache with per-key singleflight deduplication. Successful values are
-// kept; transient errors remove the in-flight entry so later callers retry.
 type memoCache[K comparable, V any] struct {
 	mu       sync.Mutex
 	maxSize  int
@@ -303,8 +241,6 @@ func (c *memoCache[K, V]) putLocked(key K, val V) {
 	}
 }
 
-// lookupBatch returns cached values for keys already present in c (updating LRU order) and
-// the deduplicated list of keys not found in c.
 func (c *memoCache[K, V]) lookupBatch(keys []K) (map[K]V, []K) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -331,7 +267,6 @@ func (c *memoCache[K, V]) lookupBatch(keys []K) (map[K]V, []K) {
 	return found, missing
 }
 
-// putBatch stores all entries in c under one lock acquisition.
 func (c *memoCache[K, V]) putBatch(entries map[K]V) {
 	if len(entries) == 0 {
 		return
@@ -350,11 +285,8 @@ func (c *memoCache[K, V]) clear() {
 	c.lru.Init()
 }
 
-// repository answers the clone of repo, refusing a repo that is not exactly <owner>/<name>
-// (parseRepo) or whose directory would leave the git root. An owner never starts with a dot, so
-// the clones cannot meet the worker's own .home and .comparisons directories.
 func (h *handler) repository(repo string) (*repository, error) {
-	repo, err := parseRepo(repo)
+	repo, err := ParseRepo(repo)
 	if err != nil {
 		return nil, err
 	}
@@ -368,17 +300,16 @@ func (h *handler) repository(repo string) (*repository, error) {
 	if err != nil || !filepath.IsLocal(rel) || rel != filepath.Join(owner, name) {
 		return nil, errors.New("repo's clone directory would leave the worker's git directory")
 	}
-	// dir is built from rel, which the check above holds equal to owner/name, so it is the same
-	// path. CodeQL's go/path-injection query takes rel as sanitized once filepath.IsLocal(rel)
-	// holds (its IsLocalCheck), and every path of the clone, the maintenance pass's trash and
-	// loose-object directories among them, is built from dir.
 	dir := filepath.Join(h.gitDir, rel)
 	r := &repository{
+		gitSpace:         h.gitSpace,
 		dir:              dir,
 		scratch:          filepath.Join(h.gitDir, ".comparisons"),
 		home:             filepath.Join(h.gitDir, ".home"),
 		url:              h.origin + "/" + repo + ".git",
 		fileOrigin:       strings.HasPrefix(h.origin, "file://"),
+		httpOrigin:       strings.HasPrefix(h.origin, "http://"),
+		stall:            h.stall,
 		haveCommits:      make(map[string]bool),
 		landings:         newMemoCache[landingKey, landing](landingCacheSize),
 		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
@@ -393,18 +324,16 @@ func (h *handler) repository(repo string) (*repository, error) {
 	return r, nil
 }
 
-// prepareAll makes the clone on first use and fetches, in one fetch, each commit of groups that
-// the clone lacks, with its history and no file contents. Where that fetch fails, it fetches each
-// group's commits on their own, so a commit the origin no longer serves fails only the groups that
-// name it. It answers one error per group, nil where the clone holds the group's commits.
 func (r *repository) prepareAll(ctx context.Context, via remote, groups [][]string) []error {
 	errs := make([]error, len(groups))
 	err := r.prepare(ctx, via, slices.Concat(groups...))
 	if err == nil {
 		return errs
 	}
-	if len(groups) == 1 {
-		errs[0] = err
+	if len(groups) == 1 || errors.Is(err, errGitDiskPressure) {
+		for i := range errs {
+			errs[i] = err
+		}
 		return errs
 	}
 	for i, group := range groups {
@@ -413,7 +342,6 @@ func (r *repository) prepareAll(ctx context.Context, via remote, groups [][]stri
 	return errs
 }
 
-// prepare makes the clone on first use and fetches, in one fetch, each of shas the clone lacks.
 func (r *repository) prepare(ctx context.Context, via remote, shas []string) error {
 	fetched, err := r.fetchMissing(ctx, via, shas)
 	if fetched {
@@ -422,7 +350,6 @@ func (r *repository) prepare(ctx context.Context, via remote, shas []string) err
 	return err
 }
 
-// recordHaveCommit remembers that sha exists in the clone. Callers must hold r.fetch.
 func (r *repository) recordHaveCommit(sha string) {
 	if r.haveCommits[sha] {
 		return
@@ -436,6 +363,14 @@ func (r *repository) recordHaveCommit(sha string) {
 func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string) (bool, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
+	if r.gitSpace != nil {
+		if err := r.gitSpace(); err != nil {
+			if !r.maintaining.Load() && r.storeOver() {
+				r.startMaintenance(ctx)
+			}
+			return false, err
+		}
+	}
 	named := ""
 	for _, sha := range shas {
 		if named = objectFormatOf(sha); named != "" {
@@ -520,19 +455,6 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	return true, err
 }
 
-// create makes the clone when it has none, in the object format named, the format of the commits
-// the request names, or with none named the format already recorded, else sha1. It initialises a
-// repository beside the clone and renames it into place, so a setup that stops part of the way
-// leaves no clone; a directory with no HEAD is no clone and is replaced, and what the repository
-// kept of it, its known commits, its kept results and its base, goes with it. An empty clone of the
-// other format than named, which a request that named no commit (a staging-ref delete) made before
-// the format was known, is replaced too, since git fetches into no repository of another format:
-// under the objects lock, which callers take after r.fetch as moveBase does, so no question reads
-// it, and with the pooled comparison repositories, made in its format. A clone that holds objects
-// is kept, and the request fails at its fetch, as for a commit the origin lacks: the worker's API
-// takes a whole commit of either length from its caller, and one of the wrong length must not wipe
-// the clone's commits and kept results. The clone's remote lives in no file: every git call names
-// it (execute). Callers must hold r.fetch.
 func (r *repository) create(ctx context.Context, named string) error {
 	for _, dir := range []string{r.home, r.scratch, filepath.Dir(r.dir)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -549,10 +471,12 @@ func (r *repository) create(ctx context.Context, named string) error {
 			r.format.Store(&kept)
 		}
 		if named == "" || named == r.objectFormat() {
-			return nil
+			return r.ensureStore()
 		}
-		if held, err := r.holdsObjects(ctx); err != nil || held {
+		if held, err := r.holdsObjects(ctx); err != nil {
 			return err
+		} else if held {
+			return r.ensureStore()
 		}
 		r.objects.Lock()
 		defer r.objects.Unlock()
@@ -595,10 +519,16 @@ func (r *repository) create(ctx context.Context, named string) error {
 		_ = os.RemoveAll(made)
 		return err
 	}
+	return r.ensureStore()
+}
+
+func (r *repository) ensureStore() error {
+	if err := os.MkdirAll(r.store(), 0o700); err != nil {
+		return fmt.Errorf("make the comparison store: %w", err)
+	}
 	return nil
 }
 
-// holdsObjects answers whether the clone holds an object, loose or packed (git count-objects).
 func (r *repository) holdsObjects(ctx context.Context) (bool, error) {
 	out, err := (&gitRunner{repo: r, dir: r.dir}).local(ctx, "count-objects", "-v")
 	if err != nil {
@@ -612,34 +542,109 @@ func (r *repository) holdsObjects(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-// worked counts one fetch, comparison or forward-merge answer, and starts a maintenance pass after
-// every maintainEvery of them.
 func (r *repository) worked(ctx context.Context) {
 	r.workedN(ctx, 1)
 }
 
-// workedN counts n worked operations and starts a maintenance pass when the counter reaches the
-// count MaintainAfter placed or, with none placed, crosses a multiple of maintainEvery.
 func (r *repository) workedN(ctx context.Context, n int64) {
 	if n <= 0 {
 		return
 	}
 	after := r.work.Add(n)
 	if at := r.maintainAt.Load(); at > 0 {
-		if after < at || !r.maintainAt.CompareAndSwap(at, 0) {
+		if after >= at && r.maintainAt.CompareAndSwap(at, 0) {
+			r.startMaintenance(ctx)
 			return
 		}
-	} else if every := maintainEvery; every <= 0 || (after-n)/every == after/every {
+	} else if every := maintainEvery; every > 0 && (after-n)/every != after/every {
+		r.startMaintenance(ctx)
 		return
 	}
-	r.startMaintenance(ctx)
+	if every := storeCheckEvery; every > 0 && (after-n)/every != after/every && !r.maintaining.Load() && (r.storeOver() || r.clonePacksOver()) {
+		r.startMaintenance(ctx)
+	}
 }
 
-// startMaintenance starts a maintenance pass in a goroutine of its own, which r.maintenance
-// counts, so the work that made the pass due waits for none of it. It starts none while a pass of
-// r runs. The pass keeps ctx's values but not its cancellation: maintainTimeout bounds it. The
-// pass's Started is the moment this call starts it, inside the work that made it due, and not the
-// later moment its goroutine first runs, so a replay that times that work counts the pass in it.
+var errGitDiskPressure = errors.New("merge window git disk pressure")
+
+func checkGitVolume(dir string, statfs func(string, *syscall.Statfs_t) error) error {
+	var volume syscall.Statfs_t
+	for {
+		err := statfs(dir, &volume)
+		if err == nil {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if !errors.Is(err, os.ErrNotExist) || parent == dir {
+			return fmt.Errorf("%w: cannot read Git volume capacity: %w", errGitDiskPressure, err)
+		}
+		dir = parent
+	}
+	if volume.Blocks == 0 || volume.Bsize == 0 {
+		return fmt.Errorf("%w: Git volume reported no capacity", errGitDiskPressure)
+	}
+	blockSize := uint64(volume.Bsize)
+	reserveBlocks := min(volume.Blocks/5, (4<<30)/blockSize)
+	if volume.Bavail <= reserveBlocks {
+		return fmt.Errorf("%w: refusing to start Git work with %d bytes available (%.1f%%); need more than %d bytes",
+			errGitDiskPressure, volume.Bavail*blockSize, 100*float64(volume.Bavail)/float64(volume.Blocks), reserveBlocks*blockSize)
+	}
+	return nil
+}
+
+var errOverBudget = errors.New("over the store budget")
+
+func (r *repository) storeOver() bool {
+	if packCount(filepath.Join(r.store(), "pack")) > storePackLimit {
+		return true
+	}
+	var volume syscall.Statfs_t
+	if syscall.Statfs(r.dir, &volume) == nil && int64(volume.Blocks-volume.Bfree)*int64(volume.Bsize) <= storeBudget {
+		return false
+	}
+	used := int64(0)
+	for _, dir := range []string{comparisonStore, maintenanceTrash} {
+		n, over := diskUse(filepath.Join(r.dir, dir), storeBudget-used)
+		if over {
+			return true
+		}
+		used += n
+	}
+	return false
+}
+
+func diskUse(dir string, limit int64) (used int64, over bool) {
+	err := filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil
+		}
+		if used += (info.Size() + 4095) &^ 4095; limit >= 0 && used > limit {
+			return errOverBudget
+		}
+		return nil
+	})
+	return used, errors.Is(err, errOverBudget)
+}
+
+func (r *repository) clonePacksOver() bool {
+	return packCount(filepath.Join(r.dir, "objects", "pack")) > clonePackLimit
+}
+
+func packCount(dir string) int {
+	entries, _ := os.ReadDir(dir)
+	n := 0
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".pack") {
+			n++
+		}
+	}
+	return n
+}
+
 func (r *repository) startMaintenance(ctx context.Context) {
 	if !r.maintaining.CompareAndSwap(false, true) {
 		slog.Info("merge window: a maintenance pass is due while another runs, so none starts", "repository", r.dir)
@@ -650,36 +655,18 @@ func (r *repository) startMaintenance(ctx context.Context) {
 		defer r.maintaining.Store(false)
 		maintainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), maintainTimeout)
 		defer cancel()
-		held, err := r.maintain(maintainCtx)
-		pass := MaintenancePass{Started: started, HeldSeconds: held.Seconds(), TotalSeconds: time.Since(started).Seconds()}
+		held, droppedStore, err := r.maintain(maintainCtx)
+		pass := MaintenancePass{Started: started, HeldSeconds: held.Seconds(), TotalSeconds: time.Since(started).Seconds(), DroppedStore: droppedStore}
 		if err != nil {
 			pass.Error = err.Error()
-			slog.Warn("merge window: a maintenance pass failed", "repository", r.dir, "error", err, "held_seconds", pass.HeldSeconds, "total_seconds", pass.TotalSeconds)
+			slog.Warn("merge window: a maintenance pass failed", "repository", r.dir, "error", err, "held_seconds", pass.HeldSeconds, "total_seconds", pass.TotalSeconds, "dropped_store", droppedStore)
 		} else {
-			slog.Info("merge window: maintenance pass", "repository", r.dir, "held_seconds", pass.HeldSeconds, "total_seconds", pass.TotalSeconds)
+			slog.Info("merge window: maintenance pass", "repository", r.dir, "held_seconds", pass.HeldSeconds, "total_seconds", pass.TotalSeconds, "dropped_store", droppedStore)
 		}
 		r.recordPass(pass)
 	})
 }
 
-// enterBase readies r's kept results for a comparison request at base, once prepareAll has
-// fetched the request's commits and before anything lands or is judged; a forward-merge request
-// reads no kept result and does not call it (forwardAll). The kept landings, step-2 merges,
-// renames, change diffs and protected-head summaries hold the results of r.base, and name loose
-// objects the comparisons wrote. A request at that base keeps them, and so does a request at an
-// older base, one the recorded base descends from: its heads land again beside the newer base's
-// results, which the requests after it still use. Any other base, a newer one, the first r sees,
-// or one with no tie to the recorded base, as after a force-push, moves the base: no question
-// asks the old base's results again, since their keys carry the base, so the move clears them,
-// records base, and moves the loose objects aside for the next maintenance pass to delete
-// (moveBase). Stats lists each move.
-//
-// It moves nothing where precedes answers an error, as when ctx has ended or git fails, or where
-// ctx has ended before the move: a move then could take the base back from a newer one and clear
-// the results the requests after it still use. Where another request moves the base between its
-// read and its move (moveBase answers moved false), it reads the base that request recorded and
-// decides again, so a request at a base newer than both still records its own, and its heads land
-// once.
 func (r *repository) enterBase(ctx context.Context, base string) {
 	for {
 		recorded := r.recordedBase()
@@ -718,7 +705,6 @@ func (r *repository) enterBase(ctx context.Context, base string) {
 	}
 }
 
-// recordedBase answers the base whose results r keeps, "" before the first.
 func (r *repository) recordedBase() string {
 	if base := r.base.Load(); base != nil {
 		return *base
@@ -726,11 +712,6 @@ func (r *repository) recordedBase() string {
 	return ""
 }
 
-// precedes answers whether base is an ancestor of recorded, which differs from it: true where
-// git's merge-base --is-ancestor exits 0, false where it exits with status 1, and the error of any
-// other end, a ctx that has ended among them, on which enterBase keeps the recorded base. git
-// reads it with no remote, so it fetches nothing, under the store's read lock, as a forward-merge
-// answer's git runs, so no pass's third stage moves a pack under it.
 func (r *repository) precedes(ctx context.Context, base, recorded string) (bool, error) {
 	r.objects.RLock()
 	defer r.objects.RUnlock()
@@ -745,18 +726,6 @@ func (r *repository) precedes(ctx context.Context, base, recorded string) (bool,
 	return false, err
 }
 
-// moveBase moves r's base from recorded to base. It acquires r.fetch first and then r.objects's
-// write lock, as a maintenance pass's third stage does, so no git process runs in the repository
-// meanwhile. Where another request moved the base while it waited for them, it does nothing and
-// answers moved false, and enterBase decides again from the base that request recorded. Else it
-// clears the kept landings, step-2 merges, renames, change diffs and protected-head summaries,
-// records base, and moves each loose-object directory of the clone into a new base- directory of
-// maintenanceTrash, or deletes it under the lock where it cannot move it or make that directory,
-// so no kept result names a moved loose object after. Kept blob hashes, known commits and
-// conflict-merge verdicts name packed or immutable objects, or no object at all, so they stay.
-// It deletes nothing else, and the next pass collects its trash (collectTrash).
-// It answers how long it held r.objects, from asking for its lock to
-// releasing it.
 func (r *repository) moveBase(recorded, base string) (held time.Duration, moved bool, err error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
@@ -769,21 +738,10 @@ func (r *repository) moveBase(recorded, base string) (held time.Duration, moved 
 	if r.recordedBase() != recorded {
 		return 0, false, nil
 	}
-	r.landings.clear()
-	r.befores.clear()
-	r.renames.clear()
-	r.changeDiffs.clear()
-	r.protMeta.clear()
+	r.clearKept()
 	r.base.Store(&base)
-	objects := filepath.Join(r.dir, "objects")
-	entries, _ := os.ReadDir(objects)
-	var loose []string
-	for _, entry := range entries {
-		name := entry.Name()
-		if ok, _ := filepath.Match("[0-9a-f][0-9a-f]", name); ok {
-			loose = append(loose, name)
-		}
-	}
+	store := r.store()
+	loose := looseDirs(store)
 	if len(loose) == 0 {
 		return 0, true, nil
 	}
@@ -795,7 +753,7 @@ func (r *repository) moveBase(recorded, base string) (held time.Duration, moved 
 		}
 	}
 	for _, name := range loose {
-		dir := filepath.Join(objects, name)
+		dir := filepath.Join(store, name)
 		if trash != "" && os.Rename(dir, filepath.Join(trash, name)) == nil {
 			continue
 		}
@@ -804,6 +762,36 @@ func (r *repository) moveBase(recorded, base string) (held time.Duration, moved 
 		}
 	}
 	return 0, true, nil
+}
+
+func looseDirs(objects string) []string {
+	entries, _ := os.ReadDir(objects)
+	var loose []string
+	for _, entry := range entries {
+		if ok, _ := filepath.Match("[0-9a-f][0-9a-f]", entry.Name()); ok {
+			loose = append(loose, entry.Name())
+		}
+	}
+	return loose
+}
+
+func (r *repository) clearKept() {
+	r.landings.clear()
+	r.befores.clear()
+	r.renames.clear()
+	r.changeDiffs.clear()
+	r.protMeta.clear()
+}
+
+func (r *repository) dropStore(trash string) error {
+	r.clearKept()
+	store := r.store()
+	if trash == "" || os.Rename(store, filepath.Join(trash, comparisonStore)) != nil {
+		if err := os.RemoveAll(store); err != nil {
+			return fmt.Errorf("delete the comparison store: %w", err)
+		}
+	}
+	return r.ensureStore()
 }
 
 func (r *repository) borrowComparison(ctx context.Context) (string, error) {
@@ -841,10 +829,6 @@ func (r *repository) returnComparison(dir string) {
 	r.compMu.Unlock()
 }
 
-// landOne keeps the landing of key in r's kept landings, landing it as judgeBatch does: under the
-// store's read lock, in a pooled comparison repository. It answers nothing, since a landing that
-// fails is not kept and the judgeBatch that asks for it lands it again and answers its error, and
-// counts no work for maintenance, which that judgeBatch counts per question.
 func (r *repository) landOne(ctx context.Context, token string, key landingKey) {
 	r.objects.RLock()
 	defer r.objects.RUnlock()
@@ -857,20 +841,16 @@ func (r *repository) landOne(ctx context.Context, token string, key landingKey) 
 	_, _ = r.land(ctx, g, key.base, key.below, key.head)
 }
 
-// judgeBatch answers a sub-batch of questions using a pooled comparison repository, kept landings
-// per (base, below, head), exact disjoint-path short-circuiting, batched full Step-1 and Step-3
-// merge-tree --stdin calls, and kept step-2 base merges per (parent, protected).
-func (r *repository) judgeBatch(ctx context.Context, token, base string, questions []Question) []judgeResult {
-	results := make([]judgeResult, len(questions))
+func (r *repository) judgeBatch(ctx context.Context, token, base string, questions []Question, finish func(i int, res judgeResult)) {
 	defer r.workedN(ctx, int64(len(questions)))
 	r.objects.RLock()
 	defer r.objects.RUnlock()
 	dir, err := r.borrowComparison(ctx)
 	if err != nil {
-		for i := range results {
-			results[i].err = err
+		for i := range questions {
+			finish(i, judgeResult{err: err})
 		}
-		return results
+		return
 	}
 	defer r.returnComparison(dir)
 	g := &gitRunner{repo: r, dir: dir, via: remote{token: token}, shared: true}
@@ -878,62 +858,57 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 	toCheck := make([]pendingStep, 0, len(questions))
 	for i, q := range questions {
 		if err := ctx.Err(); err != nil {
-			results[i].err = err
+			finish(i, judgeResult{err: err})
 			continue
 		}
 		l, err := r.land(ctx, g, base, q.Below, q.Head)
 		if err != nil {
-			results[i].err = err
+			finish(i, judgeResult{err: err})
 			continue
 		}
 		if l.stale {
-			results[i].err = errStackNotUpToDate
+			finish(i, judgeResult{err: errStackNotUpToDate})
 			continue
 		}
 		if l.conflicted {
-			results[i] = judgeResult{verdict: VerdictChangeConflictsBase, files: l.conflicts}
+			finish(i, judgeResult{verdict: VerdictChangeConflictsBase, files: l.conflicts})
 			continue
 		}
 		toCheck = append(toCheck, pendingStep{index: i, parent: l.parent, change: l.change})
 	}
 	if len(toCheck) == 0 {
-		return results
+		return
 	}
 
-	// Step A: Disjoint-path short-circuit (canShortCircuitClean). It skips the change's own Step-1
-	// merge and Step 3, from raw-diff summaries kept per (parent, change) and per
-	// (parent, protected); the kept Step-2 merge of (parent, protected) still runs once per pair.
 	needMerge := make([]pendingStep, 0, len(toCheck))
 	for _, item := range toCheck {
 		if err := ctx.Err(); err != nil {
-			results[item.index].err = err
+			finish(item.index, judgeResult{err: err})
 			continue
 		}
 		if cd, err := r.changeDiff(ctx, g, item.parent, item.change); err == nil && cd.eligible {
 			if ps, err := r.protSummary(ctx, g, item.parent, questions[item.index].Protected); err == nil && canShortCircuitClean(cd, ps) {
 				r.shortCircuits.Add(1)
-				results[item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
+				finish(item.index, judgeResult{verdict: VerdictClean, files: []string{}})
 				continue
 			}
 		}
 		if err := ctx.Err(); err != nil {
-			results[item.index].err = err
+			finish(item.index, judgeResult{err: err})
 			continue
 		}
 		needMerge = append(needMerge, item)
 	}
 	if len(needMerge) == 0 {
-		return results
+		return
 	}
 	if err := ctx.Err(); err != nil {
 		for _, item := range needMerge {
-			results[item.index].err = err
+			finish(item.index, judgeResult{err: err})
 		}
-		return results
+		return
 	}
 
-	// Step B: Full Step-1 batch via merge-tree --write-tree -z --stdin. A failed batch sends every
-	// question to Step D.
 	var step1Stdin bytes.Buffer
 	step1Stdin.Grow(len(needMerge) * 82)
 	for _, item := range needMerge {
@@ -958,7 +933,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 		item := needMerge[i]
 		prot := questions[item.index].Protected
 		if !ours.conflicted {
-			results[item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
+			finish(item.index, judgeResult{verdict: VerdictClean, files: []string{}})
 			continue
 		}
 		if hasMovedAsideSuffix(ours, item.change, prot) {
@@ -966,24 +941,21 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			results[item.index].err = err
+			finish(item.index, judgeResult{err: err})
 			continue
 		}
 		b, err := r.beforeStep(ctx, g, item.parent, prot)
 		if err != nil {
-			results[item.index] = judgeResult{err: err}
+			finish(item.index, judgeResult{err: err})
 			continue
 		}
 		if !b.before.conflicted {
-			results[item.index] = judgeResult{verdict: VerdictConflict, files: normalNames(ours.paths)}
+			finish(item.index, judgeResult{verdict: VerdictConflict, files: normalNames(ours.paths)})
 			continue
 		}
 		step3Items = append(step3Items, pendingStep3{item: item, ours: ours, before: b})
 	}
 
-	// Step C: Batched Step-3 attempt 0 via merge-tree --write-tree -z --stdin. A step-3 conflict,
-	// a non-empty or failed step-3 comparison or a batch error falls back to Step D, as does a
-	// moved-aside path in Step B.
 	if len(step3Items) > 0 {
 		var step3Stdin bytes.Buffer
 		step3Stdin.Grow(len(step3Items) * 126)
@@ -1003,29 +975,23 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 			}
 			caused, err := (&comparison{g: g}).compare(ctx, s.item.parent, s.item.change, s.ours, s.before.before, appliedList[i])
 			if err == nil && len(caused) == 0 {
-				results[s.item.index] = judgeResult{verdict: VerdictClean, files: []string{}}
+				finish(s.item.index, judgeResult{verdict: VerdictClean, files: []string{}})
 				continue
 			}
-			// Any non-empty caused set (or compare error) falls back to exact named-ref g.steps()
-			// (covering attempt 1 find-renames=1%, custom conflict-marker-size, etc.).
 			fallbacks = append(fallbacks, s.item)
 		}
 	}
 
-	// Step D: Exact named-ref fallback for any remaining items.
 	for _, item := range fallbacks {
 		if err := ctx.Err(); err != nil {
-			results[item.index].err = err
+			finish(item.index, judgeResult{err: err})
 			continue
 		}
 		v, files, err := g.steps(ctx, item.parent, item.change, questions[item.index].Protected)
-		results[item.index] = judgeResult{verdict: v, files: files, err: err}
+		finish(item.index, judgeResult{verdict: v, files: files, err: err})
 	}
-	return results
 }
 
-// judgeUnchanged answers q in a fresh comparison repository of its own using the original
-// uncached, unbatched method.
 func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Question) (Verdict, []string, error) {
 	defer r.worked(ctx)
 	r.objects.RLock()
@@ -1042,41 +1008,20 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 	return g.judge(ctx, base, q)
 }
 
-// forwardMergeOnly returns both carry rules as a ForwardMergeAnswer for pair. Both require From
-// to be an ancestor of To and every added commit that base lacks to be a merge of the base: a
-// commit of exactly two parents, at least one of which base holds, in either order.
-// BaseMergesOnly holds whatever tree each merge of the base records: a clean merge, a conflict's
-// resolution, or a merge that adds an edit. ForwardMergeOnly holds only where each such merge's
-// parents also merge again cleanly to the tree it records. A commit beside a base commit its other
-// parent already holds brings no base commit in (addsBaseAncestry): it counts only where it
-// records that other parent's tree, so it hides no edit, as git merge --no-ff with the base first
-// or jj new main@origin @ makes it before the base moves.
-// It also lists every conflict merge among From..To that base lacks, even when From is not an
-// ancestor or another new commit prevents carry: a merge of the base that has more than two
-// parents or cannot be re-merged cleanly to its recorded tree.
-// Re-merges can fetch blobs under token and write loose objects, which the next comparison's
-// base move sets aside (moveBase). The range reads only the requested base, not r's recorded
-// base, and the memo keeps each re-merge's verdict by merge SHA. Moving the recorded base
-// invalidates neither, so forwardAll need not enterBase. A re-merge whose context ends answers
-// that error (execute), which the memo does not keep, so the next request re-merges it again.
 func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base string, pair ForwardMergePair) (ForwardMergeAnswer, error) {
 	defer r.worked(ctx)
 	r.objects.RLock()
 	defer r.objects.RUnlock()
-	g := gitRunner{repo: r, dir: r.dir, via: via}
+	g := gitRunner{repo: r, dir: r.dir, via: via, shared: true}
 	baseOnly, err := g.isAncestor(ctx, pair.From, pair.To)
 	if err != nil {
 		return ForwardMergeAnswer{}, err
 	}
-	// Each commit as its SHA, its tree and its parents, one line each.
 	out, err := g.run(ctx, nil, "rev-list", "--no-commit-header", "--format=%H %T %P", "--end-of-options", pair.From+".."+pair.To, "^"+base, "--")
 	if err != nil {
 		return ForwardMergeAnswer{}, fmt.Errorf("read the commits that %s adds: %w", pair.To, err)
 	}
 	merges := []string{}
-	// What To adds to base, read at the first commit with a parent to place: every parent of a
-	// commit To reaches is reached from To, so base holds such a parent exactly when it is not
-	// among them.
 	var added map[string]bool
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		commit := strings.Fields(line)
@@ -1100,7 +1045,6 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
 				added[sha] = true
 			}
 		}
-		// A merge of the base: base holds one of its parents, the first (commit[2]) or a later one.
 		baseMerge := false
 		for _, parent := range commit[2:] {
 			if !added[parent] {
@@ -1138,8 +1082,6 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
 		}
 		if conflict {
 			merges = append(merges, commit[0])
-			// Merging a parent the other holds never conflicts, so a conflict merge beside such a
-			// parent records another tree than the other parent's: an edit no base commit brought.
 			if baseOnly {
 				adds, err := g.addsBaseAncestry(ctx, added, commit[2], commit[3])
 				if err != nil {
@@ -1152,9 +1094,6 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
 	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: baseOnly && len(merges) == 0, BaseMergesOnly: baseOnly, ConflictMerges: merges}, nil
 }
 
-// addsBaseAncestry answers whether a commit of the parents first and second brings base commits
-// in: whether a parent the base holds, one that added lacks, is not an ancestor of the other
-// parent.
 func (g *gitRunner) addsBaseAncestry(ctx context.Context, added map[string]bool, first, second string) (bool, error) {
 	for _, parents := range [][2]string{{first, second}, {second, first}} {
 		if added[parents[0]] {
@@ -1171,53 +1110,13 @@ func (g *gitRunner) addsBaseAncestry(ctx context.Context, added map[string]bool,
 	return false, nil
 }
 
-// maintain rolls the clone's small promisor packs into one, keeps keepFetchedRefs fetched refs,
-// those of the latest fetches, and deletes what the repository's base moves and earlier passes
-// left in maintenanceTrash. The roll-up keeps every object of the packs it rolls, whether a ref
-// reaches it or not. A pass deletes no loose object in the object store, and keeps every kept
-// result, which names loose objects: only comparisons and the re-merges of forward-merge answers
-// write loose objects, since a fetch from a promisor remote always keeps its pack, and they live
-// until a comparison request moves the repository's base (enterBase), which moves them into
-// maintenanceTrash, where the next pass deletes them. It makes its own trash directory in
-// maintenanceTrash, then runs in four stages, and holds comparisons off in only the third:
-//   - under the fetch lock alone, which a base move holds while it renames into maintenanceTrash,
-//     it moves into its trash directory, or deletes where it has none, every other entry of
-//     maintenanceTrash (collectTrash), prunes the fetched refs, packs the refs (since fetches
-//     write refs), and lists the clone's finished, non-.keep packs with their object counts
-//     (pruneFetchedRefs);
-//   - with no lock, while comparisons and fetches go on, it picks the packs to roll up as git's
-//     geometric repack does (rollUp), writes their objects into one new promisor pack with
-//     `git pack-objects --stdin-packs` and installs it, deleting nothing (writeRollUp);
-//   - under the fetch lock (taken first, so waiting for a fetch blocks no question) and then the
-//     store's write lock, with no git process running in the repository, it moves into its trash
-//     directory the rolled packs' files, the files of any pack with no .idx and no .keep, and
-//     git's temporary pack files (dropRolled);
-//   - with no lock, it deletes its trash directory, which it also does when a stage fails.
-//
-// The order of its renames leaves a clone git reads wherever a pass stops: the new pack's .idx is
-// installed last, so until it is there git sees no new pack, and a rolled pack is moved aside only
-// in the third stage, its .idx first, after the new pack holding its objects is installed. git
-// does not read the files of a pack with no .idx, which a stopped pass leaves, or git's temporary
-// pack files (tmp_pack_, tmp_idx_, tmp_rev_), which a stopped pass or fetch leaves, and the next
-// pass's third stage moves both aside (packRemnants). A pass renames no loose-object directory.
-//
-// A pass rolls the packs that came in since the last pass and, where those hold more than half
-// the objects of the next larger pack, that pack too, and so on up (rollCount), leaving the packs
-// above as they are: a pass costs what came in since the last pass and the larger packs it takes
-// in with it, and an object is rewritten about log2 of the clone's growth times. git's own ways to
-// do this do not serve a promisor clone: `git repack --geometric=2` and `git multi-pack-index
-// repack` (git maintenance's incremental-repack) both write the rolled promisor packs' objects
-// into a pack with no .promisor, so once the rolled packs are gone `git fsck --connectivity-only`
-// finds trees that link to blobs the clone lacks and may not fetch; `git repack -a` writes every
-// promisor object again whatever --keep-pack keeps; and `git repack -d` also runs prune-packed,
-// whose rmdir of an empty objects/<xx> races a comparison or a forward-merge answer creating a
-// loose object in it.
-//
-// It answers how long the third stage held the store, from asking for its lock to releasing it:
-// how long the pass held the questions off.
-func (r *repository) maintain(ctx context.Context) (held time.Duration, err error) {
-	// Without a trash directory, dropRolled deletes the rolled packs under the lock instead, and
-	// collectTrash deletes the entries of maintenanceTrash in place.
+func (r *repository) maintain(ctx context.Context) (held time.Duration, droppedStore bool, err error) {
+	droppedStore = r.storeOver()
+	if droppedStore {
+		storeBytes, _ := diskUse(r.store(), -1)
+		trashBytes, _ := diskUse(filepath.Join(r.dir, maintenanceTrash), -1)
+		slog.Info("merge window: a maintenance pass drops the comparison store", "repository", r.dir, "store_bytes", storeBytes, "trash_bytes", trashBytes, "store_packs", packCount(filepath.Join(r.store(), "pack")))
+	}
 	trashes := filepath.Join(r.dir, maintenanceTrash)
 	trash := ""
 	if os.MkdirAll(trashes, 0o700) == nil {
@@ -1229,34 +1128,21 @@ func (r *repository) maintain(ctx context.Context) (held time.Duration, err erro
 		defer func() { err = errors.Join(err, os.RemoveAll(trash)) }()
 	}
 	g := gitRunner{repo: r, dir: r.dir}
+	var rolled []listedPack
 	packs, err := r.pruneFetchedRefs(ctx, g, trash)
-	if err != nil {
-		return 0, err
+	if err == nil {
+		if pause := repackPause; pause != nil {
+			pause()
+		}
+		rolled, err = r.writeRollUp(ctx, g, trashes, packs)
 	}
-	if pause := repackPause; pause != nil {
-		pause()
+	if err != nil && !droppedStore {
+		return 0, false, err
 	}
-	rolled, err := r.writeRollUp(ctx, g, trashes, packs)
-	if err != nil {
-		return 0, err
-	}
-	return r.dropRolled(trash, rolled)
+	held, dropErr := r.dropRolled(trash, rolled, droppedStore)
+	return held, droppedStore, errors.Join(err, dropErr)
 }
 
-// writeRollUp is a maintenance pass's second stage, which holds no lock. It writes the objects of
-// the packs rollUp picks from packs into one new pack with `git pack-objects --stdin-packs`, which
-// reads the picked packs' names and, each after a ^, those of the other listed packs, whose
-// objects it leaves out. git runs with no remote, so it fetches nothing. It writes the pack into a
-// directory of trashes, on the clone's volume, beside an empty .promisor, since each of its
-// objects came from the promisor remote, and renames the files into objects/pack: the .pack, its
-// .rev where git wrote one, the .promisor, and the .idx last, since git finds a pack by its .idx
-// and reads its .promisor then. It deletes nothing, so a comparison or lazy fetch reading a rolled
-// pack meanwhile still reads it, and runs no prune-packed. Where objects/pack already holds an
-// .idx of the new pack's name, that pack holds the same objects: it installs nothing, marks that
-// pack .promisor where no .promisor marks it, since its objects came from the promisor remote, and
-// leaves it out of its answer. Where a rename fails, it removes what it renamed and answers the
-// error, so the pass removes no rolled pack. It answers the rolled packs, none where rollUp picks
-// none.
 func (r *repository) writeRollUp(ctx context.Context, g gitRunner, trashes string, packs []listedPack) (rolled []listedPack, err error) {
 	rolled = rollUp(packs)
 	if len(rolled) == 0 {
@@ -1323,11 +1209,6 @@ func (r *repository) writeRollUp(ctx context.Context, g gitRunner, trashes strin
 	return rolled, nil
 }
 
-// pruneFetchedRefs is a maintenance pass's first stage, under the fetch lock alone. It moves into
-// trash, or deletes where trash is "", every other entry of maintenanceTrash (collectTrash), keeps
-// keepFetchedRefs fetched refs, those of the latest fetches, and packs the refs (fetches write
-// refs), then lists the clone's finished, non-.keep packs (listPacks), of which writeRollUp rolls
-// up the small ones.
 func (r *repository) pruneFetchedRefs(ctx context.Context, g gitRunner, trash string) ([]listedPack, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
@@ -1353,14 +1234,6 @@ func (r *repository) pruneFetchedRefs(ctx context.Context, g gitRunner, trash st
 	return r.listPacks()
 }
 
-// collectTrash moves into trash, a maintenance pass's own trash directory in maintenanceTrash,
-// every other entry there: the base- directories of the base moves since the last pass, which
-// hold the loose objects they moved aside (moveBase), and what a pass that stopped before deleting
-// its trash left. With trash "", as where the pass could make no trash directory (a full volume),
-// it deletes each entry in place, as dropRolled deletes the rolled packs, so the space they hold
-// frees and a later pass can make its trash directory again. Its caller holds r.fetch, which a
-// base move holds while it renames into maintenanceTrash, and one pass runs at a time
-// (startMaintenance), so nothing renames into or reads an entry it moves or deletes.
 func (r *repository) collectTrash(trash string) error {
 	trashes := filepath.Join(r.dir, maintenanceTrash)
 	entries, err := os.ReadDir(trashes)
@@ -1385,21 +1258,7 @@ func (r *repository) collectTrash(trash string) error {
 	return nil
 }
 
-// dropRolled is a maintenance pass's third stage. It moves the files of each pack of rolled whose
-// .pack is still the file the pass listed into trash, its .idx first so no git that reads
-// objects/pack again meets an .idx whose .pack is gone, then the files of each pack with no .idx
-// and no .keep, which a stopped pass left, and git's temporary pack files (tmp_pack_, tmp_idx_,
-// tmp_rev_), which a stopped pass or fetch left (packRemnants). Moving a file is a rename, which
-// takes no time that grows with the file, so the pass deletes the files in its fourth stage, with
-// no lock. It acquires r.fetch first (waiting for any running fetch blocks no question) and then
-// r.objects's write lock, so no git process runs in the repository meanwhile: neither a fetch nor
-// a comparison or lazy promisor fetch reads what it moves or writes a pack that has no .idx yet.
-// Packs the pass did not roll, those added during its second stage among them, stay. Where it
-// cannot move a pack's file, or trash is "", it deletes it under the lock. It moves no loose
-// object and clears no kept result: each object of a pack it moves is in the pack the pass
-// installed, and the loose objects stay until the base moves (enterBase). It answers how long it
-// held r.objects, from asking for its lock to releasing it.
-func (r *repository) dropRolled(trash string, rolled []listedPack) (time.Duration, error) {
+func (r *repository) dropRolled(trash string, rolled []listedPack, store bool) (time.Duration, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
 	asked := time.Now()
@@ -1426,12 +1285,13 @@ func (r *repository) dropRolled(trash string, rolled []listedPack) (time.Duratio
 	for _, path := range remnants {
 		err = errors.Join(err, discardPackFile(path, trash))
 	}
+	if store {
+		err = errors.Join(err, r.dropStore(trash))
+	}
 	r.objects.Unlock()
 	return time.Since(asked), err
 }
 
-// discardPackFile moves the pack file at path into trash, or deletes it where it cannot or trash
-// is "". A file that is not there is no error.
 func discardPackFile(path, trash string) error {
 	if trash != "" && os.Rename(path, filepath.Join(trash, filepath.Base(path))) == nil {
 		return nil
@@ -1442,17 +1302,6 @@ func discardPackFile(path, trash string) error {
 	return nil
 }
 
-// execute is the only entry to git. No token is in argv, persisted config, or
-// error output. Lazy promisor blob reads inherit the same per-request header.
-// git's environment is this function's alone, none of the worker's own: no variable of the process
-// (a GIT_DIR, a HOME, a locale, a proxy) changes what git reads, runs or prints, and Dispatch reads
-// its environment only through cmd/dispatch's settings table (internal/textcheck). git finds its
-// own helpers through its exec path. Remote calls name their origin without storing it.
-// A git whose ctx ends is killed, and execute then answers ctx.Err() whatever git's exit was, so
-// no caller reads a killed git's exit status as git's answer (exitOne). It returns within
-// gitWaitDelay of that end, or of git's own exit, even where a process git started still holds
-// git's output open; a git that exited with success then answers an error that wraps
-// exec.ErrWaitDelay (gitWaitDelay).
 func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, args ...string) ([]byte, error) {
 	config := []string{"-c", "core.hooksPath=/dev/null", "-c", "merge.renormalize=false", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "-c", "credential.helper=", "-c", "core.attributesFile=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
 	if withRemote {
@@ -1460,13 +1309,19 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 		if g.repo.fileOrigin {
 			config = append(config, "-c", "protocol.file.allow=always")
 		}
+		if g.repo.httpOrigin {
+			config = append(config, "-c", "protocol.http.allow=always")
+		}
+		if sub := gitSubcommand(args); sub != "fetch" && sub != "push" && g.repo.stall > 0 {
+			config = append(config, "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime="+strconv.Itoa(max(1, int(g.repo.stall/time.Second))))
+		}
 	}
 	cmd := exec.CommandContext(ctx, "git", append(config, args...)...)
 	cmd.Dir = g.dir
 	cmd.WaitDelay = gitWaitDelay
 	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + g.repo.home, "XDG_CONFIG_HOME=" + g.repo.home, "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C", "GIT_AUTHOR_NAME=CI test", "GIT_AUTHOR_EMAIL=ci-test@example.com", "GIT_COMMITTER_NAME=CI test", "GIT_COMMITTER_EMAIL=ci-test@example.com", "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
 	if g.shared {
-		env = append(env, "GIT_OBJECT_DIRECTORY="+filepath.Join(g.repo.dir, "objects"))
+		env = append(env, "GIT_OBJECT_DIRECTORY="+g.repo.store(), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(g.repo.dir, "objects"))
 	}
 	var auth string
 	if withRemote && g.via.token != "" {
@@ -1475,9 +1330,6 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 	}
 	var proxyPassword string
 	if withRemote && g.via.proxy != nil {
-		// The token is a placeholder only the proxy can swap, so git reaches the origin through it
-		// alone, trusting the one authority the proxy's certificate chains to, and sends the
-		// proxy's password before the proxy asks for it.
 		authority, err := g.repo.proxyAuthority(g.via.proxy.CA)
 		if err != nil {
 			return nil, err
@@ -1517,15 +1369,10 @@ func (g *gitRunner) run(ctx context.Context, stdin []byte, args ...string) ([]by
 	return g.execute(ctx, stdin, true, args...)
 }
 
-// local runs git with no remote, so the call can fetch nothing: a commit the clone lacks fails it,
-// where under the promisor remote git would fetch the commit lazily, with its whole history and no
-// fetched ref (fetchMissing's probe reads absence this way).
 func (g *gitRunner) local(ctx context.Context, args ...string) ([]byte, error) {
 	return g.execute(ctx, nil, false, args...)
 }
 
-// isAncestor answers whether ancestor is an ancestor of commit, or the error of a git that could
-// not tell.
 func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bool, error) {
 	_, err := g.run(ctx, nil, "merge-base", "--is-ancestor", "--", ancestor, commit)
 	if err == nil {
@@ -1537,8 +1384,6 @@ func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bo
 	return false, err
 }
 
-// initBare makes the runner's directory an empty bare repository in its repository's object
-// format (repository.objectFormat).
 func (g *gitRunner) initBare(ctx context.Context) error {
 	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--object-format="+g.repo.objectFormat(), "--", g.dir)
 	return err
@@ -1563,9 +1408,6 @@ func exitOne(err error) bool {
 	return errors.As(err, &exit) && exit.ExitCode() == 1
 }
 
-// proxyAuthority is the file GIT_SSL_CAINFO names for ca, a request's proxy authority: one file
-// per certificate under the worker's git home, which every git call reads its configuration from
-// and the clones cannot meet, written whole under a name of its own before it takes its name.
 func (r *repository) proxyAuthority(ca string) (string, error) {
 	sum := sha256.Sum256([]byte(ca))
 	path := filepath.Join(r.home, "proxy-authority-"+hex.EncodeToString(sum[:16])+".pem")

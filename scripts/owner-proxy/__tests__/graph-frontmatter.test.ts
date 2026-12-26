@@ -102,7 +102,7 @@ test("a record ending at its closing frontmatter delimiter can be read", () => {
 });
 
 test.each(["---\n[question, open]\n---\n", "---\nquotes: [\n---\n"])(
-  "odd YAML is refused as a record error",
+  "odd YAML is refused as a record error (vector %#)",
   (text) => {
     expect(() => recordFacts(text)).toThrow(RecordTextError);
   }

@@ -16,21 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestALaterVersionChangesTheTextOfAHeldParentTestingTask runs check c-text-parent through the whole
-// daemon. The implementer of a parent with a done child completes but keeps its turn open. The
-// tester's start is queued with "Text one", and the daemon holds it until the tester's agent comes
-// up: a task waits for its claim's agent to say it is ready. The owner changes only the text to "Text
-// two" while it waits. The tester's agent then comes up with the implementer's turn still open, and
-// its ready sends the task at once, with "Text two": no claim's turn holds another claim's task,
-// since a send changes no working copy, and the task's text is read again at its send
-// (supervise.Deps.TaskText). The stored task's line after the closing fence is the daemon's
-// base-merge sentence, which workflow's TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine
-// checks word for word; the sent task keeps that line unchanged.
 func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
@@ -55,8 +44,6 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 		t.Fatalf("the implementer's completion = %d %s, want 200", status, body)
 	}
 	r.waitPhase(phase.Testing)
-	// The daemon launches the tester with its start task queued, and no agent of that launch has
-	// registered yet, so nothing can take the task.
 	tester := r.tokenOf(r.key, claim.RoleTester)
 	r.awaitLaunch(tester)
 	var queued *api.DeliveryView
@@ -80,7 +67,6 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 		t.Fatalf("after version 2 the tester holds %+v, want delivery %s still queued and unsent", pending, queued.ID)
 	}
 
-	// The tester's agent comes up while the implementer's turn is still open.
 	agent := r.worker(claim.RoleTester)
 	var prompt shimwire.Prompt
 	select {
@@ -88,8 +74,8 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	case <-time.After(stepRecordsWait):
 		t.Fatalf("the tester was sent nothing within %s of its ready while the implementer's turn was open, want its start task at once", stepRecordsWait)
 	}
-	if state := r.d.claim(implementer.token).State; state != string(supervise.StateWorking) {
-		t.Fatalf("the implementer is %s once the tester's start task went, want its turn still open", state)
+	if held := r.d.claim(implementer.token); held.State != string(api.ClaimRunning) || !held.InTurn {
+		t.Fatalf("the implementer is %s (inTurn %t) once the tester's start task went, want it running with its turn still open", held.State, held.InTurn)
 	}
 	holdsText(t, "tester", prompt.Message, two, one)
 	if sentLine := lineAfterFence(t, "sent tester", prompt.Message, two); sentLine != storedLine {
@@ -97,8 +83,6 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	}
 }
 
-// lineAfterFence is what task holds after the closing fence of text. The task text in this test
-// has no backticks, so the fence has three.
 func lineAfterFence(t *testing.T, who, task, text string) string {
 	t.Helper()
 	_, after, found := strings.Cut(task, "\n"+text+"\n```\n")
@@ -108,8 +92,6 @@ func lineAfterFence(t *testing.T, who, task, text string) string {
 	return after
 }
 
-// addDoneChildForParentTesting creates and closes a child as a person in scratch Dispatch. It
-// waits for the daemon's mirror to see the child as done before the parent's first step starts.
 func addDoneChildForParentTesting(r *ownerStepsRig) {
 	t := r.t
 	t.Helper()

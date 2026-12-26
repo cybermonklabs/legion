@@ -12,31 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The slots reading names the shapes a deployment reported where they stand. A tree root
-// in implementing whose implementer is idle with no pending task, holding its slot while its
-// children run and one more child is open, stops its phase and waits on its children in
-// awaiting_children with no slot. A root in awaiting_person, on an ask or on its design gate,
-// holding its slot while it waits on a person, is `person`, from the moment its wait began. The
-// children run in their implementers' turns, `working`.
-//
-// The shapes: ACME-1, a root in implementing, holds its slot since 329 hours before the tick; its
-// implementer's claim is idle with no task, its newest turn lasting seven seconds and ending two
-// hours before the tick; ACME-2 and ACME-3, its children in implementing, hold slots and their
-// implementers are in turns since 40 and 25 minutes before; ACME-4, a child of ACME-1 filed in
-// backlog, is open and unreleased. ACME-5, a root in awaiting_person on an ask since six hours
-// before, and ACME-6, a root in awaiting_person on its design gate's version 1 since two hours
-// before, hold slots and have no claim in a turn.
-//
-// An open Dispatch child stops the phase under way: ACME-4, open, holds
-// ACME-1's next start, so the tick's pass moves ACME-1 into awaiting_children (admit's
-// childrenWaits) and the release frees its slot, awaiting_children keeping none: 4 of 5 in use,
-// ACME-2 and ACME-3 working and ACME-5 and ACME-6 person. ACME-1 holds no slot and stands in no
-// line, and it is started work without a slot in all (reading (b): a started issue before its
-// review that holds no slot, its wait on its children included) from the tick, the moment it
-// entered the wait (record.ChildrenWait.Since), and no wait only for a slot. The release changes
-// the holders the stored decision was read for, so no current decision orders the line: the
-// reading carries no belowFirstWaiting, and the slots line says the count of holders below the
-// first waiting issue waits for that decision.
 func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T) {
 	t.Parallel()
 	lastTurnEnd := fixedNow.Add(-2 * time.Hour)
@@ -49,7 +24,7 @@ func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T
 		claims := claimStore(t, pool)
 		putClaim := func(key string, state supervise.ClaimState, start, end time.Time) {
 			t.Helper()
-			if err := claims.PutClaim(context.Background(), supervise.Claim{Token: acmeToken(t, key, claim.RoleImplementer),
+			if _, err := claims.PutClaim(context.Background(), supervise.Claim{Token: acmeToken(t, key, claim.RoleImplementer),
 				Project: acmeProjectToken(t), Tree: "ACME-1", Issue: key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1,
 				State: state, Session: "ses_implementer_" + key, LastTurnStart: start, LastTurnEnd: end}); err != nil {
 				t.Fatalf("record the implementer's claim of %s: %v", key, err)

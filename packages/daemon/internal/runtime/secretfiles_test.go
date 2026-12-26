@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
-// No file a claim owns in the secrets directory bears the name of another claim's token: each name
-// that follows a claim's token and a "-" (claimFiles) holds a character no agent's name holds, so
-// no agent is named `<agent>-<name>`, whose token would be that file's name (ClaimOwns). An agent's
-// name can end in `-gh`, the tail of a claim's gh directory, so ClaimOwns owns that name as a
-// directory alone.
 func TestNoFileAClaimOwnsBearsTheNameOfAnotherClaimsToken(t *testing.T) {
 	for _, name := range claimFiles {
 		if claim.IsRoleName("a-" + name) {
@@ -25,8 +20,6 @@ func TestNoFileAClaimOwnsBearsTheNameOfAnotherClaimsToken(t *testing.T) {
 	}
 }
 
-// A secret file's write failure names the variable its reader is handed the file through, not the
-// file's own name: the Dispatch bearer's is DISPATCH_TOKEN, though its file is dispatch-token.
 func TestAFailedSecretFileWriteNamesItsVariable(t *testing.T) {
 	stateDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(stateDir, "secrets", DispatchTokenFileName), 0o700); err != nil {
@@ -40,9 +33,6 @@ func TestAFailedSecretFileWriteNamesItsVariable(t *testing.T) {
 	}
 }
 
-// A process reading its secret file while the daemon rewrites it — a launch for the claim again, a
-// new Dispatch token — reads the old value or the new, never an empty or short file: a shim that
-// reads its boot token blank exits, and its pane closes with it.
 func TestARewrittenSecretFileIsNeverReadEmptyOrShort(t *testing.T) {
 	stateDir := t.TempDir()
 	path := SecretFilePath(stateDir, "claim")

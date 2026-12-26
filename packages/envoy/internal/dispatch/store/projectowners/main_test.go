@@ -18,10 +18,6 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-// openBeforeProjectAccess is a store this tree's runner migrated through the newest embedded
-// migration below projectAccessVersion and no further (store.Migrations, store.Store.MigrateThrough), so
-// a test can write rows the access migration then fills, as a deployment holds them before that
-// release, and then apply the rest with database.Migrate.
 func openBeforeProjectAccess(t *testing.T) *store.Store {
 	t.Helper()
 	entries, err := fs.ReadDir(store.Migrations(), "migrations")
@@ -48,6 +44,7 @@ func openBeforeProjectAccess(t *testing.T) *store.Store {
 		if err != nil {
 			return fmt.Errorf("open the database: %w", err)
 		}
+		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
 		return database.MigrateThrough(ctx, before)
 	})

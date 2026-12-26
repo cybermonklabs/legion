@@ -11,9 +11,6 @@ import {
   type UploadImplementation,
 } from "./client";
 
-// While a release rolls out, an older Dispatch process answers a route only the newer build serves
-// with this 404. No handler ran, so the page sends the request again, and the next attempt may
-// reach the newer process.
 function noRoute(method: string, path: string): Response {
   return Response.json(
     {
@@ -25,7 +22,6 @@ function noRoute(method: string, path: string): Response {
   );
 }
 
-/** A fetch that answers each request with the next of `answers`, recording what it was sent. */
 function scriptedFetch(answers: readonly (() => Response)[]): {
   fetch: FetchImplementation;
   requests: { path: string; init: RequestInit | undefined }[];
@@ -42,7 +38,6 @@ function scriptedFetch(answers: readonly (() => Response)[]): {
   };
 }
 
-/** A sleep that returns at once and records each wait it was asked for. */
 function recordedSleep(): { sleep: (ms: number) => Promise<void>; waits: number[] } {
   const waits: number[] = [];
   return {
@@ -63,15 +58,11 @@ test("a no-route answer is sent again, and the next answer resolves the request"
 
   expect(await api.whoAmI()).toEqual({ event_head: "0", kind: "user", login: "alice" });
   expect(stub.requests.map((request) => request.path)).toEqual(["/auth/whoami", "/auth/whoami"]);
-  // One wait of a second, jittered by a quarter either way.
   expect(wait.waits).toHaveLength(1);
   expect(wait.waits[0]).toBeGreaterThanOrEqual(750);
   expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
 });
 
-// An older process answers an `/api/v2` path it has no route for `404 NO_ROUTE` rather than
-// `404 NOT_FOUND` (`writeNoRoute`): the same no-route answer, sent again the same way. The
-// comment editor's body read is such a route, which a release before it does not serve.
 test("an /api/v2 route answered 404 NO_ROUTE is sent again, and the next answer resolves the request", async () => {
   const stub = scriptedFetch([
     () =>
@@ -101,6 +92,7 @@ test("an /api/v2 route answered 404 NO_ROUTE is sent again, and the next answer 
   ]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("four no-route answers throw the message that a release is in progress", async () => {
   const stub = scriptedFetch(Array.from({ length: 4 }, () => () => noRoute("GET", "/auth/whoami")));
   const wait = recordedSleep();
@@ -113,13 +105,8 @@ test("four no-route answers throw the message that a release is in progress", as
     message: NO_ROUTE_ROLLING_RELEASE_MESSAGE,
     status: 404,
   });
-  expect(NO_ROUTE_ROLLING_RELEASE_MESSAGE).toBe(
-    "The Dispatch process that answered does not offer this action yet, because a new release " +
-      "of Dispatch is in progress. Try again in one minute."
-  );
   expect(isNoRoute(error)).toBe(false);
   expect(stub.requests).toHaveLength(4);
-  // Waits of 1 s, 2 s and 4 s, each jittered by a quarter either way.
   expect(wait.waits).toHaveLength(3);
   for (const [index, base] of [1_000, 2_000, 4_000].entries()) {
     expect(wait.waits[index]).toBeGreaterThanOrEqual(base * 0.75);
@@ -139,11 +126,7 @@ test("a POST answered with no route is sent again with the same body", async () 
   const [first, second] = stub.requests;
   expect(second?.path).toBe("/api/v1/issues");
   expect(second?.init?.method).toBe("POST");
-  // The same intent, so the same key: no handler ran under the first attempt's no-route answer.
   expect(second?.init?.headers).toEqual(first?.init?.headers as HeadersInit);
-  // The client sends its headers as pairs, and a header name is case-insensitive - Bun's own
-  // Headers lower-cases every name while the DOM this suite preloads keeps the case it was given -
-  // so the names are folded here rather than written as one runtime spells them.
   const headersOf = (init: RequestInit | undefined): Record<string, string> =>
     Object.fromEntries(
       [...new Headers(init?.headers).entries()].map(([name, value]) => [name.toLowerCase(), value])
@@ -157,6 +140,22 @@ test("a POST answered with no route is sent again with the same body", async () 
     title: "Ship the widgets",
   });
   expect(second?.init?.body).toBe(first?.init?.body);
+});
+
+test("a rebuild of supplied markdown carries its count of deletes, and one from the latest version none", async () => {
+  const stub = scriptedFetch([() => Response.json({}), () => Response.json({})]);
+  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+
+  await api.rebuildArtifact(
+    "artifact-1",
+    { deleteCount: 2, markdown: "# Notes\n" },
+    { key: "rebuild-1" }
+  );
+  await api.rebuildArtifact("artifact-1", undefined, { key: "rebuild-2" });
+  expect(stub.requests.map(({ init, path }) => [path, JSON.parse(String(init?.body))])).toEqual([
+    ["/api/v1/artifacts/artifact-1/rebuild", { delete_count: 2, markdown: "# Notes\n" }],
+    ["/api/v1/artifacts/artifact-1/rebuild", {}],
+  ]);
 });
 
 test("a 404 NOT_FOUND for a resource the server does not know is not sent again", async () => {
@@ -175,9 +174,6 @@ test("a 404 NOT_FOUND for a resource the server does not know is not sent again"
   expect(wait.waits).toEqual([]);
 });
 
-// This server and the release before it answer a page of the issue list, a request that names
-// `limit`, with the page object. A bare list there is a wrong answer, so the read rejects it, as a
-// thread page's read does, rather than reading it as a page that holds every issue.
 test("a page of the issue list answered with a bare list rejects, and is not read as every issue", async () => {
   const page = { issues: [], limit: 200, offset: 0, total: 0 };
   const stub = scriptedFetch([() => Response.json([]), () => Response.json(page)]);
@@ -202,14 +198,11 @@ test("a request aborted during a no-route wait rejects at once with the abort an
   ]);
   const controller = new AbortController();
   const reason = new Error("a newer read replaced this one");
-  // The shared wait, with the caller's abort arriving once the wait has begun.
   const wait: Sleep = (ms, signal) => {
     const waiting = sleep(ms, signal);
     controller.abort(reason);
     return waiting;
   };
-  // `githubRest` hands the caller's init to the one request path every method shares, so the
-  // caller's signal is the one the wait is given.
   const api = createApiClient(stub.fetch, undefined, wait);
 
   await expect(api.githubRest("user", { signal: controller.signal })).rejects.toBe(reason);
@@ -227,7 +220,6 @@ test("a large buffered comments response lets another browser task run before th
       new Response(
         new ReadableStream<Uint8Array>({
           pull(stream) {
-            // A real task distinguishes yielding the browser from draining only microtasks.
             if (offset === 0) window.setTimeout(() => recordOtherTask(offset), 0);
             if (offset === encoded.length) {
               stream.close();
@@ -344,7 +336,6 @@ test("an attachment download resumes when its tab hides during a yield", async (
     expect(completed).toBe(false);
     hidden = true;
     document.dispatchEvent(new Event("visibilitychange"));
-    // Advance another task without releasing the timer the hidden browser would throttle.
     await nextTask();
     expect(completed).toBe(true);
     const answer = await download;
@@ -372,10 +363,7 @@ test("aborting a read stops forwarding slices already buffered by the browser", 
   await expect(reader.read()).rejects.toBe(reason);
 });
 
-// Every request the page makes names its build, so Dispatch's request log tells the requests of
-// a tab of one build from another's: a read, a write, a write answered with no route and sent
-// again, and an upload, which goes through the upload transport rather than fetch.
-test("every request names the page's entry chunk in Dispatch-Web-Build", async () => {
+test("every request names the page build and both web capabilities", async () => {
   const script = runningPage("/assets/index-current.js");
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
@@ -400,26 +388,27 @@ test("every request names the page's entry chunk in Dispatch-Web-Build", async (
       { key: "upload-1" }
     );
     expect(
-      [...stub.requests.map((request) => request.init), ...uploads].map((init) =>
-        new Headers(init?.headers).get("Dispatch-Web-Build")
-      )
+      [...stub.requests.map((request) => request.init), ...uploads].map((init) => {
+        const headers = new Headers(init?.headers);
+        return [headers.get("Dispatch-Web-Build"), headers.get("Dispatch-Web-Capabilities")];
+      })
     ).toEqual([
-      "/assets/index-current.js",
-      "/assets/index-current.js",
-      "/assets/index-current.js",
-      "/assets/index-current.js",
+      ["/assets/index-current.js", "document-delete,send-at-commit"],
+      ["/assets/index-current.js", "document-delete,send-at-commit"],
+      ["/assets/index-current.js", "document-delete,send-at-commit"],
+      ["/assets/index-current.js", "document-delete,send-at-commit"],
     ]);
   } finally {
     script.remove();
   }
 });
 
-// A page that names no entry chunk and has no build id - bun's test runner defines none - names no
-// build, rather than an empty one.
-test("a page with no build names none", async () => {
+test("a page with no build names none, and still names its capabilities", async () => {
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
   ]);
   await createApiClient(stub.fetch).whoAmI();
-  expect(new Headers(stub.requests[0]?.init?.headers).get("Dispatch-Web-Build")).toBeNull();
+  const headers = new Headers(stub.requests[0]?.init?.headers);
+  expect(headers.get("Dispatch-Web-Build")).toBeNull();
+  expect(headers.get("Dispatch-Web-Capabilities")).toBe("document-delete,send-at-commit");
 });

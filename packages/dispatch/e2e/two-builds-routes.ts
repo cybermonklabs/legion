@@ -1,24 +1,10 @@
-/** What `two-builds.multiprocess.e2e.ts` walks: every page route of the router, from `ROUTES` in
- *  `web/src/route-data.ts`, which `web/src/app.tsx` maps over, each with the page component it
- *  renders, and the lazily loaded pieces that are no route of their own. A page whose chunk no
- *  walked route loads is a chunk the walk never asks the other build's process for, so the walk
- *  holds one row for each path of each page entry.
- *  Redirects are walked at their old addresses, with the page their destination renders, so
- *  a tab of either build still lands a link kept from before.
- *
- *  This module imports only `web/src/route-data.ts`, which imports nothing, so the bun tests and
- *  the visual review import it without Playwright or the app. */
 import { ROUTES } from "../web/src/route-data";
 
-/** One page route of the router: its `path` as `ROUTES` writes it, and the component it renders. */
 export interface WalkRoute {
   readonly path: string;
   readonly page: string;
 }
 
-/** One row for each path of ROUTES, with a redirect's destination page. The live route renders
- *  nothing of its own: the walk still loads the live view's chunk, which MountedLiveViews imports
- *  as the address brings that view up. */
 export const walkRoutes = ROUTES.flatMap((route) => {
   let page: string = route.component;
   if ("redirectTo" in route) {
@@ -31,15 +17,17 @@ export const walkRoutes = ROUTES.flatMap((route) => {
   return route.paths.map((path) => ({ page, path }));
 }) satisfies readonly WalkRoute[];
 
-/** Every path of the router, the redirect's included, as a union of its literal paths. */
 export type WalkRoutePath = (typeof ROUTES)[number]["paths"][number];
 
-/** The chunks a page loads only once it needs them, each named by what shows it has run. */
 export const lazyPieces = {
   "code-highlighting":
     "the syntax highlighter's Web Worker (features/refs/code-highlighting.worker.ts), with its " +
     "engine, its two themes and the grammar of each language it is asked for, which a body " +
     "holding a fenced block of a known language starts (features/refs/code-highlighting.ts)",
+  compose:
+    "New Message's form (features/inbox/ComposeDialogBody.tsx), which the Inbox fetches at the " +
+    "reader's first act on it and the dialog that New message opens shows " +
+    "(features/inbox/ComposeDialog.tsx)",
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",
   echarts: "the delivery timeline's chart, echarts (features/delivery/Timeline.tsx)",

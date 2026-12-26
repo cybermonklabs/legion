@@ -11,6 +11,17 @@
   },
   "admission": {
     "cap": 7,
+    "flow": {
+      "repositories": [
+        {
+          "repo": "acme/widgets",
+          "inFlight": 0,
+          "delivered": 0,
+          "reasons": []
+        }
+      ],
+      "runs": []
+    },
     "p0Holders": 0,
     "p0Bound": {
       "bound": 4,
@@ -105,7 +116,8 @@
       "defaultBranch": "main",
       "architect": {
         "session": "ses_architect_208",
-        "state": "ready",
+        "state": "running",
+        "inTurn": false,
         "locator": {
           "runtime": "sandbox",
           "claim": "legion-legion-legion-208-architect",
@@ -155,7 +167,8 @@
           "role": "architect",
           "claim": {
             "session": "ses_architect_208",
-            "state": "ready",
+            "state": "running",
+            "inTurn": false,
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-208-architect",
@@ -337,7 +350,6 @@
   },
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
-  "strandedClaims": [],
   "wakesWaiting": [],
   "claimsToRefresh": 2,
   "controllerLocator": {
@@ -558,10 +570,6 @@
             "ephemeral_storage_request": "1Gi"
           }
         },
-        "idle_release": {
-          "idle_minutes": 10,
-          "backstop_minutes": 60
-        },
         "memory_guard": {
           "issue_pods": {
             "enabled": true,
@@ -680,6 +688,7 @@
     "production_check_hours": 240,
     "pod_update_grace_minutes": 30,
     "stalled_tree_notice_hours": 6,
+    "goal_check_interval_minutes": 60,
     "worker_silence_minutes": 45,
     "worker_background_hours": 6,
     "pod_update_max_open_rounds": 6,

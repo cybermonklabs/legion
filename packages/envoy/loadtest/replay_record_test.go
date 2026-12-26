@@ -187,11 +187,11 @@ func TestReplaySaturationRules(t *testing.T) {
 }
 
 func TestCollectReplayMeta(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeReplayAccountingFixture(t, root, "replay/last-reset.json", `{"seed_dump_sha256":"abc","checksum":{"md5":"def"}}`)
 	writeReplayAccountingFixture(t, root, "bin/envoy-dispatch.json", `{"dispatch_commit":"fixture-commit","go_version":"go1.27.1"}`)
-	t.Setenv("LOADTEST_GOMAXPROCS", "3")
-	m := collectReplayMeta(replayInputs{RateFactor: 0.1}, 0, root)
+	m := collectReplayMeta(replayInputs{RateFactor: 0.1}, 0, root, "3")
 	var reset struct {
 		Checksum map[string]string `json:"checksum"`
 	}
@@ -201,7 +201,7 @@ func TestCollectReplayMeta(t *testing.T) {
 	if m.Inputs.SeedDumpSHA256 != "abc" || m.Inputs.DispatchCommit != "fixture-commit" || m.Inputs.GOMAXPROCS != 3 || m.Inputs.RateFactor != 0.1 || reset.Checksum["md5"] != "def" {
 		t.Fatalf("meta %+v", m)
 	}
-	m = collectReplayMeta(replayInputs{}, 0, t.TempDir())
+	m = collectReplayMeta(replayInputs{}, 0, t.TempDir(), "")
 	if m.Inputs.SeedDumpSHA256 != "" || m.Inputs.DispatchCommit != "" || m.LastReset != nil {
 		t.Fatalf("meta without files %+v", m.Inputs)
 	}

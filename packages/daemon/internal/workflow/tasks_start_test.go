@@ -19,20 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Each task starts once the tasks it needs are done, in the transaction that does the last of
-// them, and the tasks that need nothing start with the first step: the plan of tasks a to e of one
-// step each, a, b, c and d an implementer's and e a tester's, where c needs b, d needs a and c, and
-// e needs d, so e is the task that merges. At the first step a and b run and c, d and e wait, and
-// the starts of a's agent and b's agent are queued, each under its own claim, the agent its step
-// names. b passes: c runs and d waits. a passes, on stepRoot's #42 on the issue's branch, which a
-// took: d still waits, for c. c passes: d runs. d passes: e runs. e passes: its merge, with its
-// retro beside it, since e merges and the run walks the retro beside the merge. b,
-// c and d each pass on a pull request of its own, on the branch its first start takes (seedTaskPRs
-// gives c and d theirs before they start: the names their starts would give).
-//
-// The fault it catches is a task that starts before its needs are done (its control: c's needs
-// taken out of the plan, so c starts at the first step beside a and b, and the assertion that c
-// waits fails).
 func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -46,6 +32,7 @@ func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"b"}, state: record.TaskWaiting},
 		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-4"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
 		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"d"}, state: record.TaskWaiting})
+	ranBefore(t, pool, root.Key, root.Generation, "e", "tester")
 
 	firstStep(t, pool, engine, root.Key)
 
@@ -103,8 +90,6 @@ func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
 	}
 }
 
-// stopTasks stops each of tasks of the plan of key at generation for its owner, as the store
-// writes a stop (record.Store.StopTask).
 func stopTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -118,31 +103,16 @@ func stopTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	})
 }
 
-// laterVersion is register_plan's fact for key at its generation: version of the document the
-// plan seedTasks writes ("plan-artifact"), holding tasks, given by the architect of LEGION-208.
 func laterVersion(t *testing.T, key string, generation uint64, version int, tasks ...plan.Task) intake.PlanGiven {
 	t.Helper()
 	return intake.PlanGiven{Issue: key, Generation: generation, GivenBy: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)),
 		Plan: plan.Plan{ArtifactID: "plan-artifact", Version: version, Tasks: tasks}}
 }
 
-// block is the plan_task block of task id as a version gives it: "Do <id>." with text added, the
-// steps of one implementer of key id, and needs.
 func block(id, text string, needs ...string) plan.Task {
 	return plan.Task{ID: id, Text: "Do " + id + "." + text, Needs: needs, Steps: []plan.Step{{Role: "implementer", Key: id}}}
 }
 
-// A stopped task starts again, when a later version changes it, only where each task it needs is
-// done; else it waits for them, and starts when they are done (startReady). Task a runs, b and d
-// ran and are stopped, d needing a, and c needs a, b and d, so c is the task that merges. A later
-// version that changes b and d starts b again at its first step, under its agent's claim, its pass
-// raised, and d, whose need a is not done, waits at no act with its pass raised and its stop's
-// reason gone. The issue stands in implementing throughout: a runs. b and d each have their own
-// tester, which attests them, so the version's change of their text alone is no change of a task
-// no step attests (plan.UnattestedSince).
-//
-// The fault it catches is a task that starts again before its needs are done (its control:
-// startAtFirstStep starting the stopped task at its first step whatever its needs, which starts d).
 func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -176,14 +146,6 @@ func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 	}
 }
 
-// A task stopped before its first step went out starts again with its pass where it was, since no
-// run of it ended: task a runs, b, which needs a, waits and is stopped there, at no act, and a
-// later version that changes b ends its stop. b waits for a again, its stop's reason gone and its
-// pass still 0 (startAtFirstStep raises the pass only where the task's place started). b's own
-// tester attests it, so the change of its text alone is no change of a task no step attests.
-//
-// The fault it catches is a pass raised for a run that never was (its control: the pass raised by
-// the task's state, for every task that was not waiting, which raises b's to 1).
 func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -205,11 +167,6 @@ func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
 	}
 }
 
-// A stopped task's restart carries this generation's reported defects for that task. Once its
-// need finishes, its first start names the defect, including after another stop and restart.
-// Other tasks do not name that defect, an earlier generation's defect, or a request. An open,
-// unbound child does not hold starts of a multi-task plan; the single-owner held-start disclosure
-// is covered separately below.
 func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	type restart int
@@ -268,14 +225,9 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 					fixing := func(text string) plan.Task {
 						return keyed(t, fixingID, text, []string{"implementer:" + fixingID, "tester:" + fixingID}, "need")
 					}
-					// Every task's own tester attests its implementation, so each is done at its tester's pass.
 					need := keyed(t, "need", "", []string{"implementer:need", "tester:need"})
 					sibling := keyed(t, "sibling", "", []string{"implementer:sibling", "tester:sibling"}, "need")
-					// close, needing the fixing task and the sibling and never started, is the
-					// version's one task that no task needs, as intake requires (record.HoldPlanSinks);
-					// its own tester attests it, since the version adds it.
 					closing := keyed(t, "close", "", []string{"implementer:close", "tester:ct"}, fixingID, "sibling")
-					// The internal fact exercises needs without changing register_plan's public gate.
 					given := laterVersion(t, root.Key, root.Generation, 2, fixing(" Fix the retry."), need, sibling, closing)
 					mustTake(t, "version 2", apply("version-2", given))
 					fixText := given.Plan.Tasks[0].Text
@@ -295,8 +247,6 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 					tasks := identity(fixingID, "close", "need", "sibling")
 					assertTask(t, tasks, fixingID, record.TaskWaiting, record.TaskPlace{})
 					assertTask(t, tasks, "need", record.TaskRunning, stepPlace(1))
-					// The need is another task that starts in the same fact, after the restart carried the defect.
-					// Only the restarted task's own start takes that defect; the need's start names none of it.
 					needStarts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "need")
 					if len(needStarts) != 1 {
 						t.Fatalf("the need's implementer starts = %+v, want one", needStarts)
@@ -369,8 +319,6 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 							t.Fatalf("multi-task plan with an unbound child holds start %+v, want no child hold", issue.ChildrenWait)
 						}
 					}
-					// Each task's open run binds the pull request of its own branch. A
-					// task cannot finish implementation before that request exists.
 					taskPull := func(id string) record.PullRequest {
 						t.Helper()
 						read := func() *record.PullRequest {
@@ -458,8 +406,6 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 	}
 }
 
-// A single-task restart is held by an open child. The held work and its released start both name
-// the carried defect, but neither names an earlier generation's defect or a separate request.
 func TestAChildHeldRestartDisclosesItsCarriedDefect(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -555,15 +501,6 @@ func TestAChildHeldRestartDisclosesItsCarriedDefect(t *testing.T) {
 	assertDefects(true)
 }
 
-// A person's todo on a root held for the stopped task of a plan of several writes the Dispatch
-// status of the phase the root then stands in over the todo Dispatch shows, as it does for a plan of
-// one: task a, which b needs, is stopped at its step, so no task runs and the root is held from
-// implementing; the record keeps in_progress, that phase's status. The todo starts a again at its
-// first step, and one status write puts in_progress over the todo.
-//
-// The fault it catches is a status judged against the record's status, which the hold kept, rather
-// than against the status Dispatch shows (its control: startAtFirstStep comparing with Status,
-// which writes nothing, so the board stays at todo).
 func TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -596,16 +533,6 @@ func TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo(t *t
 	}
 }
 
-// The gate's opening writes its rows in one order for every plan: the branch row, the status of
-// the phase the first task's step puts the issue in, the plan node, the notice of the gate's
-// opening, and the start of that step, which the engine hands to the workflow core and the core
-// decides at the fact's settle, after the move's own rows. A root whose Dispatch status is todo
-// opens its gate on a plan of one task, and on a plan of two whose second task needs the first, so
-// one task starts in each.
-//
-// The fault it catches is a plan of several that writes its node before the first task's status
-// (its control: the node written before the ready tasks start, which puts plan_record before
-// dispatch_status there), or whose gate starts no task at all.
 func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -629,7 +556,7 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 
 			firstStep(t, pool, engine, root.Key)
 
-			assertOutboxKinds(t, pool, []string{"issue_branch", "dispatch_status", "plan_record", "notice", "supervise"})
+			assertOutboxKinds(t, pool, []string{"dispatch_status", "plan_record", "notice", "supervise"})
 			assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
 			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Status != "in_progress" {
 				t.Fatalf("%s after its gate opened stands in %s with status %q, want implementing with in_progress", root.Key, issue.Phase, issue.Status)
@@ -638,15 +565,6 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 	}
 }
 
-// The gate's opening starts the role of a ready task's first step whatever role it names, a role
-// the plan defines among them: of the plan `critic implementer`, whose critic's step runs as
-// step, the gate's opening moves task a to its step 1 and the issue into step, and starts the
-// critic there once, for task a. The role is read on the task's walk at its first step
-// (startReady, Walk.endingRole), the step's own role.
-//
-// The fault it catches is a gate's opening that starts no worker where the phase of the first step
-// names no role (its control: startReady reading the role today's line gives the phase alone,
-// recordtest.LineRole(steps[0]), which is none at step, so no critic starts).
 func TestTheGatesOpeningStartsAPlanRoleThatIsATasksFirstStep(t *testing.T) {
 	t.Parallel()
 	const critic = claim.Role("critic")
@@ -670,8 +588,6 @@ func TestTheGatesOpeningStartsAPlanRoleThatIsATasksFirstStep(t *testing.T) {
 	}
 }
 
-// startClaims is the claim each start of role in key's outbox stands for (startClaim: a start of
-// a role's own claim names none), oldest first.
 func startClaims(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) []claim.Token {
 	t.Helper()
 	var claims []claim.Token
@@ -681,16 +597,6 @@ func startClaims(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) 
 	return claims
 }
 
-// A ready start reads the plan twice: where the start gives the task its branch (startTaskCopy,
-// after record.Store.AssignTaskBranch) and where it writes the issue where its tasks put it
-// (putScope, over the plan read after the task's move). Its scope, its start and the next task's
-// scope read the plan the caller read, as those two reads left it (TaskScope.plan). The one task of
-// a plan of one, waiting at admitted, starts at its first step under its agent's claim: the
-// implementer's, the name record.NameAgents gives the agent of a plan's one implementer step.
-//
-// The fault it catches is a start that reads the plan again for each part of it (its control: the
-// ready start reading the task's scope from the store, Engine.scopeOf, in place of the plan the
-// caller read, which counts three).
 func TestAReadyStartReadsThePlanTwice(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -725,16 +631,6 @@ func TestAReadyStartReadsThePlanTwice(t *testing.T) {
 	}
 }
 
-// A task of several whose first step names a role whose model the deployment no longer lists stops
-// where it stands when its needs are done, as a move into such a step stops a task: task x's
-// review passes, which leaves x done and b, `checker`, ready, so b stops naming step 1 and the
-// checker, the checker is never started, and the owner is told once; a runs on, so the issue
-// stands in implementing with no hold. The plan defines the checker on m-b (loseCheckersModel),
-// and the engine's deployment lists m-a alone (lostChecker). A step is lost by the model of its
-// role alone (lostWork), so the names of the plan's agents lose no step.
-//
-// The fault it catches is the start of a role on a model nobody lists (its control: startReady
-// without the check of the lost step, which starts b's checker).
 func TestALostModelAtTheFirstStepOfATaskOfSeveralStopsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

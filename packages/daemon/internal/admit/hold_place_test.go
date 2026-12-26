@@ -11,15 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldLine is the waiting line both hold cases stand in, under a cap of one slot so that the two
-// candidates in it compete for the same slot and the line's order alone decides which gets it:
-//
-//   - LEGION-9, a root that never ran, ranked at the front of the board;
-//   - LEGION-2, a released child of the running tree slotTree seeds, whose own first phase can
-//     start and whose own place on the board is behind LEGION-9.
-//
-// The two belong to different trees on purpose: the pass breaks at a held candidate for every
-// candidate behind it, not only for the rest of that candidate's own tree.
 func heldLine(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	slotTree(t, pool, true)
@@ -29,14 +20,10 @@ func heldLine(t *testing.T, pool *pgxpool.Pool) {
 	seedWaiting(t, pool, "LEGION-9", "0")
 }
 
-// heldListing is the listing snapshot Reconcile defers for LEGION-9 when the Dispatch consumer
-// is behind: what release applies for it before anything else reads the line.
 func heldListing() intake.DispatchIssue {
 	return intake.DispatchIssue{Key: "LEGION-9", ResolvedRepo: "acme/widgets", Title: "LEGION-9", Status: "todo", Rank: "0", HandedOver: true, Seq: 20}
 }
 
-// reachConsumer applies the Dispatch consumer's position at the target Reconcile captured, which
-// is what releases every key it deferred (operation.release).
 func reachConsumer(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
 	t.Helper()
 	position := intake.DispatchConsumerPosition{AckFloorStream: admission.Target(), Idle: true}
@@ -45,38 +32,11 @@ func reachConsumer(t *testing.T, pool *pgxpool.Pool, admission *Admission, event
 	}
 }
 
-// dispatch://INFRA-1067's rule, read where only the issue-level cap can put it: the candidate
-// behind the held one is a child of another tree. TestAHeldRootKeepsItsPlaceAndNothingBehindIt
-// TakesTheSlot proves the rule over two roots, which is the case that existed before a child
-// could hold a slot; this one proves that the stop is positional over the whole line and not
-// bounded by the held candidate's own tree.
-//
-// A hold says the pass does not yet know enough to decide the candidate it stops at, so the pass
-// breaks there and nothing behind that candidate takes a slot — whatever tree the candidate
-// belongs to, and whatever tree the candidates behind it belong to. The held candidate keeps its
-// place in the line, and its own release is what admits it.
-//
-// That is what separates a hold from a decided skip. A skip — an answered root that may not
-// resume, a root a Dispatch link holds, a tree whose cleanup is reserved, a tree another
-// authority holds — is a judgement the pass has made, so the line moves on and the next pass
-// makes it again. A hold is the absence of a judgement: passing the candidate over would hand
-// its slot to an issue ranked below it, and a slot is taken back only from an issue that waits on
-// another issue (releaseSlotsForWaits), never to restore rank order, so the inversion would
-// be permanent. Both holds are read through the one predicate promoteHolds builds, so neither
-// can drift from the other.
-//
-// The two releases are not the same release, and the third case is why the difference matters:
-// release's own promotion pass runs with respectHolds false, which makes the predicate the boot
-// catch-up's hold alone. So the Dispatch consumer catching up bypasses its own hold and never
-// the catch-up's, and a candidate under both is still held after the first release.
-func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
+func TestAHeldCandidateKeepsItsPlaceWhileAChildOfAnotherTreeTakesAFreeSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// hold puts LEGION-9 under the case's hold, before the first pass.
-		hold func(t *testing.T, admission *Admission)
-		// release ends it. In the both-holds case it ends the first of the two and asserts the
-		// state between the two releases, then ends the second.
+		name    string
+		hold    func(t *testing.T, admission *Admission)
 		release func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 	}{
 		{
@@ -106,14 +66,10 @@ func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
 			},
 			release: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				reachConsumer(t, pool, admission, "position-1")
-				// Between the two releases: the consumer has caught up, so release applied
-				// LEGION-9's deferred summary and promoted with respectHolds false — and the
-				// catch-up's hold, the one that survives that call, still stops the pass where
-				// it stands.
-				if holders := slots(t, pool); len(holders) != 0 {
-					t.Fatalf("slots between the two releases = %#v, want none: the catch-up's hold is the one release never bypasses", holders)
+				if holdsSlot(t, pool, "LEGION-9") {
+					t.Fatalf("slots between the two releases = %#v, want none for LEGION-9: the catch-up's hold is the one release never bypasses", slots(t, pool))
 				}
-				assertWaiting(t, pool, []string{"LEGION-9", "LEGION-2"})
+				assertWaiting(t, pool, []string{"LEGION-9"})
 				admission.ReleaseCatchUp("LEGION-9")
 				tick(t, pool, admission, "tick-released")
 			},
@@ -122,18 +78,16 @@ func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			heldLine(t, pool)
-			admission := newAdmission(t, 1, nil)
+			admission := newAdmission(t, 2, nil)
 			tc.hold(t, admission)
 
 			tick(t, pool, admission, "tick-held")
-			if holders := slots(t, pool); len(holders) != 0 {
-				t.Fatalf("slots under the hold = %#v, want none: a hold stops the pass, so the child behind the held root takes nothing", holders)
-			}
-			assertWaiting(t, pool, []string{"LEGION-9", "LEGION-2"})
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-2", Index: 0, AdmittedAt: fixedNow}})
+			assertWaiting(t, pool, []string{"LEGION-9"})
 
 			tc.release(t, pool, admission)
-			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-9", Index: 0, AdmittedAt: fixedNow}})
-			assertWaiting(t, pool, []string{"LEGION-2"})
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-2", Index: 0, AdmittedAt: fixedNow}, {Issue: "LEGION-9", Index: 1, AdmittedAt: fixedNow}})
+			assertWaiting(t, pool, nil)
 		})
 	}
 }

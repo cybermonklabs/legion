@@ -9,11 +9,9 @@ MODULE.bazel names the commit's go.mod and go.sum (bazel/tools/served-modules/<c
 fails where those checked-in files are not the commit's own. This checkout's builds read Go sources
 from the compile dependencies, workspace files from //:go_work, and modules from @go_module_proxy."""
 
-load("@rules_go//go:def.bzl", "GoArchive")
-
-def _parsers_action(ctx, entries, entry_files, mnemonic, progress_message, go_sources = []):
+def _parsers_action(ctx, entries, entry_files, mnemonic, progress_message):
     sources = {}
-    for file in ctx.files.srcs + ctx.files._install_inputs + go_sources:
+    for file in ctx.files.srcs + ctx.files._install_inputs:
         if not file.is_source:
             fail("%s: %s is built by another target, and the action copies source files by their paths from the root" % (ctx.label, file.short_path))
         sources[file.path] = file
@@ -45,7 +43,6 @@ def _parsers_action(ctx, entries, entry_files, mnemonic, progress_message, go_so
         ),
         outputs = [output],
         env = {"PATH": "/usr/bin:/bin"},
-        # CI's linux-sandbox gives an action with block-network a network namespace of its own.
         execution_requirements = {"block-network": "1"},
         mnemonic = mnemonic,
         progress_message = progress_message,
@@ -69,18 +66,9 @@ def _served_parsers_impl(ctx):
     return _parsers_action(ctx, served, served_files, "ServedParsers", "Building the served parsers of %{label}")
 
 def _repository_parsers_impl(ctx):
-    go_sources = []
-    for dep in ctx.attr.deps:
-        for package in dep[GoArchive].transitive.to_list():
-            if not package.label.workspace_name:
-                # Match go_srcs: include source embeds, but let the module proxy supply external deps.
-                go_sources.extend([file for file in package.srcs + package._embedsrcs if file.is_source])
-
-    # The replay's glue-selection check also reads the docs package's Go sources. Keep the
-    # selection out of the parser outputs so other parser consumers do not get these runfiles.
     docs_sources = [
         file
-        for file in go_sources
+        for file in ctx.files.srcs
         if file.dirname == "packages/envoy/internal/dispatch/docs" and file.extension == "go" and not file.basename.endswith("_test.go")
     ]
     return _parsers_action(
@@ -89,7 +77,6 @@ def _repository_parsers_impl(ctx):
         [],
         "RepositoryParsers",
         "Building this checkout's parsers of %{label}",
-        go_sources = go_sources,
     ) + [OutputGroupInfo(docs_sources = depset(docs_sources))]
 
 _COMMON_ATTRS = {
@@ -132,15 +119,10 @@ served_parsers = rule(
 repository_parsers = rule(
     implementation = _repository_parsers_impl,
     attrs = _COMMON_ATTRS | {
-        "deps": attr.label_list(
-            mandatory = True,
-            providers = [GoArchive],
-            doc = "Go targets whose compile dependencies supply the parsers' source and embed files.",
-        ),
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,
-            doc = "The parser build scripts and workspace files copied under their paths from the root.",
+            doc = "The parser scripts, workspace files and Go sources copied under their paths from the root.",
         ),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
     },

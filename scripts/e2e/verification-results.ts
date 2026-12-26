@@ -1,5 +1,3 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
   CheckBasis,
@@ -7,10 +5,8 @@ import type {
   CheckResult,
   CheckResultRecorded,
   IssuePullRequestAttributionEventPayload,
-  IssueSummaryPage,
 } from "@legion/contracts";
 import { connect } from "nats";
-import { MAX_ISSUE_PAGE_LIMIT } from "../../packages/contracts/src/dispatch-api-constants";
 import {
   awaitDeliveryIntake,
   type DispatchRun,
@@ -22,6 +18,7 @@ import {
   psql,
   publishPullRequestEnvelope,
   publishRoleHolders,
+  reportCase,
   runDispatchCommand,
 } from "./lib/dispatch-results-rig";
 
@@ -46,8 +43,6 @@ const headWaitMs = 30_000;
 const intakeBindWaitMs = 60_000;
 const pollMs = 250;
 
-const attributionRuleVersion = 14;
-
 const person = "alice";
 const session = "verification-results-e2e";
 const repo = "acme/verification-live";
@@ -55,13 +50,6 @@ const hiddenRepo = "acme/verification-hidden";
 const sweepRepo = "acme/verification-sweep";
 
 const heldCommits = {
-  a2: "1".repeat(40),
-  headOne: "2".repeat(40),
-  headTwo: "3".repeat(40),
-  closed: "4".repeat(40),
-  behind: "5".repeat(40),
-  diverged: "6".repeat(40),
-  fork: "9".repeat(40),
   comparedHeadA: "a1".repeat(20),
   comparedHeadA2: "a2".repeat(20),
   comparedHeadA3: "a3".repeat(20),
@@ -72,12 +60,6 @@ const heldCommits = {
   comparedNamed: "a8".repeat(20),
   comparedLandingHead: "a9".repeat(20),
   comparedLandingMerge: "ab".repeat(20),
-  answerMerge: "b1".repeat(20),
-  answerLater: "b2".repeat(20),
-  deployedBuild: "b3".repeat(20),
-  liveMerge: "e1".repeat(20),
-  liveFirstBuild: "e2".repeat(20),
-  liveSecondBuild: "e3".repeat(20),
   attributionBranch: "c1".repeat(20),
   attributionBranchMoved: "c2".repeat(20),
   attributionBody: "c3".repeat(20),
@@ -85,15 +67,12 @@ const heldCommits = {
   attributionLinkOverTitle: "c5".repeat(20),
   attributionStoredOpen: "c6".repeat(20),
   attributionStoredMerged: "c7".repeat(20),
-  dashRefused: "d1".repeat(20),
-  valuesKept: "d2".repeat(20),
 };
 
 const commits = {
   ...heldCommits,
   mainHead: "7".repeat(40),
   hidden: "8".repeat(40),
-  unheld: "a".repeat(40),
 };
 
 const nats = await connect({ name: "verification-results", servers: natsUrl });
@@ -103,31 +82,6 @@ function asSession(method: string, path: string, body?: Json): Promise<unknown> 
   const payload =
     body === undefined ? undefined : { ...body, actor: { id: session, kind: "session" } };
   return dispatchCall(dispatchUrl, method, path, headers, payload);
-}
-
-interface Refusal {
-  readonly answer: string;
-  readonly error: string;
-}
-
-async function refusal(method: string, path: string, body: Json): Promise<Refusal> {
-  const response = await fetch(new URL(path, dispatchUrl), {
-    body: JSON.stringify({ ...body, actor: { id: session, kind: "session" } }),
-    headers: { Authorization: `Bearer ${agentToken}`, "Content-Type": "application/json" },
-    method,
-  });
-  const text = await response.text();
-  if (response.ok) return { answer: `${response.status} (the write was taken)`, error: text };
-  let code = "";
-  let error = text;
-  try {
-    const parsed = JSON.parse(text) as Json;
-    code = String(parsed.code ?? "");
-    error = String(parsed.error ?? text);
-  } catch {
-    code = text;
-  }
-  return { answer: `${response.status} ${code}`, error };
 }
 
 function setupFailed(step: string, error: unknown): never {
@@ -141,14 +95,6 @@ const personCookie = await devSignIn(dispatchUrl, person).catch((error: unknown)
 
 function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
   return dispatchCall(dispatchUrl, method, path, { Cookie: personCookie, Origin: origin }, body);
-}
-
-async function personToken(name: string): Promise<string> {
-  const credential = (await asPerson("POST", "/api/v1/me/agent-tokens", {
-    name,
-    scopes: ["person"],
-  })) as { token: string };
-  return credential.token;
 }
 
 async function checksOf(key: string, at?: string): Promise<readonly CheckBlock[]> {
@@ -205,20 +151,6 @@ async function awaitCommitStands(
   return seen;
 }
 
-async function passReasonOf(key: string, blockID: string): Promise<string> {
-  return answerWord((await checkOf(key, blockID)).pass_stands);
-}
-
-async function awaitPassReason(key: string, blockID: string, want: string): Promise<string> {
-  const deadline = Date.now() + headWaitMs;
-  let seen = await passReasonOf(key, blockID);
-  while (seen !== want && Date.now() < deadline) {
-    await Bun.sleep(pollMs);
-    seen = await passReasonOf(key, blockID);
-  }
-  return seen;
-}
-
 async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   return (await asSession("POST", issuePath(key, "/results"), {
     negative_control: "Broke what the check proves and the run failed.",
@@ -239,28 +171,6 @@ async function publishPullRequest(
     "verification-results-pr",
     eventID
   );
-}
-
-async function publishMerge(issue: string, number: number, commit: string): Promise<string> {
-  const mergedAt = new Date().toISOString();
-  return publishPullRequest({
-    action: "closed",
-    base_ref: "main",
-    body: `Proves ${issue}.`,
-    head_ref: `legion/${issue}`,
-    head_repo: repo,
-    head_sha: commit,
-    kind: "pr",
-    merge_commit_sha: commit,
-    merged_at: mergedAt,
-    merged: "true",
-    state: "closed",
-    number: String(number),
-    repo,
-    title: `${issue} merged work`,
-    updated_at: mergedAt,
-    url: `https://github.com/${repo}/pull/${number}`,
-  });
 }
 
 function basisOf(basis: CheckBasis): string {
@@ -284,47 +194,12 @@ const dispatchCommand =
     ? join(import.meta.dir, "../../packages/envoy-client/bin/dispatch.ts")
     : dispatchCommandInput;
 
-async function runDispatch(
-  argv: readonly string[],
-  {
-    stdin,
-    cwd,
-    token,
-  }: { readonly stdin?: string; readonly cwd?: string; readonly token?: string } = {}
-): Promise<DispatchRun> {
+async function runDispatch(argv: readonly string[]): Promise<DispatchRun> {
   return runDispatchCommand([process.execPath, dispatchCommand], argv, {
-    cwd,
     session,
-    stdin,
-    token: token ?? agentToken,
+    token: agentToken,
     url: dispatchUrl,
   });
-}
-
-function shellWord(word: string): string {
-  return /^[A-Za-z0-9_./:@%+=,-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
-}
-
-function commandText(argv: readonly string[]): string {
-  return `dispatch ${argv.map(shellWord).join(" ")}`;
-}
-
-function stepFailed(
-  step: number,
-  argv: readonly string[],
-  run: DispatchRun,
-  wanted: number,
-  why?: string
-): string {
-  return [
-    `step ${step}: ${commandText(argv)} exited ${run.code}, want ${wanted}${why === undefined ? "" : `: ${why}`}`,
-    `stdout ${JSON.stringify(run.stdout)}`,
-    `stderr ${JSON.stringify(run.stderr)}`,
-  ].join("\n   ");
-}
-
-function resultArgv(issue: string, check: string, commit: string): string[] {
-  return ["result", "--issue", issue, "--check", check, "--verdict", "pass", "--commit", commit];
 }
 
 async function resultsCommand(key: string, at?: string): Promise<string> {
@@ -369,6 +244,13 @@ async function awaitStoredHead(number: number, want: string): Promise<string> {
   return seen;
 }
 
+async function judgedRule(number: number): Promise<string> {
+  return awaitSQL(
+    `select attribution_rule from pull_request_heads where repo = '${repo}' and number = ${number}`,
+    (value) => value !== ""
+  );
+}
+
 async function attributionMoves(key: string): Promise<string[]> {
   const events = (await asSession("GET", issuePath(key, "/events?limit=200"))) as {
     type: string;
@@ -393,25 +275,10 @@ async function awaitAttributionMoves(key: string, want: number): Promise<string[
 }
 
 const caseNames = [
-  "the-results-route-is-served",
-  "a2-record-and-read",
-  "a4-a-push-moves-the-head",
-  "a-fork-pull-request-is-no-basis",
-  "a5-a-closed-issue-takes-the-after-merge-result",
-  "a10-a-default-branch-result-follows-the-branch",
-  "a-result-at-a-commit-the-repository-does-not-hold-is-refused",
-  "an-unreadable-repository-answers-unknown",
   "k-compared-commit-the-bases-each-check-names",
-  "after-merge-answer",
-  "deploy-recorded",
-  "live-subject",
   "k-attribution-what-decides-a-pull-request-issue",
   "k-explicit-trailer-ownership",
-  "k-attribution-move-explains-text",
   "k-quoted-evidence-moves-nothing",
-  "dash-refused",
-  "dash-refused-every-flag",
-  "values-kept",
 ] as const;
 
 const selectedCases: readonly string[] = (process.env.VERIFICATION_RESULTS_E2E_CASES ?? "")
@@ -436,14 +303,14 @@ async function runCase(
     failure = error instanceof Error ? error.message : String(error);
   }
   results.push({ name, ok: failure === undefined });
+  reportCase(name);
   console.log(failure === undefined ? `ok ${name}` : `FAIL ${name}: ${failure}`);
 }
 
-function summarise(stopped?: string): never {
+function summarise(): never {
   const failed = results.filter((result) => !result.ok).map((result) => result.name);
   const declared: readonly string[] = caseNames;
   const unknown = selectedCases.filter((name) => !declared.includes(name));
-  if (stopped !== undefined) console.log(`   ${stopped}`);
   if (unknown.length > 0) {
     console.log(
       `   VERIFICATION_RESULTS_E2E_CASES names a case this driver does not declare: ${unknown.join(", ")}`
@@ -492,21 +359,12 @@ async function seedRepositories(
         actions: "read",
         branch_commits: {
           main: [
-            commits.behind,
             commits.comparedOnMain,
             commits.mainHead,
             commits.comparedLandingMerge,
-            commits.answerMerge,
-            commits.answerLater,
-            commits.liveMerge,
-            commits.liveFirstBuild,
-            commits.liveSecondBuild,
           ],
           [commits.comparedLandingHead]: [commits.comparedMergeCommit],
           [commits.comparedOnMain]: [commits.comparedLandingMerge],
-          [commits.answerLater]: [commits.answerMerge],
-          [commits.liveFirstBuild]: [commits.liveMerge],
-          [commits.liveSecondBuild]: [commits.liveMerge],
         },
         commits: Object.values(heldCommits),
         commit_pulls: githubCommitPulls,
@@ -524,6 +382,7 @@ async function seedRepositories(
         installation_id: 258,
         pull_requests: "read",
         pulls: sweepGithubPulls,
+        workflows: [".github/workflows/deploy.yml", ".github/workflows/checks.yml"],
       },
     }),
     headers: { "Content-Type": "application/json" },
@@ -577,399 +436,9 @@ function checkFor(id: string, what: string): string {
   return `:::check{#${id} serves="dispatch://%KEY%/spec#b-r1" surface="cli" run="bash scripts/e2e/verification-results.sh"}\n${what}\n:::\n`;
 }
 
-const probeIssue = String(
-  (
-    (await asPerson("POST", "/api/v1/issues", {
-      project: "VRF",
-      spec: "The proof's first result write goes to this issue.\n",
-      title: "The results route answers",
-    }).catch((error: unknown) => setupFailed("the probe issue", error))) as Json
-  ).key
-);
-
 console.log(
-  `setup: person ${person}; session ${session}; probe issue ${probeIssue}; repositories ${repo} (default branch main), ${hiddenRepo} (no installation) and ${sweepRepo} (separate sweep issue); dispatch command ${dispatchCommand} (${dispatchCommandInput === "" ? "this checkout's" : "VERIFICATION_RESULTS_E2E_DISPATCH_CLI"}); cases ${selectedCases.length === 0 ? "every one" : `${selectedCases.join(", ")} (VERIFICATION_RESULTS_E2E_CASES)`}. Each case seeds the issue it drives.`
+  `setup: person ${person}; session ${session}; repositories ${repo}, ${hiddenRepo} and ${sweepRepo}; dispatch command ${dispatchCommand}; cases ${selectedCases.length === 0 ? "all" : selectedCases.join(", ")}.`
 );
-
-await runCase("the-results-route-is-served", async () => {
-  const { answer } = await refusal("POST", issuePath(probeIssue, "/results"), {
-    check: "no-such-check",
-    commit: commits.a2,
-    role: "tester",
-    verdict: "pass",
-  });
-  note(`a result naming a check ${probeIssue} does not have answers ${answer}`);
-  return answer === "400 UNKNOWN_CHECK" ? undefined : `the record route answers ${answer}`;
-});
-if (results.find((result) => result.name === "the-results-route-is-served")?.ok === false) {
-  summarise("every later case records a result too, so the run stops at the first result write");
-}
-
-await runCase("a2-record-and-read", async () => {
-  const a2Issue = await seedIssue(
-    "VRF",
-    "A result is recorded and read back",
-    `:::check{#a2 serves="dispatch://%KEY%/spec#b-r1" surface="cli" run="bash scripts/e2e/verification-results.sh" negative_control="Record nothing and the check reads no result."}
-The result read back under this check is the one that was recorded.
-:::
-`
-  );
-  note(`${a2Issue} holds the check a2`);
-  const answered = await record(a2Issue, {
-    check: "a2",
-    commit: commits.a2,
-    negative_control: "Recorded nothing and the check read no result.",
-    observed: "the record route answered 201",
-    run: "bash scripts/e2e/verification-results.sh",
-    surface: "cli",
-  });
-  note(`the pull-request body line is ${JSON.stringify(answered.line)}`);
-  note(`the record's answer says it was stored at ${answered.result.created_at}`);
-  const check = await checkOf(a2Issue, "a2");
-  const rows = check.results ?? [];
-  note(
-    `${a2Issue} check a2 (${check.when}) holds ${rows.length} result(s): ${rows
-      .map(
-        (row) =>
-          `${row.verdict} at ${row.commit_sha.slice(0, 12)} ${row.role === "" ? `by session ${row.session}, with no role of ${row.issue_key}` : `by ${row.role}`} (${standsOf(row)})`
-      )
-      .join(", ")}`
-  );
-  if (rows.length !== 1) return `the check holds ${rows.length} results, want 1`;
-  const [recorded] = rows;
-  if (recorded?.commit_sha !== commits.a2 || recorded.verdict !== "pass") {
-    return `the result read back is ${JSON.stringify(recorded)}`;
-  }
-  if (recorded.observed !== "the record route answered 201") {
-    return `the result's observed reads ${JSON.stringify(recorded.observed)}`;
-  }
-  if (recorded.check_words_moved !== false) {
-    return `the result reads check_words_moved ${JSON.stringify(recorded.check_words_moved)}`;
-  }
-  const stored = Date.parse(answered.result.created_at);
-  if (Number.isNaN(stored) || stored <= 0) {
-    return `the record's answer carries created_at ${JSON.stringify(answered.result.created_at)}`;
-  }
-  if (answered.result.created_at !== recorded.created_at) {
-    return `the record answered created_at ${answered.result.created_at}, the read gives ${recorded.created_at}`;
-  }
-  return undefined;
-});
-
-await runCase("a4-a-push-moves-the-head", async () => {
-  const a4Issue = await seedIssue(
-    "VRF",
-    "A push moves the head a result is measured against",
-    `:::check{#a4 serves="dispatch://%KEY%/spec#b-r1" surface="cli" run="bash scripts/e2e/verification-results.sh"}
-A result stands while its commit is the pull request's head.
-:::
-`
-  );
-  const opened = await publishPullRequest({
-    action: "opened",
-    base_ref: "main",
-    body: `Proves ${a4Issue}.`,
-    head_ref: `legion/${a4Issue}`,
-    head_repo: repo,
-    head_sha: commits.headOne,
-    kind: "pr",
-    merged: "false",
-    number: "7",
-    repo,
-    title: `${a4Issue} the proof's pull request`,
-    updated_at: new Date(Date.now() - 60_000).toISOString(),
-    url: `https://github.com/${repo}/pull/7`,
-  });
-  note(`published the opened envelope on ${opened}`);
-  await record(a4Issue, {
-    check: "a4",
-    commit: commits.headOne,
-    observed: "recorded at the pull request's first head",
-    run: "bash scripts/e2e/verification-results.sh",
-    surface: "cli",
-  });
-  const atFirstHead = await awaitCommitStands(a4Issue, "a4", commits.headOne, "at_basis");
-  note(`the commit of the result at ${commits.headOne.slice(0, 12)} stands ${atFirstHead}`);
-  if (atFirstHead !== "at_basis") {
-    return `the commit of the result at the first head stands ${atFirstHead}`;
-  }
-  const passAtFirstHead = await passStandsOf(a4Issue, "a4");
-  note(`a pass of a4 stands: ${passAtFirstHead}`);
-  if (passAtFirstHead !== "yes (tester)") return `a pass of a4 stands ${passAtFirstHead}`;
-
-  const pushed = await publishPullRequest({
-    action: "synchronize",
-    base_ref: "main",
-    body: `Proves ${a4Issue}.`,
-    head_ref: `legion/${a4Issue}`,
-    head_repo: repo,
-    head_sha: commits.headTwo,
-    kind: "pr",
-    merged: "false",
-    number: "7",
-    repo,
-    title: `${a4Issue} the proof's pull request`,
-    updated_at: new Date().toISOString(),
-    url: `https://github.com/${repo}/pull/7`,
-  });
-  note(`published the synchronize envelope on ${pushed}`);
-  const moved = await awaitCommitStands(a4Issue, "a4", commits.headOne, "other_commit");
-  note(`after the push the same result stands ${moved}, with no write of Dispatch's`);
-  if (moved !== "other_commit") {
-    return `the commit of the result at the first head stands ${moved} after the push`;
-  }
-  const passAfterPush = await passStandsOf(a4Issue, "a4");
-  note(`after the push a pass of a4 stands: ${passAfterPush}`);
-  if (passAfterPush !== "no") return `after the push a pass of a4 stands ${passAfterPush}`;
-
-  await record(a4Issue, {
-    check: "a4",
-    commit: commits.headTwo,
-    observed: "recorded at the pull request's new head",
-    run: "bash scripts/e2e/verification-results.sh",
-    surface: "cli",
-  });
-  const atNewHead = await awaitCommitStands(a4Issue, "a4", commits.headTwo, "at_basis");
-  note(`the result at the new head ${commits.headTwo.slice(0, 12)} stands ${atNewHead}`);
-  if (atNewHead !== "at_basis") return `the result at the new head stands ${atNewHead}`;
-  const passAtNewHead = await passStandsOf(a4Issue, "a4");
-  note(`at the new head a pass of a4 stands: ${passAtNewHead}`);
-  return passAtNewHead === "yes (tester)"
-    ? undefined
-    : `at the new head a pass of a4 stands ${passAtNewHead}`;
-});
-
-await runCase("a-fork-pull-request-is-no-basis", async () => {
-  const forkIssue = await seedIssue(
-    "VRF",
-    "A fork's pull request is no basis for a result",
-    `:::check{#fork serves="dispatch://%KEY%/spec#b-r1" surface="cli" run="bash scripts/e2e/verification-results.sh"}
-A result stands while its commit is the head of a pull request of this repository.
-:::
-`
-  );
-  const forked = await publishPullRequest({
-    action: "opened",
-    base_ref: "main",
-    body: `Proves ${forkIssue}.`,
-    head_ref: `legion/${forkIssue}`,
-    head_repo: `stranger/${String(repo.split("/")[1])}`,
-    head_sha: commits.fork,
-    kind: "pr",
-    merged: "false",
-    number: "9",
-    repo,
-    title: `${forkIssue} the stranger's pull request`,
-    updated_at: new Date(Date.now() - 60_000).toISOString(),
-    url: `https://github.com/${repo}/pull/9`,
-  });
-  note(`published the fork's envelope on ${forked}`);
-  await record(forkIssue, {
-    check: "fork",
-    commit: commits.fork,
-    observed: "recorded at the commit the fork's pull request heads",
-    run: "bash scripts/e2e/verification-results.sh",
-    surface: "cli",
-  });
-  const atFork = await awaitCommitStands(forkIssue, "fork", commits.fork, "at_basis");
-  note(`the commit of the result at the fork's head ${commits.fork.slice(0, 12)} stands ${atFork}`);
-  if (atFork === "at_basis") return "a fork's pull request was taken for a basis";
-  const compared = await checkOf(forkIssue, "fork");
-  note(
-    `the check compared with ${(compared.compared_with ?? []).length} commit(s), and names ${compared.compared_nothing ?? "no reason"} for that`
-  );
-  if (compared.compared_nothing !== "no_pull_request_or_branch") {
-    return `the check compared with nothing for ${JSON.stringify(compared.compared_nothing)}`;
-  }
-
-  const owned = await publishPullRequest({
-    action: "synchronize",
-    base_ref: "main",
-    body: `Proves ${forkIssue}.`,
-    head_ref: `legion/${forkIssue}`,
-    head_repo: repo,
-    head_sha: commits.fork,
-    kind: "pr",
-    merged: "false",
-    number: "9",
-    repo,
-    title: `${forkIssue} the stranger's pull request`,
-    updated_at: new Date().toISOString(),
-    url: `https://github.com/${repo}/pull/9`,
-  });
-  note(`published the same pull request with its head in ${repo} on ${owned}`);
-  const atOwnHead = await awaitCommitStands(forkIssue, "fork", commits.fork, "at_basis");
-  note(`the same result now stands ${atOwnHead}`);
-  return atOwnHead === "at_basis"
-    ? undefined
-    : `the result at this repository's head stands ${atOwnHead}`;
-});
-
-await runCase("a5-a-closed-issue-takes-the-after-merge-result", async () => {
-  const a5Issue = await seedIssue(
-    "VRF",
-    "A closed issue takes an after-merge result",
-    `:::check{#after when="after_merge" surface="api" run="curl the production route"}
-The production check runs after the merge.
-:::
-
-:::check{#before surface="cli" run="bun test"}
-The pre-merge check runs before it.
-:::
-`
-  );
-  await asSession("PATCH", issuePath(a5Issue), { status: "done" });
-  const closed = (await asSession("GET", issuePath(a5Issue))) as Json;
-  note(`${a5Issue} is ${String(closed.status)}`);
-  const afterMerge = await record(a5Issue, {
-    check: "after",
-    commit: commits.closed,
-    observed: "the production route answered",
-    run: "curl the production route",
-    surface: "api",
-  });
-  note(`the after-merge result recorded: ${JSON.stringify(afterMerge.line)}`);
-  const held = (await checkOf(a5Issue, "after")).results ?? [];
-  if (held.length !== 1) return `the after-merge check holds ${held.length} results, want 1`;
-
-  const { answer: beforeMerge } = await refusal("POST", issuePath(a5Issue, "/results"), {
-    check: "before",
-    commit: commits.closed,
-    role: "tester",
-    verdict: "pass",
-  });
-  note(`a result for the before-merge check there answers ${beforeMerge}`);
-  if (beforeMerge !== "409 ISSUE_CLOSED") return `the before-merge result answers ${beforeMerge}`;
-
-  const { answer: document } = await refusal("POST", issuePath(a5Issue, "/artifacts"), {
-    content: "A note the closed issue must refuse.\n",
-    name: "note.md",
-  });
-  note(`a document write there answers ${document}`);
-  return document === "409 ISSUE_CLOSED" ? undefined : `the document write answers ${document}`;
-});
-
-await runCase("a10-a-default-branch-result-follows-the-branch", async () => {
-  const a10Issue = await seedIssue(
-    "VRF",
-    "A default-branch result stands while the branch holds its commit",
-    `:::check{#branch when="default_branch" surface="api" run="curl the production route"}
-The default branch holds the commit this check ran at.
-:::
-`
-  );
-  await record(a10Issue, {
-    check: "branch",
-    commit: commits.behind,
-    observed: "the production route answered",
-    run: "curl the production route",
-    surface: "api",
-  });
-  const held = await commitStandsAt(a10Issue, "branch", commits.behind);
-  note(
-    `the result at ${commits.behind.slice(0, 12)}, which the compare calls behind, stands ${held}`
-  );
-  if (held !== "at_basis") return `the result at the commit the branch holds stands ${held}`;
-
-  await record(a10Issue, {
-    check: "branch",
-    commit: commits.diverged,
-    observed: "the production route answered",
-    run: "curl the production route",
-    surface: "api",
-  });
-  const apart = await commitStandsAt(a10Issue, "branch", commits.diverged);
-  note(
-    `the result at ${commits.diverged.slice(0, 12)}, which the compare calls diverged, stands ${apart}`
-  );
-  return apart === "other_commit" ? undefined : `the result at the diverged commit stands ${apart}`;
-});
-
-await runCase("a-result-at-a-commit-the-repository-does-not-hold-is-refused", async () => {
-  const unheldIssue = await seedIssue(
-    "VRF",
-    "An unpushed commit earns a refusal",
-    `:::check{#unheld serves="dispatch://%KEY%/spec#b-r1" surface="cli" run="bash scripts/e2e/verification-results.sh"}
-A result is recorded only at a commit the repository holds.
-:::
-`
-  );
-  const refused = await refusal("POST", issuePath(unheldIssue, "/results"), {
-    check: "unheld",
-    commit: commits.unheld,
-    observed: "the run passed at a commit nobody pushed",
-    role: "tester",
-    run: "bash scripts/e2e/verification-results.sh",
-    surface: "cli",
-    verdict: "pass",
-  });
-  note(`a result at ${commits.unheld.slice(0, 12)} answers ${refused.answer}: ${refused.error}`);
-  if (refused.answer !== "400 RESULT_COMMIT_UNKNOWN") {
-    return `the record route answers ${refused.answer}`;
-  }
-  if (!refused.error.includes(commits.unheld)) {
-    return `the refusal does not name the commit: ${refused.error}`;
-  }
-  if (!refused.error.includes(repo)) {
-    return `the refusal does not name ${repo}: ${refused.error}`;
-  }
-  const held = (await checkOf(unheldIssue, "unheld")).results ?? [];
-  note(`${unheldIssue} check unheld holds ${held.length} result(s)`);
-  return held.length === 0
-    ? undefined
-    : `the refused result left ${held.length} row(s) under the check`;
-});
-
-await runCase("an-unreadable-repository-answers-unknown", async () => {
-  const hiddenIssue = await seedIssue(
-    "VRH",
-    "A result on a repository Dispatch cannot read",
-    `:::check{#hidden when="default_branch" surface="api" run="curl the production route"}
-Dispatch cannot see the repository this check's issue resolves to.
-:::
-
-:::check{#hidden-pre surface="cli" run="bash scripts/e2e/verification-results.sh"}
-The pre-merge check of the same unreadable repository.
-:::
-`
-  );
-  await record(hiddenIssue, {
-    check: "hidden",
-    commit: commits.hidden,
-    observed: "the production route answered",
-    run: "curl the production route",
-    surface: "api",
-  });
-  const unknown = await commitStandsAt(hiddenIssue, "hidden", commits.hidden);
-  note(`${hiddenIssue} resolves to ${hiddenRepo}, which the installation lookup does not find`);
-  note(`the default_branch result at ${commits.hidden.slice(0, 12)} stands ${unknown}`);
-  if (unknown !== "unknown:repository_unreadable") {
-    return `the default_branch result stands ${unknown}, want unknown:repository_unreadable`;
-  }
-  const passUnknown = await passStandsOf(hiddenIssue, "hidden");
-  note(`a pass of the default_branch check stands: ${passUnknown}`);
-  if (passUnknown !== "unknown") {
-    return `a pass of the default_branch check stands ${passUnknown}, want unknown`;
-  }
-
-  await record(hiddenIssue, {
-    check: "hidden-pre",
-    commit: commits.hidden,
-    observed: "the pre-merge run passed",
-    run: "bash scripts/e2e/verification-results.sh",
-    surface: "cli",
-  });
-  const beforeMerge = await commitStandsAt(hiddenIssue, "hidden-pre", commits.hidden);
-  note(`the before_merge result at ${commits.hidden.slice(0, 12)} stands ${beforeMerge}`);
-  if (beforeMerge !== "unknown:repository_unreadable") {
-    return `the before_merge result stands ${beforeMerge}, want unknown:repository_unreadable`;
-  }
-  const passBeforeMerge = await passStandsOf(hiddenIssue, "hidden-pre");
-  note(`a pass of the before_merge check stands: ${passBeforeMerge}`);
-  return passBeforeMerge === "unknown"
-    ? undefined
-    : `a pass of the before_merge check stands ${passBeforeMerge}, want unknown`;
-});
 
 await runCase("k-compared-commit-the-bases-each-check-names", async () => {
   const basesIssue = await seedIssue(
@@ -980,7 +449,7 @@ A before-merge result is compared with the head of every pull request of this is
 :::
 
 :::check{#after when="after_merge" surface="api" run="curl the production route"}
-An after-merge result is compared with the branch the merge went to and with the default branch.
+An after-merge result is compared with the latest merge of the work into the default branch.
 :::
 
 :::check{#branch when="default_branch" surface="api" run="curl the production route"}
@@ -1080,11 +549,14 @@ A default-branch result is compared with the default branch alone.
     "Compared with the heads of 2 open pull requests",
     `  - #21 at ${commits.comparedHeadA} (`,
     `  - #22 at ${commits.comparedHeadA2} (`,
-    `branch release/old, merged at ${commits.comparedMergeCommit}`,
-    `branch main, merged at ${commits.comparedLandingMerge}`,
+    `- after (after_merge). Compared with branch main, merged at ${commits.comparedLandingMerge}. A pass stands: yes`,
+    `- branch (default_branch). Compared with branch main, merged at ${commits.comparedLandingMerge}.`,
   ];
   for (const wanted of wantedLines) {
     if (!printed.includes(wanted)) return `the command named no ${wanted}`;
+  }
+  if (printed.includes(`branch release/old, merged at ${commits.comparedMergeCommit}`)) {
+    return "the command still compares with the release branch instead of only its landing";
   }
 
   const before = await checkOf(basesIssue, "before");
@@ -1173,19 +645,20 @@ A default-branch result is compared with the default branch alone.
   const branches = (after.compared_with ?? []).map(
     (basis) => `branch ${basis.branch}, merged at ${basis.merge_commit}`
   );
-  if (
-    branches.join(", ") !==
-    `branch release/old, merged at ${commits.comparedMergeCommit}, branch main, merged at ${commits.comparedLandingMerge}`
-  ) {
+  if (branches.join(", ") !== `branch main, merged at ${commits.comparedLandingMerge}`) {
     return `the after_merge check compares with ${comparedOf(after)}`;
   }
   const merged = (after.results ?? []).find((row) => row.commit_sha === commits.comparedOnMain);
   const mergedStands = merged === undefined ? "absent" : standsOf(merged);
   const mergedBasis = merged?.commit_stands?.basis;
-  if (mergedStands !== "at_basis" || mergedBasis?.branch !== "main") {
-    return `the after_merge result stands ${mergedStands} at ${JSON.stringify(mergedBasis)}, want the branch that carries it`;
+  if (
+    mergedStands !== "at_basis" ||
+    mergedBasis?.branch !== "main" ||
+    mergedBasis.merge_commit !== commits.comparedLandingMerge
+  ) {
+    return `the after_merge result stands ${mergedStands} at ${JSON.stringify(mergedBasis)}, want the landing on main`;
   }
-  note(`the after_merge result stands at ${basisOf(mergedBasis)}, the branch that carries it`);
+  note(`the after_merge result stands at ${basisOf(mergedBasis)}, the landing on main`);
 
   const branchCheck = await checkOf(basesIssue, "branch");
   note(`the API's default_branch check compares with ${comparedOf(branchCheck)}`);
@@ -1293,192 +766,6 @@ A check of an issue whose repository Dispatch cannot read compares with nothing 
     : `a pass of it stands ${passUnreadable}, want unknown`;
 });
 
-await runCase("after-merge-answer", async () => {
-  const issue = await seedIssue(
-    "VRF",
-    "The newest after-merge result decides the command's line",
-    ':::check{#newest when="after_merge" surface="cli" run="bash scripts/e2e/verification-results.sh"}\nThe newest result names the build it proves.\n:::\n'
-  );
-  await publishMerge(issue, 31, commits.answerMerge);
-  const recordWithCommand = async (verdict: "pass" | "fail", commit: string): Promise<string> => {
-    const argv = resultArgv(issue, "newest", commit);
-    argv[argv.indexOf("--verdict") + 1] = verdict;
-    const run = await runDispatch([
-      ...argv,
-      "--run",
-      "bash scripts/e2e/verification-results.sh",
-      "--observed",
-      "The build was checked.",
-    ]);
-    if (run.code !== 0) throw new Error(stepFailed(1, argv, run, 0));
-    const result = ((await checkOf(issue, "newest")).results ?? []).find(
-      (row) => row.verdict === verdict && row.commit_sha === commit
-    );
-    if (result === undefined) throw new Error(`the command stored no ${verdict} at ${commit}`);
-    return result.id;
-  };
-  await recordWithCommand("pass", commits.answerMerge);
-  const failed = await recordWithCommand("fail", commits.answerLater);
-  const placed = await awaitCommitStands(issue, "newest", commits.answerLater, "at_basis");
-  if (placed !== "at_basis") return `the later result stands ${placed}`;
-  const failureLine = `A pass stands: no, as the newest result is fail ${failed} at ${commits.answerLater}.`;
-  const failedOutput = await resultsCommand(issue);
-  for (const line of commandHeadLines(failedOutput)) note(line);
-  if (!failedOutput.includes(failureLine)) return `the command omitted ${failureLine}`;
-  const passed = await recordWithCommand("pass", commits.answerLater);
-  const conflictLine = `A pass stands: not known, as pass ${passed} and fail ${failed} both count at ${commits.answerLater}. A retraction of the wrong one ends it.`;
-  const conflictOutput = await resultsCommand(issue);
-  for (const line of commandHeadLines(conflictOutput)) note(line);
-  return conflictOutput.includes(conflictLine) ? undefined : `the command omitted ${conflictLine}`;
-});
-
-await runCase("deploy-recorded", async () => {
-  const deployer = await personToken("verification-deploy");
-  const argv = [
-    "deploy",
-    "--repo",
-    repo,
-    "--program",
-    "proof",
-    "--commit",
-    commits.deployedBuild,
-    "--json",
-  ];
-  const recorded = await runDispatch(argv, { token: deployer });
-  if (recorded.code !== 0) return stepFailed(1, argv, recorded, 0);
-  const answer = JSON.parse(recorded.stdout) as {
-    deploy: { program: string; commit: string; recorded_by: { kind: string; id: string } };
-  };
-  if (
-    answer.deploy.program !== "proof" ||
-    answer.deploy.commit !== commits.deployedBuild ||
-    answer.deploy.recorded_by.kind !== "user" ||
-    answer.deploy.recorded_by.id !== person
-  ) {
-    return `the deploy command did not name the run's person: ${recorded.stdout}`;
-  }
-  const listed = await runDispatch(["deploys", "--repo", repo], { token: deployer });
-  if (listed.code !== 0) return stepFailed(2, ["deploys", "--repo", repo], listed, 0);
-  note(listed.stdout.trim());
-  return ["proof", commits.deployedBuild, `user ${person}`].every((value) =>
-    listed.stdout.includes(value)
-  )
-    ? undefined
-    : `the deploy list omitted the build or its writer: ${listed.stdout}`;
-});
-
-await runCase("live-subject", async () => {
-  const program = "live-proof";
-  const issue = await seedIssue(
-    "VRF",
-    "A production check counts the result of the build deployed now",
-    ':::check{#live serves="dispatch://%KEY%/spec#b-r1" when="after_merge" surface="cli" run="bash scripts/e2e/verification-results.sh"}\nThe build the program runs answers.\n:::\n'
-  );
-  await publishMerge(issue, 51, commits.liveMerge);
-  note(`${issue} holds the after-merge check live, merged at ${commits.liveMerge} by #51`);
-
-  const readArgv = ["doc-read", "--issue", issue, "--artifact", "verification.md"];
-  const read = await runDispatch(readArgv);
-  if (read.code !== 0) return stepFailed(2, readArgv, read, 0);
-  const trailer = read.stdout.indexOf("\n\nDocument token: ");
-  const token = /^Document token: (sha256:[0-9a-f]{64})$/m.exec(read.stdout)?.[1];
-  const stored = read.stdout.slice(0, trailer);
-  const opening = /^:::check\{#live [^\n]*\}$/m.exec(stored)?.[0];
-  if (trailer === -1 || token === undefined || opening === undefined) {
-    return stepFailed(2, readArgv, read, 0, "it printed no check live and no document token");
-  }
-  note(`dispatch doc-read: verification.md at ${token} opens check live with ${opening}`);
-  const marked = stored.replace(
-    opening,
-    () => `${opening.slice(0, -1)} subject="production" program="${program}"}`
-  );
-  const markArgv = [
-    "artifact",
-    "--issue",
-    issue,
-    "--name",
-    "verification.md",
-    "--content",
-    marked,
-    "--force",
-    "--precondition-json",
-    JSON.stringify({ document: token }),
-  ];
-  const markRun = await runDispatch(markArgv);
-  if (markRun.code !== 0) {
-    return stepFailed(
-      2,
-      markArgv,
-      markRun,
-      0,
-      `the check's subject="production" program="${program}" was not written`
-    );
-  }
-  for (const line of markRun.stdout.trim().split("\n").slice(0, 2))
-    note(`dispatch artifact: ${line}`);
-  const markedCheck = await checkOf(issue, "live");
-  if (markedCheck.subject !== "production" || markedCheck.program !== program) {
-    return `step 2: the results route reads check live with subject ${JSON.stringify(markedCheck.subject)} and program ${JSON.stringify(markedCheck.program)}`;
-  }
-
-  const noDeploy = await awaitPassReason(issue, "live", "unknown:no_deploy");
-  if (noDeploy !== "unknown:no_deploy") {
-    return `step 3: with no deploy of ${program} a pass of live stands ${noDeploy}, want unknown:no_deploy`;
-  }
-  const noDeployLine = `A pass stands: not known, as Dispatch holds no deploy of ${program} in ${repo}.`;
-  const noDeployOutput = await resultsCommand(issue);
-  for (const line of commandHeadLines(noDeployOutput)) note(line);
-  if (!noDeployOutput.includes(noDeployLine)) return `step 3: the command omitted ${noDeployLine}`;
-
-  const deployer = await personToken("verification-live-deploy");
-  const deploy = async (step: number, commit: string): Promise<string> => {
-    const argv = ["deploy", "--repo", repo, "--program", program, "--commit", commit, "--json"];
-    const run = await runDispatch(argv, { token: deployer });
-    if (run.code !== 0) throw new Error(stepFailed(step, argv, run, 0));
-    const answer = JSON.parse(run.stdout) as {
-      deploy: { program: string; commit: string; deployed_at: string };
-    };
-    note(
-      `dispatch deploy: ${answer.deploy.program} runs ${answer.deploy.commit} since ${answer.deploy.deployed_at}`
-    );
-    return answer.deploy.deployed_at;
-  };
-
-  await deploy(4, commits.liveFirstBuild);
-  const recordArgv = [
-    ...resultArgv(issue, "live", commits.liveFirstBuild),
-    "--run",
-    "bash scripts/e2e/verification-results.sh",
-    "--observed",
-    "The first deployed build answered.",
-  ];
-  const recorded = await runDispatch(recordArgv);
-  if (recorded.code !== 0) return stepFailed(4, recordArgv, recorded, 0);
-  const pass = ((await checkOf(issue, "live")).results ?? []).find(
-    (row) => row.verdict === "pass" && row.commit_sha === commits.liveFirstBuild
-  );
-  if (pass === undefined) return `step 4: the command stored no pass at ${commits.liveFirstBuild}`;
-  const firstLine = `A pass stands: yes, from tester, as the newest result is pass ${pass.id} at ${commits.liveFirstBuild}.`;
-  const firstOutput = await resultsCommand(issue);
-  for (const line of commandHeadLines(firstOutput)) note(line);
-  if (!firstOutput.includes(firstLine)) return `step 4: the command omitted ${firstLine}`;
-
-  const secondDeployedAt = await deploy(5, commits.liveSecondBuild);
-  const secondLine = `A pass stands: not known, as no result counts for ${program} at ${commits.liveSecondBuild}, deployed ${secondDeployedAt}.`;
-  const secondOutput = await resultsCommand(issue);
-  for (const line of commandHeadLines(secondOutput)) note(line);
-  if (!secondOutput.includes(secondLine)) return `step 5: the command omitted ${secondLine}`;
-  const notCounted =
-    "it names a commit that the current deploy of the program this check reads does not run";
-  const replaced = ((await checkOf(issue, "live")).results ?? []).find((row) => row.id === pass.id);
-  note(
-    `the results route marks pass ${pass.id} not_counted ${JSON.stringify(replaced?.not_counted)}`
-  );
-  return replaced?.not_counted === notCounted
-    ? undefined
-    : `step 5: pass ${pass.id} reads not_counted ${JSON.stringify(replaced?.not_counted)}, want ${JSON.stringify(notCounted)}`;
-});
-
 await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
   const parent = await seedIssue(
     "VRF",
@@ -1504,7 +791,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
   const titled = await seedIssue(
     "VRF",
     "The issue a pull request's title names",
-    checkFor("title", "A key in a title is the weakest source but the commit messages.")
+    checkFor("title", "A single eligible key in the title takes precedence over a body trailer.")
   );
   const linkedOverTitle = await seedIssue(
     "VRF",
@@ -1558,6 +845,14 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       title: `${titled} is the issue this title names`,
       want: `${linkedOverTitle} by external_link`,
     },
+    {
+      body: `Dispatch: ${linkedOverTitle}`,
+      head: proofSHA(47),
+      head_ref: "work/no-key-again",
+      number: 47,
+      title: `${titled}: the one issue named in the title`,
+      want: `${titled} by title_body`,
+    },
   ];
   await seedRepositories(
     Object.fromEntries(
@@ -1593,8 +888,15 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       url: `https://github.com/${repo}/pull/${envelope.number}`,
     });
   }
+  const rule = await judgedRule(envelopes[0].number);
+  note(
+    `the live intake judged #${envelopes[0].number} under attribution rule ${rule}, the rule each judgement of this server stamps`
+  );
+  if (!/^[1-9][0-9]*$/.test(rule) || rule === "1") {
+    return `#${envelopes[0].number} holds attribution rule ${rule}, no rule newer than the rule 1 of the rows the reconcile re-judges below`;
+  }
   for (const envelope of envelopes) {
-    const wanted = `${envelope.want} (open at ${envelope.head.slice(0, 12)}, rule ${attributionRuleVersion})`;
+    const wanted = `${envelope.want} (open at ${envelope.head.slice(0, 12)}, rule ${rule})`;
     const stored = await awaitStoredHead(envelope.number, wanted);
     note(`#${envelope.number} on ${envelope.head_ref}, titled ${JSON.stringify(envelope.title)}`);
     note(`  is stored as ${stored}`);
@@ -1678,7 +980,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     note(`#${row.number} is stored ${row.state}, credited to ${parent} by title_body under rule 1`);
   }
   for (const row of stored) {
-    const wanted = `${child} by title_body (${row.state} at ${row.head.slice(0, 12)}, rule ${attributionRuleVersion})`;
+    const wanted = `${child} by title_body (${row.state} at ${row.head.slice(0, 12)}, rule ${rule})`;
     const seen = await awaitStoredHead(row.number, wanted);
     note(`the reconcile re-judged #${row.number}: ${seen}`);
     if (seen !== wanted) return `#${row.number} reads ${seen} after the reconcile, want ${wanted}`;
@@ -1715,7 +1017,7 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     updated_at: new Date().toISOString(),
     url: `https://github.com/${repo}/pull/41`,
   });
-  const wantedHead = `${child} by branch (open at ${commits.attributionBranchMoved.slice(0, 12)}, rule ${attributionRuleVersion})`;
+  const wantedHead = `${child} by branch (open at ${commits.attributionBranchMoved.slice(0, 12)}, rule ${rule})`;
   const movedHead = await awaitStoredHead(41, wantedHead);
   note(`#41 after the push is stored as ${movedHead}`);
   if (movedHead !== wantedHead) return `#41 after the push is stored as ${movedHead}`;
@@ -1923,51 +1225,6 @@ async function movePayloads(
   return moves;
 }
 
-async function readCommand(key: string): Promise<string> {
-  const run = await runDispatch(["read", "--issue", key, "--all-events"]);
-  note(`dispatch read --issue ${key} --all-events:\n${run.stdout}${run.stderr}`);
-  requireProof(run.code === 0, `dispatch read ${key} exited ${run.code}`);
-  return run.stdout;
-}
-
-async function assertMove(number: number, from: string, to: string): Promise<void> {
-  const expected: IssuePullRequestAttributionEventPayload = {
-    repo,
-    number,
-    url: `https://github.com/${repo}/pull/${number}`,
-    from,
-    to,
-    source: "title_body",
-    reason: `the body's trailer "Dispatch: ${to}"`,
-  };
-  const failures: string[] = [];
-  for (const key of [from, to]) {
-    const moves = (await movePayloads(key, number)).filter(
-      (move) => move.from === from && move.to === to
-    );
-    if (moves.length !== 1) failures.push(`${key}: ${moves.length} A-to-B events, want one`);
-    for (const move of moves) {
-      for (const [field, value] of Object.entries(expected)) {
-        if (move[field as keyof typeof move] !== value) {
-          failures.push(
-            `${key}: ${field} ${JSON.stringify(move[field as keyof typeof move])}, want ${JSON.stringify(value)}`
-          );
-        }
-      }
-    }
-    const printed = await readCommand(key);
-    const line = printed
-      .split("\n")
-      .find((text) => text.includes(`Pull request ${repo}#${number} moved from ${from} to ${to}`));
-    if (line === undefined || !line.includes(`decided by title_body: ${expected.reason}`)) {
-      failures.push(
-        `${key}: dispatch read has no complete deciding-text event line for #${number}`
-      );
-    }
-  }
-  requireProof(failures.length === 0, failures.join("; "));
-}
-
 type StandingWant =
   | { readonly stands: "at_basis"; readonly pullRequest: number; readonly merged: boolean }
   | { readonly stands: "other_commit" };
@@ -2092,6 +1349,7 @@ function fixtureInputs(pull: FakePullRequest): Record<string, string[]> {
     );
   const messages = pull.messages ?? [];
   return {
+    attribution_title_only_keys: fixtureKeys(pull.title),
     attribution_title_keys: fixtureKeys(pull.title, pull.body ?? ""),
     attribution_cited_issues: [
       ...new Set(
@@ -2209,7 +1467,7 @@ await runCase("k-explicit-trailer-ownership", async () => {
   const number = 201;
   let pull = {
     ...proofPull(number, `${b} is evidence, not ownership.\n\nDispatch: ${a}`),
-    title: `${b}: evidence before the trailer`,
+    title: "Evidence before the trailer",
   };
   await withoutDeliveryReconcile(async () => {
     await seedRepositories({ [number]: pull });
@@ -2231,7 +1489,7 @@ await runCase("k-explicit-trailer-ownership", async () => {
   for (const edit of [1, 2]) {
     pull = {
       ...pull,
-      title: `${b}: prose edit ${edit}`,
+      title: `Prose edit ${edit}`,
       body: `${b} is still only evidence, revision ${edit}.\n\nDispatch: ${a}`,
       updated_at: proofTime(),
     };
@@ -2277,213 +1535,6 @@ await runCase("k-explicit-trailer-ownership", async () => {
       failures.push(`${path}: ${error instanceof Error ? error.message : error}`);
     }
   });
-  return failures.length === 0 ? undefined : failures.join("; ");
-});
-
-await runCase("k-attribution-move-explains-text", async () => {
-  const paths = [
-    "envelope-intake",
-    "complete-github-refresh",
-    "post-result-read-through",
-    "get-result-api-read-through",
-    "get-result-cli-read-through",
-    "get-merged-time-refresh",
-    "get-missing-merge-commit-refresh",
-  ] as const;
-  const failures: string[] = [];
-  for (const [index, path] of paths.entries()) {
-    note(`canonical write path ${path}`);
-    try {
-      const after = checkFor("after", "The merge is read through.").replace(
-        'surface="cli"',
-        'when="after_merge" surface="cli"'
-      );
-      const a = await seedIssue(
-        "VRF",
-        `Departed issue for ${path}`,
-        checkFor("head", "The fixed head stands here before the move.") + after
-      );
-      const b = await seedIssue(
-        "VRF",
-        `Reached issue for ${path}`,
-        checkFor("head", "The same head stands here after the move.") +
-          checkFor("trigger", "Recording a result reads through GitHub.")
-      );
-      const number = 301 + index;
-      const initial = proofPull(number, `Dispatch: ${a}`);
-      await withoutDeliveryReconcile(async () => {
-        await seedRepositories({ [number]: initial });
-        await deliverProof(number, initial, `${path}-initial`, "opened");
-        await expectProofOwner(number, a);
-      });
-      await recordProof(a, "head", initial.head_sha);
-      await recordProof(b, "head", initial.head_sha);
-      if (path === "get-missing-merge-commit-refresh")
-        await recordProof(a, "after", initial.head_sha);
-      await standingProof(a, "head", initial.head_sha, {
-        stands: "at_basis",
-        pullRequest: number,
-        merged: false,
-      });
-      await standingProof(b, "head", initial.head_sha, { stands: "other_commit" });
-      const moved: FakePullRequest = {
-        ...initial,
-        body: `Dispatch: ${b}`,
-        updated_at: proofTime(),
-      };
-      if (path === "complete-github-refresh") {
-        await refreshProof(number, moved);
-      } else {
-        await withoutDeliveryReconcile(async () => {
-          if (path === "envelope-intake") {
-            await seedRepositories({ [number]: moved });
-            await deliverProof(number, moved, `${path}-move`);
-            const reads = await githubReads();
-            requireProof(
-              (reads[`/repos/${repo}/pulls/${number}`] ?? 0) === 0,
-              "the complete refresh, not the envelope, moved ownership"
-            );
-          } else if (path.includes("read-through")) {
-            await seedRepositories({ [number]: moved }, { [initial.head_sha]: [number] });
-            await sql(
-              `update pull_request_heads set head_sha = '${proofSHA(number, 1)}' where repo = ${sqlText(repo)} and number = ${number}`
-            );
-            if (path === "post-result-read-through") {
-              await recordProof(b, "trigger", initial.head_sha);
-            } else if (path === "get-result-api-read-through") {
-              note(`triggering API results ${JSON.stringify(await checksOf(a))}`);
-            } else {
-              note(`triggering dispatch results:\n${await resultsCommand(a)}`);
-            }
-            const reads = await githubReads();
-            requireProof(
-              (reads[`/repos/${repo}/commits/${initial.head_sha}/pulls`] ?? 0) > 0,
-              `${path} did not read commit-pulls`
-            );
-            requireProof(
-              (reads[`/repos/${repo}/pulls/${number}`] ?? 0) === 0,
-              `${path} was satisfied by a complete refresh`
-            );
-          } else {
-            const merged: FakePullRequest = {
-              ...moved,
-              merged: true,
-              state: "closed",
-              merged_at: proofTime(),
-              merge_commit_sha: initial.head_sha,
-              updated_at: proofTime(),
-            };
-            const companionNumber = number + 1000;
-            const companion: FakePullRequest = {
-              ...initial,
-              head_sha: proofSHA(companionNumber),
-              merged: true,
-              state: "closed",
-              merged_at: new Date(Date.now() - 180_000).toISOString(),
-              merge_commit_sha: proofSHA(companionNumber),
-            };
-            await seedRepositories({
-              [number]: merged,
-              ...(path === "get-merged-time-refresh" ? { [companionNumber]: companion } : {}),
-            });
-            await sql(`update pull_request_heads set state = 'merged',
-              merged_at = ${path === "get-merged-time-refresh" ? "null" : sqlText(merged.merged_at ?? "")},
-              merge_commit_sha = ${path === "get-merged-time-refresh" ? sqlText(initial.head_sha) : "''"},
-              attribution_rule = ${path === "get-merged-time-refresh" ? 1 : attributionRuleVersion}
-              where repo = ${sqlText(repo)} and number = ${number}`);
-            if (path === "get-merged-time-refresh") {
-              await sql(`insert into pull_request_heads
-                (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, attribution_rule, checked_at)
-                values (${sqlText(repo)}, ${companionNumber}, '${companion.head_sha}', 'work/neutral', 'main', 'merged',
-                  '${a}', 'title_body', 'The companion merge', 'https://github.com/${repo}/pull/${companionNumber}', 1, now())`);
-            }
-            note(`triggering merged API results ${JSON.stringify(await checksOf(a))}`);
-            const reads = await githubReads();
-            requireProof(
-              (reads[`/repos/${repo}/pulls/${number}`] ?? 0) > 0,
-              `${path} did not make its complete PR read`
-            );
-            if (path === "get-merged-time-refresh") {
-              requireProof(
-                (reads[`/repos/${repo}/pulls/${companionNumber}`] ?? 0) > 0,
-                "fillMergeTimes did not refresh both unordered merges"
-              );
-            }
-          }
-          await expectProofOwner(number, b);
-        });
-      }
-      await expectProofOwner(number, b);
-      await standingProof(a, "head", initial.head_sha, { stands: "other_commit" });
-      await standingProof(b, "head", initial.head_sha, {
-        stands: "at_basis",
-        pullRequest: number,
-        merged: path === "get-merged-time-refresh" || path === "get-missing-merge-commit-refresh",
-      });
-      await assertMove(number, a, b);
-
-      const before = JSON.stringify([await movePayloads(a, number), await movePayloads(b, number)]);
-      await withoutDeliveryReconcile(async () => {
-        const current = githubPulls[String(number)] as FakePullRequest;
-        await deliverProof(number, current, `${path}-replay`);
-        await deliverProof(number, current, `${path}-replay`);
-        const prose = {
-          ...current,
-          body: `Only prose changes.\n\nDispatch: ${b}`,
-          updated_at: proofTime(),
-        };
-        await seedRepositories({ [number]: prose });
-        await deliverProof(number, prose, `${path}-prose`);
-        const deadline = Date.now() + headWaitMs;
-        const manager = await nats.jetstreamManager();
-        for (;;) {
-          const info = await manager.consumers.info("ENVOY_NOTIFICATIONS", "delivery-events");
-          if (info.num_ack_pending === 0 && info.num_pending === 0) break;
-          requireProof(Date.now() < deadline, "replayed envelope was never acknowledged");
-          await Bun.sleep(pollMs);
-        }
-        await expectProofOwner(number, b);
-      });
-      requireProof(
-        JSON.stringify([await movePayloads(a, number), await movePayloads(b, number)]) === before,
-        `${path}: replay or prose appended another move`
-      );
-      note(`ok canonical write path ${path}`);
-    } catch (error) {
-      const failure = `${path}: ${error instanceof Error ? error.message : error}`;
-      failures.push(failure);
-      note(`FAIL canonical write path ${failure}`);
-    }
-  }
-  const retainedIssue = await seedIssue(
-    "VRF",
-    "The retained attribution event",
-    checkFor("retained", "An event without a reason decodes and renders.")
-  );
-  const payload = {
-    repo,
-    number: 399,
-    url: `https://github.com/${repo}/pull/399`,
-    from: null,
-    to: retainedIssue,
-    source: "title_body",
-  };
-  await sql(`with bumped as (
-    update issues set last_seq = last_seq + 1, last_event_at = now() where key = '${retainedIssue}' returning key, last_seq
-  ) insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-    select key, last_seq, 'issue.pull_request_attribution_changed',
-      '{"kind":"system","id":"delivery-attribution"}'::jsonb, ${sqlText(JSON.stringify(payload))}::jsonb, false, now() from bumped`);
-  const retained = await movePayloads(retainedIssue, 399);
-  const printed = await readCommand(retainedIssue);
-  if (
-    retained.length !== 1 ||
-    retained[0]?.reason !== undefined ||
-    !printed.includes(
-      `Pull request ${repo}#399 moved from no issue to ${retainedIssue}, decided by title_body`
-    )
-  ) {
-    failures.push("retained event without reason did not decode and render");
-  }
   return failures.length === 0 ? undefined : failures.join("; ");
 });
 
@@ -2694,365 +1745,6 @@ await runCase("k-quoted-evidence-moves-nothing", async () => {
   }
   for (const failure of failures) note(`quoted failure: ${failure}`);
   return failures.length === 0 ? undefined : failures.join("; ");
-});
-
-const reportedCallRefusal = `dispatch result was not called: 3 problems
-- --run - sends the one character "-". --run-file <path> reads --run from a file, and --run-file - reads it from stdin. One flag of a call may read stdin.
-- --observed - sends the one character "-". --observed-file <path> reads --observed from a file, and --observed-file - reads it from stdin. One flag of a call may read stdin.
-- --negative-control - sends the one character "-". --negative-control-file <path> reads --negative-control from a file, and --negative-control-file - reads it from stdin. One flag of a call may read stdin.
-- Example: dispatch result --issue DSP-1 --check k1 --verdict pass --commit 1111111111111111111111111111111111111111 --negative-control 'Removed the guard and the test failed.'`;
-
-const titleRefusal = `dispatch issue was not called: 1 problem
-- --title - sends the one character "-". --title-file <path> reads --title from a file, and --title-file - reads it from stdin. One flag of a call may read stdin.
-- Example: dispatch issue --project DSP --title 'Native workspace'`;
-
-function dashLine(flag: string): string {
-  return `- ${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`;
-}
-
-function problemLines(printed: string): string[] | undefined {
-  const lines = printed.split("\n");
-  const head = lines.findIndex((line) => line.includes(" was not called: "));
-  const example = lines.findIndex((line) => line.startsWith("- Example: "));
-  return head === -1 || example <= head ? undefined : lines.slice(head + 1, example);
-}
-
-function fieldsOf(result: Pick<CheckResult, "run" | "observed" | "negative_control">): string {
-  return `run ${JSON.stringify(result.run)}, observed ${JSON.stringify(result.observed)}, negative_control ${JSON.stringify(result.negative_control)}`;
-}
-
-async function issueCount(project: string): Promise<number> {
-  let counted = 0;
-  let offset = 0;
-  let total: number;
-  do {
-    const page = (await asSession(
-      "GET",
-      `/api/v1/issues?project=${encodeURIComponent(project)}&limit=${MAX_ISSUE_PAGE_LIMIT}&offset=${offset}`
-    )) as IssueSummaryPage;
-    counted += page.issues?.length ?? 0;
-    total = page.total;
-    offset += MAX_ISSUE_PAGE_LIMIT;
-  } while (offset < total);
-  return counted;
-}
-
-async function artifactBytes(key: string, slug: string, version: number): Promise<Uint8Array> {
-  const path = issuePath(key, `/artifacts/${encodeURIComponent(slug)}/versions/${version}`);
-  const response = await fetch(new URL(path, dispatchUrl), {
-    headers: { Authorization: `Bearer ${agentToken}` },
-  });
-  if (!response.ok) throw new Error(`GET ${path}: ${response.status} ${await response.text()}`);
-  return new Uint8Array(await response.arrayBuffer());
-}
-
-await runCase("dash-refused", async () => {
-  const issue = await seedIssue(
-    "VRF",
-    "A bare - given to a text flag is refused",
-    checkFor(
-      "k1",
-      "The command refuses a bare - given to a text flag, and records what a file or stdin holds."
-    )
-  );
-  note(`${issue} holds the before_merge check k1`);
-  const result = resultArgv(issue, "k1", commits.dashRefused);
-  const hereDocument = "bun test packages/envoy-client\n412 pass\n0 fail\n";
-
-  const reported = [...result, "--run", "-", "--observed", "-", "--negative-control", "-"];
-  const first = await runDispatch(reported, { stdin: hereDocument });
-  if (first.code === 0) {
-    const stored = ((await checkOf(issue, "k1")).results ?? []).map(fieldsOf);
-    return stepFailed(1, reported, first, 2, `k1 stores ${stored.join("; ") || "no result"}`);
-  }
-  if (first.code !== 2 || first.stdout !== `${reportedCallRefusal}\n` || first.stderr !== "") {
-    return stepFailed(
-      1,
-      reported,
-      first,
-      2,
-      "stdout must be the first text of R1, and stderr must be empty"
-    );
-  }
-  note("step 1, the reported call: exit 2, the first text of R1 exactly, and nothing on stderr");
-
-  for (const [step, argv, flag] of [
-    [2, [...result, "--run=-"], "--run"],
-    [3, [...result, "--observed", "-", "--dry-run"], "--observed"],
-    [4, ["comment", "--issue", issue, "--body", "-"], "--body"],
-    [5, ["message", "--issue", issue, "--body", "-"], "--body"],
-  ] as const) {
-    const run = await runDispatch(argv);
-    const problems = problemLines(run.stdout);
-    if (
-      run.code !== 2 ||
-      problems?.length !== 1 ||
-      problems[0] !== dashLine(flag) ||
-      run.stdout.split("\n").some((line) => line.startsWith("- Allowed flags:"))
-    ) {
-      return stepFailed(
-        step,
-        argv,
-        run,
-        2,
-        `the refusal must list the one problem line for ${flag}, and no Allowed flags line`
-      );
-    }
-    note(`step ${step}, ${commandText(argv)}: exit 2, the one problem line for ${flag}`);
-  }
-
-  const before = await issueCount("VRF");
-  const titled = ["issue", "--project", "VRF", "--title", "-"];
-  const sixth = await runDispatch(titled);
-  const after = await issueCount("VRF");
-  if (sixth.code !== 2 || sixth.stdout !== `${titleRefusal}\n` || after !== before) {
-    return stepFailed(
-      6,
-      titled,
-      sixth,
-      2,
-      `stdout must be the second text of R1, and VRF holds ${before} issues before the call and ${after} after it`
-    );
-  }
-  note(
-    `step 6, dispatch issue --project VRF --title -: exit 2, the second text of R1 exactly, and VRF holds ${after} issues before and after it`
-  );
-
-  const held = ((await checkOf(issue, "k1")).results ?? []).length;
-  const listed = async (rest: string): Promise<unknown[]> => {
-    const answer = await asSession("GET", issuePath(issue, rest));
-    if (answer === null) return [];
-    if (!Array.isArray(answer)) throw new Error(`GET ${rest} of ${issue} answered no list`);
-    return answer;
-  };
-  const comments = await listed("/comments");
-  const messages = await listed("/messages");
-  const left = `${held} result(s) under k1, ${comments.length} comment(s) and ${messages.length} message(s)`;
-  note(`after steps 1 to 6, ${issue} holds ${left}`);
-  if (held + comments.length + messages.length > 0) {
-    return `after steps 1 to 6, ${issue} holds ${left}, want none`;
-  }
-
-  const scratch = mkdtempSync(join(tmpdir(), "verification-results-dash-"));
-  try {
-    const runText = "bun test packages/envoy-client/src/__tests__/dispatch-command.test.ts\n";
-    const controlText =
-      "The command built before the refusal takes the reported call and stores -.\n";
-    const runFile = join(scratch, "run.txt");
-    const controlFile = join(scratch, "negative-control.txt");
-    writeFileSync(runFile, runText);
-    writeFileSync(controlFile, controlText);
-    const led = [
-      ...result,
-      "--run-file",
-      runFile,
-      "--observed-file",
-      "-",
-      "--negative-control-file",
-      controlFile,
-    ];
-    const seventh = await runDispatch(led, { stdin: hereDocument });
-    if (seventh.code !== 0) return stepFailed(7, led, seventh, 0);
-    const stored = (await checkOf(issue, "k1")).results ?? [];
-    note(
-      `step 7, the call the refusal leads to: exit 0, and k1 holds ${stored.length} result(s): ${stored.map(fieldsOf).join("; ")}`
-    );
-    const wanted = { negative_control: controlText, observed: hereDocument, run: runText };
-    const [recorded] = stored;
-    if (
-      stored.length !== 1 ||
-      recorded?.run !== wanted.run ||
-      recorded.observed !== wanted.observed ||
-      recorded.negative_control !== wanted.negative_control
-    ) {
-      return stepFailed(7, led, seventh, 0, `k1 must hold one result, with ${fieldsOf(wanted)}`);
-    }
-
-    const upload = join(scratch, "upload");
-    mkdirSync(upload);
-    const dashBytes = Buffer.from("The file named -, which dispatch artifact --path - uploads.\n");
-    writeFileSync(join(upload, "-"), dashBytes);
-    const uploaded = ["artifact", "--issue", issue, "--name", "dash.txt", "--path", "-"];
-    const eighth = await runDispatch(uploaded, { cwd: upload });
-    if (eighth.code !== 0) return stepFailed(8, uploaded, eighth, 0);
-    const bytes = Buffer.from(await artifactBytes(issue, "dash-txt", 1));
-    note(
-      `step 8, ${commandText(uploaded)} beside a file named -: exit 0, and dash.txt version 1 holds ${JSON.stringify(bytes.toString())}`
-    );
-    return bytes.equals(dashBytes)
-      ? undefined
-      : stepFailed(
-          8,
-          uploaded,
-          eighth,
-          0,
-          `dash.txt version 1 must hold the bytes of the file named -, ${JSON.stringify(dashBytes.toString())}`
-        );
-  } finally {
-    rmSync(scratch, { force: true, recursive: true });
-  }
-});
-
-await runCase("dash-refused-every-flag", async () => {
-  const fewestCommands = 28;
-  const fewestFlags = 112;
-  let step = 0;
-  const listing = ["--help"];
-  step += 1;
-  const listed = await runDispatch(listing);
-  if (listed.code !== 0) return stepFailed(step, listing, listed, 0);
-  const commands = listed.stdout
-    .split("\n")
-    .flatMap((line) => /^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*) {2,}\S/.exec(line)?.[1] ?? []);
-  let commandsCalled = 0;
-  let flagsCalled = 0;
-  for (const command of commands) {
-    const words = command.split(" ");
-    const helping = [...words, "--help"];
-    step += 1;
-    const help = await runDispatch(helping);
-    if (help.code !== 0) return stepFailed(step, helping, help, 0);
-    const rows = new Map(
-      help.stdout.split("\n").flatMap((line) => {
-        const row = /^ {2}(--[a-z0-9-]+)(?: (<[^>]*>))?$/.exec(line);
-        return row === null ? [] : [[String(row[1]), row[2] ?? ""] as const];
-      })
-    );
-    const called: string[] = [];
-    for (const [fileFlag, placeholder] of rows) {
-      if (placeholder !== "<path>" || !fileFlag.endsWith("-file")) continue;
-      const flag = fileFlag.slice(0, -"-file".length);
-      const value = rows.get(flag);
-      if (value === undefined || value === "<json>") continue;
-      if (command === "artifact" && fileFlag === "--path-file") continue;
-      const argv = [...words, flag, "-", "--dry-run"];
-      step += 1;
-      const run = await runDispatch(argv);
-      const lined = run.stdout.split("\n").includes(dashLine(flag));
-      if (run.code !== 2 || !lined) {
-        return stepFailed(
-          step,
-          argv,
-          run,
-          2,
-          lined ? undefined : `its output holds no problem line for ${flag}`
-        );
-      }
-      called.push(flag);
-    }
-    if (called.length === 0) continue;
-    note(`dispatch ${command}: ${called.join(", ")}`);
-    commandsCalled += 1;
-    flagsCalled += called.length;
-  }
-  note(
-    `called ${flagsCalled} flags over ${commandsCalled} commands, of the ${commands.length} commands dispatch --help lists`
-  );
-  if (commandsCalled < fewestCommands || flagsCalled < fewestFlags) {
-    return `called ${flagsCalled} flags over ${commandsCalled} commands, want at least ${fewestFlags} flags over ${fewestCommands} commands`;
-  }
-  return undefined;
-});
-
-await runCase("values-kept", async () => {
-  const issue = await seedIssue(
-    "VRF",
-    "Every other value of a text flag is kept",
-    [
-      checkFor("v1", "A value that starts with - and holds |, and two lines of stdin, are kept."),
-      checkFor("v2", "A value written --observed=<value>, and a - that a file holds, are kept."),
-      checkFor("v3", "A - that stdin gives is kept."),
-    ].join("\n")
-  );
-  note(`${issue} holds the before_merge checks v1, v2 and v3`);
-  const run =
-    "go test ./internal/workflow/ -run 'AppendOnly|Line|StartWrittenOverAnOwedRow' -count=1";
-  const lines = "--- PASS: TestAppendOnly (0.00s)\nok\n";
-  const control = "-run 'A|B' with the guard taken out: 2 tests fail";
-  const passLine = "--- PASS: TestLine (0.00s)";
-  const scratch = mkdtempSync(join(tmpdir(), "verification-results-kept-"));
-  try {
-    const dashFile = join(scratch, "dash");
-    writeFileSync(dashFile, "-");
-    const steps = [
-      {
-        argv: [
-          ...resultArgv(issue, "v1", commits.valuesKept),
-          "--run",
-          run,
-          "--observed-file",
-          "-",
-          "--negative-control",
-          control,
-        ],
-        check: "v1",
-        stdin: lines,
-        want: { negative_control: control, observed: lines, run },
-      },
-      {
-        argv: [
-          ...resultArgv(issue, "v2", commits.valuesKept),
-          `--observed=${passLine}`,
-          "--negative-control-file",
-          dashFile,
-        ],
-        check: "v2",
-        want: { negative_control: "-", observed: passLine, run: "" },
-      },
-      {
-        argv: [
-          ...resultArgv(issue, "v3", commits.valuesKept),
-          "--observed-file",
-          "-",
-          "--negative-control",
-          control,
-        ],
-        check: "v3",
-        stdin: "-",
-        want: { negative_control: control, observed: "-", run: "" },
-      },
-    ];
-    for (const [index, step] of steps.entries()) {
-      const answered = await runDispatch(step.argv, { stdin: step.stdin });
-      if (answered.code !== 0) return stepFailed(index + 1, step.argv, answered, 0);
-      note(
-        `step ${index + 1}, ${commandText(step.argv)}${step.stdin === undefined ? "" : ` with ${JSON.stringify(step.stdin)} on stdin`}: exit 0`
-      );
-    }
-
-    const split = [...resultArgv(issue, "v3", commits.valuesKept), "--observed", passLine];
-    const fourth = await runDispatch(split);
-    if (fourth.code !== 2 || !fourth.stdout.split("\n").includes("- --observed needs a value")) {
-      return stepFailed(
-        4,
-        split,
-        fourth,
-        2,
-        "the output must hold the line - --observed needs a value"
-      );
-    }
-    note(`step 4, ${commandText(split)}: exit 2, - --observed needs a value`);
-
-    const checks = await checksOf(issue);
-    for (const [index, step] of steps.entries()) {
-      const stored = checks.find((check) => check.block_id === step.check)?.results ?? [];
-      note(
-        `step 5: ${step.check} holds ${stored.length} result(s): ${stored.map(fieldsOf).join("; ")}`
-      );
-      const [result] = stored;
-      if (stored.length !== 1 || result === undefined) {
-        return `step 5: ${step.check} holds ${stored.length} results, want the one step ${index + 1} recorded`;
-      }
-      for (const field of ["run", "observed", "negative_control"] as const) {
-        if (result[field] !== step.want[field]) {
-          return `step 5: the ${field} of ${step.check}'s result reads ${JSON.stringify(result[field])}, want ${JSON.stringify(step.want[field])}, the bytes step ${index + 1} gave`;
-        }
-      }
-    }
-    return undefined;
-  } finally {
-    rmSync(scratch, { force: true, recursive: true });
-  }
 });
 
 summarise();

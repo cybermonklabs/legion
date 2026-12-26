@@ -9,15 +9,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Every registration the claim persists is told to Deps.Registered with the claim as written — the
-// first one and the recorded session registering again, which may have moved its file — and
-// nothing else is: a suspension and the issue's close tell it nothing, so the daemon's record of
-// the conversation outlives both.
 func TestEveryRegistrationAndNothingElseIsToldToRegistered(t *testing.T) {
 	h := newBareHarness(t)
 	var told []Claim
 	h.deps.Registered = func(_ context.Context, c Claim) { told = append(told, c) }
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -33,21 +29,15 @@ func TestEveryRegistrationAndNothingElseIsToldToRegistered(t *testing.T) {
 		t.Fatalf("told after the re-registration = %+v, want it told with the moved file", told)
 	}
 
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	h.wantState(StateSuspended)
+	h.must(RequestEnd{Claim: testToken})
+	h.wantState(StateQueued)
 	h.must(RequestIssueClose{Claim: testToken})
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	if len(told) != 2 {
-		t.Errorf("told after the suspension and the close = %+v, want nothing more", told[2:])
+		t.Errorf("told after the end and the close = %+v, want nothing more", told[2:])
 	}
 }
 
-// Deps.Registered writes the conversation's row while the machine decides and holds its lock, so it
-// runs under the claim-write bound as every store write of a decision does (Machine.write): a
-// database that has stopped answering holds the registration one bound, not the length of the
-// outage. The call is made once and its failure answers nothing: the claim's registration has
-// landed. Here Deps.Registered returns only when its context ends, and the registration still
-// answers within a small multiple of the bound.
 func TestARegisteredThatNeverAnswersEndsAtTheClaimWriteBound(t *testing.T) {
 	const bound = 200 * time.Millisecond
 	const answerWithin = 10 * bound
@@ -66,7 +56,7 @@ func TestARegisteredThatNeverAnswersEndsAtTheClaimWriteBound(t *testing.T) {
 		<-ctx.Done()
 		telling <- told{left: left, ended: ctx.Err()}
 	}
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -75,7 +65,6 @@ func TestARegisteredThatNeverAnswersEndsAtTheClaimWriteBound(t *testing.T) {
 	registration := RequestRegister{Claim: testToken, Generation: h.generation(), Session: session, SessionFile: sessionFile,
 		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract}
 	answered, done := make(chan error, 1), make(chan struct{})
-	// A registration that never answers is let go by the daemon's stop, so the test ends.
 	t.Cleanup(func() { h.shutdown(); testwait.Receive(t, "the registration's goroutine after the stop", done) })
 	go func() {
 		defer close(done)

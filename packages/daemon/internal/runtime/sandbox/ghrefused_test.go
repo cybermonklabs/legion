@@ -21,16 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// refusedProjectRepos is the repositories the project serves in the tests below: the repository
-// every test spec works, under the owner its roles write to, and one repository of a second
-// owner, which a bundle holds that owner's own directory for.
 func refusedProjectRepos() []ghrepo.Repository {
 	return []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion-smoke"), ghrepo.MustParse("acme/widgets")}
 }
 
-// refusingOwnerTokens refuses the permission set for owner with GitHub's 422 while refuse holds,
-// and answers an ordinary installation-wide lease for every other owner and once refuse is
-// cleared. app, when set, is the one App role that refuses.
 type refusingOwnerTokens struct {
 	refuse *atomic.Bool
 	owner  string
@@ -52,9 +46,6 @@ func (t refusingOwnerTokens) lease(role appauth.AppRole, owner, kind string) (ap
 	return appauth.Lease{Token: "ghs_" + string(role) + "_" + strings.ToLower(owner) + "_" + kind, ExpiresAt: staticCredentialExpiry}, nil
 }
 
-// eachAppsTokens answers each App role's lease from that App's own tokens: the two Apps'
-// installations answer for themselves, so one may refuse an owner the other reaches. It holds
-// one entry per App role of appauth.Roles, a role it held none for minting nothing.
 type eachAppsTokens map[appauth.AppRole]refusingOwnerTokens
 
 func (e eachAppsTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -65,26 +56,14 @@ func (e eachAppsTokens) ReadToken(ctx context.Context, role appauth.AppRole, own
 	return e[role].ReadToken(ctx, role, owner)
 }
 
-// withRefusedOwner gives the rig the daemon's three gh answers over tokens that refuse every
-// lease of owner while refuse holds, whichever App asks (withProjectTokens).
 func withRefusedOwner(owner string, refuse *atomic.Bool) rigOption {
 	return withProjectTokens(refusingOwnerTokens{refuse: refuse, owner: owner})
 }
 
-// withProjectTokens gives the rig the daemon's own three gh answers (appauth.GitHubBundles,
-// appauth.ControllerCredential and appauth.GitHubDirs) over refusedProjectRepos and tokens, the
-// three sharing the two records their bundles write — the owners each App was read installed on
-// and what the mints found GitHub refuses — as internal/daemon's sandboxRuntime builds them for
-// a project, the bundles over the runtime's reader of a role's App (Options.RoleApps, whose Plan
-// is nil here: withProjectTokensOf sets one). Each App is installed on every owner the project
-// serves a repository of, so what a bundle holds here is what the mints answer for.
 func withProjectTokens(tokens appauth.Tokens) rigOption {
 	return withProjectTokensOf(tokens, nil)
 }
 
-// withProjectTokensOf is withProjectTokens whose bundles read planned, what the plan in force of
-// an issue says of a role (appauth.RoleApps.Plan, internal/daemon's planRoleOf; nil reads no
-// plan), as the daemon's own bundles do.
 func withProjectTokensOf(tokens appauth.Tokens, planned func(context.Context, string, claim.Role) (appauth.Planned, error)) rigOption {
 	return withOptions(func(o *Options) {
 		installed, left := appauth.NewInstalled(), appauth.NewLeftOut()
@@ -99,38 +78,27 @@ func withProjectTokensOf(tokens appauth.Tokens, planned func(context.Context, st
 	})
 }
 
-// ghDriftReasons is why loc's pod has drifted that name role's gh volume: what an update round
-// over that pod would be opened for (PodDrift, driftedInPod, movedGhDirs).
 func ghDriftReasons(t *testing.T, g *rig, loc runtime.Locator, role claim.Role) []string {
 	t.Helper()
-	name := roleVolume(claim.SlotVolumeGH, role)
 	var named []string
 	for _, reason := range driftOf(t, g, g.r, loc) {
-		if strings.Contains(reason, name) {
+		if isSlotGitHubDrift(reason, role) {
 			named = append(named, reason)
 		}
 	}
 	return named
 }
 
-// ghVolumeDrift is why loc's pod, of a kind no update round covers, has drifted that name
-// role's gh volume: what its next launch replaces the pod for (movedInPod over driftedInPod,
-// movedGhDirs). PodDrift answers nothing for the project controller's pod, so this is the
-// reading that reaches it.
 func ghVolumeDrift(g *rig, loc runtime.Locator, role claim.Role) []string {
-	name := roleVolume(claim.SlotVolumeGH, role)
 	var named []string
 	for _, moved := range g.r.driftedInPod(g.pod(loc.Sandbox.Name), role) {
-		if strings.Contains(moved.String(), name) {
-			named = append(named, moved.String())
+		if text := moved.String(); isSlotGitHubDrift(text, role) {
+			named = append(named, text)
 		}
 	}
 	return named
 }
 
-// An owner whose permission set GitHub refuses is left out of every bundle, so the pod projects
-// no directory for it and is not repeatedly replaced. Once its installation mints again, a
-// refresh fills the Secret and the drift check detects that the fixed projection lacks the owner.
 func TestAnOwnerEveryLeaseIsRefusedForIsNoDriftForThePodWithoutIt(t *testing.T) {
 	t.Parallel()
 	var refuse atomic.Bool
@@ -157,11 +125,45 @@ func TestAnOwnerEveryLeaseIsRefusedForIsNoDriftForThePodWithoutIt(t *testing.T) 
 	}
 }
 
-// The roles of an issue pod run as two GitHub Apps, and each App's installations answer for
-// themselves: one may refuse every lease of an owner the other mints. Each role's gh volume then
-// projects the directories of its own bundle, which its own Secret holds, so the implement App's
-// roles reach acme while the review App's, refused there, do not; the pod's default, sjawhar, is
-// the one directory every role holds.
+func TestALaunchWhoseMintGitHubRefusesOrTroublesFailsAsAHoldOrAWait(t *testing.T) {
+	t.Parallel()
+	refuse := &atomic.Bool{}
+	refuse.Store(true)
+	for name, tc := range map[string]struct {
+		option         rigOption
+		refused, waits bool
+	}{
+		"every lease of the issue's owner refused": {option: withRefusedOwner("sjawhar", refuse), refused: true},
+		"a provisioning token under GitHub's trouble": {option: withOptions(func(o *Options) {
+			o.Tokens = failingTokens{err: &appauth.TransientError{Err: errors.New("GitHub App token exchange failed (502)")}}
+		}), waits: true},
+		"a provisioning token that failed otherwise": {option: withOptions(func(o *Options) {
+			o.Tokens = failingTokens{err: errors.New("no installation token")}
+		})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, tc.option)
+			spec := rootSpec(t)
+			g.launcher(spec.Claim)
+			err := failedLaunch(t, g, spec)
+			if err == nil {
+				t.Fatal("the launch started, want its mint to fail it")
+			}
+			if got := errors.As(err, new(*runtime.CredentialRefused)); got != tc.refused {
+				t.Errorf("Spawn = %v, refused %v, want refused %v", err, got, tc.refused)
+			}
+			if got := errors.As(err, new(*runtime.CredentialWaits)); got != tc.waits {
+				t.Errorf("Spawn = %v, waits %v, want waits %v", err, got, tc.waits)
+			}
+		})
+	}
+}
+
+type failingTokens struct{ err error }
+
+func (f failingTokens) Token(context.Context, ghrepo.Repository) (string, error) { return "", f.err }
+
 func TestEachRoleProjectsTheGhDirectoriesOfItsOwnBundle(t *testing.T) {
 	t.Parallel()
 	var refuse atomic.Bool
@@ -191,8 +193,6 @@ func TestEachRoleProjectsTheGhDirectoriesOfItsOwnBundle(t *testing.T) {
 	}
 }
 
-// Every role receives each installed owner's token, even when the project serves no repository
-// of that owner. Tokens retain their App identity and the issue's owner remains the default.
 func TestEveryRoleProjectsEveryInstalledOwnersCredential(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) {
@@ -221,9 +221,6 @@ func TestEveryRoleProjectsEveryInstalledOwnersCredential(t *testing.T) {
 	}
 }
 
-// A launch whose roles name different default owners fails: the pod's GH_CONFIG_DIR names one
-// directory for every agent, and a role whose bundle's default is another would start reading a
-// directory its Secret's refresh never writes.
 func TestALaunchWhoseRolesNameDifferentDefaultsFails(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) {
@@ -232,9 +229,6 @@ func TestALaunchWhoseRolesNameDifferentDefaultsFails(t *testing.T) {
 			if err != nil {
 				return bundle, err
 			}
-			// Each App's installation reaches what the other's does not: the review App only
-			// acme's repositories, whose directory is then that role's own default, and the
-			// implement App only the issue owner's.
 			if legionApp(role) == appauth.Review {
 				return ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{"acme": bundle.Dirs["acme"]}}, nil
 			}
@@ -249,17 +243,7 @@ func TestALaunchWhoseRolesNameDifferentDefaultsFails(t *testing.T) {
 	}
 }
 
-// The record of what a mint found GitHub refuses is read for the Apps a pod runs and no others
-// (appauth.GitHubDirs over the pod's kind's roles, podAppRoles). The project controller's pod
-// runs the review App alone: an owner that App reaches is one its pod must hold a directory
-// for, however the implement App's installation answers, and a controller launched before that
-// owner was served holds no token for it until its pod is replaced. An issue pod is the other
-// case: each role projects its own App's bundle, and the drift check names the directories both
-// Apps would hold for its repository, so an owner either App is refused is no owner to replace
-// the pod for. Were the record read for every App at once, the implement App's refusal would hide
-// the controller's drift for as long as it stood — and in a project with no live issue pod
-// nothing mints for that App to clear it.
-func TestAnOwnerOnlyTheOtherAppIsRefusedForIsDriftForTheControllersPod(t *testing.T) {
+func TestAnOwnerOnlyOneAppCanMintDriftsItsSlots(t *testing.T) {
 	t.Parallel()
 	var implement, review atomic.Bool
 	implement.Store(true)
@@ -280,9 +264,6 @@ func TestAnOwnerOnlyTheOtherAppIsRefusedForIsDriftForTheControllersPod(t *testin
 		}
 	}
 
-	// GitHub answers the review App for acme, the implement App's installation reaching none of
-	// it still: a controller's bundle built now holds acme's directory, where no issue pod's
-	// projection can.
 	review.Store(false)
 	g.r.refreshGitHubCredentials(g.ctx)
 
@@ -290,14 +271,19 @@ func TestAnOwnerOnlyTheOtherAppIsRefusedForIsDriftForTheControllersPod(t *testin
 	if len(named) != 1 || !strings.Contains(named[0], "acme") {
 		t.Errorf("the controller's pod holds %q, want one reason naming acme: the review App, which is the controller's own, reaches it", named)
 	}
-	if named := ghDriftReasons(t, g, issue, claim.RoleTester); len(named) != 0 {
-		t.Errorf("the issue pod reads %q as drift, want none: the implement App reaches no acme repository, so no pod of both Apps projects acme", named)
+	tester := slotGhReasons(t, g, issue, claim.RoleTester)
+	if len(tester) != 1 || tester[0].Kind != runtime.DriftGhOwner || !strings.Contains(tester[0].Text, "acme") {
+		t.Errorf("the tester slot's drift = %v, want one draining reason for the review App's acme owner", tester)
+	}
+	implementer, err := g.r.IssuePodDrift(g.ctx, testTree, issue.Sandbox.PodUID, []claim.Role{claim.RoleImplementer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if named := ghVolumeReasons(implementer, claim.RoleImplementer); len(named) != 0 {
+		t.Errorf("the implementer slot has drift %v for an owner its App cannot mint", named)
 	}
 }
 
-// asymmetricOwnerRig models a project serving only sjawhar while both Apps are installed on
-// acme too. Only the review App can mint acme. The lowered floor isolates owner drift from the
-// separate floor drift of a pod made at the narrowed-credentials contract.
 func asymmetricOwnerRig(narrowedContract int, planned func(context.Context, string, claim.Role) (appauth.Planned, error)) rigOption {
 	var refuse atomic.Bool
 	refuse.Store(true)
@@ -318,7 +304,6 @@ func asymmetricOwnerRig(narrowedContract int, planned func(context.Context, stri
 	})
 }
 
-// gitHubContract is the number this build gives the contract entry slug.
 func gitHubContract(t *testing.T, slug string) int {
 	t.Helper()
 	for _, entry := range api.NumberedEntries() {
@@ -337,17 +322,9 @@ func narrowedGitHubContract(t *testing.T) int {
 
 func slotGhReasons(t *testing.T, g *rig, loc runtime.Locator, slot claim.Role) runtime.DriftReasons {
 	t.Helper()
-	name := roleVolume(claim.SlotVolumeGH, slot)
-	return slices.DeleteFunc(driftReasonsOf(t, g, g.r, loc), func(reason runtime.DriftReason) bool {
-		return !strings.Contains(reason.Text, name)
-	})
+	return ghVolumeReasons(driftReasonsOf(t, g, g.r, loc), slot)
 }
 
-// A narrowed-contract pod omitted acme because no project repository was there. The review
-// App's current bundle can mint it, even though the implement App's cannot. Only the tester's
-// missing projection should open a safe update round; an already complete projection stays put,
-// and a pod made at the installation-wide entry that lacks acme keeps the ordinary owner rule,
-// which opens no round.
 func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -385,7 +362,6 @@ func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 				t.Fatalf("the implementer's projection = %+v, want sjawhar alone", held)
 			}
 
-			// Wait for the pod informer before the refresh reads the fixed projection.
 			driftReasonsOf(t, g, g.r, loc)
 			g.r.refreshGitHubCredentials(g.ctx)
 			tester := g.secret(roleSecretName(podName, claim.RoleTester))
@@ -399,9 +375,7 @@ func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 			if err != nil {
 				t.Fatalf("IssuePodDrift of the implementer: %v", err)
 			}
-			if named := slices.DeleteFunc(implementer, func(reason runtime.DriftReason) bool {
-				return !strings.Contains(reason.Text, roleVolume(claim.SlotVolumeGH, claim.RoleImplementer))
-			}); len(named) != 0 {
+			if named := ghVolumeReasons(implementer, claim.RoleImplementer); len(named) != 0 {
 				t.Errorf("the implementer's gh drift = %+v, want none for an owner its App cannot mint", named)
 			}
 
@@ -432,8 +406,6 @@ func TestANarrowedPodMissingItsReviewAppsOwnerOpensAnUpdateRound(t *testing.T) {
 	}
 }
 
-// The physical implementer-2 slot can run a different role. Its stored claim or newer launch
-// record, and the exact issue's plan for a planned role, choose the App whose owners it needs.
 func TestANarrowedNumberedSlotUsesItsCurrentRolesAppForOwnerDrift(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -504,8 +476,6 @@ func TestANarrowedNumberedSlotUsesItsCurrentRolesAppForOwnerDrift(t *testing.T) 
 	}
 }
 
-// A failed plan read cannot prove that the old projection is complete. The drift read must
-// return the failure instead of reporting no drift for a slot whose current role is plan-defined.
 func TestOwnerDriftReportsFailureToReadTheCurrentSlotsPlanRole(t *testing.T) {
 	t.Parallel()
 	var fail atomic.Bool
