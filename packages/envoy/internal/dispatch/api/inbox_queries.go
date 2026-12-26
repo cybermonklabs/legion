@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -233,9 +234,15 @@ func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Ac
 	}
 	if sides.Len() != 0 {
 		err := s.sendStage(ctx, tx, &sides).Close()
-		if roster != nil && applySides == nil {
+		switch {
+		case err == nil:
+		case len(replies) == 0 && roster != nil:
 			roster.err = err
-		} else if err != nil && (roster == nil || roster.err == nil || !errors.Is(err, roster.err)) {
+		case len(replies) == 0 && tx == nil:
+			if ctx.Err() == nil {
+				slog.Warn("dispatch: the reply stage of asks without replies failed", "error", err)
+			}
+		case roster == nil || roster.err == nil || !errors.Is(err, roster.err):
 			return err
 		}
 	}
