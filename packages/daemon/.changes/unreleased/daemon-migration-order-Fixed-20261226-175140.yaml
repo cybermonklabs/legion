@@ -1,0 +1,3 @@
+kind: Fixed
+body: CI rejects a new daemon migration whose stamp is at or below the newest stamp in the change base and names the file to rename.
+time: 2026-12-26T17:51:40Z
