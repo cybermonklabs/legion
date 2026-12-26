@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Controller scoring includes recorded result-carry reasons and Going request words while classifying routing metadata separately. Ambiguous or inspection-limited request bodies remain incomplete evidence, including in old captures, and a browser judgment cannot certify text removed from its evidence. Existing strict readers accept the optional completeness and browser-evidence fields after upgrading.
+  Controller scoring includes recorded result-carry reasons and Going request words while classifying routing metadata separately. Ambiguous or inspection-limited request bodies remain incomplete evidence, including in old captures, and a browser judgment cannot certify text removed from its evidence.
   Controller judge input redacts string values before JSON serialization, including quoted tab-separated bearers. Raw and legacy JSON member inspection, body lookup and classification use Go 1.27.3 Unicode 17 identity, replacing lone surrogates while preserving valid pairs and accepted singleton prose aliases. Inspection budgets, exact query and multipart names, raw forwarding and browser-evidence binding are unchanged.
 time: 2026-12-26T18:51:00Z
 custom:

@@ -4427,6 +4427,7 @@ test("controller-p0 T40: declared write query metadata supplies no judge text", 
   expect(input).toContain("The checked behavior is unchanged.");
   expect(input).toContain("Summarize the current plan.");
   expect(input).not.toContain(unknownText);
+  expect(input).not.toContain(encodeURIComponent(unknownText));
 });
 
 test.each(["v1", "v2"] as const)(

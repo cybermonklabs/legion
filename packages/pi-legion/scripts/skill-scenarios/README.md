@@ -134,9 +134,7 @@ Refused writes and carry previews still supply no judged text.
 The scorer redacts credential literals in every string value before serializing judge input, including nested Dispatch prose and quoted bearers separated by a literal tab.
 It preserves JSON member names and text eligibility, and binds browser judgments to the redacted projection.
 
-Update strict-schema readers before enabling the proxy's new marker value, or deploy them together.
-A reader that predates `bodyIncomplete` rejects either marker; a reader that accepts only `"ambiguous-members"` rejects `"member-inspection-limit"`.
-The updated schema accepts both values and older records without the marker.
+The schema accepts both markers and older records without one.
 
 Controller browser judgments can include the top-level `browserEvidence` member.
 It is a lowercase SHA-256 digest of the redacted browser-only judge input: the run and fixture context, the first priority write and own refusal, and only the surviving `onXAfterRefusal: true` records in log order.
@@ -154,8 +152,7 @@ The scorer never rewrites `judgment.json` to add a binding.
 After scoring, give a fresh judge the regenerated `judge-input.md` and `rubrics/controller-p0.md` in a clean directory, replace the run's `judgment.json` with its output and rescore.
 A matching fresh verdict remains usable on repeated rescoring of the same evidence.
 
-Update controller judgment readers before using the new rubric or emitting bound judgments.
-Older strict readers reject `browserEvidence`; the controller reader accepts old files without it.
+The controller reader accepts a `judgment.json` without `browserEvidence`.
 Other scenarios retain their existing `Judgment` schema and judge instructions.
 
 ## Rebuild a recorded case
