@@ -1,0 +1,5 @@
+kind: Fixed
+body: The agent-session Lean archive builds in a sandbox using the LLVM libraries bundled with its pinned archiver.
+time: 2026-12-26T13:39:37Z
+custom:
+  Issue: INFRA-6469
