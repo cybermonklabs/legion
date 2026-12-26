@@ -314,6 +314,7 @@ CONTAINER_PARTS = {
 # keep
 _PART_BUDGETS = {
     "telemetry_containers_50_test": ("medium", 150),
+    "telemetry_containers_8_test": ("small", 60),
     "telemetry_containers_blocked_by_edges_test": ("small", 60),
     "telemetry_containers_blocker_waits_test": ("small", 60),
     "telemetry_containers_check_attempts_timeline_test": ("small", 60),
