@@ -5,10 +5,6 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
-import {
-  type ReferencedBySurface,
-  referencedByPagesQuery,
-} from "../features/refs/referenced-by-pages";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
@@ -398,9 +394,7 @@ function heldPagesChosen(data: unknown, node: NodeTest, edge: EdgeTest | undefin
 
 const countOfNoHeldPage: RefreshCheck = (_data, query, client) => {
   const [, reference, surface] = query.queryKey;
-  const pages = client?.getQueryData(
-    referencedByPagesQuery(reference as string, surface as ReferencedBySurface).queryKey
-  );
+  const pages = client?.getQueryData(["referenced-by", reference, surface]);
   return rowsOf(field(pages, "pages")).length === 0;
 };
 
