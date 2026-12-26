@@ -25,20 +25,20 @@ func TestARelaunchRecordsItsEndedWorkOnTheClaimRow(t *testing.T) {
 			Death: runtime.DeathMemoryLimit, Generation: 3, Turn: true, TaskTurn: true, Background: true,
 			Kinds: []string{"subagent", "async-job"}, Reported: true,
 		}
-		if err := store.PutClaim(ctx, want); err != nil {
+		if _, err := store.PutClaim(ctx, want); err != nil {
 			t.Fatalf("put the claim with its record: %v", err)
 		}
 		sameClaim(t, onlyClaim(t, store), want)
 
 		want.EndedWork.Background, want.EndedWork.Kinds, want.EndedWork.Reported = false, nil, false
 		want.EndedWork.Told = true
-		if err := store.PutClaim(ctx, want); err != nil {
+		if _, err := store.PutClaim(ctx, want); err != nil {
 			t.Fatalf("put the claim with its told record: %v", err)
 		}
 		sameClaim(t, onlyClaim(t, store), want)
 
 		want.EndedWork = supervise.EndedWork{}
-		if err := store.PutClaim(ctx, want); err != nil {
+		if _, err := store.PutClaim(ctx, want); err != nil {
 			t.Fatalf("put the claim with no record: %v", err)
 		}
 		sameClaim(t, onlyClaim(t, store), want)
@@ -79,7 +79,7 @@ func TestARelaunchRecordsItsEndedWorkOnTheClaimRow(t *testing.T) {
 			store := migratedStore(t)
 			want := tmuxClaim("legion-LEGION-209-implementer")
 			want.EndedWork = row.ended
-			if err := store.PutClaim(ctx, want); err != nil {
+			if _, err := store.PutClaim(ctx, want); err != nil {
 				t.Fatalf("put the claim with its record: %v", err)
 			}
 			got := onlyClaim(t, store)
@@ -99,7 +99,7 @@ func TestARelaunchRecordsItsEndedWorkOnTheClaimRow(t *testing.T) {
 		ctx := context.Background()
 		store := migratedStore(t)
 		c := tmuxClaim("legion-LEGION-210-implementer")
-		if err := store.PutClaim(ctx, c); err != nil {
+		if _, err := store.PutClaim(ctx, c); err != nil {
 			t.Fatalf("put claim: %v", err)
 		}
 		if report, held, err := store.ClaimActivity(ctx, c.Token, c.Generation); err != nil || held {
@@ -123,7 +123,7 @@ func TestARelaunchRecordsItsEndedWorkOnTheClaimRow(t *testing.T) {
 
 		c.Generation++
 		c.State = supervise.StateLaunching
-		if err := store.PutClaim(ctx, c); err != nil {
+		if _, err := store.PutClaim(ctx, c); err != nil {
 			t.Fatalf("record the launch: %v", err)
 		}
 		for _, generation := range []uint64{c.Generation - 1, c.Generation} {
