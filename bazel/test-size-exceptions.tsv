@@ -316,7 +316,6 @@
 //packages/dispatch:bun_test_web_main_features_threads	medium	moderate	-	//packages/dispatch:bun_test_web_main_agent
 //packages/dispatch:bun_test_web_main_features_verification	medium	moderate	-	//packages/dispatch:bun_test_web_main_documents
 //packages/dispatch:bun_test_web_main_features_writes	medium	moderate	-	//packages/dispatch:bun_test_web_main_other
-//packages/dispatch:bun_test_web_main_fonts_inter	medium	moderate	-	//packages/dispatch:bun_test_web_main_shell
 //packages/dispatch:bun_test_web_main_hooks	medium	moderate	-	//packages/dispatch:bun_test_web_main_shell
 //packages/dispatch:bun_test_web_main_lib	medium	moderate	-	//packages/dispatch:bun_test_web_main_shell
 //packages/dispatch:bun_test_web_main_root	medium	moderate	-	//packages/dispatch:bun_test_web_main_other

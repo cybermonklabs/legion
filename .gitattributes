@@ -120,6 +120,7 @@ docs/solutions/**                quality-class=history
 docs/superpowers/**              quality-class=history
 docs/research/**                 quality-class=research
 packages/dispatch/e2e/fonts/**   quality-class=vendored
+packages/design/src/fonts/inter/LICENSE.txt quality-class=vendored
 packages/envoy/infra/frontdoor-tailscale/servetest/** quality-class=image-go-module
 **/testdata/**                   quality-class=test-data
 **/fixtures/**                   quality-class=test-data

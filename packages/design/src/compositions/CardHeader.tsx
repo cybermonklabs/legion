@@ -688,13 +688,18 @@ export function CardHeader({
   return (
     <>
       {}
+      {}
       <header className="@container/cardhead">
         <div
           className={`grid min-h-9 items-start gap-x-2 rounded-t-lg px-3 py-2 md:min-h-11 md:px-4 ${
             showIssue
               ? "grid-cols-[minmax(0,1fr)_minmax(0,max-content)_auto] @max-[44rem]/cardhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/cardhead:gap-y-1 @max-[44rem]/cardhead:pointer-coarse:pt-1 @max-[44rem]/cardhead:pointer-coarse:pb-0"
               : "grid-cols-[minmax(0,1fr)_auto]"
-          } ${reading ? "max-md:py-0" : ""}`}
+          } ${reading ? "max-md:py-0" : ""} ${
+            reading && kind !== undefined
+              ? "@max-[26rem]/cardhead:max-md:any-pointer-coarse:gap-x-1"
+              : ""
+          }`}
           data-card-head-line=""
           ref={frame}
         >

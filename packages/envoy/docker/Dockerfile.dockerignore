@@ -23,6 +23,10 @@ skills/AGENTS.md
 
 **/testdata/**
 
+packages/design/src/**/*.test.ts
+packages/design/src/**/*.test.tsx
+packages/design/src/fonts/inter/subset*
+
 packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/

@@ -10,9 +10,9 @@ import {
 import * as ts from "typescript";
 
 import { stripComments } from "../__tests__/strip-comments";
+import { readAppStyles } from "./read-app-styles";
 
 const WEB_SRC_ROOT = join(import.meta.dir, "..");
-const STYLES_CSS_PATH = join(WEB_SRC_ROOT, "styles.css");
 
 const THEME_FILES: ReadonlySet<string> = new Set(["theme/classes.ts", "theme/shell-classes.ts"]);
 const LITERAL_EXEMPT_FILES: ReadonlySet<string> = new Set([
@@ -357,7 +357,7 @@ describe("the web app's source holds no dark: variant and no literal colour", ()
   });
 
   test("no literal colour in styles.css outside @theme and dark :root token declarations", () => {
-    const hits = cssColourHits(readFileSync(STYLES_CSS_PATH, "utf8"));
+    const hits = cssColourHits(readAppStyles());
     const selectors = [...groupBy(hits, ({ selector }) => selector)].map(
       ([selector, inRule]) => `\n  ${selector}: ${inRule.length}`
     );

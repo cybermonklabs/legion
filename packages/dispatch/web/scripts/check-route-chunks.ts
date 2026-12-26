@@ -11,7 +11,7 @@ console.log(
 );
 
 let status = 0;
-for (const script of ["today-chunks", "bundle-budget"]) {
+for (const script of ["check-built-colours", "today-chunks", "bundle-budget"]) {
   const { exitCode } = Bun.spawnSync([process.execPath, `web/scripts/${script}.ts`, dist], {
     stdout: "inherit",
     stderr: "inherit",

@@ -1430,10 +1430,26 @@ async function checkAsk(
         record.steps,
         "the left-only gate",
         DEADLINES.levels,
-        async () => ({
-          gated: await readWithLeftOnlyGate(page, editor),
-          restored: await readLevels(editor),
-        })
+        async () => {
+          const holder =
+            ask.questionLevel === 34
+              ? await page.addStyleTag({
+                  content:
+                    ".dispatch-doc .editor li:has(.proof-typed-block-ask)" +
+                    ":not(:has(li .proof-typed-block-ask)) { max-inline-size: calc(20ch + 0.75rem); }",
+                })
+              : undefined;
+          try {
+            return {
+              gated: await readWithLeftOnlyGate(page, editor),
+              restored: await readLevels(editor),
+            };
+          } finally {
+            await holder?.evaluate((node) => {
+              node.parentNode?.removeChild(node);
+            });
+          }
+        }
       );
       if (control.ok) {
         const gated = readingOf(control.value.gated);

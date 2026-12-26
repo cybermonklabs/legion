@@ -326,6 +326,7 @@ bun_script_test(
 _ROUTE_BUDGET_DATA = [
     "web/route-budgets.json",
     "web/scripts/bundle-budget.ts",
+    "web/scripts/check-built-colours.ts",
     "web/scripts/check-route-chunks.ts",
     "web/scripts/today-chunks.ts",
 ]
@@ -390,6 +391,8 @@ bun_script_test(
     data = _ROUTE_BUDGET_DATA + [
         "web/scripts/route-chunks.ts",
         "web/src/route-data.ts",
+        "web/src/theme/fixtures/colours-main.json",
+        "//packages/design:srcs",
         ":route_budget_web_dist",
     ],
     env = {"BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :route_budget_web_dist)"},

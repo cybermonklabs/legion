@@ -35,6 +35,7 @@ import {
 const MISSING_BUILD =
   " Build the consumer's instrument builds first: `bun scripts/instrument-builds.ts dist` in packages/design.";
 const cleanDist = join(BUILDS, "clean");
+const staticThemeDist = join(BUILDS, "static-theme");
 
 let scratch: string;
 let cleanCss: string;
@@ -78,23 +79,24 @@ test("built-style checking: refuses a source class without a rule and a missing 
   const sourcePath = join(consumer.root, "pages/theme.tsx");
   const source = readFileSync(sourcePath, "utf8");
   expect(source).toContain('"bg-bg"');
-  expect(missingBuiltClasses(cleanCss, ["bg-bg"])).toEqual([]);
+  const built = readBuiltStyles(staticThemeDist, MISSING_BUILD).css;
+  expect(missingBuiltClasses(built, ["bg-bg"])).toEqual([]);
   const theme = sourceTokenNames(readFileSync(consumer.theme, "utf8"));
-  expect(missingBuiltColorTokens(cleanCss, theme)).toEqual([]);
+  expect(missingBuiltColorTokens(built, theme)).toEqual([]);
 
   const missing = "instrument-proof-unbuilt";
   appendFileSync(sourcePath, `\nexport const Probe = () => <aside className="${missing}" />;\n`);
   const use = readFileSync(sourcePath, "utf8").match(/<aside className="([^"]+)" \/>/)?.[1];
   expect(use).toBe(missing);
   if (use === undefined) throw new Error("the consumer source did not contain the planted class");
-  expect(missingBuiltClasses(cleanCss, [use])).toEqual([missing]);
+  expect(missingBuiltClasses(built, [use])).toEqual([missing]);
   writeFileSync(sourcePath, source);
 
-  for (const file of ["index.html", ...readBuiltStyles(cleanDist).hrefs]) {
+  for (const file of ["index.html", ...readBuiltStyles(staticThemeDist).hrefs]) {
     mkdirSync(dirname(join(consumer.out, file)), { recursive: true });
-    writeFileSync(join(consumer.out, file), readFileSync(join(cleanDist, file)));
+    writeFileSync(join(consumer.out, file), readFileSync(join(staticThemeDist, file)));
   }
-  const declaration = /--color-bg:\s*var\(--color-slate-50\)\s*;/;
+  const declaration = /--color-bg:\s*var\(--color-canvas\)\s*;/;
   const linked = readBuiltStyles(consumer.out)
     .hrefs.map((href) => join(consumer.out, href))
     .find((path) => declaration.test(readFileSync(path, "utf8")));
@@ -130,12 +132,13 @@ test("token propagation: a rebuilt light text role loses contrast while the dark
       tokenRgb(tokens, scheme, "--color-text"),
       tokenRgb(tokens, scheme, "--color-bg")
     );
-  expect(clean.light.get("--color-text")).toBe("var(--color-slate-900)");
+  expect(clean.light.get("--color-text")).toBe("var(--color-ink-primary)");
   expect(pairRatio(clean, "light")).toBeGreaterThanOrEqual(4.5);
   expect(pairRatio(clean, "dark")).toBeGreaterThanOrEqual(4.5);
 
   const rebuilt = builtColorValues(readBuiltStyles(join(BUILDS, "contrast"), MISSING_BUILD).css);
-  expect(rebuilt.light.get("--color-text")).toBe("var(--color-slate-50)");
+  expect(rebuilt.light.get("--color-text")).toBe("var(--color-ink-primary)");
+  expect(rebuilt.light.get("--color-ink-primary")).toBe("var(--color-slate-50)");
   expect(pairRatio(rebuilt, "light")).toBe(1);
   expect(pairRatio(rebuilt, "dark")).toBe(pairRatio(clean, "dark"));
 });

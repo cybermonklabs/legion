@@ -1,0 +1,5 @@
+kind: Changed
+body: Dispatch uses its bundled Inter typeface on every page and draws its existing light and dark colors from one theme.
+time: 2026-12-23T07:06:15Z
+custom:
+  Issue: INFRA-8370
