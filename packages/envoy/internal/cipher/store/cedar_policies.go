@@ -18,7 +18,7 @@ func ReadPolicyRows(ctx context.Context, q PolicyQueryer, revision int64) (polic
 			where added_revision <= $1 and (removed_revision is null or removed_revision > $1)
 		) c),
 		(select json_agg(p order by p.name collate "C") from (
-			select name,credential,github,allow,proxy_kind from cedar_profiles
+			select name,credential,github,allow,proxy_kind,tier,binding_app_id from cedar_profiles
 			where added_revision <= $1 and (removed_revision is null or removed_revision > $1)
 		) p),
 		(select json_agg(p order by p.id collate "C") from (
@@ -56,8 +56,8 @@ func writePolicyItems(ctx context.Context, tx pgx.Tx, id uuid.UUID, revision int
 		if err := closePolicyItem(ctx, tx, "profile", row.Name, revision, false); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into cedar_profiles(name,added_revision,credential,github,allow,proxy_kind,change_id)
-			values ($1,$2,$3,coalesce($4::jsonb,'null'),$5,$6,$7)`, row.Name, revision, row.Credential, row.GitHub, row.Allow, row.ProxyKind, id); err != nil {
+		if _, err := tx.Exec(ctx, `insert into cedar_profiles(name,added_revision,credential,github,allow,proxy_kind,tier,binding_app_id,change_id)
+			values ($1,$2,$3,coalesce($4::jsonb,'null'),$5,$6,$7,$8,$9)`, row.Name, revision, row.Credential, row.GitHub, row.Allow, row.ProxyKind, row.Tier, row.BindingAppID, id); err != nil {
 			return err
 		}
 		if err := audit("profile", row.Name, "put"); err != nil {

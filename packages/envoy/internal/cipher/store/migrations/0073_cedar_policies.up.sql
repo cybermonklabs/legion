@@ -44,6 +44,8 @@ create table cedar_profiles (
   github jsonb not null,
   allow jsonb,
   proxy_kind text not null default '',
+  tier text not null default '' check (tier in ('', 'agent', 'human')),
+  binding_app_id text not null default '',
   change_id uuid not null references policy_changes(id),
   primary key (name, added_revision),
   check (removed_revision is null or removed_revision > added_revision)
