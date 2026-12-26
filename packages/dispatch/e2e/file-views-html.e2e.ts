@@ -293,12 +293,14 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
           .requests()
           .filter((request) => request.method === "GET" && request.path === versionAddress).length;
 
+      const originalNonce = randomUUID();
       const attachmentNonce = randomUUID();
       const inlineNonce = randomUUID();
-      expect(new Set([primaryNonce, attachmentNonce, inlineNonce]).size).toBe(3);
+      expect(new Set([primaryNonce, originalNonce, attachmentNonce, inlineNonce]).size).toBe(4);
+      expect(signalCount(originalNonce)).toBe(0);
       expect(signalCount(attachmentNonce)).toBe(0);
       expect(signalCount(inlineNonce)).toBe(0);
-      const appendControl = (title: string, nonce: string) =>
+      const appendControl = (title: string, nonce: string, address = controlAddress) =>
         page.evaluate(
           ({ title: frameTitle, src }) => {
             const control = document.createElement("iframe");
@@ -308,8 +310,48 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
             control.src = src;
             document.body.append(control);
           },
-          { title, src: `${controlAddress}#nonce=${encodeURIComponent(nonce)}` }
+          { title, src: `${address}#nonce=${encodeURIComponent(nonce)}` }
         );
+
+      // This iframe makes a real browser request to Dispatch's own version address.
+      const originalURL = new URL(versionAddress, baseUrl).href;
+      const actualRequest = page.waitForRequest((request) => request.url() === originalURL);
+      const actualResponse = page
+        .waitForResponse((response) => response.url() === originalURL, { timeout: 5_000 })
+        .catch(() => undefined);
+      await appendControl("actual version attachment", originalNonce, versionAddress);
+      const request = await actualRequest;
+      expect(request.resourceType()).toBe("document");
+      const originalAnswer = await actualResponse;
+      if (originalAnswer === undefined) {
+        testInfo.annotations.push({ type: "actual-version-response", description: "not observed" });
+      } else {
+        expect(originalAnswer.status()).toBe(200);
+        expect(originalAnswer.headers()["content-disposition"]).toMatch(/^attachment;/);
+      }
+      await sleep(5_000);
+      expect(signalCount(originalNonce)).toBe(0);
+      const originalHandle = await page
+        .locator('iframe[title="actual version attachment"]')
+        .elementHandle();
+      if (originalHandle === null) throw new Error("the actual version frame is missing");
+      const originalFrame = await Promise.race([
+        originalHandle.contentFrame(),
+        sleep(2_000).then(() => undefined),
+      ]);
+      let originalObservation = "frame is not observable";
+      if (originalFrame !== undefined && originalFrame !== null) {
+        const count = await Promise.race([
+          originalFrame.locator("#ready").count(),
+          sleep(2_000).then(() => undefined),
+        ]);
+        if (count === undefined) originalObservation = "frame contents were not readable";
+        else {
+          expect(count).toBe(0);
+          originalObservation = "directly read zero ready elements";
+        }
+      }
+      testInfo.annotations.push({ type: "actual-version-dom", description: originalObservation });
 
       const beforeAttachment = versionRequestCount();
       await appendControl("attachment control", attachmentNonce);
@@ -332,7 +374,7 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
         controlHandle.contentFrame(),
         sleep(2_000).then(() => undefined),
       ]);
-      let domObservation = "no associated frame";
+      let domObservation = "frame is not observable";
       if (attachmentFrame === undefined) {
         domObservation = "frame inspection timed out";
       } else if (attachmentFrame !== null) {
@@ -398,12 +440,21 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
         page.frameLocator('iframe[title="inline control"]').locator("#ready")
       ).toHaveText("Dashboard ready");
       await sleep(2_000);
+      expect(signalCount(originalNonce)).toBe(0);
       expect(signalCount(attachmentNonce)).toBe(0);
       expect(signalCount(primaryNonce)).toBe(1);
       expect(signalCount(inlineNonce)).toBe(1);
+      const observedNonces = recorder
+        .requests()
+        .filter((entry) => new URL(entry.path, recorder.origin).pathname === "/frame-ready")
+        .map((entry) => new URL(entry.path, recorder.origin).searchParams.get("nonce"));
+      expect(observedNonces.sort()).toEqual([primaryNonce, inlineNonce].sort());
       expect(downloads).toEqual(["dashboard.html", "rows.csv"]);
       await page
         .locator('iframe[title="attachment control"]')
+        .evaluate((element) => element.remove());
+      await page
+        .locator('iframe[title="actual version attachment"]')
         .evaluate((element) => element.remove());
     });
   } finally {
@@ -431,16 +482,14 @@ test("a sandboxed page cannot see the parent's synthetic canaries @firefox @webk
     name: "sandbox-canary.html",
   });
   await withAlice(browser, async (page) => {
-    await page
-      .context()
-      .addCookies([
-        {
-          name: canaries.cookieName,
-          value: canaries.cookieValue,
-          url: baseUrl,
-          sameSite: "Strict",
-        },
-      ]);
+    await page.context().addCookies([
+      {
+        name: canaries.cookieName,
+        value: canaries.cookieValue,
+        url: baseUrl,
+        sameSite: "Strict",
+      },
+    ]);
     await page.addInitScript((values) => {
       if (window.self !== window.top) return;
       localStorage.setItem(values.storageKey, values.storageValue);
