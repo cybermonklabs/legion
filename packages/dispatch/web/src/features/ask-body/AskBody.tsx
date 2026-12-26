@@ -617,6 +617,15 @@ export function AskBody({
           </legend>
           {(displayedAsk.options ?? []).map((option) => (
             <AskChoiceRow
+              approvalAction={
+                isApproval
+                  ? option.label === "Approve"
+                    ? "approve"
+                    : option.label === "Request changes"
+                      ? "request-changes"
+                      : undefined
+                  : undefined
+              }
               checked={selected.includes(option.label)}
               held={refusing}
               hotkey

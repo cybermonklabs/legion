@@ -10,6 +10,7 @@ import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/Def
 import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import { type AskHandOnWrite, useCardAskHandOn } from "../inbox/useAskHandOn";
+import { useActionKeys } from "../shell/keymap";
 import { stepAsideFromSelection } from "../threads/SelectedWordsBar";
 import { ASK_FORM_WORDS, ASK_HAND_ON_WORDS, ASK_MENU_WORDS } from "./ask-body-words";
 import type { AskPalette, TextMarks } from "./ask-text";
@@ -69,6 +70,7 @@ export function useAskCardMenu({
     sendClarification,
   } = form;
   const actionsRef = useRef<HTMLDivElement>(null);
+  const askBackKeys = useActionKeys("inbox.ask-back");
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuSelection, setMenuSelection] = useState<SelectedWords | null>(null);
   const [handOnOpen, setHandOnOpen] = useState(false);
@@ -158,6 +160,7 @@ export function useAskCardMenu({
           define,
           handOn: isOpen && !handOnHeld ? () => setHandOnOpen(true) : undefined,
           hasSelection: () => wordsInCard() !== null,
+          isApproval,
           rewrite:
             isApproval || !isOpen ? undefined : () => rewriting.start(document.activeElement),
           rewriteWithInstructions:
@@ -195,7 +198,6 @@ export function useAskCardMenu({
             ? []
             : [
                 {
-                  hotkey: "b",
                   id: "ask-back",
                   label: ASK_MENU_WORDS.ask_back,
                   refused: refusing
@@ -204,6 +206,7 @@ export function useAskCardMenu({
                       ? ASK_MENU_WORDS.ask_back_uploading
                       : (clarificationRefusal ?? undefined),
                   run: () => askBackNow(),
+                  shortcuts: askBackKeys,
                 },
               ]),
           {

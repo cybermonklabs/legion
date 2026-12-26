@@ -79,6 +79,7 @@ function OptionText({
 }
 
 export function AskChoiceRow({
+  approvalAction,
   checked,
   className = "",
   held = false,
@@ -91,6 +92,7 @@ export function AskChoiceRow({
   renderText,
   source,
 }: {
+  approvalAction?: "approve" | "request-changes";
   checked: boolean;
   className?: string;
   held?: boolean;
@@ -110,6 +112,7 @@ export function AskChoiceRow({
         {...heldChoice(held, onChange)}
         className="mt-0.5 size-4 shrink-0"
         checked={checked}
+        data-ask-approval={approvalAction}
         data-ask-option={hotkey ? "" : undefined}
         name={name}
         type={multiple ? "checkbox" : "radio"}

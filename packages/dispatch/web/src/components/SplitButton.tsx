@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useId, useRef } from "react";
+import { ariaKeyshortcuts, keyTokens, useKeymap, useKeymapScope } from "../features/shell/keymap";
 import {
   menuItemActiveBg,
   menuItemRefusedText,
@@ -48,9 +49,10 @@ const ON_PAGE = {
 export interface SplitButtonItem {
   id: string;
   label: string;
-  hotkey: string;
+  hotkey?: string;
   refused?: string;
   run: () => void;
+  shortcuts?: readonly string[];
 }
 
 function shownKey(hotkey: string): { drawn: string; named: string } {
@@ -93,6 +95,7 @@ export function SplitButton({
   const ownActionReasonId = useId();
   const groupRef = useRef<HTMLDivElement>(null);
   const chevronRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const shown = groups.filter((group) => group.length > 0);
   const close = () => onMenuOpenChange(false);
   const run = (item: SplitButtonItem) => {
@@ -101,6 +104,26 @@ export function SplitButton({
     close();
     item.run();
   };
+  useKeymapScope(menuOpen ? "dialog" : null);
+  useKeymap(
+    "dialog",
+    menuOpen
+      ? shown
+          .flat()
+          .filter((item) => item.shortcuts?.length)
+          .map((item) => ({
+            effect: "moves nothing" as const,
+            inEditable: true,
+            id: `split-menu-${item.id}`,
+            keys: item.shortcuts ?? [],
+            label: item.label,
+            palette: false,
+            run: () => run(item),
+            suppressRepeat: true,
+            when: () => menuRef.current?.contains(document.activeElement) === true,
+          }))
+      : []
+  );
   useEffect(() => {
     if (!menuOpen) return;
     menuItems()
@@ -236,6 +259,7 @@ export function SplitButton({
                 run(item);
               }
             }}
+            ref={menuRef}
           >
             {shown.map((group, index) => (
               <div key={group[0]?.id ?? index}>
@@ -247,12 +271,17 @@ export function SplitButton({
                 )}
                 {group.map((item) => {
                   const described = !tooltips && item.refused !== undefined;
-                  const key = shownKey(item.hotkey);
+                  const key = item.shortcuts
+                    ? {
+                        drawn: item.shortcuts.map((shortcut) => keyTokens(shortcut).join(" ")).join(" / "),
+                        named: ariaKeyshortcuts(item.shortcuts),
+                      }
+                    : shownKey(item.hotkey ?? "");
                   return (
                     <button
                       aria-describedby={described ? `${reasonId}-${item.id}` : undefined}
                       aria-disabled={item.refused !== undefined}
-                      aria-keyshortcuts={key.named}
+                      aria-keyshortcuts={key.named || undefined}
                       aria-label={item.label}
                       className={`group flex min-h-11 w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
                       data-ask-menu-item={item.id}
@@ -263,11 +292,13 @@ export function SplitButton({
                       type="button"
                     >
                       <span {...wordsMark}>{item.label}</span>
-                      <kbd
-                        className={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
-                      >
-                        {key.drawn}
-                      </kbd>
+                      {key.drawn ? (
+                        <kbd
+                          className={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
+                        >
+                          {key.drawn}
+                        </kbd>
+                      ) : null}
                       {described ? (
                         <span className="sr-only" id={`${reasonId}-${item.id}`} {...wordsMark}>
                           {item.refused}

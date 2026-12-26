@@ -396,16 +396,18 @@ test("on a phone f opens the search and h opens More at the question's Snooze @p
     await inboxRow(page, seed.shortId).focus();
     await page.keyboard.press("h");
     await expect(view).toHaveAttribute("data-inbox-reading-row", seed.shortId);
-    await expect(snooze).toBeFocused();
-    await expect(snooze).toBeVisible();
+    await expect(snooze).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByRole("option", { name: "Tomorrow", exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(snooze).toHaveAttribute("aria-expanded", "false");
 
     await backToList(page);
     await selectRow(page, seed.longId);
     await expect(paneScroller(page)).toBeFocused();
     await expect(view.locator("[data-inbox-more-menu]")).toBeHidden();
     await page.keyboard.press("h");
-    await expect(snooze).toBeFocused();
-    await expect(snooze).toBeVisible();
+    await expect(snooze).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByRole("option", { name: "Tomorrow", exact: true })).toBeVisible();
   } finally {
     await alice.close();
   }

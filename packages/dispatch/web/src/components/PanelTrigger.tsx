@@ -1,4 +1,4 @@
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, type RefObject, useRef } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/shell-classes";
@@ -33,6 +33,7 @@ export interface PanelTriggerProps {
   readonly panelClassName?: string;
   readonly panelLabel?: string;
   readonly pressClosesToTrigger?: boolean;
+  readonly returnFocusRef?: RefObject<HTMLElement | null>;
   readonly role?: "menuitem";
   readonly size?: ControlSize;
   readonly stacked?: boolean;
@@ -58,6 +59,7 @@ export function PanelTrigger({
   panelClassName,
   panelLabel,
   pressClosesToTrigger = false,
+  returnFocusRef,
   role,
   size = "comfortable",
   stacked = false,
@@ -74,8 +76,9 @@ export function PanelTrigger({
     }
   );
   const close = () => {
+    const destination = returnFocusRef?.current ?? trigger.current;
     onOpenChange(false);
-    trigger.current?.focus();
+    destination?.focus();
   };
   const press = heldPress(ariaDisabled, () => onOpenChange(true));
   const pressWhileOpen = pressClosesToTrigger ? close : () => onOpenChange(false);
@@ -158,6 +161,7 @@ export function PanelTrigger({
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}
           onDismiss={() => onOpenChange(false)}
+          returnFocusRef={returnFocusRef}
           role="dialog"
         >
           {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - where a press can remove a control while the panel stays open, the focus handler records its place and the capture handlers arm its hand-off (`useFocusPlace`, `armOnPress`). A menu whose choice closes it returns focus through close instead. */}

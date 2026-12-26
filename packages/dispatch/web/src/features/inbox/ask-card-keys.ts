@@ -1,9 +1,11 @@
 import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
+import { ASK_BACK_KEYS } from "../shell/keymap-catalogue-inbox";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
 
 export interface AskCardActions {
   rewrite?: () => void;
   rewriteWithInstructions?: () => void;
+  isApproval?: boolean;
   askBack?: () => void;
   decline?: () => void;
   handOn?: () => void;
@@ -34,6 +36,12 @@ function askCardBody(element: Element | null): Element | null {
 export function askCardActions(element: Element | null): AskCardActions | undefined {
   const body = askCardBody(element);
   return body === null ? undefined : cards.get(body);
+}
+
+function focusInAskCard(element: Element | null): boolean {
+  const body = askCardBody(element);
+  const root = body?.closest(ASK_CARD) ?? body;
+  return root?.contains(document.activeElement) === true;
 }
 
 export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
@@ -102,16 +110,12 @@ export function useAskCardKeys(
     },
     {
       effect: "moves nothing",
+      actionId: "inbox.ask-back",
       id: "ask-back",
-      keys: "b",
+      keys: ASK_BACK_KEYS,
       label: "Ask back",
       run: () => actions()?.askBack?.(),
-      when: () => {
-        const body = askCardBody(card());
-        if (body === null || cards.get(body)?.askBack === undefined) return false;
-        const cardRoot = body.closest(ASK_CARD) ?? body;
-        return cardRoot.contains(document.activeElement);
-      },
+      when: () => actions()?.askBack !== undefined && focusInAskCard(card()),
     },
     {
       effect: "moves the reader",
@@ -119,7 +123,10 @@ export function useAskCardKeys(
       keys: "a",
       label: "Hand this question to…",
       run: () => actions()?.handOn?.(),
-      when: () => actions()?.handOn !== undefined,
+      when: () => {
+        const current = actions();
+        return current?.handOn !== undefined && (!current.isApproval || focusInAskCard(card()));
+      },
     },
     {
       effect: "moves the reader",

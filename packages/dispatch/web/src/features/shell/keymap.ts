@@ -326,6 +326,7 @@ export interface Keymap {
   register(scope: KeymapScope, bindings: readonly KeyBinding[]): () => void;
   revision(): number;
   subscribe(listener: () => void): () => void;
+  suppressRepeatsFor(event: KeyboardEvent): void;
 }
 
 interface Resolution {
@@ -623,6 +624,10 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
         notify();
         return;
       }
+      clearPending();
+    },
+    suppressRepeatsFor(event) {
+      consumedKeys.add(event.code || event.key);
       clearPending();
     },
     pending() {

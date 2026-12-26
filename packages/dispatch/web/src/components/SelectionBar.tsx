@@ -50,7 +50,7 @@ const MORE_SELECTION_ACTIONS = "More selection actions";
 
 export interface SelectionOverflow {
   readonly contains: (element: Element) => boolean;
-  readonly focus: (selector: string) => void;
+  readonly press: (selector: string) => void;
 }
 
 interface PhoneOverflowAction {
@@ -740,17 +740,33 @@ function DrawnBar({
   useFloatEdges(ref, phone === undefined);
   const [more, setMore] = useState<"closed" | "notice" | "actions">("closed");
   const overflowContent = useRef<HTMLDivElement>(null);
+  const pendingOverflowPress = useRef<string | null>(null);
+  const overflowButton = useCallback((selector: string) => {
+    const button = overflowContent.current?.querySelector<HTMLElement>(selector);
+    button?.focus();
+    button?.click();
+  }, []);
   useImperativeHandle(
     phone?.overflowRef,
     () => ({
       contains: (element) => overflowContent.current?.contains(element) === true,
-      focus: (selector) => {
-        if (more === "closed") setMore("actions");
-        else overflowContent.current?.querySelector<HTMLElement>(selector)?.focus();
+      press: (selector) => {
+        if (more !== "closed") {
+          overflowButton(selector);
+          return;
+        }
+        pendingOverflowPress.current = selector;
+        setMore("actions");
       },
     }),
-    [more]
+    [more, overflowButton]
   );
+  useLayoutEffect(() => {
+    const selector = pendingOverflowPress.current;
+    if (selector === null || more === "closed") return;
+    pendingOverflowPress.current = null;
+    overflowButton(selector);
+  }, [more, overflowButton]);
   const overflowAction = phone?.overflowAction;
   const overflowActions = phone?.overflowActions;
   const overflowPress = useRef<{ id: string; press: WritePress; trigger: HTMLElement } | null>(

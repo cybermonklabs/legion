@@ -88,17 +88,22 @@ opened while it stands in place of the list. In the Inbox drawer they act on the
 | `Enter` | Answer the selected ask (moves into its answer box, opening the note field of an ask block first); below 1280 px, on a focused row, open it in place of the list |
 | `1` – `9` | Pick option 1–9 of the selected ask; below 1280 px, on a focused row, open it and pick there |
 | `o` | Open the row's issue, document or thread on its own page; below 1280 px a focused thread row's `o` goes to the thread's page too, where a tap on its title opens the row in place |
+| `Shift+O` | Open the item’s link in a new tab |
 | `y` | Copy the selected row's reference; below 1280 px, on a focused ask row, open it and copy from its head |
 | `x` | Tick or untick the selected row, for a snooze or a dismiss of several at once |
 | `Shift+X` | Tick or untick every row from the last row you ticked or unticked without the shift key to the selected row, as a shift-click on its checkbox does |
 | `Shift+J` / `Shift+K` | Next / previous row, with that range carried to it; with no row to run from, they only move |
-| `h` | Snooze the selected ask, or every ticked ask; below 1280 px, on a focused row, open it at its **Snooze** |
+| `b` or `h` | Open Snooze for the focused ask or the selected asks |
+| `p` | Open the item’s Priority menu |
 | `e` | Dismiss the selected thread row; in **Done**, move it back to the Inbox |
-| `a` | In **Done**, press **Agree** on the selected answered ask, or take the mark off |
-| `r` | In **Done**, press **Change answer** on the selected answered ask, which opens its card in the change form |
+| `a` | Approve an approval request. In **Done**, toggle **Agree** on the selected answer. |
+| `Shift+R` | Open **Request changes** for an approval request |
+| `r` | Move the caret into the open thread’s reply box. In **Done**, open **Change answer** on the selected answered ask. |
 | `f` | Move the focus to the **Search asks** box above the list |
+| `Shift+F` | Open the Inbox Filter panel |
+| `Shift+V` | Open the Inbox View menu |
 | `n` | Write a message to one or more agents (the **New message** dialog); in a text field it types the letter |
-| `Escape` | From the search box, to the selected row, or the first row where none is selected; from the right column, back to the row `l` was pressed on, else the row it is showing; then back to the row, then off it; below 1280 px, from an open row - its **Snooze** and **Priority** included - back to the list (from inside its question, first out of the question; in a text field, Escape is the field's); from the bulk snooze menu, back to the list; with no row focused, drop every tick |
+| `Escape` | Close the current menu or popover. Outside a menu, step back from the reading view, search field, or selected row. With no row focused, clear the selection. |
 
 If you step back to the anchor (the range's starting row) with `Shift+J` or `Shift+K`, the range
 shrinks to that row. The anchor returns to the ticked or unticked state it had when you set it.

@@ -314,7 +314,14 @@ export function ControlRow<TData = unknown>({
   const optionsId = useId();
   const optionsRef = useRef<HTMLButtonElement>(null);
   const lineRef = useRef<HTMLDivElement>(null);
-  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [showOptions, setOptionsOpen] = useState(false);
+  const childOpen = inPhone && (trigger?.open === true || display?.open === true);
+  const optionsOpen = showOptions || childOpen;
+  const closeOptions = () => {
+    setOptionsOpen(false);
+    if (trigger?.open) trigger.onOpenChange(false);
+    if (display?.open) display.onOpenChange(false);
+  };
   const triggerNow = (): HTMLElement | null => {
     if (phone === undefined) return rowRef.current === null ? null : triggerOf(rowRef.current);
     const line = lineRef.current;
@@ -590,7 +597,11 @@ export function ControlRow<TData = unknown>({
     end.push(
       <MoreMenu
         actions={inMore}
-        display={displayInMore ? display : undefined}
+        display={
+          displayInMore
+            ? { ...display, open: displayWasInMore.current && display.open }
+            : undefined
+        }
         key="more"
         size={size}
       />
@@ -617,7 +628,10 @@ export function ControlRow<TData = unknown>({
           "aria-controls": optionsOpen ? optionsId : undefined,
           "aria-expanded": optionsOpen,
           "aria-haspopup": "dialog",
-          onClick: () => setOptionsOpen((was) => !was),
+          onClick: () => {
+            if (optionsOpen) closeOptions();
+            else setOptionsOpen(true);
+          },
           ref: optionsRef,
         },
         search,
@@ -665,9 +679,10 @@ export function ControlRow<TData = unknown>({
           align="right"
           anchorRef={optionsRef}
           className={OPTIONS_PANEL_CLASS}
+          focusOnOpen={!childOpen}
           id={optionsId}
           label={phone.label}
-          onDismiss={() => setOptionsOpen(false)}
+          onDismiss={closeOptions}
           role="dialog"
         >
           {children?.("lead")}

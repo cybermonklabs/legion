@@ -1,6 +1,7 @@
 /** @stack real the answer is a write; approval is the server's computation; the withdrawal is the
  *  server's */
 import { MAX_BACKOFF_MS } from "../web/src/features/writes/keyed-write";
+import { openAgents } from "./agents";
 import {
   createAsk,
   createIssue,
@@ -59,6 +60,7 @@ import {
   session,
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
+import { pressOnceTheShellListens } from "./keyboard";
 import { onBody } from "./keyboard-issue";
 import { answerTo, pendingWrites, watchWrites } from "./keyed-writes";
 import {
@@ -184,7 +186,8 @@ test("the reading pane approves a version and marks what changed since the last 
       unchanged.locator(".dispatch-change-added, .dispatch-change-removed-words")
     ).toHaveCount(0);
 
-    await approve.click();
+    await selectedRow(page).focus();
+    await page.keyboard.press("a");
     await expect
       .poll(async () => (await getArtifact(seed.approvalArtifactId, { login: "alice" })).approval)
       .toMatchObject({ state: "approved", version: 4 });
@@ -198,6 +201,62 @@ test("the reading pane approves a version and marks what changed since the last 
     for (const mark of CHANGE_CLASSES) {
       await expect(pane.locator(`.${mark}`)).toHaveCount(0);
     }
+
+    const firstApproval = pane.getByRole("button", { name: "Request changes", exact: true });
+    await expect(firstApproval).toBeEnabled();
+    await selectedRow(page).focus();
+    const reviewPath = `/api/v1/artifacts/${seed.firstApprovalArtifactId}/reviews`;
+    const reviews: unknown[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === reviewPath) {
+        reviews.push(request.postDataJSON());
+      }
+    });
+    const before = (await getArtifact(seed.firstApprovalArtifactId, { login: "alice" })).approval;
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
+    const reason = dialog.getByLabel("Reason");
+    await page.keyboard.press("Shift+R");
+    await expect(reason).toBeFocused();
+    await reason.fill("This unsent reason must not be recorded.");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    expect(reviews).toHaveLength(0);
+    expect((await getArtifact(seed.firstApprovalArtifactId, { login: "alice" })).approval).toEqual(
+      before
+    );
+
+    await selectedRow(page).focus();
+    await page.keyboard.press("Shift+R");
+    await reason.fill("Name the rollback path.");
+    await page.keyboard.press("Control+Enter");
+    await expect(dialog).toHaveCount(0);
+    await expect
+      .poll(async () => (await getArtifact(seed.firstApprovalArtifactId, { login: "alice" })).approval)
+      .toMatchObject({ state: "changes_requested", version: 1 });
+    expect(reviews).toHaveLength(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): create a document approval and approve its version from the drawer row.
+test("a on an approval drawer row approves it without opening Hand on", async ({ browser }) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openAgents(page);
+    await pressOnceTheShellListens(page, "i");
+    const drawer = page.getByRole("dialog", { name: "Inbox" });
+    const row = drawer.locator(`[data-inbox-row="${seed.approvalAskId}"]`);
+    await row.focus();
+    await page.keyboard.press("a");
+    await expect
+      .poll(async () => (await getArtifact(seed.approvalArtifactId, { login: "alice" })).approval)
+      .toMatchObject({ state: "approved", version: 4 });
+    await expect(drawer.getByRole("dialog", { name: /Hand/ })).toHaveCount(0);
+    await expect(row).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -520,7 +579,9 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     const picker = listTrigger(page, `Priority of ${issue.key}`);
     await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
 
-    await pickFromList(picker, "P1");
+    await selectedRow(page).focus();
+    await page.keyboard.press("p");
+    await page.getByRole("option", { name: "P1", exact: true }).click();
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
     const fromPick = shown.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);

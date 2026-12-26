@@ -79,7 +79,7 @@ test.describe("inbox selection", () => {
 
       const picker = listTrigger(bar, "Snooze selected asks");
       await page.keyboard.press("h");
-      await expect(picker).toBeFocused();
+      await expect(picker).toHaveAttribute("aria-expanded", "true");
       const writes = Promise.all([snoozeRequest(page, first), snoozeRequest(page, second)]);
       await pickFromList(picker, "Later today");
       for (const request of await writes) {
@@ -234,7 +234,7 @@ test.describe("inbox selection", () => {
       await expect(bar).toContainText("2 selected");
       await page.keyboard.press("h");
       const picker = listTrigger(bar, "Snooze selected asks");
-      await expect(picker).toBeFocused();
+      await expect(picker).toHaveAttribute("aria-expanded", "true");
       await pickFromList(picker, "Tomorrow");
       await requested.promise;
       await expect(bar).toContainText("Snoozing 2…");
@@ -375,7 +375,7 @@ test.describe("inbox selection", () => {
       await rows.nth(0).focus();
       await page.keyboard.press("h");
       const picker = listTrigger(bar, "Snooze selected asks");
-      await expect(picker).toBeFocused();
+      await expect(picker).toHaveAttribute("aria-expanded", "true");
       await pickFromList(picker, "Next week");
       await expect(bar).toContainText("Could not snooze 1 of 1: snoozed_until must be a moment.");
 
@@ -461,7 +461,7 @@ test.describe("inbox selection", () => {
       const bar = page.getByRole("toolbar", { name: "Selected rows" });
       const picker = listTrigger(bar, "Snooze selected asks");
       await page.keyboard.press("h");
-      await expect(picker).toBeFocused();
+      await expect(picker).toHaveAttribute("aria-expanded", "true");
       await pickFromList(picker, "Tomorrow");
 
       await expect(bar).toContainText("Snoozing 2…");

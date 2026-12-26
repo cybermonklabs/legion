@@ -1,6 +1,7 @@
 /** @stack real The keyboard preferences take effect across two signed-in browser tabs. */
 import type { Locator, Page } from "@playwright/test";
 
+import { setLiveSessions } from "./agents";
 import {
   createAsk,
   createComment,
@@ -8,12 +9,13 @@ import {
   createProject,
   createProjectDocument,
   editArtifact,
+  patchIssue,
 } from "./api";
 import { selectEditorText } from "./editor";
 import { barAction } from "./filters";
 import { tabTo } from "./focus";
 import { inboxRow, paneScroller, readingView, selectRow } from "./inbox-pane";
-import { asSession } from "./inbox-threads";
+import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { pressOnceTheShellListens } from "./keyboard";
 import { refPicker } from "./ref-picker";
 import { tabStopFor, walkTabStops } from "./scroll-box-stops";
@@ -320,8 +322,8 @@ test("k-remap: a key pressed in Settings and left by a click on the page before 
     await expect(row).toBeFocused();
     await inbox.keyboard.press("Shift+B");
     const control = readingView(inbox).locator("[data-inbox-snooze]");
-    await expect(control).toBeFocused();
-    await expect(control).toBeVisible();
+    await expect(control).toHaveAttribute("aria-expanded", "true");
+    await expect(inbox.getByRole("option", { name: "Tomorrow", exact: true })).toBeVisible();
   } finally {
     await inbox.close();
   }
@@ -329,7 +331,7 @@ test("k-remap: a key pressed in Settings and left by a click on the page before 
 
 for (const surface of ["split pane", "drawer"] as const) {
   // SLOW(>=2s): open a real question and send the saved draft from its card.
-  test(`k-snooze: b snoozes from the list and asks back from the card in the ${surface}`, async ({
+  test(`k-snooze: b and h on a row open Snooze and b from its option asks back in the ${surface}`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -356,20 +358,34 @@ for (const surface of ["split pane", "drawer"] as const) {
 
     const commentPath = `/api/v1/issues/${issue.key}/comments`;
     const commentRequests: unknown[] = [];
+    let snoozeWrites = 0;
     page.on("request", (request) => {
-      if (request.method() === "POST" && new URL(request.url()).pathname === commentPath) {
+      const path = new URL(request.url()).pathname;
+      if (path === `/api/v1/me/asks/${ask.id}/snooze` && request.method() === "PUT") {
+        snoozeWrites += 1;
+      }
+      if (request.method() === "POST" && path === commentPath) {
         commentRequests.push(request.postDataJSON());
       }
     });
     const row = inboxRow(page, ask.id);
-    await row.focus();
-    await expect(row).toBeFocused();
-    const snooze = page.locator("[data-inbox-snooze]");
-    await expect(snooze).toBeVisible();
-    await page.keyboard.press("b");
-    expect(commentRequests).toHaveLength(0);
-    await expect(snooze).toBeFocused();
-    await expect(answer).toHaveValue(draft);
+    const choices = page.getByRole("listbox", { name: /^Snooze .* options$/ });
+    for (const key of ["b", "h"]) {
+      await row.focus();
+      await expect(row).toBeFocused();
+      await page.keyboard.press(key);
+      await expect(choices.getByRole("option", { name: "Tomorrow", exact: true })).toBeVisible();
+      await page.keyboard.down("Escape");
+      await page.keyboard.down("Escape");
+      await page.keyboard.up("Escape");
+      await expect(choices).toHaveCount(0);
+      if (surface === "drawer") {
+        await expect(page.getByRole("dialog", { name: "Inbox" })).toBeVisible();
+      }
+      expect(snoozeWrites).toBe(0);
+      expect(commentRequests).toHaveLength(0);
+      await expect(answer).toHaveValue(draft);
+    }
 
     await option.focus();
     const sent = page.waitForResponse(
@@ -382,6 +398,181 @@ for (const surface of ["split pane", "drawer"] as const) {
     await expect(card.getByText(draft, { exact: true })).toBeVisible();
   });
 }
+
+test("k-remap: a saved Ask back key replaces b and the card menu hint", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
+  const ask = await createAsk(
+    issue.key,
+    { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the ledger rollout?" },
+    asSession()
+  );
+  await page.goto("/settings#keyboard-shortcuts");
+  const shortcuts = page.getByRole("region", { name: "Keyboard shortcuts" });
+  const filter = shortcuts.getByRole("searchbox", { name: "Filter actions" });
+  await filter.fill("Ask back");
+  const action = shortcuts.getByRole("listitem", { name: "Ask back", exact: true });
+  const change = action.getByRole("button", { name: "Change b", exact: true });
+  if (await change.count() === 0) await action.getByRole("button", { name: "Add key" }).click();
+  else await change.click();
+  await page.keyboard.press("Alt+F7");
+  await filter.click();
+  await expect(action.getByRole("button", { name: "Change Alt+F7", exact: true })).toBeVisible();
+
+  await page.goto(`/?item=${encodeURIComponent(ask.id)}`);
+  const card = page.locator(`[data-ask-card="${ask.id}"]`);
+  const option = card.getByRole("radio", { name: "Ship" });
+  const draft = "Which ledger should ship?";
+  await option.check();
+  await card.locator("[data-ask-answer]").fill(draft);
+  await card.getByRole("button", { name: "More actions" }).click();
+  const menu = page.getByRole("menu", { name: "More actions" });
+  await expect.soft(menu.getByRole("menuitem", { name: "Ask back" })).toHaveAttribute(
+    "aria-keyshortcuts",
+    "Alt+F7"
+  );
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await option.focus();
+  const isComment = (method: string, url: string) =>
+    method === "POST" && new URL(url).pathname === `/api/v1/issues/${issue.key}/comments`;
+  const requests: unknown[] = [];
+  page.on("request", (request) => {
+    if (isComment(request.method(), request.url())) requests.push(request.postDataJSON());
+  });
+  await page.keyboard.press("b");
+  expect(requests).toHaveLength(0);
+  await expect(card.locator("[data-ask-answer]")).toHaveValue(draft);
+  await card.getByRole("button", { name: "More actions" }).click();
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("b");
+  expect(requests).toHaveLength(0);
+  const sent = page.waitForResponse((response) =>
+    isComment(response.request().method(), response.url())
+  );
+  await page.keyboard.press("Alt+F7");
+  expect((await sent).ok()).toBe(true);
+  expect(requests).toHaveLength(1);
+  await expect(card.getByText(draft, { exact: true })).toBeVisible();
+});
+
+test("k-link-copy: y copies the short Inbox reply, Shift+O opens it separately, and r focuses its reply", async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.setViewportSize({ width: 1023, height: 900 });
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
+  const id = await seedCommentThread(issue.key, "Check the ledger?", "The ledger is ready.");
+  await page.goto("/");
+  const row = inboxRow(page, replyRowId(id));
+  await row.focus();
+  await expectCopiedLink(page, row, `dispatch://${issue.key}/comment/${id}`);
+  await expect(row).toBeFocused();
+  await expect(page).toHaveURL(/\/$/);
+  const opened = context.waitForEvent("page");
+  await page.keyboard.press("Shift+O");
+  const tab = await opened;
+  try {
+    await expect(tab).toHaveURL(new RegExp(`/issues/${issue.key}/comments/${id}$`));
+    await expect(page).toHaveURL(/\/$/);
+  } finally {
+    await tab.close();
+  }
+  await row.focus();
+  await page.keyboard.press("r");
+  await expect(readingView(page).getByRole("textbox", { name: "Reply", exact: true })).toBeFocused();
+});
+
+// SLOW(>=2s): filter two real Inbox rows and operate the View menu on each host.
+test("k-filter-keys: the Inbox page, drawer and phone return focus after keyboard-opened panels", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
+  await patchIssue(issue.key, { priority: 2 });
+  const ask = await createAsk(issue.key, { question: "Ship the ledger rollout?" }, asSession());
+  const other = await createIssue({ project: "CORE", title: "Mirror rollout" });
+  await patchIssue(other.key, { priority: 1 });
+  const remaining = await createAsk(other.key, { question: "Ship the mirror rollout?" }, asSession());
+  for (const host of ["page", "drawer", "phone", "folded band"]) {
+    await test.step(host, async () => {
+      await page.setViewportSize({ width: host === "phone" ? 390 : 1440, height: 900 });
+      await page.goto(host === "drawer" ? "/agents" : "/");
+      if (host === "drawer") await pressOnceTheShellListens(page, "i");
+      const row = inboxRow(page, ask.id);
+      const next = inboxRow(page, remaining.id);
+      const folded = host === "folded band";
+      const remainingBand = page.getByRole("button", { name: "P1 (1)", exact: true });
+      if (folded) {
+        await remainingBand.click();
+        await expect(remainingBand).toHaveAttribute("aria-expanded", "false");
+        await expect(next).toHaveCount(0);
+      }
+      await expect(row).toBeVisible();
+      await row.focus();
+      await page.keyboard.press("Shift+F");
+      const filter = page.getByRole("dialog", { name: "Filter", exact: true });
+      await expect(filter).toBeVisible();
+      const priority = filter.getByRole("button", { name: "Filter by priority" });
+      await expect(priority).toBeFocused();
+      await page.keyboard.press("Enter");
+      await page.getByRole("option", { name: /^P1(?:,|$)/ }).click();
+      await expect(row).toHaveCount(0);
+      if (folded) await expect(next).toHaveCount(0);
+      else await expect(next).toBeVisible();
+      if ((await priority.getAttribute("aria-expanded")) === "true") {
+        await page.keyboard.press("Escape");
+      }
+      await expect(filter).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(filter).toHaveCount(0);
+      if (folded) {
+        await expect(remainingBand).toHaveAttribute("aria-expanded", "false");
+        await expect(page.getByTestId("inbox-list")).toBeFocused();
+        return;
+      }
+      await expect(next).toBeFocused();
+      await page.keyboard.press("Shift+V");
+      const view = page.getByRole("dialog", { name: "View", exact: true });
+      await expect(
+        view.getByRole("group", { name: "Sort by" }).getByRole("radio").first()
+      ).toBeFocused();
+      await page.keyboard.press("ArrowDown");
+      await expect(view.getByRole("group", { name: "Sort by" }).getByRole("radio").nth(1)).toBeChecked();
+      await page.keyboard.press("Escape");
+      await expect(view).toHaveCount(0);
+      await expect(next).toBeFocused();
+      await page.keyboard.press("?");
+      const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+      await expect(help).toBeVisible();
+      await expect(help).toContainText("Open the filter panel");
+      await expect(help).toContainText("Snooze the focused ask");
+      await page.keyboard.press("Escape");
+      await expect(help).toHaveCount(0);
+    });
+  }
+});
+
+// SLOW(>=2s): dismiss the only served Inbox reply and test the actual empty-list focus.
+test("k-row-focus: dismissing the last reply hands focus to the empty Inbox", async ({ page }) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ledger rollout" });
+  const reply = await seedCommentThread(issue.key, "Ledger check", "The ledger is ready.");
+  await page.goto("/");
+  const row = inboxRow(page, replyRowId(reply));
+  await row.focus();
+  await page.keyboard.press("e");
+  await expect(row).toHaveCount(0);
+  await expect(page.getByLabel("Inbox empty state")).toBeFocused();
+  await page.keyboard.press("?");
+  await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
+});
 
 const AWAY = "https://example.com/a";
 

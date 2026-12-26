@@ -105,14 +105,19 @@ export interface MoreMenuProps {
 
 export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuProps): ReactNode {
   const [open, setOpen] = useState(false);
+  const closeWithDisplay = (next: boolean) => {
+    setOpen(next);
+    if (!next && display?.open) display.onOpenChange(false);
+  };
   return (
     <PanelTrigger
       align="right"
       appearance={{ kind: "bar", look: { icon: DOTS_GLYPH } }}
       control={CONTROL.moreMenu}
+      focusOnOpen={!display?.open}
       label="More"
-      onOpenChange={setOpen}
-      open={open}
+      onOpenChange={closeWithDisplay}
+      open={open || display?.open === true}
       size={size}
     >
       {(close) => (

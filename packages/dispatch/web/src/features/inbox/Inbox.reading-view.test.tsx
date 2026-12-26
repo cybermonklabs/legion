@@ -966,7 +966,7 @@ test.each([false, true])(
   }
 );
 
-test("at 390 px h focuses Snooze selected asks with More selection actions already open", async () => {
+test("at 390 px h opens bulk Snooze with More selection actions closed or open", async () => {
   const user = userEvent.setup();
   const restoreViewport = phoneViewport();
   const snoozes = serveHeldSnoozes(SNOOZED_ROWS);
@@ -980,11 +980,11 @@ test("at 390 px h focuses Snooze selected asks with More selection actions alrea
     await user.keyboard("h");
     const panel = within(screen.getByRole("dialog", { name: "More selection actions" }));
     const snooze = panel.getByLabelText("Snooze selected asks");
-    expect(snooze).toHaveFocus();
-    await user.tab();
-    expect(panel.getByRole("button", { name: "Select all" })).toHaveFocus();
+    expect(snooze).toHaveAttribute("aria-expanded", "true");
+    await user.keyboard("{Escape}");
+    panel.getByRole("button", { name: "Select all" }).focus();
     await user.keyboard("h");
-    expect(snooze).toHaveFocus();
+    expect(snooze).toHaveAttribute("aria-expanded", "true");
   } finally {
     unmount();
     restoreViewport();
@@ -1773,7 +1773,8 @@ test("below 1280 px `h` on a focused ask row opens its view at the head's Snooze
     await user.keyboard("h");
     const view = await screen.findByTestId("inbox-reading-view");
     expect(address()).toBe("/?item=ask-b");
-    await waitFor(() => expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true));
+    expect(await screen.findByRole("option", { name: "Tomorrow" })).toBeVisible();
+    await user.keyboard("{Escape}");
     expect(view.contains(document.activeElement)).toBe(true);
 
     screen.getByTestId("inbox-pane-scroller").focus();
@@ -1781,7 +1782,7 @@ test("below 1280 px `h` on a focused ask row opens its view at the head's Snooze
     expect(within(view).queryByRole("checkbox", { name: /^Select / })).toBeNull();
     expect(screen.getByRole("toolbar", { name: "Selected rows" })).toHaveTextContent("1 selected");
     await user.keyboard("h");
-    expect(screen.getByLabelText("Snooze selected asks")).toHaveFocus();
+    expect(screen.getByLabelText("Snooze selected asks")).toHaveAttribute("aria-expanded", "true");
   } finally {
     unmount();
     getAsk.mockRestore();
@@ -2175,7 +2176,9 @@ test("below 1280 px Escape on the view head's Snooze goes back to the list, at t
     shortRow("ask-b").focus();
     await user.keyboard("h");
     await screen.findByTestId("inbox-reading-view");
-    await waitFor(() => expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true));
+    expect(await screen.findByRole("option", { name: "Tomorrow" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true);
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());

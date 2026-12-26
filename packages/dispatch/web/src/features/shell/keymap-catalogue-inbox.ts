@@ -1,5 +1,7 @@
 import type { ScopeTable } from "./keymap-catalogue";
 
+export const ASK_BACK_KEYS = ["b"] as const;
+
 /** The `inbox` scope's actions, by id (`keymap-catalogue.ts` names each `inbox.<id>`): the Inbox's
  *  keys, `inbox/useInboxKeymap.ts`, on its page and, under the `dialog` scope, in its drawer. */
 export const INBOX_ACTIONS = {
@@ -298,7 +300,7 @@ export const INBOX_ACTIONS = {
   },
   "ask-back": {
     label: "Ask back",
-    keys: [],
+    keys: ASK_BACK_KEYS,
     palette: true,
     surface: "inbox",
   },

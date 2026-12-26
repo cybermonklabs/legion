@@ -13,7 +13,7 @@ import { createPortal } from "react-dom";
 
 import { moveTheBox, whereTheReaderIs } from "../features/doc/readers-place";
 import { hearPresses } from "../features/issue-page/focus-keeper";
-import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
+import { appKeymap, PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn } from "./focus-place";
@@ -290,7 +290,7 @@ export function AnchoredPanel({
       }
       if (open === null) return;
       if (inside.current) {
-        (returnFocusRef ?? anchorRef).current?.focus();
+        (returnFocusRef?.current ?? anchorRef.current)?.focus();
         dismiss.current("tab");
         return;
       }
@@ -324,7 +324,9 @@ export function AnchoredPanel({
       if (dialogOpenWithin([panelRef.current])) return;
       event.preventDefault();
       event.stopPropagation();
-      (returnFocusRef ?? anchorRef).current?.focus();
+      if (event.repeat) return;
+      appKeymap.suppressRepeatsFor(event);
+      (returnFocusRef?.current ?? anchorRef.current)?.focus();
       dismiss.current("escape");
     };
     document.addEventListener("focusin", followFocus, true);

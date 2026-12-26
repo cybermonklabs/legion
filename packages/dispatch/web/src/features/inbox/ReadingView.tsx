@@ -1,5 +1,6 @@
 import { type ReactNode, type RefCallback, type RefObject, useLayoutEffect } from "react";
 
+import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
@@ -11,10 +12,24 @@ import { ROW_SNOOZE_SELECTOR } from "./SnoozeControl";
 export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';
 
 export const PANE_CONTENT_SELECTOR = "[data-inbox-pane-content]";
+export const INBOX_REPLY_FIELD_SELECTOR =
+  '[data-inbox-thread-body] textarea[aria-label="Reply"], [data-inbox-agent-composer] textarea';
+
+export type ApprovalKeyAction = "approve" | "request-changes";
+
+export function approvalButtonSelector(action: ApprovalKeyAction): string {
+  const button = `[data-approval-action="${action}"]:not([aria-disabled="true"], :disabled)`;
+  return action === "approve"
+    ? `${button}, [data-approval-request-approve]:not([aria-disabled="true"], :disabled)`
+    : button;
+}
 
 export type ReadingViewTarget =
   | { readonly kind: "copy-ref" }
   | { readonly kind: "option"; readonly index: number }
+  | { readonly kind: "priority" }
+  | { readonly kind: "reply" }
+  | { readonly kind: ApprovalKeyAction }
   | { readonly kind: "scroller" }
   | { readonly kind: "snooze" };
 
@@ -32,7 +47,20 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
       return scroller();
     case "snooze": {
       const element = view.querySelector<HTMLElement>(ROW_SNOOZE_SELECTOR);
-      return element === null ? null : { focus: element };
+      return element === null ? null : { press: element };
+    }
+    case "reply": {
+      const field = view.querySelector<HTMLElement>(INBOX_REPLY_FIELD_SELECTOR);
+      return field === null ? null : { focus: field };
+    }
+    case "priority": {
+      const element = view.querySelector<HTMLElement>(PRIORITY_TRIGGER_SELECTOR);
+      return element === null ? null : { press: element };
+    }
+    case "approve":
+    case "request-changes": {
+      const button = view.querySelector<HTMLElement>(approvalButtonSelector(target.kind));
+      return button === null ? null : { press: button };
     }
     case "copy-ref": {
       const element = view.querySelector<HTMLElement>(COPY_REF_SELECTOR);
@@ -92,7 +120,11 @@ export function useReadingViewLanding({
     const observer = new MutationObserver(() => {
       if (land()) observer.disconnect();
     });
-    observer.observe(view, { childList: true, subtree: true });
+    observer.observe(view, {
+      attributeFilter: ["aria-disabled", "disabled"],
+      childList: true,
+      subtree: true,
+    });
     return () => observer.disconnect();
   });
   return (id, target = READING_VIEW_SCROLLER) => {

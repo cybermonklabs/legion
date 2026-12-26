@@ -153,6 +153,8 @@ export function listOf(trigger: Locator): Locator {
 }
 
 export async function pickFromList(trigger: Locator, option: string | RegExp): Promise<void> {
-  await clickWithRendererDiagnosis("the list trigger", trigger);
+  if ((await trigger.getAttribute("aria-expanded")) !== "true") {
+    await clickWithRendererDiagnosis("the list trigger", trigger);
+  }
   await listOf(trigger).getByRole("option", { exact: true, name: option }).click();
 }

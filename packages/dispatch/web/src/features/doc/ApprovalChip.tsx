@@ -665,6 +665,7 @@ export function ApprovalChip({
                   ? `inline-flex min-h-6 shrink-0 items-center rounded-[7px] border px-2.5 text-xs leading-5 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-0 md:py-px ${pageInkBorder} ${pageInkFill} ${focusVisibleRing}`
                   : `min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`
               }
+              data-approval-action="approve"
               {...heldPress(pending, () =>
                 submitGuard.guard(() => {
                   settledAction.current = null;
@@ -699,6 +700,7 @@ export function ApprovalChip({
                 : `${page === null ? secondaryButton : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${ON_PAGE.action}`} md:min-h-8 md:py-1`
             }
             aria-disabled={requestChangesPress["aria-disabled"]}
+            data-approval-action="request-changes"
             onClick={(event) => {
               if (event.detail > 0 && !pending) event.currentTarget.focus();
               requestChangesPress.onClick(event);

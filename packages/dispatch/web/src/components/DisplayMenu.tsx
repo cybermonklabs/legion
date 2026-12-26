@@ -8,7 +8,7 @@ import {
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
 import { CONTROL, type ControlSize } from "./control-names";
-import { PanelTrigger, type PanelTriggerAppearance } from "./PanelTrigger";
+import { PanelTrigger, type PanelTriggerAppearance, type PanelTriggerProps } from "./PanelTrigger";
 
 export interface DisplayMenuOption {
   readonly detail?: ReactNode;
@@ -33,6 +33,7 @@ export interface DisplayMenuProps {
   readonly open: boolean;
   readonly openOnArrow?: boolean;
   readonly optionClassName?: string;
+  readonly returnFocusRef?: PanelTriggerProps["returnFocusRef"];
   readonly role?: "menuitem";
   readonly sections: readonly DisplayMenuSection[];
   readonly size?: ControlSize;
@@ -119,6 +120,7 @@ export function DisplayMenu({
   open,
   openOnArrow,
   optionClassName = "min-h-11",
+  returnFocusRef,
   role,
   sections,
   size,
@@ -141,6 +143,7 @@ export function DisplayMenu({
       openOnArrow={openOnArrow}
       panelLabel={label}
       pressClosesToTrigger={closeOnChoice}
+      returnFocusRef={returnFocusRef}
       role={role}
       size={size}
     >

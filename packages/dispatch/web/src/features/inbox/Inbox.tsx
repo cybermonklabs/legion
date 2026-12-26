@@ -35,6 +35,7 @@ import {
   firstFocusableIn,
   focusLost,
   focusOwnStop,
+  ownStopOf,
   pressMadeIn,
 } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
@@ -47,7 +48,7 @@ import {
   type ShortRowPart,
 } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
-import { PriorityControl } from "../../components/list/priority";
+import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../../components/list/priority";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
@@ -91,6 +92,7 @@ import { declineRefusal } from "../ask-body/DeclineControl";
 import { useDeclineOut, useHeldDecline } from "../ask-body/decline-write";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
+import { useShortcutHelpOpener } from "../issue-page/shortcut-help-opener";
 import { issueFieldWrite } from "../issue/issue-field-writes";
 import { issuePriority } from "../issue/issue-priority";
 import { pickPressesOf } from "../issue/useIssueFieldWrite";
@@ -119,6 +121,7 @@ import {
   isEditableTarget,
   type KeyBinding,
   type KeymapScope,
+  PANEL_ATTRIBUTE,
   type ShortcutEffect,
   takesText,
   useKeymap,
@@ -163,7 +166,7 @@ import { answerChangeUnderWay, askMovedTo, changedAskOf, useAnswerChanges } from
 import { answerFailure, clarificationFailure } from "./answer-failure";
 import { outsideAskCard } from "./ask-card";
 import { askCardActions, useAskCardKeys } from "./ask-card-keys";
-import { type AskOrdinal, askOrdinals } from "./ask-name";
+import { askIssueKey, type AskOrdinal, askOrdinals } from "./ask-name";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
@@ -246,6 +249,9 @@ import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
 import {
+  approvalButtonSelector,
+  type ApprovalKeyAction,
+  INBOX_REPLY_FIELD_SELECTOR,
   PANE_SCROLLER_SELECTOR,
   ReadingView,
   type ReadingViewTarget,
@@ -1502,6 +1508,7 @@ function InboxBody({
    *  out of it and the asks they answered. Reading a thread alone does not dismiss it. */
   const show: InboxShow = filter.show ?? "inbox";
   const done = show === "done";
+  const showShortcutHelp = useShortcutHelpOpener();
   /** Done's **Answered by**: what the address chose, and nothing outside Done. */
   const answeredByChosen: readonly InboxAnsweredBy[] = done ? (filter.answeredBy ?? []) : [];
   /** Where a row whose answer the reader changed from Done stays: the time it was placed by
@@ -1581,6 +1588,23 @@ function InboxBody({
   const filterPanel = useNestedPanels<InboxFilterPanel>(filterOpen);
   /** Whether the display menu stands open. */
   const [viewOpen, setViewOpen] = useState(false);
+  const filterReturn = useRef<HTMLElement | null>(null);
+  const viewReturn = useRef<HTMLElement | null>(null);
+  const openToolbarPanel = (origin: RefObject<HTMLElement | null>, open: (next: boolean) => void) => {
+    const active = document.activeElement;
+    origin.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    open(true);
+  };
+  useLayoutEffect(() => {
+    for (const origin of [filterReturn, viewReturn]) {
+      if (origin.current?.isConnected === false) {
+        const list = listScroller.current ?? regionRef.current;
+        origin.current =
+          regionRef.current?.querySelector<HTMLElement>(`${ROW_SELECTOR}, [${EMPTY_ATTRIBUTE}]`) ??
+          (list === null ? null : ownStopOf(list));
+      }
+    }
+  });
   // Escape is a panel's while one stands open, never the selection's. A field's popover stands
   // open only inside the open Filter panel.
   const barOpen = filterOpen || viewOpen;
@@ -2482,6 +2506,13 @@ function InboxBody({
     }
   };
   const focusInPane = () => paneRef.current?.contains(document.activeElement) === true;
+  const focusBelongsToPane = useCallback((target: EventTarget | null) => {
+    const pane = paneRef.current;
+    if (pane === null || !(target instanceof Element)) return false;
+    if (pane.contains(target)) return true;
+    const panel = target.closest(`[${PANEL_ATTRIBUTE}][id]`);
+    return panel !== null && pane.querySelector(`[aria-controls="${CSS.escape(panel.id)}"]`) !== null;
+  }, []);
   const focusInList = () => listRef.current?.contains(document.activeElement) === true;
   const listedRow = (id: string | null): HTMLElement | null =>
     id === null
@@ -2676,12 +2707,13 @@ function InboxBody({
         paneFocus.current = { element: focused, pane, question: shownQuestion.current };
         return;
       }
+      if (focusBelongsToPane(focused)) return;
       paneReturn.current = null;
       if (paneRef.current !== null) paneFocus.current = null;
     };
     document.addEventListener("focusin", followFocus);
     return () => document.removeEventListener("focusin", followFocus);
-  }, [bulkBarRef]);
+  }, [bulkBarRef, focusBelongsToPane]);
   /** The drop a focus that lands nowhere makes, which is the half of fact (b) no `focusin`
    *  reports: React's `onBlur` bubbles from the column's descendants, so a reader whose control
    *  blurs itself, or who clicks the page outside its focusable `main`, has left the column with
@@ -2694,7 +2726,7 @@ function InboxBody({
    *  needs it is only the focus that lands nowhere. The column's noted focus (`paneFocus`) is
    *  dropped with the record, here as in the listener above. */
   const forgetPaneReturn = (event: FocusEvent<HTMLDivElement>) => {
-    if (!event.currentTarget.contains(event.relatedTarget ?? document.activeElement)) {
+    if (!focusBelongsToPane(event.relatedTarget ?? document.activeElement)) {
       paneReturn.current = null;
       paneFocus.current = null;
     }
@@ -3224,6 +3256,32 @@ function InboxBody({
   ];
   // The lead goes in with the card's other keys, in the help's order.
   useAskCardKeys(cardHand, cardLead, cardScope);
+  const approvalInHand = (action: ApprovalKeyAction) => {
+    if (!outsideAskCard()) return null;
+    return (
+      inHand(approvalButtonSelector(action)) ??
+      inAnswerHand(`[data-ask-approval="${action}"]:not([aria-disabled="true"], :disabled)`)
+    );
+  };
+  const openApproval = (action: ApprovalKeyAction, event: KeyboardEvent) => {
+    if (mode === "list") {
+      openFocused({ kind: action }, event);
+      return;
+    }
+    const control = approvalInHand(action);
+    if (control === null) return;
+    reach(control, (press) => {
+      if (!(press instanceof HTMLInputElement)) {
+        press.click();
+        return;
+      }
+      flushSync(() => press.click());
+      if (action === "approve") press.form?.requestSubmit();
+      else {
+        press.closest("[data-ask-card]")?.querySelector<HTMLElement>("[data-ask-answer]")?.focus();
+      }
+    });
+  };
   // Quote reply and Define on words of a thread the list or the column shows
   // (`threads/quote-reply.ts`), the selection bar's two keys. The card in hand quotes and defines
   // its own question's words with its own `q` and `d`, and these stand down while the card's apply
@@ -3250,6 +3308,66 @@ function InboxBody({
     "inbox",
   );
   const inboxKeys: KeyBinding[] = [
+    {
+      effect: "moves the reader",
+      id: "filter",
+      keys: "Shift+F",
+      label: "Open the filter panel",
+      run: () => openToolbarPanel(filterReturn, setFilterOpen),
+      when: () => mode !== "reading" && !filterOpen,
+    },
+    {
+      effect: "moves the reader",
+      id: "display",
+      keys: "Shift+V",
+      label: "Open the display menu",
+      run: () => openToolbarPanel(viewReturn, setViewOpen),
+      when: () => mode !== "reading" && !viewOpen,
+    },
+    {
+      actionId: "global.help",
+      effect: "moves the reader",
+      id: "help-inbox-drawer",
+      keys: "?",
+      label: "Keyboard shortcuts",
+      palette: false,
+      run: () => showShortcutHelp?.(),
+      when: () => keymapScope === DIALOG_SCOPE && showShortcutHelp !== undefined,
+    },
+    {
+      effect: "moves the reader",
+      id: "priority",
+      keys: "p",
+      label: "Open the priority menu",
+      run: (event) => {
+        if (mode === "list") {
+          openFocused({ kind: "priority" }, event);
+          return;
+        }
+        const picker = inHand(PRIORITY_TRIGGER_SELECTOR);
+        if (picker !== null) reach(picker, (control) => control.click());
+      },
+      when: () => {
+        if (!outsideAskCard()) return false;
+        if (mode !== "list") return inHand(PRIORITY_TRIGGER_SELECTOR) !== null;
+        const row = handRow();
+        return row?.kind === "ask" && askIssueKey(row.ask) !== null;
+      },
+    },
+    ...(["approve", "request-changes"] as const).map(
+      (action): KeyBinding => ({
+        effect: "moves the reader",
+        id: action,
+        keys: action === "approve" ? "a" : "Shift+R",
+        label: action === "approve" ? "Approve" : "Request changes",
+        run: (event) => openApproval(action, event),
+        when: () => {
+          if (mode !== "list") return approvalInHand(action) !== null;
+          const row = handRow();
+          return row?.kind === "ask" && row.ask.kind === "approval";
+        },
+      })
+    ),
     // Movement is what the arrow keys are for; a palette row that moves the cursor helps nobody.
     {
       effect: "moves the reader",
@@ -3327,6 +3445,33 @@ function InboxBody({
         owner?.click();
       },
       when: () => inHand("[data-inbox-owner]") !== null || handRow()?.kind === "answered",
+    },
+    {
+      effect: "moves the reader",
+      id: "open-new-tab",
+      keys: "Shift+O",
+      label: "Open in a new tab",
+      run: () => {
+        const owner = inHand("[data-inbox-owner]");
+        if (owner instanceof HTMLAnchorElement) {
+          window.open(owner.href, "_blank", "noopener");
+        }
+      },
+      when: () => inHand("[data-inbox-owner]") instanceof HTMLAnchorElement,
+    },
+    {
+      effect: "moves the reader",
+      id: "reply",
+      keys: "r",
+      label: "Reply in the thread of the item in hand",
+      run: (event) => {
+        if (mode === "list") openFocused({ kind: "reply" }, event);
+        else inHand(INBOX_REPLY_FIELD_SELECTOR)?.focus();
+      },
+      when: () =>
+        handRow()?.kind === "thread" &&
+        outsideAskCard() &&
+        (mode === "list" || inHand(INBOX_REPLY_FIELD_SELECTOR) !== null),
     },
     {
       // Copies the reference and moves nobody. Below 1280 px with no row open, an ask's short
@@ -3561,9 +3706,11 @@ function InboxBody({
       run: (event) => {
         if (selectedAsks.length > 0) {
           if (phoneReading) {
-            phoneOverflow.current?.focus(BULK_PICKER_SELECTOR);
+            phoneOverflow.current?.press(BULK_PICKER_SELECTOR);
           } else {
-            bulkPicker()?.focus();
+            const picker = bulkPicker();
+            picker?.focus();
+            picker?.click();
           }
           return;
         }
@@ -3574,7 +3721,12 @@ function InboxBody({
         // The selected short row carries no Snooze of its own: the reading column's head does,
         // for the row it is showing.
         const snooze = inHand(ROW_SNOOZE_SELECTOR);
-        if (snooze !== null) reach(snooze, (control) => control.focus());
+        if (snooze !== null) {
+          reach(snooze, (control) => {
+            control.focus();
+            control.click();
+          });
+        }
       },
       // The selection's key works from wherever marking leaves the reader - a row, the checkbox
       // they just ticked, the bar - but not from inside an ask they are answering: an option
@@ -3596,7 +3748,7 @@ function InboxBody({
       keys: ["b", "h"],
       label: "Snooze every selected ask",
       palette: false,
-      run: () => phoneOverflow.current?.focus(BULK_PICKER_SELECTOR),
+      run: () => phoneOverflow.current?.press(BULK_PICKER_SELECTOR),
       when: () => {
         const focus = document.activeElement;
         return (
@@ -4381,8 +4533,12 @@ function InboxBody({
   // off, since an ask is never dismissed and that list would hold nothing under it.
   const displayMenu: DisplayMenuProps = {
     label: "View",
-    onOpenChange: setViewOpen,
+    onOpenChange: (open) => {
+      viewReturn.current = null;
+      setViewOpen(open);
+    },
     open: viewOpen,
+    returnFocusRef: viewReturn,
     sections: [
       {
         id: "sort",
@@ -4638,8 +4794,12 @@ function InboxBody({
         actionName: "Inbox filter",
         children: renderFilterControls,
         count: chips.length,
-        onOpenChange: setFilterOpen,
+        onOpenChange: (open) => {
+          filterReturn.current = null;
+          setFilterOpen(open);
+        },
         open: filterOpen,
+        returnFocusRef: filterReturn,
         stacked: true,
       }}
     >

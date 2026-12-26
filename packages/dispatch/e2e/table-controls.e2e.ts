@@ -1061,7 +1061,8 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await expect(
     readingViewOf(page, ledger.id).locator("[data-inbox-snooze]"),
     "the h key"
-  ).toBeFocused();
+  ).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await expect(ask).toBeFocused();
   await page.keyboard.press("y");
@@ -2430,7 +2431,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.keyboard.press("Escape");
   await expect(ask, "the Escape key, back to the row").toBeFocused();
   await page.keyboard.press("h");
-  await expect(ask.locator("[data-inbox-snooze]"), "the h key").toBeFocused();
+  await expect(ask.locator("[data-inbox-snooze]"), "the h key").toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await expect(ask).toBeFocused();
   await page.keyboard.press("y");

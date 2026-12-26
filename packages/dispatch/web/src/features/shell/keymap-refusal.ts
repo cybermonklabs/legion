@@ -70,6 +70,7 @@ const DRAWN_TOGETHER: readonly (readonly [KeySurface, KeySurface])[] = [
  */
 const EXCLUSIVE_BY_FOCUS: readonly (readonly [KeymapActionId, KeymapActionId])[] = [
   ["issue.approve", "issue.tree-answer"],
+  ["inbox.ask-back", "inbox.snooze"],
 ];
 
 /** Whether `one` and `two` are a pair of `EXCLUSIVE_BY_FOCUS`, in either order. */
