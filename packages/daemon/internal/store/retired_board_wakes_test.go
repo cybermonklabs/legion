@@ -9,7 +9,7 @@ func TestBootRetiresOnlyItsProjectsQueuedBoardWakes(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	store := emptyStore(t)
-	migrateThrough(t, store, 20261224055525)
+	migrateThrough(t, store, 20261224053600)
 	queue := func(kind, issue, payload, due string) {
 		t.Helper()
 		if _, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
@@ -45,8 +45,10 @@ func TestBootRetiresOnlyItsProjectsQueuedBoardWakes(t *testing.T) {
 	if len(legion) != 11 || len(civic) != 11 {
 		t.Fatalf("seeded rows: %d for LEGION, %d for CIVIC; want 11 for each", len(legion), len(civic))
 	}
-	if _, err := store.Migrate(ctx); err != nil {
+	if applied, err := store.Migrate(ctx); err != nil {
 		t.Fatal(err)
+	} else if applied == 0 {
+		t.Fatal("schema upgrade applied no migrations")
 	}
 	if got := rowsAsText(t, store, byProject, "CIVIC"); !slices.Equal(got, civic) {
 		t.Fatalf("the shared schema migration changed CIVIC's rows before its daemon upgraded: got %d, want %d unchanged", len(got), len(civic))
