@@ -329,7 +329,7 @@ func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 		}
 		return reading, nil
 	}
-	finding, _, err := watchCIPosition(t.Context(), pool, durable, read, time.Now())
+	finding, _, err := watchCIPosition(t.Context(), pool, durable, read, time.Now(), nil)
 	if err != nil {
 		t.Fatalf("watch: %v", err)
 	}

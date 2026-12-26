@@ -215,7 +215,7 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 			reading.now, reading.quiet, reading.consumerCreated = at, quiet, created
 			_, counted, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
 				return reading, nil
-			}, at)
+			}, at, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -277,7 +277,7 @@ func TestAGapTheWatchRecordsMarksEveryOpenHeadOwed(t *testing.T) {
 		reading.now, reading.quiet = at, quiet
 		if _, _, err := watchCIPosition(ctx, pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
 			return reading, nil
-		}, at); err != nil {
+		}, at, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -300,6 +300,11 @@ func TestAGapTheWatchRecordsMarksEveryOpenHeadOwed(t *testing.T) {
 func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
 	// Not parallel: its holds of a second under a 2-second MaxAge are a bound a busy process can pass, which records a gap the row does not make.
 	counts := &heldCalls{}
+	type holdTiming struct {
+		commitAge, ackAge time.Duration
+		acked             bool
+	}
+	var holds sync.Map
 	registry := cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_traffic", &recordingCI{},
 		func(_ context.Context, _ pgx.Tx, msg cievents.Message) error {
 			if !strings.HasPrefix(msg.ID, "held-") {
@@ -307,24 +312,44 @@ func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
 			}
 			msg.AfterCommit(func(h cievents.HeldMessage) {
 				counts.started.Add(1)
+				timing := holdTiming{commitAge: time.Since(h.StreamTime)}
+				holds.Store(h.StreamSeq, timing)
 				testwait.Span(t, time.Second, "each hold must outlast the gaps between deliveries so holds overlap; no state of the intake shows held work running")
 				if err := h.Ack(); err != nil {
 					t.Errorf("acknowledge held traffic: %v", err)
+				} else {
+					timing.acked = true
 				}
+				timing.ackAge = time.Since(h.StreamTime)
+				holds.Store(h.StreamSeq, timing)
 			})
 			return cievents.Held
 		}))
 	r := newCIRig(t, registry, ciRigOptions{maxAge: 2 * time.Second})
-	r.start()
+	type watchObservation struct {
+		stored  ciPosition
+		reading ciStreamReading
+		gaps    []ciGap
+	}
+	var observed []watchObservation
+	var observationsMu sync.Mutex
+	r.tuning.observeWatch = func(stored ciPosition, reading ciStreamReading, gaps []ciGap) {
+		observationsMu.Lock()
+		defer observationsMu.Unlock()
+		observed = append(observed, watchObservation{stored, reading, gaps})
+	}
+	_, stop := r.start()
 	r.awaitBound()
 	end := time.Now().Add(6 * time.Second)
 	var last uint64
+	published := make(map[uint64]string)
 	for i := 0; time.Now().Before(end); i++ {
 		id := fmt.Sprintf("traffic-%d", i)
 		if i%10 == 0 {
 			id = fmt.Sprintf("held-%d", i)
 		}
 		last = r.publishDelivery(ciTestKind, id, `{}`)
+		published[last] = id
 		if i > 50 && i%10 == 0 && r.consumer().NumAckPending == 0 {
 			t.Error("the durable became quiet during overlapping holds")
 		}
@@ -336,6 +361,23 @@ func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
 	}
 	if gaps := r.gapRows(); len(gaps) != 0 {
 		t.Errorf("continuous traffic produced gaps %+v", gaps)
+		stop()
+		for _, gap := range gaps {
+			timing, held := holds.Load(gap.firstSeq)
+			t.Logf("gap sequences %d–%d: published IDs %q and %q; first sequence held=%t, hold timing=%+v",
+				gap.firstSeq, gap.lastSeq, published[gap.firstSeq], published[gap.lastSeq], held, timing)
+		}
+		for i, observation := range observed {
+			if len(observation.gaps) == 0 && (i+1 == len(observed) || len(observed[i+1].gaps) == 0) {
+				continue
+			}
+			t.Logf("watch %d of %d: stream first=%d last=%d delivered=%d oldest=%v oldest_found=%t now=%v rule_now=%v quiet=%t; prior fetched=%d applied=%d behind_since=%v; gaps=%+v",
+				i+1, len(observed), observation.reading.firstSeq, observation.reading.lastSeq, observation.reading.delivered,
+				observation.reading.oldest, observation.reading.oldestFound, observation.reading.now, observation.reading.ruleNow,
+				observation.reading.quiet, observation.stored.fetchedSeq, observation.stored.lastAppliedSeq,
+				observation.stored.behindSince, observation.gaps)
+		}
+		t.Logf("observed %d committed watch transactions", len(observed))
 	}
 }
 

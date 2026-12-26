@@ -27,6 +27,7 @@ type ciIntakeTuning struct {
 	beforeCommit                                atomic.Pointer[func() error]
 	fetched                                     atomic.Pointer[func(n int)]
 	watched                                     atomic.Pointer[func()]
+	observeWatch                                func(ciPosition, ciStreamReading, []ciGap)
 	beforePublish                               atomic.Pointer[func() error]
 	beforeCreate                                atomic.Pointer[func() error]
 }
