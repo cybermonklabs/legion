@@ -177,11 +177,7 @@ function decodeShouldMoveCursor(opaque: string): z.infer<typeof shouldMoveCursor
   }
   const parsed = shouldMoveCursor.safeParse(value);
   if (parsed.success) return parsed.data;
-  throw new HttpError(
-    400,
-    "invalid_cursor",
-    "Use the cursor from the previous should-move page."
-  );
+  throw new HttpError(400, "invalid_cursor", "Use the cursor from the previous should-move page.");
 }
 
 /**

@@ -467,10 +467,7 @@ type ShouldMoveRow = ShouldMove["rows"][number];
 /** One page of the should-move list, and the place of its last row when another page follows. */
 export type ShouldMovePage = { rows: ShouldMoveRow[]; last: ShouldMovePosition | null };
 /** The counts the card states beside its list, and its words about the priority it used. */
-export type ShouldMoveCounts = Pick<
-  ShouldMove,
-  "count" | "unclaimed" | "priorityUnknown" | "note"
->;
+export type ShouldMoveCounts = Pick<ShouldMove, "count" | "unclaimed" | "priorityUnknown" | "note">;
 
 /** The least urgent priority the card reads: `shouldMovePriorities` names each one it holds. */
 const leastUrgent = Math.max(...Object.keys(shouldMovePriorities).map(Number));
