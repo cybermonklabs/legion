@@ -23,6 +23,42 @@ import { scriptFunctions, shellQuote } from "./script-functions";
 const scene = scenes("rig-docker");
 const untilTrue = scriptFunctions(path.join(import.meta.dir, "rig.sh"))("until_true");
 
+function roundTripMs(name: string, composeClient?: string): number {
+  const dir = scene("printf 'round-trip\\n'");
+  const response = path.join(dir, "state/round-trip");
+  const result = run(
+    dir,
+    `${rigFunctions("rig_docker")}
+rig_backend=docker rig_docker_wait=15
+rig_docker ${composeClient ? "compose version" : "version"} >${shellQuote(response)}`,
+    composeClient ? { PATH: dockerTestPath(composeClient), HOME: dir } : {}
+  );
+  expect(result.code).toBe(0);
+  const reply = readFileSync(response, "utf8");
+  if (composeClient) expect(reply).toContain("Docker Compose");
+  else
+    expect({ reply, calls: result.lines }).toEqual({
+      reply: "round-trip\n",
+      calls: ["docker version"],
+    });
+  const baselineMs = Math.ceil(result.seconds * 1000);
+  console.log(`${name}: one adapter round trip ${baselineMs} ms`);
+  return baselineMs;
+}
+
+// Include the measured launch cost when the fixture must start before the runner can stop it.
+function probeWindow(name: string, composeClient?: string) {
+  const baseline = roundTripMs(name, composeClient);
+  const bound = Math.ceil((1_000 + 3 * baseline) / 1000);
+  const finishMs = bound * 1000 + 4 * baseline + 500;
+  return { baseline, bound, finishMs };
+}
+
+function expectPrompt(name: string, elapsedMs: number, limitMs: number) {
+  console.log(`${name}: ${Math.round(elapsedMs)} ms (limit ${limitMs} ms)`);
+  expect(elapsedMs).toBeLessThan(limitMs);
+}
+
 for (const [end, script, how, complete, bound] of [
   ["exit", "exit 137", "exit", "yes", "5"],
   ["signal", '(kill -KILL "$$")', "signal", "no", "5"],
@@ -349,28 +385,36 @@ test.skipIf(skipWithout("docker"))(
 );
 
 test("the backend probe ends when a Docker wrapper leaves a child holding stdout", () => {
-  const dir = scene("sleep 20\nexit 23");
+  const name = "wrapper probe";
+  const { bound, finishMs } = probeWindow(name);
+  const sleeperSeconds = Math.max(20, Math.ceil(finishMs / 1000) + 3);
+  const dir = scene(`sleep ${sleeperSeconds}\nexit 23`);
   const ran = run(
     dir,
     `${rigFunctions("docker_daemon")}
 ${rigFunctions("choose_rig_backend")}
 export -f docker_daemon choose_rig_backend
-timeout --foreground 5 bash -c '
+timeout --foreground ${finishMs / 1000} bash -c '
 source "$1"
-rig_docker_wait=1
+rig_docker_wait=${bound}
 choose_rig_backend
 printf "backend=%s\\n" "$rig_backend" >>"$LOG"
-' bash ${shellQuote(dockerCallFile)}`
+' bash ${shellQuote(dockerCallFile)}`,
+    {},
+    finishMs + 1_000
   );
   expect({ code: ran.code, calls: calls(ran.lines) }).toEqual({
     code: 0,
     calls: ["docker version", "backend=host"],
   });
+  expectPrompt(name, ran.seconds * 1000, finishMs);
 });
 
 test.skipIf(skipWithout("docker"))(
   "rig_docker closes the real Compose plugin's output when the daemon never replies",
   async () => {
+    const client = path.dirname(hostTool("docker") as string);
+    const { baseline, bound, finishMs } = probeWindow("silent Compose", client);
     const dir = scene("");
     const socket = path.join(dir, "silent.sock");
     const log = path.join(dir, "calls.log");
@@ -384,18 +428,17 @@ test.skipIf(skipWithout("docker"))(
         },
       },
     });
-    const client = path.dirname(hostTool("docker") as string);
     try {
       const process = Bun.spawn(
         [
           "timeout",
           "--foreground",
-          "5",
+          String(finishMs / 1000),
           "/bin/bash",
           "-c",
           `${dockerCallSource}
 ${rigFunctions("rig_docker")}
-rig_backend=docker rig_docker_wait=1
+rig_backend=docker rig_docker_wait=${bound}
 # The shell cannot leave the substitution before every writer closes the pipe.
 notice=$(
   rig_docker compose -f compose.yaml ps 2>&1
@@ -424,8 +467,12 @@ printf '%s\\n' "$notice"
       const [status, returned, drained] = readFileSync(log, "utf8").trim().split(/\s+/);
       expect(status).toBe("137");
       expect(code).toBe(0);
-      expect(namesCallAndBound(output, "docker compose", "1")).toBe(true);
-      expect((Number(drained) - Number(returned)) / 1e6).toBeLessThan(1);
+      expect(namesCallAndBound(output, "docker compose", String(bound))).toBe(true);
+      expectPrompt(
+        "Compose output drain",
+        (Number(drained) - Number(returned)) / 1000,
+        2 * baseline + 250
+      );
     } finally {
       listener.stop(true);
     }
@@ -464,7 +511,10 @@ docker_call 5 '' docker ps`
 });
 
 test("a detached child keeps only private output when the probe reaches its deadline", () => {
-  const dir = scene(`setsid /usr/bin/sleep 30 &
+  const name = "detached-writer probe";
+  const { bound, finishMs } = probeWindow(name);
+  const sleeperSeconds = Math.max(30, Math.ceil(finishMs / 1000) + 3);
+  const dir = scene(`setsid /usr/bin/sleep ${sleeperSeconds} &
 printf 'escaped %s\\n' "$!" >>"$LOG"
 exit 23`);
   const ran = run(
@@ -472,14 +522,14 @@ exit 23`);
     `${rigFunctions("docker_daemon")}
 ${rigFunctions("choose_rig_backend")}
 export -f docker_daemon choose_rig_backend
-timeout --foreground 6 bash -c '
+timeout --foreground ${finishMs / 1000} bash -c '
 source "$1"
-rig_docker_wait=1
+rig_docker_wait=${bound}
 choose_rig_backend
 printf "backend=%s\\n" "$rig_backend" >>"$LOG"
 ' bash ${shellQuote(dockerCallFile)}`,
     {},
-    8_000
+    finishMs + 1_000
   );
   const escaped = ran.lines.find((line) => line.startsWith("escaped "));
   expect(escaped).toBeDefined();
@@ -488,7 +538,7 @@ printf "backend=%s\\n" "$rig_backend" >>"$LOG"
     expect(process.kill(pid, 0)).toBe(true);
     expect(ran.code).toBe(0);
     expect(ran.lines).toContain("backend=host");
-    expect(ran.seconds).toBeLessThan(6);
+    expectPrompt(name, ran.seconds * 1000, finishMs);
   } finally {
     process.kill(pid, "SIGKILL");
   }
@@ -500,12 +550,16 @@ for (const [signalName, status] of [
   ["TERM", 143],
 ] as const) {
   for (const target of ["shell", "group"] as const) {
-    test(`${signalName} to the ${target} stops the client before the rig cleans up`, async () => {
+    const name = `${signalName} to the ${target} stops the client before the rig cleans up`;
+    test(name, async () => {
+      const baseline = roundTripMs(name);
+      const windowMs = 4 * baseline + 500;
+      const callBound = Math.max(20, Math.ceil((2 * windowMs) / 1000) + 2);
       const dir = scene(`
 trap 'printf "client-received ${signalName}\\n" >>"$LOG"; while :; do /usr/bin/sleep 1; done' ${signalName}
 printf '%s\\n' "$$" >"$STATE/starting"
 mv "$STATE/starting" "$STATE/client"
-/usr/bin/sleep 20 & wait`);
+/usr/bin/sleep ${callBound} & wait`);
       const log = path.join(dir, "calls.log");
       const state = path.join(dir, "state");
       const clientFile = path.join(state, "client");
@@ -521,7 +575,7 @@ trap 'if kill -0 "$(cat "$STATE/client")" 2>/dev/null; then
 else
   printf "cleanup-after-reap\\n" >>"$LOG"
 fi' EXIT
-rig_backend=docker rig_docker_wait=20
+rig_backend=docker rig_docker_wait=${callBound}
 rig_docker build`,
         ],
         {
@@ -533,7 +587,7 @@ rig_docker build`,
         }
       );
       try {
-        const watcher = watch(state, { signal: AbortSignal.timeout(4_000) })[
+        const watcher = watch(state, { signal: AbortSignal.timeout(windowMs) })[
           Symbol.asyncIterator
         ]();
         while (!existsSync(clientFile)) await watcher.next();
@@ -547,10 +601,11 @@ rig_docker build`,
             new Response(child.stdout).text(),
             new Response(child.stderr).text(),
           ]),
-          once(AbortSignal.timeout(2_000), "abort").then(() => {
-            throw new Error("the 2 s signal limit expired");
+          once(AbortSignal.timeout(windowMs), "abort").then(() => {
+            throw new Error(`signal exit exceeded ${windowMs} ms (baseline ${baseline} ms)`);
           }),
         ]);
+        const elapsedMs = performance.now() - before;
         expect({ code, stdout }).toEqual({ code: status, stdout: "" });
         // The runner can report incomplete cleanup rather than exceed the interrupt bound.
         const warning = stderr.trimEnd();
@@ -566,7 +621,7 @@ rig_docker build`,
           `caller-trap ${child.pid}`,
           "cleanup-after-reap",
         ]);
-        expect(performance.now() - before).toBeLessThan(2_000);
+        expectPrompt(name, elapsedMs, windowMs);
       } finally {
         if (child.exitCode === null) {
           child.kill("SIGKILL");
@@ -576,6 +631,6 @@ rig_docker build`,
           }
         }
       }
-    }, 8_000);
+    });
   }
 }
