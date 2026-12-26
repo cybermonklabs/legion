@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -1538,6 +1539,7 @@ type dispatchOptions struct {
 	SettleDelay     time.Duration
 	Binary          string
 	Env             map[string]string
+	Dir             string
 	WebDist         string
 	OwnProcessGroup bool
 	Without         []string
@@ -1550,6 +1552,40 @@ func namedApplication(env map[string]string, application string) map[string]stri
 	}
 	named["DISPATCH_TEST_APPLICATION_NAME"] = application
 	return named
+}
+
+func dispatchPostgresOptions(t *testing.T) dispatchOptions {
+	t.Helper()
+	environment := map[string]string{}
+	for _, name := range []string{
+		"PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD", "PGPASSFILE", "PGAPPNAME",
+		"PGCONNECT_TIMEOUT", "PGSSLMODE", "PGSSLKEY", "PGSSLCERT", "PGSSLCERTMODE", "PGSSLSNI",
+		"PGSSLROOTCERT", "PGSSLPASSWORD", "PGSSLNEGOTIATION", "PGTARGETSESSIONATTRS", "PGSERVICE",
+		"PGSERVICEFILE", "PGTZ", "PGOPTIONS", "PGMINPROTOCOLVERSION", "PGMAXPROTOCOLVERSION",
+		"PGCHANNELBINDING", "PGREQUIREAUTH", "SSL_CERT_FILE", "SSL_CERT_DIR",
+	} {
+		if value, present := os.LookupEnv(name); present {
+			environment[name] = value
+		}
+	}
+	home := t.TempDir()
+	if parentHome, err := os.UserHomeDir(); err == nil {
+		parentHome, err = filepath.Abs(parentHome)
+		if err != nil {
+			t.Fatal("resolve the fixture's PostgreSQL home directory")
+		}
+		for _, name := range []string{".pgpass", ".pg_service.conf", ".postgresql"} {
+			if err := os.Symlink(filepath.Join(parentHome, name), filepath.Join(home, name)); err != nil {
+				t.Fatal("link the fixture's default PostgreSQL configuration")
+			}
+		}
+	}
+	environment["HOME"] = home
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal("find the fixture's PostgreSQL working directory")
+	}
+	return dispatchOptions{Dir: dir, Env: environment}
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
@@ -1584,7 +1620,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		held = cmdtest.HoldPort(t)
 		port = held.Port
 	}
-	cmd.Dir = home
+	cmd.Dir = options.Dir
+	if cmd.Dir == "" {
+		cmd.Dir = home
+	}
 	environment := map[string]string{
 		"HOME":                              home,
 		"XDG_CONFIG_HOME":                   home,
@@ -2077,7 +2116,8 @@ func TestDispatchChildSelectsApplicationNameAfterConnectionExpansion(t *testing.
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
 			dsn := database.Pool.Config().ConnString()
-			env := map[string]string{}
+			options := dispatchPostgresOptions(t)
+			env := options.Env
 			if row.query != "" {
 				separator := "?"
 				if strings.Contains(dsn, "?") {
@@ -2099,7 +2139,8 @@ func TestDispatchChildSelectsApplicationNameAfterConnectionExpansion(t *testing.
 			if _, err := holder.Exec(t.Context(), `lock table schema_migrations in access exclusive mode`); err != nil {
 				t.Fatal(err)
 			}
-			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: named})
+			options.Env = named
+			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 			testwait.Until(t, "the named child backend to wait at the held migration table", func() (uint32, bool) {
 				select {
 				case <-process.Exited:

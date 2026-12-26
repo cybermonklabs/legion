@@ -170,11 +170,23 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err != nil {
 			t.Fatal("parse the supplied connection configuration")
 		}
+		boot, err := resolveBootConfig(bootEnvironment(map[string]string{"DATABASE_URL": dsn}))
+		if err != nil {
+			t.Fatal("resolve the application-name test configuration")
+		}
+		database, err := openServerStore(t.Context(), boot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params := database.Pool.Config().ConnConfig.RuntimeParams
+		database.Pool.Close()
+		if !reflect.DeepEqual(params, before.ConnConfig.RuntimeParams) {
+			t.Error("an omitted test identity changed the expanded startup parameters")
+		}
 		for _, row := range []struct {
 			env  map[string]string
 			want string
 		}{
-			{map[string]string{"DATABASE_URL": dsn}, ""},
 			{map[string]string{"DATABASE_URL": dsn, "DISPATCH_TEST_HOOKS": "1", name: "child-name"}, "child-name"},
 			{map[string]string{"DATABASE_URL": dsn, "DISPATCH_TEST_HOOKS": "1", name: ""}, ""},
 		} {
@@ -188,17 +200,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 			var application string
 			err = database.Pool.QueryRow(t.Context(), `select current_setting('application_name')`).Scan(&application)
-			params := database.Pool.Config().ConnConfig.RuntimeParams
 			database.Pool.Close()
 			if err != nil {
 				t.Fatal("read the server root backend identity")
 			}
-			if _, selected := row.env[name]; selected {
-				if application != row.want {
-					t.Fatalf("server root backend = %q; want %q", application, row.want)
-				}
-			} else if !reflect.DeepEqual(params, before.ConnConfig.RuntimeParams) {
-				t.Error("an omitted test identity changed the expanded startup parameters")
+			if application != row.want {
+				t.Fatalf("server root backend = %q; want %q", application, row.want)
 			}
 		}
 		for _, dsn := range []string{"host=127.0.0.1 port=1 pool_max_conns=4", "postgres://127.0.0.1:1/none?%20Application_Name=not-an-alias"} {

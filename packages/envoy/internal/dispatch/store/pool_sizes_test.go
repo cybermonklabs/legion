@@ -447,14 +447,45 @@ func TestOpenWithApplicationNamePreservesExpandedConfigurationAndLaterNames(t *t
 			if err != nil {
 				t.Fatal(err)
 			}
+			connection := held.Hijack()
+			pgConn := connection.PgConn()
+			if err := pgConn.SyncConn(ctx); err != nil {
+				connection.Close(ctx)
+				t.Fatal("synchronize the selected connection for transport inspection")
+			}
+			selected, err := pgConn.Hijack()
+			if err != nil {
+				connection.Close(ctx)
+				t.Fatal("inspect the selected connection transport")
+			}
+			socket := selected.Conn
 			var certificates [][]byte
-			if secured, ok := held.Conn().PgConn().Conn().(*tls.Conn); ok {
+			if secured, ok := selected.Conn.(*tls.Conn); ok {
 				for _, certificate := range secured.ConnectionState().PeerCertificates {
 					certificates = append(certificates, certificate.Raw)
 				}
+				socket = secured.NetConn()
 			}
-			held.Release()
-			for _, transport := range transports {
+			if err := socket.Close(); err != nil {
+				t.Fatal("close the inspected connection transport")
+			}
+			selectedTransport := -1
+			if selected.TLSConfig != nil {
+				if selected.TLSConfig == selected.Config.TLSConfig {
+					selectedTransport = 0
+				} else {
+					for i, fallback := range selected.Config.Fallbacks {
+						if selected.TLSConfig == fallback.TLSConfig {
+							selectedTransport = i + 1
+							break
+						}
+					}
+				}
+				if selectedTransport < 0 || selectedTransport >= len(transports) {
+					t.Fatal("the selected TLS transport has no configured route")
+				}
+			}
+			for i, transport := range transports {
 				actual, expected := transport[0], transport[1]
 				if actual == nil || expected == nil {
 					if actual != expected {
@@ -473,12 +504,16 @@ func TestOpenWithApplicationNamePreservesExpandedConfigurationAndLaterNames(t *t
 					t.Fatal("the identity option changed certificate-chain verification")
 				}
 				if expected.VerifyPeerCertificate != nil {
-					if len(certificates) == 0 {
-						t.Fatal("certificate-chain verification has no TLS peer to check")
+					if i == selectedTransport {
+						if len(certificates) == 0 {
+							t.Fatal("the selected TLS transport returned no peer certificate chain")
+						}
+						if (actual.VerifyPeerCertificate(certificates, nil) == nil) != (expected.VerifyPeerCertificate(certificates, nil) == nil) {
+							t.Error("the identity option changed certificate-chain acceptance")
+						}
 					}
-					if (actual.VerifyPeerCertificate(certificates, nil) == nil) != (expected.VerifyPeerCertificate(certificates, nil) == nil) ||
-						actual.VerifyPeerCertificate([][]byte{{0}}, nil) == nil || expected.VerifyPeerCertificate([][]byte{{0}}, nil) == nil {
-						t.Error("the identity option changed certificate-chain acceptance")
+					if actual.VerifyPeerCertificate([][]byte{{0}}, nil) == nil || expected.VerifyPeerCertificate([][]byte{{0}}, nil) == nil {
+						t.Error("certificate-chain verification accepted a malformed chain")
 					}
 				}
 			}
@@ -537,7 +572,7 @@ func TestOpenWithApplicationNamePreservesExpandedConfigurationAndLaterNames(t *t
 	}
 }
 
-func TestOpenWithoutApplicationNamePreservesServiceAliases(t *testing.T) {
+func TestOpenWithoutApplicationNamePreservesSuppliedConfiguration(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	admin := adminDatabaseURL(t)
