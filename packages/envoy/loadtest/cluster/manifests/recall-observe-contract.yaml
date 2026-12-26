@@ -16,6 +16,8 @@ spec:
         app.kubernetes.io/part-of: dispatch-loadtest
         dispatch-loadtest/run: __RECALL_RUN__
         dispatch-loadtest/role: recall-contract
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false

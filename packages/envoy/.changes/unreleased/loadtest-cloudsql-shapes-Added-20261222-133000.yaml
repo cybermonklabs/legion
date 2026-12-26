@@ -169,6 +169,8 @@ body: |-
   60-second bounds.
   Publication timestamp tests join the client's completed writes before reading their final
   timestamps; a stream acknowledgement alone does not establish local write completion.
+  Observation contract Jobs keep the same autoscaler eviction protection as the harness's other
+  Jobs.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502
