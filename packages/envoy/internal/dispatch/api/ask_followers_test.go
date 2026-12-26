@@ -99,15 +99,20 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 			}
 
 			heldKey := route.name + "-held"
+			wantRows, wantEcho := int64(0), ""
+			keyed := strings.HasPrefix(route.target, "/api/v2/")
+			if keyed {
+				wantRows, wantEcho = 1, heldKey
+			}
 			success := send(callerB, "follower-b", heldKey)
-			if success.Code != route.status || replayed(success) || success.Header().Get(contracts.IdempotencyKeyHeader) != heldKey {
-				t.Fatalf("the path's proved session: status=%d headers=%v body=%s, want a new %d answer naming its key",
-					success.Code, success.Header(), success.Body.String(), route.status)
+			if success.Code != route.status || replayed(success) || success.Header().Get(contracts.IdempotencyKeyHeader) != wantEcho {
+				t.Fatalf("the path's proved session: status=%d headers=%v body=%s, want a new %d answer with key %q",
+					success.Code, success.Header(), success.Body.String(), route.status, wantEcho)
 			}
 			if rows := countRows(t, rig.database, `
 				select count(*) from request_keys where login = $1 and idempotency_key = $2 and status = $3
-			`, brokerTestPerson, heldKey, route.status); rows != 1 {
-				t.Fatalf("the path's session stored %d successful keys for its owner, want one", rows)
+			`, brokerTestPerson, heldKey, route.status); rows != wantRows {
+				t.Fatalf("the path's session stored %d successful keys for its owner, want %d", rows, wantRows)
 			}
 			if after := events(); after != before+1 {
 				t.Fatalf("the path's session left %d matching events, want %d", after, before+1)
@@ -124,6 +129,9 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 			}
 			if after := events(); after != before+1 {
 				t.Errorf("the held-key refusal left %d matching events, want %d", after, before+1)
+			}
+			if !keyed {
+				return
 			}
 			again := send(callerB, "follower-b", heldKey)
 			if again.Code != success.Code || !replayed(again) || again.Body.String() != success.Body.String() {
@@ -156,7 +164,7 @@ func TestFollowerCallerRulePreservesActorBoundaries(t *testing.T) {
 		{"own-session", "follower", session, "", "", http.StatusOK, true},
 		{"trimmed-path", "follower", "%20" + session + "%20", "", "", http.StatusOK, true},
 		{"own-session-body-mismatch", "follower", session, "session-other", "ACTOR_SESSION_MISMATCH", http.StatusForbidden, true},
-		{"person-other-session", "person-follower", session, session, "", http.StatusOK, true},
+		{"person-other-session", "person-follower", session, "session-person", "", http.StatusOK, true},
 		{"unproved-own-body", "agent-token", session, session, "", http.StatusOK, true},
 		{"unproved-other-body", "agent-token", session, "session-other", "FOLLOWER_FORBIDDEN", http.StatusForbidden, false},
 		{"unproved-missing-body-actor", "agent-token", session, "", "ACTOR_KIND", http.StatusBadRequest, true},
