@@ -237,7 +237,9 @@ term list:
 OMP_PRIVATE_NAMES_CHECK=<trusted check-private-names.sh> python3 omp-ci/check-output-names.test.py
 ```
 
-Download a run without a publishing token, using the role's own `gh` configuration for cybermonklabs/legion:
+Download a run without a publishing token, using the role's own `gh` configuration for cybermonklabs/legion. Run
+`download-run.sh` outside any git checkout, or in a checkout without `extensions.worktreeConfig`: `legion gh` sends
+nothing from a checkout whose worktrees each keep their own configuration.
 
 ```sh
 run=<run id>
