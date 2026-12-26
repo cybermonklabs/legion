@@ -108,8 +108,11 @@ const hours = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 });
  * One issue row: its key and title, its own merges and their newest time, its own open pull
  * requests by reason, the agent time of its tree, and the titles of its merges, newest first,
  * folded after the third. Every number is the row's own; the cards keep the totals.
+ * Each number is rendered through its figure's claim, so what the row says about a missing
+ * number comes from that claim and never from the row reading a null. Each is quiet: the block
+ * above the rows states an unknown figure once, so a list of rows does not repeat its reason.
  */
-function DoneIssueRow({ issue }: { issue: CheckinDoneIssue }) {
+function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Checkin["claims"] }) {
   const rest = issue.pulls.slice(foldedTitles);
   return (
     <li className="overview-item overview-issue-row" data-done-issue={issue.key}>
@@ -120,35 +123,49 @@ function DoneIssueRow({ issue }: { issue: CheckinDoneIssue }) {
         {issue.title && ` · ${issue.title}`}
       </p>
       <p className="overview-meta">
-        {[
-          issue.done ? "done" : null,
-          issue.merges === null
-            ? null
-            : `${formatCount(issue.merges)} merged pull request${issue.merges === 1 ? "" : "s"}`,
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-        {issue.newestMerge && (
-          <>
-            {" "}
-            · newest <Timestamp at={issue.newestMerge} />
-          </>
-        )}
-        {" · "}
-        <span data-row-hours={issue.agentMs === null ? "unknown" : issue.agentMs}>
-          {issue.agentMs === null
-            ? "agent hours not known"
-            : `${hours.format(issue.agentMs / 3_600_000)} agent hours`}
-        </span>
+        <Claimed
+          quiet
+          figure="finished"
+          claim={claims.finished}
+          value={issue.done === true ? issue.done : null}
+        >
+          {() => <>done · </>}
+        </Claimed>
+        <Claimed quiet figure="merged" claim={claims.merged} value={issue.merges}>
+          {(merges) => (
+            <>
+              {formatCount(merges)} merged pull request{merges === 1 ? "" : "s"}
+              {issue.newestMerge && (
+                <>
+                  {" "}
+                  · newest <Timestamp at={issue.newestMerge} />
+                </>
+              )}
+            </>
+          )}
+        </Claimed>
+        <Claimed quiet figure="agentHours" claim={claims.agentHours} value={issue.agentMs}>
+          {(ms) => (
+            <span data-row-hours={ms}>
+              {" · "}
+              {hours.format(ms / 3_600_000)} agent hours
+            </span>
+          )}
+        </Claimed>
       </p>
-      {issue.openByReason.length > 0 && (
-        <p className="overview-meta" data-row-open={issue.key}>
-          Open:{" "}
-          {issue.openByReason
-            .map(({ label, count }) => `${label} ${formatCount(count)}`)
-            .join(" · ")}
-        </p>
-      )}
+      <Claimed
+        block
+        quiet
+        figure="openPulls"
+        claim={claims.openPulls}
+        value={issue.openByReason.length > 0 ? issue.openByReason : null}
+      >
+        {(reasons) => (
+          <p className="overview-meta" data-row-open={issue.key}>
+            Open: {reasons.map(({ label, count }) => `${label} ${formatCount(count)}`).join(" · ")}
+          </p>
+        )}
+      </Claimed>
       {issue.pulls.length > 0 && (
         <ul className="overview-list">
           {issue.pulls.slice(0, foldedTitles).map((pull) => (
@@ -158,7 +175,8 @@ function DoneIssueRow({ issue }: { issue: CheckinDoneIssue }) {
       )}
       {rest.length > 0 && (
         <details data-row-more={issue.key}>
-          <summary>{`Show all ${formatCount(issue.pulls.length)} merged pull requests`}</summary>
+          {/* The row's meta line already gives the whole count, so this names the rest only. */}
+          <summary>{`Show ${formatCount(rest.length)} more`}</summary>
           <ul className="overview-list">
             {rest.map((pull) => (
               <MergedRow key={`${pull.repository}#${pull.number}`} row={pull} />
@@ -648,7 +666,7 @@ export function IssueRows({
             {...rows("doneByIssue", { rows: done.rows, next: done.next }, claims.doneThrough)}
             empty="No merge or issue done recorded after this checkpoint"
             more={`Show all ${formatCount(done.total)} issues`}
-            render={(issue) => <DoneIssueRow key={issue.key} issue={issue} />}
+            render={(issue) => <DoneIssueRow key={issue.key} issue={issue} claims={claims} />}
           />
         )}
       </Claimed>

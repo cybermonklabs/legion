@@ -20,7 +20,9 @@ function shownClaims({ claims, work, receipt }: Overview, checkin: Checkin | und
   const shown: Coverage[] = [experiments ? claims.sessions : claims.issues];
   if (checkin) {
     const { claims: done } = checkin;
-    shown.push(done.merged, done.production, done.finished, done.openPulls);
+    // The production card states its own not-known count and each reason, so the gap line
+    // leaves its claim out: one figure, one place.
+    shown.push(done.merged, done.finished, done.openPulls);
   }
   shown.push(work.claims.counts, work.claims.shouldMove);
   if (checkin) {

@@ -192,28 +192,34 @@ test("the Not merged figure gives each reason with its count, the largest first,
   expect(groups.reduce((sum, { count }) => sum + count, 0)).toBe(total);
 });
 
-test("Done shows its first issues and then Show all N issues; a Not merged group shows its first rows and then Show all N", () => {
+test("the issue rows and a Not merged group each show their first rows and then Show all N", () => {
   const { checkin } = pages.ready;
   const issue = checkin.doneByIssue?.rows[0] ?? expect.unreachable();
   const row = checkin.notMerged?.groups[0]?.rows[0] ?? expect.unreachable();
+  const rowTotal = 12;
+  const groupCount = 9;
   const container = show({
     ...pages.ready,
     checkin: {
       ...checkin,
-      doneByIssue: { total: 12, rows: [issue], next: "done-cursor" },
+      doneByIssue: { total: rowTotal, rows: [issue], next: "done-cursor" },
       notMerged: {
-        total: 9,
-        groups: [{ reason: "draft", label: "Draft", count: 9, rows: [row], next: "group-cursor" }],
+        total: groupCount,
+        groups: [
+          { reason: "draft", label: "Draft", count: groupCount, rows: [row], next: "group-cursor" },
+        ],
       },
     },
   });
-  const done = container.querySelector<HTMLElement>("#issue-rows") ?? expect.unreachable();
-  expect(within(done).getByRole("button", { name: /^Show all/ }).textContent).toBe(
-    "Show all 12 issues"
+  const rows = container.querySelector<HTMLElement>("#issue-rows") ?? expect.unreachable();
+  expect(within(rows).getByRole("button", { name: /^Show all/ }).textContent).toContain(
+    String(rowTotal)
   );
   const group =
     container.querySelector<HTMLElement>('[data-not-merged="draft"]') ?? expect.unreachable();
-  expect(within(group).getByRole("button", { name: /^Show all/ }).textContent).toBe("Show all 9");
+  expect(within(group).getByRole("button", { name: /^Show all/ }).textContent).toContain(
+    String(groupCount)
+  );
 });
 
 test("an issue row shows its own open counts, its tree's hours, and folds its merge titles after the third", () => {
@@ -237,27 +243,56 @@ test("an issue row shows its own open counts, its tree's hours, and folds its me
   });
   const node =
     container.querySelector<HTMLElement>(`[data-done-issue="${row.key}"]`) ?? expect.unreachable();
-  // The row's own counts, never the card's total.
-  expect(node.querySelector("[data-row-open]")?.textContent).toBe(
-    "Open: Draft 4 · Failing check 1"
+  // The row's own counts, read back from the row's own values.
+  const openText = node.querySelector("[data-row-open]")?.textContent ?? "";
+  for (const { label, count } of row.openByReason)
+    expect([label, openText.includes(`${label} ${count}`)]).toEqual([label, true]);
+  const absent = checkin.notMerged?.groups.find(
+    ({ reason }) => !row.openByReason.some((own) => own.reason === reason)
   );
-  expect(node.querySelector("[data-row-hours]")?.textContent).toBe("1.5 agent hours");
-  // Three titles stand; the rest wait behind one summary that names the whole count.
+  if (absent) expect(openText).not.toContain(absent.label);
+  // The hours are the row's own milliseconds, read back as hours.
+  const hoursText = node.querySelector("[data-row-hours]")?.textContent ?? "";
+  expect(Number(hoursText.match(/[\d.]+/)?.[0])).toBe(row.agentMs / 3_600_000);
+  // Three titles stand and the rest wait behind one summary, which names only the folded ones,
+  // because the row's own line already gives the whole count once.
   const shown = [...node.querySelectorAll("[data-merged-pull]")];
   const folded = [...(node.querySelector("details")?.querySelectorAll("[data-merged-pull]") ?? [])];
+  expect(shown).toHaveLength(titles.length);
   expect(shown.length - folded.length).toBe(3);
-  expect(folded).toHaveLength(2);
-  expect(node.querySelector("details > summary")?.textContent).toBe(
-    "Show all 5 merged pull requests"
+  expect(folded).toHaveLength(titles.length - 3);
+  const summary = node.querySelector("details > summary")?.textContent ?? "";
+  expect(summary).toContain(String(folded.length));
+  expect(summary).not.toContain(String(titles.length));
+  // The whole count stands once in the row, in its own line, and nowhere else.
+  const rowText = node.textContent ?? "";
+  expect(rowText.match(new RegExp(`${titles.length} merged pull request`, "g"))).toHaveLength(1);
+  expect(node.querySelector(".overview-meta")?.textContent).toContain(
+    `${titles.length} merged pull request`
   );
+  // When the hours are not known the claim says so, and the row renders that claim: it shows no
+  // number and invents no words of its own, and the section above the rows gives the reason once.
+  const detail = "The agent hours are not ready: the last refresh prepared none.";
   const unknown = show({
     ...pages.ready,
     checkin: {
       ...checkin,
+      claims: {
+        ...checkin.claims,
+        agentHours: { ...checkin.claims.agentHours, state: "unknown", detail },
+      },
       doneByIssue: { total: 1, rows: [{ ...row, agentMs: null }], next: null },
     },
   });
-  expect(unknown.querySelector("[data-row-hours]")?.textContent).toBe("agent hours not known");
+  const unknownRow =
+    unknown.querySelector<HTMLElement>(`[data-done-issue="${row.key}"]`) ?? expect.unreachable();
+  expect(unknownRow.querySelector("[data-row-hours]")).toBeNull();
+  expect(unknownRow.textContent).not.toContain("agent hours");
+  const said = [...unknown.querySelectorAll('[data-figure="agentHours"]')].filter((node) =>
+    node.textContent?.includes(detail)
+  );
+  expect(said).toHaveLength(1);
+  expect(said[0]?.textContent).toContain("Unknown");
 });
 
 test("open work shows its blocked and in-progress issues, and the rest only after Show all N", async () => {

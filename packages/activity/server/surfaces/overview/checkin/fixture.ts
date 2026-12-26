@@ -10,7 +10,7 @@ import { stampTargets } from "../../timeline/target-work";
 import { deploysMigrations } from "../deploys";
 import { workMigrations } from "../work";
 import type { CheckinInput } from "./contract";
-import { readIssueHours } from "./hours";
+import { type IssueHoursReader, readIssueHours } from "./hours";
 import {
   checkinMigrations,
   checkinRefresh,
@@ -118,9 +118,15 @@ export const noPulls: PullHoldsReader = () => ({
 /**
  * The check-in tests' read model. `hours` writes the Timeline's prepared agent time of an issue
  * tree, in whole hours from the epoch, so a test can give a tree hours, leave it with none, or
- * drop the stamp and see the rows say the hours are not known.
+ * drop the stamp and see the rows say the hours are not known. A test that needs hours inside
+ * this fixture's short window passes its own reader instead, because the prepared rows hold
+ * whole hours and this window holds none.
  */
-export async function fixture(dispatchRows: SourceRow[], pulls: PullHoldsReader = noPulls) {
+export async function fixture(
+  dispatchRows: SourceRow[],
+  pulls: PullHoldsReader = noPulls,
+  hours: IssueHoursReader = readIssueHours
+) {
   const model = openModel(":memory:", [
     ...checkinMigrations,
     ...workMigrations,
@@ -147,9 +153,7 @@ export async function fixture(dispatchRows: SourceRow[], pulls: PullHoldsReader 
     ]);
   const refreshMs = performance.now() - started;
   stampTargets(db, "first", null);
-  const handle = createHandler(
-    checkinRoutes({ model, dispatchOrigin: origin, pulls, hours: readIssueHours })
-  );
+  const handle = createHandler(checkinRoutes({ model, dispatchOrigin: origin, pulls, hours }));
   return {
     db,
     refreshMs,
@@ -170,7 +174,7 @@ export async function fixture(dispatchRows: SourceRow[], pulls: PullHoldsReader 
           read,
           { caller, window: chosen.window, dispatchOrigin: origin, ...options },
           pulls,
-          readIssueHours
+          hours
         )
       ),
     get: (route: "" | "/page", params: URLSearchParams) =>

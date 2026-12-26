@@ -9,7 +9,7 @@ import {
   type NotMergedReason,
 } from "./contract";
 import { bounds, cut, dispatch, epoch, failure, fixture, iso, origin, selection } from "./fixture";
-import type { PullHoldsReader } from "./index";
+import type { IssueHoursReader, PullHoldsReader } from "./index";
 import { dispatchLink } from "./links";
 
 /**
@@ -450,7 +450,10 @@ test("the issue rows give each issue its merges, order by merges then newest mer
       ]);
     const first = checkin.doneByIssue ?? expect.unreachable();
     expect(first.total).toBe(order.length);
-    expect(rows(first.rows)).toEqual(order.slice(0, doneRows));
+    // The route itself draws the boundary: the first page holds exactly the page size, with more
+    // to come, so the test never re-slices the oracle by that constant.
+    expect(first.rows).toHaveLength(doneRows);
+    expect(first.next).not.toBeNull();
     expect(first.rows[0]).toMatchObject({
       title: "Issue VLX-5013",
       href: dispatchLink(origin, "VLX-5013"),
@@ -476,7 +479,8 @@ test("the issue rows give each issue its merges, order by merges then newest mer
       await (await f.get("/page", params({ section: "doneByIssue", cursor }))).json()
     );
     if (page.section !== "doneByIssue") expect.unreachable();
-    expect(rows(page.page.rows)).toEqual(order.slice(doneRows));
+    // The two pages together are the whole list, in order; the boundary above fixes the split.
+    expect(rows([...first.rows, ...page.page.rows])).toEqual(order);
     expect(page.page.next).toBeNull();
     expect(page.claims).toEqual({
       doneThrough: response.claims.doneThrough,
@@ -493,29 +497,28 @@ test("the issue rows give each issue its merges, order by merges then newest mer
 });
 
 test("a row counts only its own open pull requests, and says when the agent hours are not known", async () => {
-  const open = (number: number, issueKey: string, draft: boolean) => ({
+  const open = (number: number, issueKeys: string[], draft: boolean) => ({
     repo: "example/one",
     number,
     title: `Change ${number}`,
     decision: null,
     draft,
     behind: false,
-    issueKeys: [issueKey],
+    issueKeys,
     updatedAt: iso(40),
     url: `https://github.com/example/one/pull/${number}`,
     hold: null,
   });
   const merge = (number: number, issueKey: string) => ({
-    ...open(number, issueKey, false),
+    ...open(number, [issueKey], false),
     mergedAt: iso(60),
   });
-  // Two of VLX-5011's open pull requests are drafts and one is not; VLX-5500 is outside the
-  // selection's rows, so its open pull request is in the card's total and in no row.
+  // Pull request 2 is credited to both rows, so only the first credited issue may count it.
   const rows = [
-    open(1, "VLX-5011", true),
-    open(2, "VLX-5011", true),
-    open(3, "VLX-5011", false),
-    open(4, "VLX-5003", true),
+    open(1, ["VLX-5011"], true),
+    open(2, ["VLX-5011", "VLX-5003"], true),
+    open(3, ["VLX-5011"], false),
+    open(4, ["VLX-5003"], true),
   ];
   const merged = [merge(10, "VLX-5003"), merge(11, "VLX-5011")];
   const pulls: PullHoldsReader = () => ({
@@ -527,17 +530,32 @@ test("a row counts only its own open pull requests, and says when the agent hour
   const f = await fixture([], pulls);
   try {
     const checkin = checkinSchema.parse(f.read({ since: iso(30) }));
-    const byKey = new Map((checkin.doneByIssue?.rows ?? []).map((row) => [row.key, row] as const));
+    const shown = checkin.doneByIssue?.rows ?? expect.unreachable();
+    const byKey = new Map(shown.map((row) => [row.key, row] as const));
     expect([...byKey.keys()].toSorted()).toEqual(["VLX-5003", "VLX-5011"]);
-    expect(byKey.get("VLX-5011")?.openByReason).toEqual([
-      { reason: "draft", label: "Draft", count: 2 },
-      { reason: "no_approval", label: "No approval recorded", count: 1 },
-    ]);
-    expect(byKey.get("VLX-5003")?.openByReason).toEqual([
-      { reason: "draft", label: "Draft", count: 1 },
-    ]);
-    // The card keeps the total; the rows together never claim to be it.
-    expect(checkin.notMerged?.total).toBe(4);
+    const counts = (key: string) =>
+      Object.fromEntries(
+        (byKey.get(key)?.openByReason ?? []).map(({ reason, count }) => [reason, count])
+      );
+    expect(counts("VLX-5011")).toEqual({ draft: 2, no_approval: 1 });
+    expect(counts("VLX-5003")).toEqual({ draft: 1 });
+    // Rule 2: a pull request credited to two rows is counted in one of them, so the rows
+    // together never claim more than the card's total.
+    const inRows = shown.reduce(
+      (sum, row) => sum + row.openByReason.reduce((rowSum, { count }) => rowSum + count, 0),
+      0
+    );
+    const total = checkin.notMerged?.total ?? expect.unreachable();
+    expect(total).toBe(rows.length);
+    expect(inRows).toBeLessThanOrEqual(total);
+    expect(inRows).toBe(rows.length);
+    // The reason labels come from the response, never from a copy of them in this test.
+    const labels = new Map(
+      (checkin.notMerged?.groups ?? []).map(({ reason, label }) => [reason, label] as const)
+    );
+    for (const row of shown)
+      for (const { reason, label } of row.openByReason)
+        expect([reason, label]).toEqual([reason, labels.get(reason) ?? expect.unreachable()]);
     // The prepared hours cover this generation, so a tree with no recorded hour reads zero.
     expect(byKey.get("VLX-5011")?.agentMs).toBe(0);
     expect(checkin.claims.agentHours.state).toBe("complete");
@@ -547,6 +565,57 @@ test("a row counts only its own open pull requests, and says when the agent hour
     expect(unknown.doneByIssue?.rows.map(({ agentMs }) => agentMs)).toEqual([null, null]);
     expect(unknown.claims.agentHours.state).toBe("unknown");
     expect(unknown.claims.agentHours.detail).toContain("prepared no hours");
+  } finally {
+    f.close();
+  }
+});
+
+test("the rows order by agent hours when merges tie, and read the hours from the checkpoint", async () => {
+  const merge = (number: number, issueKey: string, at: number) => ({
+    repo: "example/one",
+    number,
+    title: `Change ${number}`,
+    decision: null,
+    draft: false,
+    behind: false,
+    issueKeys: [issueKey],
+    updatedAt: iso(at),
+    url: `https://github.com/example/one/pull/${number}`,
+    hold: null,
+    mergedAt: iso(at),
+  });
+  // One merge each, merged at the same time, so only the agent hours can order the two rows.
+  const merged = [merge(20, "VLX-5003", 60), merge(21, "VLX-5011", 60)];
+  const pulls: PullHoldsReader = () => ({
+    open: { rows: [], next: null, total: 0, held: 0, unknown: 0 },
+    merged: { rows: merged, next: null, total: merged.length },
+    behind: null,
+    coverage: [],
+  });
+  const reads: { from: number; to: number; keys: readonly string[] }[] = [];
+  const hours: IssueHoursReader = (_db, _read, keys, from, to) => {
+    reads.push({ from, to, keys });
+    return new Map([
+      ["VLX-5003", 60_000],
+      ["VLX-5011", 7_200_000],
+    ]);
+  };
+  const f = await fixture([], pulls, hours);
+  try {
+    const checkpoint = iso(30);
+    const checkin = checkinSchema.parse(f.read({ since: checkpoint }));
+    const shown = checkin.doneByIssue?.rows ?? expect.unreachable();
+    expect(shown.map(({ key, merges, agentMs }) => [key, merges, agentMs])).toEqual([
+      ["VLX-5011", 1, 7_200_000],
+      ["VLX-5003", 1, 60_000],
+    ]);
+    // The hours cover the period the section states, which starts at the checkpoint, never at
+    // the window start, and one read serves every tree of the list.
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.from).toBe(Date.parse(checkpoint));
+    expect(reads[0]?.from).not.toBe(Date.parse(bounds.from));
+    expect(reads[0]?.to).toBe(Date.parse(checkin.asOf));
+    expect([...(reads[0]?.keys ?? [])].toSorted()).toEqual(["VLX-5003", "VLX-5011"]);
   } finally {
     f.close();
   }
