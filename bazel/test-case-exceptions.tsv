@@ -11898,7 +11898,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchRoomsReportsTheRoomsHeld"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_23","go",["TestDispatchRoomsReportsTheRoomsHeld"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_14","go",["TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_2","go",["TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_7","go",["TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchStartupVerifierServesDelegation"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_13","go",["TestDispatchStartupVerifierServesDelegation"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_5","go",["TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchsURLRefusalsPrintNoCredential"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_12","go",["TestDispatchsURLRefusalsPrintNoCredential"]]
@@ -11970,7 +11969,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeWindowTailRefusesBadArguments"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_7","go",["TestMergeWindowTailRefusesBadArguments"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeWindowTailRequiresTheWindowCheck"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_10","go",["TestMergeWindowTailRequiresTheWindowCheck"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeWindowWorkerURLSetting"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_24","go",["TestMergeWindowWorkerURLSetting"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_13","go",["TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMigrateAttachesThisBuildsTextTreePartition"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_23","go",["TestMigrateAttachesThisBuildsTextTreePartition"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_16","go",["TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMigrateExitsNonZeroWhenThePruneFails"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_21","go",["TestMigrateExitsNonZeroWhenThePruneFails"]]
@@ -11983,7 +11981,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMigrateRefusesATextTreesARollbackLeftPlain"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_22","go",["TestMigrateRefusesATextTreesARollbackLeftPlain"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMigrateRefusesAnInvalidConfigurationBeforeItTouchesTheDatabase"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_12","go",["TestMigrateRefusesAnInvalidConfigurationBeforeItTouchesTheDatabase"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMigrateRepairsTheParentStatusesOnEveryRun"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_2","go",["TestMigrateRepairsTheParentStatusesOnEveryRun"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_5","go",["TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_14","go",["TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMountedPathsRefusesAnArgument"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_8","go",["TestMountedPathsRefusesAnArgument"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestNativeReceiptServerEmissionAndReaderSmoke"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_9","go",["TestNativeReceiptServerEmissionAndReaderSmoke"]]
@@ -12067,7 +12064,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestStageOneSettlementPreservesOrdinaryRepositoryScope"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_24","go",["TestStageOneSettlementPreservesOrdinaryRepositoryScope"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestStoredOrderSubcommandExitCodes"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_8","go",["TestStoredOrderSubcommandExitCodes"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestStreamPresenceFollowsEachRead"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_17","go",["TestStreamPresenceFollowsEachRead"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheBackfillFilesSubcommandPassesItsFlagsOn"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_6","go",["TestTheBackfillFilesSubcommandPassesItsFlagsOn"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheBootMakesThisVersionsPartitionOnceALockOnTextTreesEnds"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_8","go",["TestTheBootMakesThisVersionsPartitionOnceALockOnTextTreesEnds"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_18","go",["TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm"]]
@@ -12105,8 +12101,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheOperatorOutsideAWriterHoldIsRefusedTheStreamPurge"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_11","go",["TestTheOperatorOutsideAWriterHoldIsRefusedTheStreamPurge"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheOwnerFallbackGrantsAnOwnerAtBoot"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_2","go",["TestTheOwnerFallbackGrantsAnOwnerAtBoot"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheParentStatusRepairValidatesTheProjectList"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_3","go",["TestTheParentStatusRepairValidatesTheProjectList"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_24","go",["TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestThePlanTaskBumpInstallsFromTheStore"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_2","go",["TestThePlanTaskBumpInstallsFromTheStore"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestThePlanTaskSizeCreatableMoveInstallsFromTheStore"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_3","go",["TestThePlanTaskSizeCreatableMoveInstallsFromTheStore"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestThePremortemMapFileIsRefusedNamingTheLine"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_11","go",["TestThePremortemMapFileIsRefusedNamingTheLine"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheRateReadingLogsAnErrorLineOnEachAllSuspendedPass"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_19","go",["TestTheRateReadingLogsAnErrorLineOnEachAllSuspendedPass"]]
@@ -12980,7 +12974,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/listener:listener_natslive_test	go	["TestAnOpenSocketClosesWhileTheBrokerCannotBeAsked"]	120	-
 //packages/envoy/cmd/listener:listener_natslive_test	go	["TestPruneEdgeInterestsSkipsAnUnadmittedSession"]	120	-
 //packages/envoy/cmd/listener:listener_natslive_test	go	["TestTheEdgeStartsAndServesUnderItsRenderedGrant"]	120	-
-//packages/envoy/cmd/listener:listener_natslive_test	go	["TestTwoListenerCensusesExportOneAggregateAcrossAnOwnerRestart"]	120	-
 //packages/envoy/cmd/listener:listener_serverchange_test	go	["TestServerChange"]	150	-
 //packages/envoy/cmd/listener:listener_test	go	["TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval"]	270	["//packages/envoy/cmd/listener:listener_test_shard_6","go",["TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestACacheLeftOnAReplacedConnectionIsStillRebuiltBySelfHealth"]	270	["//packages/envoy/cmd/listener:listener_test_shard_18","go",["TestACacheLeftOnAReplacedConnectionIsStillRebuiltBySelfHealth"]]
@@ -13791,7 +13784,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/listener:listener_test	go	["TestSubscribeHandler_RejectsEmptySessionID"]	270	["//packages/envoy/cmd/listener:listener_test_shard_20","go",["TestSubscribeHandler_RejectsEmptySessionID"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestTaskSubagentDirectSend"]	270	["//packages/envoy/cmd/listener:listener_test_shard_11","go",["TestTaskSubagentDirectSend"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestTaskSubagentDirectSendRejectsSpecialRoutes"]	270	["//packages/envoy/cmd/listener:listener_test_shard_12","go",["TestTaskSubagentDirectSendRejectsSpecialRoutes"]]
-//packages/envoy/cmd/listener:listener_test	go	["TestTheAbsenceCensusSettingIsOffUnlessItNamesBothMachines"]	270	-
 //packages/envoy/cmd/listener:listener_test	go	["TestTheBindLogsTheSentinelsRefusalOncePerChange"]	270	["//packages/envoy/cmd/listener:listener_test_shard_4","go",["TestTheBindLogsTheSentinelsRefusalOncePerChange"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestTheBucketReadsRunTogetherAndEndWithTheirContext"]	270	["//packages/envoy/cmd/listener:listener_test_shard_14","go",["TestTheBucketReadsRunTogetherAndEndWithTheirContext"]]
 //packages/envoy/cmd/listener:listener_test	go	["TestTheCILaneCheckHoldsARedeliveryPastTheWindowToBeStoredAnew"]	270	["//packages/envoy/cmd/listener:listener_test_shard_2","go",["TestTheCILaneCheckHoldsARedeliveryPastTheWindowToBeStoredAnew"]]

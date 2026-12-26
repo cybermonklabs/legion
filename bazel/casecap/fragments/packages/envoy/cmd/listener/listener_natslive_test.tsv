@@ -39,4 +39,3 @@
 ["TestAnOpenSocketClosesWhileTheBrokerCannotBeAsked"]	120
 ["TestPruneEdgeInterestsSkipsAnUnadmittedSession"]	120
 ["TestTheEdgeStartsAndServesUnderItsRenderedGrant"]	120
-["TestTwoListenerCensusesExportOneAggregateAcrossAnOwnerRestart"]	120

@@ -764,7 +764,7 @@ func SlackEnvelope(input SlackEnvelopeInput) Envelope {
 		EventID:        input.EventID,
 		Source:         "slack",
 		SourceEventID:  stringValue(input.Body["event_id"]),
-		Topic:          SlackSubject(team, channel, slackKind(input.Body)),
+		Topic:          SlackSubject(team, channel, SlackKind(input.Body)),
 		DedupeKey:      "slack." + stringValue(input.Body["event_id"]),
 		IssuedAt:       NowMillis(),
 		PayloadSummary: slackSummary(input.Body, text),
@@ -783,7 +783,7 @@ func SlackEnvelopes(input SlackEnvelopeInput) []Envelope {
 		channel := stringValue(event["channel"])
 		if team != "" && channel != "" {
 			threaded := item
-			threaded.Topic = SlackThreadSubject(team, channel, thread, slackKind(input.Body))
+			threaded.Topic = SlackThreadSubject(team, channel, thread, SlackKind(input.Body))
 			out = []Envelope{threaded, item}
 		}
 	}
@@ -1522,9 +1522,16 @@ func mentionWord(ch rune) bool {
 	return false
 }
 
-func slackKind(body map[string]any) string {
-	event := mapValue(body["event"])
-	if stringValue(event["type"]) == "app_mention" {
+// SlackKind is a Slack event's kind (SlackKindOf its event's type). Its subjects end in it
+// (SlackSubject) and its payload names it, so both read one function.
+func SlackKind(body map[string]any) string {
+	return SlackKindOf(stringValue(mapValue(body["event"])["type"]))
+}
+
+// SlackKindOf is the kind of a Slack event of type eventType: `mention` for an app_mention, and
+// `message` for every other event.
+func SlackKindOf(eventType string) string {
+	if eventType == "app_mention" {
 		return "mention"
 	}
 	return "message"
@@ -1590,7 +1597,7 @@ func slackPayload(body map[string]any, text string) string {
 	event := mapValue(body["event"])
 	message := slackMessage(event)
 	subtype := stringValue(event["subtype"])
-	data := map[string]string{"kind": slackKind(body)}
+	data := map[string]string{"kind": SlackKind(body)}
 	data["event_type"] = stringValue(event["type"])
 	data["subtype"] = subtype
 	data["team_id"] = stringValue(body["team_id"])

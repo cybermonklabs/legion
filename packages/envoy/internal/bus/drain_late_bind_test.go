@@ -174,6 +174,11 @@ func TestStoppedClientRefusesNewSubscriptions(t *testing.T) {
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
+			const subject, durable = "notifications.github.acme.widgets.push.branch.main", "subscribe-after-stop"
+			config := nats.ConsumerConfig{Durable: durable, DeliverSubject: client.Connection().NewInbox(), AckPolicy: nats.AckExplicitPolicy, FilterSubject: subject}
+			if _, err := client.JS().AddConsumer(Stream, &config); err != nil {
+				t.Fatalf("create the durable %s: %v", durable, err)
+			}
 			if tc.stop != nil {
 				if err := tc.stop(client); err != nil {
 					t.Fatalf("stop: %v", err)
@@ -186,7 +191,7 @@ func TestStoppedClientRefusesNewSubscriptions(t *testing.T) {
 				run  func() error
 			}{
 				{"Subscribe", func() error {
-					_, err := client.Subscribe("notifications.github.acme.widgets.push.branch.main", func(*nats.Msg) {})
+					_, err := client.Subscribe(subject, Stream, durable, func(*nats.Msg) {})
 					return err
 				}},
 				{"SubscribeCore", func() error {

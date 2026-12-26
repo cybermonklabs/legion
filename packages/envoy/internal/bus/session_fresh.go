@@ -124,6 +124,36 @@ func (s *SessionConsumers) ObserveNames(observe func(consumernames.Operation, co
 	}
 }
 
+// SetDeleteFinished sets the hook told of each session whose current consumer a call of one of c's
+// session consumer handles deleted by finishing a delete an earlier call left open, a delete the
+// server accepted (consumernames Selection.Deleted): Ensure, EnsureAfterStop, Prepare, Info,
+// UpdateFilter, RestartAtFloor, RestartAtFloorDroppingRequests, KeepListed and CleanRetired, each
+// once the selection step that finished it has returned, whatever the call answers after it, and
+// SessionReadFloor, whose Info is made on a handle of c's own. Delete is not among them: its answer
+// carries that delete as its own (SessionConsumerDelete.Deleted). Every handle on c tells this one
+// hook, so no handle the client makes for itself finishes a delete that no hook decides. finished
+// runs on the caller's goroutine, which can hold the caller's locks, so it must return at once. A
+// delete finished before the hook is set is told to none, so a caller sets it before its first
+// call on c, as it sets ObserveNames. Nothing calls it in the fixed mode, which keeps no record.
+func (c *Client) SetDeleteFinished(finished func(sessionID string)) {
+	c.deleteFinished.Store(&finished)
+}
+
+// SetDeleteFinished sets the hook of s's client (Client.SetDeleteFinished), which every handle on
+// that client tells.
+func (s *SessionConsumers) SetDeleteFinished(finished func(sessionID string)) {
+	s.client.SetDeleteFinished(finished)
+}
+
+func (s *SessionConsumers) deleteFinished(sessionID string, deleted *consumernames.Deletion) {
+	if deleted == nil {
+		return
+	}
+	if finished := s.client.deleteFinished.Load(); finished != nil {
+		(*finished)(sessionID)
+	}
+}
+
 func (s *SessionConsumers) SelectionHealth(ctx context.Context) error {
 	if s.fresh == nil {
 		return nil
@@ -324,6 +354,7 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 		First:  s.freshFirst(sessionID, startSeq, wasStopped, &lowered),
 		Lower:  startSeq,
 	})
+	s.deleteFinished(sessionID, sel.Deleted)
 	if err := s.freshAnswer(sessionID, err); err != nil {
 		return SessionConsumerStart{}, err
 	}
@@ -339,6 +370,7 @@ func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (
 		return consumernames.Selection{}, s.freshAnswer(sessionID, err)
 	}
 	sel, err := s.fresh.names.Select(ctx, sessionID, nil)
+	s.deleteFinished(sessionID, sel.Deleted)
 	if err := s.freshAnswer(sessionID, err); err != nil {
 		return sel, err
 	}
@@ -410,6 +442,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		judged = judgedEnd{}
 		stream := s.joinStreamRead()
 		sel, err := s.fresh.names.SelectExisting(ctx, sessionID, create)
+		s.deleteFinished(sessionID, sel.Deleted)
 		if err := s.freshAnswer(sessionID, err); err != nil {
 			return SessionConsumerStart{}, err
 		}
@@ -466,6 +499,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 		return SessionConsumerStart{}, false, nil
 	}
 	sel, err := s.fresh.names.Resolve(ctx, sessionID)
+	s.deleteFinished(sessionID, sel.Deleted)
 	if err := s.freshAnswer(sessionID, err); err != nil {
 		return SessionConsumerStart{}, false, err
 	}
@@ -509,7 +543,8 @@ func (s *SessionConsumers) CleanRetired(ctx context.Context, sessionID string) (
 	if s.fresh == nil {
 		return 0, nil
 	}
-	deleted, err := s.fresh.names.Cleanup(ctx, sessionID)
+	deleted, finished, err := s.fresh.names.Cleanup(ctx, sessionID)
+	s.deleteFinished(sessionID, finished)
 	return deleted, s.freshAnswer(sessionID, err)
 }
 

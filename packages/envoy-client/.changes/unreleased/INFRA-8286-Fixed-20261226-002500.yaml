@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The live NATS credential-expiry test holds the first renewal response until the hub has
+  refused two connections, so its outage does not accumulate renewal backoff before the token
+  expires. The broker stays unavailable until the keeper reports that renewal's HTTP 503,
+  rather than accepting an earlier connection-refusal warning. It still checks the open
+  connection and recovery against real NATS and auth-callout processes, with the same time
+  limit and production retry behavior.
+time: 2026-12-26T00:25:00Z
+custom:
+  Issue: INFRA-8286

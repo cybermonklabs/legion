@@ -17,13 +17,22 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/webhook"
 )
+
+// GitHubRoute builds the listener's GitHub webhook route on the CI store ci, publishing to
+// publisher (webhook.GitHubHandler). held_route_webhook_test.go sets it: package webhook imports
+// this one, so only the external test package can name the route.
+var GitHubRoute func(secret string, publisher RoutePublisher, ci *Store) http.Handler
+
+// RoutePublisher is the bus as the webhook route sees it (webhook.Publisher).
+type RoutePublisher interface {
+	PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error
+	MaxPayload(ctx context.Context) (int64, bool)
+}
 
 type heldRoutePublisher struct {
 	mu        sync.Mutex
@@ -48,7 +57,7 @@ func (p *heldRoutePublisher) count() int {
 	return len(p.published)
 }
 
-func postHeldRun(ctx context.Context, t *testing.T, s *Store, publisher webhook.Publisher, owner, repo, sha, name, branch string) int {
+func postHeldRun(ctx context.Context, t *testing.T, s *Store, publisher RoutePublisher, owner, repo, sha, name, branch string) int {
 	t.Helper()
 	const secret = "s"
 	body, err := json.Marshal(map[string]any{
@@ -75,7 +84,7 @@ func postHeldRun(ctx context.Context, t *testing.T, s *Store, publisher webhook.
 	req.Header.Set("X-GitHub-Event", "check_run")
 	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	rr := httptest.NewRecorder()
-	webhook.GitHubHandler(secret, "@legion", "", publisher, s, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)).ServeHTTP(rr, req)
+	GitHubRoute(secret, publisher, s).ServeHTTP(rr, req)
 	return rr.Code
 }
 
@@ -105,7 +114,7 @@ func TestRecordHeldRefusesUntilTheCopyHasReadTheBucket(t *testing.T) {
 		fake.Set(end)
 	}
 	type answer struct {
-		heads []contracts.CIHead
+		heads []HeldRecord
 		err   error
 	}
 	recorded := make(chan answer, 1)

@@ -42,8 +42,8 @@ func TestTheRecordKeepsTheCIOKRunFromBeforeTheEndBesideALaterOne(t *testing.T) {
 		s.applyCheckRun(st, run(2, "completed", "success", after, after))
 		st.SettledEmitted, st.SettledHash = true, st.Hash()
 		generation := st.Generation
-		if !s.applyCheckRun(st, run(1, "completed", "success", before, before)) {
-			t.Fatal("the earlier run arriving late changed nothing, want it kept")
+		if applied, decided := s.applyCheckRun(st, run(1, "completed", "success", before, before)); !applied || decided != DecisionTransition {
+			t.Fatalf("the earlier run arriving late changed the record %t as %q, want it kept as a transition", applied, decided)
 		}
 		if got := kept(st); got != 1 || st.Checks["ci-ok"].CheckRunID != 2 {
 			t.Fatalf("the record holds run %d and keeps run %d, want 2 and 1", st.Checks["ci-ok"].CheckRunID, got)

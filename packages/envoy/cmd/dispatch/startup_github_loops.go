@@ -203,7 +203,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		go func() {
 			defer close(gitHubRateStopped)
 			githubRatePass(busGitHubRate(natsClient), busGitHubRateReady(natsClient), gitHubCalls, rateScopes, identity,
-				startup.githubRatePublications, nil, func() time.Time { return startup.exitDeadline }, slog.Default()).RunEvery(rates, period)
+				startup.githubRatePublications, nil, startup.githubRateFirstAfter, func() time.Time { return startup.exitDeadline }, slog.Default()).RunEvery(rates, period)
 		}()
 	} else {
 		gitHubCalls.SetAccumulator(nil, false)

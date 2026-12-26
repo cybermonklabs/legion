@@ -7,6 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -22,6 +23,7 @@ func (c *Client) ClickHouseDurableReads(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 	info, err := c.JS().ConsumerInfo(Stream, ClickHouseDurable, nats.Context(ctx))
+	eventline.APIError("Client.ClickHouseDurableReads", "CONSUMER.INFO", err)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		return ErrClickHouseDurableUnread
 	}

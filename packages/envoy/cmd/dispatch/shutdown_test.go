@@ -1541,6 +1541,7 @@ type dispatchOptions struct {
 	WebDist         string
 	OwnProcessGroup bool
 	Without         []string
+	HeldStderr      *os.File
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
@@ -1628,6 +1629,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	for name, value := range environment {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
+	if options.HeldStderr != nil {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, options.HeldStderr)
+	}
 	if held != nil {
 		held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	}
@@ -1670,12 +1674,8 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 			return false
 		}
 	}
-	ctx := context.Background()
-	if deadline, bounded := testwait.MainGiveUpAt(); bounded {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, deadline)
-		defer cancel()
-	}
+	ctx, cancel := testwait.MainContext()
+	defer cancel()
 	var failed error
 	listened := false
 	var nextLook time.Time
@@ -1838,7 +1838,9 @@ func (p *dispatchProcess) send(t *testing.T, method, path, body string, header h
 var dispatchTestClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 
 func (p *dispatchProcess) trySend(method, path, body string, header http.Header) (httpAnswer, error) {
-	request, err := http.NewRequest(method, p.url(path), strings.NewReader(body))
+	ctx, cancel := testwait.MainContext()
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, method, p.url(path), strings.NewReader(body))
 	if err != nil {
 		return httpAnswer{}, err
 	}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -26,6 +27,9 @@ func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 		return err
 	}
 	r.reconcileDeleted(ctx, kv, epoch, sessionID, max(revision, read.Revision))
+	if r.endsRegistration(sessionID, read, read.Revision) {
+		eventline.NewSessionEnd(sessionID, eventline.SessionEndCleanStop).Write()
+	}
 	return nil
 }
 
@@ -34,6 +38,14 @@ func (r *SessionRegistry) recordOf(sessionID string) func(value []byte) bool {
 		_, err := DecodeEntry(sessionID, value)
 		return err == nil
 	}
+}
+
+func (r *SessionRegistry) endsRegistration(sessionID string, read bus.LeaderEntry, deleted uint64) bool {
+	return deletedPut(read, deleted) && r.recordOf(sessionID)(read.Value)
+}
+
+func deletedPut(read bus.LeaderEntry, deleted uint64) bool {
+	return read.Kind == bus.LeaderPut && read.Revision == deleted
 }
 
 type DeleteOutcome uint8
@@ -106,7 +118,7 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 	defer r.endOwnDelete(sessionID)
 	lost := false
 	for {
-		entry, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return r.readForStop(ctx, kv, sessionID, fromLeader) })
+		entry, answered, err := bus.BoundedOn(ctx, kv, func() (stopRead, error) { return r.readForStop(ctx, kv, sessionID, fromLeader) })
 		if !answered {
 			return EntryUnanswered, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 		}
@@ -174,6 +186,9 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 		switch {
 		case err == nil:
 			r.reconcileDeleted(ctx, kv, epoch, sessionID, max(fence, deletedAt))
+			if record && deletedPut(entry.leader, deletedAt) {
+				eventline.NewSessionEnd(sessionID, eventline.SessionEndCleanStop).Write()
+			}
 			return EntryDeleted, nil
 		case bus.IsCASConflict(err):
 			if !lost {
@@ -187,15 +202,23 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 	}
 }
 
-func (r *SessionRegistry) readForStop(ctx context.Context, kv bus.KeyValue, sessionID string, fromLeader bool) (nats.KeyValueEntry, error) {
-	if fromLeader {
-		return kv.GetFromLeader(ctx, sessionID)
+type stopRead struct {
+	nats.KeyValueEntry
+	leader bus.LeaderEntry
+}
+
+func (r *SessionRegistry) readForStop(ctx context.Context, kv bus.KeyValue, sessionID string, fromLeader bool) (stopRead, error) {
+	if !fromLeader {
+		entry, err := kv.ReadStored(ctx, sessionID, r.recordOf(sessionID))
+		if !errors.Is(err, nats.ErrKeyNotFound) {
+			return stopRead{KeyValueEntry: entry}, err
+		}
 	}
-	entry, err := kv.ReadStored(ctx, sessionID, r.recordOf(sessionID))
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		return kv.GetFromLeader(ctx, sessionID)
+	entry, err := kv.GetFromLeader(ctx, sessionID)
+	if err != nil {
+		return stopRead{}, err
 	}
-	return entry, err
+	return stopRead{KeyValueEntry: entry, leader: bus.LeaderEntryOf(entry)}, nil
 }
 
 func (r *SessionRegistry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, revision uint64) {

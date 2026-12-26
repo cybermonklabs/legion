@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -17,6 +18,10 @@ var startObservation = func(lookup func(string) (string, bool), _ *logging.Logge
 	}
 	return nil
 }
+
+var observeEventLogStart = func(func(string) (string, bool)) {}
+
+var observeV1Socket = func(net.Listener) {}
 
 var observationStopsWith = func(context.Context) {}
 

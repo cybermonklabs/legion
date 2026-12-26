@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -28,11 +29,11 @@ type ciRepairsClient interface {
 }
 
 type ciRepairsStore interface {
-	RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error)
-	RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error)
-	RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error)
-	NoteDroppedRun(context.Context, contracts.CIObservation) error
-	NoteJobAttempt(context.Context, contracts.JobAttempt) error
+	RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error)
+	RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error)
+	RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error)
+	NoteDroppedRun(context.Context, contracts.CIObservation) (cistore.Decision, error)
+	NoteJobAttempt(context.Context, contracts.JobAttempt) (cistore.Decision, error)
 }
 
 type ciRepairs struct {
@@ -191,8 +192,8 @@ func (r *ciRepairs) fold(ctx context.Context, subject string, data []byte) bool 
 			r.unread("the body names nothing the record keeps", &answer, nil)
 			return true
 		}
-		heads, err := r.store.RecordSuiteEventHeld(ctx, observation)
-		return r.written(&answer, len(heads), err)
+		records, err := r.store.RecordSuiteEventHeld(ctx, observation)
+		return r.written(&answer, changedRecords(records), err)
 	}
 	r.unread("the listener folds no answer of this kind", &answer, nil)
 	return true
@@ -219,7 +220,7 @@ func (r *ciRepairs) foldStatuses(ctx context.Context, answer *contracts.CIRepair
 		return true
 	}
 	records, err := r.store.RecordStatusHeld(ctx, observation)
-	return r.written(answer, records, err)
+	return r.written(answer, changedRecords(records), err)
 }
 
 func (r *ciRepairs) foldCheck(ctx context.Context, answer *contracts.CIRepair, observation contracts.CIObservation) bool {
@@ -228,14 +229,14 @@ func (r *ciRepairs) foldCheck(ctx context.Context, answer *contracts.CIRepair, o
 			r.unread("the record takes no such suite", answer, nil)
 			return true
 		}
-		heads, err := r.store.RecordHeld(ctx, observation)
-		return r.written(answer, len(heads), err)
+		records, err := r.store.RecordHeld(ctx, observation)
+		return r.written(answer, changedRecords(records), err)
 	}
 	switch contracts.ReviewerVerdictDecision(observation.CheckName, observation.AppID, r.verdictAppID) {
 	case contracts.VerdictNoVerdictApp, contracts.VerdictUntrusted, contracts.VerdictAppsOwnRun:
-		err := r.store.NoteDroppedRun(ctx, observation)
+		_, err := r.store.NoteDroppedRun(ctx, observation)
 		if err == nil && answer.Attempt > 0 {
-			err = r.store.NoteJobAttempt(ctx, contracts.JobAttempt{
+			_, err = r.store.NoteJobAttempt(ctx, contracts.JobAttempt{
 				Owner: observation.Owner, Repo: observation.Repo, SHA: observation.SHA,
 				JobID: observation.CheckRunID, Attempt: answer.Attempt,
 			})
@@ -243,8 +244,18 @@ func (r *ciRepairs) foldCheck(ctx context.Context, answer *contracts.CIRepair, o
 		return r.written(answer, 0, err)
 	}
 	observation.RunAttempt = answer.Attempt
-	heads, err := r.store.RecordHeld(ctx, observation)
-	return r.written(answer, len(heads), err)
+	records, err := r.store.RecordHeld(ctx, observation)
+	return r.written(answer, changedRecords(records), err)
+}
+
+func changedRecords(records []cistore.HeldRecord) int {
+	changed := 0
+	for _, record := range records {
+		if record.Changed {
+			changed++
+		}
+	}
+	return changed
 }
 
 func (r *ciRepairs) written(answer *contracts.CIRepair, records int, err error) bool {

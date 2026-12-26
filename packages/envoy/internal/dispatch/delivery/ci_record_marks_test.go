@@ -103,7 +103,7 @@ func (r *recordWatchRig) openBucket(opts ...cistore.Option) {
 func (r *recordWatchRig) record(number int, sha, name string, id uint64, status, conclusion string) {
 	r.t.Helper()
 	observed := time.Now().UTC().Format(time.RFC3339)
-	if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number),
+	if _, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number),
 		SHA: sha, CheckName: name, CheckRunID: id, URL: fmt.Sprintf("https://github.com/acme/tools/runs/%d", id),
 		Status: status, Conclusion: conclusion, ObservedAt: observed}); err != nil {
 		r.t.Fatalf("record run %d of acme/tools#%d at %.7s: %v", id, number, sha, err)
@@ -113,7 +113,7 @@ func (r *recordWatchRig) record(number int, sha, name string, id uint64, status,
 func (r *recordWatchRig) overflow(number int, sha string) {
 	r.t.Helper()
 	for i := range 200 {
-		err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: sha,
+		_, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(number), SHA: sha,
 			CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(1000 + i),
 			Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"})
 		if errors.Is(err, bus.ErrTooLarge) {
@@ -333,7 +333,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 			r.put(watchedPull, watchH3, stopped)
 		})
 		r.row("a write of a pull request no issue holds", false, func() {
-			if err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
+			if _, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
 				SHA: watchH1, CheckName: "job-a", CheckRunID: 801, Status: "in_progress", ObservedAt: "2026-12-01T09:00:00Z"}); err != nil {
 				t.Fatalf("record a run of other/repo#80: %v", err)
 			}
@@ -583,7 +583,10 @@ func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 	run := contracts.CIObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull), SHA: watchH1, CheckName: "job-a",
 		CheckRunID: 901, URL: "https://github.com/acme/tools/runs/901", Status: "in_progress", ObservedAt: start.UTC().Format(time.RFC3339)}
 	lost := make(chan error, 1)
-	go func() { lost <- r.listener.Record(ctx, run) }()
+	go func() {
+		_, err := r.listener.Record(ctx, run)
+		lost <- err
+	}()
 	select {
 	case <-held.Withheld():
 	case err := <-lost:
@@ -597,7 +600,7 @@ func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 	if err := testwait.Receive(t, "the write whose answer is withheld to give up at its record wait", lost); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the write whose answer is withheld ended with %v, want it given up at the record wait", err)
 	}
-	if err := r.listener.Record(ctx, run); err != nil {
+	if _, err := r.listener.Record(ctx, run); err != nil {
 		t.Fatalf("write run 901 of acme/tools#%d again: %v", watchedPull, err)
 	}
 	final, err := r.bucket().Get(ctx, key)

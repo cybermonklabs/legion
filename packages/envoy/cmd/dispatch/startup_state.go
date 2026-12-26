@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -50,10 +51,16 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	signals     context.Context
-	stopSignals context.CancelFunc
-	ctx         context.Context
-	cancel      context.CancelFunc
+	signals      context.Context
+	stopSignals  context.CancelFunc
+	lines        eventline.StopWindow
+	grace        time.Duration
+	marks        []eventline.Option
+	holdLines    bool
+	serveFailure bool
+	holdStop     bool
+	ctx          context.Context
+	cancel       context.CancelFunc
 
 	listener     net.Listener
 	server       *http.Server
@@ -72,6 +79,8 @@ type startupState struct {
 	approvalCheck             mergewindow.ApprovalCheck
 	mergeableReadSince        time.Time
 	attributor                *delivery.Attributor
+	intakeLimits              delivery.IntakeLimits
+	githubRateFirstAfter      time.Duration
 	webDistDir                string
 	release                   readiness.Build
 	dashboardEntry            string

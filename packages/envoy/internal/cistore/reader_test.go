@@ -69,7 +69,7 @@ func (h readerHead) run(name string, id uint64, status, conclusion, observedAt s
 
 func (r *readerRig) webhook(run contracts.CIObservation) {
 	r.t.Helper()
-	if err := r.store.Record(testnats.Context(r.t), run); err != nil {
+	if _, err := r.store.Record(testnats.Context(r.t), run); err != nil {
 		r.t.Fatalf("record %s/%s#%s's run %s as a webhook: %v", run.Owner, run.Repo, run.Number, run.CheckName, err)
 	}
 }
@@ -92,7 +92,7 @@ func (r *readerRig) status(h readerHead) {
 func (r *readerRig) overflow(h readerHead) {
 	r.t.Helper()
 	for i := range 200 {
-		err := r.store.Record(testnats.Context(r.t), h.run(fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), uint64(1000+i), "completed", "success", "2026-12-01T09:00:00Z"))
+		_, err := r.store.Record(testnats.Context(r.t), h.run(fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), uint64(1000+i), "completed", "success", "2026-12-01T09:00:00Z"))
 		if errors.Is(err, bus.ErrTooLarge) {
 			return
 		}

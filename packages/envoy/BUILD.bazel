@@ -56,6 +56,12 @@ exports_files(
 
 # keep
 exports_files(
+    ["deploy/envoy-watchdog.sh"],
+    visibility = ["//packages/envoy/infra/host:__pkg__"],
+)
+
+# keep
+exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",

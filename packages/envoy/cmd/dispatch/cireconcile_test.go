@@ -46,7 +46,7 @@ func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			sha := fmt.Sprintf("%040s", row.number)
-			if err := listener.Record(testnats.Context(t), contracts.CIObservation{
+			if _, err := listener.Record(testnats.Context(t), contracts.CIObservation{
 				Owner: row.storedOwner, Repo: row.storedRepo, Number: row.number, SHA: sha, CheckName: "acme-unit",
 				CheckRunID: 901, URL: "https://github.com/" + row.storedOwner + "/" + row.storedRepo + "/runs/901",
 				Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339),
@@ -117,7 +117,7 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	if err := listener.Record(ctx, contracts.CIObservation{
+	if _, err := listener.Record(ctx, contracts.CIObservation{
 		Owner: owner, Repo: repo, Number: "7", SHA: sha, CheckName: "ci-ok", CheckRunID: 901,
 		URL: "https://github.com/acme/widgets/runs/901", Status: "completed", Conclusion: "success", ObservedAt: completedAt,
 	}); err != nil {

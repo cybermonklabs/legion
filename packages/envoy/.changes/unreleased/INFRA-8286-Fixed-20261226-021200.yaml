@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The NATS auth-callout expiry test declares its pinned container image and uses the
+  isolated test Docker daemon in CI. Its helper accepts the declared image's local tag,
+  so the test does not pull an undeclared image from inside the test sandbox.
+time: 2026-12-26T02:12:00Z
+custom:
+  Issue: INFRA-8286

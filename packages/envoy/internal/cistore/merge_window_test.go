@@ -62,7 +62,7 @@ func claimWindowHead(t *testing.T, listenerApp string, options ...Option) *windo
 		window: windowRun(2, "failure", "2026-11-22T00:06:00Z", windowApp),
 	}
 	for _, run := range []contracts.CIObservation{h.ciOK, h.window} {
-		if err := h.s.Record(context.Background(), run); err != nil {
+		if _, err := h.s.Record(context.Background(), run); err != nil {
 			t.Fatalf("record %s: %v", run.CheckName, err)
 		}
 	}
@@ -86,7 +86,7 @@ func (h *windowHead) pass() {
 
 func (h *windowHead) observe(t *testing.T, run contracts.CIObservation) {
 	t.Helper()
-	if err := h.s.Record(context.Background(), run); err != nil {
+	if _, err := h.s.Record(context.Background(), run); err != nil {
 		t.Fatalf("record %s run %d: %v", run.CheckName, run.CheckRunID, err)
 	}
 	waitHeadCached(t, func(st State) bool { return uint64(st.Checks[run.CheckName].CheckRunID) == run.CheckRunID }, h.s)
@@ -363,7 +363,7 @@ func TestCIStoreMarksTheMergeBotRun(t *testing.T) {
 			t.Fatalf("the listener logged %d %q lines after two runs, want 2: %v", len(marked), mergeBotRunMarked, marked)
 		}
 		finished := botRun(5, "success", "2026-11-22T00:10:00Z", botApp)
-		if err := h.s.Record(context.Background(), finished); err != nil {
+		if _, err := h.s.Record(context.Background(), finished); err != nil {
 			t.Fatalf("record run %d again: %v", finished.CheckRunID, err)
 		}
 		waitHeadCached(t, func(st State) bool { return st.Checks[checknames.MergeBotCheck].Status == "completed" }, h.s)

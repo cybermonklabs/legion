@@ -59,9 +59,9 @@ func envelopeReceivedAt(envelope *contracts.Envelope) time.Time {
 	return time.UnixMilli(envelope.IssuedAt)
 }
 
-func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, envelope *contracts.Envelope, cause error) bool {
+func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, envelope *contracts.Envelope, cause error) deliverEnd {
 	if ctx.Err() != nil {
-		return true
+		return deliverHandBack
 	}
 	handBack := "dispatch delivery: the timeline row was not stored; handing the envelope back"
 	switch {
@@ -76,7 +76,7 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 	if !limited && !refused && in.notStoredHandBack(msg, cause,
 		"dispatch delivery: the delivery could not be applied in the attempts allowed; retaining the envelope for reconcile",
 		handBack) {
-		return true
+		return deliverHandBack
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
 	defer cancel()
@@ -88,17 +88,17 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 		if state.DataException() || state.IntegrityConstraintViolation() || delivered >= 2*in.tuning.headWriteMaxDeliveries {
 			in.tuning.log.Error("dispatch delivery: could not retain the owed envelope; acknowledging it, and the facts it carries are lost",
 				"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "deliveries", delivered, "error", err, "cause", shown)
-			return false
+			return deliverGiveUp
 		}
 		in.tuning.log.Error("dispatch delivery: could not retain the owed envelope; handing it back",
 			"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "deliveries", delivered, "error", err)
-		return true
+		return deliverHandBack
 	}
 	if saved {
 		in.tuning.log.Info("dispatch delivery: saved an envelope for reconcile",
 			"delivery_guid", envelope.SourceEventID, "subject", msg.Subject, "error", shown)
 	}
-	return false
+	return deliverAcknowledge
 }
 
 func expireOwedDeliveries(ctx context.Context, pool *store.Pool, cutoff time.Time, log *slog.Logger) error {

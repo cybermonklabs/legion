@@ -39,6 +39,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -447,18 +448,27 @@ func consumerGenerationMetadata() map[string]string {
 
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	notStored := false
+	end := deliverAcknowledge
+	capped := func(handBack bool) {
+		end = deliverGiveUp
+		if handBack {
+			end = deliverHandBack
+		}
+	}
 	defer func() {
 		if handling.Err() != nil {
 			in.tuning.log.Warn("dispatch delivery: the intake stopped before the event's handling finished; handing it back", "subject", msg.Subject)
 			d.handBack(msg)
 			return
 		}
-		if notStored {
+		switch end {
+		case deliverHandBack:
 			d.handBackOwn(msg, in.tuning.headWriteRedeliverAfter)
-			return
+		case deliverGiveUp:
+			d.acknowledge(msg, eventline.AckGiveUp)
+		default:
+			d.acknowledge(msg, eventline.AckAck)
 		}
-		d.acknowledge(msg)
 	}()
 	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, IntakeCaller), in.tuning.messageTimeout)
 	defer cancel()
@@ -471,54 +481,58 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		decoded, err := decodeEnvelope(msg.Data)
 		if err != nil {
 			in.tuning.log.Error("dispatch delivery: decode envelope", "subject", msg.Subject, "error", err)
-			notStored = in.windowUndecodable(ctx, msg.Subject, err)
+			if in.windowUndecodable(ctx, msg.Subject, err) {
+				end = deliverHandBack
+			}
 			return
 		}
 		envelope = &decoded
 	}
 	handled, err := in.route(ctx, in.settings.Load(), envelope)
 	if errors.Is(err, errWindowNotRecorded) {
-		notStored = in.windowNotRecorded(withDeliveryID(ctx, envelope.SourceEventID), msg, err)
+		capped(in.windowNotRecorded(withDeliveryID(ctx, envelope.SourceEventID), msg, err))
 		return
 	}
 	switch {
 	case errors.Is(err, errMalformedPayload):
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
-		notStored = in.windowUndecodable(ctx, msg.Subject, err)
+		if in.windowUndecodable(ctx, msg.Subject, err) {
+			end = deliverHandBack
+		}
 		return
 	case errors.Is(err, errTimelineNotStored) ||
 		((errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)) && needsPullRequestReplay(envelope.Payload)):
-		notStored = in.handBackOrOweDelivery(handling, msg, envelope, err)
+		end = in.handBackOrOweDelivery(handling, msg, envelope, err)
 		return
 	case errors.Is(err, ErrHeadNotStored):
-		notStored = in.notStoredHandBack(msg, err,
+		capped(in.notStoredHandBack(msg, err,
 			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, the read-through a recorded result makes, or the merge window reconcile, where it reads the pull request while it is open, writes one",
-			"dispatch delivery: a pull request's head row was not stored; handing the envelope back")
+			"dispatch delivery: a pull request's head row was not stored; handing the envelope back"))
 		return
 	case errors.Is(err, errMergeGroupNotRecorded):
-		notStored = in.notStoredHandBack(msg, err,
+		capped(in.notStoredHandBack(msg, err,
 			"dispatch delivery: a merge group event could not be recorded for the merge-group cancel in the deliveries allowed; acknowledging the envelope, whose group the cancel does not act on",
 			"dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back",
-			"delivery_guid", envelope.SourceEventID)
+			"delivery_guid", envelope.SourceEventID))
 		return
 	case errors.Is(err, errGitHubAuthorityNotApplied):
-		notStored = true
+		end = deliverHandBack
 		in.logGitHubAuthorityHandBack(msg, err, envelope.SourceEventID)
 		return
 	case errors.Is(err, errCheckStatesNotMarked):
-		notStored = in.notStoredHandBack(msg, err,
+		capped(in.notStoredHandBack(msg, err,
 			"dispatch delivery: a settlement of a pull request's checks could not mark its issues in the deliveries allowed; acknowledging the envelope, whose issues' check states wait for their next mark",
-			"dispatch delivery: a settlement of a pull request's checks marked no issue; handing the envelope back")
+			"dispatch delivery: a settlement of a pull request's checks marked no issue; handing the envelope back"))
 		return
 	case errors.Is(err, errPushNotHandedOver):
-		notStored = in.notStoredHandBack(msg, err,
+		capped(in.notStoredHandBack(msg, err,
 			"dispatch delivery: a push of a branch could not be handed to the architecture importer in the deliveries allowed; acknowledging the envelope, whose sources the importer's pass reads once an hour has passed since their last successful sync",
-			"dispatch delivery: a push of a branch was not handed to the architecture importer; handing the envelope back")
+			"dispatch delivery: a push of a branch was not handed to the architecture importer; handing the envelope back"))
 		return
 	case errors.Is(err, errMergedHeadCINotKept):
-		notStored = in.notStoredHandBack(msg, err,
+		capped(in.notStoredHandBack(msg, err,
 			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope",
-			mergedHeadHandBackLine)
+			mergedHeadHandBackLine))
 		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
@@ -530,6 +544,14 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		in.tuning.log.Error("dispatch delivery: record event freshness", "error", err)
 	}
 }
+
+type deliverEnd int
+
+const (
+	deliverAcknowledge deliverEnd = iota
+	deliverHandBack
+	deliverGiveUp
+)
 
 func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack string, fields ...any) bool {
 	delivered, done := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)

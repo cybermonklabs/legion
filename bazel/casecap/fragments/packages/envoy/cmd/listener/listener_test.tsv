@@ -807,7 +807,6 @@
 ["TestSubscribeHandler_RejectsEmptySessionID"]	270
 ["TestTaskSubagentDirectSend"]	270
 ["TestTaskSubagentDirectSendRejectsSpecialRoutes"]	270
-["TestTheAbsenceCensusSettingIsOffUnlessItNamesBothMachines"]	270
 ["TestTheBindLogsTheSentinelsRefusalOncePerChange"]	270
 ["TestTheBucketReadsRunTogetherAndEndWithTheirContext"]	270
 ["TestTheCILaneCheckHoldsARedeliveryPastTheWindowToBeStoredAnew"]	270

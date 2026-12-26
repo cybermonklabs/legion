@@ -1432,7 +1432,7 @@ func (r *legacyCheckStatesRig) legacySuccess(t *testing.T, repository, sha, job 
 	const number = "70"
 	owner, repo, _ := strings.Cut(repository, "/")
 	ctx := testnats.Context(t)
-	if err := r.listener.Record(ctx, contracts.CIObservation{
+	if _, err := r.listener.Record(ctx, contracts.CIObservation{
 		Owner: owner, Repo: repo, Number: number, SHA: sha, CheckName: contracts.CheckNameKey(job),
 		CheckRunID: id, Status: "completed", Conclusion: "success", ObservedAt: ciRunCompletedAt,
 	}); err != nil {

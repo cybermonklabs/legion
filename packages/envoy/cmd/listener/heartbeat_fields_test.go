@@ -41,7 +41,7 @@ func admissionToken(t *testing.T, entries sessionStore, sessionID string) string
 func requireNewAdmissionToken(t *testing.T, sessionID, before, after, what string) {
 	t.Helper()
 	if len(after) != 32 || strings.Trim(after, "0123456789abcdef") != "" || after == before {
-		t.Errorf("after %s the entry of %s holds admission token %q, and before it %q: want a new 128-bit lower-hex token, since the absence census reads a session whose token stops changing as absent", what, sessionID, after, before)
+		t.Errorf("after %s the entry of %s holds admission token %q, and before it %q: want a new 128-bit lower-hex token", what, sessionID, after, before)
 	}
 }
 

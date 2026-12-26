@@ -376,6 +376,15 @@ func MainGiveUpAt() (time.Time, bool) {
 	return lessMargin(flagDeadline())
 }
 
+// MainContext is a context that ends at MainGiveUpAt, and never where the test binary has no
+// deadline.
+func MainContext() (context.Context, context.CancelFunc) {
+	if end, bounded := MainGiveUpAt(); bounded {
+		return context.WithDeadline(context.Background(), end)
+	}
+	return context.Background(), func() {}
+}
+
 func MainDeadline() (time.Time, bool) {
 	if !flag.Parsed() {
 		flag.Parse()

@@ -429,7 +429,7 @@ func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []
 	if record, _, err := r.live.store.Read(ctx, logical); err != nil || record.Current != fresh || !slices.Contains(record.Retired, held) {
 		t.Fatalf("the record while the server holds %s = %+v, %v; want current %s and %s retired", held, record, err, fresh, held)
 	}
-	if deleted, err := names.Cleanup(ctx, logical); err != nil || deleted != 1 {
+	if deleted, _, err := names.Cleanup(ctx, logical); err != nil || deleted != 1 {
 		t.Fatalf("Cleanup = %d, %v; want the held candidate %s deleted", deleted, err, held)
 	}
 	if record, _, err := r.live.store.Read(ctx, logical); err != nil || record.Current != fresh || slices.Contains(record.Retired, held) {

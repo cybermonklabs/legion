@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/subjectforms"
 
@@ -220,6 +221,7 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 		}
 	}
 	stream, err := js.Stream(ctx, notificationStream)
+	eventline.APIError("openConsumerNaming", "STREAM.INFO", err)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open %s: %w", notificationStream, err)
 	}
@@ -261,6 +263,7 @@ func deletePreviousConsumers(ctx context.Context, stream jetstream.Stream, spec 
 	for _, name := range previousConsumerNames(spec.Project) {
 		deleting, cancel := context.WithTimeout(ctx, previousConsumerDeleteBound)
 		err := stream.DeleteConsumer(deleting, name)
+		eventline.APIError("deletePreviousConsumers", "CONSUMER.DELETE", err)
 		cancel()
 		failure := fault.NATS(fault.NATSConsumerDelete, err)
 		switch {
@@ -356,6 +359,7 @@ func (c *Consumers) Records() Records {
 
 func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig, checkExistingGap bool) (jetstream.Consumer, error) {
 	existing, err := stream.Consumer(ctx, config.Durable)
+	eventline.APIError("openConsumer", "CONSUMER.INFO", err)
 	if fault.NATS(fault.NATSConsumerGet, err).Class == fault.Gone {
 		return createConsumer(ctx, js, stream, pool, spec, remade, config)
 	}
@@ -369,7 +373,9 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 	}
 	created := existing.CachedInfo().Config
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
-	return stream.UpdateConsumer(ctx, config)
+	consumer, err := stream.UpdateConsumer(ctx, config)
+	eventline.APIError("openConsumer", "CONSUMER.CREATE", err)
+	return consumer, err
 }
 
 func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool store.TxPool, durable string, info *jetstream.ConsumerInfo, recoverReads func(context.Context) error) error {
@@ -378,6 +384,7 @@ func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool 
 		return err
 	}
 	fresh, err := js.Stream(ctx, notificationStream)
+	eventline.APIError("recoverExistingGitHubGap", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("read %s retention before opening %s: %w", notificationStream, durable, err)
 	}
@@ -409,6 +416,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		}
 		config.DeliverPolicy = jetstream.DeliverNewPolicy
 		consumer, err := stream.CreateConsumer(ctx, config)
+		eventline.APIError("createConsumer", "CONSUMER.CREATE", err)
 		if err == nil {
 			spec.toldOfGap(config.Durable)
 		}
@@ -418,6 +426,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		return nil, err
 	}
 	fresh, err := js.Stream(ctx, notificationStream)
+	eventline.APIError("createConsumer", "STREAM.INFO", err)
 	if err != nil {
 		return nil, fmt.Errorf("read %s info: %w", notificationStream, err)
 	}
@@ -431,6 +440,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 	}
 	config.DeliverPolicy, config.OptStartTime = jetstream.DeliverByStartTimePolicy, &start
 	consumer, err := stream.CreateConsumer(ctx, config)
+	eventline.APIError("createConsumer", "CONSUMER.CREATE", err)
 	if err != nil {
 		return nil, err
 	}
@@ -459,6 +469,7 @@ func (spec ConsumerSpec) beforeGitHubGap(ctx context.Context, durable string) er
 
 func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
 	stream, err := c.js.Stream(ctx, notificationStream)
+	eventline.APIError("Consumers.DispatchTarget", "STREAM.INFO", err)
 	if err != nil {
 		return 0, fmt.Errorf("read notification stream info: %w", err)
 	}
@@ -651,6 +662,7 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 	for _, filter := range filters {
 		group.Go(func() error {
 			message, err := stream.GetMsg(reading, after+1, jetstream.WithGetMsgSubject(filter))
+			eventline.APIError("Consumers.firstStoredAfter", "STREAM.MSG.GET", err)
 			if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
 				return nil
 			}
@@ -950,7 +962,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 }
 
 func acknowledged(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, mayHaveFailed, deleted bool) bool {
-	if !ackMessage(run.spec.Logger, message) {
+	if !ackMessage(run.spec.Logger, message, metadata) {
 		return false
 	}
 	switch {
@@ -1230,7 +1242,8 @@ func ResolveAuthorCanWrite(ctx context.Context, review PullRequestReview, permis
 	return review, nil
 }
 
-func nakResolve(spec ConsumerSpec, message jetstream.Msg, delivered uint64, eventID string, outcome messageOutcome) {
+func nakResolve(spec ConsumerSpec, message jetstream.Msg, metadata *jetstream.MsgMetadata, eventID string, outcome messageOutcome) {
+	delivered := deliveredCount(metadata)
 	delay, waiting := retryDelay(delivered, spec, outcome.err)
 	level, what := slog.LevelWarn, outcome.what
 	if waiting {
@@ -1239,15 +1252,25 @@ func nakResolve(spec ConsumerSpec, message jetstream.Msg, delivered uint64, even
 	logMessage(spec.Logger, level, what, message, "event_id", eventID, "retry_in", delay, "delivered", delivered, "error", outcome.err)
 	if nakErr := message.NakWithDelay(delay); nakErr != nil {
 		logMessage(spec.Logger, slog.LevelError, outcome.nakWhat, message, "event_id", eventID, "error", nakErr)
+		return
 	}
+	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }
 
-func ackMessage(logger *slog.Logger, message jetstream.Msg) bool {
+func ackMessage(logger *slog.Logger, message jetstream.Msg, metadata *jetstream.MsgMetadata) bool {
 	if err := message.Ack(); err != nil {
 		logMessage(logger, slog.LevelError, "ack intake message", message, "error", err)
 		return false
 	}
+	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckAck).Write()
 	return true
+}
+
+func ackLineDurable(metadata *jetstream.MsgMetadata) string {
+	if metadata == nil {
+		return ""
+	}
+	return logicalConsumer(metadata)
 }
 
 func logMessage(logger *slog.Logger, level slog.Level, message string, delivery jetstream.Msg, attributes ...any) {

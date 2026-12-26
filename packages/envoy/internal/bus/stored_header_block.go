@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 // ErrNoMessage is wrapped by the error of a read the stream answered with no message:
@@ -44,6 +46,9 @@ func (c *Client) StoredHeaderBlock(ctx context.Context, stream string, seq uint6
 		}
 		if err := json.Unmarshal(reply.Data, &response); err != nil {
 			return nil, fmt.Errorf("decode the stream's answer: %w", err)
+		}
+		if response.Error != nil {
+			eventline.APIErrorCode("Client.StoredHeaderBlock", "STREAM.MSG.GET", int(response.Error.ErrorCode))
 		}
 		switch {
 		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:

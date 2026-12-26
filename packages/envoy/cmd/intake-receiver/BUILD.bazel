@@ -7,6 +7,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/intake/receiver",
         "//packages/envoy/internal/intake/stores",
@@ -20,6 +21,16 @@ go_binary(
     name = "intake-receiver",
     embed = [":intake-receiver_lib"],
     visibility = ["//visibility:public"],
+)
+
+# keep
+_EVENT_LINES = {"main.eventMarkIntervalBuild": "500ms"}
+
+# keep
+go_binary(
+    name = "intake_receiver_test_event_lines",
+    embed = [":intake-receiver_lib"],
+    x_defs = _EVENT_LINES,
 )
 
 _SHORT_BOUNDS = [
@@ -43,11 +54,13 @@ go_test(
         "cloudrun_test.go",
         "contract_test.go",
         "drain_test.go",
+        "event_lines_test.go",
         "settings_test.go",
     ],
     data = [
         ":intake-receiver",
         ":intake-receiver_test_short_bounds",
+        ":intake_receiver_test_event_lines",
     ],  # keep
     embed = [":intake-receiver_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
@@ -64,9 +77,17 @@ go_test(
                 ],
                 "path": "$(rlocationpath :intake-receiver_test_short_bounds)",
             },
+            {
+                "flags": [
+                    "-ldflags",
+                    " ".join(["-X %s=%s" % (key, value) for key, value in _EVENT_LINES.items()]),
+                ],
+                "path": "$(rlocationpath :intake_receiver_test_event_lines)",
+            },
         ],
     })},  # keep
     deps = [
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/intake/delivery",

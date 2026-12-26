@@ -1,0 +1,794 @@
+package main
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/httptrace"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/linequery"
+	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	recordsInterval      = 2 * time.Second
+	recordsMarkInterval  = time.Second
+	recordsStopGrace     = 3 * time.Second
+	recordsStopTolerance = time.Second
+	recordsStopBudget    = stopBudget - stopHTTPGrace + recordsStopGrace
+	recordsTailBound     = 60 * time.Second
+	recordsCopyWindow    = 5 * time.Minute
+	recordsReplica       = "records-replica"
+	recordsBodyMarker    = "records-body-marker"
+	recordsFrameMarker   = "records-frame-marker"
+)
+
+func censusRecordsBinary(t *testing.T) string {
+	t.Helper()
+	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{
+		"main.censusProcessRecordIntervalBuild=" + recordsInterval.String(),
+		"main.stopHTTPGraceBuild=" + recordsStopGrace.String(),
+		"main.eventMarkIntervalBuild=" + recordsMarkInterval.String(),
+	}})
+}
+
+type recordsRig struct {
+	binary, uri string
+	broker      *ciphertokentest.StubBroker
+	caller      *ciphertokentest.Caller
+	account     string
+	mu          sync.Mutex
+	tokens      []string
+}
+
+func newRecordsRig(t *testing.T) *recordsRig {
+	t.Helper()
+	r := &recordsRig{binary: censusRecordsBinary(t), uri: testnats.URL(t), broker: ciphertokentest.NewStubBroker(t), caller: ciphertokentest.NewCaller(t)}
+	r.account = filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(r.account, []byte(edgeAccountToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shared := listenertest.Start(t, listenertest.Options{Binary: r.binary, NATSURL: r.uri, MachineID: "records-shared", Token: listenerTestToken})
+	(&listenerProcess{Process: shared.Process, port: shared.Port}).waitHealthy(t)
+	return r
+}
+
+func (r *recordsRig) token(session string) string {
+	token := "access-token-of-" + session
+	r.broker.Says(token, ciphertoken.Introspection{
+		Active: true, Session: session, Person: "records-person@example.test",
+		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{edgeProject},
+		ClientID: ciphertoken.ExchangeClientID, Thumbprint: r.caller.JKT(), ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ValidFor: new(int64(8)),
+	})
+	r.mu.Lock()
+	r.tokens = append(r.tokens, token)
+	r.mu.Unlock()
+	return token
+}
+
+type recordsListener struct {
+	*listenertest.Listener
+	name    string
+	replica string
+}
+
+func (r *recordsRig) startEdge(t *testing.T, machine, replica string) *recordsListener {
+	t.Helper()
+	started := listenertest.Start(t, listenertest.Options{Binary: r.binary, NATSURL: r.uri, MachineID: machine, Observe: true, Env: []string{
+		config.EdgeProjectsEnvVar + "=" + edgeProject,
+		EnvBrokerURL + "=" + r.broker.Server.URL,
+		EnvBrokerAccountTokenFile + "=" + r.account,
+		EnvPublicURL + "=" + listenerBrokerOrigin,
+		"ENVOY_INSTANCE_ID=" + replica,
+		config.RelayLogEnvVar + "=1",
+	}})
+	return startRecordsListener(t, started, machine, replica)
+}
+
+func (r *recordsRig) startShared(t *testing.T, replica string) *recordsListener {
+	t.Helper()
+	started := listenertest.Start(t, listenertest.Options{Binary: r.binary, NATSURL: r.uri, MachineID: replica, Token: listenerTestToken,
+		Env: []string{"ENVOY_INSTANCE_ID=" + replica}})
+	return startRecordsListener(t, started, replica, replica)
+}
+
+func startRecordsListener(t *testing.T, started *listenertest.Listener, name, replica string) *recordsListener {
+	t.Helper()
+	l := &recordsListener{Listener: started, name: name, replica: replica}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("listener %s:\n%s", name, started.Output.String())
+		}
+	})
+	(&listenerProcess{Process: started.Process, port: started.Port}).waitHealthy(t)
+	return l
+}
+
+func (l *recordsListener) records(t *testing.T) []map[string]any {
+	t.Helper()
+	return censusRecordsOf(t, l.Output.String())
+}
+
+func recordSeq(record map[string]any) uint64 {
+	seq, _ := record["record_seq"].(float64)
+	return uint64(seq)
+}
+
+func (l *recordsListener) hookLines(hook, step string) int {
+	return strings.Count(l.Output.Lines(`"msg":"`+listenertest.CensusHookLine+`"`), `"hook":"`+hook+`","step":"`+step+`"`)
+}
+
+func (l *recordsListener) arm(t *testing.T, hook string) {
+	t.Helper()
+	l.Control.ArmCensusHook(t, hook)
+}
+
+func (l *recordsListener) awaitHeld(t *testing.T, hook string, times int) {
+	t.Helper()
+	testwait.Until(t, l.name+" to hold at "+hook, func() (int, bool) {
+		n := l.hookLines(hook, "held")
+		return n, n >= times
+	})
+}
+
+func (l *recordsListener) release(t *testing.T, hook string) {
+	t.Helper()
+	l.Control.ReleaseCensusHook(t, hook)
+}
+
+func (l *recordsListener) awaitSocketLeft(t *testing.T, pairing any) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s to say the socket of pairing %v returned", l.name, pairing), func() (string, bool) {
+		lines := l.Output.Lines(`"hook":"` + listenertest.CensusHookSocketLeft + `","step":"signalled"`)
+		for line := range strings.Lines(lines) {
+			var signal map[string]any
+			if json.Unmarshal([]byte(line), &signal) == nil && signal["pairing"] == pairing {
+				return lines, true
+			}
+		}
+		return lines, false
+	})
+}
+
+func (l *recordsListener) awaitRecord(t *testing.T, what string, match func(map[string]any) bool) map[string]any {
+	t.Helper()
+	return testwait.Until(t, l.name+" to write "+what, func() (map[string]any, bool) {
+		for _, record := range l.records(t) {
+			if match(record) {
+				return record, true
+			}
+		}
+		return nil, false
+	})
+}
+
+const recordsAfterEvidence = 5 * time.Second
+
+func (l *recordsListener) awaitRecordAfter(t *testing.T, what string, match func(map[string]any) bool) map[string]any {
+	t.Helper()
+	return l.awaitRecordWithin(t, what, time.Now(), recordsAfterEvidence, "the evidence of its event", match)
+}
+
+func (l *recordsListener) awaitRecordWithin(t *testing.T, what string, from time.Time, within time.Duration, since string, match func(map[string]any) bool) map[string]any {
+	t.Helper()
+	deadline := from.Add(within)
+	record := testwait.Until(t, l.name+" to write "+what, func() (map[string]any, bool) {
+		for _, record := range l.records(t) {
+			if match(record) {
+				return record, true
+			}
+		}
+		return nil, time.Now().After(deadline)
+	})
+	if record == nil {
+		t.Fatalf("%s wrote no %s within %s of %s", l.name, what, within, since)
+	}
+	return record
+}
+
+func kindIs(kind string, where map[string]any) func(map[string]any) bool {
+	return func(record map[string]any) bool {
+		if record["kind"] != kind {
+			return false
+		}
+		for key, want := range where {
+			if record[key] != want {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+func socketKeys(opened map[string]any) map[string]any {
+	return map[string]any{"session_id": opened["session_id"], "pairing": opened["pairing"]}
+}
+
+func stoppingCloseOf(session string) func(map[string]any) bool {
+	return kindIs(censusRecordSocketClosed, map[string]any{"session_id": session, "ended_by": censusSocketEndedByListener,
+		"code": float64(websocket.CloseServiceRestart), "reason": relaySocketReasonStopping})
+}
+
+type keptLine struct {
+	raw  string
+	keys map[string]any
+}
+
+func (k keptLine) record() bool { return k.keys["msg"] == censusRecordMessage }
+
+func (k keptLine) seq() uint64 { return recordSeq(k.keys) }
+
+func (k keptLine) number() uint64 {
+	n, _ := k.keys["line"].(float64)
+	return uint64(n)
+}
+
+func (k keptLine) event() string {
+	event, _ := k.keys["event"].(string)
+	return event
+}
+
+func (k keptLine) lifetime() string { return fmt.Sprint(k.keys["lifetime_id"]) }
+
+func (k keptLine) at(t *testing.T) time.Time {
+	t.Helper()
+	return recordTime(t, k.keys, "time")
+}
+
+func (l *recordsListener) keptLines(t *testing.T) []keptLine {
+	t.Helper()
+	var kept []keptLine
+	for line := range strings.Lines(l.Output.String()) {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var keys map[string]any
+		if json.Unmarshal([]byte(line), &keys) != nil {
+			continue
+		}
+		k := keptLine{raw: line, keys: keys}
+		if _, numbered := keys["line"]; k.record() || (strings.HasPrefix(k.event(), "envoy.") && numbered) {
+			kept = append(kept, k)
+		}
+	}
+	return kept
+}
+
+func (l *recordsListener) awaitKept(t *testing.T, what string, from time.Time, within time.Duration, match func(keptLine) bool) keptLine {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	found := false
+	kept := testwait.Until(t, l.name+" to write "+what, func() (keptLine, bool) {
+		for _, line := range l.keptLines(t) {
+			if match(line) && line.at(t).After(from) {
+				found = true
+				return line, true
+			}
+		}
+		return keptLine{}, time.Now().After(deadline)
+	})
+	if !found {
+		t.Fatalf("%s did not write %s within %s of waiting for it", l.name, what, within)
+	}
+	return kept
+}
+
+func isProcessRecord(k keptLine) bool { return k.record() && k.keys["kind"] == censusRecordProcess }
+
+func isMark(k keptLine) bool { return k.event() == "envoy.mark" }
+
+func isSessionStart(k keptLine) bool { return k.event() == "envoy.session_start" }
+
+func isRegistrationRecord(k keptLine) bool {
+	return k.record() && k.keys["kind"] == censusRecordRegistration
+}
+
+func recordsTopics(session string, n int) []string {
+	return []string{contracts.LegacyAgentSubject(session), "notifications.team.records-a", "notifications.team.records-b"}[:n]
+}
+
+func recordsRegistration(session string, instance any, extra map[string]any) string {
+	body := map[string]any{
+		"session_id": session, "self_subscribed": true, "topics": []string{},
+		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
+		"plugin":   "pi-envoy", "plugin_version": "9.9.9", "title": recordsBodyMarker,
+	}
+	if instance != nil {
+		body["client_instance_id"] = instance
+	}
+	maps.Copy(body, extra)
+	data, err := json.Marshal(body)
+	if err != nil {
+		panic(err)
+	}
+	return string(data)
+}
+
+func (r *recordsRig) register(t *testing.T, l *recordsListener, session, body string) (int, string, error) {
+	t.Helper()
+	return sendRegistration(t, l.URL, http.MethodPost, body, dpop(t, r.caller, listenerBrokerOrigin, r.token(session)))
+}
+
+type panicOutcome struct {
+	status    int
+	body      string
+	clientErr string
+	reused    bool
+	panicLine string
+	frames    string
+}
+
+func (r *recordsRig) registerThenProbe(t *testing.T, l *recordsListener, session, body string) panicOutcome {
+	t.Helper()
+	client := &http.Client{Transport: &http.Transport{}, Timeout: 30 * time.Second}
+	defer client.CloseIdleConnections()
+	request, err := http.NewRequest(http.MethodPost, l.URL+subscribeRoute, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	dpop(t, r.caller, listenerBrokerOrigin, r.token(session))(request)
+	var outcome panicOutcome
+	response, err := client.Do(request)
+	if err == nil {
+		var answer []byte
+		answer, err = io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		outcome.status, outcome.body = response.StatusCode, string(answer)
+	}
+	if err != nil {
+		outcome.clientErr = err.Error()
+	}
+	probe, err := http.NewRequest(http.MethodGet, l.URL+"/metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe = probe.WithContext(httptrace.WithClientTrace(probe.Context(), &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { outcome.reused = info.Reused }}))
+	answered, err := client.Do(probe)
+	if err != nil {
+		t.Fatalf("the probe after the registration of %s was not answered: %v", session, err)
+	}
+	_, _ = io.Copy(io.Discard, answered.Body)
+	_ = answered.Body.Close()
+	return outcome
+}
+
+const recordWrapperFrame = "main.(*censusRecords).registrationRoute"
+
+func (l *recordsListener) panicOf(t *testing.T, from int, hook string) (string, string) {
+	t.Helper()
+	logged := testwait.Until(t, l.name+" to log the panic at "+hook, func() ([2]string, bool) {
+		lines := strings.Split(l.Output.String()[from:], "\n")
+		at := slices.IndexFunc(lines, func(line string) bool {
+			return strings.Contains(line, "http: panic serving ") && strings.Contains(line, "census record hook: "+string(hook))
+		})
+		if at < 0 {
+			return [2]string{}, false
+		}
+		_, served, _ := strings.Cut(lines[at], "http: panic serving ")
+		var frames []string
+		for _, line := range lines[at+1:] {
+			switch {
+			case line == "", strings.HasPrefix(line, "{"), strings.HasPrefix(line, "\t"), strings.HasPrefix(line, "goroutine "):
+			case strings.HasPrefix(line, "created by "):
+				creator, _, _ := strings.Cut(line, " in goroutine ")
+				return [2]string{"http: panic serving " + loopbackAddr.ReplaceAllString(served, "CLIENT"), strings.Join(append(frames, creator), "\n")}, true
+			default:
+				function := line
+				if args := strings.LastIndexByte(line, '('); args > 0 {
+					function = line[:args]
+				}
+				if !strings.HasPrefix(function, recordWrapperFrame) {
+					frames = append(frames, function)
+				}
+			}
+		}
+		return [2]string{}, false
+	})
+	return logged[0], logged[1]
+}
+
+type recordsSocket struct {
+	session string
+	client  *relaySocketClient
+}
+
+func (r *recordsRig) dial(t *testing.T, l *recordsListener, session string) (*websocket.Conn, error) {
+	t.Helper()
+	signed := r.caller.Signed(t, http.MethodGet, listenerBrokerOrigin+relaySocketPath(session), r.token(session))
+	header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
+	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: 60 * time.Second}
+	conn, _, err := dialer.Dial("ws://127.0.0.1:"+strconv.Itoa(l.Port)+relaySocketPath(session), header)
+	return conn, err
+}
+
+func (r *recordsRig) open(t *testing.T, l *recordsListener, session string) (*recordsSocket, map[string]any) {
+	t.Helper()
+	before := len(slices.DeleteFunc(l.records(t), func(record map[string]any) bool { return record["kind"] != censusRecordSocketOpened }))
+	conn, err := r.dial(t, l, session)
+	if err != nil {
+		t.Fatalf("open the relay socket of %s: %v", session, err)
+	}
+	opened := testwait.Until(t, "the opened record of the socket of "+session, func() (map[string]any, bool) {
+		var all []map[string]any
+		for _, record := range l.records(t) {
+			if record["kind"] == censusRecordSocketOpened {
+				all = append(all, record)
+			}
+		}
+		if len(all) > before {
+			return all[before], true
+		}
+		return nil, false
+	})
+	return &recordsSocket{session: session, client: startRelaySocketClient(t, conn)}, opened
+}
+
+type slowRequest struct {
+	conn net.Conn
+	rest string
+}
+
+func (r *recordsRig) startSlowRequest(t *testing.T, l *recordsListener, session string) *slowRequest {
+	t.Helper()
+	body := "not json, sent slowly"
+	signed := r.caller.Signed(t, http.MethodPost, listenerBrokerOrigin+subscribeRoute, r.token(session))
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(l.Port), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial %s: %v", l.name, err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	half := len(body) / 2
+	if _, err := fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nAuthorization: %s\r\nDPoP: %s\r\nContent-Length: %d\r\n\r\n%s",
+		subscribeRoute, signed.Header.Get("Authorization"), signed.Header.Get("DPoP"), len(body), body[:half]); err != nil {
+		t.Fatalf("send the slow request's head: %v", err)
+	}
+	return &slowRequest{conn: conn, rest: body[half:]}
+}
+
+func (s *slowRequest) finish(t *testing.T) int {
+	t.Helper()
+	if err := s.conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(s.conn, s.rest); err != nil {
+		t.Fatalf("send the slow request's rest: %v", err)
+	}
+	status, _ := readProxyTestResponse(t, s.conn)
+	return status
+}
+
+func stopAccepting(t *testing.T, l *recordsListener, signalled time.Time) time.Duration {
+	t.Helper()
+	client := http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	return testwait.Until(t, "HTTP to stop accepting", func() (time.Duration, bool) {
+		response, err := client.Get(l.URL + "/metrics")
+		if err != nil {
+			return time.Since(signalled), true
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+		return 0, false
+	})
+}
+
+func drainOutcome(l *recordsListener) string {
+	for _, warning := range []string{"session consumer connection closed without a drain", "session consumer connection drain error"} {
+		if strings.Contains(l.Output.String(), warning) {
+			return warning
+		}
+	}
+	return "drained"
+}
+
+func requireRecordsOfProcess(t *testing.T, l *recordsListener) []map[string]any {
+	t.Helper()
+	records := l.records(t)
+	if len(records) == 0 {
+		t.Fatalf("%s wrote no census record", l.name)
+	}
+	slices.SortStableFunc(records, func(a, b map[string]any) int { return cmp.Compare(recordSeq(a), recordSeq(b)) })
+	lifetime, _ := records[0]["lifetime_id"].(string)
+	if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(lifetime) {
+		t.Fatalf("%s's first record names the lifetime %q, want 32 hexadecimal digits", l.name, lifetime)
+	}
+	for i, record := range records {
+		if record["replica"] != l.replica || record["lifetime_id"] != lifetime || record["lifetime_start"] != records[0]["lifetime_start"] || record["time"] == nil {
+			t.Fatalf("%s's record %v does not carry its time, replica %s and lifetime %s", l.name, record, l.replica, lifetime)
+		}
+		if _, err := time.Parse(time.RFC3339Nano, fmt.Sprint(record["lifetime_start"])); err != nil {
+			t.Fatalf("%s's record %v names no lifetime start in RFC 3339: %v", l.name, record, err)
+		}
+		if got := recordSeq(record); got != uint64(i+1) {
+			t.Fatalf("%s's record %d in record_seq order is numbered %d, want %d: %v", l.name, i+1, got, i+1, record)
+		}
+	}
+	for _, line := range l.keptLines(t) {
+		if !line.record() && (line.keys["replica"] != l.replica || line.keys["lifetime_id"] != lifetime || line.keys["lifetime_start"] != records[0]["lifetime_start"]) {
+			t.Fatalf("%s's line %s names another stamp than its records' replica %s, lifetime %s started at %v", l.name, line.raw, l.replica, lifetime, records[0]["lifetime_start"])
+		}
+	}
+	return records
+}
+
+func requireNoSecret(t *testing.T, r *recordsRig, l *recordsListener) {
+	t.Helper()
+	r.mu.Lock()
+	forbidden := append(slices.Clone(r.tokens), "eyJ", "Authorization", "DPoP", recordsBodyMarker, recordsFrameMarker, edgeAccountToken)
+	r.mu.Unlock()
+	for line := range strings.Lines(l.Output.Lines(`"msg":"` + censusRecordMessage + `"`)) {
+		for _, text := range forbidden {
+			if strings.Contains(line, text) {
+				t.Fatalf("a census record of %s holds %q: %s", l.name, text, line)
+			}
+		}
+	}
+}
+
+func copyOf(t *testing.T, start time.Time, lines []keptLine) linequery.Input {
+	t.Helper()
+	end := start.Add(recordsCopyWindow)
+	for _, line := range lines {
+		if at := line.at(t); at.Before(start) || !at.Before(end) {
+			t.Fatalf("the line %s lies outside the window %s to %s its copy is read over", line.raw, start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano))
+		}
+	}
+	return linequery.Input{WindowStart: start, WindowEnd: end, Entries: entriesOf(lines)}
+}
+
+func entriesOf(lines []keptLine) []linequery.Entry {
+	entries := make([]linequery.Entry, len(lines))
+	for i, line := range lines {
+		entries[i] = linequery.Entry{Line: line.raw}
+	}
+	return entries
+}
+
+func without(lines []keptLine, out func(keptLine) bool) []keptLine {
+	return slices.DeleteFunc(slices.Clone(lines), out)
+}
+
+type causedRegistration struct {
+	session string
+	topics  int
+	empty   bool
+}
+
+func requireR10Counts(t *testing.T, in linequery.Input, caused []causedRegistration) {
+	t.Helper()
+	if in.WindowEnd.Sub(in.WindowStart) > recordsCopyWindow {
+		t.Fatalf("the window %s to %s is longer than one 5-minute window", in.WindowStart, in.WindowEnd)
+	}
+	twice := slices.IndexFunc(in.Entries, func(e linequery.Entry) bool {
+		var keys map[string]any
+		if json.Unmarshal([]byte(e.Line), &keys) != nil || keys["msg"] != censusRecordMessage || keys["kind"] != censusRecordRegistration ||
+			keys["committed"] != true || keys["status"] != float64(http.StatusOK) {
+			return false
+		}
+		at := recordTime(t, keys, "time")
+		return !at.Before(in.WindowStart) && at.Before(in.WindowEnd)
+	})
+	if len(caused) > 0 {
+		if twice < 0 {
+			t.Fatal("the copy keeps no accepted registration record in its window to feed twice")
+		}
+		in.Entries = append(slices.Clone(in.Entries), in.Entries[twice])
+	}
+
+	sessions := map[string][]causedRegistration{}
+	byFlag := map[bool]map[string]int{}
+	for _, c := range caused {
+		sessions[c.session] = append(sessions[c.session], c)
+		if byFlag[c.empty] == nil {
+			byFlag[c.empty] = map[string]int{}
+		}
+		byFlag[c.empty][c.session]++
+	}
+	names := slices.Sorted(maps.Keys(sessions))
+
+	accepted := []string{fmt.Sprintf(`{"accepted":%d}`, len(caused))}
+	if got := linequery.Run(t, "registrations_accepted.sql", in); !slices.Equal(got, accepted) {
+		t.Errorf("registrations_accepted.sql answers %v, want %v", got, accepted)
+	}
+	if len(caused) > 0 {
+		t.Run("control: count each accepted record without its pair of lifetime id and record sequence number", func(t *testing.T) {
+			dedupe := [2]string{"SELECT DISTINCT ON (payload->>'lifetime_id', (payload->>'record_seq')::UBIGINT) written_at", "SELECT written_at"}
+			if slices.Equal(controlCopy(t, "registrations_accepted.sql", in, dedupe), accepted) {
+				t.Fatal("the copy of registrations_accepted.sql that counts each record answers the count too, so the record fed twice tells nothing")
+			}
+		})
+	}
+
+	var topics []string
+	for _, name := range names {
+		topics = append(topics, fmt.Sprintf(`{"session_id":%q,"topics":%d}`, name, sessions[name][len(sessions[name])-1].topics))
+	}
+	if got := linequery.Run(t, "topics_per_session.sql", in); !slices.Equal(got, topics) {
+		t.Errorf("topics_per_session.sql answers %v, want %v", got, topics)
+	}
+
+	live := linequery.Run(t, "live_sessions.sql", in)
+	var window struct {
+		Live int `json:"live_sessions"`
+	}
+	if len(live) != 1 || json.Unmarshal([]byte(live[0]), &window) != nil || window.Live != len(names) {
+		t.Errorf("live_sessions.sql answers %v, want one 5-minute window of %d sessions", live, len(names))
+	}
+
+	var empty []string
+	for _, flag := range []bool{false, true} {
+		if counts := byFlag[flag]; len(counts) > 0 {
+			registrations := 0
+			for _, n := range counts {
+				registrations += n
+			}
+			empty = append(empty, fmt.Sprintf(`{"client_instance_id_empty":%t,"registrations":%d,"sessions":%d}`, flag, registrations, len(counts)))
+		}
+	}
+	if got := linequery.Run(t, "empty_instance.sql", in); !slices.Equal(got, empty) {
+		t.Errorf("empty_instance.sql answers %v, want %v", got, empty)
+	}
+
+	population := linequery.Run(t, "absent_population.sql", in)
+	if len(population) != len(names) {
+		t.Errorf("absent_population.sql answers %v, want one row for each of the sessions %v", population, names)
+		return
+	}
+	for i, row := range population {
+		var got struct {
+			Session       string `json:"session_id"`
+			Registrations int    `json:"registrations"`
+		}
+		if err := json.Unmarshal([]byte(row), &got); err != nil || got.Session != names[i] || got.Registrations != len(sessions[names[i]]) {
+			t.Errorf("absent_population.sql's row %d is %s, want session %s with %d registrations", i+1, row, names[i], len(sessions[names[i]]))
+		}
+	}
+}
+
+func controlCopy(t *testing.T, name string, in linequery.Input, edits ...[2]string) []string {
+	t.Helper()
+	sql := linequery.Query(t, name)
+	for _, e := range edits {
+		if n := strings.Count(sql, e[0]); n != 1 {
+			t.Fatalf("the control's text %q occurs %d times in %s, not once", e[0], n, name)
+		}
+		sql = strings.Replace(sql, e[0], e[1], 1)
+	}
+	rows, err := linequery.Rows(t, sql, in)
+	if err != nil {
+		t.Fatalf("the control's copy of %s does not run: %v", name, err)
+	}
+	return rows
+}
+
+type span struct {
+	kind, replica, lifetime string
+	missing                 uint64
+	from, to                time.Time
+}
+
+func (s span) String() string {
+	return fmt.Sprintf("%s of %s lifetime %s at %d from %s to %s", s.kind, s.replica, s.lifetime, s.missing,
+		s.from.UTC().Format(time.RFC3339Nano), s.to.UTC().Format(time.RFC3339Nano))
+}
+
+func readSpans(t *testing.T, rows []string) []span {
+	t.Helper()
+	var spans []span
+	for _, row := range rows {
+		var got struct {
+			Kind         string  `json:"kind"`
+			Program      string  `json:"program"`
+			Replica      string  `json:"replica"`
+			Lifetime     string  `json:"lifetime_id"`
+			FirstMissing *uint64 `json:"first_missing"`
+			LastMissing  *uint64 `json:"last_missing"`
+			Start        string  `json:"span_start"`
+			End          string  `json:"span_end"`
+		}
+		if err := json.Unmarshal([]byte(row), &got); err != nil {
+			t.Fatalf("the reading's row %s is no JSON object: %v", row, err)
+		}
+		s := span{kind: cmp.Or(got.Kind, "gap"), replica: got.Replica, lifetime: got.Lifetime, from: duckTime(t, got.Start), to: duckTime(t, got.End)}
+		if got.FirstMissing != nil {
+			if got.LastMissing == nil || *got.LastMissing != *got.FirstMissing {
+				t.Fatalf("the reading's row %s names more than one number lost", row)
+			}
+			s.missing = *got.FirstMissing
+		}
+		if got.Kind == "" && got.Program != "listener" {
+			t.Fatalf("the reading's row %s names the program %q, want listener", row, got.Program)
+		}
+		spans = append(spans, s)
+	}
+	return spans
+}
+
+func duckTime(t *testing.T, text string) time.Time {
+	t.Helper()
+	at, err := time.Parse("2006-01-02 15:04:05.999999-07", text)
+	if err != nil {
+		t.Fatalf("DuckDB printed the time %q, which does not parse: %v", text, err)
+	}
+	return at
+}
+
+func spansMatch(got, want []span) bool {
+	order := func(a, b span) int {
+		return cmp.Or(cmp.Compare(a.lifetime, b.lifetime), cmp.Compare(a.kind, b.kind), a.from.Compare(b.from))
+	}
+	got, want = slices.Clone(got), slices.Clone(want)
+	slices.SortFunc(got, order)
+	slices.SortFunc(want, order)
+	return slices.EqualFunc(got, want, func(a, b span) bool {
+		near := func(x, y time.Time) bool { return x.Sub(y).Abs() <= time.Microsecond }
+		return a.kind == b.kind && a.replica == b.replica && a.lifetime == b.lifetime && a.missing == b.missing && near(a.from, b.from) && near(a.to, b.to)
+	})
+}
+
+func requireReading(t *testing.T, name string, in linequery.Input, want ...span) {
+	t.Helper()
+	if got := readSpans(t, linequery.Run(t, name, in)); !spansMatch(got, want) {
+		t.Fatalf("%s names %v, want %v", name, got, want)
+	}
+}
+
+func requireReadingControl(t *testing.T, name string, in linequery.Input, want []span, edits ...[2]string) {
+	t.Helper()
+	if got := readSpans(t, controlCopy(t, name, in, edits...)); spansMatch(got, want) {
+		t.Fatalf("the copy of %s names %v too, so the run does not tell the rule is there", name, got)
+	}
+}
+
+func tailAfter(t *testing.T, stopping map[string]any) span {
+	t.Helper()
+	at := recordTime(t, stopping, "time")
+	return span{kind: "unproven_tail", replica: fmt.Sprint(stopping["replica"]), lifetime: fmt.Sprint(stopping["lifetime_id"]), from: at, to: at.Add(recordsTailBound)}
+}
+
+var (
+	tailAtEveryStop  = [2]string{"WHERE NOT s.last_record", "WHERE true"}
+	tailEndsAtStop   = [2]string{"least(s.stopped_at + INTERVAL 60 SECOND, n.next_start)", "s.stopped_at"}
+	tailFromLastKept = [2]string{"SELECT 'unproven_tail', s.lifetime_id, NULL, NULL, s.stopped_at,", "SELECT 'unproven_tail', s.lifetime_id, NULL, NULL, (SELECT last_kept_at FROM lifetimes WHERE lifetimes.lifetime_id = s.lifetime_id),"}
+	noTailOnFailure  = [2]string{"coalesce(shutdown_completed AND (NOT serves_relay_sockets OR relay_sockets_open = 0), false)", "coalesce(NOT serves_relay_sockets OR relay_sockets_open = 0, false)"}
+	recordsAfterOut  = [2]string{"WHERE payload->>'msg' = 'envoy census record'\n),", "WHERE payload->>'msg' = 'envoy census record' AND written_at < getvariable('window_end')::TIMESTAMPTZ\n),"}
+	recordsBeforeOut = [2]string{"WHERE payload->>'msg' = 'envoy census record'\n),", "WHERE payload->>'msg' = 'envoy census record' AND written_at >= getvariable('window_start')::TIMESTAMPTZ\n),"}
+	startAtWindow    = [2]string{"greatest(window_start, lifetime_start), first_kept_at", "window_start, first_kept_at"}
+	startAtFirstKept = [2]string{"greatest(window_start, lifetime_start), first_kept_at", "greatest(window_start, first_kept_at), first_kept_at"}
+	linesInWindow    = [2]string{"WHERE payload->>'event' IN (", "WHERE written_at >= getvariable('window_start')::TIMESTAMPTZ AND written_at < getvariable('window_end')::TIMESTAMPTZ AND payload->>'event' IN ("}
+	countsAnyTime    = [2]string{"WHERE written_at >= window_start AND written_at < window_end", "WHERE true"}
+)
+
+type shortRun struct {
+	l         *recordsListener
+	start     time.Time
+	stopped   time.Duration
+	inFlight  int
+	drained   string
+	stopping  map[string]any
+	afterStop []map[string]any
+	caused    []causedRegistration
+}

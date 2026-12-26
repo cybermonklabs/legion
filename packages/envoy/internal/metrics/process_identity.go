@@ -26,6 +26,13 @@ func NewProcessIdentity() *ProcessIdentity {
 	return &ProcessIdentity{lifetime: id.New(), start: time.Now().UTC()}
 }
 
+// NewProcessIdentityOf is the lifetime the process already made, lifetime and start, as its
+// eventline Log's stamp names them, so its records and its lines name one lifetime, with no record
+// sequence number issued.
+func NewProcessIdentityOf(lifetime string, start time.Time) *ProcessIdentity {
+	return &ProcessIdentity{lifetime: lifetime, start: start.UTC()}
+}
+
 // ProcessStamp is a process lifetime's id and start with one record sequence number: a record's
 // own number from Issue, or the highest issued at the moment of a Snapshot. It is a copy, so
 // nothing a holder of a stamp does changes the lifetime.

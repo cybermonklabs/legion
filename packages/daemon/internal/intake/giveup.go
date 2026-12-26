@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -192,17 +193,16 @@ func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, met
 	if errors.Is(decodeErr, errIssueNameInNeitherForm) {
 		attributes = append(attributes, "neither_form_count", r.names.neither.Add(1))
 	}
-	delivered := deliveredCount(metadata)
 	if metadata == nil {
-		nakResolve(spec, message, delivered, "", nakOutcome("a message that does not decode has no metadata to record it under",
+		nakResolve(spec, message, metadata, "", nakOutcome("a message that does not decode has no metadata to record it under",
 			"nak the message that does not decode", decodeErr))
 		return false
 	}
 	terminate, err := r.recordUndecodable(pg.Worker(ctx, pg.ClassSupervise), message, metadata, decodeErr, attributes)
 	if terminate {
-		return termMessage(spec.Logger, message)
+		return termMessage(spec.Logger, message, metadata)
 	}
-	nakResolve(spec, message, delivered, "", nakOutcome("record the give-up of a message that does not decode",
+	nakResolve(spec, message, metadata, "", nakOutcome("record the give-up of a message that does not decode",
 		"nak the message that does not decode", errors.Join(err, decodeErr)))
 	return false
 }
@@ -257,13 +257,13 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	})
 	switch {
 	case givenUp:
-		return true, termMessage(spec.Logger, message)
+		return true, termMessage(spec.Logger, message, metadata)
 	case givingUp && err != nil:
-		nakResolve(spec, message, delivered, decoded.EventID, nakOutcome("give up a message whose delivery did not end",
+		nakResolve(spec, message, metadata, decoded.EventID, nakOutcome("give up a message whose delivery did not end",
 			"nak the message whose give-up was not recorded", err))
 		return true, false
 	case givingUp:
-		return true, termMessage(spec.Logger, message)
+		return true, termMessage(spec.Logger, message, metadata)
 	case err != nil:
 		r.noteFailed(message, decoded, "note a redelivery", err)
 	}
@@ -274,7 +274,7 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 	spec := r.spec
 	delivered := deliveredCount(metadata)
 	if metadata == nil {
-		nakResolve(spec, message, delivered, decoded.EventID, outcome)
+		nakResolve(spec, message, metadata, decoded.EventID, outcome)
 		return false
 	}
 	now := spec.Clock.Now()
@@ -285,7 +285,7 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 	errors.As(outcome.err, &held)
 	if stopping {
 		if !retention && (held == nil || !held.readFailed()) {
-			nakResolve(spec, message, delivered, decoded.EventID, outcome)
+			nakResolve(spec, message, metadata, decoded.EventID, outcome)
 			return false
 		}
 		detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopGiveUpBound)
@@ -298,9 +298,9 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 		r.noteFailed(message, decoded, "record a failed delivery", err)
 	}
 	if terminate {
-		return termMessage(spec.Logger, message)
+		return termMessage(spec.Logger, message, metadata)
 	}
-	nakResolve(spec, message, delivered, decoded.EventID, outcome)
+	nakResolve(spec, message, metadata, decoded.EventID, outcome)
 	return false
 }
 
@@ -421,11 +421,12 @@ func logGiveUp(logger *slog.Logger, given record.IntakeFailure, delivered uint64
 	storetext.LogWhole(logger, giveUpErrorInFull, whole, "record", given.ID, "consumer", given.Consumer, "stream_seq", given.StreamSeq)
 }
 
-func termMessage(logger *slog.Logger, message jetstream.Msg) bool {
+func termMessage(logger *slog.Logger, message jetstream.Msg, metadata *jetstream.MsgMetadata) bool {
 	if err := message.Term(); err != nil {
 		logMessage(logger, slog.LevelError, "intake: a given-up message was not terminated; it comes back and is terminated then", message, "error", err)
 		return false
 	}
+	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckGiveUp).Write()
 	return true
 }
 

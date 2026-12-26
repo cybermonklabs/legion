@@ -174,8 +174,9 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	}{
 		{"no record", "40", func(string) error { return nil }, false, false},
 		{"a check run", "41", func(sha string) error {
-			return store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "41", SHA: sha, CheckName: "build",
+			_, err := store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "41", SHA: sha, CheckName: "build",
 				CheckRunID: 7, Status: "completed", Conclusion: "success", ObservedAt: "2026-09-07T03:01:00Z"})
+			return err
 		}, true, true},
 		{"a commit status alone", "42", func(sha string) error {
 			_, err := writer.RecordStatus(ctx, contracts.StatusObservation{Owner: owner, Repo: repo, Number: "42", SHA: sha,
@@ -183,16 +184,20 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 			return err
 		}, false, false},
 		{"a completed suite that holds nothing", "43", func(sha string) error {
-			return store.RecordSuite(ctx, suite("43", sha, "15368", "success", true))
+			_, err := store.RecordSuite(ctx, suite("43", sha, "15368", "success", true))
+			return err
 		}, false, true},
 		{"GitHub Actions' suite of a fork waiting for approval", "44", func(sha string) error {
-			return store.RecordSuite(ctx, suite("44", sha, "15368", "action_required", true))
+			_, err := store.RecordSuite(ctx, suite("44", sha, "15368", "action_required", true))
+			return err
 		}, true, true},
 		{"another App's action_required suite", "45", func(sha string) error {
-			return store.RecordSuite(ctx, suite("45", sha, "777", "action_required", true))
+			_, err := store.RecordSuite(ctx, suite("45", sha, "777", "action_required", true))
+			return err
 		}, false, true},
 		{"GitHub Actions' action_required suite that lists its pull request", "46", func(sha string) error {
-			return store.RecordSuite(ctx, suite("46", sha, "15368", "action_required", false))
+			_, err := store.RecordSuite(ctx, suite("46", sha, "15368", "action_required", false))
+			return err
 		}, false, true},
 		{"a record that overflowed", "47", func(sha string) error {
 			runs := make([]contracts.CIObservation, 0, 200)
@@ -212,7 +217,7 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 			return err
 		}, false, false},
 		{"a read of a head written into a record a webhook wrote", "49", func(sha string) error {
-			if err := store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "49", SHA: sha, CheckName: "build",
+			if _, err := store.Record(ctx, contracts.CIObservation{Owner: owner, Repo: repo, Number: "49", SHA: sha, CheckName: "build",
 				CheckRunID: 9, Status: "in_progress", ObservedAt: "2026-11-30T05:32:00Z"}); err != nil {
 				return err
 			}
@@ -257,7 +262,7 @@ func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
 	t.Cleanup(store.StopWatch)
 	const owner, repo, number = "example-org", "example-repo", "51"
 	sha := fmt.Sprintf("%040s", number)
-	if err := store.Record(testnats.Context(t), contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha, CheckName: "build",
+	if _, err := store.Record(testnats.Context(t), contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha, CheckName: "build",
 		CheckRunID: 11, Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"}); err != nil {
 		t.Fatalf("record the head's check run as a webhook: %v", err)
 	}

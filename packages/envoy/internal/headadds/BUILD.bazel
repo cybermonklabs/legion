@@ -1,0 +1,49 @@
+load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_library")  # keep
+
+all_files()
+
+go_library(
+    name = "headadds_lib",
+    srcs = [
+        "builds.go",
+        "daemon.go",
+        "dispatch.go",
+        "headadds.go",
+        "listener.go",
+        "receiver.go",
+        "runs.go",
+        "shutdown_control.go",
+        "testdeps.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/headadds",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/ciphertest",
+        "//packages/envoy/eventline",
+        "//packages/envoy/hosttool",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/intake/intaketest",
+        "//packages/envoy/internal/listenertest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testexec",
+        "//packages/envoy/testnatsstream",
+        "//packages/envoy/testwait",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_binary(
+    name = "headadds",
+    embed = [":headadds_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)

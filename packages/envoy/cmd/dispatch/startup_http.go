@@ -7,7 +7,9 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/signal"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -30,10 +32,10 @@ func (state *startupState) listenWhileStarting() {
 	if !state.boot.MigrateStep {
 		return
 	}
-	listener, err := listenDispatch(state.boot)
+	listener, err := state.listen()
 	if err != nil {
 		slog.Error("dispatch: listen", "addr", state.boot.ListenAddr, "error", err)
-		os.Exit(1)
+		state.exit(1)
 	}
 	state.listener = listener
 	state.gate = newReadinessGate(state.met.Handler())
@@ -62,9 +64,9 @@ func (state *startupState) exitBoot() {
 	}
 	if state.boot.MigrateStep && state.signals.Err() != nil {
 		slog.Info("dispatch: stopped before opening application routes")
-		os.Exit(0)
+		state.exit(0)
 	}
-	os.Exit(1)
+	state.exit(1)
 }
 
 func (state *startupState) registerBeforeLoops() bool {
@@ -242,7 +244,7 @@ func (state *startupState) serve() {
 			state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
 		}
 		var err error
-		if state.listener, err = listenDispatch(boot); err != nil {
+		if state.listener, err = state.listen(); err != nil {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
 			exitAfterIntakes()
 		}
@@ -331,7 +333,7 @@ func (state *startupState) serve() {
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		state.stopGitHubRate()
-		os.Exit(1)
+		state.exit(1)
 	}
 }
 
@@ -354,6 +356,19 @@ func listenDispatch(boot bootConfig) (net.Listener, error) {
 		return listenfd.Adopt(*boot.ListenSocket)
 	}
 	return net.Listen("tcp", boot.ListenAddr)
+}
+
+func (state *startupState) listen() (net.Listener, error) {
+	listener, err := listenDispatch(state.boot)
+	if err == nil && state.serveFailure {
+		received := make(chan os.Signal, 1)
+		signal.Notify(received, syscall.SIGUSR2)
+		go func() {
+			<-received
+			_ = listener.Close()
+		}()
+	}
+	return listener, err
 }
 
 const announcerStartLine = "dispatch: starting the build announcer"

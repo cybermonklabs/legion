@@ -36,7 +36,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	s.env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "2s"
 	legacy := makeCIStateBucket(t, s.natsURL)
 	t.Cleanup(legacy.StopWatch)
-	if err := legacy.Record(t.Context(), contracts.CIObservation{
+	if _, err := legacy.Record(t.Context(), contracts.CIObservation{
 		Owner: bootReadsOwner, Repo: bootReadsName, Number: strconv.Itoa(bootReadsPulls[0].number), SHA: bootReadsH1,
 		CheckName: bootReadsNameR2, CheckRunID: uint64(bootReadsRunR2), Status: "completed", Conclusion: "success",
 		ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
@@ -223,7 +223,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	ctx := t.Context()
 	record := func(t *testing.T) {
 		t.Helper()
-		if err := legacy.Record(ctx, contracts.CIObservation{
+		if _, err := legacy.Record(ctx, contracts.CIObservation{
 			Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: pull.head,
 			CheckName: bootReadsNameR2, CheckRunID: uint64(bootReadsRunR2), Status: "completed", Conclusion: "success",
 			ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),

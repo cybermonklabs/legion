@@ -38,6 +38,7 @@ recover_container() {
             local -a args=(
                 --name "$CONTAINER_NAME"
                 --restart unless-stopped
+                --stop-timeout 30
                 --network "$NETWORK_MODE"
                 --env-file "$ENV_FILE"
             )

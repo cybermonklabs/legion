@@ -17,7 +17,7 @@ import (
 
 const fixedNamingRetry = 2 * time.Second
 
-func startConsumerNaming(host bool, consumers *bus.SessionConsumers, client *bus.Client, met *metrics.Registry, logger *logging.Logger, converted func(error)) error {
+func startConsumerNaming(host bool, consumers *bus.SessionConsumers, finished *finishedDeletes, client *bus.Client, met *metrics.Registry, logger *logging.Logger, converted func(error)) error {
 	if !consumers.Fresh() {
 		gated := []gatedConnection{{name: "session consumers", connection: consumers}, {name: "durable", connection: client}}
 		return guardFixedNaming(context.Background(), host, gated, logger, fixedNamingRetry, converted)
@@ -26,6 +26,8 @@ func startConsumerNaming(host bool, consumers *bus.SessionConsumers, client *bus
 	consumers.ObserveNames(func(op consumernames.Operation, outcome consumernames.Outcome) {
 		names.Inc([2]string{"op", string(op)}, [2]string{"outcome", string(outcome)})
 	})
+	consumers.SetDeleteFinished(finished.finished)
+	client.SetDeleteFinished(finished.finished)
 	checkCtx, cancel := context.WithTimeout(context.Background(), sessionConsumerCallTimeout)
 	defer cancel()
 	if err := consumers.CheckSelection(checkCtx); err != nil {

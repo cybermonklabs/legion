@@ -542,6 +542,7 @@ type stopSteps struct {
 	heldAfterStop    int32
 	tookAtRelease    bool
 	stampedAtRelease bool
+	beganAtStop      int32
 }
 
 func (s *stopSteps) record(step string, err error) {
@@ -602,14 +603,19 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			steps := &stopSteps{}
 			var exits atomic.Int32
 			var holder atomic.Int32
+			var began atomic.Int32
 			var taken <-chan error
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			o.projectLockClock = clock
 			o.exitProcess = func(int, string) { exits.Add(1) }
+			o.stopBegan = func() { began.Add(1) }
 			o.holdStep = func(step string) {
 				var err error
 				switch step {
 				case "stop":
+					steps.mu.Lock()
+					steps.beganAtStop = began.Load()
+					steps.mu.Unlock()
 					if armed := clock.Armed(); len(armed) != 0 {
 						err = fmt.Errorf("the hold's check still has a tick armed for %v at the stop's first step", armed)
 					} else if row.atStop != nil {
@@ -685,6 +691,12 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			}
 			if row.servesEnd && steps.heldAfterStop != 0 {
 				t.Errorf("server session %d took the key again after the stop's first step, want the check stopped", steps.heldAfterStop)
+			}
+			if steps.beganAtStop != 1 {
+				t.Errorf("the stop had told run's caller %d times that it began by its first step, want once", steps.beganAtStop)
+			}
+			if n := began.Load(); n != 1 {
+				t.Errorf("the stop told run's caller %d times that it began, want once", n)
 			}
 		})
 	}

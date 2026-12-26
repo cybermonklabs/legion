@@ -563,7 +563,7 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 			if check == "ci-ok" || check == "pr-title" {
 				observation.AppID = contracts.GithubActionsAppID
 			}
-			if err := ci.Record(t.Context(), observation); err != nil {
+			if _, err := ci.Record(t.Context(), observation); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -599,7 +599,7 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 			suite.Count++
 			suite.StartedAt = started.Add(-time.Second)
 			completed := started.Add(30 * time.Second)
-			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: number, SHA: p.Head, AppID: strconv.FormatInt(app, 10),
+			if _, err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: number, SHA: p.Head, AppID: strconv.FormatInt(app, 10),
 				CheckName: contracts.CheckNameKey(run.Name), CheckRunID: uint64(id), SuiteID: strconv.FormatInt(suite.ID, 10), Status: "completed", Conclusion: run.Conclusion,
 				ObservedAt: completed.Format(time.RFC3339Nano), StartedAt: started.Format(time.RFC3339Nano), CompletedAt: completed.Format(time.RFC3339Nano)}); err != nil {
 				t.Fatal(err)

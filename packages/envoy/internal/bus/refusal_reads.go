@@ -10,6 +10,8 @@ import (
 	"strconv"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 func jsAPI(kind string, names ...string) string {
@@ -163,18 +165,36 @@ func (r refusalReads) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts 
 		if cfg == nil || cmp.Or(cfg.Name, cfg.Durable) == "" {
 			return r.JetStreamContext.AddConsumer(stream, cfg, opts...)
 		}
-		read := jsAPI("CONSUMER.INFO", stream, cmp.Or(cfg.Name, cfg.Durable))
-		_, err := r.ConsumerInfo(stream, cmp.Or(cfg.Name, cfg.Durable), opts...)
+		name := cmp.Or(cfg.Name, cfg.Durable)
+		read := jsAPI("CONSUMER.INFO", stream, name)
+		_, err := r.ConsumerInfo(stream, name, opts...)
+		eventline.APIError("refusalReads.AddConsumer", "CONSUMER.INFO", err)
 		switch {
-		case errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, nats.ErrStreamNotFound):
+		case consumerOrStreamMissing(err):
 			return r.UpdateConsumer(stream, cfg, opts...)
 		case err != nil:
+			return nil, eventline.Written(err)
+		}
+		created := false
+		js, err := tracedJetStream(r.JetStreamContext, nats.ClientTrace{RequestSent: func(_ string, body []byte) {
+			created = created || len(body) != 0
+		}})
+		if err != nil {
 			return nil, err
 		}
 		return refusedVia(r, []string{read}, func() (*nats.ConsumerInfo, error) {
-			return r.JetStreamContext.AddConsumer(stream, cfg, opts...)
+			info, err := js.AddConsumer(stream, cfg, opts...)
+			if created {
+				return info, err
+			}
+			eventline.APIError("refusalReads.AddConsumer", "CONSUMER.INFO", err)
+			return info, eventline.Written(err)
 		})
 	})
+}
+
+func consumerOrStreamMissing(err error) bool {
+	return errors.Is(err, nats.ErrConsumerNotFound) || errors.Is(err, nats.ErrStreamNotFound)
 }
 
 func (r refusalReads) DeleteConsumer(stream, consumer string, opts ...nats.JSOpt) error {
@@ -307,6 +327,7 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
 	}
 	info, err := consumerActionAnswer(reply.Data)
+	eventline.APIError("Client.UpdateExistingConsumer", "CONSUMER.CREATE", err)
 	if err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
 	}

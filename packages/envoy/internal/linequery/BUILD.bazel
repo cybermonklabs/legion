@@ -1,0 +1,54 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+_QUERY_FILE_PARTS = {
+    "linequery_jetstream_api_errors_test": ["TestTheQueryFilesOfJetStreamAPIErrors"],
+    "linequery_lines_test": ["TestTheQueryFilesOfLines"],
+    "linequery_roles_test": ["TestTheQueryFilesOfRoles"],
+    "linequery_sessions_test": ["TestTheQueryFilesOfSessions"],
+}
+
+go_library(
+    name = "linequery",
+    srcs = ["linequery.go"],
+    embedsrcs = ["testdata/copied-entry.json"],
+    importpath = "github.com/sjawhar/envoy/internal/linequery",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/docs/queries",
+        "//packages/envoy/internal/testtmp",
+        "//packages/envoy/internal/testwait",
+    ],
+)
+
+go_test(
+    name = "linequery_test",
+    size = "small",
+    srcs = [
+        "gaps_test.go",
+        "queries_helpers_test.go",
+        "queries_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored([test for tests in _QUERY_FILE_PARTS.values() for test in tests]),
+    ],  # keep
+    data = glob(["testdata/**"]) + [
+        "//bazel/tools:duckdb",  # keep
+    ],
+    env = {"DUCKDB": "$(rlocationpath //bazel/tools:duckdb)"},  # keep
+    deps = [":linequery"],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "linequery_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+    )
+    for name, tests in _QUERY_FILE_PARTS.items()
+]

@@ -17,8 +17,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -61,8 +63,9 @@ type mockRecorder struct {
 	eventCalls    []contracts.SuiteEventObservation
 	heldCalls     []contracts.CIObservation
 	statusCalls   []contracts.StatusObservation
-	heldHeads     []contracts.CIHead
-	statusRecords int
+	heldRecords   []cistore.HeldRecord
+	heldEvents    []cistore.HeldRecord
+	statusRecords []cistore.HeldRecord
 	err           error
 	suiteErr      error
 	eventErr      error
@@ -70,32 +73,41 @@ type mockRecorder struct {
 	statusErr     error
 }
 
-func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) error {
+func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
 	m.calls = append(m.calls, observation)
-	return m.err
+	if m.err != nil {
+		return "", m.err
+	}
+	return cistore.DecisionNew, nil
 }
 
-func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIObservation) error {
+func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
 	m.suiteCalls = append(m.suiteCalls, observation)
-	return m.suiteErr
+	if m.suiteErr != nil {
+		return "", m.suiteErr
+	}
+	return cistore.DecisionNew, nil
 }
 
-func (m *mockRecorder) RecordSuiteEvent(_ context.Context, observation contracts.SuiteEventObservation) error {
+func (m *mockRecorder) RecordSuiteEvent(_ context.Context, observation contracts.SuiteEventObservation) (cistore.Decision, error) {
 	m.eventCalls = append(m.eventCalls, observation)
-	return m.eventErr
+	if m.eventErr != nil {
+		return "", m.eventErr
+	}
+	return cistore.DecisionNew, nil
 }
 
-func (m *mockRecorder) RecordSuiteEventHeld(_ context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+func (m *mockRecorder) RecordSuiteEventHeld(_ context.Context, observation contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
 	m.eventCalls = append(m.eventCalls, observation)
-	return m.heldHeads, m.eventErr
+	return m.heldEvents, m.eventErr
 }
 
-func (m *mockRecorder) RecordHeld(_ context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
+func (m *mockRecorder) RecordHeld(_ context.Context, observation contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	m.heldCalls = append(m.heldCalls, observation)
-	return m.heldHeads, m.heldErr
+	return m.heldRecords, m.heldErr
 }
 
-func (m *mockRecorder) RecordStatusHeld(_ context.Context, observation contracts.StatusObservation) (int, error) {
+func (m *mockRecorder) RecordStatusHeld(_ context.Context, observation contracts.StatusObservation) ([]cistore.HeldRecord, error) {
 	m.statusCalls = append(m.statusCalls, observation)
 	return m.statusRecords, m.statusErr
 }
@@ -186,5 +198,40 @@ func TestAWebhookDeliveryStillInProcessIsNotLoggedAsAFailedPublish(t *testing.T)
 				}
 			})
 		}
+	}
+}
+
+// A delivery's line is refused exactly where the first status its route commits after the
+// signature checked is 400 or more, whatever code wrote that answer: a later status changes
+// nothing, an informational status is no answer, and a body written with no status is a 200.
+func TestAWebhookLineIsRefusedWhereTheRoutesFirstAnswerFails(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		answer func(w http.ResponseWriter)
+		want   eventline.WebhookResult
+	}{
+		{"an error answer", func(w http.ResponseWriter) { http.Error(w, "invalid json", http.StatusBadRequest) }, eventline.WebhookRefused},
+		{"a failed publish's answer", func(w http.ResponseWriter) {
+			deliveryFailed(w, githubPublishAction, errors.New("nats: timeout"), failedOn{delivery: "d", event: "push"})
+		}, eventline.WebhookRefused},
+		{"an informational status, then a refusal", func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusEarlyHints)
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		}, eventline.WebhookRefused},
+		{"a 200, then a 503", func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusOK)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}, eventline.WebhookIgnored},
+		{"a body written with no status", func(w http.ResponseWriter) { _, _ = w.Write([]byte("ok")) }, eventline.WebhookIgnored},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			line := &webhookLine{ResponseWriter: httptest.NewRecorder(), route: eventline.RouteGitHub}
+			row.answer(line)
+			if got := line.result(); got != row.want {
+				t.Fatalf("the line's result is %q, want %q", got, row.want)
+			}
+		})
 	}
 }

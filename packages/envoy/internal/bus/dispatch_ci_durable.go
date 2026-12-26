@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -69,6 +70,9 @@ func (c *Client) CreateCIDurable(ctx context.Context, want nats.ConsumerConfig) 
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
 		return fmt.Errorf("bus: read the answer to the create of %s's %s: %w", Stream, want.Durable, err)
 	}
+	if response.Error != nil {
+		eventline.APIErrorCode("Client.CreateCIDurable", "CONSUMER.CREATE", int(response.Error.ErrorCode))
+	}
 	switch {
 	case response.Error == nil:
 		return nil
@@ -82,7 +86,9 @@ func (c *Client) CreateCIDurable(ctx context.Context, want nats.ConsumerConfig) 
 
 // UpdateCIDurable updates an existing notification consumer without recreating it.
 func (c *Client) UpdateCIDurable(ctx context.Context, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
-	return c.JS().UpdateConsumer(Stream, &config, nats.Context(ctx))
+	info, err := c.JS().UpdateConsumer(Stream, &config, nats.Context(ctx))
+	eventline.APIError("Client.UpdateCIDurable", "CONSUMER.CREATE", err)
+	return info, err
 }
 
 func CIDurableDifferences(deployed, want nats.ConsumerConfig) []string {

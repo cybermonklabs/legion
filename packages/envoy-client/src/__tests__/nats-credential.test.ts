@@ -433,7 +433,10 @@ describe.skipIf(!envoyStackEnabled)(
         const rowDeadline = started + RECONNECT_ROW_MS - ROW_ROOM_MS;
         const trace: string[] = [];
         const note = (what: string) => trace.push(`${Date.now() - started} ms: ${what}`);
-        const broker = stubBroker(3);
+        const outage = Promise.withResolvers<void>();
+        const broker = stubBroker(3, async (trade) => {
+          if (trade > 1) await outage.promise;
+        });
         const hub = await startCalloutHub("reconnect", broker.url, rowDeadline);
         note("the hub is up");
         let connection: NatsConnection | undefined;
@@ -501,9 +504,18 @@ describe.skipIf(!envoyStackEnabled)(
           if (!(await until(() => hub.refusals() >= 2, refusedBy)))
             throw failed(`natsd had not refused 2 connections by ${into(refusedBy)}`);
           expect(opened.isClosed()).toBe(false);
+          outage.resolve();
           const warnedBy = rowDeadline - reconnectMs;
-          if (!(await until(() => warnings.length > 0, warnedBy)))
-            throw failed(`the keeper had not warned by ${into(warnedBy)}`);
+          if (
+            !(await until(
+              () =>
+                warnings.some(
+                  (text) => text.includes("could not be renewed") && text.includes("HTTP 503")
+                ),
+              warnedBy
+            ))
+          )
+            throw failed(`the keeper had not reported the renewal's HTTP 503 by ${into(warnedBy)}`);
           for (const one of broker.state.minted) {
             expect(warnings.join("\n")).not.toContain(one.value);
           }
@@ -519,6 +531,7 @@ describe.skipIf(!envoyStackEnabled)(
             await byDeadline(opened.rtt(), rowDeadline, "natsd's answer to the round trip")
           ).toBeGreaterThanOrEqual(0);
         } finally {
+          outage.resolve();
           stopKeeping();
           await closeWithin(connection);
           await hub.stop();

@@ -12,6 +12,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 var fixtureConns sync.Map
@@ -79,7 +81,9 @@ func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (je
 		if err != nil {
 			return jetstream.StreamConfig{}, namedOn(ctx, conn, err)
 		}
-		return servedStreamConfig(answer.Data)
+		config, err := servedStreamConfig(answer.Data)
+		eventline.APIError("ServedStreamConfig", "STREAM.INFO", err)
+		return config, err
 	})
 }
 

@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -44,6 +45,7 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 	defer cancel()
 	js, logger, want := c.JS(), c.log(), ClickHouseDurableConfig()
 	info, err := js.ConsumerInfo(Stream, ClickHouseDurable, nats.Context(ctx))
+	eventline.APIError("Client.EnsureClickHouseDurable", "CONSUMER.INFO", err)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		err = c.createClickHouseDurable(ctx, want)
 		if err == nil {
@@ -52,6 +54,7 @@ func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 		}
 		if errors.Is(err, jetstream.ErrConsumerExists) {
 			info, err = js.ConsumerInfo(Stream, ClickHouseDurable, nats.Context(ctx))
+			eventline.APIError("Client.EnsureClickHouseDurable", "CONSUMER.INFO", err)
 		}
 	}
 	if err != nil {
@@ -78,6 +81,7 @@ func (c *Client) createClickHouseDurable(ctx context.Context, want nats.Consumer
 		return err
 	}
 	_, err = js.CreateConsumer(ctx, Stream, config)
+	eventline.APIError("Client.createClickHouseDurable", "CONSUMER.CREATE", err)
 	return err
 }
 

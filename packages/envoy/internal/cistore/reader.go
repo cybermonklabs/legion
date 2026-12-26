@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -199,6 +200,7 @@ func (r *Reader) bucketMaxAge() (time.Duration, error) {
 		return max(time.Duration(age), 0), nil
 	}
 	status, err := r.bucket.Status()
+	eventline.APIError("Reader.bucketMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return 0, fmt.Errorf("read the CI bucket's MaxAge: %w", err)
 	}
@@ -220,7 +222,7 @@ func headKeys(ctx context.Context, c clock.Clock, kv bus.KeyValue, number, sha, 
 	var matched []jetstream.KeyValueEntry
 	for entry := range watcher.Updates() {
 		if entry == nil {
-			_ = watcher.Stop()
+			eventline.APIError("headKeys", "CONSUMER.DELETE", watcher.Stop())
 			go bus.DrainWatcher(watcher)
 			return matched, nil
 		}

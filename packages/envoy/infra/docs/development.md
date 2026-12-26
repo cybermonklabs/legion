@@ -16,7 +16,8 @@ go test -count=1 -tags pulumilive -v -timeout 15m ./host/
 
 The unit tests need no Pulumi CLI and no Docker. The `gcp` ones run the rendered shell scripts
 under `/bin/sh` (`ENVOY_TEST_SHELL=bash` runs them under bash) and need `curl`, `jq`, `openssl`,
-`blkid`, `mkfs.ext4` and GNU `cmp` on the machine; without one they fail, they do not skip.
+`blkid`, `mkfs.ext4` and GNU `cmp` on the machine; `host`'s watchdog test runs both watchdog
+scripts under bash with the machine's `jq`. Without one of them those tests fail; they do not skip.
 
 See the [data-disk tests](../gcp/data_disk_test.go) and [tailnet Service tests](../gcp/tailnet_service_test.go)
 for the shell fixture setup.

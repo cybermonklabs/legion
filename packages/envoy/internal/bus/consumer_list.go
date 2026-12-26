@@ -9,6 +9,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/eventline"
 )
 
 const consumerListReads = 3
@@ -60,6 +62,7 @@ func ListConsumers(ctx context.Context, conn *nats.Conn, stream string) ([]*jets
 			return consumerListPage{}, fmt.Errorf("bus: decode the consumer list of %s: %w", stream, err)
 		}
 		if page.Error != nil {
+			eventline.APIErrorCode("ListConsumers", "CONSUMER.LIST", int(page.Error.ErrorCode))
 			return consumerListPage{}, fmt.Errorf("bus: list the consumers of %s: %w", stream, page.Error)
 		}
 		return page, nil

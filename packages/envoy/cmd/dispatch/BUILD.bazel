@@ -32,6 +32,47 @@ _EVENT_STORE_PARTS = [
 ]
 
 # keep
+_EVENT_LINES = {
+    "main.eventMarkIntervalBuild": "2s",
+    "main.headWriteMaxDeliveriesBuild": "2",
+    "main.headWriteRedeliverAfterBuild": "10ms",
+    "main.githubRateFirstAfterBuild": "1s",
+}
+
+# keep
+_EVENT_LINES_PARTS = {
+    "dispatch_event_lines_behind_test": "TestDispatchWritesOneLineForTheRouteHeldBehindItsHoldersMention",
+    "dispatch_event_lines_blocked_test": "TestDispatchWritesOneLineForTheRouteBlockedWhileItsHoldersMentionIsSent",
+    "dispatch_event_lines_held_back_test": "TestDispatchWritesOneLineForEachRouteHeldBackByItsHolderARowOrItsConnection",
+    "dispatch_event_lines_test": "TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute",
+    "dispatch_event_lines_twin_test": "TestDispatchWritesOneLineForTheRouteReadAgainAfterItsForwardWhileItsTwinWaits",
+    "dispatch_event_lines_unacknowledged_test": "TestDispatchWritesOneLineForTheRouteSentAgainAfterAnUnacknowledgedForward",
+}
+
+# keep
+_HELD_LINES = {
+    "main.eventMarkIntervalBuild": "100ms",
+    "main.holdLinesBuild": "on",
+    "main.stopGraceBuild": "4s",
+    "main.serveFailureBuild": "on",
+}
+
+# keep
+_FAILED_SERVE_LINES = {
+    "main.eventMarkIntervalBuild": "100ms",
+    "main.holdLinesBuild": "on",
+    "main.serveFailureBuild": "on",
+}
+
+# keep
+_HELD_STOP_LINES = {
+    "main.eventMarkIntervalBuild": "100ms",
+    "main.holdLinesBuild": "on",
+    "main.serveFailureBuild": "on",
+    "main.holdStopBuild": "on",
+}
+
+# keep
 _PLAIN_BINARY = {
     "binaries": [{
         "flags": [
@@ -67,6 +108,55 @@ _TEST_BINARIES = [
         "command": stamp[0],
     }
     for binary, stamp in STAMPED.items()
+] + [
+    {
+        "binaries": [{
+            "flags": [
+                "-tags",
+                SERVER_TAG,
+                "-ldflags",
+                " ".join(["-X %s=%s" % (name, value) for name, value in _EVENT_LINES.items()]),
+            ],
+            "path": "$(rlocationpath :dispatch_test_event_lines)",
+        }],
+        "command": "envoy-dispatch-event-lines",
+    },
+    {
+        "binaries": [{
+            "flags": [
+                "-tags",
+                SERVER_TAG,
+                "-ldflags",
+                " ".join(["-X %s=%s" % (name, value) for name, value in _HELD_LINES.items()]),
+            ],
+            "path": "$(rlocationpath :dispatch_test_held_lines)",
+        }],
+        "command": "envoy-dispatch-held-lines",
+    },
+    {
+        "binaries": [{
+            "flags": [
+                "-tags",
+                SERVER_TAG,
+                "-ldflags",
+                " ".join(["-X %s=%s" % (name, value) for name, value in _FAILED_SERVE_LINES.items()]),
+            ],
+            "path": "$(rlocationpath :dispatch_test_failed_serve_lines)",
+        }],
+        "command": "envoy-dispatch-failed-serve-lines",
+    },
+    {
+        "binaries": [{
+            "flags": [
+                "-tags",
+                SERVER_TAG,
+                "-ldflags",
+                " ".join(["-X %s=%s" % (name, value) for name, value in _HELD_STOP_LINES.items()]),
+            ],
+            "path": "$(rlocationpath :dispatch_test_held_stop_lines)",
+        }],
+        "command": "envoy-dispatch-held-stop-lines",
+    },
 ]
 
 go_library(
@@ -83,6 +173,7 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/envoybus",
+        "//packages/envoy/eventline",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
@@ -194,6 +285,7 @@ go_library(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_pmezard_go_difflib//difflib",
         "@org_golang_x_oauth2//google",
+        "@org_golang_x_sys//unix",
     ],
 )
 
@@ -205,6 +297,42 @@ go_binary(
 
 # keep
 dispatch_test_servers()
+
+# keep
+go_binary(
+    name = "dispatch_test_event_lines",
+    embed = [":dispatch_lib"],
+    gotags = [SERVER_TAG],
+    race = "off",
+    x_defs = _EVENT_LINES,
+)
+
+# keep
+go_binary(
+    name = "dispatch_test_held_lines",
+    embed = [":dispatch_lib"],
+    gotags = [SERVER_TAG],
+    race = "off",
+    x_defs = _HELD_LINES,
+)
+
+# keep
+go_binary(
+    name = "dispatch_test_failed_serve_lines",
+    embed = [":dispatch_lib"],
+    gotags = [SERVER_TAG],
+    race = "off",
+    x_defs = _FAILED_SERVE_LINES,
+)
+
+# keep
+go_binary(
+    name = "dispatch_test_held_stop_lines",
+    embed = [":dispatch_lib"],
+    gotags = [SERVER_TAG],
+    race = "off",
+    x_defs = _HELD_STOP_LINES,
+)
 
 # keep
 go_srcs(
@@ -227,8 +355,12 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     ":dispatch_test_c1",
     ":dispatch_test_c2",
     ":dispatch_test_decisions_b",
+    ":dispatch_test_event_lines",
+    ":dispatch_test_failed_serve_lines",
     ":dispatch_test_facts_c1",
     ":dispatch_test_facts_c2",
+    ":dispatch_test_held_lines",
+    ":dispatch_test_held_stop_lines",
     ":dispatch_test_merge_group_cancel",
     ":dispatch_test_nats_down",
     ":dispatch_test_plain",
@@ -244,6 +376,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    "//bazel/tools:duckdb",
 ]
 
 # keep
@@ -446,6 +579,30 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestASignalledStopExitsByItsBudgetWithStandardErrorHeld"],
+        rule = dict(
+            name = "dispatch_signalled_stop_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld"],
+        rule = dict(
+            name = "dispatch_failed_serve_stop_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestOnlyStartupDeliveryBuildsOrWiresTheCIRepairStep"],
         rule = dict(
             name = "dispatch_ci_repair_wiring_test",
@@ -457,6 +614,122 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
+    dict(
+        cases = ["TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero"],
+        rule = dict(
+            name = "dispatch_migrate_empty_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            env = {
+                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+                "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
+                "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+            },
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero"],
+        rule = dict(
+            name = "dispatch_migrate_assets_wait_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            env = {
+                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+                "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
+                "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+            },
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot"],
+        rule = dict(
+            name = "dispatch_deferred_indexes_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            env = {
+                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+                "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
+                "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+            },
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema"],
+        rule = dict(
+            name = "dispatch_plan_role_migration_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            env = {
+                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+                "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
+                "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+            },
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema"],
+        rule = dict(
+            name = "dispatch_ask_person_migration_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            env = {
+                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+                "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
+                "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+            },
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestThePlanTaskBumpInstallsFromTheStore"],
+        rule = dict(
+            name = "dispatch_plan_task_migration_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            env = {
+                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+                "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
+                "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+            },
+            services = ["postgres"],
+            shared = True,
+        ),
+    ),
+] + [
+    dict(
+        cases = [case],
+        rule = dict(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres"],
+            shared = True,
+        ),
+    )
+    for name, case in _EVENT_LINES_PARTS.items()
 ]
 
 go_test(
@@ -473,7 +746,10 @@ go_test(
     deadline = 120,  # keep
     embed = [":dispatch_lib"],
     embedsrcs = ["ci-backfill-job.jq"],
-    env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
+    env = {
+        "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
+        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+    },  # keep
     services = ["postgres"],  # keep
     shards = 24,  # keep
     tools = [
@@ -492,6 +768,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/contractshape",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/going",
@@ -605,6 +882,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
