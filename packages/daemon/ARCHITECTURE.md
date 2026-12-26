@@ -205,7 +205,8 @@ A fact passes through one pipeline:
   When `submit_review` completes that replacement, subsequent launches read the task's pull request at its current head.
   An issue can record or link an assigned pull request without changing the assignment.
   The launch reads that choice in one snapshot, so the head that fences delivery is the head it reviews.
-  An assigned pull request GitHub answers at another head fails the launch at once, charged; the attempt that spends the launch budget fails the claim under the cause `assigned_head_moved`.  Recording an assignment retries a reviewer failed under that cause and no other failed reviewer, so repeated assignments cannot restart a crash-looping one.
+  An assigned pull request GitHub answers at another head fails the launch at once, charged; the attempt that spends the launch budget fails the claim under the cause `assigned_head_moved`.
+  Recording an assignment retries a reviewer failed under that cause and no other failed reviewer, so repeated assignments cannot restart a crash-looping one.
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch:
