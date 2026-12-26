@@ -25,8 +25,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"the close. " + closeVerificationDescription +
 			"Dispatch reads the standing check verdicts before the database snapshot used for the other close facts. Disposition is " +
 			"verified or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null " +
-			"for an open one; request is the record of the issue's newest close request, its reason naming only the issues the " +
-			"reader may read, or null where it has none. 404 ISSUE_NOT_FOUND.",
+			"for an open one. Request is the record of the issue's newest close request or null where it has none. Its reason " +
+			"names open children and joining pull requests the reader may read and counts the rest. 404 ISSUE_NOT_FOUND.",
 		Handler: s.readIssueClose, Resource: "close", Kind: kindSingleton, Key: "{key}",
 		Shape:     routeShape{Status: http.StatusOK, Response: issueCloseState{}},
 		NoCommand: "program-only:verified-close",

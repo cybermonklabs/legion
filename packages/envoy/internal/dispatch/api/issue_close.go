@@ -45,12 +45,25 @@ type issueCloseRecord struct {
 	Reason           string          `json:"reason"`
 	Revision         int64           `json:"revision" minimum:"0"`
 	AnsweredAt       time.Time       `json:"answered_at"`
-	children         []closeChild
+	reasonDetails    []closeReasonDetail
 }
 
-type closeChild struct {
-	Key     string `json:"key"`
-	Project string `json:"project"`
+type closeReasonDetail struct {
+	Key      string               `json:"key,omitempty"`
+	Project  string               `json:"project,omitempty"`
+	Delivery *closeDeliveryReason `json:"delivery,omitempty"`
+}
+
+type closeDeliveryReason struct {
+	Base                   string              `json:"base"`
+	Joins                  []closeDeliveryJoin `json:"joins"`
+	UnknownDefaultBranches []string            `json:"unknown_default_branches,omitempty"`
+}
+
+type closeDeliveryJoin struct {
+	Input   string  `json:"input"`
+	Pull    string  `json:"pull"`
+	Project *string `json:"project"`
 }
 
 type issueCloseRefusalBody struct {
@@ -107,7 +120,7 @@ const closeRecordColumns = `issue_key, request_id::text, expected_revision, acto
 func scanCloseRecord(row pgx.Row) (issueCloseRecord, error) {
 	var record issueCloseRecord
 	err := row.Scan(&record.Issue, &record.RequestID, &record.ExpectedRevision, &record.Actor.Kind, &record.Actor.ID,
-		&record.Outcome, &record.Code, &record.Reason, &record.Revision, &record.AnsweredAt, &record.children)
+		&record.Outcome, &record.Code, &record.Reason, &record.Revision, &record.AnsweredAt, &record.reasonDetails)
 	return record, err
 }
 
@@ -190,18 +203,18 @@ func (c *issueCloseRequest) judge(ctx context.Context, tx pgx.Tx, before model.I
 			return false, nil
 		}
 		record.refuse(blockers[0].code, blockers[0].reason)
-		record.children = blockers[0].children
+		record.reasonDetails = blockers[0].reasonDetails
 	}
-	children := record.children
-	if children == nil {
-		children = []closeChild{}
+	details := record.reasonDetails
+	if details == nil {
+		details = []closeReasonDetail{}
 	}
 	if err := tx.QueryRow(ctx, `
 		insert into issue_close_requests (issue_key, request_id, expected_revision, actor, outcome, code, reason, revision, children)
 		values ($1, $2, $3, jsonb_build_object('kind', $4::text, 'id', $5::text), $6, $7, $8, $9, $10)
 		returning answered_at
 	`, record.Issue, record.RequestID, record.ExpectedRevision, record.Actor.Kind, record.Actor.ID, record.Outcome,
-		record.Code, record.Reason, record.Revision, children).Scan(&record.AnsweredAt); err != nil {
+		record.Code, record.Reason, record.Revision, details).Scan(&record.AnsweredAt); err != nil {
 		return false, fmt.Errorf("record close request %s of %s: %w", c.requestID, before.Key, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -232,11 +245,11 @@ func (c *issueCloseRequest) queueClosed(b *store.WriteBatch, key string) {
 }
 
 type closeBlock struct {
-	code     apicode.Code
-	keys     []string
-	count    int
-	reason   string
-	children []closeChild
+	code          apicode.Code
+	keys          []string
+	count         int
+	reason        string
+	reasonDetails []closeReasonDetail
 }
 
 func (block closeBlock) blocker() issueCloseBlocker {
@@ -266,13 +279,14 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 	}
 	if len(children) > 0 {
 		reason, named := closeChildReason(before.Key, children, sees)
-		blocks = append(blocks, closeBlock{code: apicode.CloseChildOpen, keys: named, count: len(children), reason: reason, children: children})
+		blocks = append(blocks, closeBlock{code: apicode.CloseChildOpen, keys: named, count: len(children), reason: reason, reasonDetails: children})
 	}
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, q, before.Key)
 	if err != nil {
 		return nil, fmt.Errorf("read the delivery of %s: %w", before.Key, err)
 	}
-	var open, intermediate, unprotected, waitingForJoin []string
+	var open, intermediate, unprotected []string
+	var waitingForJoin []closeDeliveryJoin
 	var mergeRepositories []string
 	protected := false
 	for _, pull := range workflow.PullRequests {
@@ -285,7 +299,7 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 		case pull.State == "merged":
 			intermediate = append(intermediate, name)
 			if joiner := pull.PendingJoiner(); joiner != "" {
-				waitingForJoin = append(waitingForJoin, fmt.Sprintf("%s merged through %s", name, joiner))
+				waitingForJoin = append(waitingForJoin, closeDeliveryJoin{Input: name, Pull: joiner})
 			} else {
 				unprotected = append(unprotected, name)
 			}
@@ -317,18 +331,21 @@ func closeBlockers(ctx context.Context, q queryer, before model.Issue, checks []
 				"and it has no Verification check that can deliver document-only work.", before.Key)}
 	}
 	if deliveryBlock != nil {
+		delivery := closeDeliveryReason{Base: deliveryBlock.reason, Joins: waitingForJoin}
 		if len(waitingForJoin) > 0 {
-			deliveryBlock.reason += " " + strings.Join(waitingForJoin, ". ") + ". Dispatch is waiting for the protected merge."
+			if err := readCloseJoinProjects(ctx, q, waitingForJoin); err != nil {
+				return nil, err
+			}
+			deliveryBlock.reasonDetails = []closeReasonDetail{{Delivery: &delivery}}
 		}
 		if len(mergeRepositories) > 0 {
 			unknown, err := closeUnknownDefaultBranches(ctx, q, mergeRepositories)
 			if err != nil {
 				return nil, err
 			}
-			if len(unknown) > 0 {
-				deliveryBlock.reason += " In Dispatch, no default branch is recorded for " + strings.Join(unknown, ", ") + "."
-			}
+			delivery.UnknownDefaultBranches = unknown
 		}
+		deliveryBlock.reason = delivery.render(sees)
 		blocks = append(blocks, *deliveryBlock)
 	}
 	failed, pending := closeCheckVerdicts(checks)
@@ -410,6 +427,82 @@ func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending
 	}
 }
 
+const closeProtectedMergeWait = " Dispatch is waiting for the protected merge."
+
+func readCloseJoinProjects(ctx context.Context, q queryer, joins []closeDeliveryJoin) error {
+	names := make([]string, len(joins))
+	for i, join := range joins {
+		names[i] = join.Pull
+	}
+	rows, err := q.Query(ctx, `
+		select named.position, coalesce(i.project_key, '')
+		from unnest($1::text[]) with ordinality as named(pull, position)
+		join pull_request_heads h on h.repo = split_part(named.pull, '#', 1) and h.number = split_part(named.pull, '#', 2)::integer
+		left join issues i on i.key = h.issue_key`, names)
+	if err != nil {
+		return fmt.Errorf("read the projects of joining pull requests: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var position int
+		var project string
+		if err := rows.Scan(&position, &project); err != nil {
+			return fmt.Errorf("read a joining pull request's project: %w", err)
+		}
+		joins[position-1].Project = &project
+	}
+	return rows.Err()
+}
+
+func (delivery closeDeliveryReason) render(sees func(string) bool) string {
+	reason := delivery.Base
+	if len(delivery.Joins) > 0 {
+		var named []string
+		hidden := map[string]struct{}{}
+		for _, join := range delivery.Joins {
+			if join.Project != nil && (*join.Project == "" || sees(*join.Project)) {
+				named = append(named, join.Input+" merged through "+join.Pull)
+			} else {
+				hidden[join.Pull] = struct{}{}
+			}
+		}
+		if len(named) > 0 {
+			reason += " " + strings.Join(named, ". ") + "."
+		}
+		reason += closeJoinWait(len(hidden))
+	}
+	if len(delivery.UnknownDefaultBranches) > 0 {
+		reason += " In Dispatch, no default branch is recorded for " + strings.Join(delivery.UnknownDefaultBranches, ", ") + "."
+	}
+	return reason
+}
+
+func closeJoinWait(hidden int) string {
+	switch hidden {
+	case 0:
+		return closeProtectedMergeWait
+	case 1:
+		return " Dispatch is waiting for the protected merge of 1 joining pull request it cannot name."
+	default:
+		return fmt.Sprintf(" Dispatch is waiting for the protected merge of %d joining pull requests it cannot name.", hidden)
+	}
+}
+
+func legacyCloseDeliveryReason(reason string) string {
+	beforeWait, afterWait, waited := strings.Cut(reason, closeProtectedMergeWait)
+	if !waited {
+		return reason
+	}
+	base, links, _ := strings.Cut(beforeWait, ". ")
+	hidden := map[string]struct{}{}
+	for link := range strings.SplitSeq(strings.TrimSuffix(links, "."), ". ") {
+		if _, pull, joined := strings.Cut(link, " merged through "); joined {
+			hidden[pull] = struct{}{}
+		}
+	}
+	return base + "." + closeJoinWait(len(hidden)) + afterWait
+}
+
 func closeUnknownDefaultBranches(ctx context.Context, q queryer, repositories []string) ([]string, error) {
 	rows, err := q.Query(ctx, `select distinct named.repo from unnest($1::text[]) named(repo)
 		left join merge_window_repositories r on named.repo = r.repo
@@ -459,13 +552,13 @@ func closeAskRule(ctx context.Context, q queryer, key string) ([]string, error) 
 	return asks, nil
 }
 
-func openChildren(ctx context.Context, q queryer, key string) ([]closeChild, error) {
+func openChildren(ctx context.Context, q queryer, key string) ([]closeReasonDetail, error) {
 	rows, err := q.Query(ctx, `select key, project_key from issues where parent_key = $1 and status <> 'done' order by key`, key)
 	if err != nil {
 		return nil, fmt.Errorf("read the open children of %s: %w", key, err)
 	}
-	children, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (closeChild, error) {
-		var child closeChild
+	children, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (closeReasonDetail, error) {
+		var child closeReasonDetail
 		return child, row.Scan(&child.Key, &child.Project)
 	})
 	if err != nil {
@@ -474,7 +567,7 @@ func openChildren(ctx context.Context, q queryer, key string) ([]closeChild, err
 	return children, nil
 }
 
-func closeChildReason(issue string, children []closeChild, sees func(string) bool) (string, []string) {
+func closeChildReason(issue string, children []closeReasonDetail, sees func(string) bool) (string, []string) {
 	named := []string{}
 	hidden := 0
 	for _, child := range children {
@@ -488,8 +581,18 @@ func closeChildReason(issue string, children []closeChild, sees func(string) boo
 }
 
 func readerCloseRecord(record issueCloseRecord, sees func(string) bool) issueCloseRecord {
-	if record.Code != nil && *record.Code == apicode.CloseChildOpen.Name() {
-		record.Reason, _ = closeChildReason(record.Issue, record.children, sees)
+	if record.Code == nil {
+		return record
+	}
+	switch *record.Code {
+	case apicode.CloseChildOpen.Name():
+		record.Reason, _ = closeChildReason(record.Issue, record.reasonDetails, sees)
+	case apicode.CloseDeliveryMissing.Name():
+		if len(record.reasonDetails) > 0 && record.reasonDetails[0].Delivery != nil {
+			record.Reason = record.reasonDetails[0].Delivery.render(sees)
+		} else {
+			record.Reason = legacyCloseDeliveryReason(record.Reason)
+		}
 	}
 	return record
 }

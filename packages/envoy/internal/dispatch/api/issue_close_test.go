@@ -366,13 +366,102 @@ func TestTheCloseStateNamesARefusalsChildrenOnlyAsItsReaderMayRead(t *testing.T)
 	}
 	private := createChildIssue(t, rig.handler, "VCLH", rig.issue, "A child of a private project\n")
 	seedExec(t, rig.database, "make VCLH private", `update projects set visibility = 'private' where key = 'VCLH'`)
-	wantCloseRefused(t, rig.close(t, tourPerson("alice"), uuid.NewString(), rig.revision(t)), apicode.CloseChildOpen, private.Key)
-	if state := rig.closeState(t, tourPerson("alice")); state.Request == nil || !strings.Contains(state.Request.Reason, private.Key) {
+	actor, requestID, revision := tourPerson("alice"), uuid.NewString(), rig.revision(t)
+	first := rig.close(t, actor, requestID, revision)
+	wantCloseRefused(t, first, apicode.CloseChildOpen, private.Key)
+	if state := rig.closeState(t, actor); state.Request == nil || !strings.Contains(state.Request.Reason, private.Key) {
 		t.Fatalf("alice reads the newest request %+v, want its reason naming %s", state.Request, private.Key)
 	}
 	state := rig.closeState(t, rig.daemon)
-	if state.Request == nil || strings.Contains(state.Request.Reason, private.Key) || !strings.Contains(state.Request.Reason, "1 it cannot name") {
-		t.Fatalf("the daemon of %s reads the newest request %+v, want its reason counting %s and naming it not", rig.project, state.Request, private.Key)
+	if state.Request == nil || state.Request.RequestID != requestID || state.Request.Code == nil || *state.Request.Code != apicode.CloseChildOpen.Name() {
+		t.Fatalf("the restricted reader got request %+v, want the recorded child refusal %s", state.Request, requestID)
+	}
+	if strings.Contains(state.Request.Reason, private.Key) || !strings.Contains(state.Request.Reason, "1 it cannot name") {
+		t.Fatalf("the restricted reader got child reason %q, want a count of 1 and no private child key", state.Request.Reason)
+	}
+	if len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseChildOpen.Name() ||
+		state.Blockers[0].Count != 1 || len(state.Blockers[0].Keys) != 0 {
+		t.Fatalf("the restricted reader got blockers %+v, want one child counted with no keys", state.Blockers)
+	}
+	rig.patchDone(t, private.Key)
+	if again := rig.close(t, actor, requestID, revision); !sameCloseRecord(again, first) {
+		t.Fatalf("the actor's replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
+	}
+}
+
+func TestAVerifiedCloseReplaysTheActorsFirstAnswerAfterSightChanges(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLRS")
+	rig.protectedMerge(t, 70)
+	const childProject = "VCLRT"
+	wantStatus(t, "create the child's public project", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": childProject, "name": "Child project"}, "alice"), http.StatusCreated)
+	child := createChildIssue(t, rig.handler, childProject, rig.issue, "A child initially readable by the daemon\n")
+	requestID, revision := uuid.NewString(), rig.revision(t)
+	first := rig.close(t, rig.daemon, requestID, revision)
+	wantCloseRefused(t, first, apicode.CloseChildOpen, child.Key)
+
+	seedExec(t, rig.database, "make the child's project private", `update projects set visibility = 'private' where key = $1`, childProject)
+	state := rig.closeState(t, rig.daemon)
+	if state.Request == nil || strings.Contains(state.Request.Reason, child.Key) || !strings.Contains(state.Request.Reason, "1 it cannot name") {
+		t.Fatalf("after sight changed, GET got request %+v, want a count of 1 and no private child key", state.Request)
+	}
+	if again := rig.close(t, rig.daemon, requestID, revision); !sameCloseRecord(again, first) {
+		t.Fatalf("after sight changed, POST replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
+	}
+}
+
+func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRig(t, "VCLJS")
+	actor := tourPerson("alice")
+	const joinerProject, joiner = "VCLJH", closeRepo + "#1360"
+	wantStatus(t, "create the joiner's project", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": joinerProject, "name": "Joiner project"}, "alice"), http.StatusCreated)
+	joinerIssue := issueOfProject(t, rig.handler, joinerProject, "The joiner's issue", afterMergeChecks)
+	seedExec(t, rig.database, "make the joiner's project private", `update projects set visibility = 'private' where key = $1`, joinerProject)
+	seedJoinedPulls(t, rig.database, rig.issue, &joinerIssue, true)
+	requestID, revision := uuid.NewString(), rig.revision(t)
+	first := rig.close(t, actor, requestID, revision)
+	wantCloseRefused(t, first, apicode.CloseDeliveryMissing, closeRepo+"#1358", closeRepo+"#1359", joiner)
+
+	if state := rig.closeState(t, actor); state.Request == nil || !strings.Contains(state.Request.Reason, joiner) {
+		t.Fatalf("the actor reads request %+v, want its reason naming %s", state.Request, joiner)
+	}
+	wantRestrictedReason := func(t *testing.T, state issueCloseState) {
+		t.Helper()
+		if state.Request == nil || state.Request.RequestID != requestID || state.Request.Code == nil ||
+			*state.Request.Code != apicode.CloseDeliveryMissing.Name() {
+			t.Fatalf("the restricted reader got request %+v, want the recorded delivery refusal %s", state.Request, requestID)
+		}
+		if strings.Contains(state.Request.Reason, joiner) || strings.Contains(state.Request.Reason, joinerIssue) ||
+			!strings.Contains(state.Request.Reason, "1 joining pull request it cannot name") {
+			t.Fatalf("the restricted reader got delivery reason %q, want a count of 1 and no private joiner", state.Request.Reason)
+		}
+	}
+	t.Run("while the joiner is open", func(t *testing.T) {
+		state := rig.closeState(t, rig.daemon)
+		wantRestrictedReason(t, state)
+		if len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseDeliveryMissing.Name() ||
+			state.Blockers[0].Count != 2 || !slices.Equal(state.Blockers[0].Keys, []string{closeRepo + "#1358", closeRepo + "#1359"}) {
+			t.Fatalf("the restricted reader got blockers %+v, want the two input pulls and no private joiner", state.Blockers)
+		}
+	})
+	finishJoinedPull(t, rig.database)
+	t.Run("after the joiner delivers", func(t *testing.T) {
+		state := rig.closeState(t, rig.daemon)
+		wantRestrictedReason(t, state)
+		if len(state.Blockers) != 0 {
+			t.Fatalf("the delivered joiner's inputs still block the close: %+v", state.Blockers)
+		}
+	})
+	t.Run("before Dispatch stored the joiner's project", func(t *testing.T) {
+		seedExec(t, rig.database, "use the earlier refusal storage", `update issue_close_requests set children = '[]' where issue_key = $1 and request_id = $2`,
+			rig.issue, requestID)
+		wantRestrictedReason(t, rig.closeState(t, rig.daemon))
+	})
+	if again := rig.close(t, actor, requestID, revision); !sameCloseRecord(again, first) {
+		t.Fatalf("the actor's replay got %d %s, want the first answer %d %s", again.Code, again.Body, first.Code, first.Body)
 	}
 }
 
