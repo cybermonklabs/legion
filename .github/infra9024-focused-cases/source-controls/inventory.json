@@ -1,0 +1,134 @@
+[
+  {
+    "case": "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
+    "diagnostic": "recorder control planted an overwritten forbidden publication; the part request published on $KV.envoy_context_records.fixture_forbidden",
+    "expected": "FAIL",
+    "name": "lost-ack-forbidden-overwritten-proxy",
+    "patch": "source-controls/lost-ack-forbidden-overwritten-proxy.patch",
+    "patch_sha256": "a2c5885c04bd4c125f7824deae3a20af343b0f605f278de4278baf054738d2c4",
+    "source_paths": [
+      "packages/envoy/internal/catchup/collect_live_test.go"
+    ],
+    "status": "NOT RUN"
+  },
+  {
+    "case": "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
+    "diagnostic": "recorder control planted one refused duplicate text publication; the part request published the text 2 times and its follower index key 1 times",
+    "expected": "FAIL",
+    "name": "lost-ack-duplicate-text-proxy",
+    "patch": "source-controls/lost-ack-duplicate-text-proxy.patch",
+    "patch_sha256": "b75950a5a977da5fff088852e42b1bc3a96eaebf3c74f2b38a9dc2e07bca6c77",
+    "source_paths": [
+      "packages/envoy/internal/catchup/collect_live_test.go"
+    ],
+    "status": "NOT RUN"
+  },
+  {
+    "case": "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
+    "diagnostic": "recorder control planted one refused duplicate index publication; the part request published the text 1 times and its follower index key 2 times",
+    "expected": "FAIL",
+    "name": "lost-ack-duplicate-index-proxy",
+    "patch": "source-controls/lost-ack-duplicate-index-proxy.patch",
+    "patch_sha256": "0f2793224c3b1d4be52056a6c553a5c6330e7494b4c8ec9a9b1df1ec36d336a9",
+    "source_paths": [
+      "packages/envoy/internal/catchup/collect_live_test.go"
+    ],
+    "status": "NOT RUN"
+  },
+  {
+    "case": "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
+    "diagnostic": "recorder control planted an overwritten forbidden publication; the part request published on $KV.envoy_context_records.fixture_forbidden",
+    "expected": "FAIL",
+    "name": "lost-ack-forbidden-overwritten-pinned",
+    "patch": "source-controls/lost-ack-forbidden-overwritten-pinned.patch",
+    "patch_sha256": "82248e7c8a7a95020578075447153a3eb385288255c3937042f8a2fec1ad1e80",
+    "source_paths": [
+      "packages/envoy/internal/catchup/collect_live_test.go"
+    ],
+    "status": "NOT RUN"
+  },
+  {
+    "case": "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
+    "diagnostic": "recorder control planted one refused duplicate text publication; the part request published the text 2 times and its follower index key 1 times",
+    "expected": "FAIL",
+    "name": "lost-ack-duplicate-text-pinned",
+    "patch": "source-controls/lost-ack-duplicate-text-pinned.patch",
+    "patch_sha256": "e31fc244ca6c3a3899d962c4ce78ac07dc175a30d65d65ad932dc23c78eb2181",
+    "source_paths": [
+      "packages/envoy/internal/catchup/collect_live_test.go"
+    ],
+    "status": "NOT RUN"
+  },
+  {
+    "case": "TestAContextKeyStoreWhoseAcknowledgementIsLostIsReadBack",
+    "diagnostic": "recorder control planted one refused duplicate index publication; the part request published the text 1 times and its follower index key 2 times",
+    "expected": "FAIL",
+    "name": "lost-ack-duplicate-index-pinned",
+    "patch": "source-controls/lost-ack-duplicate-index-pinned.patch",
+    "patch_sha256": "ce6321d129c6dba52083211994aa38f7a3fd2d6a8cb966bda8ed9dc9d0f21a98",
+    "source_paths": [
+      "packages/envoy/internal/catchup/collect_live_test.go"
+    ],
+    "status": "NOT RUN"
+  },
+  {
+    "case": "TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered",
+    "diagnostic": "exactly 6 after the snapshot, exactly 0 on the untouched subject, repeat observations unchanged",
+    "expected": "PASS",
+    "name": "all-replicas-both-recorders",
+    "patch": "source-controls/all-replicas-both-recorders.patch",
+    "patch_sha256": "8e04fb8a5bb1d9d9ac158687d5d5d7f9507f354ef2ed4a2e59333f396c9b217f",
+    "source_paths": [
+      "packages/envoy/internal/catchup/contexts_live_test.go"
+    ],
+    "status": "NOT RUN"
+  },
+  {
+    "case": "TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered",
+    "diagnostic": "the all-replica recorder control counted a value other than 6; an earlier unchanged exact fence assertion may also fail",
+    "expected": "FAIL",
+    "name": "all-replicas-first-only",
+    "patch": "source-controls/all-replicas-first-only.patch",
+    "patch_sha256": "3162ab61b74d865bd1efead4549594202e947c67b4df0cdf216bbb7e9ff2b38f",
+    "source_paths": [
+      "packages/envoy/internal/catchup/contexts_live_test.go"
+    ],
+    "status": "NOT RUN"
+  },
+  {
+    "case": "TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered",
+    "diagnostic": "the all-replica recorder control counted a value other than 6; an earlier unchanged exact fence assertion may also fail",
+    "expected": "FAIL",
+    "name": "all-replicas-original-members-only",
+    "patch": "source-controls/all-replicas-original-members-only.patch",
+    "patch_sha256": "0e2c4e5957b29d34cafe1f24ec064e99c05584ee3f8c91b8e52fa7c9d24cb368",
+    "source_paths": [
+      "packages/envoy/internal/catchup/contexts_live_test.go"
+    ],
+    "status": "NOT RUN"
+  },
+  {
+    "case": "TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered",
+    "diagnostic": "the all-replica recorder control counted a value other than 6; an earlier unchanged exact fence assertion may also fail",
+    "expected": "FAIL",
+    "name": "all-replicas-reconnecting-only",
+    "patch": "source-controls/all-replicas-reconnecting-only.patch",
+    "patch_sha256": "deb5c2ddc12b2d6dfda149cc3846c6b36a286c439154d1d2f8f2b4ed5f5b10fb",
+    "source_paths": [
+      "packages/envoy/internal/catchup/contexts_live_test.go"
+    ],
+    "status": "NOT RUN"
+  },
+  {
+    "case": "TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered",
+    "diagnostic": "the all-replica recorder control counted a value other than 6; an earlier unchanged exact fence assertion may also fail",
+    "expected": "FAIL",
+    "name": "all-replicas-pinned-only",
+    "patch": "source-controls/all-replicas-pinned-only.patch",
+    "patch_sha256": "c5df9b29caf2c75629d36e1212313499dcfdbcd4ba992a5f7911014aa768d726",
+    "source_paths": [
+      "packages/envoy/internal/catchup/contexts_live_test.go"
+    ],
+    "status": "NOT RUN"
+  }
+]
