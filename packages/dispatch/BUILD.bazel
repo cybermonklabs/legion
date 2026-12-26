@@ -199,6 +199,18 @@ bun_test(
 )
 
 bun_test(
+    name = "probe_proxy_test",
+    size = "small",
+    srcs = ["e2e/probe-proxy.test.ts"],
+    bun_args = ["e2e/probe-proxy.test.ts"],
+    data = [
+        "e2e/http-relay.ts",
+        "e2e/probe-proxy.ts",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
     name = "heavy_bodies_digests_test",
     size = "small",
     srcs = ["e2e/heavy-bodies-digests.test.ts"],
