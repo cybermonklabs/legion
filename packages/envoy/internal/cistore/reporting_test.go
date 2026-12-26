@@ -21,7 +21,7 @@ func reportingCheck(id checkRunID, suite, conclusion, start string, attempt int)
 }
 
 func reportingState(runs ...Check) State {
-	st := State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef1234567890",
+	st := State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef1234567890", RunsWhole: true,
 		Checks: map[string]Check{}, Runs: map[string][]Check{}, Suites: map[string]Suite{}, SuiteFacts: map[string]SuiteFacts{}}
 	for _, run := range runs {
 		if previous, held := st.Checks[run.Name]; held {
@@ -303,6 +303,10 @@ func TestReportingSnapshotPreservesUnaffectedHashes(t *testing.T) {
 	}
 	if got := SummaryOf(st).CheckRuns; !reflect.DeepEqual(got, want) {
 		t.Fatalf("legacy projection changed: %+v", got)
+	}
+	st.RunsWhole = false
+	if st.Hash() != baseline {
+		t.Fatal("census completeness changed the canonical hash")
 	}
 }
 
@@ -796,5 +800,340 @@ func TestUnknownAppsPreserveSameNamedRunEvidence(t *testing.T) {
 				t.Fatalf("legacy name-level projection changed: %+v", sum.CheckRuns)
 			}
 		})
+	}
+}
+
+func TestIncompleteRunCensusWithholdsPublicationUntilHeadRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		hidden    bool
+		eraseApps bool
+		published bool
+	}{
+		{name: "retained_app_failure", hidden: true},
+		{name: "erased_failure", hidden: true, eraseApps: true},
+		{name: "completeness_only"},
+		{name: "completeness_only_published", published: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newMissedRig(t)
+			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+			failed := actionsRun(h, "test", 101, "", "", "2026-11-19T15:35:00Z")
+			failed.AppID, failed.Conclusion = "57789", "failure"
+			passed := actionsRun(h, "test", 102, "", "", "2026-11-19T15:36:00Z")
+			passed.AppID = "271000"
+			runs := []contracts.CIObservation{passed}
+			wantCounts := &RunCounts{Passed: 1}
+			if tc.hidden {
+				runs = []contracts.CIObservation{failed, passed}
+				wantCounts.Failed = 1
+			}
+			r.record(runs...)
+			whole, _ := recordRunsStored(t, r.store)
+			if !whole.RunsWhole || !reflect.DeepEqual(SummaryOf(whole).RunCounts, wantCounts) {
+				t.Fatalf("complete seed has the wrong census: %+v", SummaryOf(whole))
+			}
+			published := 0
+			wantSuperseded := ""
+			var previousEnv contracts.Envelope
+			if tc.published {
+				published, wantSuperseded = 1, "true"
+				if got := r.settle(h); got != published {
+					t.Fatalf("complete seed published %d settlements, want one", got)
+				}
+				previousEnv = r.pub.last()
+			}
+			rewriteAsEarlierBuild(t, r.store, func(st *State) {
+				if tc.eraseApps {
+					st.ChecksByApp = nil
+				}
+				if tc.published {
+					st.SettledHash = st.Hash()
+				}
+			})
+			incomplete, _ := recordRunsStored(t, r.store)
+			if incomplete.RunsWhole || len(incomplete.Runs) != 0 || incomplete.Checks["test"].CheckRunID != 102 {
+				t.Fatalf("earlier rewrite did not remove the census: %+v", incomplete)
+			}
+			if tc.hidden && !tc.eraseApps && incomplete.ChecksByApp["test"]["57789"].Conclusion != "failure" {
+				t.Fatal("the earlier rewrite did not retain the hidden App failure")
+			}
+			if tc.eraseApps && len(incomplete.ChecksByApp) != 0 {
+				t.Fatal("the earlier rewrite left a copy of the erased failure")
+			}
+			if !tc.hidden && incomplete.Hash() != whole.Hash() {
+				t.Fatal("loss of census completeness changed unchanged run evidence's hash")
+			}
+			r.record(passed)
+			incomplete, _ = recordRunsStored(t, r.store)
+			if incomplete.RunsWhole || !SettlementReady(incomplete) {
+				t.Fatal("an ordinary delivery changed completeness or legacy settlement readiness")
+			}
+			unknown := SummaryOf(incomplete)
+			if unknown.RunCounts != nil || len(unknown.CheckRunDetails) != 0 ||
+				!strings.Contains(settledPayloadSummary(unknown), "unknown") ||
+				unknown.Passed.Count != 1 || unknown.Failed.Count != 0 || len(unknown.CheckRuns) != 1 || unknown.CheckRuns[0].ID != 102 {
+				t.Fatalf("direct incomplete reporting lost its unknown boundary or legacy projection: %+v", unknown)
+			}
+			raw, err := json.Marshal(unknown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var directWire map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &directWire); err != nil {
+				t.Fatal(err)
+			}
+			if directWire["check_run_details"] != nil || directWire["run_counts"] != nil {
+				t.Fatalf("direct incomplete summary serialized complete evidence: %s", raw)
+			}
+			t.Logf("direct incomplete summary (not published): %s", raw)
+			awaitRowAtStored(t, r.store, h)
+			row, held := r.store.cached(h.key())
+			if !held || row.ready || row.Hash() != incomplete.Hash() || row.Generation != incomplete.Generation {
+				t.Fatalf("cache did not withhold the incomplete snapshot: %+v", row)
+			}
+			if got := r.settle(h); got != published {
+				t.Fatalf("incomplete census published another settlement: got %d, want %d", got, published)
+			}
+			if _, claimed, err := r.store.ClaimSettlement(h.key(), incomplete.Hash(), incomplete.Generation, r.fake.Now().UnixMilli(), heldDebounce); err != nil || claimed {
+				t.Fatalf("claim an incomplete census = %t, %v, want refusal", claimed, err)
+			}
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			writer := dispatchWriter(t, conn, WithWriterClock(r.fake))
+			if carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || carriage.Carried || !carriage.Created.IsZero() || carriage.Overflowed {
+				t.Fatalf("incomplete marked census remained carried: %+v, %v", carriage, err)
+			}
+			before, _ := recordRunsStored(t, r.store)
+			r.fake.Advance(time.Second)
+			if changed, err := writer.RecordHeadRuns(t.Context(), before.head(), runs); err != nil || !changed {
+				t.Fatalf("full-head recovery = %t, %v, want a change", changed, err)
+			}
+			recovered, _ := recordRunsStored(t, r.store)
+			wantSettledHash := ""
+			if tc.published {
+				wantSettledHash = before.SettledHash
+				if wantSettledHash != before.Hash() {
+					t.Fatal("completeness-only recovery did not start with matching verified evidence")
+				}
+			}
+			if !recovered.RunsWhole || recovered.Hash() != whole.Hash() || recovered.Generation <= before.Generation ||
+				recovered.SettledEmitted || recovered.SettledHash != wantSettledHash || recovered.LastEventAt != r.fake.Now().UnixMilli() {
+				t.Fatalf("full-head recovery did not rearm publication: before %+v after %+v", before, recovered)
+			}
+			if !tc.hidden && (recovered.Hash() != before.Hash() || !reflect.DeepEqual(recovered.Checks, before.Checks) ||
+				!reflect.DeepEqual(recovered.Runs, before.Runs) || !reflect.DeepEqual(recovered.ChecksByApp, before.ChecksByApp)) {
+				t.Fatal("completeness-only recovery changed the surviving run evidence or canonical hash")
+			}
+			awaitRowAtStored(t, r.store, h)
+			row, held = r.store.cached(h.key())
+			if !held || !row.ready || row.Hash() != recovered.Hash() || row.Generation != recovered.Generation || row.SettledEmitted {
+				t.Fatalf("cache did not observe recovery rearm: %+v", row)
+			}
+			runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+			r.fake.Advance(heldDebounce - time.Millisecond)
+			runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+			if got := r.pub.count(); got != published {
+				t.Fatalf("recovery published before the quiet period ended: got %d, want %d", got, published)
+			}
+			r.fake.Advance(time.Millisecond)
+			runSummaryTick(r.store, r.pub, heldDebounce, r.logger)
+			if got := r.pub.count(); got != published+1 {
+				t.Fatalf("recovered census published %d settlements, want %d", got, published+1)
+			}
+			known := r.settled()
+			knownEnv := r.pub.last()
+			if !reflect.DeepEqual(known.RunCounts, wantCounts) || len(known.CheckRunDetails) != len(runs) ||
+				known.Snapshot != recovered.Hash() || known.Generation != recovered.Generation || known.SupersededSettlement != wantSuperseded ||
+				strings.Contains(knownEnv.PayloadSummary, "unknown") || !strings.Contains(knownEnv.PayloadSummary, "1 passed") {
+				t.Fatalf("recovery published the wrong census or version: %+v %s", known, knownEnv.PayloadSummary)
+			}
+			if tc.published && (known.Generation <= whole.Generation || knownEnv.DedupeKey == previousEnv.DedupeKey) {
+				t.Fatalf("completeness-only recovery reused the published episode: %+v", known)
+			}
+			for i, run := range runs {
+				detail := known.CheckRunDetails[i]
+				if detail.ID != run.CheckRunID || detail.Name != run.CheckName || detail.Status != run.Status ||
+					detail.Conclusion != run.Conclusion || detail.Disposition != dispositionCurrent || detail.URL != run.URL {
+					t.Fatalf("recovery detail %d = %+v, want run %+v", i, detail, run)
+				}
+			}
+			if tc.hidden && (len(known.FailingChecks) != 1 || known.FailingChecks[0].URL != failed.URL ||
+				!strings.Contains(knownEnv.PayloadSummary, "1 failed")) {
+				t.Fatalf("recovery hid failed run 101: %+v %s", known, knownEnv.PayloadSummary)
+			}
+			t.Run("recovered_envelope", func(t *testing.T) {
+				saveEmittedEnvelope(t, knownEnv)
+			})
+			settled, _ := recordRunsStored(t, r.store)
+			if changed, err := writer.RecordHeadRuns(t.Context(), recovered.head(), runs); err != nil || changed {
+				t.Fatalf("unchanged full-head redelivery = %t, %v, want no change", changed, err)
+			}
+			r.record(runs...)
+			if got := r.settle(h); got != published+1 {
+				t.Fatalf("unchanged recovery facts published %d settlements, want still %d", got, published+1)
+			}
+			again, _ := recordRunsStored(t, r.store)
+			if again.Generation != settled.Generation || again.Hash() != settled.Hash() ||
+				again.LastEventAt != settled.LastEventAt || !again.SettledEmitted || again.EmittedCount != uint64(published+1) {
+				t.Fatalf("unchanged recovery facts rearmed publication: before %+v after %+v", settled, again)
+			}
+		})
+	}
+}
+
+func TestRunCensusCompletenessFencesObsoleteClaims(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	passed := actionsRun(h, "test", 102, "", "", "")
+	passed.AppID, passed.Status, passed.Conclusion = "57789", "completed", "success"
+	r.record(passed)
+	before, _ := recordRunsStored(t, r.store)
+	r.fake.Advance(2 * heldDebounce)
+	claimed, ok, err := r.store.ClaimSettlement(h.key(), before.Hash(), before.Generation, r.fake.Now().UnixMilli(), heldDebounce)
+	if err != nil || !ok {
+		t.Fatalf("take the complete census claim = %t, %v", ok, err)
+	}
+	if _, held, err := r.store.ClaimStillHeld(h.key(), claimed.Generation, claimed.Hash(), "", claimed.Claim.ClaimedAt, 0, r.fake.Now().UnixMilli(), heldDebounce); err != nil || !held {
+		t.Fatalf("complete census claim was not authorized: held=%t err=%v", held, err)
+	}
+	rewriteAsEarlierBuild(t, r.store, func(*State) {})
+	incomplete, _ := recordRunsStored(t, r.store)
+	awaitRowAtStored(t, r.store, h)
+	row, held := r.store.cached(h.key())
+	if incomplete.RunsWhole || !held || row.ready || row.Hash() != claimed.Hash() || incomplete.Hash() != claimed.Hash() ||
+		incomplete.Generation != claimed.Generation || len(SummaryOf(incomplete).CheckRunDetails) != 0 || SummaryOf(incomplete).RunCounts != nil {
+		t.Fatalf("claimed census loss was not withheld at the same canonical identity: %+v %+v", incomplete, row)
+	}
+	if _, held, err := r.store.ClaimStillHeld(h.key(), claimed.Generation, claimed.Hash(), "", claimed.Claim.ClaimedAt, 0, r.fake.Now().UnixMilli(), heldDebounce); err != nil || held {
+		t.Fatalf("complete claim survived census loss: held=%t err=%v", held, err)
+	}
+	if outcome := r.z.publish(r.pub, r.logger, h.key(), h.sha, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, r.fake.Now().UnixMilli()); outcome != publishRefused || r.pub.count() != 0 {
+		t.Fatal("obsolete complete claim published an incomplete census")
+	}
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	writer := dispatchWriter(t, conn, WithWriterClock(r.fake))
+	r.fake.Advance(time.Second)
+	if changed, err := writer.RecordHeadRuns(t.Context(), before.head(), []contracts.CIObservation{passed}); err != nil || !changed {
+		t.Fatalf("restore the claimed census = %t, %v", changed, err)
+	}
+	recovered, _ := recordRunsStored(t, r.store)
+	if !recovered.RunsWhole || recovered.Generation <= claimed.Generation || recovered.Hash() != claimed.Hash() ||
+		recovered.SettledEmitted || recovered.SettledHash != "" || recovered.LastEventAt != r.fake.Now().UnixMilli() {
+		t.Fatalf("completeness-only recovery did not invalidate the claim at the same hash: %+v", recovered)
+	}
+	if _, held, err := r.store.ClaimStillHeld(h.key(), claimed.Generation, claimed.Hash(), "", claimed.Claim.ClaimedAt, 0, r.fake.Now().UnixMilli(), heldDebounce); err != nil || held {
+		t.Fatalf("obsolete claim authorized recovered census: held=%t err=%v", held, err)
+	}
+	if outcome := r.z.publish(r.pub, r.logger, h.key(), h.sha, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, r.fake.Now().UnixMilli()); outcome != publishRefused || r.pub.count() != 0 {
+		t.Fatal("obsolete claim published after completeness recovery")
+	}
+	if got := r.settle(h); got != 0 {
+		t.Fatalf("reclaiming the obsolete claim published %d settlements", got)
+	}
+	reclaimed, _ := recordRunsStored(t, r.store)
+	if reclaimed.Claim != nil || reclaimed.Generation <= recovered.Generation || reclaimed.Hash() != recovered.Hash() {
+		t.Fatalf("obsolete claim was not reclaimed at the recovered snapshot: %+v", reclaimed)
+	}
+	awaitRowAtStored(t, r.store, h)
+	if got := r.settle(h); got != 1 || !reflect.DeepEqual(r.settled().RunCounts, &RunCounts{Passed: 1}) {
+		t.Fatalf("recovered census did not publish under a new claim: %d", got)
+	}
+	if r.settled().Generation <= claimed.Generation || r.settled().Snapshot != recovered.Hash() {
+		t.Fatalf("new claim published the obsolete census version: %+v", r.settled())
+	}
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("unchanged recovered claim published %d settlements", got)
+	}
+}
+
+func TestIncompleteRunCensusRemainsUnknownAfterMerge(t *testing.T) {
+	whole := reportingState(reportingCheck(101, "501", "failure", "", 1), reportingCheck(102, "501", "success", "", 1))
+	incomplete := whole
+	incomplete.RunsWhole = false
+	for _, states := range [][]State{{whole, incomplete}, {incomplete, whole}} {
+		merged := MergeStates(states...)
+		sum := SummaryOf(merged)
+		if merged.RunsWhole || len(sum.CheckRunDetails) != 0 || sum.RunCounts != nil ||
+			!strings.Contains(settledPayloadSummary(sum), "unknown") {
+			t.Fatalf("merging an incomplete census asserted complete reporting: %+v", sum)
+		}
+	}
+	sum := SummaryOf(MergeStates(whole, whole))
+	if !reflect.DeepEqual(sum.RunCounts, &RunCounts{Passed: 1, Failed: 1}) {
+		t.Fatalf("merging complete censuses lost current runs: %+v", sum)
+	}
+}
+
+func TestEarlierWriterCensusLossWithholdsPublicationUntilHeadRecovery(t *testing.T) {
+	r := newMissedRig(t)
+	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
+	failed := actionsRun(h, "test", 101, "", "", "2026-11-19T15:35:00Z")
+	failed.AppID, failed.Conclusion = "57789", "failure"
+	passed := actionsRun(h, "test", 102, "", "", "2026-11-19T15:36:00Z")
+	passed.AppID = "271000"
+	r.record(failed, passed)
+	if got := r.settle(h); got != 1 || !reflect.DeepEqual(r.settled().RunCounts, &RunCounts{Passed: 1, Failed: 1}) {
+		t.Fatalf("initial complete census published %d settlements", got)
+	}
+	complete := r.settled()
+	completeEnv := r.pub.last()
+	rewriteAsEarlierBuild(t, r.store, func(st *State) {
+		st.ChecksByApp = nil
+	})
+	lint := actionsRun(h, "lint", 103, "", "", "2026-11-19T15:37:00Z")
+	lint.AppID = "57789"
+	r.fake.Advance(time.Second)
+	r.record(lint)
+	incomplete, _ := recordRunsStored(t, r.store)
+	if incomplete.RunsWhole || len(incomplete.Runs) != 0 || len(incomplete.ChecksByApp) != 0 {
+		t.Fatalf("ordinary delivery repaired the lost census: %+v", incomplete)
+	}
+	awaitRowAtStored(t, r.store, h)
+	row, held := r.store.cached(h.key())
+	if !held || row.ready || row.SettledEmitted || row.Hash() != incomplete.Hash() || row.Generation != incomplete.Generation {
+		t.Fatalf("cache did not withhold the rearmed incomplete census: %+v", row)
+	}
+	if got := r.settle(h); got != 1 {
+		t.Fatalf("incomplete census replaced the published report: %d settlements", got)
+	}
+	unknown := SummaryOf(incomplete)
+	if len(unknown.CheckRunDetails) != 0 || unknown.RunCounts != nil || unknown.Passed.Count != 2 ||
+		!strings.Contains(settledPayloadSummary(unknown), "unknown") {
+		t.Fatalf("direct census-loss summary retained complete reporting: %+v", unknown)
+	}
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	writer := dispatchWriter(t, conn, WithWriterClock(r.fake))
+	runs := []contracts.CIObservation{failed, passed, lint}
+	if changed, err := writer.RecordHeadRuns(t.Context(), incomplete.head(), runs); err != nil || !changed {
+		t.Fatalf("recover the published census = %t, %v", changed, err)
+	}
+	rearmed, _ := recordRunsStored(t, r.store)
+	if rearmed.Generation <= incomplete.Generation || rearmed.SettledEmitted || rearmed.SettledHash != "" {
+		t.Fatalf("recovery did not rearm the previously published census: %+v", rearmed)
+	}
+	if got := r.settle(h); got != 2 {
+		t.Fatalf("recovered census did not update the published report: %d settlements", got)
+	}
+	recovered := r.settled()
+	if !reflect.DeepEqual(recovered.RunCounts, &RunCounts{Passed: 2, Failed: 1}) || len(recovered.CheckRunDetails) != 3 ||
+		recovered.CheckRunDetails[0].ID != 103 || recovered.CheckRunDetails[1].ID != 101 || recovered.CheckRunDetails[2].ID != 102 ||
+		recovered.Generation <= complete.Generation || recovered.Generation != rearmed.Generation || recovered.Snapshot != rearmed.Hash() ||
+		recovered.SupersededSettlement != "true" || r.pub.last().DedupeKey == completeEnv.DedupeKey ||
+		!strings.Contains(r.pub.last().PayloadSummary, "1 failed") {
+		t.Fatalf("recovery did not restore failed run 101: %+v", recovered)
+	}
+	recoveredEnv := r.pub.last()
+	t.Run("recovered_envelope", func(t *testing.T) {
+		saveEmittedEnvelope(t, recoveredEnv)
+	})
+	if changed, err := writer.RecordHeadRuns(t.Context(), incomplete.head(), runs); err != nil || changed {
+		t.Fatalf("unchanged recovered census = %t, %v", changed, err)
+	}
+	r.record(runs...)
+	if got := r.settle(h); got != 2 {
+		t.Fatalf("unchanged recovered census published %d settlements", got)
 	}
 }

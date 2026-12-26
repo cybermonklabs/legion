@@ -614,6 +614,7 @@ func heapSeed(i int, legacy bool, eventTime int64, shape *heapShape) []byte {
 		Generation:     1,
 		EmittedCount:   1,
 		SettledEmitted: true,
+		RunsWhole:      true,
 	}
 	run := heapRunBase + uint64(i)
 	for c := range heapChecks {

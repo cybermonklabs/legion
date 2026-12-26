@@ -407,8 +407,19 @@ func TestSummaryTickKeepsLegacyFailureAfterFreshCheckArrives(t *testing.T) {
 	if _, err := store.watcher.KV().WatchHandle().Create(testnats.Context(t), Key(owner, repo, number, sha), legacy); err != nil {
 		t.Fatalf("write deployed-listener state: %v", err)
 	}
-	if err := recordCheck(store, owner, repo, number, sha, "lint", "901", "https://example.test/901", "completed", "success", "2026-09-07T03:01:00Z"); err != nil {
+	lint := contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha,
+		CheckName: "lint", CheckRunID: 901, URL: "https://example.test/901", Status: "completed", Conclusion: "success", ObservedAt: "2026-09-07T03:01:00Z"}
+	if err := record(store, lint); err != nil {
 		t.Fatalf("record fresh lint: %v", err)
+	}
+	setLastEventAt(t, store, owner, repo, number, sha, 0)
+	runSummaryTick(store, pub, time.Second, logging.New("test"))
+	if got := pub.count(); got != 0 {
+		t.Fatalf("incomplete legacy census published %d settlements", got)
+	}
+	writer := dispatchWriter(t, conn)
+	if changed, err := writer.RecordHeadRuns(t.Context(), contracts.CIHead{Owner: owner, Repo: repo, Number: number, SHA: sha}, []contracts.CIObservation{lint}); err != nil || !changed {
+		t.Fatalf("record the complete head listing = %t, %v", changed, err)
 	}
 	setLastEventAt(t, store, owner, repo, number, sha, 0)
 	runSummaryTick(store, pub, time.Second, logging.New("test"))
@@ -1098,7 +1109,6 @@ func TestSummaryTickWaitsForQuietChangedTerminalObservation(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestSummaryTickPublishesLegacyResettledRecordWithoutTimestamps(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -1131,6 +1141,18 @@ func TestSummaryTickPublishesLegacyResettledRecordWithoutTimestamps(t *testing.T
 		t.Fatalf("store legacy state: %v", err)
 	}
 	waitCacheChecks(t, store, owner, repo, number, sha, 1)
+	runSummaryTick(store, pub, 0, logging.New("test"))
+	if got := pub.count(); got != 0 {
+		t.Fatalf("incomplete legacy census published %d envelopes", got)
+	}
+	writer := dispatchWriter(t, conn, WithWriterClock(fake))
+	if changed, err := writer.RecordHeadRuns(t.Context(), contracts.CIHead{Owner: owner, Repo: repo, Number: number, SHA: sha}, []contracts.CIObservation{{
+		Owner: owner, Repo: repo, Number: number, SHA: sha, CheckName: "build", CheckRunID: 814,
+		URL: "https://example.test/814", Status: "completed", Conclusion: "success",
+	}}); err != nil || !changed {
+		t.Fatalf("record the complete legacy head listing = %t, %v", changed, err)
+	}
+	awaitRowAtStored(t, store, head{owner, repo, number, sha})
 
 	runSummaryTick(store, pub, 0, logging.New("test"))
 	if got := pub.count(); got != 1 {

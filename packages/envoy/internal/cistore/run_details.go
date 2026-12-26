@@ -40,7 +40,7 @@ type RunCounts struct {
 }
 
 func runDetails(st State, runs []projectedRun) []CheckRunDetail {
-	if len(runs) == 0 {
+	if !st.RunsWhole || len(runs) == 0 {
 		return nil
 	}
 	details := make([]CheckRunDetail, len(runs))

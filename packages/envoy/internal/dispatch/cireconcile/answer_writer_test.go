@@ -67,8 +67,8 @@ func (w *answerWriter) HasRecord(ctx context.Context, owner, repo, number, sha s
 	return exists, created, err
 }
 
-func (w *answerWriter) RecordRuns(ctx context.Context, observations []contracts.CIObservation) (bool, error) {
-	changed, err := w.Writer.RecordRuns(ctx, observations)
+func (w *answerWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, observations []contracts.CIObservation) (bool, error) {
+	changed, err := w.Writer.RecordHeadRuns(ctx, head, observations)
 	if w.failReadAfterWrite {
 		w.failReadAfterWrite, w.failNextRead = false, true
 	}

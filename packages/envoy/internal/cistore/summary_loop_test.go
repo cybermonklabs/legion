@@ -2,6 +2,7 @@ package cistore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http/httptest"
@@ -38,13 +39,12 @@ func predicatesAt(st State, now int64, debounce time.Duration) predicates {
 	return predicates{due(row, now, debounce), claimFresh(row, now, debounce), heldBack(st, now, debounce), stuck(st, now)}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestScheduleMatchesThePredicates(t *testing.T) {
 	const last = int64(10_000_000)
 	grace := handoverGrace.Milliseconds()
 	ready := func(edits ...func(*State)) State {
 		st := State{
-			Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "5c4ed0000000000000000000000000000000beef",
+			Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "5c4ed0000000000000000000000000000000beef", RunsWhole: true,
 			Checks: map[string]Check{
 				"build": {Name: "build", CheckRunID: 700, Status: "completed", Conclusion: "success", ObservedAt: "2026-09-25T10:00:00Z"},
 			},
@@ -484,6 +484,7 @@ func TestARecordPastTheGraceIsCountedWithNoOtherChange(t *testing.T) {
 	now := loopStart.UnixMilli()
 	graceEnds := now + 3500
 	putHeadGatedRecord(t, store, legacyHead, graceEnds-(loopDebounce+handoverGrace).Milliseconds(), func(st *State) {
+		st.RunsWhole = true
 		st.Claim = &SettlementClaim{Hash: "claimed", Generation: st.Generation, ClaimedAt: now}
 	})
 	met := metrics.New()
@@ -525,8 +526,8 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "60", "5e7713000000000000000000000000000000beef"}, now.Add(-time.Minute).UnixMilli(), settled)
 	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "61", "5e7714000000000000000000000000000000beef"}, now.Add(-2*time.Minute).UnixMilli(), settled)
 	waiting := head{"example-org", "example-repo", "62", "3a171e000000000000000000000000000000beef"}
-	putHeadGatedRecord(t, store, waiting, now.UnixMilli(), nil)
-	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "63", "3a171f000000000000000000000000000000beef"}, now.UnixMilli(), nil)
+	putHeadGatedRecord(t, store, waiting, now.UnixMilli(), func(st *State) { st.RunsWhole = true })
+	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "63", "3a171f000000000000000000000000000000beef"}, now.UnixMilli(), func(st *State) { st.RunsWhole = true })
 
 	met := metrics.New()
 	held := met.NewGauge(gauge, "held")
@@ -653,11 +654,11 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 	logger := logging.New("test")
 	const debounce = time.Hour
 	z := testSummarizer(store, debounce)
-	stamped := func(st *State) { st.Schema = recordSchema }
+	stamped := func(st *State) { st.Schema, st.RunsWhole = recordSchema, true }
 	now := time.Now().UnixMilli()
 	past := now - (debounce + handoverGrace + time.Minute).Milliseconds()
-	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "70", "01d070000000000000000000000000000000beef"}, past, nil)
-	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "71", "01d071000000000000000000000000000000beef"}, past, nil)
+	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "70", "01d070000000000000000000000000000000beef"}, past, func(st *State) { st.RunsWhole = true })
+	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "71", "01d071000000000000000000000000000000beef"}, past, func(st *State) { st.RunsWhole = true })
 	queuedAt := now
 	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "72", "9e0e72000000000000000000000000000000beef"}, queuedAt, stamped)
 
@@ -684,7 +685,7 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 		t.Fatalf("rewatch: %v", err)
 	}
 	fresh := head{"example-org", "example-repo", "73", "f2e573000000000000000000000000000000beef"}
-	putHeadGatedRecord(t, store, fresh, past, nil)
+	putHeadGatedRecord(t, store, fresh, past, func(st *State) { st.RunsWhole = true })
 	if cached := store.List(); len(cached) != 1 {
 		t.Fatalf("the cache after the recreate holds %d records, want only the new bucket's %s", len(cached), fresh.key())
 	}
@@ -698,5 +699,95 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 	}
 	if got := pub.count(); got != 0 {
 		t.Fatalf("the pass over the recreated bucket published %d settlements, want none", got)
+	}
+}
+
+func TestIncompleteAliasReadDebtTracksOnlyItsHeadAndKeepsItsBackoff(t *testing.T) {
+	r, _ := newHeldRigOnFake(t)
+	h := head{"example-org", "example-repo", "64", "5e1d000000000000000000000000000000000064"}
+	r.record(h.check("test", 102, "completed", "success", "2026-11-19T15:59:00Z"))
+	complete := cachedAsStored(t, r.store, h)
+	r.pass(complete.LastEventAt + heldDebounce.Milliseconds())
+	awaitRowAtStored(t, r.store, h)
+	complete = getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	if !complete.SettledEmitted || !complete.RunsWhole || r.pub.count() != 1 {
+		t.Fatalf("initial marked head did not settle with a complete census: %+v", complete)
+	}
+	put := func(alias head, whole, overflow bool) {
+		t.Helper()
+		state := complete
+		state.Owner, state.Repo, state.Number = alias.owner, alias.repo, alias.number
+		state.Webhook, state.WebhookAt = false, 0
+		state.RunsWhole, state.Overflowed = whole, overflow
+		raw, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), alias.key(), raw); err != nil {
+			t.Fatal(err)
+		}
+		awaitRowAtStored(t, r.store, alias)
+	}
+	none := func(why string) {
+		t.Helper()
+		writer := &Writer{store: r.store}
+		if reads, err := writer.ReadRequests(t.Context()); err != nil || len(reads) != 0 {
+			t.Fatalf("%s: incomplete aliases generated unexpected read requests: %+v, %v", why, reads, err)
+		}
+	}
+	answer := func(why string) {
+		t.Helper()
+		writer := &Writer{store: r.store}
+		reads, err := writer.ReadRequests(t.Context())
+		if err != nil || len(reads) != 1 || reads[0].Head != complete.head() {
+			t.Fatalf("%s: want one read owned by the marked head, got %+v, %v", why, reads, err)
+		}
+		if err := writer.DoneReading(t.Context(), reads[0].Head, reads[0].Revision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	otherPull := head{"Example-Org", "Example-Repo", "65", h.sha}
+	overflowed := head{"eXample-org", "example-repo", h.number, h.sha}
+	first := head{"Example-Org", "Example-Repo", h.number, h.sha}
+	last := head{"EXAMPLE-ORG", "EXAMPLE-REPO", h.number, h.sha}
+	put(otherPull, false, false)
+	put(overflowed, false, true)
+	bound := complete.LastEventAt + heldBound.Milliseconds()
+	r.pass(bound)
+	none("another pull request and an overflowed alias")
+	put(first, false, false)
+	put(last, false, false)
+	r.pass(bound)
+	answer("inserting incomplete unmarked aliases beside an idle marked head")
+	put(first, true, false)
+	r.pass(bound + (5 * time.Minute).Milliseconds())
+	none("partial alias recovery before the read backoff")
+	again := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	again.WebhookAt++
+	raw, err := json.Marshal(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), raw); err != nil {
+		t.Fatal(err)
+	}
+	awaitRowAtStored(t, r.store, h)
+	r.pass(bound + (10 * time.Minute).Milliseconds())
+	none("a metadata-only write before the unchanged read backoff")
+	r.pass(bound + (20 * time.Minute).Milliseconds() - 1)
+	none("one millisecond before the remaining alias's next read")
+	r.pass(bound + (20 * time.Minute).Milliseconds())
+	answer("the remaining alias at the original twenty-minute backoff")
+	if err := r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), last.key()); err != nil {
+		t.Fatal(err)
+	}
+	waitCacheStateMissing(t, r.store, last.owner, last.repo, last.number, last.sha)
+	r.pass(bound + (21 * time.Minute).Milliseconds())
+	r.pass(bound + (100 * time.Minute).Milliseconds())
+	none("removing the last repairable incomplete alias")
+	after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	if after.Generation != complete.Generation || after.Hash() != complete.Hash() ||
+		after.LastEventAt != complete.LastEventAt || !after.SettledEmitted || r.pub.count() != 1 {
+		t.Fatalf("alias read scheduling changed the complete marked head's published evidence: before %+v, after %+v", complete, after)
 	}
 }

@@ -22,24 +22,23 @@ type suiteGap struct {
 	reason heldReason
 }
 
-// SettlementReady reports whether st can settle: every check it holds is terminal, one check has
-// a run id, no suite holds it (suiteHolds), every suite that can hold it is whole (suitesWhole),
-// and the record holds every check of its commit, which an overflowed one does not. It is exported
-// for a reader of the bucket in another package, which tells a record the listener will settle
-// from one it will not by the listener's own rule, read with no verdict App: where the listener's
-// verdict App is GitHub Actions (WithVerdictApp), it calls some records not ready that the
-// listener settles.
+// SettlementReady reports the legacy terminal-run and whole-suite readiness policy: every current
+// run is terminal, one has a run id, no suite holds the head (suiteHolds), every suite that can hold
+// it is whole (suitesWhole), and the record has not overflowed. It is exported for readers of the
+// bucket in other packages and does not require run-census completeness. Listener publication also
+// requires State.RunsWhole and the quiet-period and claim checks. With no verdict App, this rule
+// can call a record not ready that a listener whose verdict App is GitHub Actions (WithVerdictApp)
+// considers ready.
 func SettlementReady(st State) bool {
 	return settlementReady(st, "")
 }
 
-// HeldOnlyForSuites reports whether st is ready to settle by every rule but the whole-suite one,
-// and held by that one alone (suitesWhole, read with no verdict App): every run ended, and a
-// GitHub Actions suite of the head is missing, short of its runs, or of an earlier attempt. The
-// listener settles such a record once the missing fact arrives, by GitHub's own order (a suite's
-// completed delivery comes after its last run's) or by a repair answer, so a reader that acts on
-// the listener's settlement waits for it, as it waits through the listener's quiet period. It is
-// exported for Dispatch's record watch, which marks no issue for such a write.
+// HeldOnlyForSuites reports whether st meets the legacy terminal-run readiness policy but fails
+// its whole-suite rule (suitesWhole, read with no verdict App): every current run ended, and a
+// GitHub Actions suite of the head is missing, short of its runs, or of an earlier attempt.
+// It does not test run-census completeness or authorize listener publication. Dispatch's record
+// watch uses it to mark no issue for a write that still owes suite evidence. Once that evidence
+// arrives, publication still requires a complete run census and the quiet-period and claim checks.
 func HeldOnlyForSuites(st State) bool {
 	return readyButSuites(st) && !suitesWhole(st, "")
 }

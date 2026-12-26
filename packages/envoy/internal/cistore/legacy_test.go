@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -146,8 +147,9 @@ func TestAHeadGatedListenersUnsettledRecordPastTheGraceIsNotSettled(t *testing.T
 	debounce := 50 * time.Millisecond
 	old := fake.Now().Add(-65 * time.Hour).UnixMilli()
 	claimed := head{legacyHead.owner, legacyHead.repo, "43", "c1a1c1000000000000000000000000000000beef"}
-	putHeadGatedRecord(t, store, legacyHead, old, nil)
+	putHeadGatedRecord(t, store, legacyHead, old, func(st *State) { st.RunsWhole = true })
 	putHeadGatedRecord(t, store, claimed, old, func(st *State) {
+		st.RunsWhole = true
 		st.Claim = &SettlementClaim{Hash: "stale", Generation: st.Generation, ClaimedAt: old}
 	})
 	_, before := storedSchema(t, store, legacyHead.key())
@@ -174,8 +176,7 @@ func TestAHeadGatedListenersUnsettledRecordPastTheGraceIsNotSettled(t *testing.T
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestANewCheckRunOnAHeadGatedRecordSettlesItOnce(t *testing.T) {
+func TestANewCheckRunOnAHeadGatedRecordWaitsForHeadRecoveryThenSettlesOnce(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := legacyFake()
@@ -183,8 +184,8 @@ func TestANewCheckRunOnAHeadGatedRecordSettlesItOnce(t *testing.T) {
 	pub := &recPub{}
 	debounce := 20 * time.Millisecond
 	putHeadGatedRecord(t, store, legacyHead, fake.Now().Add(-30*time.Hour).UnixMilli(), nil)
-	if held := runSummaryTick(store, pub, debounce, logging.New("test")); held != 1 {
-		t.Fatalf("the tick held back %d records, want 1", held)
+	if held := runSummaryTick(store, pub, debounce, logging.New("test")); held != 0 {
+		t.Fatalf("the incomplete record was counted as ready legacy backlog: %d", held)
 	}
 	if got := pub.count(); got != 0 {
 		t.Fatalf("the untouched backlog record published %d settlements, want none", got)
@@ -200,6 +201,24 @@ func TestANewCheckRunOnAHeadGatedRecordSettlesItOnce(t *testing.T) {
 	fake.Advance(2 * debounce)
 	runSummaryTick(store, pub, debounce, logging.New("test"))
 	runSummaryTick(store, pub, debounce, logging.New("test"))
+	if got := pub.count(); got != 0 {
+		t.Fatalf("a new check run published the incomplete legacy census: %d settlements", got)
+	}
+	if st := getState(t, store, legacyHead.owner, legacyHead.repo, legacyHead.number, legacyHead.sha); st.RunsWhole {
+		t.Fatal("a new check run asserted legacy census completeness")
+	}
+	writer := dispatchWriter(t, conn, WithWriterClock(fake))
+	if changed, err := writer.RecordHeadRuns(t.Context(), contracts.CIHead{
+		Owner: legacyHead.owner, Repo: legacyHead.repo, Number: legacyHead.number, SHA: legacyHead.sha,
+	}, []contracts.CIObservation{
+		legacyHead.check("build", 700, "completed", "success", "2026-09-25T10:00:00Z"),
+		legacyHead.check("lint", 701, "completed", "success", "2026-09-28T05:00:00Z"),
+	}); err != nil || !changed {
+		t.Fatalf("recover the legacy head listing = %t, %v", changed, err)
+	}
+	awaitRowAtStored(t, store, legacyHead)
+	fake.Advance(2 * debounce)
+	runSummaryTick(store, pub, debounce, logging.New("test"))
 
 	if got := pub.count(); got != 1 {
 		t.Fatalf("the touched record published %d settlements, want 1", got)
@@ -214,8 +233,7 @@ func TestANewCheckRunOnAHeadGatedRecordSettlesItOnce(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAHeadGatedRecordInsideTheGraceSettles(t *testing.T) {
+func TestAHeadGatedRecordInsideTheGraceWaitsForHeadRecovery(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := legacyFake()
@@ -225,6 +243,18 @@ func TestAHeadGatedRecordInsideTheGraceSettles(t *testing.T) {
 	putHeadGatedRecord(t, store, legacyHead, fake.Now().Add(-10*time.Second).UnixMilli(), nil)
 
 	runSummaryTick(store, pub, debounce, logging.New("test"))
+	runSummaryTick(store, pub, debounce, logging.New("test"))
+	if got := pub.count(); got != 0 {
+		t.Fatalf("the incomplete handover head published %d settlements", got)
+	}
+	writer := dispatchWriter(t, conn, WithWriterClock(fake))
+	if changed, err := writer.RecordHeadRuns(t.Context(), contracts.CIHead{
+		Owner: legacyHead.owner, Repo: legacyHead.repo, Number: legacyHead.number, SHA: legacyHead.sha,
+	}, []contracts.CIObservation{legacyHead.check("build", 700, "completed", "success", "2026-09-25T10:00:00Z")}); err != nil || !changed {
+		t.Fatalf("recover the handover head listing = %t, %v", changed, err)
+	}
+	awaitRowAtStored(t, store, legacyHead)
+	fake.Advance(2 * debounce)
 	runSummaryTick(store, pub, debounce, logging.New("test"))
 
 	if got := pub.count(); got != 1 {
@@ -267,8 +297,8 @@ func TestTheHeldBacklogIsCountedAndLoggedOnce(t *testing.T) {
 	debounce := 20 * time.Millisecond
 	old := fake.Now().Add(-65 * time.Hour).UnixMilli()
 	touched := head{legacyHead.owner, legacyHead.repo, "44", "7ac4ed000000000000000000000000000000beef"}
-	putHeadGatedRecord(t, store, legacyHead, old, nil)
-	putHeadGatedRecord(t, store, touched, old, nil)
+	putHeadGatedRecord(t, store, legacyHead, old, func(st *State) { st.RunsWhole = true })
+	putHeadGatedRecord(t, store, touched, old, func(st *State) { st.RunsWhole = true })
 	putHeadGatedRecord(t, store, head{legacyHead.owner, legacyHead.repo, "45", "5e7713000000000000000000000000000000beef"}, old,
 		func(st *State) { st.SettledEmitted = true; st.EmittedCount = 1 })
 	met := metrics.New()

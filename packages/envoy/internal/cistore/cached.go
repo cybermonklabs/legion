@@ -26,6 +26,9 @@ type cachedRecord struct {
 	ready            bool
 	waiting          bool
 	stopped          bool
+	webhook          bool
+	runsWhole        bool
+	owesCensus       bool
 	snapshot         [sha256.Size]byte
 }
 
@@ -46,9 +49,12 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		VerifyHeldRev:    st.VerifyHeldRev,
 		VerifyHeldStream: st.VerifyHeldStream,
 		VerifyHeldAt:     st.VerifyHeldAt,
-		ready:            readyWithRuns(st, runs) && suitesWhole(st, verdictApp),
+		ready:            st.RunsWhole && readyWithRuns(st, runs) && suitesWhole(st, verdictApp),
 		waiting:          waitsWithRuns(st, runs) && st.Webhook,
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
+		webhook:          st.Webhook,
+		runsWhole:        st.RunsWhole,
+		owesCensus:       st.Webhook && !st.RunsWhole && !st.Overflowed,
 		snapshot:         snapshot,
 	}
 }

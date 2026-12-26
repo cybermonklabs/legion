@@ -4,3 +4,5 @@ body: |-
   current and unresolved membership, workflow identity, unknown-evidence handling
   and rolling-release behavior. A shared emitted fixture preserves contradictory
   same-named workflow results beside the unchanged legacy projection.
+  Distinguish missing workflow metadata from a lost stored census: the latter
+  withholds publication and recovers through existing held-head read requests.

@@ -13,12 +13,16 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -653,6 +657,115 @@ func settledBridgeFixture(conclusion string) cistore.State {
 	}
 	state.SettledHash = state.Hash()
 	return state
+}
+
+func TestLegacyVerifiedSnapshotRemainsReadableWithoutRunCensus(t *testing.T) {
+	t.Parallel()
+	const snapshot = `{
+		"owner":"acme","repo":"widgets","number":"70","sha":"0123456789abcdef0123456789abcdef01234567",
+		"checks":{
+			"build":{"name":"build","check_run_id":11,"app_id":"15368","url":"https://github.com/acme/widgets/runs/11","status":"completed","conclusion":"success","observed_at":"2026-11-17T06:00:00Z"},
+			"go-tests":{"name":"go-tests","check_run_id":300,"app_id":"15368","url":"https://github.com/acme/widgets/runs/300","status":"completed","conclusion":"skipped","observed_at":"2026-11-17T06:02:00Z"},
+			"lint":{"name":"lint","check_run_id":12,"url":"https://github.com/acme/widgets/runs/12","status":"in_progress","observed_at":"2026-11-17T06:01:00Z"}
+		},
+		"suites":{"900":{"id":"900","app_id":"15368","status":"completed","conclusion":"failure","observed_at":"2026-11-17T06:00:00Z"}},
+		"statuses":{"ci/x":{"context":"ci/x","state":"failure","created_at":"2026-11-17T06:00:00Z"}},
+		"generation":3,"settled_hash":"cad568f917434a8b622f4ceb0d1717189c656f10a9d5fc42bec834e394b6a625"
+	}`
+	_, uri := testnats.Start(t)
+	conn := bustest.Fixture(testnats.Connect(t, uri))
+	t.Cleanup(conn.Close)
+	ctx := testnats.Context(t)
+	store, err := cistore.Open(ctx, conn, logging.New("listener"), cistore.WithReplicas(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.StopWatch)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket, err := js.KeyValue(bus.CIStateBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := cistore.OpenReader(conn, js)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := cistore.NewVerifyWatch(logging.New("writer"))
+	t.Cleanup(func() { requests.End(testnats.Context(t)) })
+	writer, err := cistore.OpenWriter(conn, js, logging.New("writer"), requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{snapshot, strings.Replace(snapshot, `"generation":3`, `"runs_whole":false,"generation":3`, 1)} {
+		var state cistore.State
+		if err := json.Unmarshal([]byte(raw), &state); err != nil {
+			t.Fatal(err)
+		}
+		key := cistore.Key(state.Owner, state.Repo, state.Number, state.SHA)
+		if _, err := bucket.Put(key, []byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+		head := checkStateHead{repo: "acme/widgets", sha: state.SHA, pullRequests: []checkStatePullRequest{{number: 70}}}
+		assertLegacy := func() {
+			t.Helper()
+			read := readHeadCIRecords(ctx, reader, head)
+			if read.err != nil || !read.settled || read.problem != "" {
+				t.Fatalf("frozen legacy verified snapshot lost its standing: %+v", read)
+			}
+			build := read.job("build", false)
+			skipped := read.job("go-tests", false)
+			absent := read.job("not-listed", false)
+			if build.problem != "" || build.run == nil || build.run.id != 11 || build.run.conclusion != "success" ||
+				skipped.problem != "" || skipped.run != nil || absent.problem != "" || absent.run != nil {
+				t.Fatalf("legacy decisions changed: build %+v, skipped %+v, absent %+v", build, skipped, absent)
+			}
+		}
+		assertLegacy()
+		if state.RunsWhole {
+			t.Fatal("the frozen record unexpectedly has a complete census")
+		}
+		identity := contracts.CIHead{Owner: state.Owner, Repo: state.Repo, Number: state.Number, SHA: state.SHA}
+		if changed, err := writer.RecordHeadRuns(ctx, identity, nil); err != nil || !changed {
+			t.Fatalf("recover frozen legacy census: changed=%t err=%v", changed, err)
+		}
+		recovered, held, err := reader.Head(ctx, state.Owner, state.Repo, state.Number, state.SHA)
+		if err != nil || !held || !recovered.RunsWhole || recovered.Generation <= state.Generation || recovered.SettledEmitted ||
+			recovered.SettledHash != state.SettledHash || recovered.Hash() != state.SettledHash || recovered.LastEventAt <= state.LastEventAt {
+			t.Fatalf("completeness-only recovery invalidated frozen verification or failed to rearm: before %+v after %+v held=%t err=%v", state, recovered, held, err)
+		}
+		assertLegacy()
+		before, err := bucket.Get(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed, err := writer.RecordHeadRuns(ctx, identity, nil); err != nil || changed {
+			t.Fatalf("unchanged recovered listing: changed=%t err=%v", changed, err)
+		}
+		after, err := bucket.Get(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if before.Revision() != after.Revision() {
+			t.Fatalf("unchanged recovered evidence was written again: before %d after %d", before.Revision(), after.Revision())
+		}
+		run := recovered.Checks["build"]
+		run.Conclusion = "failure"
+		recovered.Checks["build"] = run
+		changedRaw, err := json.Marshal(recovered)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bucket.Put(key, changedRaw); err != nil {
+			t.Fatal(err)
+		}
+		changed := readHeadCIRecords(ctx, reader, head)
+		if changed.settled || changed.job("build", false).problem == "" {
+			t.Fatal("an outcome change retained the earlier verified settlement")
+		}
+	}
 }
 
 func TestSkippedCIStillReadsSkippedBeforeAnyFallbackIsRecorded(t *testing.T) {

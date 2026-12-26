@@ -352,7 +352,7 @@ func todaysHead() State {
 		return Check{Name: name, CheckRunID: checkRunID(id), URL: "https://github.com/acme/widgets/runs/" + name, Status: "completed", Conclusion: conclusion, ObservedAt: "2026-11-17T06:00:00Z"}
 	}
 	return State{
-		Owner: "acme", Repo: "widgets", Number: "7", SHA: "0123456789abcdef0123456789abcdef01234567",
+		Owner: "acme", Repo: "widgets", Number: "7", SHA: "0123456789abcdef0123456789abcdef01234567", RunsWhole: true,
 		Checks: map[string]Check{
 			"build": check("build", 11, "success"),
 			"lint":  check("lint", 12, "failure"),

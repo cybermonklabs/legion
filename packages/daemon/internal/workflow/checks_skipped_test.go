@@ -411,10 +411,21 @@ func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
 	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 	told := reviewStuckNotices(t, pool)
-	want := "GitHub reported on head " + headOne + `: "envoy-go" skipped, "unit tests" success; commit statuses: "deploy" success; ` +
-		skippedSaid
-	if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
-		t.Fatalf("review-stuck notices %+v, want one ending %q", told, want)
+	if len(told) != 1 {
+		t.Fatalf("review-stuck notices %+v, want one notice of the approved draft head", told)
+	}
+	text := told[0].Reason
+	assertUnknownReport(t, text)
+	for _, observation := range []string{headOne, "sjawhar/legion#42", "draft", `"envoy-go" skipped`, `"unit tests" success`, `"deploy" success`, "commit statuses", "legacy"} {
+		if !strings.Contains(text, observation) {
+			t.Errorf("review-stuck notice = %q, want the head, obstruction and separate check/status observation %q", text, observation)
+		}
+	}
+	if strings.Contains(text, `"envoy-go" success`) || strings.Contains(text, `"envoy-go" succeeded`) {
+		t.Fatalf("review-stuck notice = %q, want skipped rather than successful execution for envoy-go", text)
+	}
+	if got := issuePhase(t, pool); got != phase.Reviewing {
+		t.Fatalf("after approval the issue is in %s, want reviewing while its head is draft", got)
 	}
 	if said := strings.Count(told[0].Reason, skippedSaid); said != 1 {
 		t.Fatalf("the notice says %q %d times, want once: %q", skippedSaid, said, told[0].Reason)

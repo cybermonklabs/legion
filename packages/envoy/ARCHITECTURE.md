@@ -16,10 +16,15 @@ The three share one module, which pins their dependency versions, and one image;
   One conservative current-run projection supplies reporting, readiness, waiting, and semantic publication identity.
   Known members of an incomplete newest Actions attempt are current and other recorded runs of its suite are unresolved; publication waits for completion and complete membership, including copied jobs.
   Across workflow runs, replacement requires whole groups of one check name, workflow file, and trigger event, strictly later starts for every replacing member, and no skipped replacing member.
-  Workflow run ids never order execution, and missing facts create no GitHub read.
+  Workflow run ids never order execution, and missing workflow or attempt metadata creates no GitHub read.
   Label-only facts, unchanged redelivery, and superseded-execution news do not rearm settlement; existing record and payload bounds refuse overflow instead of truncating structured details.
   `check_runs`, the status groups, `check_runs_by_app`, and `concluded_runs` retain their name-level policy, while `check_run_details` and derived `run_counts` report distinct runs.
   Empty or unreadable run evidence proves neither zero failures nor all passed, and unreadable supplied counts do not discard readable details.
+  An incomplete run census has no readable run-level result and cannot authorize a settlement, even when a previously complete publication claim remains in flight.
+  Incomplete records cannot take the carried-head shortcut; existing successful full-head reconciler listings restore completeness.
+  A webhook-owned head with an incomplete census requests that listing through the existing held-head backoff, even after a prior settlement or when the incomplete member is an unmarked case alias.
+  Complete heads and standalone unmarked records owe no completeness read; verification stops and retry deadlines still apply.
+  Recovery advances the publication generation and restarts the quiet period even when run evidence is unchanged, while canonical hashes and matching verified-settlement evidence remain compatible.
 
 - The webhook intake receiver (`cmd/intake-receiver`, `internal/intake/`) verifies raw GitHub and Slack webhook requests and stores each delivery in NATS JetStream before it answers, in the receipt form `internal/intake/delivery` writes and reads back; it delivers nothing to a session.
   `cmd/intake-receiver/README.md` holds its closed settings table, metrics, logs and lifecycle.

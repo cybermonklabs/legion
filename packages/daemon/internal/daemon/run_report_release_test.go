@@ -707,3 +707,171 @@ func TestRunReportsReachAProjectReleasedWorkerAfterBoot(t *testing.T) {
 		t.Fatalf("report delivery moved the issue or its running step: before %+v, after %+v", before, after)
 	}
 }
+
+func TestRunReportsReachContinuouslyWorkingRecipients(t *testing.T) {
+	cases := releasedReportCases()
+	for i := range cases {
+		cases[i].number = 5200 + i
+		for j := range cases[i].observations {
+			if cases[i].observations[j].head == "" {
+				cases[i].observations[j].head = idleRigHead(fmt.Sprintf("working-%02d-%s", i, cases[i].name))
+			}
+		}
+	}
+	rig := newIdleRigWith(t, idleRigOptions{
+		Clock: supervise.RealClock{}, noWakeJitter: true, podLoadSettle: idleRigFastPodLoadSettle,
+		projectSecretsOnWrite: true, seededLaunchersOnly: true, unpacedKubeRequests: true, outboxSweep: idleRigTick,
+		BeforeBoot: func(r *idleWakeRig) {
+			issue := r.issue("working-reports")
+			if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				for _, tc := range cases {
+					if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
+						Issue: issue.key, Repo: liveRepo, Number: tc.number, Branch: "legion/" + issue.key,
+						HeadSHA: tc.observations[0].head, HeadUpdatedAt: time.Now().Add(-time.Hour).UTC(), State: record.PullRequestOpen,
+					}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}, idleRigSeed{name: "working-reports", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect}, plan: &idleRigPlan{HoldsTurn: true}})
+	rig.launchAll()
+	issue := rig.issue("working-reports")
+	t.Cleanup(func() { rig.agents.releaseTurn(issue.key, string(claim.RoleImplementer)) })
+	listener := notify.New(rig.listener.url, "")
+	stored := func(role claim.Role) supervise.Claim {
+		t.Helper()
+		var result supervise.Claim
+		if err := store.TransactWith(t.Context(), rig.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			result, err = store.ClaimTx(ctx, tx, rig.roleToken(issue, role))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	before := readIssue(t, rig.pool, issue.key)
+	if before == nil || before.Phase != phase.Implementing || len(before.Running) != 1 || before.Running[0].Role != claim.RoleImplementer {
+		t.Fatalf("initial running issue = %+v, want its implementer still at the implementing step", before)
+	}
+	claims := map[claim.Role]supervise.Claim{}
+	recipients := map[claim.Role]idleRigRole{}
+	for _, role := range issue.roles {
+		idleRigEventually(t, "the registered "+string(role)+" and implementer in its original held turn", func() bool {
+			held := stored(role)
+			recipient := rig.agents.role(issue.key, string(role))
+			holder, state, err := listener.RoleHolder(t.Context(), string(rig.roleToken(issue, role)))
+			working := role != claim.RoleImplementer || held.State == supervise.StateWorking && !held.LastTurnStart.IsZero() && rig.agents.heldTurns(issue.key, string(role)) == 1
+			return working && err == nil && state == notify.StateLive && holder != "" &&
+				holder == held.Session && holder == recipient.Session && recipient.Registered > 0
+		})
+		claims[role] = stored(role)
+		recipients[role] = rig.agents.role(issue.key, string(role))
+	}
+	pod := rig.kube.podUIDOf(issue.pod)
+	starts := rig.watchStarts()
+	seq := uint64(2000000)
+	for _, tc := range cases {
+		for j, observation := range tc.observations {
+			if j > 0 && observation.head != tc.observations[j-1].head {
+				publishReleasedReport(t, rig, "notifications.github."+strings.ReplaceAll(liveRepo, "/", ".")+".pr."+strconv.Itoa(tc.number),
+					fmt.Sprintf("working-head-%d-%d", tc.number, j), map[string]any{
+						"kind": "pr", "repo": liveRepo, "number": strconv.Itoa(tc.number), "action": "synchronize",
+						"head_ref": "legion/" + issue.key, "head_repo": liveRepo, "before": tc.observations[j-1].head,
+						"head_sha": observation.head, "sender": "legion-implementer[bot]", "updated_at": time.Now().UTC().Format(time.RFC3339Nano),
+					})
+			}
+			payload := releasedReportPayload(tc.number, observation)
+			eventID := fmt.Sprintf("working-report-%d-%d", tc.number, j)
+			if j == 0 {
+				publishReleasedReport(t, rig, releasedReportSubject(tc.number), eventID, payload)
+			} else {
+				seq++
+				replayReleasedReport(t, rig, seq, releasedReportSubject(tc.number), eventID, payload, intake.ReplayApplied)
+			}
+			for _, role := range issue.roles {
+				var matching []idleRigMessage
+				idleRigEventually(t, "the generated CI notice reaching the original "+string(role)+" inbox", func() bool {
+					matching = nil
+					rig.dueNow(issue.key, record.OutboxKindRoleMessage)
+					for _, message := range rig.agents.messages(issue.key, string(role)) {
+						if strings.HasPrefix(releasedReportInboxText(t, message.Text), releasedReportPrefix(tc.number)) {
+							matching = append(matching, message)
+						}
+					}
+					return len(matching) >= j+1
+				})
+				if len(matching) != j+1 {
+					t.Fatalf("%s received %d reports for %s, want %d: %+v", role, len(matching), tc.name, j+1, matching)
+				}
+				message := matching[j]
+				if message.Session != claims[role].Session || message.At.Before(claims[role].LastTurnStart) ||
+					message.At.Before(recipients[role].RegisteredAt) {
+					t.Fatalf("%s received the report outside its original registered session or turn: %+v", role, message)
+				}
+				assertReleasedReportNotice(t, releasedReportInboxText(t, message.Text), tc.number, observation)
+			}
+			assertReleasedReportStored(t, rig, issue.key, tc.number, observation)
+		}
+		last := tc.observations[len(tc.observations)-1]
+		publishReleasedReport(t, rig, releasedReportSubject(tc.number), fmt.Sprintf("working-duplicate-%d", tc.number), releasedReportPayload(tc.number, last))
+		if len(tc.observations) > 1 {
+			older := tc.observations[0]
+			if older.head != last.head {
+				older.generation = 99
+			}
+			seq++
+			replayReleasedReport(t, rig, seq, releasedReportSubject(tc.number), fmt.Sprintf("working-stale-%d", tc.number),
+				releasedReportPayload(tc.number, older), intake.ReplayApplied)
+		}
+		assertReleasedReportStored(t, rig, issue.key, tc.number, last)
+	}
+	idleRigEventually(t, "all working-recipient reporting notices leaving the outbox", func() bool {
+		rig.dueNow(issue.key, record.OutboxKindRoleMessage)
+		return len(rig.outboxRowsOf(issue.key, record.OutboxKindRoleMessage)) == 0
+	})
+	after := readIssue(t, rig.pool, issue.key)
+	if after == nil || after.Phase != before.Phase || after.Generation != before.Generation || !reflect.DeepEqual(after.Running, before.Running) {
+		t.Fatalf("report delivery moved the issue or its running step: before %+v, after %+v", before, after)
+	}
+	seen, err := starts.seen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rows := range seen {
+		for _, row := range rows {
+			if row.issue == issue.key {
+				t.Fatalf("settlement queued a worker start: %+v", row)
+			}
+		}
+	}
+	for _, role := range issue.roles {
+		held := stored(role)
+		recipient := rig.agents.role(issue.key, string(role))
+		if held.Session != claims[role].Session || recipient.Session != recipients[role].Session ||
+			recipient.Registered != recipients[role].Registered || len(recipient.Prompts) != len(recipients[role].Prompts) ||
+			rig.kube.podUIDOf(issue.pod) != pod {
+			t.Fatalf("%s changed its session, process, pod or prompt count: before %+v, after %+v", role, claims[role], held)
+		}
+		if role == claim.RoleImplementer && (held.State != supervise.StateWorking ||
+			!held.LastTurnStart.Equal(claims[role].LastTurnStart) || !held.LastTurnEnd.Equal(claims[role].LastTurnEnd) ||
+			rig.agents.heldTurns(issue.key, string(role)) != 1) {
+			t.Fatalf("implementer left its original working turn: before %+v, after %+v", claims[role], held)
+		}
+		for _, tc := range cases {
+			count := 0
+			for _, message := range recipient.Messages {
+				if strings.HasPrefix(releasedReportInboxText(t, message.Text), releasedReportPrefix(tc.number)) {
+					count++
+				}
+			}
+			if count != len(tc.observations) {
+				t.Fatalf("%s received %d notices for %s, want %d", role, count, tc.name, len(tc.observations))
+			}
+		}
+	}
+}

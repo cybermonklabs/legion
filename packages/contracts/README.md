@@ -302,7 +302,9 @@ Across workflow runs of one file and trigger event, a whole group of one check n
 Missing, equal, or overlapping starts do not establish replacement; workflow run ids never establish execution order.
 Missing attempt or workflow-source facts leave ambiguous runs unresolved until later observations supply them.
 For other Apps, the newest run per check name and App is current.
-Reporting adds no GitHub read.
+Missing workflow or attempt metadata creates no GitHub read.
+An incomplete stored run census withholds publication until a full-head listing restores it.
+Webhook-owned heads request that listing through the existing held-head backoff, including after a prior settlement or when an unmarked case alias is incomplete.
 
 Current-result and membership changes rearm settlement and change its snapshot and generation.
 Unchanged redelivery, label-only improvements, and superseded-execution news create no new settlement.

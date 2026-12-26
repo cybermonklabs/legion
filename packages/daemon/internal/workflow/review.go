@@ -298,7 +298,8 @@ func headChecks(pr record.PullRequest) string {
 	if classify.Settled(pr) {
 		statuses = keptStatuses(pr, pr.HeadSHA)
 	}
-	return "GitHub reported on head " + pr.HeadSHA + ": " + namedConclusions(shown) + namedStatuses(statuses) + skippedClause(shown)
+	return "GitHub reported on head " + pr.HeadSHA + ": " + namedConclusions(shown) + "; " + runResultUnknown +
+		namedStatuses(statuses) + skippedClause(shown)
 }
 
 func shownAs(run record.AttemptRun, conclusion record.RunConclusion) string {
