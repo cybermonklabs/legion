@@ -348,10 +348,10 @@ test("diagnose a top-level attachment with an opaque sandbox @firefox @webkit", 
     ready: string | null;
   };
 
-  const probe = async (mode: "cold" | "original" | "binary"): Promise<Observation> => {
+  const probe = async (mode: "cold" | "cold-binary" | "original" | "binary"): Promise<Observation> => {
     const result = Promise.withResolvers<Observation>();
     await withAlice(browser, async (page) => {
-      if (mode !== "cold") {
+      if (mode !== "cold" && mode !== "cold-binary") {
         await page.goto(filePage(issue.key, file.slug));
         await expect(page.locator('iframe[title="dashboard.html"]')).toHaveAttribute(
           "sandbox",
@@ -380,7 +380,9 @@ test("diagnose a top-level attachment with an opaque sandbox @firefox @webkit", 
           expect(headers["content-disposition"]).toMatch(/^attachment;/);
           expect(headers["content-type"]).toBe("text/html");
           expect(headers["content-security-policy"]).toBe("sandbox allow-scripts; frame-ancestors 'self'");
-          if (mode === "binary") headers["content-type"] = "application/octet-stream";
+          if (mode === "binary" || mode === "cold-binary") {
+            headers["content-type"] = "application/octet-stream";
+          }
           checked = true;
           await route.fulfill({ response: answer, headers });
         });
@@ -416,14 +418,17 @@ test("diagnose a top-level attachment with an opaque sandbox @firefox @webkit", 
   };
 
   const cold = testInfo.project.name === "webkit" ? await probe("cold") : null;
+  const coldBinary = testInfo.project.name === "webkit" ? await probe("cold-binary") : null;
   const original = await probe("original");
   const binary = await probe("binary");
-  console.log(`synthetic attachment MIME control: ${JSON.stringify({ cold, original, binary })}`);
+  console.log(`synthetic attachment MIME control: ${JSON.stringify({ cold, coldBinary, original, binary })}`);
   if (testInfo.project.name === "webkit") {
     if (cold === null) throw new Error("the WebKit cold-context control did not run");
     expect(cold.downloaded, "the cold-context control must reproduce the WebKit failure").toBe(false);
     expect(cold.ready, "the cold-context control must render the synthetic page").toBe("Dashboard ready");
     expect(cold.origin, "the cold-context page must stay opaque").toBe("null");
+    if (coldBinary === null) throw new Error("the WebKit cold binary control did not run");
+    if (coldBinary.downloaded) expect(coldBinary.bytesMatch).toBe(true);
     expect(original.downloaded, "the unmodified control must reproduce the WebKit failure").toBe(false);
     expect(original.ready, "the unmodified control must render the synthetic page").toBe("Dashboard ready");
     expect(original.origin, "the rendered page must stay opaque").toBe("null");
