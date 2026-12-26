@@ -1,6 +1,8 @@
 """Controls for the inventory builder, over small file fixtures."""
 
 import json
+import subprocess
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -62,7 +64,26 @@ def subtest(name, test, file="p/a_test.go", line=1, path=None):
 
 
 def census_answer(label, names):
+    """One answer in the shape `bazel/casecap/census` writes. `CensusContractTests` holds this
+    shape to the producer's own output, so a fixture written here cannot outlive the contract."""
     return {"Label": label, "Names": list(names)}
+
+
+def run_real_census(root, requests):
+    """The answers the real census binary writes for these requests. The binary comes from
+    LEGION_INVENTORY_CENSUS where a Bazel target supplies it, else `go run` over its source.
+    Where neither can run, the caller is told so and the test fails: a fixture that silently
+    stood in for the producer is the fault this helper exists to prevent."""
+    census = os.environ.get("LEGION_INVENTORY_CENSUS")
+    command = [census] if census else [
+        "go", "run", "./bazel/casecap/census/main.go"]
+    text = "".join(json.dumps(request, sort_keys=True) + "\n" for request in requests)
+    result = subprocess.run(command, input=text, capture_output=True, text=True, cwd=root,
+                            env={**os.environ, "GOWORK": "off", "GO111MODULE": "off"})
+    if result.returncode != 0:
+        raise AssertionError(
+            f"the census producer could not be run ({' '.join(command)}): {result.stderr[-400:]}")
+    return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
 
 
 def skip_row(test, name, environment=(), expression="", file="p/a_test.go", line=3):
@@ -580,6 +601,42 @@ class HarnessTargetTests(unittest.TestCase):
         target = targets_by_label(document)["//p:shell_test"]
         self.assertEqual(target["status"], "unknown")
         self.assertTrue(any("//p:shell_test" in line for line in target["unknown"]))
+
+
+class CensusContractTests(unittest.TestCase):
+    """`build` reads the census by label. The fixtures of this file are written by hand, and a
+    hand-written fixture cannot witness a contract between two components: when the producer's
+    shape moved and these fixtures did not, every suite stayed green and every real run crashed.
+    These cases take the fixture from the producer itself."""
+
+    REPO = Path(__file__).resolve().parents[2]
+    FILES = ["tools/inventory/cases/testdata/census/a_test.go"]
+
+    def request(self, label, files):
+        return {"Label": label, "Files": list(files), "Tags": [], "Arch": "amd64", "Run": "",
+                "Skip": "", "ExactTag": "", "Shard": 0, "Shards": 1, "Race": False}
+
+    def test_the_hand_written_answer_has_the_shape_the_producer_writes(self):
+        real, = run_real_census(self.REPO, [self.request("//p:api_test", self.FILES)])
+        self.assertEqual(sorted(real), sorted(census_answer("//p:api_test", [])))
+        self.assertEqual(real["Label"], "//p:api_test")
+        self.assertIsInstance(real["Names"], list)
+
+    def test_build_reads_the_answer_the_producer_wrote(self):
+        real, = run_real_census(self.REPO, [self.request("//p:api_test", self.FILES)])
+        self.assertIn("TestSkip", real["Names"])
+        plan_doc = {"schema": "legion.inventory.plan.v1", "excluded": [], "unknown": [],
+                    "targets": [{"label": "//p:api_test", "runner": "go", "binary": BINARY,
+                                 "variant": variant(Files=self.FILES), "unknown": []}]}
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.list_of("//p:api_test", ["TestSkip"])
+            scene.report("//p:api_test", go_xml([("TestSkip", "pass")]))
+            document = scene.build(plan_doc, census=[real],
+                                   cases=[cases_answer("//p:api_test", files=self.FILES)])
+        target, = document["targets"]
+        self.assertIn("source", tests_by_name(target)["TestSkip"]["evidence"])
+
 
 
 if __name__ == "__main__":

@@ -20,3 +20,10 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":cases_lib"],
 )
+
+filegroup(
+    name = "census_testdata",
+    testonly = True,
+    srcs = glob(["testdata/census/*.go"]),
+    visibility = ["//tools/inventory:__pkg__"],
+)

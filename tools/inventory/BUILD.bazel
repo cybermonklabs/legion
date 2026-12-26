@@ -46,8 +46,10 @@ exports_files(
             "inventory." + module + "_test",
         ],
         data = _SOURCES + [module + "_test.py"] + _CASECAP +
-               ["//packages/envoy/scripts:reads_inventory"],
-        env = {"PYTHONPATH": "../bazel"},
+               ["//packages/envoy/scripts:reads_inventory", "//bazel/casecap/census"] +
+               ["//tools/inventory/cases:census_testdata"],
+        env = {"PYTHONPATH": "../bazel",
+               "LEGION_INVENTORY_CENSUS": "$(rootpath //bazel/casecap/census)"},
     )
     for module in _TEST_MODULES
 ]
