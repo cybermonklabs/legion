@@ -344,6 +344,10 @@ func (w *CopyWriter) StoreMarker(ctx context.Context, m Marker) (uint64, error) 
 }
 
 func (w *CopyWriter) storeMarker(ctx context.Context, m Marker, owning uint64) (uint64, error) {
+	return w.storeMarkerProgress(ctx, m, owning, RecipientWriter{}, RecipientCursor{})
+}
+
+func (w *CopyWriter) storeMarkerProgress(ctx context.Context, m Marker, owning uint64, writer RecipientWriter, cursor RecipientCursor) (uint64, error) {
 	in := native.FanoutMarker{
 		Kind:                 m.Kind,
 		MailboxSubject:       m.Mailbox,
@@ -382,6 +386,8 @@ func (w *CopyWriter) storeMarker(ctx context.Context, m Marker, owning uint64) (
 		mailbox: m.Mailbox,
 		id:      markerID,
 		owning:  owning,
+		writer: writer,
+		cursor: cursor,
 		header: func(identity string, fenceSeq uint64, nonce string) (native.Headers, error) {
 			in.MailboxStreamID, in.FenceSeq, in.Nonce = identity, fenceSeq, nonce
 			return native.BuildFanoutMarkerHeader(in)
@@ -400,6 +406,8 @@ type mailboxWrite struct {
 	mailbox string
 	id      string
 	owning  uint64
+	writer RecipientWriter
+	cursor RecipientCursor
 	header  func(identity string, fenceSeq uint64, nonce string) (native.Headers, error)
 	data    []byte
 	ours    func(msg bus.SubjectMessage) bool
@@ -481,7 +489,7 @@ func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error)
 		return seq, err
 	}
 	owning := max(mw.owning, w.rebuildOwning)
-	if nonce, err = w.owner.recordNonce(ctx, mw.id, id.New(), owning); err != nil {
+	if nonce, err = w.owner.recordNonce(ctx, mw.id, id.New(), owning, mw.writer, mw.cursor); err != nil {
 		return 0, err
 	}
 	if seq, err = w.storeUnder(ctx, mw, nonce); err == nil {

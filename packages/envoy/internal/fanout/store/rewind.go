@@ -37,5 +37,8 @@ func (o *Owner) Rewind(checkpoint listenerwire.FanoutCheckpoint) error {
 	}
 	o.committedCheckpoint = encoded
 	o.accepted, o.pending, o.unknown = checkpoint.SourceSeq, nil, checkpoint.Unknown
+	clear(o.recipientProgress)
+	clear(o.committedRecipients)
+	o.noncePurgeRead = false
 	return nil
 }

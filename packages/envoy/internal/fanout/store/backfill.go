@@ -45,6 +45,7 @@ func (o *Owner) Backfill(core *protocol.Partition) (*Backfill, error) {
 	return &Backfill{owner: o, core: core, sources: map[uint64]protocol.Source{}}, nil
 }
 
+
 // Resume reads what the core's hold waits for and resumes the core with it, for the backfill's
 // sources and then for their authority, and answers what the registration made: the writes it owes,
 // in order, its withheld sources and its context. A read that answers no message before its bound,
@@ -98,6 +99,10 @@ func (b *Backfill) Resume(ctx context.Context) (protocol.Result, error) {
 // begins with it; the owner's arm stores no later copy meanwhile. A wake the result owes is the
 // arm's to send, and Store passes over it.
 func (b *Backfill) Store(ctx context.Context, w *CopyWriter) ([]uint64, error) {
+	return b.StoreProgress(ctx, w, RecipientWriter{})
+}
+
+func (b *Backfill) StoreProgress(ctx context.Context, w *CopyWriter, writer RecipientWriter) ([]uint64, error) {
 	if b.result == nil {
 		return nil, errors.New("store: the backfill has not been resumed to the writes it owes")
 	}
@@ -108,10 +113,19 @@ func (b *Backfill) Store(ctx context.Context, w *CopyWriter) ([]uint64, error) {
 			continue
 		}
 		src := b.sources[write.Source.Seq]
+		if write.Kind == protocol.WriteMarker && src.Seq == 0 {
+			src.StreamID, src.Seq = write.Source.StreamID, write.Source.Seq
+		}
 		if write.Kind == protocol.WriteCopy && src.Seq == 0 {
 			return seqs, fmt.Errorf("store: the backfill owes a copy of the source at %d, which it did not read", write.Source.Seq)
 		}
-		seq, err := w.storeOwned(ctx, write, src, b.result.Source.Seq)
+		var seq uint64
+		var err error
+		if writer.Kind != "" {
+			seq, err = w.StoreProgress(ctx, write, src, writer)
+		} else {
+			seq, err = w.storeOwned(ctx, write, src, b.result.Source.Seq)
+		}
 		if err != nil {
 			return seqs, err
 		}

@@ -180,15 +180,11 @@ const (
 	FanoutPerContext FanoutCount = "per context"
 	// FanoutPerSession is one for each session with a registered context, live or absent.
 	FanoutPerSession FanoutCount = "per session with a registered context, live or absent"
-	// FanoutPerDecidedCopy is Batch × C on each partition: one nonce key for each copy or marker
-	// of the decided sources above the partition's committed checkpoint, of which it holds at most
-	// Batch (ENVOY_FANOUT_BATCH), each source at most C copies, its largest recipient count times
-	// the context cap; the committed checkpoint purges the keys of the sources it settles.
-	FanoutPerDecidedCopy FanoutCount = "Batch × C: nonce keys of the decided sources above a partition's committed checkpoint"
-	// FanoutPerNonceMarker is M × Batch × C on each partition: one purge marker for each nonce key
-	// a commit settles, each kept its one-second Nats-TTL, M the most checkpoint commits the
-	// partition makes in one second.
-	FanoutPerNonceMarker FanoutCount = "M × Batch × C: purge markers of a partition's settled nonce keys within their one-second TTL"
+	// FanoutPerDecidedCopy includes the owner's and predecessor's Batch keys and a Batch
+	// margin for takeovers interrupted between nonce creation and committing its recipient.
+	FanoutPerDecidedCopy FanoutCount = "3 × Batch: live nonce keys per partition including the takeover margin"
+	// FanoutPerNonceMarker allows two complete purges to coexist during marker expiry.
+	FanoutPerNonceMarker FanoutCount = "6 × Batch: two purges of a partition's live nonce keys"
 	// FanoutPerRecoveryPoint is 1,440 + 72 on each partition: one recovery point for each minute of
 	// its owner's clock, kept 24 hours, the first of each hour kept 96 hours.
 	FanoutPerRecoveryPoint FanoutCount = "1,440 + 72 per partition: recovery points, one each minute kept 24 hours, the first of each hour kept 96 hours"
@@ -315,7 +311,7 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 		{
 			Store: FanoutStateBucket, Form: "nonce.<partition>.<copy id>", Count: FanoutPerDecidedCopy, MaxBytes: listenerwire.FanoutNonceMaxBytes,
 			Counts: map[string]FanoutCount{"nonce key": FanoutPerDecidedCopy, "purge marker": FanoutPerNonceMarker},
-			Source: "listenerwire.FanoutNonce at FanoutNonceMaxBytes, measured by TestTheLargestFanoutNonceEncodesWithinItsStatedBytes; at most one for each copy or marker of the decided sources above a partition's committed checkpoint, at most Batch × C, purged once that checkpoint settles its source; each purge leaves a marker with no value that its Nats-TTL of one second (store's nonceMarkerTTL) removes, at most M × Batch × C (decision 30); C, the largest recipient count of a source times the context cap, and M, the most checkpoint commits a partition makes in one second, are unmeasured: INFRA-8286's next version's recipient histogram, INFRA-8632's next spec version's context cap and the deciding run's report",
+			Source: "listenerwire.FanoutNonce at FanoutNonceMaxBytes, measured by TestTheLargestFanoutNonceEncodesWithinItsStatedBytes; 2 × Batch live keys plus a Batch takeover margin on each partition; committed writer-specific recipient progress settles a key; each purge leaves a value-free marker with a one-second Nats-TTL (store's nonceMarkerTTL); a purge starts at least one second after the previous purge's last stored marker, allowing at most two purges' markers, 6 × Batch including the takeover margin",
 		},
 		{
 			Store: FanoutStateBucket, Form: "owner.router", Count: FanoutOne, MaxBytes: listenerwire.FanoutOwnerMaxBytes,

@@ -95,6 +95,11 @@ type Owner struct {
 	commits    recent
 	liveNonces atomic.Int64
 	markers    recent
+	recipientProgress map[RecipientWriter]RecipientCursor
+	committedRecipients map[RecipientWriter]RecipientCursor
+	nonceRoomShort bool
+	lastNoncePurge time.Time
+	noncePurgeRead bool
 	// mailboxes is ENVOY_MAILBOXES' identity the owner's fence deletes there are sent under: its
 	// contender's opening read's, or the one its copy writer took at a recovery in place, after
 	// both fences were found the owner's (CopyWriter.RecoverInPlace).
@@ -135,6 +140,7 @@ type progress struct {
 	head         *pointHead
 	sealed       bool
 	advanced     bool
+	recipients map[RecipientWriter]RecipientCursor
 }
 
 // Delivery is one delivery of a partition's durable as its owner holds it: Ack acknowledges it,
@@ -152,6 +158,9 @@ type heldSource struct {
 }
 
 func newOwner(cfg Config, h handles, record listenerwire.FanoutOwner, revision uint64, nonces map[string]recordedNonce) *Owner {
+	if cfg.RecipientCursor && cfg.NonceBatch == 0 {
+		cfg.NonceBatch = 256
+	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	o := &Owner{
 		cfg:         cfg,
@@ -165,6 +174,8 @@ func newOwner(cfg Config, h handles, record listenerwire.FanoutOwner, revision u
 		revision:    revision,
 		nonces:      nonces,
 		unconfirmed: map[string]bool{},
+		recipientProgress: map[RecipientWriter]RecipientCursor{},
+		committedRecipients: map[RecipientWriter]RecipientCursor{},
 	}
 	if d := record.Damaged; d != nil {
 		o.damaged.Store(&DamagedError{Stream: string(d.Stream), StreamID: d.StreamID, Seq: d.Seq})
@@ -299,7 +310,11 @@ const maxBatchMessages = 1000
 // release does not know of the one it replaces (unknown), whatever checkpoint's Unknown holds.
 // Its head (Recovery points in the package comment) becomes the partition's recovery point only
 // once that checkpoint commits.
-func (o *Owner) Advance(_ context.Context, checkpoint listenerwire.FanoutCheckpoint, state map[string][]byte) error {
+func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheckpoint, state map[string][]byte) error {
+	return o.advance(ctx, checkpoint, state, nil)
+}
+
+func (o *Owner) advance(_ context.Context, checkpoint listenerwire.FanoutCheckpoint, state map[string][]byte, recipients map[RecipientWriter]RecipientCursor) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if stop := o.stopped.Load(); stop != nil {
@@ -354,6 +369,7 @@ func (o *Owner) Advance(_ context.Context, checkpoint listenerwire.FanoutCheckpo
 	}
 	last.checkpoint, last.sourceSeq, last.sourceStream = encoded, checkpoint.SourceSeq, checkpoint.SourceStreamID
 	last.advanced = true
+	last.recipients = maps.Clone(recipients)
 	last.head = nil
 	if head, ok := headOf(checkpoint); ok && o.cfg.Partition != listenerwire.RouterSlot {
 		last.head = &head
@@ -465,6 +481,11 @@ func (o *Owner) checkpointLocked(ctx context.Context) error {
 			return err
 		}
 		if batch == nil {
+			if o.cfg.RecipientCursor {
+				if err := o.purgeSettledNoncesLocked(ctx); err != nil {
+					return err
+				}
+			}
 			return o.storePointLocked(ctx)
 		}
 		if err := o.commitOwnedLocked(ctx, "commit the checkpoint", entries); err != nil {
@@ -595,6 +616,9 @@ func (o *Owner) land(batch *progress, pointAt time.Time) uint64 {
 	}
 	o.pending = slices.Delete(o.pending, 0, 1)
 	o.accepted, o.acceptedStream = batch.sourceSeq, batch.sourceStream
+	if o.cfg.RecipientCursor && batch.recipients != nil {
+		o.committedRecipients = batch.recipients
+	}
 	if !pointAt.IsZero() {
 		o.notePointLocked(pointAt)
 	}

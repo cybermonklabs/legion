@@ -29,6 +29,9 @@ type Config struct {
 	// Partitions is the replica's configured partition count written into newly created floor
 	// checkpoints; 0 omits the field for callers that do not set it.
 	Partitions uint32
+	// RecipientCursor enables production's recipient checkpoints; NonceBatch bounds live nonce pressure.
+	RecipientCursor bool
+	NonceBatch int
 	// CheckpointEvery, LivenessEvery and FenceRefreshEvery are the owner's intervals (Run), each 0
 	// for the constant of the same name or a duration above 0.
 	CheckpointEvery, LivenessEvery, FenceRefreshEvery time.Duration

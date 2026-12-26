@@ -4,7 +4,9 @@ package scan_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -173,4 +176,92 @@ func TestTheScanMailboxPassesAnExpiredReadBackAfterTakeover(t *testing.T) {
 		t.Fatalf("B's term %d did not succeed A's term %d", b.Term(), a.Term())
 	}
 	fanouttest.RequireExpiredMailboxReadBackExit(t, w.ops, proxy, mailboxOf(t, sid, ctxN(1)), func() uint64 { return w.directMail(t, sid) }, mailboxThrough(b), now.Advance)
+}
+
+func TestACheckpointedMidSourceTakeoverKeepsTheConfirmedRecipientPrefix(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	fanouttest.RequireStoresInMemory(t, w.rig)
+	ctx := testnats.Context(t)
+	first := w.sessionIn(t, "ses_cursor_a", 0)
+	firstMailbox := mailboxOf(t, first, ctxN(1))
+	firstHash := fmt.Sprintf("%x", sha256.Sum256([]byte(firstMailbox)))
+	var second, secondMailbox string
+	for i := range 256 {
+		candidate := w.sessionIn(t, fmt.Sprintf("ses_cursor_z%03d", i), 0)
+		mailbox := mailboxOf(t, candidate, ctxN(1))
+		if hash := fmt.Sprintf("%x", sha256.Sum256([]byte(mailbox))); hash > firstHash {
+			second, secondMailbox = candidate, mailbox
+			break
+		}
+	}
+	if second == "" {
+		t.Fatal("no second recipient follows the first in both mailbox-hash and context-key order")
+	}
+	w.register(t, first, ctxN(1), alpha)
+	lastRegistration := w.register(t, second, ctxN(1), alpha)
+	activate := func(member int, holder string) (*scan.Partition, *natsgo.Conn, *testnats.Proxy) {
+		t.Helper()
+		conn, proxy := w.rig.ConnectFanout(t, member)
+		cfg := w.config(holder)
+		cfg.CheckpointEvery, cfg.FenceRefreshEvery, cfg.Authority.PassEvery = time.Hour, time.Hour, time.Hour
+		cfg.RecipientCursor = true
+		owner, err := scan.Activate(ctx, conn, w.pinnedThrough(t, proxy, cfg), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(owner.Close)
+		return owner, conn, proxy
+	}
+	a, conn, proxy := activate(0, "cursor-a")
+	copyMailboxThrough(t, a, lastRegistration)
+	blocked := proxy.Withhold(secondMailbox, native.HeaderPublicationDigest+": ")
+	defer blocked.Drop()
+	source := w.topic(t, alpha)
+	for a.Seen() < source {
+		attempt, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		err := a.CopyStep(attempt)
+		cancel()
+		if err != nil && (!errors.Is(err, context.DeadlineExceeded) || a.Seen() < source) {
+			t.Fatalf("copy through the interrupted source at %d: %v", source, err)
+		}
+	}
+	select {
+	case <-blocked.Held():
+	default:
+		t.Fatal("the source did not reach its second recipient")
+	}
+	w.requireCopies(t, "before the mid-source checkpoint", first, ctxN(1), source)
+	w.requireCopies(t, "while the second recipient is blocked", second, ctxN(1))
+	before := w.messagesOn(t, native.MailboxStream, firstMailbox)
+	if err := a.CommitStep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := w.fullCheckpoint(t, 0)
+	if checkpoint.SourceSeq >= source {
+		t.Fatalf("the checkpoint passed the unfinished source: %+v", checkpoint)
+	}
+	if checkpoint.CursorStreamID != w.notifications || checkpoint.CursorSeq == nil || *checkpoint.CursorSeq != source ||
+		checkpoint.CursorPhase != listenerwire.FanoutCursorPhaseCopy || checkpoint.CursorMailboxHash != firstHash {
+		t.Errorf("the mid-source checkpoint lost the confirmed recipient: source %s:%d, phase copy, hash %s; got %+v",
+			w.notifications, source, firstHash, checkpoint)
+	}
+	blocked.Drop()
+	if err := a.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	b, _, _ := activate(1, "cursor-b")
+	if b.Term() <= a.Term() {
+		t.Fatalf("the successor's term %d did not pass %d", b.Term(), a.Term())
+	}
+	copyMailboxThrough(t, b, source)
+	w.requireCopies(t, "after takeover", first, ctxN(1), source)
+	w.requireCopies(t, "after takeover", second, ctxN(1), source)
+	after := w.messagesOn(t, native.MailboxStream, firstMailbox)
+	if len(after) != len(before) {
+		t.Errorf("the successor revisited the committed recipient: its mailbox grew from %d messages to %d", len(before), len(after))
+	}
+	if checkpoint := w.fullCheckpoint(t, 0); checkpoint.SourceSeq < source {
+		t.Fatalf("the successor did not settle the source at %d: %+v", source, checkpoint)
+	}
 }

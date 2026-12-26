@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -65,6 +66,9 @@ func noncePrefix(partition uint32) string {
 type recordedNonce struct {
 	nonce  string
 	owning uint64
+	writer RecipientWriter
+	cursor RecipientCursor
+	value listenerwire.FanoutNonce
 }
 
 // heldNonce is the nonce msg, the newest message on a nonce key's subject, holds, and whether it
@@ -77,7 +81,11 @@ func heldNonce(msg bus.SubjectMessage) (recordedNonce, bool, error) {
 	if err != nil {
 		return recordedNonce{}, false, fmt.Errorf("nonce key %s at %d: %w", msg.Subject, msg.Sequence, err)
 	}
-	return recordedNonce{nonce: value.Nonce, owning: value.SettleSeq}, true, nil
+	record := recordedNonce{nonce: value.Nonce, owning: value.SettleSeq, value: value}
+	if value.SourceSeq != nil {
+		record.cursor = RecipientCursor{Source: protocol.Position{StreamID: value.SourceStreamID, Seq: *value.SourceSeq}, Phase: value.Phase, MailboxHash: value.MailboxHash}
+	}
+	return record, true, nil
 }
 
 // settleFloorLocked is one above the checkpoint in force, the pending one or else the accepted one:
@@ -120,7 +128,7 @@ func (o *Owner) confirmNonce(id string) {
 // refused batch reads the owner key and stops the owner where another revision holds it. Each
 // attempt reads again, maxAttempts times in all. A stopped owner records nothing and answers its
 // stop.
-func (o *Owner) recordNonce(ctx context.Context, id, nonce string, owning uint64) (string, error) {
+func (o *Owner) recordNonce(ctx context.Context, id, nonce string, owning uint64, writer RecipientWriter, cursor RecipientCursor) (string, error) {
 	o.fences.RLock()
 	defer o.fences.RUnlock()
 	o.mu.Lock()
@@ -132,6 +140,15 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, owning uint64
 		o.mu.Unlock()
 		return n.nonce, nil
 	}
+	if o.cfg.RecipientCursor && len(o.nonces) >= o.cfg.NonceBatch {
+		for _, recorded := range o.nonces {
+			if o.recipientSettledLocked(recorded, false) {
+				o.nonceRoomShort = true
+				o.mu.Unlock()
+				return "", fmt.Errorf("store: nonce capacity waits for committed recipient progress: %w", ErrUndecided)
+			}
+		}
+	}
 	for other := range o.unconfirmed {
 		if other != id {
 			o.mu.Unlock()
@@ -139,7 +156,7 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, owning uint64
 		}
 	}
 	o.unconfirmed[id] = true
-	record := recordedNonce{nonce: nonce, owning: owning}
+	record := recordedNonce{nonce: nonce, owning: owning, writer: writer, cursor: cursor}
 	if owning == 0 {
 		record.owning = o.settleFloorLocked()
 	}
@@ -153,7 +170,13 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, owning uint64
 
 func (o *Owner) createNonce(ctx context.Context, id string, record recordedNonce) (string, error) {
 	key := NonceKey(o.cfg.Partition, id)
-	value, err := listenerwire.EncodeFanout(listenerwire.FanoutNonce{Nonce: record.nonce, SettleSeq: record.owning})
+	record.value.Nonce, record.value.SettleSeq = record.nonce, record.owning
+	if o.cfg.RecipientCursor && record.cursor.Source.StreamID != "" {
+		seq := record.cursor.Source.Seq
+		record.value.SourceStreamID, record.value.SourceSeq = record.cursor.Source.StreamID, &seq
+		record.value.Phase, record.value.MailboxHash = record.cursor.Phase, record.cursor.MailboxHash
+	}
+	value, err := listenerwire.EncodeFanout(record.value)
 	if err != nil {
 		return "", err
 	}
@@ -233,12 +256,20 @@ func (o *Owner) purgeSettledNoncesLocked(ctx context.Context) error {
 	accepted := o.accepted
 	var settled []string
 	for id, n := range o.nonces {
-		if n.owning <= accepted {
+		if !o.cfg.RecipientCursor && n.owning <= accepted || o.cfg.RecipientCursor && o.recipientSettledLocked(n, true) {
 			settled = append(settled, id)
 		}
 	}
 	o.mu.Unlock()
 	slices.Sort(settled)
+	if len(settled) == 0 {
+		return nil
+	}
+	if o.cfg.RecipientCursor {
+		if err := o.waitNoncePurge(ctx); err != nil {
+			return fmt.Errorf("%w: defer nonce purge until its spacing is proved: %w", ErrWriteUnavailable, err)
+		}
+	}
 	for chunk := range slices.Chunk(settled, maxBatchMessages) {
 		entries := make([]batchEntry, len(chunk))
 		for i, id := range chunk {
@@ -254,6 +285,12 @@ func (o *Owner) purgeSettledNoncesLocked(ctx context.Context) error {
 		}
 		o.markers.add(o.clock.Now(), nonceMarkerTTL, len(chunk))
 		o.mu.Unlock()
+		if o.cfg.RecipientCursor {
+			o.noteNoncePurge(ctx, NonceKey(o.cfg.Partition, chunk[len(chunk)-1]))
+		}
 	}
+	o.mu.Lock()
+	o.nonceRoomShort = false
+	o.mu.Unlock()
 	return nil
 }

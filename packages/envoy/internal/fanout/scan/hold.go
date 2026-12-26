@@ -361,6 +361,14 @@ func (p *Partition) fillEnd(o *owed, d *sessionDrain) {
 		}
 		markers = append(markers, m)
 	}
+	if p.cfg.RecipientCursor {
+		slices.SortFunc(markers, func(a, b store.Marker) int {
+			return cmp.Compare(store.MailboxHash(a.Mailbox), store.MailboxHash(b.Mailbox))
+		})
+		slices.SortFunc(mailboxes, func(a, b string) int {
+			return cmp.Compare(store.MailboxHash(a), store.MailboxHash(b))
+		})
+	}
 	for _, id := range e.end.RecoveryIDs {
 		for _, mailbox := range mailboxes {
 			markers = append(markers, store.Marker{Kind: native.MarkerRebuildComplete, Mailbox: mailbox, RecoveryID: id})
@@ -957,6 +965,9 @@ func (p *Partition) retentionGap(d *sessionDrain, first uint64) error {
 		})
 	}
 	d.queue = append(d.queue, gap)
+	if p.cfg.RecipientCursor {
+		store.OrderRecipients(gap.writes)
+	}
 	return nil
 }
 
@@ -1032,6 +1043,9 @@ func (p *Partition) drainDecide(ctx context.Context, sid string, h *sessionHold,
 		return nil
 	}
 	d.queue = append(d.queue, drainOwed(src, result, nil, d.start))
+	if p.cfg.RecipientCursor {
+		store.OrderRecipients(d.queue[len(d.queue)-1].writes)
+	}
 	return nil
 }
 
@@ -1041,6 +1055,9 @@ func (p *Partition) drainResolve(ctx context.Context, d *sessionDrain) (bool, er
 		return false, err
 	}
 	d.queue = append(d.queue, drainOwed(d.held.src, result, d.held.backfill, d.start))
+	if p.cfg.RecipientCursor {
+		store.OrderRecipients(d.queue[len(d.queue)-1].writes)
+	}
 	d.held = nil
 	return true, nil
 }

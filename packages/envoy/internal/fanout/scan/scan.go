@@ -276,6 +276,8 @@ type Config struct {
 	// first of them is settled; a pull asks for no more deliveries than the room left. 0 for
 	// DefaultBatch.
 	Batch int
+	// RecipientCursor enables production's recipient checkpoints and nonce capacity bound.
+	RecipientCursor bool
 	// Clock is the clock the owners' intervals run on; nil is clock.Real.
 	Clock clock.Clock
 	// Logger takes what the arm reports and does not stop for; nil is slog.Default.

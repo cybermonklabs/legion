@@ -168,14 +168,14 @@ type Recovery struct {
 	// none, which the rebuild also owes each context of the partition whose head key holds a head
 	// and that its core does not hold as registered at its start (StartRebuild); also where the
 	// stored rebuild has settled sources past its start and owes no gap marker before them.
-	replaced  *Marker
-	above     uint64
-	open      *listenerwire.FanoutOpenRebuild
+	replaced *Marker
+	above    uint64
+	open     *listenerwire.FanoutOpenRebuild
 	waitSince time.Time
 	// reached is the source position of the checkpoint the recovery read, or the source a live
 	// owner had reached (RecoverInPlace): no write of the rebuild settles at or below it (owning).
 	reached uint64
-	below   bool
+	below     bool
 }
 
 // owning is the source that owns every write of the rebuild that no later source owns: the first
@@ -737,7 +737,7 @@ type Rebuilding struct {
 // the boundary is read beside the steps (Step), so nothing of it is read here.
 func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm RebuildArm) (*Rebuilding, error) {
 	r := &Rebuilding{w: w, rec: rec, arm: arm, next: rec.After.Seq + 1, boundary: make(chan uint64, 1)}
-	registered, err := registeredMailboxes(arm)
+	registered, err := registeredMailboxes(arm, w.owner.cfg.RecipientCursor)
 	if err != nil {
 		return nil, err
 	}
@@ -787,57 +787,12 @@ func (w *CopyWriter) headMailboxes(ctx context.Context, arm RebuildArm, register
 			mailboxes = append(mailboxes, mailbox)
 		}
 	}
-	slices.Sort(mailboxes)
+	if w.owner.cfg.RecipientCursor {
+		sortMailboxes(mailboxes, true)
+	} else {
+		slices.Sort(mailboxes)
+	}
 	return mailboxes, nil
-}
-
-// AwaitBoundary fixes the native rebuild boundary before later sources can arrive, without
-// processing a source. It runs on the rebuild's owning goroutine, never beside Step. Cancelling
-// the caller leaves the owner-lifetime landing proof and its result available to a later call.
-func (r *Rebuilding) AwaitBoundary(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := r.w.owner.Err(); err != nil {
-		return err
-	}
-	if r.rec.bounded() {
-		return nil
-	}
-	var through uint64
-	select {
-	case through = <-r.boundary:
-	default:
-		r.startBoundary()
-		select {
-		case through = <-r.boundary:
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-r.ctx.Done():
-			return context.Cause(r.ctx)
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		r.boundary <- through
-		return err
-	}
-	if err := r.w.owner.Err(); err != nil {
-		r.boundary <- through
-		return err
-	}
-	r.takeBoundary(through)
-	return nil
-}
-
-func (r *Rebuilding) startBoundary() {
-	if r.reading.CompareAndSwap(false, true) {
-		go r.awaitBoundary(r.ctx)
-	}
-}
-
-func (r *Rebuilding) takeBoundary(through uint64) {
-	r.rec.bound(through)
-	r.w.setHeld(r.rec.held, r.rec.owning())
 }
 
 // Step hands the arm the next message of ENVOY_NOTIFICATIONS after the last it handed, read at the
@@ -881,9 +836,12 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 	if !r.rec.bounded() {
 		select {
 		case through := <-r.boundary:
-			r.takeBoundary(through)
+			r.rec.bound(through)
+			r.w.setHeld(r.rec.held, r.rec.owning())
 		default:
-			r.startBoundary()
+			if r.reading.CompareAndSwap(false, true) {
+				go r.awaitBoundary(r.ctx)
+			}
 		}
 	}
 	if !r.rec.bounded() || r.next <= r.rec.Through {
@@ -914,14 +872,14 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 			return false, fmt.Errorf("store: store the restore boundary %d before rebuild_complete: %w", r.rec.Through, err)
 		}
 	}
-	for _, mailbox := range r.w.owedReplaced() {
+	for _, mailbox := range sortCopy(r.w.owedReplaced(), r.w.owner.cfg.RecipientCursor) {
 		if err := r.w.storeReplaced(ctx, mailbox); err != nil {
 			return false, err
 		}
 	}
 	if ids := r.rec.recoveryIDs(); len(ids) > 0 {
 		end := EndPhase{Boundary: protocol.Position{StreamID: r.rec.Chain.Identity, Seq: r.rec.Through}, RecoveryIDs: ids}
-		markers, mailboxes, unmarked, err := endPhaseMarkers(r.arm, end)
+		markers, mailboxes, unmarked, err := endPhaseMarkers(r.arm, end, r.w.owner.cfg.RecipientCursor)
 		if err != nil {
 			return false, err
 		}
@@ -946,7 +904,7 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func endPhaseMarkers(arm RebuildArm, end EndPhase) ([]Marker, []string, []protocol.ContextKey, error) {
+func endPhaseMarkers(arm RebuildArm, end EndPhase, byHash bool) ([]Marker, []string, []protocol.ContextKey, error) {
 	state := arm.State()
 	keys := slices.SortedFunc(maps.Keys(state.Contexts), func(a, b protocol.ContextKey) int {
 		return cmp.Or(cmp.Compare(a.Session, b.Session), cmp.Compare(a.Context, b.Context))
@@ -978,6 +936,8 @@ func endPhaseMarkers(arm RebuildArm, end EndPhase) ([]Marker, []string, []protoc
 			markers = append(markers, m)
 		}
 	}
+	sortMarkers(markers, byHash)
+	sortMailboxes(mailboxes, byHash)
 	return markers, mailboxes, unmarked, nil
 }
 
@@ -987,12 +947,12 @@ func endPhaseMarkers(arm RebuildArm, end EndPhase) ([]Marker, []string, []protoc
 // end, the rebuild's end with its context (Rebuilding.ctx), end it with the wait reported as 0,
 // and Step starts it again while the boundary is unread.
 func (r *Rebuilding) awaitBoundary(ctx context.Context) {
+	defer r.reading.Store(false)
 	o := r.w.owner
 	var landing *HeadLanding
 	for {
 		if o.Err() != nil || ctx.Err() != nil {
 			r.arm.BoundaryWait(0)
-			r.reading.Store(false)
 			return
 		}
 		r.arm.BoundaryWait(o.clock.Now().Sub(r.rec.waitSince))
@@ -1008,7 +968,6 @@ func (r *Rebuilding) awaitBoundary(ctx context.Context) {
 		}
 		if err := o.clock.Sleep(ctx, headLandingPoll); err != nil {
 			r.arm.BoundaryWait(0)
-			r.reading.Store(false)
 			return
 		}
 	}
@@ -1095,7 +1054,7 @@ func (w *CopyWriter) storeInRegistered(ctx context.Context, arm RebuildArm, mark
 	if len(markers) == 0 {
 		return nil
 	}
-	mailboxes, err := registeredMailboxes(arm)
+	mailboxes, err := registeredMailboxes(arm, w.owner.cfg.RecipientCursor)
 	if err != nil {
 		return err
 	}
@@ -1107,7 +1066,7 @@ func (w *CopyWriter) storeInRegistered(ctx context.Context, arm RebuildArm, mark
 	return nil
 }
 
-func registeredMailboxes(arm RebuildArm) ([]string, error) {
+func registeredMailboxes(arm RebuildArm, byHash bool) ([]string, error) {
 	state := arm.State()
 	var mailboxes []string
 	for _, key := range slices.SortedFunc(maps.Keys(state.Contexts), func(a, b protocol.ContextKey) int {
@@ -1122,6 +1081,7 @@ func registeredMailboxes(arm RebuildArm) ([]string, error) {
 		}
 		mailboxes = append(mailboxes, mailbox)
 	}
+	sortMailboxes(mailboxes, byHash)
 	return mailboxes, nil
 }
 
@@ -1133,6 +1093,30 @@ func (w *CopyWriter) storeIn(ctx context.Context, mailboxes []string, m Marker) 
 		}
 	}
 	return nil
+}
+
+func sortMailboxes(mailboxes []string, byHash bool) {
+	if !byHash {
+		return
+	}
+	slices.SortFunc(mailboxes, func(a, b string) int {
+		return cmp.Compare(MailboxHash(a), MailboxHash(b))
+	})
+}
+
+func sortCopy(mailboxes []string, byHash bool) []string {
+	out := slices.Clone(mailboxes)
+	sortMailboxes(out, byHash)
+	return out
+}
+
+func sortMarkers(markers []Marker, byHash bool) {
+	if !byHash {
+		return
+	}
+	slices.SortFunc(markers, func(a, b Marker) int {
+		return cmp.Compare(MailboxHash(a.Mailbox), MailboxHash(b.Mailbox))
+	})
 }
 
 // heldCopy is one of the partition's copies a session mailbox holds: the source position it

@@ -98,6 +98,7 @@ type Partition struct {
 	// the last source every write of which, and of each source before it, is stored.
 	queue   []*owed
 	settled uint64
+	retentionFirst uint64
 	// window are the sequences of the sources the owner took past its committed checkpoint, in
 	// stream order: each it decided, settled or not, or holds for a read, until a checkpoint it
 	// commits passes it. lowSettledAt is when Run or Turn found the first of them settled, zero
@@ -121,6 +122,7 @@ type Partition struct {
 	// checkpoint it committed, and accepted that checkpoint's source sequence; saved is the state
 	// keys of envoy_fanout as the owner last read or committed them.
 	committed  bool
+	resumeCursor *listenerwire.FanoutCheckpoint
 	checkpoint listenerwire.FanoutCheckpoint
 	accepted   uint64
 	saved      saved
@@ -321,6 +323,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 		Clock:                 cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims,
 		Pinned: cfg.Pinned, Unreadable: cfg.Unreadable, AfterOwnerKey: cfg.AfterOwnerKey,
 		Serving: cfg.Serving,
+		RecipientCursor: cfg.RecipientCursor, NonceBatch: cmp.Or(cfg.Batch, DefaultBatch),
 	})
 	if err != nil {
 		p.Close()
@@ -504,6 +507,17 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 	}
 	p.saved = kept
 	state.Applied = rec.After
+	p.resumeRecipients(rec.Checkpoint)
+	if p.cfg.RecipientCursor && rec.Checkpoint != nil {
+		mailboxes, err := p.cw.MailboxStreamID(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if mailboxes == rec.Checkpoint.MailboxStreamID {
+			p.resumeCursor = rec.Checkpoint
+		}
+	}
+	p.resumeLiveRetention(rec.Checkpoint)
 	if p.core, err = protocol.New(protocol.Config{
 		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
 		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits,
@@ -773,15 +787,6 @@ func (p *Partition) RebuildStep(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// AwaitRebuildBoundary fixes the native boundary before later sources arrive without consuming
-// rebuild progress. The caller owns the partition's steps and must not run it beside Run or Turn.
-func (p *Partition) AwaitRebuildBoundary(ctx context.Context) error {
-	if p.rebuild == nil {
-		return errors.New("scan: the owner runs no rebuild")
-	}
-	return p.rebuild.AwaitBoundary(ctx)
-}
-
 // RecoverAfterHold reads the chains of recovery records again where a writer hold may have come
 // since the copy writer last read them (store.CopyWriter.Restored). Where they hold a restore since,
 // the owner reads the epoch of the bucket's source again (readHeads) and recovers in place under
@@ -923,6 +928,11 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	p.identity = rec.Chain.Identity
 	p.seen, p.settled = rec.After.Seq, rec.After.Seq
 	p.rec, p.rebuilding, p.kept = rec, true, kept
+	if p.cfg.RecipientCursor {
+		p.cw.ResetProgress()
+		p.resumeCursor = nil
+		p.resumeRecipients(rec.Checkpoint)
+	}
 	if err := p.seedCoverage(ctx, nil); err != nil {
 		return err
 	}
@@ -1143,6 +1153,11 @@ func (p *Partition) Process(ctx context.Context, src protocol.Source) error {
 		if err := p.drain(ctx); err != nil {
 			return err
 		}
+		if p.owner.NonceCommitDue() && p.started {
+			if err := p.CommitStep(ctx); err != nil {
+				return err
+			}
+		}
 		if p.held == nil && len(p.queue) == 0 {
 			return nil
 		}
@@ -1289,11 +1304,22 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 			return nil
 		}
 	}
+	cursorCheckpoint := listenerwire.FanoutCheckpoint{}
+	p.cursorFields(&cursorCheckpoint)
 	if p.committed && through == p.accepted && len(changed) == 0 && weighed == p.weighed &&
 		identity == p.checkpoint.SourceStreamID && p.restore.RecoveryID == p.checkpoint.RecoveryID &&
 		reflect.DeepEqual(open, p.checkpoint.OpenRebuild) &&
+		reflect.DeepEqual(cursorCheckpoint.CursorSeq, p.checkpoint.CursorSeq) &&
+		cursorCheckpoint.CursorStreamID == p.checkpoint.CursorStreamID && cursorCheckpoint.CursorPhase == p.checkpoint.CursorPhase &&
+		cursorCheckpoint.CursorMailboxHash == p.checkpoint.CursorMailboxHash &&
+		reflect.DeepEqual(cursorCheckpoint.BackfillThrough, p.checkpoint.BackfillThrough) &&
+		reflect.DeepEqual(cursorCheckpoint.RetentionFirstSeq, p.checkpoint.RetentionFirstSeq) &&
+		!p.owner.NonceCommitDue() &&
 		held.StreamID == p.checkpoint.LowestHeldStreamID && reflect.DeepEqual(heldSeq, p.checkpoint.LowestHeldSeq) {
 		p.storedOpen = p.checkpoint.OpenRebuild
+		if p.cfg.RecipientCursor {
+			return p.owner.Checkpoint(ctx)
+		}
 		return nil
 	}
 	if mailboxes == "" {
@@ -1303,6 +1329,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	}
 	partitions := uint64(p.cfg.Partitions)
 	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: identity, SourceSeq: through, MailboxStreamID: mailboxes, Partitions: &partitions}
+	p.cursorFields(&checkpoint)
 	if p.restore.RecoveryID != "" {
 		restored := p.restore.RestoredThrough
 		checkpoint.RecoveryID, checkpoint.RestoredThrough = p.restore.RecoveryID, &restored
@@ -1416,7 +1443,7 @@ func (p *Partition) commit(ctx context.Context, checkpoint listenerwire.FanoutCh
 	for _, key := range keys {
 		batch[key] = changed[key]
 	}
-	if err := p.owner.Advance(ctx, checkpoint, batch); err != nil {
+	if err := p.owner.AdvanceRecipients(ctx, checkpoint, batch, p.commitRecipients(checkpoint)); err != nil {
 		return err
 	}
 	if err := p.owner.Checkpoint(ctx); err != nil {
@@ -1836,7 +1863,7 @@ func (p *Partition) noteLag(now time.Time) {
 // commitDue reports whether the owner commits a checkpoint at once: its window is full and the
 // first source in it is settled, so a commit passes that source and makes room.
 func (p *Partition) commitDue() bool {
-	return p.uncommitted() >= p.batch() && p.window[0] <= p.settled
+	return p.owner.NonceCommitDue() || p.uncommitted() >= p.batch() && p.window[0] <= p.settled
 }
 
 // receive takes the partition's next sources. Where sources wait behind a gap whose read decided
@@ -2149,6 +2176,9 @@ func (p *Partition) owedOf(src protocol.Source, result protocol.Result, before *
 	if o.backfill != nil {
 		o.writer, o.writerStart = listenerwire.FanoutWriterKindBackfill, src.Position()
 	}
+	if p.cfg.RecipientCursor {
+		store.OrderRecipients(o.writes)
+	}
 	return o
 }
 
@@ -2249,6 +2279,11 @@ func (p *Partition) readFor(ctx context.Context, core *protocol.Partition, h *he
 				return protocol.Result{}, false, err
 			}
 			h.backfill = bf
+			if c := p.resumeCursor; p.cfg.RecipientCursor && c != nil && pending.Source == checkpointCursor(*c).Source && c.BackfillThrough != nil {
+				p.cw.ResumeProgress(c.MailboxStreamID, store.RecipientWriter{Kind: store.RecipientBackfill, Backfill: pending.Source}, store.RecipientCursor{
+					Source: protocol.Position{StreamID: pending.Source.StreamID, Seq: *c.BackfillThrough}, Phase: c.CursorPhase, MailboxHash: c.CursorMailboxHash,
+				})
+			}
 		}
 		var err error
 		if result, err = h.backfill.Resume(ctx); err != nil {
@@ -2288,6 +2323,9 @@ func (p *Partition) drain(ctx context.Context) error {
 	}
 	for len(p.queue) > 0 && p.queue[0].settled() && p.settles(p.queue[0].src.Seq) {
 		p.settled = p.queue[0].src.Seq
+		if writer := p.recipientWriter(p.queue[0]); p.cfg.RecipientCursor && writer.Kind != "" {
+			p.cw.CompleteSource(writer, p.queue[0].src.Position())
+		}
 		p.queue[0] = nil
 		p.queue = p.queue[1:]
 	}
@@ -2305,19 +2343,33 @@ func (p *Partition) store(ctx context.Context, o *owed) error {
 		switch {
 		case o.backfill != nil:
 			var seqs []uint64
-			seqs, err = o.backfill.Store(ctx, p.cw)
+			if writer := p.recipientWriter(o); p.cfg.RecipientCursor && writer.Kind != "" {
+				seqs, err = o.backfill.StoreProgress(ctx, p.cw, writer)
+			} else {
+				seqs, err = o.backfill.Store(ctx, p.cw)
+			}
 			for i, seq := range seqs {
-				p.noteWriter(o, o.writes[o.stored+i], seq)
+				if seq != 0 {
+					p.noteWriter(o, o.writes[o.stored+i], seq)
+				}
 			}
 			o.stored += len(seqs)
 		case o.stored >= len(o.writes):
-			if _, err = p.cw.StoreMarker(ctx, o.markers[o.stored-len(o.writes)]); err == nil {
+			marker := o.markers[o.stored-len(o.writes)]
+			if writer := p.recipientWriter(o); p.cfg.RecipientCursor && writer.Kind != "" {
+				_, err = p.cw.StoreMarkerProgress(ctx, marker, o.src.Position(), writer)
+			} else {
+				_, err = p.cw.StoreMarker(ctx, marker)
+			}
+			if err == nil {
 				o.stored++
 			}
 		default:
 			var seq uint64
-			if seq, err = p.cw.Store(ctx, o.writes[o.stored], o.src); err == nil {
-				p.noteWriter(o, o.writes[o.stored], seq)
+			if seq, err = p.storeRecipient(ctx, o, o.writes[o.stored]); err == nil {
+				if seq != 0 {
+					p.noteWriter(o, o.writes[o.stored], seq)
+				}
 				o.stored++
 			}
 		}

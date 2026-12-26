@@ -1,0 +1,9 @@
+Control recipient-order-context-key: retain protocol ContextKey order instead of mailbox-hash order.
+It must fail:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 60s -run '^TestASourcesCopiesFollowMailboxHashOrder$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/store/cursor.go
++++ b/packages/envoy/internal/fanout/store/cursor.go
+@@ -61,1 +61,2 @@
+ func OrderRecipients(writes []protocol.Write) {
++	return
