@@ -209,7 +209,8 @@ The three share one module, which pins their dependency versions, and one image;
   The shared listener-id rule refuses a reserved durable on the broker, hub and listener-start paths, even without an inventory.
 
 - A subject family that only named writers publish is denied where a grant leaves Envoy, by the auth service's answer and the hub's render, and never in a builder.
-  `natsgrant.ProtectedFamilies` and `natsgrant.Builders` state each family, its writers and every grant as issued, so a deployment's check reads the same rows that make the denies.
+  `natsgrant.ProtectedFamilies` states each family and its writers, and `natsgrant.Builders` each grant with these denies, so a deployment's check reads the same rows that make the denies.
+  An entry of `natsgrant.Builders` lacks the protected-consumer denies, which come from a deployment's own lists.
   An auth service reports the families its own binary denies in its log alone, because `GET /healthz` also answers callers on the internet.
 
 - The listener derives key-based storage ids and delivery-record keys through `bus.MsgIDKey`.

@@ -11,9 +11,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -55,30 +56,24 @@ func TestDeniedFamiliesRecord(t *testing.T) {
 					return families, builders
 				}
 			}
-			start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-			fake := clocktest.New(start)
-			var log bytes.Buffer
-			ctx, stop := context.WithCancel(t.Context())
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				recordDeniedFamilies(ctx, fake, slog.New(logging.NewCloudHandler(&log)))
-			}()
-			for minute := 1; minute <= 2; minute++ {
-				fake.AwaitArmedAt(t, "the next record", start.Add(time.Duration(minute)*time.Minute))
-				records := recordsWith(log.String(), "auth service denied families", nil)
-				if len(records) != minute {
-					t.Fatalf("%d records at minute %d, want one at the start and one each minute", len(records), minute-1)
+			synctest.Test(t, func(t *testing.T) {
+				var log bytes.Buffer
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				go recordDeniedFamilies(ctx, clock.Real(), slog.New(logging.NewCloudHandler(&log)))
+				for minute := range 3 {
+					synctest.Wait()
+					if records := recordsWith(log.String(), "auth service denied families", nil); len(records) != minute+1 {
+						t.Fatalf("%d records at minute %d, want one at the start and one each minute", len(records), minute)
+					}
+					if got := natsgrant.ParseDeniedFamilies(log.Bytes()); !slices.Equal(got, c.want) {
+						t.Fatalf("the record at minute %d names %q, want %q", minute, got, c.want)
+					}
+					log.Reset()
+					log.WriteString(strings.Repeat(`{"message":"auth service denied families","denied_families":["old"]}`+"\n", minute+1))
+					testwait.Idle(t, time.Minute, "the recorder's own timer writes the next record at the end of this span")
 				}
-				if got := natsgrant.ParseDeniedFamilies(log.Bytes()); !slices.Equal(got, c.want) {
-					t.Fatalf("the record at minute %d names %q, want %q", minute-1, got, c.want)
-				}
-				log.Reset()
-				log.WriteString(strings.Repeat(`{"message":"auth service denied families","denied_families":["old"]}`+"\n", minute))
-				fake.Advance(time.Minute)
-			}
-			stop()
-			<-done
+			})
 		})
 	}
 

@@ -70,8 +70,8 @@ func protectedFamilies() []protectedFamily {
 		family(envoyLane + "mark.*.*"),
 		family(native.OwnerWakePrefix+">", writerFanout, writerRoleService),
 		family(topology.ControlPrefix+">", writerCatchupStore, writerFanout),
-		family(bus.KeptTopicPrefix+"session.>", writerRoleService),
-		family(bus.KeptTopicPrefix+"daemon.>", writerRoleService),
+		family(bus.KeptSessionPrefix+">", writerRoleService),
+		family(bus.KeptDaemonPrefix+">", writerRoleService),
 		listenerWritten(bus.KeptTopicPrefix+"fence.>", []string{writerRoleService}, nil),
 		listenerWritten(envoyLane+"notice.>", []string{writerCatchupStore}, nil),
 		listenerWritten(contracts.LegionWakeSubject("*"), nil, []string{writerFanout}),
@@ -116,9 +116,11 @@ func FamilyDeny(p Permissions, grant FamilyGrant) Permissions {
 	return p
 }
 
-// Builder is one entry of Grants as the auth service issues it or a hub renders it, by its builder's
-// name without arguments. Each phase of Operator is an entry of its own, and so is each grant that a
-// builder makes of another builder's grant, such as HeldAPI(Measure).
+// Builder is one entry of Grants with the family denies that FamilyDeny adds where the grant leaves
+// Envoy, by its builder's name without arguments. It lacks the protected-consumer denies
+// (ProtectedConsumers.Deny), which come from a deployment's own lists. Each phase of Operator is an
+// entry of its own, and so is each grant that a builder makes of another builder's grant, such as
+// HeldAPI(Measure).
 type Builder struct {
 	Name  string
 	Grant Permissions

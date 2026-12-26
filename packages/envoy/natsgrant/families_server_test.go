@@ -73,10 +73,10 @@ func TestEarlyFamilyServer(t *testing.T) {
 	add("Host", natsgrant.FamilyDeny(natsgrant.Host(machine), natsgrant.FamilyGrantHost))
 	six := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "Host"}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
-	issued := make(map[string]natsgrant.Permissions)
+	exported := make(map[string]natsgrant.Permissions)
 	for _, builder := range natsgrant.Builders() {
-		issued[builder.Name] = builder.Grant
-		add("issued "+builder.Name, builder.Grant)
+		exported[builder.Name] = builder.Grant
+		add("exported "+builder.Name, builder.Grant)
 	}
 	server := testnats.StartGranted(t, users...)
 	admin := testnats.Connect(t, server.AdminURL)
@@ -144,7 +144,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 			if strings.HasPrefix(name, "kind:") || strings.HasPrefix(name, "static:") {
 				continue
 			}
-			grant, ok := issued[name]
+			grant, ok := exported[name]
 			require.True(t, ok, "%s names %s, which Builders() lacks", row.capture, name)
 			index := slices.IndexFunc(candidates, func(subject string) bool {
 				return natsserver.SubjectMatchesFilter(subject, row.capture) && slices.ContainsFunc(grant.Publish, func(allow string) bool {
@@ -152,14 +152,16 @@ func TestEarlyFamilyServer(t *testing.T) {
 				})
 			})
 			if index < 0 {
+				reaches := slices.ContainsFunc(grant.Publish, func(allow string) bool { return natsserver.SubjectsCollide(allow, row.capture) })
+				require.False(t, reaches, "%s, a writer of %s, is allowed it and no sample subject is both", name, row.capture)
 				continue
 			}
 			var options []nats.Option
 			if strings.HasPrefix(name, "Operator") {
 				options = append(options, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
 			}
-			conn, errs := intakeSeedConnection(t, server.URL(), seeds["issued "+name], options...)
-			publish(conn, errs, "issued "+name, candidates[index])
+			conn, errs := intakeSeedConnection(t, server.URL(), seeds["exported "+name], options...)
+			publish(conn, errs, "exported "+name, candidates[index])
 			published[name+" "+candidates[index]] = true
 		}
 	}

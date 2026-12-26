@@ -1,9 +1,9 @@
 package gcp
 
 import (
+	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
 
@@ -64,11 +64,8 @@ func protectedConsumers(args *ProtectedConsumersArgs) (*natsgrant.ProtectedConsu
 	pc, err := natsgrant.NewProtectedConsumers(args.Projects, args.ListenerMachineIDs)
 	if err != nil {
 		input := "protectedConsumers"
-		switch {
-		case strings.HasPrefix(err.Error(), "projects:"):
-			input += ".projects"
-		case strings.HasPrefix(err.Error(), "listenerMachineIds:"):
-			input += ".listenerMachineIds"
+		if refused, ok := errors.AsType[*natsgrant.ProtectedListError](err); ok {
+			input += "." + refused.List
 		}
 		return nil, core.InputErrorf(input, "protectedConsumers.%w", err)
 	}

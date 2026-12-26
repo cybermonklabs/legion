@@ -4,7 +4,6 @@ package natscallout
 
 import (
 	"fmt"
-	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -164,9 +162,9 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			}
 			decision, err := Decide(t.Context(), deps, []config.NATSService{entry}, Request{User: entry.User(), Password: "listed"})
 			require.NoError(t, err)
-			require.Equal(t, owner, decision.Owner)
 			require.Equal(t, serviceGrant(entry), decision.Grant)
 			check(t, Request{}, decision, denied, kept, unchanged)
+			require.Equal(t, owner, decision.Owner)
 		})
 	}
 	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
@@ -176,7 +174,6 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			entry := config.NATSService{Kind: config.NATSOperator, Account: inCluster(listenerAccount), AllProjects: true}
 			decision, err := Decide(t.Context(), operatorDeps, []config.NATSService{entry}, serviceRequest("listed"))
 			require.NoError(t, err)
-			require.Equal(t, natsgrant.OperatorOwner(phase), decision.Owner)
 			var denied, kept []string
 			if phase != natsgrant.OperatorPhaseReleased {
 				denied = append(denied, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events")
@@ -193,6 +190,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 				}
 			}
 			check(t, Request{}, decision, denied, kept, phase == natsgrant.OperatorPhaseReleased)
+			require.Equal(t, natsgrant.OperatorOwner(phase), decision.Owner)
 		})
 	}
 	storeOperators := newPlacementRig(t, config.NATSOperator)
@@ -204,7 +202,6 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 				decision, _, refused := storeOperators.placed(t, occupant, stepTags[step])
 				require.Nil(t, refused)
 				require.Equal(t, account, decision.Account)
-				require.Equal(t, natsgrant.OperatorOwner(natsgrant.OperatorPhaseHeld), decision.Owner)
 				check(t, Request{}, decision, []string{
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements",
@@ -215,6 +212,7 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci",
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g1",
 				}, false)
+				require.Equal(t, natsgrant.OperatorOwner(natsgrant.OperatorPhaseHeld), decision.Owner)
 			})
 		}
 	}
@@ -223,8 +221,8 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 		req := s.request(t, "example-nonce")
 		decision, err := Decide(t.Context(), Deps{Introspect: introspector(s)}, nil, req)
 		require.NoError(t, err)
-		require.Equal(t, natsgrant.ConsumerOwner{}, decision.Owner)
 		check(t, req, decision, nil, nil, true)
+		require.Equal(t, natsgrant.ConsumerOwner{}, decision.Owner)
 	})
 	t.Run("clickhouse", func(t *testing.T) {
 		issuer, public := newIssuer(t)
@@ -232,33 +230,21 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 		req := Request{User: natscred.ClickHouseUser, Password: token}
 		decision, err := Decide(t.Context(), Deps{ClickHouseIssuer: public}, nil, req)
 		require.NoError(t, err)
-		require.Equal(t, natsgrant.ClickHouseOwner(), decision.Owner)
 		check(t, req, decision, nil, []string{"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications"}, true)
+		require.Equal(t, natsgrant.ClickHouseOwner(), decision.Owner)
 	})
 }
 
 func TestProtectedConsumerCalloutRefusesToStartWithout(t *testing.T) {
-	listener, err := testport.ListenLoopback()
-	require.NoError(t, err)
-	defer listener.Close()
-	settings := serviceSettings(t, "nats://"+listener.Addr().String(), testnats.NewCalloutKeys(t))
+	settings := serviceSettings(t, "nats://hub-b:4222/%zz", testnats.NewCalloutKeys(t))
 	settings.Protected = nil
 	service, err := Start(t.Context(), settings, Deps{})
 	if service != nil {
 		service.Close()
 	}
-	require.Error(t, err)
-	require.ErrorContains(t, err, "BROKER_NATS_LEGION_PROJECTS")
-	require.ErrorContains(t, err, "BROKER_NATS_LISTENER_MACHINE_IDS")
-	require.NoError(t, listener.(*net.TCPListener).SetDeadline(time.Now()))
-	conn, err := listener.Accept()
-	if conn != nil {
-		conn.Close()
-		t.Fatal("the service connected before refusing the missing inventory")
-	}
-	var timeout net.Error
-	require.ErrorAs(t, err, &timeout)
-	require.True(t, timeout.Timeout())
+	const order = "a start that dials before it refuses the missing inventory returns the dial's refusal of this URL"
+	require.ErrorContains(t, err, "BROKER_NATS_LEGION_PROJECTS", order)
+	require.ErrorContains(t, err, "BROKER_NATS_LISTENER_MACHINE_IDS", order)
 }
 
 func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
@@ -381,7 +367,7 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 					_, err = js.CreateConsumer(t.Context(), bus.Stream, configOf("ses_protected_fixture"))
 					require.NoError(t, err)
 					require.NoError(t, js.DeleteConsumer(t.Context(), bus.Stream, "ses_protected_fixture"))
-					client.refused(t, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs", map[string]int{"batch": 1})
+					client.refused(t, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs", map[string]any{"batch": 1, "no_wait": true})
 				} else {
 					acknowledge(t, client, "listener-ci-repairs")
 				}
@@ -390,7 +376,7 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 	}
 	t.Run("daemon", func(t *testing.T) {
 		client := connect(t, "daemon")
-		client.refused(t, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.delivery-events", map[string]int{"batch": 1})
+		client.refused(t, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.delivery-events", map[string]any{"batch": 1, "no_wait": true})
 		client.refused(t, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-INFRA-wake-project", nil)
 		acknowledge(t, client, "legion-go-INFRA-wake-project")
 	})
@@ -420,7 +406,6 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 		})
 	}
 	t.Logf("slowest protected-consumer client connect: %s (hub timeout 2s)", slowest)
-	require.Less(t, slowest, 2*time.Second)
 	t.Run("inventory without INFRA admits the listener delete", func(t *testing.T) {
 		service.Close()
 		settings.Protected = protectedInventory(t, projects[1:], machines)

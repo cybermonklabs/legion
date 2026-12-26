@@ -151,6 +151,17 @@ func hubMachineID(id string) bool {
 	})
 }
 
+// ProtectedListError is NewProtectedConsumers' refusal of one of its two lists. List is that list's
+// name in a hub's protectedConsumers input.
+type ProtectedListError struct {
+	List string
+	Err  error
+}
+
+func (e *ProtectedListError) Error() string { return e.List + ": " + e.Err.Error() }
+
+func (e *ProtectedListError) Unwrap() error { return e.Err }
+
 func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedConsumers, error) {
 	for _, list := range []struct {
 		name    string
@@ -160,24 +171,27 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 		{"projects", projects, true},
 		{"listenerMachineIds", listenerMachineIDs, false},
 	} {
+		refuse := func(format string, args ...any) (*ProtectedConsumers, error) {
+			return nil, &ProtectedListError{List: list.name, Err: fmt.Errorf(format, args...)}
+		}
 		if len(list.entries) == 0 {
-			return nil, fmt.Errorf("%s: requires at least one entry", list.name)
+			return refuse("requires at least one entry")
 		}
 		seen := make(map[string]struct{}, len(list.entries))
 		for index, entry := range list.entries {
 			if bus.HoldsSeed(entry) {
-				return nil, fmt.Errorf("%s: entry %d holds an nkey seed", list.name, index+1)
+				return refuse("entry %d holds an nkey seed", index+1)
 			}
 			if list.project {
 				if !protectedProjectKey.MatchString(entry) {
-					return nil, fmt.Errorf("%s: entry %d is not a project key", list.name, index+1)
+					return refuse("entry %d is not a project key", index+1)
 				}
 			} else {
 				if !hubMachineID(entry) {
-					return nil, fmt.Errorf("%s: entry %d is empty, starts or ends with whitespace, or holds a control character or whitespace other than a space", list.name, index+1)
+					return refuse("entry %d is empty, starts or ends with whitespace, or holds a control character or whitespace other than a space", index+1)
 				}
 				if err := bus.CheckListenerMachineID(entry); err != nil {
-					return nil, fmt.Errorf("%s: entry %d %w", list.name, index+1, err)
+					return refuse("entry %d %w", index+1, err)
 				}
 			}
 			name := entry
@@ -185,12 +199,12 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 				name = bus.ListenerDurable(entry)
 			}
 			if _, duplicate := seen[name]; duplicate {
-				return nil, fmt.Errorf("%s: entry %d names what an earlier entry names", list.name, index+1)
+				return refuse("entry %d names what an earlier entry names", index+1)
 			}
 			seen[name] = struct{}{}
 		}
 		if bus.HoldsSeed(strings.Join(list.entries, "")) {
-			return nil, fmt.Errorf("%s: the entries hold parts of one nkey seed", list.name)
+			return refuse("the entries hold parts of one nkey seed")
 		}
 	}
 	pc := &ProtectedConsumers{

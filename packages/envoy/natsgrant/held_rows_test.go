@@ -63,9 +63,10 @@ func TestOnlyTheHeldPhaseHoldsTheNewRows(t *testing.T) {
 	}
 }
 
-// No grant but the held operator's may publish either barrier as it leaves Envoy
-// (natsgrant.Builders): each issued grant's publish allow admits neither barrier, or its publish deny
-// refuses both, judged by nats-server's own matcher.
+// No entry of natsgrant.Builders but the held operator's may publish either barrier: its publish
+// allow admits neither, or its publish deny refuses both, judged by nats-server's own matcher. An
+// entry lacks the protected-consumer denies that an issued grant also takes, and those only refuse
+// more.
 func TestEveryOtherGrantIsDeniedTheBarriers(t *testing.T) {
 	t.Parallel()
 	for _, builder := range natsgrant.Builders() {
@@ -82,8 +83,8 @@ func TestEveryOtherGrantIsDeniedTheBarriers(t *testing.T) {
 }
 
 // For a sample subject of each family the publisher census finds a client publishing, each Legion
-// lane and the agent and role lanes, each issued listener-built grant publishes it exactly as that
-// grant without the entries that deny a barrier does: they refuse no such subject.
+// lane and the agent and role lanes, each listener-built entry of natsgrant.Builders publishes it
+// exactly as that entry without the denies of a barrier does: they refuse no such subject.
 func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 	t.Parallel()
 	samples := []string{

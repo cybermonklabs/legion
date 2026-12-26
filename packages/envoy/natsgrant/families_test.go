@@ -137,23 +137,23 @@ func TestEarlyFamilyGrants(t *testing.T) {
 	require.NoError(t, err)
 	for label, grant := range grants {
 		name := earlyFamilyName(label)
-		issued := earlyFamilyBuilder(t, name)
+		exported := earlyFamilyBuilder(t, name)
 		if _, listener := listeners[name]; listener || name == "Host" {
-			requireEarlyFamilyDenies(t, name, grant, issued, name == "Host")
+			requireEarlyFamilyDenies(t, name, grant, exported, name == "Host")
 			continue
 		}
-		require.Equal(t, grant.PublishDeny, issued.PublishDeny, "%s takes no row", name)
+		require.Equal(t, grant.PublishDeny, exported.PublishDeny, "%s takes no row", name)
 		require.Equal(t, grant, natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantNone), "%s", name)
 	}
 }
 
-func requireEarlyFamilyDenies(t *testing.T, name string, built, issued natsgrant.Permissions, host bool) {
+func requireEarlyFamilyDenies(t *testing.T, name string, built, denied natsgrant.Permissions, host bool) {
 	t.Helper()
-	require.Equal(t, built.PublishDeny, issued.PublishDeny[:len(built.PublishDeny)], "%s keeps its own denies", name)
+	require.Equal(t, built.PublishDeny, denied.PublishDeny[:len(built.PublishDeny)], "%s keeps its own denies", name)
 	added := 0
 	for _, row := range earlyFamilyRows() {
 		count := 0
-		for _, deny := range issued.PublishDeny {
+		for _, deny := range denied.PublishDeny {
 			if deny == row.deny {
 				count++
 			}
@@ -167,7 +167,7 @@ func requireEarlyFamilyDenies(t *testing.T, name string, built, issued natsgrant
 			added++
 		}
 	}
-	require.Len(t, issued.PublishDeny, len(built.PublishDeny)+added, "%s", name)
+	require.Len(t, denied.PublishDeny, len(built.PublishDeny)+added, "%s", name)
 }
 
 func TestEarlyFamilyExports(t *testing.T) {

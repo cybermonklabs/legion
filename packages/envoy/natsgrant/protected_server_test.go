@@ -102,7 +102,7 @@ func protectedServerSnapshot(t *testing.T, admin *nats.Conn, name string) natsse
 
 func protectedServerPull(t *testing.T, conn *nats.Conn, name string) *nats.Msg {
 	t.Helper()
-	msg := protectedServerRequest(t, conn, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS."+name, map[string]any{"batch": 1, "no_wait": true})
+	msg := protectedServerRequest(t, conn, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS."+name, map[string]any{"batch": 1})
 	require.Empty(t, msg.Header.Get("Status"), "%s: %s", name, msg.Header)
 	require.NotEmpty(t, msg.Reply)
 	return msg
