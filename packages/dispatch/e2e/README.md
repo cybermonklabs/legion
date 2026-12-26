@@ -524,14 +524,14 @@ Where `$TMPDIR` is not on a tmpfs, `e2e/multiprocess-run.sh` moves it to a direc
 stops the target at its limit.
 Where `/dev/shm` has too little room, the files stay on the disk and the log says so.
 
-The dashboard targets take `//packages/dispatch:e2e_chromium_netlink.so`, built from
+The targets take `//packages/dispatch:e2e_chromium_netlink.so`, built from
 `e2e/chromium-netlink.c` by Bazel's registered Linux C toolchain with shared linking, PIC and `-O2`.
 Their `dispatch_e2e_chromium_netlink` tool sets `DISPATCH_E2E_CHROMIUM_NETLINK` to the artifact's
 absolute runfiles path and `DISPATCH_E2E_CHROMIUM_NETLINK_OWNED=0`.
 The browser helper checks that this borrowed library is readable, compiles nothing and leaves it
 intact at teardown.
 
-The dashboard targets compile nothing at runtime: their `dispatch_e2e_fsync_stall` tool sets
+No target compiles anything at run time: the dashboard targets' `dispatch_e2e_fsync_stall` tool sets
 `DISPATCH_E2E_PG_STALL_LIBRARY` to `//packages/dispatch:e2e_fsync_stall.so`, built from
 `e2e/fsync-stall.c` the same way.
 Each dashboard shard starts from a copy of `//packages/dispatch:empty_postgres_template`

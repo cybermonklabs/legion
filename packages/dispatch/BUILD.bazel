@@ -1330,11 +1330,10 @@ _MULTIPROCESS_PHASES = [
             "cpu:2",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + ([
-            "dispatch_e2e_chromium_netlink",
+        tools = _HOST_BROWSER_TOOLS + ["dispatch_e2e_chromium_netlink"] + ([
             "dispatch_e2e_fsync_stall",
             "tar",
-        ] if phase.startswith("dashboard_") else ["cc"]),
+        ] if phase.startswith("dashboard_") else []),
     )
     for phase, args, inputs in _MULTIPROCESS_PHASES
 ]
