@@ -322,6 +322,53 @@ func TestInvalidateNamesTheRecordsItCouldNotRead(t *testing.T) {
 	}
 }
 
+func TestInvalidateNamesTheRecordItCouldNotReadWhenItsContextIsCancelled(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := mustDir(t, root)
+	rec := recordOf("run-1", "h")
+	mustAdd(t, store, rec)
+	writeRecordFile(t, root, "damaged.json", "{not json")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	answers := &cancellingAnswers{answers: &movingAnswers{answers: AnswerMap{fileQ: {Hash: "h"}}}, stop: cancel}
+	marked, err := store.Invalidate(ctx, testUnit(), answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Invalidate = (%v, %v), want a cancellation", marked, err)
+	}
+	if !strings.Contains(err.Error(), "damaged.json") {
+		t.Fatalf("the cancelled invalidation gives the error %v, want one that also names damaged.json", err)
+	}
+}
+
+func TestInvalidateWritesNoWithdrawalAfterTheCancellationItSawAsItWrote(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := mustDir(t, root)
+	rec := recordOf("run-1", "h")
+	mustAdd(t, store, rec)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	clock := startClock()
+	writing := dirStore(t, root, func() time.Time {
+		cancel()
+		return clock.now
+	})
+	marked, err := writing.Invalidate(ctx, testUnit(), AnswerMap{fileQ: {Hash: "h"}}, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Invalidate = (%v, %v), want a cancellation", marked, err)
+	}
+	if len(marked) != 0 {
+		t.Fatalf("Invalidate named %v after the cancellation it saw as it wrote, want none", marked)
+	}
+	if held := mustInvalidations(t, store); len(held) != 0 {
+		t.Fatalf("it withdrew %d records after the cancellation it saw as it wrote, want none", len(held))
+	}
+	if dec := decideFrom(t, store, "h"); !dec.Reuse || dec.Record.ID != rec.ID {
+		t.Fatalf("after the cancelled invalidation the record gives reuse=%t for %q, want it still reusable", dec.Reuse, dec.Reason)
+	}
+}
+
 func TestADamagedInvalidationStillWithdrawsItsRecord(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -442,6 +489,25 @@ func TestAddRepairsAFileHoldingAnotherRecord(t *testing.T) {
 		}
 	}
 	t.Fatalf("Add over a file holding another record stored nothing; the unit holds %v", runsOf(mustRecords(t, store).Records()))
+}
+
+func TestAddKeepsTheMomentARecordFirstLandedWhereAnotherWriterLandedItFirst(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	clock := startClock()
+	store := dirStore(t, root, clock.read)
+	first, second := recordOf("run-1", "h"), recordOf("run-2", "h")
+	lagging := dirStore(t, root, func() time.Time {
+		mustAdd(t, store, first)
+		clock.now = clock.now.Add(time.Second)
+		mustAdd(t, store, second)
+		clock.now = clock.now.Add(time.Second)
+		return clock.now
+	})
+	mustAdd(t, lagging, first)
+	if got, want := runsOf(mustRecords(t, store).Records()), []string{second.Run, first.Run}; !slices.Equal(got, want) {
+		t.Fatalf("after another writer landed the record while this Add read the clock, the order is %v, want %v", got, want)
+	}
 }
 
 func TestInvalidateNamesNoRecordItCouldNotWrite(t *testing.T) {

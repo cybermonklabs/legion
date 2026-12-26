@@ -41,6 +41,16 @@ func (s RecordSet) unreadableError() error {
 	return fmt.Errorf("could not read %d record(s): %s", len(s.unreadable), strings.Join(s.unreadable, ", "))
 }
 
+func withUnreadable(err, unreadable error) error {
+	if err == nil {
+		return unreadable
+	}
+	if unreadable == nil {
+		return err
+	}
+	return errors.Join(err, unreadable)
+}
+
 // InvalidationFormat is the version of the stored form of an invalidation.
 const InvalidationFormat = 1
 
@@ -341,21 +351,36 @@ func readRecordFile(path string, unit Unit, name string) (Record, time.Time, err
 	return rec, added, nil
 }
 
-// Add writes the record under its own identity. Where the file there already holds this record, the
-// moment the store first took it stands; a file that holds anything else is replaced.
+func stored(path string, id RecordID) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	rec, _, err := DecodeRecord(data)
+	return err == nil && rec.ID == id
+}
+
+// Add writes the record under its own identity. Where the file there already holds this record,
+// the moment the store first took it stands, also where another writer landed it while this call
+// was reading the clock; a file that holds anything else is replaced.
 func (d dir) Add(_ context.Context, rec Record) error {
 	if err := rec.Valid(); err != nil {
 		return err
 	}
 	path := d.recordPath(rec.Unit, rec.ID)
-	if held, err := os.ReadFile(path); err == nil {
-		if existing, _, err := DecodeRecord(held); err == nil && existing.ID == rec.ID {
-			return nil
-		}
+	if stored(path, rec.ID) {
+		return nil
 	}
 	data, err := EncodeRecord(rec, d.now().UTC())
 	if err != nil {
 		return err
+	}
+	err = writeNew(path, data)
+	if !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if stored(path, rec.ID) {
+		return nil
 	}
 	return writeWhole(path, data)
 }
@@ -398,42 +423,45 @@ func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause C
 	var unreadable error
 	for pass := 0; pass <= invalidationRescans; pass++ {
 		if err := ctx.Err(); err != nil {
-			return marked, err
+			return marked, withUnreadable(err, unreadable)
 		}
 		d.step.at(stepScan)
 		set, err := d.Records(ctx, unit)
 		if err != nil {
-			return marked, err
+			return marked, withUnreadable(err, unreadable)
 		}
+		unreadable = set.unreadableError()
 		holding, fresh := holdingRecords(ctx, set, snap, seen, d.step)
 		if err := ctx.Err(); err != nil {
-			return marked, err
+			return marked, withUnreadable(err, unreadable)
 		}
 		if !fresh {
-			return marked, set.unreadableError()
+			return marked, unreadable
 		}
 		for _, rec := range holding {
 			d.step.at(stepWithdraw)
 			if err := ctx.Err(); err != nil {
-				return marked, err
+				return marked, withUnreadable(err, unreadable)
 			}
-			if err := d.publish(unit, rec.ID, cause); err != nil {
-				return marked, err
+			if err := d.publish(ctx, unit, rec.ID, cause); err != nil {
+				return marked, withUnreadable(err, unreadable)
 			}
 			marked = append(marked, rec.ID)
 		}
-		unreadable = set.unreadableError()
 	}
-	return marked, errors.Join(ctx.Err(), unreadable)
+	return marked, withUnreadable(ctx.Err(), unreadable)
 }
 
-func (d dir) publish(unit Unit, id RecordID, cause Cause) error {
+func (d dir) publish(ctx context.Context, unit Unit, id RecordID, cause Cause) error {
 	path := d.invalidPath(unit, id)
 	if published(path) {
 		return nil
 	}
 	data, err := json.Marshal(storedInvalidation{Version: InvalidationFormat, At: d.now().UTC(), Cause: cause})
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := writeNew(path, data); err != nil {
