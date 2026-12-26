@@ -12,6 +12,8 @@ import (
 
 const deadlineEndVariable = "LEGION_DEADLINE_END"
 
+const deadlineBudgetVariable = "LEGION_DEADLINE_BUDGET"
+
 const stacksAtVariable = "LEGION_STACKS_AT"
 
 const watchdogDelay = 2 * time.Second
@@ -66,6 +68,25 @@ func epochSeconds(variable string) (time.Time, bool) {
 		panic(fmt.Sprintf("testwait: %s=%q is not whole epoch seconds: %v", variable, value, err))
 	}
 	return time.Unix(seconds, 0), true
+}
+
+// OuterBudget is all the time this run was given, with nothing taken off for what it has spent, so it
+// is the same for every run of a target: bazel/sh/deadline.sh's budget, or Bazel's TEST_TIMEOUT where
+// no deadline.sh bounds the run. It is false outside both, as in a plain go test.
+func OuterBudget() (time.Duration, bool) {
+	variable := "TEST_TIMEOUT"
+	if _, bounded := OuterDeadline(); bounded {
+		variable = deadlineBudgetVariable
+	}
+	value, set := os.LookupEnv(variable)
+	if !set {
+		return 0, false
+	}
+	seconds, err := strconv.ParseInt(value, 10, 32)
+	if err != nil || seconds <= 0 {
+		panic(fmt.Sprintf("testwait: %s=%q is not whole seconds above 0", variable, value))
+	}
+	return time.Duration(seconds) * time.Second, true
 }
 
 func ByOuterDeadline(deadline time.Time, bounded bool) (time.Time, bool) {

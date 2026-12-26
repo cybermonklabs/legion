@@ -11,6 +11,8 @@ Its bounds come in this order, so a Go test that hangs inside `m.Run` prints eve
    `packages/envoy/scripts/forced-order-run.sh` is the exception described below: it leaves each binary's alarm at `GO_TEST_TIMEOUT` and keeps `LEGION_DEADLINE_END` unset.
    Go starts the alarm inside `m.Run`, so a TestMain that spends part of the budget first (a database template, a server, a build) would delay it past the TERM: every TestMain runs its tests through `testwait.Run(m)` (Envoy's and the daemon's `internal/testwait`, or `packages/envoy/testwait` in the tools module), directly, through `func() int { return testwait.Run(m) }` where a helper takes the function, or through a helper that takes `m` (`storetest.Main`, `testnats.Main`, `cmdtest.Main`).
    `testwait.Run` shortens `-test.timeout` to what is left until `LEGION_DEADLINE_END`.
+   `deadline.sh` also exports the budget as `LEGION_DEADLINE_BUDGET`, which nothing shortens: it is the target's deadline less 5 s, whatever the run has spent.
+   Envoy's `testwait.Bubble` gives a `testing/synctest` bubble that much of its own clock (Bazel's `TEST_TIMEOUT` where the target has no deadline), so what a binary spent before the bubble decides none of its waits.
    Bazel's `testmainrun` analyzer rejects other uses of `(*testing.M).Run` in each package it compiles, including race builds.
 
 3. `deadline.sh` sends the run's process group TERM at the deadline.

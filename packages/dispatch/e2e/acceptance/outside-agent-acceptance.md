@@ -216,7 +216,8 @@ The tailnet leg does these steps, in this order:
    owner's browser does on a local stack. It reads its clock before it asks and after the owner
    answers: the removal was made between the two. Re-adding the person is the owner's own act.
 9. It waits for the public run to end, at most two hours (the workflow's budget is 115 minutes;
-   a run not ended by then reads as no end, and the public row UNKNOWN), downloads its artifacts
+   a run not ended by then reads as no end, and the public row UNKNOWN), reading the run's status
+   once every 2 minutes, since no Envoy listener need hear `OUTSIDE_WORKFLOW_REPO`; it then downloads its artifacts
    `outside-agent-public`, `outside-edge-revocations` and `restricted-sweep`, stops the sweep's
    writer, and runs row T4. The wait for the T5 window to open is held to an hour alike.
 10. It judges T5 from the public leg's T5 rows and the removal's two clocks, prints rows P1-P10
