@@ -127,13 +127,36 @@ class RuntimeNamedSubtestTests(unittest.TestCase):
 
 
 class UnexpectedTestTests(unittest.TestCase):
-    def test_a_test_the_inventory_does_not_expect_fails(self):
+    """A name the reference run never ended has no counterpart in the inventory. The comparison
+    cannot tell a test the selector added from one the inventory failed to enumerate, so it is
+    incomplete and names it rather than judging the run."""
+
+    def test_a_test_the_inventory_does_not_expect_is_incomplete(self):
         observed = full()
         observed["targets"][1]["tests"].append({"name": "TestGhost", "result": "pass"})
         document = compare.compare(inventory(), [observed])
-        self.assertEqual(document["verdict"], "fail")
-        self.assertEqual(compare.code(document["verdict"]), 1)
+        self.assertEqual(document["verdict"], "incomplete")
+        self.assertEqual(compare.code(document["verdict"]), 2)
         self.assertIn("unexpected-test", kinds(document))
+        named, = [f for f in document["findings"] if f["kind"] == "unexpected-test"]
+        self.assertTrue(named["detail"].startswith("TestGhost"))
+
+
+class SubstitutedChildTests(unittest.TestCase):
+    """The rule is identity, never a count: a run that executed a different child of a parent
+    that itself passed keeps the number of children and must not pass."""
+
+    def test_a_child_swapped_for_another_of_the_same_parent_does_not_pass(self):
+        observed = full()
+        tests = observed["targets"][0]["tests"]
+        tests[:] = [row for row in tests if row["name"] != "TestC/sub1"]
+        tests.append({"name": "TestC/sub_other", "result": "pass"})
+        document = compare.compare(inventory(), [observed])
+        self.assertNotEqual(document["verdict"], "pass")
+        missing = [f for f in document["findings"] if f["kind"] == "test-not-observed"]
+        extra = [f for f in document["findings"] if f["kind"] == "unexpected-test"]
+        self.assertTrue(any("TestC/sub1" in f["detail"] for f in missing))
+        self.assertTrue(any("TestC/sub_other" in f["detail"] for f in extra))
 
 
 class DoubleResultTests(unittest.TestCase):

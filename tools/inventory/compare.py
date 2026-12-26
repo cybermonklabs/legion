@@ -6,10 +6,10 @@ the runner does not show that a test ran: only a result for the test itself does
 """
 
 SCHEMA = "legion.inventory.verdict.v1"
-FAIL_KINDS = {"unexpected-test", "double-result", "undeclared-skip"}
+FAIL_KINDS = {"double-result", "undeclared-skip"}
 INCOMPLETE_KINDS = {
     "inventory-unknown", "inventory-empty", "target-not-observed",
-    "test-not-observed", "observation-unknown", "cached-result",
+    "test-not-observed", "unexpected-test", "observation-unknown", "cached-result",
 }
 EXIT = {"pass": 0, "fail": 1, "incomplete": 2}
 
