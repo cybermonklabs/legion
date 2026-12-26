@@ -235,6 +235,7 @@ go_test(
         "policyhead_test.go",
         "principal_record_test.go",
         "private_secret_test.go",
+        "profilescheck_alias_test.go",
         "profilescheck_kinds_test.go",
         "profilescheck_load_test.go",
         "profilescheck_minted_test.go",

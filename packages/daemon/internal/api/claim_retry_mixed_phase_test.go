@@ -22,6 +22,7 @@ import (
 // An operator retry or controller fresh session of that claim must ask the workflow for its
 // work rather than relaunching only the process.
 func TestRetryOfAWorkerOutsideTheIssueDisplayPhaseAppliesItsFact(t *testing.T) {
+	t.Parallel()
 	const root, issue = "LEGION-208", "LEGION-209"
 	const reviewerEntry = 11
 	const reviewer = claim.RoleReviewer

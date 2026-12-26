@@ -37,7 +37,9 @@ func (l Loader) ApplyProfiles(set *Set) *Set {
 //     (ReasonProfileNameTaken), by its own id, unless it is superseded by that profile's source
 //     (supersededBy): then the profile is served by the name and the stored secret is not;
 //   - a source profiles of other names use (Set.ProfilesOf) is served by its own name only where
-//     a profile holds that name, and otherwise only through them;
+//     a profile holds that name, and otherwise only through them, unless every such profile is a
+//     login alias (Profile.LoginAlias, ReplacesSource): an alias leaves its source served by its
+//     own name;
 //   - each served dotted github-app or github-app-kms secret (ActsAsGitHubApp) whose first label is
 //     github (accessWordKind) and that does not carry proxy-narrowed=true gets five access-word
 //     profiles (withWords, AccessWords) with its github-owners accounts, the word's permissions
@@ -125,7 +127,7 @@ func (p Profiles) apply(set *Set, prefix string, uppercaseOff bool) *Set {
 		}
 	}
 	for source := range derived.of {
-		if derived.Lookup(source) == nil {
+		if derived.Lookup(source) == nil && derived.ReplacesSource(source) {
 			delete(served, source)
 			delete(versions, source)
 		}
@@ -302,7 +304,7 @@ func (p Profiles) narrowed(set *Set) (map[string]Refusal, map[string]Refusal) {
 func (p Profiles) NarrowedFaults(name string) (ProfileFault, map[string]ProfileFault) {
 	var naming []string
 	for i := range p.list {
-		if p.list[i].Source == name || p.list[i].Name == name {
+		if !p.list[i].LoginAlias && (p.list[i].Source == name || p.list[i].Name == name) {
 			naming = append(naming, p.list[i].Name)
 		}
 	}
@@ -371,8 +373,10 @@ func sourcelessRefusal(profile *Profile, set *Set, uppercaseOff bool) Refusal {
 // serve one person's source in another's namespace. The load holds each profile to it after its
 // source and its name are found servable and before its blocks (serve), and `envoy-broker profiles
 // check` holds each profile to it under its source as Profiles.SecretOfTags reads the store's
-// tags, which leave a secret with no owner tag no owner: such a source takes no rule here, as no
-// secret the load serves lacks one.
+// tags. Both refuse a source with no owner tag before this rule (ownerTag), so the one source
+// here with no owner is one whose owner tag is empty: the load refuses it
+// (ReasonOwnerTagMalformed), and the check, which lists no registered service, does not. Such a
+// source takes no rule here.
 func (p Profiles) NamespaceFault(profile *Profile, source Secret) ProfileFault {
 	if source.Owner == "" {
 		return ProfileFault{}
@@ -521,7 +525,9 @@ func ProfileKind(p *Profile, sourceTag string) string {
 // the first (proxied), and `envoy-broker profiles check` reports each. source is profile's source
 // as the load reads it (Profiles.SecretOfTags reads one from its store tags), and nil where its
 // tags were not read: then each fault a tag decides is left out, and a profile with no proxy
-// string, whose kind is its source's tag, is held to no kind at all. The faults:
+// string, whose kind is its source's tag, is held to no kind at all. A login alias
+// (Profile.LoginAlias) is held to the alias rule alone (aliasFault), which answers at most one
+// fault, ReasonProfileBlockMismatch. Every other profile's faults:
 //
 //   - its github or google block does not fit its source's type, or its github block has the
 //     value app on a source that is not a github-app (ReasonProfileBlockMismatch), which the load
@@ -558,6 +564,12 @@ func ProfileKind(p *Profile, sourceTag string) string {
 func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 	var faults []ProfileFault
 	fault := func(reason, detail string) { faults = append(faults, ProfileFault{reason, detail}) }
+	if profile.LoginAlias {
+		if detail := p.aliasFault(profile, source); detail != "" {
+			fault(ReasonProfileBlockMismatch, detail)
+		}
+		return faults
+	}
 	var tag, sourceType string
 	if source != nil {
 		tag = source.Proxy
@@ -628,6 +640,37 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 		}
 	}
 	return faults
+}
+
+// aliasFault says why profile, a login alias of p (Profile.LoginAlias), cannot be served from its
+// source, and is "" where it can. source is the source as the load reads it, and nil where its
+// tags were not read, which leaves out each fault a tag decides. The alias is a second name of a
+// person's own login, and the load hands it the release of its source's stored value. So its
+// source must be a stored secret, not another profile's name, and no profile of another name may
+// serve it in its own name's place (ReplacesSource). The source must also be a slack-login or
+// google-login secret, owned by a person, and behind no kind and not narrowed. An alias is never
+// held behind the proxy (proxied), so it must not reach a credential that only the proxy may put
+// into a call. The source's requesters tag decides nothing here. serve copies the source's
+// requesters, tier, owner and so its approver (Secret.approver) into the alias, and Evaluate reads
+// only those for a person's secret. So every identity gets the same decision under both names,
+// whatever the list: an identity that is not listed is denied, the owner's own session at agent
+// tier is served at once, and any other request is sent to the owner.
+func (p Profiles) aliasFault(profile *Profile, source *Secret) string {
+	switch {
+	case p.Lookup(profile.Source) != nil:
+		return fmt.Sprintf("a login alias is a second name of a stored secret, and %s is a profile's name", profile.Source)
+	case p.ReplacesSource(profile.Source):
+		return fmt.Sprintf("a login alias leaves its source served by its own name, and a profile of another name serves %s in that name's place", profile.Source)
+	case source == nil:
+		return ""
+	case source.Type() != TypeSlackLogin && source.Type() != TypeGoogleLogin:
+		return fmt.Sprintf("a login alias's source is a %s or %s secret, and %s is a %s secret", TypeSlackLogin, TypeGoogleLogin, profile.Source, kindOf(source.Type()))
+	case source.ownership != ownerPerson || !ValidPersonOwner(source.Owner):
+		return fmt.Sprintf("a login alias's source is a login a person owns, and no person owns %s", profile.Source)
+	case source.Proxy != "" || source.ProxyNarrowed:
+		return fmt.Sprintf("a login alias is served directly, and its source %s is behind the proxy", profile.Source)
+	}
+	return ""
 }
 
 // RowWords is the description policy refusals and the profiles command use for an allow row.
