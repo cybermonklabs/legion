@@ -13,6 +13,7 @@ bazel test --config=ci //scripts:dispatch_compose_credential_live_test
 
 This small, short test uses declared binaries and loaded images; it builds or pulls nothing at test runtime.
 It starts its own PostgreSQL, real identity issuer, real broker and NATS auth-callout hub, then starts the production Compose Dispatch twice against that same hub.
+PostgreSQL initializes while the independent issuer and NATS start; its readiness and SQL checks still precede the broker start.
 The test uses the production entrypoint, image user and read-only token-directory bind.
 A staging helper copies the token onto the Docker daemon's host, since the sandbox's file paths are not paths on that host.
 The token directory holds only `token`, mode 0644, with mode 0755 on the directory and mode 0700 on its parent.
@@ -23,6 +24,8 @@ The unset-directory start must have no `NATS_SERVICE_TOKEN_FILE` in PID 1's envi
 The test also compares a synthetic dollar-bearing marker in Dispatch's actual database environment and checks Docker's effective limits: 2 CPUs and 2147483648 bytes of memory.
 Its overall deadline leaves time for teardown within Bazel's 60-second timeout.
 Sanitized logs and health, connection, refusal and resource summaries are retained in the test outputs.
+The test log records phase times and bounded sanitized container logs on failure.
+The two starts share their run-owned data volume so that Dispatch keeps its generated signing key while a stopped predecessor's database registration expires.
 Teardown removes only the run's Compose service, helper containers, volumes and staged path.
 
 The label runs in the normal affected pull-request CI placement, which provides the isolated Docker daemon described in [Tests that start containers](../../../docs/testing/bazel-test-containers.md).

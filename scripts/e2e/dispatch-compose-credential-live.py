@@ -61,7 +61,6 @@ def prove_unset_directory(proof):
     require(health.get("nats") is False, "unset-directory Dispatch reports a NATS connection")
     proof.record("unset-directory", {"health": proof.health_summary(health), "refusal": refusal})
     proof.check_running(container)
-    proof.stop_dispatch("unset-directory")
 
 
 def main():
@@ -95,6 +94,11 @@ def main():
             detail = proof.sanitize(detail)
             proof.record("result", {"passed": False, "failure": detail, "cleanup_errors": proof.cleanup_errors})
         print("FAIL dispatch-compose-credential-live: " + detail, file=sys.stderr)
+        if proof is not None:
+            for container, logs in proof.logs.items():
+                print("Logs for " + proof.roles[container] + ":", file=sys.stderr)
+                for line in logs.snapshot().splitlines()[-12:]:
+                    print(proof.sanitize(line)[:1024], file=sys.stderr)
         return 1
     proof.record("result", {"passed": True, "elapsed_seconds": round(time.monotonic() - proof.started, 3)})
     print("PASS admitted: HTTP, token-file setting, authenticated dispatch/ connection, literal-dollar DSN and limits")
@@ -273,6 +277,8 @@ class CredentialProof:
         return re.sub(r"\bS[A-Z2-7]{57}\b", "<seed-redacted>", text)
 
     def record(self, name, value):
+        if name not in self.summaries:
+            print("dispatch-compose-credential-live: " + name + " at " + str(round(time.monotonic() - self.started, 3)) + " s", flush=True)
         self.summaries[name] = value
         content = json.dumps(value, indent=2, sort_keys=True) + "\n"
         (self.evidence / (name + ".json")).write_text(self.sanitize(content), encoding="utf-8")
@@ -409,6 +415,7 @@ class CredentialProof:
         raise ProofFailure("no per-run Dispatch loopback address was available")
 
     def prepare(self):
+        self.record("driver-start", {"elapsed_seconds": round(time.monotonic() - self.started, 3)})
         self.dispatch_image = os.environ.get("LEGION_TEST_DISPATCH_IMAGE", "")
         self.pg_image = os.environ.get("LEGION_TEST_PG_IMAGE", "")
         self.busybox_image = os.environ.get("LEGION_TEST_BUSYBOX_IMAGE", "")
@@ -433,6 +440,7 @@ class CredentialProof:
         self.start_postgres()
         self.start_issuer()
         self.start_nats()
+        self.wait_postgres()
         self.start_broker()
         self.stage_tokens()
         self.record("readiness", {
@@ -453,6 +461,8 @@ class CredentialProof:
             "-c", "pg_textsearch.compress_segments=off", "-c", "max_prepared_transactions=10",
         )
         self.start(self.postgres)
+
+    def wait_postgres(self):
         self.until("PostgreSQL's final initialization server", self.logs[self.postgres].pg_is_ready, containers=[self.postgres])
         self.until("PostgreSQL select 1", self.postgres_answers, containers=[self.postgres])
         published = self.docker("reading PostgreSQL's published address", "port", self.postgres, "5432/tcp").stdout.strip()
@@ -460,12 +470,12 @@ class CredentialProof:
         require(published.startswith("127.0.0.1:"), "PostgreSQL was not published on 127.0.0.1")
         self.broker_database = "dcc_broker_" + self.run_id
         self.dispatch_database = "dcc_dispatch_" + self.run_id
-        for database in (self.broker_database, self.dispatch_database):
-            self.docker(
-                "creating a run-owned database", "exec", self.postgres, "psql", "-Xq",
-                "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres",
-                "-c", 'CREATE DATABASE "' + database + '"',
-            )
+        self.docker(
+            "creating run-owned databases", "exec", self.postgres, "psql", "-Xq",
+            "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres",
+            "-c", 'CREATE DATABASE "' + self.broker_database + '"',
+            "-c", 'CREATE DATABASE "' + self.dispatch_database + '"',
+        )
         base = "postgres://postgres:" + self.password + "@" + published + "/"
         self.broker_dsn = base + self.broker_database + "?sslmode=disable"
         self.dollar_marker = "credential-proof$DCC_LITERAL"
@@ -548,20 +558,22 @@ class CredentialProof:
             "BROKER_K8S_OIDC_AUDIENCE": "legion-broker-pod",
             "BROKER_NATS_K8S_AUDIENCE": "envoy-nats",
             "BROKER_NATS_URLS": self.nats_url,
-            "BROKER_NATS_SEED_FILE": "/tmp/service.seed",
-            "BROKER_NATS_ISSUER_SEED_FILE": "/tmp/issuer.seed",
-            "BROKER_NATS_XKEY_SEED_FILE": "/tmp/xkey.seed",
+            "BROKER_NATS_SEED_FILE": "/tmp/nats-keys/service.seed",
+            "BROKER_NATS_ISSUER_SEED_FILE": "/tmp/nats-keys/issuer.seed",
+            "BROKER_NATS_XKEY_SEED_FILE": "/tmp/nats-keys/xkey.seed",
             "BROKER_NATS_SERVICES": "dispatch/credential-proof/*=system:serviceaccount:example-ns:example-dispatch",
         }
         self.broker = self.helper("broker", "broker", [], environment=environment)
         memory = self.write_private("memory-secrets.json", '{"secrets":[]}\n')
         self.docker("copying the empty memory secret store", "cp", memory, self.broker + ":/tmp/memory-secrets.json")
+        keys = self.work / "nats-keys"
+        self.docker("copying generated callout seeds out", "cp", self.nats + ":/tmp/nats-keys", keys)
+        os.chmod(keys, 0o700)
         for name in ("service.seed", "issuer.seed", "xkey.seed"):
-            local = self.work / name
-            self.docker("copying a generated callout seed out", "cp", self.nats + ":/tmp/nats-keys/" + name, local)
+            local = keys / name
             os.chmod(local, 0o600)
             self.secrets.append(local.read_text().strip())
-            self.docker("copying a generated callout seed to the broker", "cp", local, self.broker + ":/tmp/" + name)
+        self.docker("copying generated callout seeds to the broker", "cp", keys, self.broker + ":/tmp/nats-keys")
         self.start(self.broker)
         address = self.until(
             "the broker's bound address", lambda: self.logs[self.broker].event("broker_address"),
@@ -751,7 +763,7 @@ class CredentialProof:
         container = self.project + "-dispatch-1"
         (self.evidence / ("dispatch-" + name + ".log")).write_text(self.logs[container].snapshot(), encoding="utf-8")
         self.logs[container].close()
-        self.compose("stopping Compose Dispatch", "down", "--volumes", "--remove-orphans", "--timeout", "1")
+        self.compose("stopping Compose Dispatch", "down", "--remove-orphans", "--timeout", "1")
 
     def cleanup_command(self, what, arguments, *, cap=2, missing_ok=False):
         try:

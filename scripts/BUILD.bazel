@@ -194,6 +194,7 @@ tool_harness_test(
     ],
     shard_count = 1,
     tags = [
+        "cpu:4",
         "requires-docker",
         "x86_64",
     ],
