@@ -82,12 +82,14 @@ import {
   ASK_LINE_WORDS,
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
+import { BlockQuestionSlot } from "./block-question";
 import { EarlierApproval } from "./EarlierApproval";
 import { BlockInstructionsSlot, RewriteInstructionsBox } from "./RewriteInstructionsBox";
 import { type AnswerQuote, useAnswerQuote } from "./useAnswerQuote";
 import { useAskCardMenu } from "./useAskCardMenu";
 import { useAskCardScope } from "./useAskCardScope";
 import { useAskRewrite } from "./useAskRewrite";
+import { useGrowingBox } from "./useGrowingBox";
 
 const ON_PAGE = {
   action: `${pageLineBorder} ${pageMutedText}`,
@@ -272,16 +274,19 @@ export function AskBody({
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const [askerOpen, setAskerOpen] = useState(false);
+  const [placeReady, setPlaceReady] = useState(false);
   const rewriting = useAskRewrite({
     ask: displayedAsk,
     inBlock,
     isApproval,
+    placeReady,
     questionLabel,
     rewrite,
     root,
   });
   const { draft, original } = rewriting;
   const boxSlot = useContext(BlockInstructionsSlot);
+  const blockQuestionSlot = useContext(BlockQuestionSlot);
   const instructionsBox =
     rewriting.instructions === undefined ? null : (
       <RewriteInstructionsBox
@@ -309,7 +314,19 @@ export function AskBody({
         {shownRewrite.reason}
       </p>
     );
-  const ownWording = draft ?? original?.body;
+  const ownWording = original?.body ?? draft;
+  const questionSlot = inBlock ? blockQuestionSlot : null;
+  const drafting = rewriting.running || rewriting.revealing;
+  const questionBox = useGrowingBox(
+    drafting,
+    questionSlot === null ? null : rewriting.blockText,
+    ownWording !== undefined,
+    () => setPlaceReady(true)
+  );
+  useLayoutEffect(() => {
+    if (drafting) setPlaceReady(false);
+  }, [drafting]);
+  const optionsBox = useGrowingBox(drafting, null, drafting);
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
     askBackRefused: () => askBackRefusedRef.current?.(),
@@ -611,42 +628,44 @@ export function AskBody({
       {...marks?.authorText}
     >
       {(displayedAsk.options ?? []).length === 0 ? null : (
-        <fieldset aria-disabled={refusing || undefined} className="min-w-0 space-y-2">
-          <legend className="sr-only" {...marks?.pageChrome}>
-            {ASK_FORM_WORDS.options}
-          </legend>
-          {(displayedAsk.options ?? []).map((option) => (
-            <AskChoiceRow
-              checked={selected.includes(option.label)}
-              held={refusing}
-              hotkey
-              key={option.label}
-              multiple={displayedAsk.multiple}
-              name={`ask-${displayedAsk.id}`}
-              onChange={() => {
-                focusReasonOnShow.current = requiresReason(option.label);
-                selectRealOption(option.label);
-              }}
-              option={original === undefined ? option : originalOption(option, original)}
-              palette={palette}
-              renderText={renderText}
-              source={source}
-            />
-          ))}
-          {isApproval ? null : (
-            <AskChoiceRow
-              checked={otherSelected}
-              held={refusing}
-              multiple={displayedAsk.multiple}
-              name={`ask-${displayedAsk.id}`}
-              onChange={toggleOther}
-              option={{ label: ASK_FORM_WORDS.other }}
-              palette={palette}
-              renderText={renderText}
-              source={source}
-            />
-          )}
-        </fieldset>
+        <div ref={optionsBox}>
+          <fieldset aria-disabled={refusing || undefined} className="min-w-0 space-y-2">
+            <legend className="sr-only" {...marks?.pageChrome}>
+              {ASK_FORM_WORDS.options}
+            </legend>
+            {(displayedAsk.options ?? []).map((option) => (
+              <AskChoiceRow
+                checked={selected.includes(option.label)}
+                held={refusing}
+                hotkey
+                key={option.label}
+                multiple={displayedAsk.multiple}
+                name={`ask-${displayedAsk.id}`}
+                onChange={() => {
+                  focusReasonOnShow.current = requiresReason(option.label);
+                  selectRealOption(option.label);
+                }}
+                option={original === undefined ? option : originalOption(option, original)}
+                palette={palette}
+                renderText={renderText}
+                source={source}
+              />
+            ))}
+            {isApproval ? null : (
+              <AskChoiceRow
+                checked={otherSelected}
+                held={refusing}
+                multiple={displayedAsk.multiple}
+                name={`ask-${displayedAsk.id}`}
+                onChange={toggleOther}
+                option={{ label: ASK_FORM_WORDS.other }}
+                palette={palette}
+                renderText={renderText}
+                source={source}
+              />
+            )}
+          </fieldset>
+        </div>
       )}
       {answerArea}
       {mutation.late === undefined ? null : (
@@ -728,7 +747,7 @@ export function AskBody({
         {ruleLine}
         {boxSlot === null ? instructionsBox : null}
         {inBlock ? (
-          ownWording === undefined ? null : (
+          questionSlot !== null || ownWording === undefined ? null : (
             <div className={`min-w-0 basis-full ${questionClass}`} data-ask-question="">
               {renderText({
                 markdown: ownWording,
@@ -740,22 +759,51 @@ export function AskBody({
           )
         ) : (
           <div
+            aria-busy={drafting || undefined}
+            aria-live="polite"
             className={`min-w-0 basis-full ${questionClass}`}
             data-ask-card-words=""
             data-ask-question=""
+            data-ask-wording={ownWording === undefined ? "saved" : "shown"}
+            ref={questionBox}
           >
-            {renderText({
-              markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
-              source,
-              surface: "ask-card-question",
-              tree:
-                ownWording === undefined && blockQuestion === undefined
-                  ? displayedAsk.question_tree
-                  : undefined,
-            })}
+            <div className="flow-root">
+              {renderText({
+                markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
+                source,
+                surface: "ask-card-question",
+                tree:
+                  ownWording === undefined && blockQuestion === undefined
+                    ? displayedAsk.question_tree
+                    : undefined,
+              })}
+            </div>
           </div>
         )}
       </AskHeader>
+      {questionSlot === null
+        ? null
+        : createPortal(
+            <div
+              aria-busy={drafting || undefined}
+              aria-live="polite"
+              data-ask-question=""
+              data-ask-wording={ownWording === undefined ? "saved" : "shown"}
+              ref={questionBox}
+            >
+              <div className="flow-root">
+                {ownWording === undefined
+                  ? null
+                  : renderText({
+                      markdown: ownWording,
+                      source,
+                      surface: "ask-card-question",
+                      tree: undefined,
+                    })}
+              </div>
+            </div>,
+            questionSlot
+          )}
       {boxSlot === null || instructionsBox === null ? null : createPortal(instructionsBox, boxSlot)}
       {isApproval && documentLink ? (
         <p className={`mt-1 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}>
