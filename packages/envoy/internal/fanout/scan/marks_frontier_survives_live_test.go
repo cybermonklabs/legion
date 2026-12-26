@@ -77,7 +77,6 @@ func (w *marksWorld) activateUnstarted(t *testing.T, holder string) time.Time {
 func TestTheEndsFrontierSurvivesARestartAndATakeover(t *testing.T) {
 	t.Parallel()
 	t.Run("a restart and a takeover during a markheld hold", func(t *testing.T) {
-		t.Parallel()
 		w := startMarksWorld(t, shortLiveness)
 		sid := w.sessionIn(t, "ses_survives_held", 0)
 		w.owned(t, sid, ctxN(1), 1)
@@ -101,7 +100,6 @@ func TestTheEndsFrontierSurvivesARestartAndATakeover(t *testing.T) {
 	})
 
 	t.Run("a restart while a write-back's view is pending", func(t *testing.T) {
-		t.Parallel()
 		w := startMarksWorld(t, shortLiveness)
 		sid := w.sessionIn(t, "ses_survives_pending", 0)
 		m := writtenBack(w.notifications, 1)
@@ -118,9 +116,11 @@ func TestTheEndsFrontierSurvivesARestartAndATakeover(t *testing.T) {
 		restarted.DrainMarks(testnats.Context(t))
 		requireFrontierIs(t, restarted, "a restart while the write-back's view is pending", frontier)
 	})
+}
 
+func TestTheEndsFrontierSurvivesARestartAndATakeoverBeforeItsFirstCommit(t *testing.T) {
+	t.Parallel()
 	t.Run("a restart before the first commit that carries it", func(t *testing.T) {
-		t.Parallel()
 		w := startMarksWorld(t, shortLiveness)
 		first := w.stepped(t, w.marksConfig("fanout-a", marksOn()))
 		stepThrough(t, first, w.lastSeq(t))
@@ -138,9 +138,11 @@ func TestTheEndsFrontierSurvivesARestartAndATakeover(t *testing.T) {
 			t.Fatalf("a restart before the first commit that carries it set the frontier %s, want the same %s from the same checkpoint", again, set)
 		}
 	})
+}
 
+func TestTheEndsFrontierSurvivesARestartAndATakeoverPastARetirementWhileTheReconcileIsHeld(t *testing.T) {
+	t.Parallel()
 	t.Run("the checkpoint passes a marked session's retirement while the reconcile is held, two restarts", func(t *testing.T) {
-		t.Parallel()
 		w := startMarksWorld(t, shortLiveness)
 		sid := w.sessionIn(t, "ses_survives_retired", 0)
 		c := w.owned(t, sid, ctxN(1), 1)
@@ -178,9 +180,11 @@ func TestTheEndsFrontierSurvivesARestartAndATakeover(t *testing.T) {
 			}
 		}
 	})
+}
 
+func TestTheEndsFrontierSurvivesARestartAndATakeoverWhoseReconcileHoldsASession(t *testing.T) {
+	t.Parallel()
 	t.Run("a takeover whose reconcile holds a listed session", func(t *testing.T) {
-		t.Parallel()
 		w := startMarksWorld(t, shortLiveness)
 		sid := w.sessionIn(t, "ses_survives_takeover", 0)
 		w.owned(t, sid, ctxN(1), 1)
@@ -223,9 +227,11 @@ func TestTheEndsFrontierSurvivesARestartAndATakeover(t *testing.T) {
 			t.Fatalf("the first commit after the session settled carries %s, want the field left out", got)
 		}
 	})
+}
 
+func TestTheEndsFrontierSurvivesARestartAndATakeoverAndARestoreOfEnvoyFanout(t *testing.T) {
+	t.Parallel()
 	t.Run("a restore of envoy_fanout from a snapshot taken while a hold stood", func(t *testing.T) {
-		t.Parallel()
 		w := startMarksWorld(t, shortLiveness)
 		a := w.steppedHeldAs(t, "fanout-a", nil)
 		ctx := testnats.Context(t)

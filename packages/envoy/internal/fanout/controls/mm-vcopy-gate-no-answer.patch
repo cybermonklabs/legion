@@ -1,0 +1,17 @@
+Control mm-vcopy-gate-no-answer of marks-v-copy (7): a mark decided under the gate while the
+reconcile's put is refused for room is set back with no answer, in place of refused: full.
+It must fail TestAFullBucketHoldsOnlyThePartitionsMarkWork, its row "the fence put refused", then TestMarksVCopy7:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestAFullBucketHoldsOnlyThePartitionsMarkWork$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_apply.go
++++ b/packages/envoy/internal/fanout/scan/marks_apply.go
+@@ -248,9 +248,6 @@
+ 	case Held:
+ 		p.log.Info("a mark waits under a hold of the mark state; the owner's retry decides it", "session", job.sid, "seq", job.src.Seq, "gate", g)
+ 		l.setBack(job)
+-		if g.Full {
+-			l.answer(ctx, job, l.answerKey(ctx), native.MarkAnswer{Refused: &native.MarkRefused{Reason: native.MarkRefusalFull}})
+-		}
+ 		return
+ 	}
+ 	if l.sessionHeld(job.sid) {

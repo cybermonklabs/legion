@@ -1,0 +1,28 @@
+Control mm-vcopy-rule-no-guard of marks-v-copy (4): envoy_marks_restored_untouched with no guard on its
+count, so the rule holds at a count of 0 and fires once its for passes whether or not a restored
+record stands untouched; the committed render changes with it.
+It must fail the rule tests of //packages/envoy/alerts:test_rules, then TestMarksVCopy4:
+  packages/envoy/alerts/test-rules.sh --part rules
+
+--- a/packages/envoy/alerts/delivery.rules.yaml
++++ b/packages/envoy/alerts/delivery.rules.yaml
+@@ -62,7 +62,7 @@
+ 
+   - name: envoy_marks_restored_untouched
+     summary: Restored mark records that no owner's mark or end has touched have stood for the restored-record window, or fan-out's series of them has gone.
+-    expr: sum(envoy_marks_restored_untouched) > ${records} or max(absent_over_time(envoy_marks_restored_untouched[10m]) and on () count_over_time(envoy_marks_restored_untouched[20h]))
++    expr: sum(envoy_marks_restored_untouched) >= ${records} or max(absent_over_time(envoy_marks_restored_untouched[10m]) and on () count_over_time(envoy_marks_restored_untouched[20h]))
+     for: 60m
+     owner: marks
+     params:
+--- a/packages/envoy/alerts/delivery.rules.rendered.yaml
++++ b/packages/envoy/alerts/delivery.rules.rendered.yaml
+@@ -33,7 +33,7 @@
+           owner: marks
+           summary: A copy at a marked session, or a pending copy age read, has waited an hour unhandled, or fan-out's series of that age has gone.
+       - alert: envoy_marks_restored_untouched
+-        expr: sum(envoy_marks_restored_untouched) > 0 or max(absent_over_time(envoy_marks_restored_untouched[10m]) and on () count_over_time(envoy_marks_restored_untouched[20h]))
++        expr: sum(envoy_marks_restored_untouched) >= 0 or max(absent_over_time(envoy_marks_restored_untouched[10m]) and on () count_over_time(envoy_marks_restored_untouched[20h]))
+         for: 60m
+         annotations:
+           owner: marks

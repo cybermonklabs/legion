@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -19,7 +20,10 @@ import (
 // written back to it, the one with none becomes a tombstone, and neither record is written forward,
 // so both stay ended. envoy_session_marks repaired alone from a backup holding a record whose
 // tombstone went after its keep: the record is deleted and no copy is written; beside it a record
-// next to a key that holds pending alone is settled by its N.
+// next to a key that holds pending alone is settled by its N. A record fan-out's own removal
+// deleted after its end (a), envoy_session_marks repaired alone from a backup holding it standing
+// while marks-identity is missing, a change of both stores: the tombstone that removal wrote, newer
+// than the brought-back record, deletes it.
 func TestADeletedRecordDoesNotComeBackAfterARepair(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -99,6 +103,39 @@ func TestADeletedRecordDoesNotComeBackAfterARepair(t *testing.T) {
 		}
 		if c, ok := w.copyOf(t, pending); !ok || c.Pending != nil || c.Record == nil || c.Record.N != landed.N {
 			t.Errorf("the key holding pending reads %+v (found %t), want the copy written from the record at its N %d", c, ok, landed.N)
+		}
+	})
+
+	t.Run("fan-out's own delete, then a repair under a change of both stores", func(t *testing.T) {
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid := w.sessionIn(t, "ses_deleted_both", 0)
+		w.owned(t, sid, ctxN(1), 1)
+		a := w.activate(t, 0, w.removalsConfig("fanout-a"), 0)
+		awaitGate(t, a.Partition)
+		if answer := w.markAnswered(t, sid, 1, 1); answer.Applied == nil {
+			t.Fatalf("the mark is answered %+v, want applied", answer)
+		}
+		snap := fanouttest.SnapshotBucket(t, w.ops, native.MarksBucket)
+		w.putOwnerEnd(t, sid, native.MarkEndCaseA, 1, 1)
+		w.awaitEnded(t, sid, native.MarkEndCaseA, 1)
+		testwait.Until(t, "fan-out's removal to delete the ended record", func() (bool, bool) {
+			_, _, ok := w.record(t, sid)
+			return ok, !ok
+		})
+		tomb, ok := w.copyOf(t, sid)
+		if !ok || tomb.Tombstone == nil {
+			t.Errorf("once fan-out deleted the record the copy reads %+v (found %t), want its tombstone", tomb, ok)
+		}
+		a.stop()
+		fanouttest.RestoreMarks(t, w.ops, snap, fanouttest.RestoreMarksOptions{MarksAlone: true}).Lift()
+		w.deleteKey(t, native.FanoutBucket, native.MarksIdentityKey)
+
+		w.startMarked(t, w.removalsConfig("fanout-b"))
+		if rec, _, ok := w.record(t, sid); ok {
+			t.Errorf("after the repair under a change of both stores the deleted record came back: %+v", rec)
+		}
+		if c, ok := w.copyOf(t, sid); tomb.Tombstone != nil && (!ok || c.Tombstone == nil || *c.Tombstone != *tomb.Tombstone) {
+			t.Errorf("after the repair the copy reads %+v (found %t), want the removal's tombstone %+v", c, ok, *tomb.Tombstone)
 		}
 	})
 }

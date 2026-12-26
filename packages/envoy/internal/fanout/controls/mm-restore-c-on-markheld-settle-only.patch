@@ -4,7 +4,7 @@ dropped unless the session is held in markheld.<sid>, and a view the partition s
 (c), so a listed session settled by the
 reconcile, or a pending view decided, keeps a mark whose contexts all retired by its own retirement.
 It must fail TestAHeldSessionsSettlingDerivesEndCAgain, its rows "a listed session held before its read" and "a written-back view decided by the owner's retry":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 240s -run '^TestAHeldSessionsSettlingDerivesEndCAgain$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 240s -run '^TestAHeldSessionsSettlingDerivesEndCAgain' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_ends.go
 +++ b/packages/envoy/internal/fanout/scan/marks_ends.go
