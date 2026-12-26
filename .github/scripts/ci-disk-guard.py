@@ -497,9 +497,10 @@ def publish(title, sample):
     annotation('notice' if saved else 'warning', title, preview)
 
 
-def report(phase, filesystem=Path('/')):
+def report(phase, filesystem=Path('/'), *, free_space=None):
     deadline = time.monotonic() + SAMPLE_SECONDS
-    body = [df('-h', filesystem, deadline), df('-i', filesystem, deadline)]
+    body = ([df('-h', filesystem, deadline), df('-i', filesystem, deadline)]
+            if free_space is None else [free_space.rstrip()])
     device = filesystem.stat().st_dev
     body.insert(0, f'Sampled filesystem: {filesystem} (device {os.major(device)}:{os.minor(device)}).')
     paths, capped = plan(Path(os.environ['RUNNER_TEMP']))
@@ -544,9 +545,10 @@ def limit_memory():
 
 if __name__ == '__main__':
     limit_memory()
-    if sys.argv[1:] == ['before']:
-        reserve()
-        report('selector handoff (before build)')
+    if sys.argv[1:] == ['reserve']:
+        sys.exit(0 if reserve() else 1)
+    elif len(sys.argv) == 3 and sys.argv[1] == 'before':
+        report('selector handoff (before build)', free_space=sys.argv[2])
     elif sys.argv[1:] == ['after']:
         pressure = replay()
         if not pressure:
@@ -557,4 +559,4 @@ if __name__ == '__main__':
     elif len(sys.argv) == 3 and sys.argv[1] == 'observe':
         observe(int(sys.argv[2]))
     else:
-        sys.exit('usage: ci-disk-guard.py before | after | observe <build-pid>')
+        sys.exit('usage: ci-disk-guard.py reserve | before <free-space-sample> | after | observe <build-pid>')
