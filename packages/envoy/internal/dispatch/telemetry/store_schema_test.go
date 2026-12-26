@@ -348,7 +348,7 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // which it reads through its public view; and Dispatch's views (dispatchReadViews), each read
 // through its public view too. events.github_rate's malformed count,
 // events.github_rate_malformed, names no project, and legion_reader reads it.
-var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
+var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "dispatch_record_publications", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
@@ -449,10 +449,11 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 }
 
 // The reader roles' grants and limits. legion_dispatch_reader reads every table and view of the
-// migrations, a parameterized view with a sample value for each parameter (sampleArguments);
+// migrations but events.dispatch_record_publications, which both roles are refused, a parameterized
+// view with a sample value for each parameter (sampleArguments);
 // legion_reader reads each but readerWithheld, the views among them, and is refused each of
-// readerWithheld (ACCESS_DENIED), each refusal's control being legion_dispatch_reader's answer to
-// the same query. A view with a parameter no sample stands for fails the test, so no view goes
+// readerWithheld (ACCESS_DENIED), each other refusal's control being legion_dispatch_reader's answer
+// to the same query. A view with a parameter no sample stands for fails the test, so no view goes
 // unread: the control is a view of the test's own with such a parameter. The migrations load no
 // row of the repository list. legion_dispatch_reader reads under Dispatch's read limits, which a
 // query can lower, cannot raise, and cannot take away by setting one to 0, which ClickHouse reads
@@ -485,6 +486,14 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	}
 	for _, table := range tables {
 		read := "SELECT count() FROM events." + table + arguments[table]
+		if table == "dispatch_record_publications" {
+			for _, login := range []telemetry.Login{telemetrytest.Reader, telemetrytest.DispatchReader} {
+				if _, err := store.Client(login).Query(t.Context(), read); !telemetry.IsCode(err, accessDenied) {
+					t.Errorf("%s reading events.%s = %v, want ACCESS_DENIED", login.User, table, err)
+				}
+			}
+			continue
+		}
 		count := store.Query(t, telemetrytest.DispatchReader, read)
 		if table == "code_repositories" && count != "0" {
 			t.Errorf("the migration populated the repository list: %s rows", count)

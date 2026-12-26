@@ -22,3 +22,12 @@ func DropViewerFilter(t testing.TB) {
 	viewerClause = func([]string) string { return "1" }
 	t.Cleanup(func() { viewerClause = kept })
 }
+
+// NewSnapshotForTest supplies a previously completed observation for source-order and grant tests.
+func NewSnapshotForTest(client *Client, current []Visibility) *Snapshot {
+	rows := make(map[string]Visibility, len(current))
+	for _, project := range current {
+		rows[project.Project] = project
+	}
+	return &Snapshot{client: client, rows: rows}
+}

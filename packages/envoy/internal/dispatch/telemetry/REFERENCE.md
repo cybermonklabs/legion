@@ -50,7 +50,7 @@ Every view of the store runs as its definer, the login the migrations ran as (`D
 - `legion_bus_writer`, the reader's role, may insert into `events.bus_in` and select from it, and nothing else.
 - `legion_reader`, which every tailnet member reads as, reads `events.legion_schema_versions`, and every lane only through its view: `events.dispatch_events_public`, `events.dispatch_records_public`, `events.legion_state_events_public`, `events.legion_worker_events_public`, `events.envoy_delivery_ends_public`, `events.github_deliveries_public`, `events.ci_jobs_public`, `events.ci_runs_public`, `events.ci_markers_public`, and `events.bus_freshness`; the views of GitHub API use, `events.github_use_hourly`, `events.github_refused_hourly`, `events.github_quota` and `events.github_holds`, which leave out the messages of a project not marked public; `events.github_rate_malformed`, which counts the malformed `github_rate` messages of no project and of a project marked public, and names no project; each issue's timeline only through the `_public` view of each timeline view (see "Each issue's timeline"); the document versions, prompts, sessions' releases and blockers' waits only through the `_public` view of each (see "Document versions, prompts, releases and blockers"); each issue's review rounds only through `events.review_rounds_public` (see "Each issue's review rounds"); and the numbers Dispatch shows only through `events.issue_segment_figures_public`, `events.issue_stage_figures_public`, `events.project_ci_runs_public`, `events.project_ci_jobs_public` and `events.project_lead_times_public` (see "Dispatch's reads"). It reads neither `events.bus`, `events.bus_in`, the tables behind those views, `events.dispatch_events_history`, `events.github_rate`, the timeline's tables (`events.issue_facts`, `events.pull_request_credit_events`, `events.pull_request_credits`, `events.project_default_assignees`, `events.pull_request_facts`, `events.pull_request_deliveries`, `events.timeline_changes`, `events.issue_timeline_rows`), the timeline views themselves, the views those `_public` views read, `events.pull_request_reviews`, `events.review_rounds`, Dispatch's views themselves, `events.project_visibility`, `events.project_visibility_ranked`, `events.public_projects` nor `events.private_repositories`.
 - `legion_reader` also reads the step and repository CI views of "Repository CI" below, only through their `_public` views, which keep a repository out as `events.ci_jobs_public` does. Its role sets no read limit; `legion_dispatch_reader`'s 200 MB and 5 s are less than a week of a large repository's jobs reads.
-- `legion_dispatch_reader` reads every table and view below with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
+- `legion_dispatch_reader` reads the tables and views below except `events.dispatch_record_publications`, with Dispatch's read limits: 5 s, 2 threads, 2 GB of memory, 200 MB read and 100,000 result rows a query, and a query past one of them fails. A query of that role may lower a limit; it can neither raise one nor take it away by setting it to 0, which ClickHouse reads as no limit. Dispatch filters each of its reads by the viewer's projects.
 
 Both reader roles read with ClickHouse's query condition cache off (`use_query_condition_cache = 0`, migration `20261222131609_reader_query_condition_cache`). On 26.8.34.13 the cache can keep a block as matching no row of an outer `WHERE` above a subquery's `PREWHERE` and `LIMIT`, and the same query then skips a row of that block that a later `INSERT` made match (fixed by ClickHouse#121946 in 26.12.3.7, not in 26.8). A readonly user cannot set it per query, so the roles carry it beside their limits; the schema and admin logins keep ClickHouse's default.
 
@@ -61,8 +61,14 @@ A check result names two issues: Dispatch appends its `result.recorded` and `res
 Each view that reads a result keeps it only where both issues' projects are marked public (migration `20261224025000_result_recording_project`), so a private issue's key, session and commit never reach `legion_reader` through a public issue's check.
 GitHub's and the CI lane's rows name a repository and no project: GitHub's payload names none, and no table of these lanes reads one. Their views keep a row only when its repository, `owner/name` in lower case, is none of `events.private_repositories`: the repositories of the projects not marked public, as Dispatch's newest snapshot of each project lists them. GitHub's view reads a row's repository as `named_repository`, which takes the repository of a CI delivery's copy or marker from its payload, and keeps no row that names no repository. A project's repositories are those Dispatch counts as its own: its default repository (`projects.default_repo`) and each repository one of its issues names (`issues.repo`), the two every issue of the project resolves to. So a public project's repository and a repository of no project show, and a private project's repository does not, even where a public project names it too. Before Dispatch's first snapshot the store knows no project's repositories, so these views show no row. A repository set as a project's default, or named by one of its issues, while Dispatch runs reaches the store with the next snapshot row Dispatch stores of the project (below), and its rows show until then.
 At each boot, once the migrations apply, Dispatch reads every project's visibility and stores it as a snapshot row (`is_snapshot` 1, `telemetry.Run`). It reads them in one REPEATABLE READ, READ ONLY transaction, each project with Hp, the id of the newest of its `project.created` and `project.access_changed` events that transaction sees, 0 for none, as the row's `event_id`. Hp is the project's own, not the log's newest id: Dispatch's event ids are not in commit order, but each write of a project's visibility takes the project's lock before it takes its event's id, so the project's visibility events are in commit order, and a change the read did not see carries an id above Hp and outranks the snapshot when it lands.
-While it runs, Dispatch keeps the snapshot current: at each commit of one of its events (at most once each 5 seconds) and at least each minute, it reads every project's visibility, Hp and repositories again, and stores a snapshot row for each project whose visibility, Hp or repositories changed since the row it last stored (`telemetry.Snapshot.Update`). That read takes Hp from the project's `project.created`, by index, and from `project_access_changes`, which holds the id of each `project.access_changed`, and never below the boot's Hp. So a repository a project names, and a project made private or public with no event, after the boot reach the store within seconds of the next event, and within a minute when no event follows.
+While it runs, Dispatch keeps the snapshot current: at each commit of one of its events (at most once each 5 seconds) and at least each minute, it reads every project's visibility, Hp and repositories again, and stores a snapshot row for each project whose visibility, Hp or repositories changed since the row it last stored (`telemetry.Snapshot.Refresh`). That read takes Hp from the project's `project.created`, by index, and from `project_access_changes`, which holds the id of each `project.access_changed`, and never below the boot's Hp. So a repository a project names, and a project made private or public with no event, after the boot reach the store within seconds of the next event, and within a minute when no event follows. A failed read or write is reported and retried by the existing pass.
 Two snapshot rows of one project can share an `event_id`: a change of visibility or of repositories made with no visibility event (the SQL statement `internal/dispatch/access/store.go` supports, or a repository named) leaves Hp where it was. `written_at`, the store's clock at each insert, tells them apart, so the later row decides even before ClickHouse merges the two.
+Before each fresh source read, `Snapshot.Refresh` captures up to 1,000 unreleased private typed records per project from projects its last completed source observation marked public.
+An empty boot observation selects no candidates; a project just reopened can release records on a later existing pass, including when Hp did not change.
+Candidate selection grants no access: only the fresh source read can authorize the captured records.
+Capture has a separate one-second budget, including response decoding, and a 20 MB result bound; overflow or failure discards the capture without skipping the source read or visibility write.
+Exact proof insertion follows the visibility write, has its own one-second budget, and failure leaves the uncaptured or unproved records private for a later pass.
+Neither insert time nor a maximum event ID proves that a new private record is public.
 `events.bus_freshness` counts what the views keep: a Dispatch row of a project marked public, a daemon's or the listener's row that names a project marked public or names none, and a GitHub or CI row of a repository no project not marked public names (a GitHub row that names no repository is not counted). It carries no subject and no body, only counts and times for each stream, lane and minute, so a lane's rows of no project count: such a count says nothing of who may read them.
 
 ## What a deployment must provide
@@ -152,7 +158,7 @@ The Legion records of a run of an issue (`step.recorded`, `plan.recorded`), rows
 Its materialized view accepts the public record subject and `private.<project>.notifications.dispatch.record.<project>.<issue>.<type>` (migration `20261226033946_private_dispatch_records`).
 For a private subject, both project tokens must be the carried event's project, and its issue and type must match the carried event.
 The private form accepts only literal project and issue keys and `plan.recorded` or `step.recorded`; the stored `subject` stays physical.
-The migration changes only the materialized view's query, not its definer, typed columns, sort key, existing rows or public view.
+Typed records keep their original columns, sort key and physical subject; public release of a private-subject record also requires the exact proof described under `events.dispatch_records_public`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -169,6 +175,23 @@ The migration changes only the materialized view's query, not its definer, typed
 | `owner` | `String` | As `events.dispatch_events`' `owner`. |
 | `parties` | `Array(String)` | As `events.dispatch_events`' `parties`. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
+
+### events.dispatch_record_publications
+
+Exact private records a fresh source visibility observation allowed the direct public record view to release.
+The snapshot writer captures these identities before beginning that source observation and inserts only captures whose own project it then reads public.
+The key contains the typed table's whole deduplication identity (`project`, `issue_key`, `event_id`) plus type and physical subject; `project_key` must match the project.
+Repeated deliveries and concurrent snapshot writers can insert the same proof again without authorizing another record.
+Only the schema writer and view definer read this table; neither reader role has a grant.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `String` | The captured typed record's project. |
+| `project_key` | `String` | The same project, carried into the exact proof predicate. |
+| `issue_key` | `String` | The captured record's issue. |
+| `event_id` | `UInt64` | The captured Dispatch event id, not an ordering cursor. |
+| `type` | `String` | The captured `plan.recorded` or `step.recorded` type. |
+| `subject` | `String` | The validated private physical subject captured with that identity. |
 
 ### events.legion_state_events
 
@@ -628,6 +651,12 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 ### events.dispatch_records_public
 
 `events.dispatch_records`' rows under the private rule. `legion_reader` reads Dispatch's records here.
+A canonical public-subject row retains the current project-visibility rule.
+A validated private physical row also needs its exact `(project, project_key, issue_key, event_id, type, subject)` in `events.dispatch_record_publications`.
+A stale public project listing alone therefore cannot release a newly written private record.
+A later fresh public source observation can release a previously captured private record, including a same-Hp SQL-only reopening; unchanged passes also certify new captures.
+The current `public_projects` condition still hides previously released records when the project is marked private.
+This predicate governs the direct record view, not the separate record-derived timeline and issue-event views.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
