@@ -595,12 +595,20 @@ interface FramePresentation {
   readonly hasHistory?: boolean;
   readonly after?: number;
   readonly publishedAt?: number | undefined;
+  readonly page?: "replay" | "earlier" | undefined;
 }
 
 function frameFor(
   entry: RingEntry,
   cleared?: ConversationCleared,
-  { byteLimit, remainingBytes, hasHistory = false, after = 0, publishedAt }: FramePresentation = {}
+  {
+    byteLimit,
+    remainingBytes,
+    hasHistory = false,
+    after = 0,
+    publishedAt,
+    page,
+  }: FramePresentation = {}
 ): Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | null | undefined {
   const conversationSeq = entry.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
   const superseding = entry.supersedes === undefined ? {} : { supersedes: entry.supersedes };
@@ -660,18 +668,22 @@ function frameFor(
       ...superseding,
       v: AGENT_STREAM_PROTOCOL,
     } as const satisfies AgentStreamFrame;
+    const readJobs =
+      message.role === "event" && entry.seq > after ? message.host.readBackgroundJobs : undefined;
+    const historyLimit = AGENT_STREAM_LIMITS.historyBytes - JSON_ARRAY_BYTES;
     const budget =
       byteLimit ??
-      AGENT_STREAM_LIMITS.historyBytes -
-        JSON_ARRAY_BYTES -
-        (cleared === undefined ? 0 : jsonBytes(cleared) + 1);
+      historyLimit -
+        (cleared === undefined || (page === "earlier" && readJobs !== undefined)
+          ? 0
+          : jsonBytes(cleared) + 1);
     const frameBytes = jsonBytes(frame);
     const room = budget - frameBytes;
-    if (room < 0) return undefined;
+    const canDefer = page === "replay" && readJobs !== undefined && budget < historyLimit;
+    if (room < 0 && !canDefer) return undefined;
     let texts: Iterable<string>;
     if (message.role === "event") {
       const heading = `${message.host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
-      const readJobs = entry.seq > after ? message.host.readBackgroundJobs : undefined;
       if (readJobs === undefined) {
         texts = eventTexts(heading, () => message.host.content);
       } else {
@@ -701,9 +713,29 @@ function frameFor(
           noticeBytes = TEXT_PART_BYTES + 1 + textBytes;
         }
         const stampBytes = publishedAt === undefined ? 0 : jsonBytes({ publishedAt }) - 1;
+        const jobs = canDefer ? readJobs() : undefined;
+        if (jobs !== undefined) {
+          const standaloneRoom = historyLimit - frameBytes;
+          const completeFacts = fitBackgroundJobs(jobs, standaloneRoom - sourceBytes - noticeBytes);
+          if (
+            !completeFacts.backgroundJobsTruncated &&
+            fillEventParts(
+              parts,
+              eventTexts(heading, readContent),
+              standaloneRoom - (jsonBytes(completeFacts) - 1),
+              false
+            )
+          ) {
+            // The replay header has its own cost. Keep a pageable notice intact so
+            // the replay budget can defer it, rather than advance past clipped text.
+            return { ...frame, message: { ...frame.message, ...completeFacts } };
+          }
+          parts.length = 0;
+          if (room < 0) return undefined;
+        }
         const reserved = room - stampBytes - sourceBytes - noticeBytes;
         if (byteLimit !== undefined && reserved < BACKGROUND_JOBS_BYTES) return null;
-        const facts = fitBackgroundJobs(readJobs(), reserved);
+        const facts = fitBackgroundJobs(jobs ?? readJobs(), reserved);
         const factsBytes = jsonBytes(facts) - 1;
         if (byteLimit !== undefined && factsBytes > reserved) return null;
         if (
@@ -1591,7 +1623,11 @@ export class AgentStreamPublisher {
     return this.#replay(sessionID, history);
   }
 
-  #replay(sessionID: string, history: AttachedHistory | undefined, after = 0): AgentStreamReplay {
+  #replay(
+    sessionID: string,
+    history: AttachedHistory | undefined,
+    after?: number
+  ): AgentStreamReplay {
     const ordered = [...this.#history.values()].sort(
       history === undefined ? (left, right) => left.at - right.at : compareHistory
     );
@@ -1614,9 +1650,10 @@ export class AgentStreamPublisher {
       if (entry === undefined) continue;
       const separator = frames.length > 0 || tail.length > 0 ? 1 : 0;
       const frame = frameFor(entry, this.#cleared, {
-        after,
+        after: after ?? 0,
         byteLimit: replayFrameBytes,
         hasHistory: history !== undefined,
+        page: history !== undefined && after === undefined ? "replay" : undefined,
         remainingBytes:
           first === undefined ? undefined : AGENT_STREAM_LIMITS.historyBytes - used - separator,
       });
@@ -1680,7 +1717,7 @@ export class AgentStreamPublisher {
     const selection = selectHistoryPage(this.#history.values(), boundary);
     if (selection === undefined) return undefined;
     return buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) =>
-      frameFor(entry, this.#cleared, { hasHistory: true, remainingBytes })
+      frameFor(entry, this.#cleared, { hasHistory: true, page: "earlier", remainingBytes })
     );
   }
 
@@ -1734,7 +1771,7 @@ export class AgentStreamPublisher {
     if (selection === undefined) return undefined;
     return transcript.withMessageBodies((materialize) =>
       buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) => {
-        const presentation = { hasHistory: true, remainingBytes };
+        const presentation = { hasHistory: true, page: "earlier" as const, remainingBytes };
         if (!("position" in entry)) {
           return frameFor(entry, this.#cleared, presentation);
         }
