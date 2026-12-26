@@ -14,17 +14,20 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlaunch"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type launchAdapterRig struct {
-	mapping string
-	base    string
-	bun     string
+	mapping   string
+	base      string
+	bun       string
+	workspace string
 
 	mu      sync.Mutex
 	held    testlaunch.Mapping
@@ -33,9 +36,9 @@ type launchAdapterRig struct {
 }
 
 type launchAdapterPod struct {
-	issue                   string
-	image                   string
-	workspace, workspaceDir string
+	issue     string
+	image     string
+	workspace string
 }
 
 func newLaunchAdapterRig(t *testing.T, legion, diffs, bun string) *launchAdapterRig {
@@ -47,13 +50,19 @@ func newLaunchAdapterRig(t *testing.T, legion, diffs, bun string) *launchAdapter
 		t.Fatalf("make the launch adapter's diff directory: %v", err)
 	}
 	base := testtmp.Dir(t, filepath.Join("r999", testlaunch.PrivateDir, shimwire.GenerationDir(999), ompsessions.SocketName))
-	for _, dir := range []string{base, t.TempDir()} {
+	work := t.TempDir()
+	for _, dir := range []string{base, work} {
 		if testlaunch.PodPath(dir + "/") {
 			t.Fatalf("the launch adapter's roots and the test's files would be in %s, a pod path the adapter moves in every launch; run the driver where TMPDIR is outside /legion, /opt/legion and /var/run/legion", dir)
 		}
 	}
+	clone, shared := filepath.Join(work, "clone"), filepath.Join(work, "legion-208")
+	jj := fixturegit.Isolated(t, t.TempDir())
+	jj.Ctx = testwait.Context(t)
+	jj.Run(work, fixturegit.JJInit(clone, true)...)
+	jj.Run(clone, "jj", "workspace", "add", shared, "--name", "legion-208", "-R", clone)
 	a := &launchAdapterRig{
-		mapping: filepath.Join(base, "launch-adapter.json"), base: base, bun: bun,
+		mapping: filepath.Join(base, "launch-adapter.json"), base: base, bun: bun, workspace: shared,
 		held: testlaunch.Mapping{Legion: legion, Diffs: diffs, Pods: []testlaunch.Pod{}}, volumes: map[string]string{},
 	}
 	if err := testlaunch.WriteMapping(a.mapping, a.held); err != nil {
@@ -113,12 +122,12 @@ func (a *launchAdapterRig) volume(pod launchAdapterPod) (string, error) {
 	}
 	at := filepath.Join(volume, rest)
 	if held, err := os.Readlink(at); err == nil {
-		if held != pod.workspaceDir {
-			return "", fmt.Errorf("the volume of issue %s links %s to %s, and a pod of it names %s", pod.issue, pod.workspace, held, pod.workspaceDir)
+		if held != a.workspace {
+			return "", fmt.Errorf("the volume of issue %s links %s to %s, want %s", pod.issue, pod.workspace, held, a.workspace)
 		}
 		return volume, nil
 	}
-	if err := launchAdapterLink(at, pod.workspaceDir); err != nil {
+	if err := launchAdapterLink(at, a.workspace); err != nil {
 		return "", fmt.Errorf("link the workspace of issue %s: %w", pod.issue, err)
 	}
 	return volume, nil

@@ -175,8 +175,8 @@ func (p *silentProof) podReady(pod, uid string, roles map[string]string) {
 			wanted[role] = token
 		}
 	}
-	root := launchAdapterPod{issue: issue.key, image: p.image, workspace: workspace, workspaceDir: r.pods.workspace}
-	r.pods.podReady(r.kube.prefix, pod, uid, issue.key, wanted, nil, func(role, dir string, _ *idleRigPodProcesses) {
+	root := launchAdapterPod{issue: issue.key, image: p.image, workspace: workspace}
+	r.pods.podReady(r.kube.prefix, pod, uid, wanted, nil, func(role, dir string, _ *idleRigPodProcesses) {
 		r.agents.setPrivate(issue.key, role, dir)
 		if err := p.adapter.record(root, role, dir); err != nil {
 			p.t.Errorf("record the pod root of %s/%s for the launch adapter: %v", pod, role, err)
