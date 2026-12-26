@@ -246,8 +246,20 @@ module_job_runner_tools() {
   cp "$source_root/bazel/bazel_patterns.py" "$tools/bazel/"
   cp "$source_root/bazel/go/go_name_lists.py" "$source_root/bazel/go/go_build_tags.py" "$tools/bazel/go/"
   cp "$source_root/packages/envoy/scripts/database-skips.sh" "$tools/packages/envoy/scripts/"
-  printf 'import pathlib, sys\npathlib.Path(sys.argv[1], "notice").write_text("")\n' \
-    >"$tools/scripts/e2e/lib/daemon-go-job-fixtures.py"
+  cat >"$tools/scripts/e2e/lib/daemon-go-job-fixtures.py" <<'PY'
+import json, pathlib, sys
+
+if sys.argv[1] == "--select":
+    routes = json.loads(pathlib.Path(sys.argv[2]).read_text())
+    print(json.dumps({"groups": [{"packages": routes, "tests": json.load(sys.stdin)}], "ci_only": {}}))
+else:
+    directory = pathlib.Path(sys.argv[1])
+    (directory / "notice").write_text("")
+    for n, step in enumerate(json.loads(pathlib.Path(sys.argv[2]).read_text())["steps"], 1):
+        (directory / f"{n}.routes").write_text(json.dumps(step["packages"]))
+        (directory / f"{n}.fixtures.json").write_text('{"labels": [], "errors": [], "required": {}}')
+        (directory / f"{n}.env").touch()
+PY
   if ! command -v cc >/dev/null; then
     printf '#!/usr/bin/env bash\n' >"$scratch/bin/cc"
     chmod +x "$scratch/bin/cc"

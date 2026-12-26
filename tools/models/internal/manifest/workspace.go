@@ -648,7 +648,21 @@ func (w GoWorkspace) Write(tree, base string) error {
 			fmt.Fprintf(&text, " => %s\n", strconv.Quote(filepath.ToSlash(filepath.Join(base, replace.directory))))
 		}
 	}
-	return os.WriteFile(filepath.Join(tree, "go.work"), []byte(text.String()), 0o600)
+	// A staged go.work can retain a read-only mode or be a link. Replace
+	// its directory entry without writing through it or changing its mode.
+	tmp, err := os.CreateTemp(tree, ".go.work-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(text.String()); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(tree, "go.work"))
 }
 
 func (w GoWorkspace) absoluteReplacement(path, directory, base string) (string, error) {
