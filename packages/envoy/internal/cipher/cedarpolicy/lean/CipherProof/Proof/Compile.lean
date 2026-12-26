@@ -88,9 +88,33 @@ def ownViews (views : GMap GoResourceKey Loc) (inner : GoResourceKey → GMap Go
   iprop([∗ map] k ↦ v ∈ views, v ↦$ inner k)
 
 /--
-The inner loop's invariant at a prefix of the key list: every key already visited holds the
-policies the Go's two scope tests keep of the rows so far, and every key not yet visited is
-unchanged. `RetainsExactlyGo` is the per-key statement; this says which keys it holds of yet.
+One key's view after the body has run for the row `(id, pol)`: the policy is stored when the
+Go's two scope tests keep it at that key, and the view is untouched when they do not. The
+condition is `GoKeeps`, on Go values, so it reads nothing of Cedar.
+-/
+def viewStepped (k : GoResourceKey) (scopes : GoInterface × GoInterface) (id : GoPolicyID)
+    (pol : Loc) (after before : GMap GoPolicyID Loc) : Prop :=
+  (GoKeeps k scopes ∧ after = GMap.insert id pol before) ∨
+  (¬ GoKeeps k scopes ∧ after = before)
+
+/--
+The invariant of the view loop, in the shape `wp_map_for_range` asks for: `P : List K → Int →
+IProp GF`, given the key list and the index, with the body holding none of the outer map's
+points-to. So `ownViews` lives inside it, and "already visited" is `keys.take i.toNat`, the
+prefix the index names.
+-/
+def viewLoopInv (scopes : GoInterface × GoInterface) (id : GoPolicyID) (pol : Loc)
+    (views : GMap GoResourceKey Loc) (before : GoResourceKey → GMap GoPolicyID Loc)
+    (keys : List GoResourceKey) (i : Int) : IProp GF :=
+  iprop(∃ inner : GoResourceKey → GMap GoPolicyID Loc,
+    ownViews views inner ∗
+    ⌜(∀ k ∈ keys.take i.toNat, viewStepped k scopes id pol (inner k) (before k)) ∧
+      (∀ k, k ∉ keys.take i.toNat → inner k = before k)⌝)
+
+/--
+What the loop leaves, read as the statement's per-key conclusion: a view that was `before` and
+has had every row stepped into it retains exactly the policies the Go keeps. This is the step
+from the loop's invariant at `GMap.size views` to `RetainsExactlyGo`.
 -/
 def viewsRetainOn (visited : List GoResourceKey) (scopesOf : Loc → GoInterface × GoInterface)
     (policies : GMap GoPolicyID Loc) (inner before : GoResourceKey → GMap GoPolicyID Loc) :

@@ -41,9 +41,24 @@ modelled_stdlib_go = "1.26.11"
 # name. `translate = ["!*"]` keeps no function; `translate_types = true` keeps the structures.
 [generators.cedar_go]
 version = "v1.9.4"
-types_filter = 'translate = ["!*"], translate_types = true, imports = ["!*"]'
-ast_filter = 'translate = ["!*"], translate_types = true, imports = ["github.com/cedar-policy/cedar-go/types"]'
-envoy_filter = 'translate = ["scopeCanMatch"], translate_types = true, imports = ["github.com/cedar-policy/cedar-go/types", "github.com/cedar-policy/cedar-go/x/exp/ast"]'
+
+# The filters, as tables rather than as strings: a string had to be split on commas to be written
+# out, and `imports = ["a", "b"]` has a comma in it, so the written filter was not the recorded one
+# and the generator refused. A parser reads these; nothing splits them.
+[generators.cedar_go.types_filter]
+translate = ["!*"]
+translate_types = true
+imports = ["!*"]
+
+[generators.cedar_go.ast_filter]
+translate = ["!*"]
+translate_types = true
+imports = ["github.com/cedar-policy/cedar-go/types"]
+
+[generators.cedar_go.envoy_filter]
+translate = ["scopeCanMatch"]
+translate_types = true
+imports = ["github.com/cedar-policy/cedar-go/types", "github.com/cedar-policy/cedar-go/x/exp/ast"]
 
 # What the generators wrote, and what the theorems are therefore about.
 [generated.sha256]

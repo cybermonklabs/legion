@@ -97,12 +97,20 @@ def check_source(lock: dict, package: Path, differs: list[str]) -> None:
 def generate(out: Path, module: Path, cedargo: Path, lock: dict, logs: Path) -> None:
     filters = lock.get("generators", {}).get("cedar_go", {})
     for name in ("types_filter", "ast_filter", "envoy_filter"):
-        if name not in filters:
-            raise Unknown(f"translation.lock records no generators.cedar_go.{name}")
+        if not isinstance(filters.get(name), dict) or not filters[name]:
+            raise Unknown(f"translation.lock records no generators.cedar_go.{name} table")
 
-    def write_filter(path: Path, text: str) -> None:
+    def write_filter(path: Path, spec: dict) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("".join(f"{part.strip()}\n" for part in text.split(",") if "=" in part))
+        lines = []
+        for key, value in spec.items():
+            if isinstance(value, bool):
+                lines.append(f"{key} = {str(value).lower()}")
+            elif isinstance(value, list):
+                lines.append(f"{key} = [" + ", ".join(f'"{v}"' for v in value) + "]")
+            else:
+                raise Unknown(f"{path.name}: {key} is neither a flag nor a list")
+        path.write_text("\n".join(lines) + "\n")
 
     cfg, cfg_envoy = out / "cfg", out / "cfgenvoy"
     write_filter(cfg / "github_com/cedar_policy/cedar_go/types.toml", filters["types_filter"])
