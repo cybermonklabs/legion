@@ -241,7 +241,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	want := api.WaveReleaseResponse{
 		Released: []string{child}, Started: []string{},
-		Held: []api.HeldChild{{Issue: child, BlockedBy: []string{}}},
+		Held: []api.HeldChild{{Issue: child}},
 	}
 	if !reflect.DeepEqual(released, want) {
 		state, body = settled(t, d, "answer its own state", func(api.State) bool { return true })
