@@ -816,6 +816,22 @@ export function IssueBoard({
     const ownRedraw = card === null && focusOnDocument() && reading;
     const stands =
       active === claim.held || handedOffTo(claim.held, claim.cell, claim.from) || ownRedraw;
+    {
+      const sink = (globalThis as unknown as { claimTrace?: unknown[] }).claimTrace ?? [];
+      (globalThis as unknown as { claimTrace?: unknown[] }).claimTrace = sink;
+      sink.push({
+        at: "readMoveFocusLoss",
+        card: card !== null,
+        handed: handedOffTo(claim.held, claim.cell, claim.from),
+        heldConnected: claim.held.isConnected,
+        ms: Math.round(performance.now()),
+        onDocument: focusOnDocument(),
+        ownRedraw,
+        reading,
+        sameAsHeld: active === claim.held,
+        stands,
+      });
+    }
     if (!stands) {
       moveFocus.current = null;
       return readPriorityLoss();
@@ -1048,15 +1064,40 @@ export function IssueBoard({
         claimFocus(stood, movedSince(pressedAt));
       }
     };
+    const trace = (at: string, fields: Record<string, unknown>) => {
+      const sink = (globalThis as unknown as { claimTrace?: unknown[] }).claimTrace ?? [];
+      (globalThis as unknown as { claimTrace?: unknown[] }).claimTrace = sink;
+      sink.push({ at, ms: Math.round(performance.now()), ...fields });
+    };
+    const placeOf = (node: Element | null): string =>
+      node === null
+        ? "null"
+        : node === document.body
+          ? "body"
+          : (cardAround(node)?.dataset.boardCard ??
+            node.closest("section[data-board-column]")?.getAttribute("data-board-column") ??
+            "elsewhere");
     const restored = () => {
+      const activeAt = document.activeElement;
+      const ownAt = claim();
+      trace("restored", {
+        active: placeOf(activeAt),
+        card: boardNode(`[data-board-card="${key}"]`) !== null,
+        claim: ownAt === null ? null : placeOf(ownAt.held),
+        connected: ownAt?.held.isConnected ?? null,
+        ours: ours(activeAt),
+        samePress: lastPressedKey.current === key,
+      });
       if (lastPressedKey.current !== key) return;
       const active = document.activeElement;
       const own = claim();
       if (!ours(active)) {
         if (own !== null) moveFocus.current = null;
+        trace("restored.dropped", { active: placeOf(active) });
         return;
       }
       claimFocus(active, (own?.scrolled ?? false) || movedSince(own?.at ?? pressedAt));
+      trace("restored.kept", { active: placeOf(active) });
     };
     const listener = { placed, restored };
     const moved =
@@ -1065,6 +1106,12 @@ export function IssueBoard({
         : moveCard(key, target.status, target.insertionIndex, listener);
     void moved.finally(() => {
       const own = claim();
+      trace("settled", {
+        card: boardNode(`[data-board-card="${key}"]`) !== null,
+        claim: own === null ? null : placeOf(own.held),
+        connected: own?.held.isConnected ?? null,
+        fetching: queryClient.isFetching(projectReads),
+      });
       if (own === null) return;
       const drawOwed = queryClient.isFetching(projectReads) > 0 || !own.held.isConnected;
       if (drawOwed) own.ended = true;

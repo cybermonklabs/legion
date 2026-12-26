@@ -312,6 +312,21 @@ test("each Board column mounts one window of its cards, and a column far off scr
     triage.locator('[data-board-card="WIN-3"]'),
     "the refused card was drawn outside the column it returned to"
   ).toHaveCount(1);
+  const claimTrace = await page.evaluate(
+    () => (globalThis as unknown as { claimTrace?: unknown[] }).claimTrace ?? []
+  );
+  for (const line of claimTrace) console.log(`CLAIM-TRACE ${JSON.stringify(line)}`);
+  const focusAt = await page.evaluate(() => {
+    const node = document.activeElement;
+    return {
+      card: node?.closest("[data-board-card]")?.getAttribute("data-board-card") ?? null,
+      column:
+        node?.closest("section[data-board-column]")?.getAttribute("data-board-column") ?? null,
+      isBody: node === document.body,
+      tag: node?.tagName ?? null,
+    };
+  });
+  console.log(`CLAIM-TRACE focus-at ${JSON.stringify(focusAt)}`);
   await expect(restored, "the refused move left the focus off the card").toBeFocused();
   await expect(restored, "the card the focus returned to is off screen").toBeInViewport();
   await page.waitForTimeout(1_000);
