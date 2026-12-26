@@ -798,9 +798,7 @@ test("Done's Show more reaches the next answers and dismissed threads, even afte
         const url = new URL(request.url());
         return next === "answers"
           ? url.pathname === "/api/v1/me/answers" && url.searchParams.get("offset") === "50"
-          : url.pathname === "/api/v1/me/replies" &&
-              url.searchParams.get("state") === "dismissed" &&
-              url.searchParams.has("cursor");
+          : url.pathname === "/api/v2/me/inbox/dismissed" && url.searchParams.has("cursor");
       });
       await expect(showMore).toHaveText("Show more");
       await showMore.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));

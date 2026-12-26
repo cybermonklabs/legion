@@ -104,11 +104,7 @@ func MyAgentRootFilter(row string) string {
 }
 
 // myAgentDismissedRootSet is the person's own dismissal marks, read once per statement as the set
-// the Inbox's own two states test their roots against, and MyAgentDismissedRoot is that test. What
-// "dismissed" means on the Agent half is a mark existing, with no comparison of two times: the
-// trigger of migration 20261105093507 clears the mark in the transaction the session's reply is
-// written in, as user_threads_record clears a Reply thread's (20261105093501), so a thread that
-// came back carries no mark to find.
+// the Inbox's own two states test their roots against.
 //
 // The set is read once and hashed rather than probed per root, which is the difference between
 // reading the person's marks and reading one index entry for every thread they have ever
@@ -174,11 +170,10 @@ var (
 	// thread: the mark alone says it is dismissed (MyAgentDismissedRoot), so the test is one
 	// anti-join against the person's own marks rather than a walk of every thread they ever
 	// dismissed. The unread state leaves them out too, and may: a dismissal marks every reply in
-	// the thread read by id, and a reply written since cleared the mark in its own transaction, so
-	// a root that still carries one holds nothing unread.
+	// the thread read by id, and a later reply either clears the mark or is itself marked read.
 	MyAgentUnreadRoots = MyAgentMarks + myAgentDismissedRootSet + `
 	roots as (
-		select m.id as root_id, null::timestamptz as dismissed_at
+		select m.id as root_id, null::timestamptz as dismissed_at, false as muted
 		from messages m
 		cross join lateral (select ` + agentMarkOf(agentSessionOf("m.target")) + ` as at) mark
 		where ` + MyAgentRootFilter("m") + `
@@ -191,7 +186,7 @@ var (
 	)`
 	MyAgentInboxRoots = MyAgentMarks + myAgentDismissedRootSet + `
 	roots as (
-		select m.id as root_id, null::timestamptz as dismissed_at
+		select m.id as root_id, null::timestamptz as dismissed_at, false as muted
 		from messages m
 		where ` + MyAgentRootFilter("m") + `
 		  and not ` + MyAgentDismissedRoot("m.id") + `
@@ -204,7 +199,7 @@ var (
 const MyAgentRowColumns = `
 	select r.root_id::text, agent.session_id, agent.replied_at, r.dismissed_at, agent.subject,
 	       agent.reply_id::text, agent.reply_author, agent.reply_body, agent.reply_at,
-	       agent.unread_count, agent.unread_reply_ids`
+	       agent.unread_count, agent.unread_reply_ids, r.muted`
 
 // MyAgentRowsSelect is what a list read selects over a state's roots.
 var MyAgentRowsSelect = MyAgentRowColumns + MyAgentRootsWithFacts

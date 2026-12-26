@@ -41,6 +41,10 @@
     "kind": {
       "type": "string"
     },
+    "muted": {
+      "description": "This dismissal stays in effect through later writes until Move to Inbox.",
+      "type": "boolean"
+    },
     "priority": {
       "type": "integer"
     },

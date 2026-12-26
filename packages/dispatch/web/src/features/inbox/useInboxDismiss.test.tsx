@@ -257,7 +257,9 @@ test("a Dismiss of another thread while a kept dismissal is out waits behind it 
     dismissed.mockImplementation(() => pressLanded.promise);
     const press = dismissThreadRow(replyRow("c9"));
     await act(async () => hook.result.current.submit({ rows: [press] }));
-    expect(hook.result.current.pending).toEqual(new Set(["reply:c9"]));
+    expect(hook.result.current.pending).toEqual(
+      new Map([["reply:c9", { action: "dismiss", takesRow: true }]])
+    );
     await waitFor(() =>
       expect(writes.rows()).toMatchObject([
         { key, status: "sending" },
@@ -273,7 +275,9 @@ test("a Dismiss of another thread while a kept dismissal is out waits behind it 
       inboxDismissBody({ rows: [press] }),
     ]);
     expect(dismissed.mock.calls[2]?.[1].key).not.toBe(key);
-    expect(hook.result.current.pending).toEqual(new Set(["reply:c9"]));
+    expect(hook.result.current.pending).toEqual(
+      new Map([["reply:c9", { action: "dismiss", takesRow: true }]])
+    );
 
     await act(async () => pressLanded.resolve({ dismissed: 1 } as InboxDismissResponse));
     await waitFor(() => expect(hook.result.current.pending.size).toBe(0));
@@ -316,7 +320,9 @@ test("Done takes up a reload-kept move back under its stored subject and retries
     expect(second.result.current.kept?.note).toContain("the move of 1 thread back to the Inbox");
     const landed = Promise.withResolvers<InboxDismissResponse>();
     dismissed.mockImplementation(() => landed.promise);
-    await act(async () => second.result.current.kept?.retry());
+    const retry = second.result.current.kept?.retry;
+    if (retry === undefined) throw new Error("Done did not offer Retry for the kept restore");
+    await act(async () => retry());
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
     expect(dismissed.mock.calls[0]?.[0]).toEqual({ restore: true, threads: ["reply:c1"] });
     expect(dismissed.mock.calls[0]?.[1].key).toBe(key);

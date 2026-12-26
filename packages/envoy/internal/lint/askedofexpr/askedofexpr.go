@@ -46,7 +46,7 @@ var reads = map[string][]string{
 		"handAskOn's query", "askWaitingOnPerson's query", "readMyAnswers's query",
 		"WaitingPairs's query", "AskWaitsOn's query",
 	},
-	RulePackage: {"AskReadColumns", "myRepliesNotOpenAsk"},
+	RulePackage: {"AskReadColumns", "ReplyIsNotOpenAskFor's query"},
 }
 
 const (

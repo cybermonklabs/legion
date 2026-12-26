@@ -24,7 +24,7 @@ var _ = declareRoute(routeDecl{
 		"configured, artifact_id and approval, the latter two null for a missing document. state=unread, " +
 		"Agent rows and project-document rows do not carry the gate. An ask's thread row carries ask_type: " +
 		"decision for a document ask block, approval for an approval request, otherwise question. The " +
-		"Inbox Type filter draws the thread by that type.",
+		"Inbox Type filter draws the thread by that type. A muted dismissal carries muted: true.",
 	Handler:     (*server).listMyReplies,
 	Successor:   successorIs(http.MethodGet, "/me/threads"),
 	OAuthScopes: routeScopeSet{model.ScopePerson},

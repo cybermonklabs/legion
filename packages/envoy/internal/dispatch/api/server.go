@@ -251,6 +251,8 @@ type Deps struct {
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool
+	// InboxMuteEnabled allows new Inbox mutes. Existing mutes can always be restored.
+	InboxMuteEnabled bool
 	// OutageIssueProjects are the project keys whose proven Legion daemon may open its project's
 	// outage issue while IssueCreateScope is on (cmd/dispatch:
 	// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS; outageIssueGranted). Empty grants no daemon.
@@ -680,6 +682,8 @@ type DepsInput struct {
 	AgentSecretsTokenFile string
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
 	IssueCreateScope bool
+	// InboxMuteEnabled is DISPATCH_INBOX_MUTE_ENABLED. See Deps.InboxMuteEnabled.
+	InboxMuteEnabled bool
 	// OutageIssueProjects is DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS. See Deps.OutageIssueProjects.
 	OutageIssueProjects []string
 	DeployRecorderRows  DeployRecorderRows
@@ -900,6 +904,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentPublisher:               input.AgentPublisher,
 		AgentSecrets:                 agentSecretsClient,
 		IssueCreateScope:             input.IssueCreateScope,
+		InboxMuteEnabled:             input.InboxMuteEnabled,
 		OutageIssueProjects:          input.OutageIssueProjects,
 		DeployRecorderRows:           input.DeployRecorderRows,
 		ProjectRepositoryReaders:     input.ProjectRepositoryReaders,

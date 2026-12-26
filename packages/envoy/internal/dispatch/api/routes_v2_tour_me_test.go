@@ -133,6 +133,14 @@ func meTourSteps() []tourStep {
 			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
 		},
 		{
+			Method: http.MethodPost, Pattern: "/me/inbox/mute", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				id := thread(t, tour)
+				rows := []string{inboxDismissReplyPrefix + id}
+				return tourRequest{Body: dismissBody(t, tour.database, "alice", rows), As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/me/marks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.pinIssue(t)

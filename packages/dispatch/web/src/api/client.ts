@@ -636,6 +636,12 @@ export function inboxDismissRequest(body: Body<"/api/v1/me/inbox/dismiss", "post
   return writeRequest("post", "/api/v1/me/inbox/dismiss", {}, body);
 }
 
+export const INBOX_MUTE_PATH = "/api/v2/me/inbox/mute";
+
+export function inboxMuteRequest(body: Body<typeof INBOX_MUTE_PATH, "post">) {
+  return writeRequest("post", INBOX_MUTE_PATH, {}, body);
+}
+
 export function markInboxReadByTypeRequest(body: Body<"/api/v1/me/inbox/read-by-type", "post">) {
   return writeRequest("post", "/api/v1/me/inbox/read-by-type", {}, body);
 }
@@ -1761,12 +1767,31 @@ export class DispatchApiClient {
     return this.read("/api/v1/people/{login}/nodes", { login }, page);
   }
 
-  listMyReplies(
+  async listMyReplies(
     page: Omit<Query<"/api/v1/me/replies", "get">, "kind"> & {
       kind?: readonly InboxThreadKind[];
     }
   ) {
-    return this.read("/api/v1/me/replies", {}, { ...page, kind: page.kind?.join(",") });
+    const kind = page.kind?.join(",");
+    if (page.state === "dismissed") {
+      try {
+        return await this.read(
+          "/api/v2/me/inbox/dismissed",
+          {},
+          { artifact: page.artifact, cursor: page.cursor, issue: page.issue, kind }
+        );
+      } catch (error) {
+        if (!isNotOfferedYet(error)) throw error;
+        const legacy = await this.read("/api/v1/me/replies", {}, { ...page, kind });
+        delete legacy.mute_held;
+        return legacy;
+      }
+    }
+    return this.read("/api/v1/me/replies", {}, { ...page, kind });
+  }
+
+  getInboxMuteStatus(kind: InboxThreadKind, id: string, signal: AbortSignal) {
+    return this.get("/api/v2/me/inbox/dismissed/{kind}/{id}", { id, kind }, undefined, { signal });
   }
 
   async markThreadRead(threadId: string, readThrough: string, bounds: WriteBounds): Promise<void> {

@@ -150,6 +150,7 @@ type AppContextOptions struct {
 	AgentSecretsURL              string
 	AgentSecretsTokenFile        string
 	IssueCreateScope             bool
+	InboxMuteEnabled             bool
 	OutageIssueProjects          []string
 	DeployRecorderRows           api.DeployRecorderRows
 	ProjectRepositoryReaders     []api.ServiceSubject
@@ -285,6 +286,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentSecretsURL:              opts.AgentSecretsURL,
 		AgentSecretsTokenFile:        opts.AgentSecretsTokenFile,
 		IssueCreateScope:             opts.IssueCreateScope,
+		InboxMuteEnabled:             opts.InboxMuteEnabled,
 		OutageIssueProjects:          opts.OutageIssueProjects,
 		DeployRecorderRows:           opts.DeployRecorderRows,
 		ProjectRepositoryReaders:     opts.ProjectRepositoryReaders,

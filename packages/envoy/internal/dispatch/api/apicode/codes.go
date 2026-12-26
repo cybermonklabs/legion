@@ -273,6 +273,7 @@ var (
 	HandoffIDInput       = both("HANDOFF_ID_INPUT", http.StatusBadRequest)
 	HandoffInput         = both("HANDOFF_INPUT", http.StatusBadRequest)
 	HandoffNotFound      = both("HANDOFF_NOT_FOUND", http.StatusNotFound)
+	InboxMuteHeld        = both("INBOX_MUTE_HELD", http.StatusServiceUnavailable)
 	// InsertDoesNotFit refuses an insert or move whose destination cannot hold its content
 	// at the chosen anchor. docs.ErrInsertDoesNotFit defines the parent rule and alternative anchor.
 	InsertDoesNotFit = both("INSERT_DOES_NOT_FIT", http.StatusBadRequest)

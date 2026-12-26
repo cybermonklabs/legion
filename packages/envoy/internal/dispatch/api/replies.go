@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,11 +58,11 @@ const myRepliesPageRows = `
 	page as (
 		select p.thread_id, kept.kind, kept.replied_at, kept.dismissed_at, kept.last_reply_id,
 		       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread,
-		       kept.version
+		       kept.version, kept.muted
 		from picked p
 		join lateral (
 			select u.kind, u.replied_at, u.dismissed_at, u.last_reply_id, u.issue_key,
-			       u.artifact_id, u.read_through, u.project_key, u.unread, u.version
+			       u.artifact_id, u.read_through, u.project_key, u.unread, u.version, u.muted
 			from user_threads u
 			where u.login = $1 and u.thread_id = p.thread_id
 			offset 0
@@ -156,11 +157,6 @@ func parseThreadOwner(rawIssue, rawArtifact string) (issue string, artifact *str
 	return issue, artifact, nil
 }
 
-func parseMyRepliesOwner(r *http.Request) (issue string, artifact *string, err error) {
-	query := r.URL.Query()
-	return parseThreadOwner(query.Get("issue"), query.Get("artifact"))
-}
-
 const (
 	myReplyKindReply        = "reply"
 	myReplyKindAgent        = "agent"
@@ -186,9 +182,9 @@ func parseThreadKinds(values []string) (reply, agent bool, err error) {
 	return reply, agent, nil
 }
 
-func parseMyRepliesKinds(r *http.Request) (reply, agent bool, err error) {
+func parseMyRepliesKinds(query url.Values) (reply, agent bool, err error) {
 	named := []string{}
-	for _, value := range strings.Split(r.URL.Query().Get("kind"), ",") {
+	for _, value := range strings.Split(query.Get("kind"), ",") {
 		if strings.TrimSpace(value) != "" {
 			named = append(named, value)
 		}
@@ -203,8 +199,8 @@ func parseMyRepliesKinds(r *http.Request) (reply, agent bool, err error) {
 	return reply, agent, nil
 }
 
-func parseMyRepliesState(r *http.Request) (state string, err error) {
-	switch value := strings.TrimSpace(r.URL.Query().Get("state")); value {
+func parseMyRepliesState(query url.Values) (state string, err error) {
+	switch value := strings.TrimSpace(query.Get("state")); value {
 	case "":
 		return myRepliesStateUnread, nil
 	case myRepliesStateUnread, myRepliesStateInbox, myRepliesStateDismissed:
@@ -239,8 +235,7 @@ func parseMyRepliesCursor(raw string) (*myRepliesCursor, error) {
 	return &myRepliesCursor{at: at, thread: thread}, nil
 }
 
-func parseMyRepliesPage(r *http.Request, state string) (limit *int, offset int, cursor *myRepliesCursor, err error) {
-	query := r.URL.Query()
+func parseMyRepliesPage(query url.Values, state string) (limit *int, offset int, cursor *myRepliesCursor, err error) {
 	if state == myRepliesStateDismissed {
 		for _, name := range []string{"limit", "offset"} {
 			if query.Has(name) {
@@ -279,26 +274,33 @@ func parseMyRepliesPage(r *http.Request, state string) (limit *int, offset int, 
 }
 
 func (s *server) listMyReplies(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	s.listMyRepliesInState(w, r, query, "")
+}
+
+func (s *server) listMyRepliesInState(w http.ResponseWriter, r *http.Request, query url.Values, state string) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
-	wantReply, wantAgent, err := parseMyRepliesKinds(r)
+	wantReply, wantAgent, err := parseMyRepliesKinds(query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	state, err := parseMyRepliesState(r)
+	if state == "" {
+		state, err = parseMyRepliesState(query)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	limit, offset, from, err := parseMyRepliesPage(query, state)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	limit, offset, from, err := parseMyRepliesPage(r, state)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	issue, artifact, err := parseMyRepliesOwner(r)
+	issue, artifact, err := parseThreadOwner(query.Get("issue"), query.Get("artifact"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -374,7 +376,9 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 
 	login := model.CanonicalLogin(caller.ID)
-	response := displaymodel.MyRepliesResponse{Rows: []displaymodel.MyReplyRow{}, Offset: offset}
+	response := displaymodel.MyRepliesResponse{
+		Rows: []displaymodel.MyReplyRow{}, Offset: offset, MuteHeld: new(!s.deps.InboxMuteEnabled),
+	}
 	if limit != nil {
 		response.Limit = *limit
 	}
@@ -619,7 +623,7 @@ func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReply
 		&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
 		&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 		&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
-		&row.DismissedAt, &version, &rootAuthor, &askType, &rootScope, &replyScope,
+		&row.DismissedAt, &version, &rootAuthor, &askType, &rootScope, &replyScope, &row.Muted,
 	); err != nil {
 		return displaymodel.MyReplyRow{}, false, fmt.Errorf("scan my reply: %w", err)
 	}

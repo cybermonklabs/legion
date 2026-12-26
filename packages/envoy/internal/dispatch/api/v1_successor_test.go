@@ -172,7 +172,11 @@ func TestEveryProjectsSourcesLinkEachProjectTheyHold(t *testing.T) {
 
 func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 	t.Parallel()
-	handler := linkSuccessor(apiRoute{Successor: successorIs(http.MethodGet, "/widgets/{id}/stream")},
+	route := apiRoute{
+		Pattern:   "/api/v1/widgets/{id}/stream",
+		Successor: successorIs(http.MethodGet, "/widgets/{id}/stream"),
+	}
+	handler := linkSuccessor(route,
 		func(w http.ResponseWriter, _ *http.Request) {
 			if err := http.NewResponseController(w).Flush(); err != nil {
 				t.Fatalf("flush through successor writer: %v", err)
