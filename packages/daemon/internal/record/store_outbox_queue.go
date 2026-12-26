@@ -223,13 +223,32 @@ func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) 
 }
 
 func (s *Postgres) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error {
-	if _, err := tx.Exec(ctx, `delete from outbox where kind = $1 and issue = $2 and not payload ? 'wakeAt'
-		and ((payload->>'openedAt')::timestamptz = $3 or
-			(not payload ? 'openedAt' and $4 and $3 = (select max(opened_at) from production_checks where issue = $2)))`,
+	// A leased row's owner may be settling it outside the project lock. Do not wait
+	// for that row while the caller holds the fact gate.
+	if _, err := tx.Exec(ctx, `with unfenced as (
+		select id from outbox where kind = $1 and issue = $2 and not payload ? 'wakeAt'
+			and ((payload->>'openedAt')::timestamptz = $3 or
+				(not payload ? 'openedAt' and $4 and $3 = (select max(opened_at) from production_checks where issue = $2)))
+		order by id for update nowait
+	) delete from outbox where id in (select id from unfenced)`,
 		string(OutboxKindCheckWake), check.Issue, check.OpenedAt, check.Generation == 0); err != nil {
 		return fmt.Errorf("drop the queued unfenced wakes of %s's check opened at %s: %w", check.Issue, check.OpenedAt, err)
 	}
 	return nil
+}
+
+func (s *Postgres) CheckHoldRetryQueued(ctx context.Context, tx pgx.Tx, check ProductionCheck) (bool, error) {
+	var queued bool
+	err := tx.QueryRow(ctx, `select exists(select 1 from outbox o where o.kind = $1 and o.issue = $2
+		and (o.payload->>'openedAt')::timestamptz = $3
+		and o.payload @> jsonb_build_object('look', $4::int, 'recheckHold', true)
+		and not exists (select 1 from processed_events p
+			where p.source = 'outbox' and p.event_id = $5 || o.issue || ':' || o.id::text))`,
+		OutboxKindCheckWake, check.Issue, check.OpenedAt, check.Looks, CheckWakeEventPrefix).Scan(&queued)
+	if err != nil {
+		return false, fmt.Errorf("read the queued hold retry of %s's check at look %d: %w", check.Issue, check.Looks, err)
+	}
+	return queued, nil
 }
 
 func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (time.Time, bool, error) {

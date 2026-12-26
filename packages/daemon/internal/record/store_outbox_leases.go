@@ -65,6 +65,24 @@ func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseT
 	return leased, nil
 }
 
+// LockCheckWakeLease keeps the lease stable during the fact. Contention fails immediately so
+// normal outbox settlement can retry after the fact releases the project lock.
+func (s *Postgres) LockCheckWakeLease(ctx context.Context, tx pgx.Tx, issue string, id int64, leaseToken string, now time.Time) error {
+	if leaseToken == "" {
+		return ErrOutboxLeaseLost
+	}
+	var held int64
+	err := tx.QueryRow(ctx, `select id from outbox where id = $1 and `+heldUnder("$2")+`
+		and issue = $3 and kind = $4 and lease_until > $5 for update nowait`, id, leaseToken, issue, OutboxKindCheckWake, now).Scan(&held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrOutboxLeaseLost
+	}
+	if err != nil {
+		return fmt.Errorf("lock the lease of check wake row %d: %w", id, err)
+	}
+	return nil
+}
+
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, "update outbox set next_at = $2 where id = $1 and next_at > $2", row.ID, now)
 	if err != nil {
