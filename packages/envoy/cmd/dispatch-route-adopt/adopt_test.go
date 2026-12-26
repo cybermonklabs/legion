@@ -1196,7 +1196,17 @@ func TestTheSplitterWritesTheCallerRuleOfEachRow(t *testing.T) {
 		return oneFileTree{tableFile: table, shapesFile: fixture(t, oldShapesFixture), "going_paths.go": goingPathsFile}
 	}
 	table := fixture(t, oldTableFixture)
-	files, err := splitOldLayout(frozen(table))
+	const rows = "rows := []routeRow{\n"
+	planted := strings.Replace(table, rows, rows+"\t\t{http.MethodPost, \"/api/v1/me/heartbeat\", authAny, \"Record a heartbeat.\", s.postHeartbeat},\n", 1)
+	if planted == table {
+		t.Fatal("the frozen table holds no route rows to plant the heartbeat in")
+	}
+	const writes = "var writeClasses = map[string]writeScope{\n"
+	withSession := strings.Replace(planted, writes, writes+"\t\"POST /api/v1/me/heartbeat\": scopeSession,\n", 1)
+	if withSession == planted {
+		t.Fatal("the frozen table holds no writeClasses map")
+	}
+	files, err := splitOldLayout(frozen(withSession))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1311,7 +1321,7 @@ func TestTheSplitterWritesTheCallerRuleOfEachRow(t *testing.T) {
 			t.Errorf("%s states %s with its own refusal %v, which only callerBearer may name", name, kinds[name], code)
 		}
 	}
-	want := map[string]int{"callerNone": 2, "callerSignedIn": 158, "callerOwnSession": 1, "callerBearer": 4, "callerPerson": 45, "callerPersonApprove": 12}
+	want := map[string]int{"callerNone": 2, "callerSignedIn": 159, "callerOwnSession": 1, "callerBearer": 4, "callerPerson": 45, "callerPersonApprove": 12}
 	for kind, count := range want {
 		if counts[kind] != count {
 			t.Errorf("%d routes state %s, want %d (all counts: %v)", counts[kind], kind, count, counts)
@@ -1324,6 +1334,7 @@ func TestTheSplitterWritesTheCallerRuleOfEachRow(t *testing.T) {
 		{"POST", "/api/v1/messages/{id}/reply", "callerBearer", "REPLY_FORBIDDEN"},
 		{"POST", "/api/v1/comments/{id}/reply", "callerBearer", "REPLY_FORBIDDEN"},
 		{"GET", "/api/v1/limits", "callerSignedIn", ""},
+		{"POST", "/api/v1/me/heartbeat", "callerSignedIn", ""},
 		{"POST", "/api/v1/agents/{session_id}/artifacts", "callerOwnSession", ""},
 		{"GET", "/api/v1/users", "callerPerson", ""},
 		{"POST", "/api/v1/artifacts/{id}/reviews", "callerPersonApprove", ""},

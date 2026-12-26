@@ -26,7 +26,11 @@ func readMultipartActor(r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		if part.formName() == "actor" && part.fileName() == "" && actor == nil && len(r.Form["actor"]) == 0 {
+		name := part.formName()
+		if name == "" {
+			continue
+		}
+		if name == "actor" && part.fileName() == "" && actor == nil && len(r.Form["actor"]) == 0 {
 			var value strings.Builder
 			if _, err := io.Copy(&value, part); err != nil {
 				return err

@@ -105,6 +105,18 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 		t.Helper()
 		var body bytes.Buffer
 		writer := multipart.NewWriter(&body)
+		if test.format == "unnamed-quoted-printable" {
+			part, err := writer.CreatePart(textproto.MIMEHeader{
+				"Content-Disposition":       {"form-data"},
+				"Content-Transfer-Encoding": {"quoted-printable"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := part.Write([]byte{0x01}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := writer.WriteField("name", name); err != nil {
 			t.Fatal(err)
 		}
@@ -215,6 +227,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 		{name: "folded-actor-header-refuses", bodySession: sessionB, format: "folded", seed: true, transition: "settle", status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"},
 		{name: "quoted-printable-actor-admits", bodySession: sessionA, format: "quoted-printable", seed: true, transition: "settle", status: http.StatusCreated},
 		{name: "quoted-printable-actor-refuses", bodySession: sessionB, format: "quoted-printable", seed: true, transition: "settle", status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"},
+		{name: "unnamed-quoted-printable-before-file-and-actor", bodySession: sessionA, format: "unnamed-quoted-printable", seed: true, transition: "settle", status: http.StatusCreated},
 		{name: "lf-only-admits", bodySession: sessionA, format: "lf-only", seed: true, transition: "settle", status: http.StatusCreated},
 		{name: "lf-only-refuses", bodySession: sessionB, format: "lf-only", seed: true, transition: "settle", status: http.StatusForbidden, code: "ACTOR_SESSION_MISMATCH"},
 		{name: "preamble-admits", bodySession: sessionA, format: "preamble", seed: true, transition: "settle", status: http.StatusCreated},

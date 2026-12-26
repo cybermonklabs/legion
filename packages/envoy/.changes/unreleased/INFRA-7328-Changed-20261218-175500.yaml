@@ -43,7 +43,8 @@ body: |-
   `422 KEY_REUSED` when parsing cannot establish an actor, but an established wrong actor still
   receives the caller's refusal without a key echo. Repeat MIME parsing retains only the first
   value of each header while validating and accounting for every duplicate.
-  Standalone route adoption gives historical unscoped session uploads the own-session rule.
+  Standalone route adoption gives historical unscoped uploads with a session path the own-session
+  rule, without giving that rule to pathless session-private writes.
   Document-subscriber removal keeps a retained deleted document's `410 ARTIFACT_DELETED` before
   a different session's refusal, without preventing an admitted session's saved-success replay.
   The route indexes and the OpenAPI documents give each route the same `auth` and `scopes` as before. A caller refused in the early part

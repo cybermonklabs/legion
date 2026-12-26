@@ -762,7 +762,7 @@ func callerKind(route *oldRoute) (kind, refusal string, err error) {
 		return "", "", errors.New("authBearer does not identify the route-specific Refusal for callerBearer. Convert this route manually. Set callerRule.Refusal to the handler's existing refusal code")
 	case "authAny":
 		switch {
-		case !scoped && route.writeClass.value == "scopeSession":
+		case !scoped && route.writeClass.value == "scopeSession" && strings.Contains(route.pattern, "{session_id}"):
 			return "callerOwnSession", "", nil
 		case !scoped:
 			return "callerSignedIn", "", nil

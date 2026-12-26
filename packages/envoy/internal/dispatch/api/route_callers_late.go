@@ -180,6 +180,7 @@ func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.H
 }
 
 func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	wildcards := patternWildcards(route.Pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -204,7 +205,7 @@ func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.Han
 				upload.close()
 			}
 		}()
-		r, release, ready := s.prepareKeyedRequest(w, r, route, keyedRoute{refuse: route.RefuseKey}, func(r *http.Request, discarded bool) (bool, error) {
+		r, prepared, ready := s.prepareKeyedRequest(w, r, &route, wildcards, keyedRoute{refuse: route.RefuseKey}, func(r *http.Request, discarded bool) (bool, error) {
 			var supplied *model.Actor
 			if discarded {
 				var err error
@@ -223,7 +224,7 @@ func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.Han
 			_, err := bearerSessionActor(r, caller, supplied)
 			return true, err
 		})
-		defer release()
+		defer prepared.close()
 		if !ready {
 			return
 		}

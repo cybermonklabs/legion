@@ -15,6 +15,7 @@ Its private reader and part types expose no reusable multipart API outside the u
 The generic keyed-request layer bounds original wire bytes to the route's 26 MiB limit, computes the original-body digest, applies the read deadline and drains any epilogue.
 The upload reader retains the first `actor` value alone and discards every other part: a kept success exists only for a body the normal parser already accepted, so a repeat validates no other field.
 Header maps are released when the reader advances.
+Unnamed parts advance with the normal parser's skipped-part semantics, including ignored decoder errors while discarding them.
 Each part's MIME headers have an 11 MiB accounted-memory limit, including distinct-key overhead rather than a raw header-wire-size limit.
 Only the first value of each canonical header key is retained, including an empty value; every duplicate is still validated and charged to the text budget.
 This accepts headers that `ReadForm(1 << 20)` can accept but public `NextPart` rejects under its fixed 10 MiB bound.

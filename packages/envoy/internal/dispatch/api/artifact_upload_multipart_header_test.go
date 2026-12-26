@@ -10,6 +10,7 @@ import (
 )
 
 func TestArtifactMultipartHeaderKeepsFirstValue(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		input string
@@ -51,6 +52,7 @@ func TestArtifactMultipartHeaderKeepsFirstValue(t *testing.T) {
 }
 
 func TestArtifactMultipartHeaderRejectsInvalidDuplicate(t *testing.T) {
+	t.Parallel()
 	for _, input := range []string{
 		"X: first\r\nx: invalid\x00value\r\n\r\n",
 		"X: first\r\nx: second\r\n\tinvalid\x7fvalue\r\n\r\n",
@@ -64,6 +66,7 @@ func TestArtifactMultipartHeaderRejectsInvalidDuplicate(t *testing.T) {
 }
 
 func TestArtifactMultipartHeaderAccountsForDiscardedDuplicateValues(t *testing.T) {
+	t.Parallel()
 	input := strings.Repeat("X: "+strings.Repeat("v", 32)+"\r\n", 16) + "\r\n"
 	for _, row := range []struct {
 		name    string
@@ -83,6 +86,7 @@ func TestArtifactMultipartHeaderAccountsForDiscardedDuplicateValues(t *testing.T
 }
 
 func TestArtifactMultipartHeaderBoundsRetainedEmptyDuplicates(t *testing.T) {
+	t.Parallel()
 	input := strings.Repeat("x:\r\nX:\r\n", 10000) + "\r\n"
 	header, err := readArtifactMultipartHeader(bufio.NewReader(strings.NewReader(input)), 1024)
 	if err != nil {
