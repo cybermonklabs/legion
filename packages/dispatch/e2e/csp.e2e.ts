@@ -118,6 +118,38 @@ for (const route of reviewedRoutes) {
   });
 }
 
+for (const route of reviewedRoutes.filter((entry) => entry.name.startsWith("issue-file-"))) {
+  // SLOW(>=2s): seeds the review corpus and waits for the actual view to draw.
+  test(`the file views hold under the enforced page policy: ${route.name}`, async ({ browser }) => {
+    const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+    await withAlice(browser, async (page) => {
+      await page.addInitScript(recordViolations);
+      const path = route.path(seed);
+      let enforced = false;
+      await page.route("**/*", async (intercept) => {
+        const request = intercept.request();
+        if (request.resourceType() !== "document" || new URL(request.url()).pathname !== path) {
+          await intercept.fallback();
+          return;
+        }
+        const response = await intercept.fetch();
+        const headers = await response.allHeaders();
+        const policy = headers["content-security-policy-report-only"];
+        if (policy === undefined) throw new Error(`${route.name}: no report-only policy`);
+        const existing = headers["content-security-policy"];
+        headers["content-security-policy"] = existing === undefined ? policy : `${existing}, ${policy}`;
+        delete headers["content-security-policy-report-only"];
+        enforced = true;
+        await intercept.fulfill({ response, headers });
+      });
+      await page.goto(path);
+      await waitForRouteSettled(page, route, listedRequests(page));
+      expect(enforced, "the test must enforce the page policy").toBe(true);
+      expect(await page.evaluate(() => window.__cspViolations ?? [])).toEqual([]);
+    });
+  });
+}
+
 test.afterAll(() => {
   const stale = knownReports
     .filter((report) => visitedHere.has(report.route) && !matchedHere.has(knownKey(report)))

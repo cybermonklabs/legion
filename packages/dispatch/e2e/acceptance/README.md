@@ -90,8 +90,11 @@ names for the file. Its inputs are `DISPATCH_URL`, the bearer (`DISPATCH_TOKEN` 
 
 - `KEEP=1` leaves the issue, `File views acceptance <UTC minute>`, open for a person to read its
   pages; unset, the script closes it on exit, also when a check fails.
-- `RECORDER`, the address written in place of `__RECORDER__` in a fixture that holds it; such a
-  fixture with `RECORDER` unset is a `FAIL`.
+- `RECORDER`, the address written in place of `__RECORDER__` in a fixture that holds it. When
+  unset, the script uses `http://127.0.0.2:9`, which does not receive those requests.
+
+The script also checks that the HTML page address serves a sandboxed inline response to a frame,
+an attachment to a tab, and refuses a Markdown document version with `415 NOT_A_PAGE`.
 
 Against `bun run dispatch:local`:
 

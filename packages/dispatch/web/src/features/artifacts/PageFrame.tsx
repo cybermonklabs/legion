@@ -1,4 +1,4 @@
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Artifact, Version } from "../../api/types";
 import { borderDefault } from "../../theme/shell-classes";
 import { FileLine } from "./FileLine";
@@ -8,9 +8,16 @@ import { artifactPageUrl } from "./version-address";
 export function PageFrame({ artifact, version }: { artifact: Artifact; version: Version }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   const [loaded, setLoaded] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+
+  useEffect(() => {
+    const changed = () => setFullscreen(document.fullscreenElement === box.current);
+    document.addEventListener("fullscreenchange", changed);
+    return () => document.removeEventListener("fullscreenchange", changed);
+  }, []);
 
   return (
-    <div ref={box} className="space-y-2 bg-canvas">
+    <div ref={box} className={fullscreen ? "flex h-dvh flex-col bg-canvas" : "space-y-2 bg-canvas"}>
       <div className="flex justify-end">
         <button
           aria-label="Full screen"
@@ -25,7 +32,7 @@ export function PageFrame({ artifact, version }: { artifact: Artifact; version: 
       </div>
       {!loaded ? <FileLine words={loading(artifact.name)} /> : null}
       <iframe
-        className={`block h-[80dvh] min-h-[480px] w-full rounded-lg border ${borderDefault}`}
+        className={`block w-full rounded-lg border ${borderDefault} ${fullscreen ? "min-h-0 flex-1" : "h-[80dvh] min-h-[480px]"}`}
         onLoad={() => setLoaded(true)}
         referrerPolicy="no-referrer"
         sandbox="allow-scripts"

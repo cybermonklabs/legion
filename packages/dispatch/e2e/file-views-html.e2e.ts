@@ -1,8 +1,14 @@
 /** @stack real: a synthetic HTML upload, the sandboxed view and fullscreen */
-import { createIssue, createProject } from "./api";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+import { baseUrl, createIssue, createProject, e2eAgentToken } from "./api";
 import { filePage, fixtureText, uploadFixture } from "./file-kinds";
+import { startRecordingServer } from "./recording-server";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
+
+const runFile = promisify(execFile);
 
 // Each engine has its own sandbox and fullscreen behavior.
 // SLOW(>=2s): starts a browser and enters and leaves fullscreen.
@@ -97,8 +103,58 @@ test("a page address opened outside a frame downloads the file @firefox @webkit"
     await expect(page.frameLocator('iframe[title="dashboard.html"]').locator("#ready")).toHaveText(
       "Dashboard ready"
     );
+    const address = `/api/v2/artifacts/${encodeURIComponent(file.id)}/versions/1/page`;
+    await page.evaluate((href) => {
+      const link = document.createElement("a");
+      link.textContent = "Open file page address";
+      link.href = href;
+      document.body.append(link);
+    }, address);
+    const link = page.getByRole("link", { name: "Open file page address" });
+    await expect(link).toHaveAttribute("href", address);
     const downloaded = page.waitForEvent("download");
-    await page.goto(`/api/v2/artifacts/${encodeURIComponent(file.id)}/versions/1/page`).catch(() => undefined);
+    await link.click();
     expect((await downloaded).suggestedFilename()).toBe("dashboard.html");
   });
+});
+
+// Each engine applies its own cross-origin resource rules in a sandboxed frame.
+// SLOW(>=2s): starts a server and waits for its two requests.
+test("a sandboxed HTML file can load and send synthetic data to another site @firefox @webkit", async ({
+  browser,
+}) => {
+  const recorder = await startRecordingServer();
+  try {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "HTML external resources" });
+    const file = await uploadFixture(issue.key, "external.html", { __RECORDER__: recorder.origin });
+    await withAlice(browser, async (page) => {
+      await page.goto(filePage(issue.key, file.slug));
+      await expect(page.frameLocator('iframe[title="external.html"]').locator("#library")).toHaveText(
+        "Library loaded"
+      );
+      await expect.poll(() => recorder.paths()).toContain("/lib.js");
+      await expect.poll(() => recorder.paths()).toContain("/seen");
+    });
+  } finally {
+    await recorder.stop();
+  }
+});
+
+// SLOW(>=2s): uploads all fixtures and checks the page route against the running server.
+test("the file-view acceptance script checks a frame, a tab and a document", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { stdout } = await runFile("bash", ["e2e/acceptance/file-views.sh"], {
+    env: { ...process.env, DISPATCH_TOKEN: e2eAgentToken, DISPATCH_URL: baseUrl, PROJECT: "CORE" },
+    maxBuffer: 1024 * 1024,
+  });
+  expect(stdout).toContain("PASS: c-page-headers frame answer");
+  expect(stdout).toContain("PASS: c-page-headers tab answer");
+  expect(stdout).toContain("PASS: c-page-headers document refused");
+  const address = /^PAGE dashboard\.html (\S+)$/m.exec(stdout)?.[1];
+  if (address === undefined) throw new Error(`no dashboard page in script output: ${stdout}`);
+  await page.goto(address);
+  await expect(page.frameLocator('iframe[title="dashboard.html"]').locator("#ready")).toHaveText(
+    "Dashboard ready"
+  );
 });

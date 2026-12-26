@@ -4,9 +4,35 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func requirePagePolicy(t *testing.T, value string) {
+	t.Helper()
+	directives := map[string][]string{}
+	for _, part := range strings.Split(value, ";") {
+		fields := strings.Fields(part)
+		if len(fields) == 0 {
+			continue
+		}
+		name := strings.ToLower(fields[0])
+		if _, duplicate := directives[name]; duplicate {
+			t.Errorf("duplicate policy directive %q", name)
+		}
+		directives[name] = fields[1:]
+	}
+	if got := directives["sandbox"]; !slices.Equal(got, []string{"allow-scripts"}) {
+		t.Errorf("sandbox tokens = %q, want allow-scripts alone", got)
+	}
+	if got := directives["frame-ancestors"]; !slices.Equal(got, []string{"'self'"}) {
+		t.Errorf("frame-ancestors = %q, want 'self'", got)
+	}
+	if len(directives) != 2 {
+		t.Errorf("page policy has extra or missing directives: %q", value)
+	}
+}
 
 // These tests use synthetic files for issue, project, and agent owners. Removing the
 // sandbox or serving a page in a top-level navigation makes the tests fail.
@@ -25,13 +51,13 @@ func TestAFramedPageVersionAnswersASandboxedPage(t *testing.T) {
 				t.Fatalf("framed page: status %d body %q", response.Code, response.Body.String())
 			}
 			requireHeaders(t, target, response.Header(), map[string]string{
-				"Content-Type":            "text/html; charset=utf-8",
-				"Content-Disposition":     "inline",
-				"Content-Security-Policy": "sandbox allow-scripts; frame-ancestors 'self'",
-				"Referrer-Policy":         "no-referrer",
-				"Cache-Control":           "private, no-cache",
-				"X-Content-Type-Options":  "nosniff",
+				"Content-Type":           "text/html; charset=utf-8",
+				"Content-Disposition":    "inline",
+				"Referrer-Policy":        "no-referrer",
+				"Cache-Control":          "private, no-cache",
+				"X-Content-Type-Options": "nosniff",
 			})
+			requirePagePolicy(t, response.Header().Get("Content-Security-Policy"))
 			if !strings.Contains(strings.Join(response.Header().Values("Vary"), ","), "Sec-Fetch-Dest") {
 				t.Errorf("framed page Vary %q does not include Sec-Fetch-Dest", response.Header().Values("Vary"))
 			}
@@ -55,41 +81,52 @@ func TestAPageVersionOutsideAFrameIsADownload(t *testing.T) {
 			if !strings.HasPrefix(response.Header().Get("Content-Disposition"), "attachment;") {
 				t.Errorf("top-level page must be an attachment: %q", response.Header().Get("Content-Disposition"))
 			}
+			if response.Body.String() != "<p>page</p>" {
+				t.Errorf("download body = %q, want the file bytes", response.Body.String())
+			}
+			requirePagePolicy(t, response.Header().Get("Content-Security-Policy"))
+			requireHeaders(t, target, response.Header(), map[string]string{
+				"Cache-Control":   "private, no-cache",
+				"Content-Type":    "text/html",
+				"Referrer-Policy": "no-referrer",
+			})
 		})
 	}
 }
 
 func TestAPageVersionAnswers304ToItsOwnTag(t *testing.T) {
 	handler, routes := downloadRoutes(t)
-	artifact := uploadVersions(t, handler, routes[0].owner, "page.html", "text/html", []byte("<p>page</p>"))
-	target := fmt.Sprintf("/api/v2/artifacts/%s/versions/1/page", artifact.ID)
-	request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
-	request.Header.Set("Sec-Fetch-Dest", "iframe")
-	first := httptest.NewRecorder()
-	handler.ServeHTTP(first, request)
-	if first.Code != http.StatusOK || first.Header().Get("ETag") == "" {
-		t.Fatalf("first answer %d, ETag %q", first.Code, first.Header().Get("ETag"))
-	}
-	secondRequest := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
-	secondRequest.Header.Set("Sec-Fetch-Dest", "iframe")
-	secondRequest.Header.Set("If-None-Match", first.Header().Get("ETag"))
-	second := httptest.NewRecorder()
-	handler.ServeHTTP(second, secondRequest)
-	if second.Code != http.StatusNotModified || second.Body.Len() != 0 {
-		t.Errorf("conditional answer %d, body %q", second.Code, second.Body.String())
-	}
-	if got := second.Header().Get("Content-Security-Policy"); got != "sandbox allow-scripts; frame-ancestors 'self'" {
-		t.Errorf("304 Content-Security-Policy = %q", got)
-	}
-	if !strings.Contains(strings.Join(second.Header().Values("Vary"), ","), "Sec-Fetch-Dest") {
-		t.Errorf("304 Vary = %q", second.Header().Values("Vary"))
-	}
-	topRequest := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
-	topRequest.Header.Set("If-None-Match", first.Header().Get("ETag"))
-	top := httptest.NewRecorder()
-	handler.ServeHTTP(top, topRequest)
-	if top.Code != http.StatusOK || !strings.HasPrefix(top.Header().Get("Content-Disposition"), "attachment;") {
-		t.Errorf("top-level read with frame tag: status %d disposition %q, want a new attachment", top.Code, top.Header().Get("Content-Disposition"))
+	for _, route := range routes {
+		t.Run(route.name, func(t *testing.T) {
+			artifact := uploadVersions(t, handler, route.owner, "page.html", "text/html", []byte("<p>page</p>"))
+			target := fmt.Sprintf("/api/v2/artifacts/%s/versions/1/page", artifact.ID)
+			request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+			request.Header.Set("Sec-Fetch-Dest", "iframe")
+			first := httptest.NewRecorder()
+			handler.ServeHTTP(first, request)
+			if first.Code != http.StatusOK || first.Header().Get("ETag") == "" {
+				t.Fatalf("first answer %d, ETag %q", first.Code, first.Header().Get("ETag"))
+			}
+			secondRequest := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+			secondRequest.Header.Set("Sec-Fetch-Dest", "iframe")
+			secondRequest.Header.Set("If-None-Match", first.Header().Get("ETag"))
+			second := httptest.NewRecorder()
+			handler.ServeHTTP(second, secondRequest)
+			if second.Code != http.StatusNotModified || second.Body.Len() != 0 {
+				t.Errorf("conditional answer %d, body %q", second.Code, second.Body.String())
+			}
+			requirePagePolicy(t, second.Header().Get("Content-Security-Policy"))
+			if !strings.Contains(strings.Join(second.Header().Values("Vary"), ","), "Sec-Fetch-Dest") {
+				t.Errorf("304 Vary = %q", second.Header().Values("Vary"))
+			}
+			topRequest := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+			topRequest.Header.Set("If-None-Match", first.Header().Get("ETag"))
+			top := httptest.NewRecorder()
+			handler.ServeHTTP(top, topRequest)
+			if top.Code != http.StatusOK || !strings.HasPrefix(top.Header().Get("Content-Disposition"), "attachment;") {
+				t.Errorf("top-level read with frame tag: status %d disposition %q, want a new attachment", top.Code, top.Header().Get("Content-Disposition"))
+			}
+		})
 	}
 }
 

@@ -16,6 +16,7 @@ import {
 } from "./api";
 import { seedDeliveryFixture, seedPipelineRows, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
 import { blockId } from "./editor";
+import { uploadFixture } from "./file-kinds";
 import { awaitFact } from "./local-instance-support";
 import { sql } from "./psql";
 import type { ReviewSeed, SeededReadMarks } from "./review-routes";
@@ -599,6 +600,10 @@ export async function seedReviewRoutes({
   const workspace = await seedWorkspace({ boundMs, signal });
   await setLiveSessions(reviewSessions);
   const issue = workspace.issues.workflow;
+  const htmlFile = await uploadFixture(issue, "dashboard.html");
+  if (htmlFile.slug !== "dashboard-html") {
+    throw new Error(`seedReviewRoutes: dashboard.html received unexpected slug ${htmlFile.slug}`);
+  }
 
   await seedDeliveryFixture();
   await seedPipelineRows();
