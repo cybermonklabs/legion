@@ -6,6 +6,7 @@ import {
 import { MessageType, readField, Y } from "@legion/proof-editor/sync-wire";
 import type { Page } from "@playwright/test";
 import { createDecoder, type Decoder, readVarInt, readVarUint } from "lib0/decoding";
+import { type ClientClockRange, carriesClocks, updateClocks } from "../document-frames";
 
 export type Direction = "out" | "in";
 
@@ -36,14 +37,16 @@ export interface UpdateSummary {
   readonly deletes: readonly DeletedRange[];
 }
 
+export type SyncFrame = {
+  readonly kind: "sync";
+  readonly document: string;
+  readonly step: "step1" | "step2" | "update";
+  readonly payload: UpdateSummary;
+  readonly stateVector?: Readonly<Record<string, number>>;
+};
+
 export type DecodedFrame =
-  | {
-      readonly kind: "sync";
-      readonly document: string;
-      readonly step: "step1" | "step2" | "update";
-      readonly payload: UpdateSummary;
-      readonly stateVector?: Readonly<Record<string, number>>;
-    }
+  | SyncFrame
   | {
       readonly kind: "auth";
       readonly document: string;
@@ -173,12 +176,36 @@ export function updateOf(frame: DecodedFrame): Uint8Array | undefined {
     : undefined;
 }
 
+export function syncCarriesClocks(frame: SyncFrame, ranges: readonly ClientClockRange[]): boolean {
+  if (frame.step === "step1") return false;
+  const contents = updateClocks(Buffer.from(frame.payload.base64, "base64"));
+  return ranges.some((range) => carriesClocks(contents, range));
+}
+
+function itemText(item: Y.GC | Y.Item | Y.Skip): string | undefined {
+  return item instanceof Y.Item && item.content instanceof Y.ContentString
+    ? item.content.str
+    : undefined;
+}
+
+export function textItemsInUpdate(
+  bytes: Uint8Array
+): { client: number; clock: number; text: string }[] {
+  const items: { client: number; clock: number; text: string }[] = [];
+  for (const item of Y.decodeUpdate(bytes).structs) {
+    const text = itemText(item);
+    if (text !== undefined) {
+      const { client, clock } = item.id;
+      items.push({ client, clock, text });
+    }
+  }
+  return items;
+}
+
 export function textInUpdate(update: Uint8Array): string {
-  return Y.decodeUpdate(update)
-    .structs.flatMap((item) =>
-      item instanceof Y.Item && item.content instanceof Y.ContentString ? [item.content.str] : []
-    )
-    .join("");
+  let text = "";
+  for (const item of Y.decodeUpdate(update).structs) text += itemText(item) ?? "";
+  return text;
 }
 
 export function updateText(frame: DecodedFrame): string {
@@ -251,6 +278,54 @@ export async function installEarlierDocumentSendHold(page: Page, id: string): Pr
   }, `/ws/doc/${id}`);
 }
 
+export function authenticationScope(
+  socket: PageDocumentSocket | undefined,
+  id: string
+): string | undefined {
+  if (socket === undefined) return undefined;
+  for (const frame of socket.received) {
+    if (frame.kind === "auth" && frame.subtype === "authenticated" && frame.document === id) {
+      return frame.text;
+    }
+  }
+  return undefined;
+}
+
+export function sentChanges(socket: PageDocumentSocket | undefined, id: string): SyncFrame[] {
+  const changes: SyncFrame[] = [];
+  if (socket === undefined) return changes;
+  for (const { frame } of socket.sent) {
+    if (frame.kind === "malformed") {
+      throw new Error(`UNKNOWN: could not decode a sent document frame: ${frame.reason}`);
+    }
+    if (frame.kind === "sync" && frame.document === id && frame.step !== "step1") {
+      changes.push(frame);
+    }
+  }
+  return changes;
+}
+
+export function syncReceipts(socket: PageDocumentSocket | undefined, id: string) {
+  if (socket === undefined) return [];
+  const receipts = sentChanges(socket, id).map(
+    (frame): { frame: SyncFrame; applied: boolean | undefined } => ({ frame, applied: undefined })
+  );
+  // The server answers Update and SyncStep2 in send order. A close can cut off the tail.
+  let index = 0;
+  for (const frame of socket.received) {
+    if (frame.kind === "malformed") {
+      throw new Error(`UNKNOWN: could not decode a received document frame: ${frame.reason}`);
+    }
+    if (frame.kind !== "sync-status" || frame.document !== id) continue;
+    const receipt = receipts[index++];
+    if (receipt === undefined) {
+      throw new Error(`UNKNOWN: more SyncStatus frames than sent changes for document ${id}`);
+    }
+    receipt.applied = frame.applied;
+  }
+  return receipts;
+}
+
 export function authenticatedWritable(socket: PageDocumentSocket): boolean {
   return (
     socket.sent.some(({ frame }) => frame.kind === "auth" && frame.subtype === "token") &&
@@ -258,6 +333,16 @@ export function authenticatedWritable(socket: PageDocumentSocket): boolean {
       (frame) =>
         frame.kind === "auth" && frame.subtype === "authenticated" && frame.text === "read-write"
     )
+  );
+}
+
+export function hasWritableSyncExchange(socket: PageDocumentSocket, id: string): boolean {
+  return (
+    authenticatedWritable(socket) &&
+    socket.received.some(
+      (frame) => frame.kind === "sync" && frame.document === id && frame.step === "step1"
+    ) &&
+    sentChanges(socket, id).some((frame) => frame.step === "step2")
   );
 }
 

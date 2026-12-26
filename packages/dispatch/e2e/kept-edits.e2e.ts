@@ -24,7 +24,7 @@ import {
   patchIssue,
   quiesceDocuments,
 } from "./api";
-import { carriesClocks, updateClocks } from "./document-frames";
+import { updateClocks } from "./document-frames";
 import { connectedDot, documentEditor, documentTransport } from "./editor";
 import { untilRoutesSeeRequests } from "./held-press";
 import {
@@ -80,9 +80,12 @@ import {
 import { type BrowserContext, expect, type Page, test } from "./test";
 import { asUser, signIn } from "./users";
 import {
-  authenticatedWritable,
-  type DecodedFrame,
-  type PageDocumentSocket,
+  authenticationScope,
+  hasWritableSyncExchange,
+  type SyncFrame,
+  sentChanges,
+  syncCarriesClocks,
+  syncReceipts,
   watchDocumentSockets,
 } from "./witness/doc-wire";
 import { treeOf } from "./witness/shadow";
@@ -711,16 +714,7 @@ test("safe delete: rows: a read-only admission keeps the row and sends none", as
     await patchIssue(document.path.split("/")[2] ?? "", { status: "done" });
     const page = await alice.newPage();
     const sockets = watchDocumentSockets(page, document.id);
-    const scope = () =>
-      sockets[0]?.received
-        .flatMap((frame) =>
-          frame.kind === "auth" &&
-          frame.subtype === "authenticated" &&
-          frame.document === document.id
-            ? [frame.text]
-            : []
-        )
-        .at(0);
+    const scope = () => authenticationScope(sockets[0], document.id);
     await page.goto(document.path);
     await expect(page.getByText("This issue is closed. Its document is read-only.")).toBeVisible();
     await expect
@@ -928,25 +922,6 @@ test("safe delete: rows: adds nothing: a failed store closes the socket with 441
   }
 });
 
-type SyncFrame = Extract<DecodedFrame, { kind: "sync" }>;
-
-function sentChanges(socket: PageDocumentSocket | undefined, id: string) {
-  return (socket?.sent ?? []).flatMap(({ frame }) => {
-    if (frame.kind === "malformed") {
-      throw new Error(`UNKNOWN: could not decode a sent document frame: ${frame.reason}`);
-    }
-    return frame.kind === "sync" && frame.document === id && frame.step !== "step1" ? [frame] : [];
-  });
-}
-
-function replayAnswers(socket: PageDocumentSocket | undefined, id: string) {
-  // The server answers Update and SyncStep2 in send order, including the handshake's SyncStep2.
-  const answers = (socket?.received ?? []).flatMap((frame) =>
-    frame.kind === "sync-status" && frame.document === id ? [frame.applied] : []
-  );
-  return sentChanges(socket, id).map((frame, index) => ({ frame, applied: answers[index] }));
-}
-
 // SLOW(>=2s): tab Y types offline, and tab X's replay of its rows meets a store that refuses
 test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each source row until doc_updates holds its edit", async ({
   browser,
@@ -981,7 +956,7 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
       frame.step === "update" && bodies.has(frame.payload.base64);
     const missingReplay = (onlyReceipts: boolean) => {
       const observed = new Set(
-        replayAnswers(sockets[0], document.id).flatMap(({ frame, applied }) =>
+        syncReceipts(sockets[0], document.id).flatMap(({ frame, applied }) =>
           isReplay(frame) && (!onlyReceipts || applied === true) ? [frame.payload.base64] : []
         )
       );
@@ -1004,15 +979,26 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
         () => false
       );
     test.skip(!waiting, "UNKNOWN: no replay append was observed waiting for the document lock");
+    test.skip(
+      authenticationScope(sockets[0], document.id) === undefined,
+      "UNKNOWN: no authentication answer was captured from tab X's artifact socket"
+    );
     await sleep(WATCH_MS);
     const notStored = await rowsNotStored(document.id, unstored);
+    const heldClocks = (await clocksNotStored(document.id, unstored)).map((item) => {
+      const [client, clock] = item.split(":").map(Number);
+      if (client === undefined || clock === undefined) {
+        throw new Error(`could not read the held replay item ${item}`);
+      }
+      return { client, from: clock, to: clock + 1 };
+    });
     const heldRows = await storedRows(x, document.id);
     const heldKeys = new Set(heldRows.map(rowName));
-    const heldAnswers = replayAnswers(sockets[0], document.id);
+    // An already stored replay can receive 1 while the lock holds later, unstored edits.
+    const heldAnswers = syncReceipts(sockets[0], document.id);
     expect(
       heldAnswers
-        .slice(heldAnswers.findIndex(({ frame }) => isReplay(frame)))
-        .filter(({ applied }) => applied === true)
+        .filter(({ frame, applied }) => applied === true && syncCarriesClocks(frame, heldClocks))
         .map(({ frame }) => frame.step),
       "no replay frame received SyncStatus 1 while Postgres was held"
     ).toEqual([]);
@@ -1138,12 +1124,13 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
       (row) => updateClocks(Uint8Array.from(row.update)).clocks
     );
     const noLaterResend = () => {
-      const resent = watched.slice(1).flatMap((socket) =>
-        sentChanges(socket, document.id).flatMap((frame) => {
-          const contents = updateClocks(Buffer.from(frame.payload.base64, "base64"));
-          return keptClocks.some((range) => carriesClocks(contents, range)) ? [frame.step] : [];
-        })
-      );
+      const resent = watched
+        .slice(1)
+        .flatMap((socket) =>
+          sentChanges(socket, document.id).flatMap((frame) =>
+            syncCarriesClocks(frame, keptClocks) ? [frame.step] : []
+          )
+        );
       expect(resent, "no later socket sends a refused edit in Update or SyncStep2").toEqual([]);
     };
     await x.goto("/favicon.svg");
@@ -1192,26 +1179,16 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
     const committed = await letGo;
     if (committed instanceof Error) throw committed;
     const laterExchange = () =>
-      watched
-        .slice(1)
-        .some(
-          (socket) =>
-            authenticatedWritable(socket) &&
-            socket.received.some(
-              (frame) =>
-                frame.kind === "sync" && frame.document === document.id && frame.step === "step1"
-            ) &&
-            sentChanges(socket, document.id).some((frame) => frame.step === "step2")
-        );
+      watched.slice(1).some((socket) => hasWritableSyncExchange(socket, document.id));
     await expect
       .poll(laterExchange)
       .toBe(true)
       .catch(() => {});
-    noLaterResend();
     test.skip(
       !laterExchange(),
       "UNKNOWN: no later writable artifact socket exchanged SyncStep1 and SyncStep2"
     );
+    noLaterResend();
     await rowsStay(
       x,
       document.id,
