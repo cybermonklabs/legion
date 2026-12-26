@@ -123,7 +123,7 @@ function ownership(capture: Capture): string {
 
   const previous = architectSessions(capture, "before", adopted);
   requireEvidence(previous.length > 0, `${adopted} had no architect session before takeover`);
-  type Claim = { issue: string; role: string; state: string; session: string };
+  type Claim = { issue: string; role: string; state: string; session: string; locator?: unknown };
   const operationId = operationReceipts(capture, "end")[0]?.receipt.operation;
   requireEvidence(isText(operationId), "the takeover receipt has no operation ID");
   const { claims } = capture.read<{ claims: Claim[] }>("end/claims.json");
@@ -132,8 +132,9 @@ function ownership(capture: Capture): string {
     if (claim.issue !== adopted || claim.role !== "architect" || !previous.includes(claim.session))
       continue;
     requireEvidence(
-      claim.state === "retired" || claim.state === "failed",
-      `old architect ${claim.session} retains a ${claim.state} claim of ${adopted}`
+      claim.state === "failed" || (claim.state === "queued" && claim.locator === undefined),
+      `old architect ${claim.session} retains a ${claim.state} claim of ${adopted}` +
+        (claim.locator === undefined ? "" : " with a process")
     );
   }
   type Call = {

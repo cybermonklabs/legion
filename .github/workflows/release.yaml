@@ -1,12 +1,17 @@
 name: Release Packages
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      request_id:
+        type: string
 
 permissions: {}
 
 concurrency:
-  group: release-production
+  group: ${{ github.event_name == 'push' && 'release-production' || format('release-test-{0}', github.run_id) }}
   cancel-in-progress: false
 
 env:
@@ -110,6 +115,7 @@ env:
 
 jobs:
   legion_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -202,6 +208,7 @@ jobs:
 
 
   pi_envoy_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -275,6 +282,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   pi_legion_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -349,6 +357,7 @@ jobs:
 
 
   claude_envoy_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -453,6 +462,7 @@ jobs:
 
 
   worker_image:
+    if: github.event_name == 'push' || github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -522,6 +532,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   envoy_image_build:
+    if: github.event_name == 'push' || github.ref != 'refs/heads/main'
     name: Listener binary and image (${{ matrix.arch }})
     strategy: &image_platforms
       fail-fast: true
@@ -650,6 +661,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   merge_window_docker:
+    if: github.event_name == 'push'
     name: merge window docker (${{ matrix.arch }})
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}
@@ -678,6 +690,7 @@ jobs:
       - *image_credential_tripwire
 
   intake_receiver_docker:
+    if: github.event_name == 'push'
     name: intake receiver docker (${{ matrix.arch }})
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}
@@ -739,6 +752,7 @@ jobs:
       - *image_credential_tripwire
 
   envoy_archive_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -800,6 +814,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   infra_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -852,6 +867,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   nats_hub_build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -890,15 +906,54 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
+  loadtest_image_build:
+    if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+    name: Loadtest image (${{ matrix.arch }})
+    strategy: *image_platforms
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    cache-mode: none
+    permissions:
+      contents: read
+    env:
+      OCI_ARCHIVE: loadtest
+      OCI_ARTIFACT: loadtest-oci
+      LOADTEST_SMOKE_IMAGE: legion-loadtest:smoke
+    steps:
+      - *image_checkout
+      - *image_buildx
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          file: packages/envoy/docker/loadtest.Dockerfile
+          target: loadtest
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          load: true
+          tags: ${{ env.LOADTEST_SMOKE_IMAGE }}
+          outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
+          build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
+      - name: Check the loadtest image at runtime
+        run: .github/scripts/check-loadtest-image.sh "$LOADTEST_SMOKE_IMAGE"
+      - *upload_archive
+      - *image_credential_tripwire
+
 
 
   envoy_publish:
     needs: [envoy_image_build, merge_window_docker, intake_receiver_docker, envoy_archive_build]
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' &&
+      needs.envoy_image_build.result == 'success' && needs.merge_window_docker.result == 'success' &&
+      needs.intake_receiver_docker.result == 'success' && needs.envoy_archive_build.result == 'success'
     uses: ./.github/workflows/release-envoy-listener.yaml
     secrets:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
       DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
+      actions: read
       contents: write
       packages: write
       attestations: write
@@ -911,7 +966,7 @@ jobs:
   infra_publish:
     needs: [infra_build, nats_hub_build]
     if: >-
-      !cancelled() && (needs.nats_hub_build.result == 'success' ||
+      always() && !cancelled() && github.event_name == 'push' && (needs.nats_hub_build.result == 'success' ||
       (needs.infra_build.result == 'success' && needs.infra_build.outputs.version != ''))
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
@@ -927,7 +982,7 @@ jobs:
 
   publish:
     needs: [legion_build, pi_envoy_build, pi_legion_build, claude_envoy_build, worker_image]
-    if: ${{ !cancelled() }}
+    if: ${{ always() && !cancelled() && github.event_name == 'push' }}
     uses: ./.github/workflows/worker-image.yaml
     permissions:
       contents: write

@@ -392,10 +392,21 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		database := storetest.Open(t)
 		broker := events.NewBroker()
 		seedIssue(t, database, "TT-1", nil)
-		follower, err := rig.reader.SubscribeSync(contracts.DispatchIssueTopicPrefix + "TT.>")
+		js, err := rig.reader.JetStream(testnats.MaxWait(t))
 		if err != nil {
-			t.Fatalf("subscribe to the project's issues: %v", err)
+			t.Fatalf("open the project's follower stream: %v", err)
 		}
+		follower, err := js.SubscribeSync(contracts.DispatchIssueTopicPrefix+"TT.>",
+			natsgo.BindStream(bus.Stream), natsgo.Durable("project-form-follower"),
+			natsgo.DeliverNew(), natsgo.ManualAck(), natsgo.AckExplicit())
+		if err != nil {
+			t.Fatalf("subscribe to the project's stored issues: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := follower.Unsubscribe(); err != nil {
+				t.Errorf("unsubscribe the project's issue follower: %v", err)
+			}
+		})
 		event := appendEvent(t, database, broker, model.Event{
 			IssueKey: new("TT-1"), Type: "message.created", Actor: alice,
 			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."},
@@ -414,6 +425,11 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		received, err := follower.NextMsgWithContext(testwait.Context(t))
 		if err != nil || received.Subject != contracts.DispatchIssueSubject("TT", "TT-1", event.Type) {
 			t.Errorf("the subscriber of the project's issues received %v (%v), want the event's project-form copy", received, err)
+		}
+		if received != nil {
+			if err := received.AckSync(natsgo.Context(testwait.Context(t))); err != nil {
+				t.Errorf("acknowledge the project's stored issue event: %v", err)
+			}
 		}
 	})
 

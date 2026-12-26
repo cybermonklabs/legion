@@ -113,27 +113,27 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 	return claims, nil
 }
 
-func (s *Postgres) SuspendedClaims(ctx context.Context, tx pgx.Tx, project string, source supervise.SuspendSource) ([]SuspendedClaim, error) {
+func (s *Postgres) ProjectReleasedClaims(ctx context.Context, tx pgx.Tx, project string) ([]SuspendedClaim, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select token, issue, role from claims
-		where project = $1 and not retired and issue <> '' and state = $2 and suspended_by = $3 order by token`,
-		project, string(supervise.StateSuspended), string(source))
+		where project = $1 and issue <> '' and state = $2 and release_stopped order by token`,
+		project, string(supervise.StateQueued))
 	if err != nil {
-		return nil, fmt.Errorf("read the claims of project %s suspended by %s: %w", project, source, err)
+		return nil, fmt.Errorf("read the claims of project %s the project release stopped: %w", project, err)
 	}
 	defer rows.Close()
 	var claims []SuspendedClaim
 	for rows.Next() {
 		var held SuspendedClaim
 		if err := rows.Scan(&held.Token, &held.Issue, &held.Role); err != nil {
-			return nil, fmt.Errorf("read the claims of project %s suspended by %s: %w", project, source, err)
+			return nil, fmt.Errorf("read the claims of project %s the project release stopped: %w", project, err)
 		}
 		claims = append(claims, held)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the claims of project %s suspended by %s: %w", project, source, err)
+		return nil, fmt.Errorf("read the claims of project %s the project release stopped: %w", project, err)
 	}
 	return claims, nil
 }
@@ -163,25 +163,22 @@ func holderClaimsStatement(startsOf, heldOf, projectArg string) string {
 				and ` + startsOf + `
 			group by 1, 2),
 		held as materialized (
-			select c.token, c.issue, c.role, c.tree, c.state, c.suspended_by, c.last_turn_start, c.last_turn_end,
+			select c.token, c.issue, c.role, c.tree, c.state, c.last_turn_start, c.last_turn_end,
 				c.starting_since,
 				case when c.locator is not null and c.process_ended_generation = c.generation
 					and c.process_ended_incarnation = c.locator->>'incarnation' then c.process_ended_at end as process_ended_at,
 				case when c.start_owed_generation = c.generation and c.state <> all($3)
-					then c.start_owed_since end as start_owed_since,
-				case when c.state = 'failed' then c.failed_at else c.stopped_at end as stopped
+					then c.start_owed_since end as start_owed_since
 			from claims c
 			where c.project = $1 and ` + heldOf + `)
-		select h.token, h.issue, h.role, h.tree, h.state, h.suspended_by, h.last_turn_start, h.last_turn_end,
-			case when d.confirmed_at is null then d.queued_at end, h.starting_since, s.queued_at, r.at,
+		select h.token, h.issue, h.role, h.tree, h.state, h.last_turn_start, h.last_turn_end,
+			case when d.confirmed_at is null then d.queued_at end, h.starting_since, s.queued_at,
 			d.claim_token is not null and d.confirmed_at is null,
-			h.process_ended_at, h.start_owed_since, h.stopped
+			h.process_ended_at, h.start_owed_since
 		from held h left join pending_task_deliveries d on d.claim_token = h.token
 		left join starts s on s.token = h.token
-		left join pod_resumes r on r.project = $1 and r.issue = h.issue and r.claim = h.token
-			and r.first_turn_at is null and r.closed_at is null and not r.stuck
 		union all
-		select '', s.issue, s.role, '', '', '', null, null, null, null, s.queued_at, null, false, null, null, null
+		select '', s.issue, s.role, '', '', null, null, null, null, s.queued_at, false, null, null
 		from starts s
 		where not exists (select 1 from held h where h.token = s.token)`
 }
@@ -196,22 +193,21 @@ func holderClaims(ctx context.Context, tx pgx.Tx, statement string, args ...any)
 	claims := []HolderClaim{}
 	for rows.Next() {
 		var (
-			held                                                                    HolderClaim
-			token, role, state, by                                                  string
-			turnStart, turnEnd, queuedAt, startingSince, startQueued, wake, stopped *time.Time
-			processEnded, startOwed                                                 *time.Time
+			held                                                     HolderClaim
+			token, role, state                                       string
+			turnStart, turnEnd, queuedAt, startingSince, startQueued *time.Time
+			processEnded, startOwed                                  *time.Time
 		)
-		if err := rows.Scan(&token, &held.Issue, &role, &held.Tree, &state, &by, &turnStart, &turnEnd, &queuedAt, &startingSince,
-			&startQueued, &wake, &held.Pending, &processEnded, &startOwed, &stopped); err != nil {
+		if err := rows.Scan(&token, &held.Issue, &role, &held.Tree, &state, &turnStart, &turnEnd, &queuedAt, &startingSince,
+			&startQueued, &held.Pending, &processEnded, &startOwed); err != nil {
 			return nil, fmt.Errorf("read the claims of project %s for its slot holders: %w", project, err)
 		}
 		held.Token, held.Role = claim.Token(token), claim.Role(role)
-		held.State, held.SuspendedBy = supervise.ClaimState(state), supervise.SuspendSource(by)
+		held.State = supervise.ClaimState(state)
 		held.LastTurnStart, held.LastTurnEnd = utcOrZero(turnStart), utcOrZero(turnEnd)
 		held.QueuedAt, held.StartingSince = utcOrZero(queuedAt), utcOrZero(startingSince)
-		held.StartQueuedAt, held.WakeAt = utcOrZero(startQueued), utcOrZero(wake)
+		held.StartQueuedAt = utcOrZero(startQueued)
 		held.ProcessEndedAt, held.StartOwedSince = utcOrZero(processEnded), utcOrZero(startOwed)
-		held.StoppedAt = utcOrZero(stopped)
 		claims = append(claims, held)
 	}
 	if err := rows.Err(); err != nil {
@@ -275,11 +271,12 @@ type IssueClaim struct {
 	Token        claim.Token
 	Role         claim.Role
 	SessionAgent plan.AgentID
+	Over         bool
 	Turned       bool
 }
 
 func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error) {
-	rows, err := tx.Query(ctx, `select token, role, session_agent, (last_turn_start is not null or turn_started_at is not null)
+	rows, err := tx.Query(ctx, `select token, role, session_agent, over, (last_turn_start is not null or turn_started_at is not null)
 		from claims where project = $1 and issue = $2 order by token`, project, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
@@ -288,11 +285,11 @@ func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue st
 	var claims []IssueClaim
 	for rows.Next() {
 		var token, role, sessionAgent string
-		var turned bool
-		if err := rows.Scan(&token, &role, &sessionAgent, &turned); err != nil {
+		var over, turned bool
+		if err := rows.Scan(&token, &role, &sessionAgent, &over, &turned); err != nil {
 			return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 		}
-		claims = append(claims, IssueClaim{Token: claim.Token(token), Role: claim.Role(role), SessionAgent: plan.AgentID(sessionAgent), Turned: turned})
+		claims = append(claims, IssueClaim{Token: claim.Token(token), Role: claim.Role(role), SessionAgent: plan.AgentID(sessionAgent), Over: over, Turned: turned})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
@@ -316,18 +313,6 @@ func (s *Postgres) ControllerSession(ctx context.Context, tx pgx.Tx, project str
 	return session, nil
 }
 
-func roleHoldingPairs() (states, sources []string) {
-	bys := append([]supervise.SuspendSource{""}, supervise.SuspendSources()...)
-	for _, state := range supervise.States() {
-		for _, by := range bys {
-			if supervise.HoldsRole(state, by) {
-				states, sources = append(states, string(state)), append(sources, string(by))
-			}
-		}
-	}
-	return states, sources
-}
-
 type RoleHolder struct {
 	Role      claim.Role
 	Session   string
@@ -342,8 +327,8 @@ func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]
 	}
 	rows, err := tx.Query(ctx, `select c.token, c.project, c.role, c.session, c.session_file from claims c
 		where c.issue = $1 and c.session <> ''
-			and (c.state, c.suspended_by) in (select * from unnest($2::text[], $3::text[]))
-		order by c.role`, issue, roleHoldingStates, roleHoldingSources)
+			and c.state = any($2) and not c.over
+		order by c.role`, issue, roleHoldingStates)
 	if err != nil {
 		return nil, fmt.Errorf("read the role holders of %s: %w", issue, err)
 	}
@@ -470,9 +455,9 @@ func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchPro
 	rows, err := tx.Query(ctx, `with roots as materialized (select distinct key from (`+storetext.ShownRoots+`) selected_roots),
 			live_issues as materialized (
 				select c.issue from claims c
-				where not c.retired and strpos(c.issue, '-') > 0 and c.issue collate "C" >= ($2 || '-') collate "C"
+				where not c.over and strpos(c.issue, '-') > 0 and c.issue collate "C" >= ($2 || '-') collate "C"
 					and c.issue collate "C" < ($2 || '.') collate "C"
-					and (c.updated_at >= $4 or (c.state, c.suspended_by) in (select * from unnest($5::text[], $6::text[])))
+					and (c.updated_at >= $4 or c.state = any($5))
 				order by c.issue collate "C"
 			)
 			select distinct issue from (
@@ -482,14 +467,14 @@ func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchPro
 					select key from issues where tree = roots.key and project = $2 offset 0
 				) i cross join lateral (
 					select issue, updated_at from claims where issue collate "C" = i.key collate "C"
-						and strpos(issue, '-') > 0 and retired offset 0
+						and strpos(issue, '-') > 0 and over offset 0
 				) c where starts_with(c.issue, $2 || '-') and c.updated_at >= $4
 				union all
 				select c.issue from tree_lifecycles l cross join lateral (
-					select issue, updated_at from claims where tree = l.tree and retired offset 0
+					select issue, updated_at from claims where tree = l.tree and over offset 0
 				) c where l.project = $1 and l.authority = 'operator' and l.cleanup_confirmed_at is null
 					and starts_with(c.issue, $2 || '-') and c.updated_at >= $4
-			) shown order by issue`, project, dispatchProject, now, since, roleHoldingStates, roleHoldingSources)
+			) shown order by issue`, project, dispatchProject, now, since, roleHoldingStates)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of %s with a recent claim: %w", dispatchProject, err)
 	}

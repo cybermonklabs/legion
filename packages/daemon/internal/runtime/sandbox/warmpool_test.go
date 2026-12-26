@@ -294,11 +294,7 @@ func TestAdoptionWritesNoSecretToAnotherIssue(t *testing.T) {
 	}
 }
 
-// The idle release of an issue that adopted a warm pod finds that warm pod's Sandbox through the
-// adoption and deletes it as an issue's own Sandbox is deleted, so the pod never returns to the
-// pool, and the pool makes another in its place. The control: before the release the runtime
-// answers the warm pod as the issue's Sandbox.
-func TestAdoptedPodReleasesAsAnIssuePod(t *testing.T) {
+func TestAdoptedPodClosesAsAnIssuePod(t *testing.T) {
 	t.Parallel()
 	g := newWarmRig(t, 1)
 	first := g.awaitReadyGuests(1)[0]
@@ -306,9 +302,8 @@ func TestAdoptedPodReleasesAsAnIssuePod(t *testing.T) {
 	if name, held := g.r.IssueSandbox(testTree); !held || name != first.Name {
 		t.Fatalf("control: the issue's Sandbox is %q (%t), want the warm pod %s it adopted", name, held, first.Name)
 	}
-	released, err := g.r.ReleaseIssue(g.ctx, testTree, testTree, authorized, nil)
-	if err != nil || !released {
-		t.Fatalf("ReleaseIssue = %t, %v; want the adopted warm pod released", released, err)
+	if err := g.r.SuspendIssue(g.ctx, testTree, testTree, authorized); err != nil {
+		t.Fatalf("SuspendIssue = %v; want the adopted warm pod closed", err)
 	}
 	g.eventually("the adopted warm pod's Sandbox deleted", func() bool {
 		s := g.sandbox(first.Name)
@@ -317,7 +312,7 @@ func TestAdoptedPodReleasesAsAnIssuePod(t *testing.T) {
 	g.awaitReadyGuests(1, first.UID)
 	for _, guest := range g.r.storedGuests() {
 		if guest.UID == first.UID {
-			t.Errorf("the released warm pod %s returned to the pool", guest.Name)
+			t.Errorf("the closed warm pod %s returned to the pool", guest.Name)
 		}
 	}
 }
