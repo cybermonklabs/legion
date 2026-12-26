@@ -22,7 +22,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { watchFocusLeaving } from "../shell/roving";
+import { staysOnControl, watchFocusLeaving } from "../shell/roving";
 import { blockFragment } from "./block-reference";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -389,7 +389,7 @@ function PagedList({
     const pressedFrom = document.activeElement;
     let left = false;
     const stopWatching = watchFocusLeaving(
-      (into) => into === pressedFrom,
+      (into) => staysOnControl(pressedFrom, into),
       () => {
         left = true;
       }

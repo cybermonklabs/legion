@@ -45,7 +45,7 @@ function List({
           }}
           type="button"
         >
-          Show more
+          <span>Show more</span>
         </button>
       )}
     </>
@@ -177,6 +177,29 @@ for (const dialog of [false, true]) {
     });
   }
 }
+
+test("an unarmed control: a second press on the label of Show more while the read is pending keeps the press for its success and its failure", async () => {
+  for (const settles of ["success", "failure"] as const) {
+    const user = userEvent.setup();
+    const next = Promise.withResolvers<void>();
+    const view = render(<List read={() => next.promise} />);
+    try {
+      const more = screen.getByRole("button", { name: "Show more" });
+      act(() => more.focus());
+      await user.keyboard("{Enter}");
+      await user.click(screen.getByText("Show more"));
+      expect(more).toHaveFocus();
+
+      await act(async () => {
+        if (settles === "success") next.resolve();
+        else next.reject(new Error("the next page is down"));
+      });
+      expect(screen.getByRole("button", { name: "Row 0" })).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  }
+});
 
 for (const settles of ["success", "failure"] as const) {
   test(`a held control in a dialog: Shift+Tab and immediate return before a microtask ${settles} never hands focus from its removed control`, async () => {

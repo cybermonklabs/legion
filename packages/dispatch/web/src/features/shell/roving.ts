@@ -67,6 +67,10 @@ export function watchFocusLeaving(
   return () => watch.abort();
 }
 
+export function staysOnControl(origin: Element | null, into: Node): boolean {
+  return origin !== null && origin !== document.body && origin.contains(into);
+}
+
 export function focusedMatching(selector: string): HTMLElement | null {
   const active = document.activeElement;
   return active instanceof HTMLElement && active.matches(selector) ? active : null;

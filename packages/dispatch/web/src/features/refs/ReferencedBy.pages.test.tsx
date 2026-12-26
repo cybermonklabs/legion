@@ -597,6 +597,38 @@ for (const form of FORMS) {
   });
 }
 
+for (const settles of ["success", "failure"] as const) {
+  test(`the new page's Details: a second press on the label of Show more while the next page's read is out keeps the press for its ${settles}`, async () => {
+    const user = userEvent.setup();
+    const reads = stubReads();
+    openList(DETAILS, reads);
+    await waitFor(() => expect(rows()).toHaveLength(20));
+    const second = reads.hold(20);
+    const more = controlOf(DETAILS);
+    const label = more.firstElementChild;
+    if (!(label instanceof HTMLElement)) throw new Error("Show more has no label element");
+
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
+    await user.click(label);
+    expect(more).toHaveFocus();
+
+    await act(async () => {
+      if (settles === "success") second.resolve(referencedByPageAt(ISSUE, LIST, 20));
+      else second.reject(new Error("the next page is down"));
+    });
+    if (settles === "success") {
+      await waitFor(() => expect(rows()).toHaveLength(40));
+      expect(document.activeElement).toBe(linkOfRow(20) ?? null);
+    } else {
+      const retry = await within(panel()).findByRole("button", { name: "Retry" });
+      await waitFor(() => expect(retry).toHaveFocus());
+    }
+    expect(reads.offsets()).toEqual([0, 20]);
+  });
+}
+
 for (const dialog of [false, true]) {
   for (const form of FORMS) {
     const surface = `${form.name}${dialog ? " in a dialog" : ""}`;

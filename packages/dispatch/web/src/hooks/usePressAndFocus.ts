@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { holdHandOff, pressLive, pressOfWrite, useFocusLossOwner } from "../components/focus-place";
-import { focusEntry, watchFocusLeaving } from "../features/shell/roving";
+import { focusEntry, staysOnControl, watchFocusLeaving } from "../features/shell/roving";
 
 export interface Press<T> {
   readonly read?: () => Promise<T>;
@@ -36,7 +36,8 @@ export function usePressAndFocus(): PressAndFocus {
       loss.current = departure;
       originOfLoss.current = origin;
       const stopWatching = watchFocusLeaving(
-        (into, by) => into === origin || (by === "focus" && origin?.isConnected === false),
+        (into, by) =>
+          staysOnControl(origin, into) || (by === "focus" && origin?.isConnected === false),
         () => {
           departure.left = true;
           answered();
