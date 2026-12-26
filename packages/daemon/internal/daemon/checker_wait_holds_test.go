@@ -38,7 +38,7 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 		r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 60, len(names)*4
 	}}, plans, names...)
 	run, wait := subtestsAtOnce(t)
-	for number, issue := range rig.issues {
+	for _, issue := range rig.issues {
 		runCase := run
 		if issue.name == "paused" {
 			wait()
@@ -50,7 +50,7 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 				target = rig.startArchitect(issue)
 			}
 			checkerWaitStanding(t, rig, issue, "lingering")
-			check := checkerWaitOpen(t, rig, issue, number+1)
+			check := checkerWaitOpen(t, rig, issue, idleRigPullNumber(issue.key))
 			if issue.name == "running-again-open-look" {
 				checkerWaitNewRunReleased(t, rig, issue, check)
 				return
