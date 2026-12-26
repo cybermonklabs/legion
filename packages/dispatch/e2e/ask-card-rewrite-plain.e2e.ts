@@ -325,11 +325,15 @@ function expectStationary(samples: readonly Sample[], applied: number): void {
     Math.abs(below.px),
     `what is below the question moves ${below.px} px of ${below.measure} in one frame`
   ).toBeLessThanOrEqual(STEP_PX);
-  const changes = heightChanges(samples, lo + 1, hi);
+  const changes = heightChanges(samples, 1, samples.length - 1);
   test.info().annotations.push({
     description: changes.map((change) => change.steps.join(" ")).join(" | ") || "none",
     type: "steps of each change of the question's height",
   });
+  expect(
+    changes.length,
+    "the question's height changed while the words came, so the ease is exercised"
+  ).toBeGreaterThan(0);
   for (const change of changes)
     expect(easesOut(change.steps), `the steps ${change.steps.join(", ")} never grow`).toBe(true);
   const grew = distinctLengths(samples, firstWordsAt(samples), hi);
