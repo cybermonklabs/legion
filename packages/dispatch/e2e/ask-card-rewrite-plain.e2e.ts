@@ -16,6 +16,7 @@ import { asUser } from "./users";
 
 const VIEWPORT = { height: 900, width: 1440 };
 const STEP_PX = 16;
+const STILL_FRAMES = 4;
 const STILL_PX = 1;
 const AFTER_END_MS = 3_000;
 const DRAWING_MS = 9_000;
@@ -83,6 +84,28 @@ async function placeBeforePress(page: Page, opened: Opened): Promise<void> {
   expect(top, "the options are in view").toBeGreaterThanOrEqual(0);
   expect(top, "the options are in view").toBeLessThanOrEqual(VIEWPORT.height);
   await expect(option).toBeFocused();
+  await stillBeforePress(opened);
+}
+
+async function stillBeforePress(opened: Opened): Promise<void> {
+  await opened.question.evaluate((element, frames) => {
+    const { promise, reject, resolve } = Promise.withResolvers<void>();
+    let last = Number.NaN;
+    let same = 0;
+    let read = 0;
+    const step = () => {
+      const height = element.getBoundingClientRect().height;
+      same = Math.abs(height - last) < 0.5 ? same + 1 : 0;
+      last = height;
+      read += 1;
+      if (same >= frames) resolve();
+      else if (read > 180) {
+        reject(new Error(`the question's height never settled: ${height} px over ${read} frames`));
+      } else requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+    return promise;
+  }, STILL_FRAMES);
 }
 
 interface Sample {
