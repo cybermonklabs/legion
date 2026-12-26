@@ -230,11 +230,11 @@ go_test(
             for command, binaries in _TEST_BINARIES.items()
         ]),
     },  # keep
-    services = ["postgres"],  # keep
     shared_inner = True,  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
+        "no-test-services",
         "requires-network",
     ],  # keep
     deps = [

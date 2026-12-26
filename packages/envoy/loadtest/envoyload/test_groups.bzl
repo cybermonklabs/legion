@@ -2,19 +2,23 @@
 
 Each runnable target is small, with a short timeout, and shares one test binary with the others.
 envoyload_test runs every case no group names.
-POSTGRES_GROUPS separates the cases that run a real Dispatch process.
+POSTGRES_GROUPS owns every case that needs PostgreSQL.
 """
 
 GROUPS = [
     [
         "TestADeadlineCutDuringAStepsStartsNamesTheStep",
         "TestOnlyAnObservedRunGivesTheListenersObservationBuildItsControlAddress",
+        "TestProfileRoleRequestsKeepTheirActualCoreAndStoredEffects",
+        "TestProfileServicesBindRealIdentitiesAndReadOnlySyntheticReplicas",
+        "TestProfileServicesDrainUsesStoredMetadataAndRetiresEachPhase",
         "TestRecordedPostgresSetupStartsNoStageOnceItsContextEnds",
     ],
     [
         "TestAuditIncludesRequestsMadeDuringCommonShutdown",
         "TestCountAtSendIsPlantedOnTheNormalRunPath",
         "TestHarnessControlsApplyBeforeTheHarnessBuild",
+        "TestProfileWebhookRuntimeSlackScheduleRetainsOriginalBodies",
         "TestSessionPluginsFollowEachScheduleSessionThroughCarryAndChurn",
         "TestTheDriverViewReadsTheGenerationsTheProbeAndTheirScrapes",
         "TestThePhaseWindowIsItsSchedulesWindow",
@@ -28,6 +32,9 @@ GROUPS = [
         "TestHarnessIdentitiesAttributeObserverAndAdminRequests",
         "TestIncompleteLoadRunPreservesNATSServerLogs",
         "TestLoadWorkloadRunsTheAuditRunAroundItsPrograms",
+        "TestProfileServicesFreshListenerUsesSelectionCurrent",
+        "TestProfileServicesPreparationFailureCleansOnlyOwnedConsumers",
+        "TestProfileServicesRejectMissingOrMismatchedSourceWithoutFallback",
         "TestRecordedPostgresSetupOwnsItsChildren",
         "TestTheDriverPausesRealSessionRegistrationsAndResumesThem",
         "TestTheSamplerKeepsTheSchedulesOffsetsAndItsOwnCadence",
@@ -35,6 +42,7 @@ GROUPS = [
     [
         "TestAKeepAliveNamesTheSessionsCurrentTopics",
         "TestALoadRunThatHangsEndsFailedWithNoProgress",
+        "TestALostAnswerAndAnExpiredStreamArePlantedThroughTheStep",
         "TestAStepThatDropsAHeldRoleIsRefused",
         "TestBaselineBuildIsResolvedBeforeSubmission",
         "TestDropAfterStorageIsPlantedOnTheNormalRunPath",
@@ -51,6 +59,9 @@ GROUPS = [
         "TestEachGenerationTheViewGivesReadsItsOwnProcessOutput",
         "TestLoadWorkloadReplaysTheStagedCorpus",
         "TestTheEdgeListenerServesTheWorkloadProject",
+        "TestProfileWebhookRetryScheduleConservesStoresAndRejectsBrokenLinks",
+        "TestProfileWebhookRuntimeSlackRefusesInvalidOriginals",
+        "TestProfileWebhookRuntimeSlackWaitsOnlyForItsOriginal",
         "TestTheEvaluatorOfALoadRunLandsInItsRecord",
         "TestTheObserverConnectionStaysWithinTheObserverUsersGrant",
         "TestTheReaderCasesDriverIsGivenOnlyForAReaderCaseCheck",
@@ -70,5 +81,6 @@ POSTGRES_GROUPS = [
         "TestCausalProfileTransitionRejectsARealSupersededRelease",
         "TestCausalProfileTransitionRejectsRemovalWithoutVacancy",
         "TestCausalProfileFinalStepPreservesInitialRolesForFinalHooks",
+        "TestCaptureTheBrokersIntrospectionAnswers",
     ],
 ]
