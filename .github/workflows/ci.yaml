@@ -395,7 +395,7 @@ jobs:
         run: |
           guard="$GITHUB_WORKSPACE/.github/scripts/ci-disk-guard.py"
           if [[ -s "$guard" ]]; then
-            python3 -I "$guard" report 'selector handoff (before build)'
+            /usr/bin/python3 -I "$guard" before
           else
             df -h /
             df -i /
@@ -455,7 +455,7 @@ jobs:
           # the foreground and uses the runner's original cancellation path.
           guard="$GITHUB_WORKSPACE/.github/scripts/ci-disk-guard.py"
           if [[ -s "$guard" ]]; then
-            setsid -- python3 -I -c '
+            /usr/bin/setsid -- /usr/bin/python3 -I -c '
           import os, select, signal, subprocess, sys
 
           try:
@@ -466,8 +466,12 @@ jobs:
           watch.register(entry, select.POLLIN)
           if watch.poll(0):
               sys.exit(0)
+          keys = ("HOME", "RUNNER_TEMP", "RUNNER_TRACKING_ID", "GITHUB_RUN_ID",
+                  "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "CI_SETUP_GOROOT", "GOROOT",
+                  "GOCACHE", "GOMODCACHE")
           observer = subprocess.Popen(
-              [sys.executable, "-I", sys.argv[2], "observe", sys.argv[1]], start_new_session=True
+              [sys.executable, "-I", sys.argv[2], "observe", sys.argv[1]],
+              start_new_session=True, env={key: os.environ[key] for key in keys if key in os.environ},
           )
           try:
               watch.register(os.pidfd_open(observer.pid), select.POLLIN)
@@ -480,7 +484,7 @@ jobs:
               except ProcessLookupError:
                   pass
               observer.wait(timeout=1)
-          ' "$$" "$guard" 2>/dev/null &
+          ' "$$" "$guard" >/dev/null 2>&1 &
           fi
           build_and_test
 
@@ -490,7 +494,7 @@ jobs:
         run: |
           guard="$GITHUB_WORKSPACE/.github/scripts/ci-disk-guard.py"
           if [[ -s "$guard" ]]; then
-            python3 -I "$guard" report 'after build'
+            /usr/bin/python3 -I "$guard" after
           else
             df -h /
             df -i /

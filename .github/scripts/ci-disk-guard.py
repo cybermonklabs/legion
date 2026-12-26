@@ -1,24 +1,44 @@
 #!/usr/bin/env python3
 """Measure runner disk pressure without owning the build command."""
 
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import itertools
+import json
 import os
 from pathlib import Path
 import re
+import resource
 import select
+import stat
 import subprocess
 import sys
+import tempfile
+import time
 from typing import NamedTuple
 
 WARN_BYTES = 4 << 30
 WARN_INODES_PERCENT = 5
 PERIOD = 0.5
 
+CAPTURE_BYTES = 64 << 10
+MEMORY_BYTES = 128 << 20
+COMMAND_SECONDS = 4
+SAMPLE_SECONDS = 12
+ROOT_LIMIT = 32
+SLOT_BYTES = 1024
+# Reservation, pressure, plan, then label/bytes/inodes per root.
+SLOT_COUNT = 3 + 3 * ROOT_LIMIT
+SPOOL_BYTES = SLOT_COUNT * SLOT_BYTES
+FILE_FLAGS = os.O_NONBLOCK | os.O_NOFOLLOW
+
 
 def read(path):
     try:
-        return path.read_text(errors='replace')
+        with os.fdopen(os.open(path, os.O_RDONLY | FILE_FLAGS), 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return ''
+            data = stream.read(CAPTURE_BYTES + 1)
+        return data.decode(errors='replace') if len(data) <= CAPTURE_BYTES else ''
     except OSError:
         return ''
 
@@ -56,16 +76,34 @@ def inventory_base(workspace, user_roots):
     return None
 
 
+def env_path(value):
+    return Path(value) if value and len(value) <= 4096 and Path(value).is_absolute() else None
+
+
+def scratches(temp):
+    try:
+        with os.scandir(temp) as entries:
+            names = [entry.name for entry in itertools.islice(entries, 257)]
+    except OSError:
+        return [], True
+    return sorted(names[:256]), len(names) > 256
+
+
 def directories(temp, temporary_root=Path('/tmp')):
     base, outputs = bazel_paths(temp)
     repository = temporary_root / 'legion-bazel'
-    setup_go = os.environ.get('CI_SETUP_GOROOT', os.environ.get('GOROOT'))
-    goroot = Path(setup_go) if setup_go and Path(setup_go).is_absolute() else None
-    setup_base = goroot.parent.parent if goroot and goroot.parent.name == 'external' else None
-    yield Scan('Setup Bazel Go SDK (GOROOT)', goroot, context=True)
+    live = env_path(os.environ.get('GOROOT'))
+    setup = env_path(os.environ.get('CI_SETUP_GOROOT', os.environ.get('GOROOT')))
+    setup_base = setup.parent.parent if setup and setup.parent.name == 'external' else None
+    yield Scan('Setup Bazel Go SDK (GOROOT)', setup, context=True)
+    if live != setup:
+        yield Scan('Live Go SDK (GOROOT)', live, context=True)
     yield Scan('Setup Bazel output base (GOROOT owner)', setup_base, context=True)
     user_roots = {path.parent for path in (base, setup_base) if path is not None}
-    inventories = sorted(temp.glob('inventory-check.*'))
+    names, discovery_incomplete = scratches(temp)
+    if discovery_incomplete:
+        yield Scan('Scratch discovery incomplete (unreadable or entry cap)', None)
+    inventories = [temp / name for name in names if name.startswith('inventory-check.')]
     if not inventories:
         yield Scan('Inventory checker private output base: no private inventory checkout', None)
     for inventory in inventories:
@@ -80,7 +118,8 @@ def directories(temp, temporary_root=Path('/tmp')):
     yield Scan('Bazel repository contents cache', repository / 'repository-cache/contents')
     yield Scan('Bazel repository cache excluding contents', repository / 'repository-cache', 'repository')
     yield Scan('Bazel local cache store (proxy)', temp / 'bazel-remote')
-    comparisons = sorted(path for path in temp.glob('bazel-diff.*') if (path / 'base').is_dir())
+    comparisons = [temp / name for name in names
+                   if name.startswith('bazel-diff.') and (temp / name / 'base').is_dir()]
     if not comparisons:
         yield Scan('Bazel-diff base worktree: no comparison checkout', None)
         yield Scan('Bazel-diff base output base: no comparison checkout', None)
@@ -94,7 +133,84 @@ def directories(temp, temporary_root=Path('/tmp')):
     yield Scan('Bazel test sandbox', Path('/mnt/legion-bazel-sandbox'))
 
 
-def directory_size(label, path, inodes, part=''):
+def plan(temp):
+    scans = list(itertools.islice(directories(temp), ROOT_LIMIT + 1))
+    omitted = len(scans) > ROOT_LIMIT
+    scans = scans[:ROOT_LIMIT]
+    ranked = []
+    for scan in scans:
+        if not scan.context and scan.path is not None:
+            try:
+                ranked.append(scan.path.resolve())
+            except (OSError, RuntimeError):
+                pass
+    for variable in ('GOCACHE', 'GOMODCACHE'):
+        path = env_path(os.environ.get(variable))
+        overlap = False
+        if path:
+            try:
+                resolved = path.resolve()
+                overlap = any(resolved.is_relative_to(root) or root.is_relative_to(resolved) for root in ranked)
+                if not overlap:
+                    ranked.append(resolved)
+            except (OSError, RuntimeError):
+                path = None
+        scans.append(Scan(f'Live Go cache ({variable})', path, context=overlap))
+    # Prefer attributable consumers to parent context totals within the wall budget.
+    scans.sort(key=lambda scan: scan.context)
+    return scans[:ROOT_LIMIT], omitted or len(scans) > ROOT_LIMIT
+
+
+def capture(argv, deadline, inputs=None):
+    """Bound both the bytes buffered and the time spent waiting for one helper."""
+    if time.monotonic() >= deadline or (inputs is not None and len(inputs) > CAPTURE_BYTES):
+        return b'', False
+    source = None
+    try:
+        if inputs is not None:
+            source = os.fdopen(os.memfd_create('ci-disk-roots'), 'w+b')
+            source.write(inputs)
+            source.seek(0)
+        process = subprocess.Popen(argv, stdin=source if source else subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return b'', False
+    finally:
+        if source:
+            source.close()
+    buffer = bytearray()
+    try:
+        poll = select.poll()
+        poll.register(process.stdout, select.POLLIN)
+        while time.monotonic() < deadline:
+            if not poll.poll(max(1, round((deadline - time.monotonic()) * 1000))):
+                break
+            chunk = os.read(process.stdout.fileno(), min(8192, CAPTURE_BYTES + 1 - len(buffer)))
+            if not chunk:
+                try:
+                    return bytes(buffer), process.wait(timeout=max(0, deadline - time.monotonic())) == 0
+                except subprocess.TimeoutExpired:
+                    break
+            buffer.extend(chunk)
+            if len(buffer) > CAPTURE_BYTES:
+                del buffer[CAPTURE_BYTES:]
+                break
+        return bytes(buffer), False
+    finally:
+        process.stdout.close()
+        if process.poll() is None:
+            process.kill()
+            try:
+                process.wait(timeout=.1)
+            except subprocess.TimeoutExpired:
+                # A filesystem can hold an uninterruptible read. The step's
+                # existing lifetime watcher also signals this private group.
+                pass
+
+
+def directory_size(label, path, inodes, part='', deadline=None):
+    if deadline is None:
+        deadline = time.monotonic() + COMMAND_SECONDS
     if path is None:
         return -1, f'{label}: unavailable'
     configured = path
@@ -105,21 +221,20 @@ def directory_size(label, path, inodes, part=''):
     name = f'{label} ({path})' if path == configured else f'{label} ({configured} → {path})'
     units = 'inodes' if inodes else 'bytes'
     mode = '--inodes' if inodes else '-B1'
-    limit = ['timeout', '--foreground', '-k', '1s', '4s']
-    command = [*limit, 'stdbuf', '-o0', 'du', '-H', '-x', mode, '--null']
+    command = ['/usr/bin/stdbuf', '-o0', '/usr/bin/du', '-H', '-x', mode, '--null']
     inputs = None
     complete_paths = True
     if part == 'runfiles':
         root_device = device_of(path)
         if root_device is None:
             return -1, f'{name}: runfiles root absent or unreadable'
-        found = subprocess.run(
-            [*limit, 'stdbuf', '-o0', 'find', path, '-xdev', '-type', 'd', '-name', '*.runfiles', '-prune', '-print0'],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        found, complete_paths = capture(
+            ['/usr/bin/stdbuf', '-o0', '/usr/bin/find', path, '-xdev', '-type', 'd', '-name', '*.runfiles',
+             '-prune', '-print0'],
+            min(deadline, time.monotonic() + COMMAND_SECONDS),
         )
         roots = []
-        complete_paths = found.returncode == 0
-        for entry in found.stdout.split(b'\0')[:-1]:
+        for entry in found.split(b'\0')[:-1]:
             mount = device_of(Path(os.fsdecode(entry)))
             if mount == root_device:
                 roots.append(entry)
@@ -135,12 +250,12 @@ def directory_size(label, path, inodes, part=''):
         elif part == 'repository':
             command.append(f'--exclude={path / "contents"}')
         command += ['--max-depth=1', '--', path]
-    result = subprocess.run(command, input=inputs, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    output, complete = capture(command, min(deadline, time.monotonic() + COMMAND_SECONDS), inputs)
     total = None
     partial = []
     # GNU du writes a root total at the end of its walk, even after some read errors.
     # On timeout, use only the complete records already emitted for disjoint children.
-    for record in result.stdout.split(b'\0')[:-1]:
+    for record in output.split(b'\0')[:-1]:
         size, _, entry_path = record.partition(b'\t')
         if not size.isdigit():
             continue
@@ -150,16 +265,9 @@ def directory_size(label, path, inodes, part=''):
             partial.append(int(size))
     if part == 'runfiles' and partial:
         total = sum(partial)  # One du invocation deduplicates hardlinks across all runfiles roots.
-    if result.returncode == 0 and total is not None and complete_paths:
+    if complete and total is not None and complete_paths:
         return total, f'{total:,} {units}  {name}'
-    if result.returncode == 124:
-        reason = 'directory scan timed out'
-    elif result.returncode == 137:
-        reason = 'directory scan killed (SIGKILL); deadline or out-of-memory not distinguished'
-    elif not complete_paths:
-        reason = 'runfiles search incomplete'
-    else:
-        reason = 'du could not read the entire directory'
+    reason = 'runfiles search incomplete' if not complete_paths else 'read or scan limit reached'
     if total is not None or partial:
         size = total if total is not None else sum(partial)
         return size, f'at least {size:,} {units} (partial)  {name}; {reason}'
@@ -172,9 +280,10 @@ def directory_size(label, path, inodes, part=''):
     return -1, f'{name}: unreadable: {reason}; no size available'
 
 
-def df(flag, filesystem):
-    result = subprocess.run(['df', flag, '--', filesystem], text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    return result.stdout.rstrip() if result.returncode == 0 else f'df {flag}: unavailable'
+def df(flag, filesystem, deadline):
+    result, complete = capture(['/usr/bin/df', flag, '--', filesystem],
+                               min(deadline, time.monotonic() + COMMAND_SECONDS))
+    return result.decode(errors='replace').rstrip() if complete else f'df {flag}: unavailable'
 
 
 def annotation(level, title, message):
@@ -189,83 +298,261 @@ def device_of(path):
         return None
 
 
-def count_rows(paths, inodes, device):
-    def measure(scan):
-        size, row = directory_size(scan.label, scan.path, inodes, scan.part)
-        mount = device_of(scan.path)
-        if mount is not None and mount != device:
-            row += f' [device {os.major(mount)}:{os.minor(mount)}]'
-        return size, row, scan.context, mount == device
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        return sorted(pool.map(measure, paths), reverse=True)
+def literal(text):
+    return ''.join(char if char.isprintable() else repr(char)[1:-1] for char in text)
 
 
-def report(phase, filesystem=Path('/'), pressure='', outcome=''):
-    paths = list(directories(Path(os.environ['RUNNER_TEMP'])))
-    stat = os.statvfs(filesystem)
-    if not pressure and stat.f_files and stat.f_favail * 100 <= stat.f_files * WARN_INODES_PERCENT:
-        pressure = 'inodes'
-    body = [df('-h', filesystem), df('-i', filesystem)]
-    if outcome:
-        body.insert(0, outcome)
-    device = filesystem.stat().st_dev
-    name = f'{os.major(device)}:{os.minor(device)}'
-    byte_rows, inode_rows = (count_rows(paths, inodes, device) for inodes in (False, True))
-    title = f'Runner disk usage {phase}'
-    body.insert(0, f'Sampled filesystem: {filesystem} (device {name}).')
-    sample = list(body)
-    for unit, rows in (('bytes', byte_rows), ('inodes', inode_rows)):
-        same = [row for _, row, context, matches in rows if not context and matches]
-        other = [row for _, row, context, matches in rows if not context and not matches]
-        context_rows = [row for _, row, context, _ in rows if context]
-        sample.extend([
-            f'Same-device attribution — {unit} (disjoint paths; do not add hardlinks across rows):\n'
-            + '\n'.join(same or ['No candidate path could be matched to this device.']),
-            f'Other-device, absent or unavailable candidates — {unit}:\n' + '\n'.join(other),
-            f'Context totals — {unit} (overlap with attribution; do not add):\n' + '\n'.join(context_rows),
-        ])
-    ranks = inode_rows if pressure == 'inodes' else byte_rows
-    largest = [row for size, row, context, matches in ranks if size >= 0 and not context and matches][:4]
-    selection = [] if any(scan.label == 'Bazel-diff base worktree' for scan in paths) else [
-        'No comparison checkout: this sample cannot size the selector worktree lifetime.'
-    ]
-    annotation('notice', title, '\n\n'.join(body + selection + (largest or ['No same-device counts could be read.'])))
+def measure(scan, inodes, device, deadline):
+    if time.monotonic() >= deadline:
+        return [-1, f'{scan.label}: not measured (sample deadline)', scan.context, False]
+    size, row = directory_size(scan.label, scan.path, inodes, scan.part, deadline)
+    mount = device_of(scan.path)
+    if mount is not None and mount != device:
+        row += f' [device {os.major(mount)}:{os.minor(mount)}]'
+    return [size, literal(row), scan.context, mount == device]
+
+
+def attempt():
+    parts = tuple(os.environ.get(key, '') for key in
+                  ('GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_JOB', 'RUNNER_TRACKING_ID'))
+    if not all(parts[:3]) or any(len(part) > 128 for part in parts):
+        raise ValueError('runner attempt identity unavailable')
+    return hashlib.sha256(os.fsencode('\0'.join(parts))).hexdigest()
+
+
+def spool_path():
+    return Path(os.environ['RUNNER_TEMP']) / f'ci-disk-sample-{attempt()}'
+
+
+def write_slot(fd, index, record):
+    fields = record if isinstance(record, list) else [record]
+    if not 0 <= index < SLOT_COUNT or len(fields) > 4 or any(
+        not (isinstance(field, str) and len(field) <= SLOT_BYTES or type(field) is bool
+             or type(field) is int and -(1 << 80) < field < 1 << 80)
+        for field in fields
+    ):
+        return False
+    data = json.dumps(record, ensure_ascii=True, separators=(',', ':')).encode() + b'\n'
+    if len(data) > SLOT_BYTES:
+        return False
     try:
-        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
-            summary.write(f'### {title}\n\n```text\n' + '\n\n'.join(sample + selection) + '\n```\n')
+        return os.pwrite(fd, data, index * SLOT_BYTES) == len(data)
     except OSError:
-        print(f'::warning::Could not write the runner disk usage summary {phase}; use its check annotation.', flush=True)
+        return False
+
+
+def read_slot(fd, index):
+    if not 0 <= index < SLOT_COUNT:
+        return None
+    try:
+        data = os.pread(fd, SLOT_BYTES, index * SLOT_BYTES)
+        line, newline, padding = data.partition(b'\n')
+        if newline and not any(padding):
+            return json.loads(line)
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def reserve():
+    try:
+        path = spool_path()
+        path.unlink(missing_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix='ci-disk-reserve.', delete=False) as staged:
+            try:
+                os.posix_fallocate(staged.fileno(), 0, SPOOL_BYTES)
+                if os.fstat(staged.fileno()).st_blocks * 512 < SPOOL_BYTES:
+                    return False
+                if not write_slot(staged.fileno(), 0, [1, attempt()]):
+                    return False
+                os.replace(staged.name, path)
+            finally:
+                Path(staged.name).unlink(missing_ok=True)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def open_spool(flags):
+    try:
+        fd = os.open(spool_path(), flags | FILE_FLAGS)
+    except (OSError, ValueError):
+        return None
+    info = os.fstat(fd)
+    if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_size == SPOOL_BYTES
+            and info.st_blocks * 512 >= SPOOL_BYTES and read_slot(fd, 0) == [1, attempt()]):
+        return fd
+    os.close(fd)
+    return None
+
+
+def counts(filesystem):
+    statvfs = os.statvfs(filesystem)
+    return statvfs, statvfs.f_bavail * statvfs.f_frsize, statvfs.f_favail
+
+
+def sample_pressure(fd, filesystem, pressure):
+    # Write the pressure reading before metadata discovery or directory walks.
+    if not write_slot(fd, 1, pressure):
+        return
+    deadline = time.monotonic() + SAMPLE_SECONDS
+    scans, capped = plan(Path(os.environ['RUNNER_TEMP']))
+    if not write_slot(fd, 2, [len(scans), capped]):
+        return
+    for index, scan in enumerate(scans):
+        slot = 3 + 3 * index
+        label = scan.label if scan.path is None else f'{scan.label} ({scan.path})'
+        if not write_slot(fd, slot, literal(label)):
+            if not write_slot(fd, slot, f'Candidate {index + 1}: path exceeded the record cap'):
+                return
+    for index, scan in enumerate(scans):
+        for inodes in (pressure[3], not pressure[3]):
+            if time.monotonic() >= deadline:
+                return  # Unwritten metric slots remain explicitly unknown on replay.
+            row = measure(scan, inodes, pressure[2], deadline)
+            slot = 4 + 3 * index + inodes
+            if not write_slot(fd, slot, row):
+                if not write_slot(fd, slot, [-1, 'Measurement unavailable (record cap)', scan.context, False]):
+                    return
+
+
+def valid_row(row):
+    return (isinstance(row, list) and len(row) == 4 and type(row[0]) is int and -1 <= row[0] < 1 << 80
+            and isinstance(row[1], str) and type(row[2]) is bool and type(row[3]) is bool)
+
+
+def rows_text(rows):
+    output = []
+    for inodes, unit in enumerate(('bytes', 'inodes')):
+        axis = rows[inodes]
+        ranked = sorted((size, row) for size, row, context, matches in axis
+                        if size >= 0 and not context and matches)
+        output.append(f'Largest same-device users — {unit} (paths may share hardlinks):')
+        for _, row in reversed(ranked[-4:]):
+            output.append(row if len(row) <= 280 else row[:279] + '…')
+        if not ranked:
+            output.append('No same-device count was captured.')
+    output.append(f'Unmeasured byte/inode rows: {sum(size < 0 for axis in rows for size, *_ in axis)}')
+    for inodes, unit in enumerate(('bytes', 'inodes')):
+        output.append(f'All {unit} readings (context or other devices are not ranked):')
+        output.extend(f'{"context: " if context else ""}{row}' for _, row, context, _ in rows[inodes])
+    return '\\n'.join(output)
+
+
+def replay():
+    fd = open_spool(os.O_RDONLY)
+    if fd is None:
+        return ''
+    with os.fdopen(fd, 'rb'):
+        pressure = read_slot(fd, 1)
+        if (not isinstance(pressure, list) or len(pressure) != 4
+                or any(type(value) is not int or not 0 <= value < 1 << 64 for value in pressure[:3])
+                or type(pressure[3]) is not bool):
+            return ''
+        bytes_free, inodes_free, device, _ = pressure
+        try:
+            location = f'{os.major(device)}:{os.minor(device)}'
+        except (ValueError, OverflowError):
+            return ''
+        header = (f'Runner disk pressure: {bytes_free:,} bytes and {inodes_free:,} inodes available '
+                  f'on / (device {location}). Build continued.')
+        plan_record = read_slot(fd, 2)
+        if (not isinstance(plan_record, list) or len(plan_record) != 2 or type(plan_record[0]) is not int
+                or not 0 <= plan_record[0] <= ROOT_LIMIT or type(plan_record[1]) is not bool):
+            return header + '\\nDirectory discovery not captured.'
+        rows = [[], []]
+        for index in range(plan_record[0]):
+            label = read_slot(fd, 3 + 3 * index)
+            identified = isinstance(label, str)
+            if not identified:
+                label = f'Candidate {index + 1}: identity not measured'
+            for inodes in (0, 1):
+                row = read_slot(fd, 4 + 3 * index + inodes)
+                if identified and valid_row(row):
+                    row[1] = literal(row[1])
+                else:
+                    row = [-1, literal(label) + ': not measured', False, False]
+                rows[inodes].append(row)
+        gap = '\\nSome roots were omitted (candidate cap).' if plan_record[1] else ''
+        return header + gap + '\\n' + rows_text(rows)
+
+
+def publish(title, sample):
+    # This is only called in the best-effort diagnostic steps, never in Build.
+    saved = False
+    try:
+        fd = os.open(os.environ['GITHUB_STEP_SUMMARY'], os.O_WRONLY | os.O_APPEND | FILE_FLAGS)
+        with os.fdopen(fd, 'a', encoding='utf-8') as summary:
+            if stat.S_ISREG(os.fstat(summary.fileno()).st_mode):
+                summary.write(f'### {title}\n\n' + '\n'.join('    ' + line for line in sample.splitlines()) + '\n\n')
+                summary.flush()
+                saved = True
+    except (OSError, KeyError):
+        pass
+    # Both rankings and the gap count precede the detailed table.
+    preview = sample.partition('\nAll bytes readings (context or other devices are not ranked):')[0]
+    preview = preview.encode()[:4096].decode(errors='ignore').rstrip()
+    if not saved:
+        preview = 'Job summary write failed.\n' + preview
+    annotation('notice' if saved else 'warning', title, preview)
+
+
+def report(phase, filesystem=Path('/')):
+    deadline = time.monotonic() + SAMPLE_SECONDS
+    body = [df('-h', filesystem, deadline), df('-i', filesystem, deadline)]
+    device = filesystem.stat().st_dev
+    body.insert(0, f'Sampled filesystem: {filesystem} (device {os.major(device)}:{os.minor(device)}).')
+    paths, capped = plan(Path(os.environ['RUNNER_TEMP']))
+    rows = [[], []]
+    for scan in paths:
+        for inodes in (False, True):
+            rows[inodes].append(measure(scan, inodes, device, deadline))
+    if capped:
+        body.append('Some roots were omitted (candidate cap).')
+    publish(f'Runner disk usage {phase}', '\\n\\n'.join(body + [rows_text(rows)]))
 
 
 def observe(pid, filesystem=Path('/'), warn_bytes=WARN_BYTES,
             warn_inodes_percent=WARN_INODES_PERCENT, period=PERIOD):
-    try:
-        fd = os.pidfd_open(pid)
-    except ProcessLookupError:
-        return  # The build finished before the observer attached.
-    try:
-        poll = select.poll()
-        poll.register(fd, select.POLLIN)
-        while not poll.poll(0):
-            stat = os.statvfs(filesystem)
-            bytes_free = stat.f_bavail * stat.f_frsize
-            inodes_free = stat.f_favail
-            low_inodes = stat.f_files and inodes_free * 100 <= stat.f_files * warn_inodes_percent
-            if bytes_free <= warn_bytes or low_inodes:
-                message = f'Runner disk pressure: {bytes_free:,} bytes and {inodes_free:,} inodes available. Build continues.'
-                annotation('warning', 'Runner disk pressure', message)
-                report('at first disk pressure', filesystem, 'inodes' if low_inodes else 'bytes', message)
-                return
-            poll.poll(round(period * 1000))
-    finally:
-        os.close(fd)
+    spool = open_spool(os.O_RDWR)
+    if spool is None:
+        return
+    with os.fdopen(spool, 'rb+'):
+        try:
+            fd = os.pidfd_open(pid)
+        except ProcessLookupError:
+            return
+        try:
+            poll = select.poll()
+            poll.register(fd, select.POLLIN)
+            while not poll.poll(0):
+                vfs, bytes_free, inodes_free = counts(filesystem)
+                low_inodes = bool(vfs.f_files and inodes_free * 100 <= vfs.f_files * warn_inodes_percent)
+                if bytes_free <= warn_bytes or low_inodes:
+                    sample_pressure(spool, filesystem, [bytes_free, inodes_free, filesystem.stat().st_dev, low_inodes])
+                    return
+                poll.poll(round(period * 1000))
+        finally:
+            os.close(fd)
+
+
+def limit_memory():
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    if soft == resource.RLIM_INFINITY or soft > MEMORY_BYTES:
+        resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, hard))
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 3 and sys.argv[1] == 'report':
-        report(sys.argv[2])
+    limit_memory()
+    if sys.argv[1:] == ['before']:
+        reserve()
+        report('selector handoff (before build)')
+    elif sys.argv[1:] == ['after']:
+        pressure = replay()
+        if pressure:
+            publish('Runner disk pressure recorded during build', pressure)
+        report('after build')
     elif len(sys.argv) == 3 and sys.argv[1] == 'observe':
         observe(int(sys.argv[2]))
     else:
-        sys.exit('usage: ci-disk-guard.py report <phase> | observe <build-pid>')
+        sys.exit('usage: ci-disk-guard.py before | after | observe <build-pid>')
