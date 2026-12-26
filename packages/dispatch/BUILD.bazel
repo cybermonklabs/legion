@@ -680,6 +680,7 @@ _REAL_BROWSER_SPECS = [
 _REAL_BROWSER_GROUPS = BROWSER_REAL_GROUPS + [
     {
         "seconds": 30,
+        "size": "small",
         "specs": ["e2e/block-state.e2e.ts"],
     },
 ]
@@ -702,6 +703,7 @@ _BROWSER_GROUPS = [
         "mode": "real",
         "number": 1001 + index,
         "seconds": group["seconds"],
+        "size": group.get("size", "medium"),
         "specs": [
             spec
             for spec in _REAL_BROWSER_SPECS
