@@ -28,8 +28,6 @@ import (
 
 var gitBackfillSince = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
-const pairLimit = 60
-
 const fetchBatch = 200
 
 const errorLimit = 2000
@@ -44,7 +42,6 @@ type gitFactsJob struct {
 	workDir     string
 	backfillPRs map[string][]uint64
 	now         func() time.Time
-	pairLimit   int
 }
 
 type gitStore interface {
@@ -61,7 +58,6 @@ type gitStore interface {
 	storedMerges(ctx context.Context, repository string) ([]storedMerge, error)
 	returnFixReviews(ctx context.Context, repository string) ([]storedReturnFix, error)
 	approvals(ctx context.Context, repository string) ([]storedApproval, error)
-	pullRoots(ctx context.Context, project, at string) (roots []pullRoot, available bool, err error)
 	insert(ctx context.Context, table string, body []byte) error
 }
 
@@ -77,7 +73,7 @@ var (
 	}
 	gitWrittenRows = map[string]any{
 		"git_approvals": gitApprovalRow{}, "git_base_commits": gitBaseCommitRow{}, "git_conflicts": gitConflictRow{},
-		"git_merges": gitMergeRow{}, "git_pair_conflicts": gitPairConflictRow{}, "git_pr_runs": gitPRRunRow{},
+		"git_merges": gitMergeRow{}, "git_pr_runs": gitPRRunRow{},
 		"git_return_fixes": gitReturnFixRow{}, "git_runs": gitRunRow{},
 	}
 )
@@ -152,12 +148,6 @@ type storedApproval struct {
 	Dismissed      uint8  `json:"dismissed"`
 }
 
-type pullRoot struct {
-	Repository string `json:"repository"`
-	Number     uint64 `json:"number"`
-	Root       string `json:"root"`
-}
-
 func runGitFacts(ctx context.Context) error {
 	keys := [...]string{
 		"EVENT_JOBS_CLICKHOUSE_URL", "EVENT_JOBS_CLICKHOUSE_USER", "EVENT_JOBS_CLICKHOUSE_PASSWORD", "EVENT_JOBS_WORK_DIR",
@@ -222,13 +212,9 @@ func parseBackfillPRs(value string) (map[string][]uint64, error) {
 }
 
 type gitRun struct {
-	at             time.Time
-	stamp          string
-	projects       []string
-	reviewers      map[string][]string
-	roots          map[string]map[uint64]string
-	rootsRead      bool
-	rootsAvailable bool
+	at        time.Time
+	stamp     string
+	reviewers map[string][]string
 }
 
 func (j *gitFactsJob) run(ctx context.Context) error {
@@ -248,12 +234,6 @@ func (j *gitFactsJob) run(ctx context.Context) error {
 	}
 	at := j.now().UTC().Truncate(time.Millisecond)
 	r := &gitRun{at: at, stamp: at.Format(millisLayout), reviewers: map[string][]string{}}
-	for _, row := range listed {
-		if !slices.Contains(r.projects, row.Project) {
-			r.projects = append(r.projects, row.Project)
-		}
-	}
-	slices.Sort(r.projects)
 	for _, app := range apps {
 		r.reviewers[app.Repo] = append(r.reviewers[app.Repo], app.Login)
 	}
@@ -410,10 +390,6 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 	if err != nil {
 		return err
 	}
-	pairRows, err := j.pairConflicts(ctx, r, read, list)
-	if err != nil {
-		return err
-	}
 	fixRows, err := j.returnFixes(ctx, r, read, list, reviews, githubReviews, fixes, approvals)
 	if err != nil {
 		return err
@@ -427,7 +403,6 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 		{"git_base_commits", rowsBody(baseRows)},
 		{"git_merges", rowsBody(mergeRows)},
 		{"git_conflicts", rowsBody(conflictRows)},
-		{"git_pair_conflicts", rowsBody(pairRows)},
 		{"git_return_fixes", rowsBody(fixRows)},
 		{"git_approvals", rowsBody(approvalRows)},
 		{"git_pr_runs", rowsBody(runRows)},
@@ -442,7 +417,7 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 	}
 	slog.Info("git facts: repository read", "repository", repo.name, "tip", read.tip, "backfill", backfill,
 		"pull_requests", len(list), "base_commits", len(baseRows), "merges", len(mergeRows), "conflicts", len(conflictRows),
-		"pairs", len(pairRows), "return_fixes", len(fixRows), "approvals", len(approvalRows))
+		"return_fixes", len(fixRows), "approvals", len(approvalRows))
 	return nil
 }
 
@@ -840,71 +815,6 @@ func (j *gitFactsJob) onset(ctx context.Context, read *repoRead, head, lastTip s
 		}
 	}
 	return "", nil
-}
-
-func (j *gitFactsJob) pairConflicts(ctx context.Context, r *gitRun, read *repoRead, list []pullState) ([]gitPairConflictRow, error) {
-	if err := j.readRoots(ctx, r); err != nil {
-		return nil, err
-	}
-	if !r.rootsAvailable {
-		return nil, nil
-	}
-	roots := r.roots[read.repo.name]
-	byRoot := map[string][]uint64{}
-	for _, p := range list {
-		if root, ok := roots[p.number]; ok && p.state == "open" {
-			byRoot[root] = append(byRoot[root], p.number)
-		}
-	}
-	var rows []gitPairConflictRow
-	for _, root := range slices.Sorted(maps.Keys(byRoot)) {
-		open := byRoot[root]
-		limit := j.pairLimit
-		if limit == 0 {
-			limit = pairLimit
-		}
-		if len(open) > limit {
-			rows = append(rows, gitPairConflictRow{Repo: read.repo.name, Root: root, RunAt: r.stamp, Files: []string{}, OpenPRs: uint32(len(open))})
-			continue
-		}
-		for a := range open {
-			for b := a + 1; b < len(open); b++ {
-				conflicted, files, err := j.mergeTree(ctx, read.dir, read.heads[open[a]], read.heads[open[b]])
-				if err != nil {
-					return nil, err
-				}
-				rows = append(rows, gitPairConflictRow{Repo: read.repo.name, Root: root, RunAt: r.stamp, PRA: open[a], PRB: open[b],
-					Conflicted: boolByte(conflicted), Files: files, OpenPRs: uint32(len(open))})
-			}
-		}
-	}
-	return rows, nil
-}
-
-func (j *gitFactsJob) readRoots(ctx context.Context, r *gitRun) error {
-	if r.rootsRead {
-		return nil
-	}
-	roots := map[string]map[uint64]string{}
-	for _, project := range r.projects {
-		got, available, err := j.store.pullRoots(ctx, project, r.stamp)
-		if err != nil {
-			return fmt.Errorf("read the tree roots of %s's pull requests: %w", project, err)
-		}
-		if !available {
-			slog.Warn("git facts: the store has no events.git_pull_roots tree yet; the run writes no pair conflicts")
-			r.rootsRead = true
-			return nil
-		}
-		for _, root := range got {
-			if roots[root.Repository] == nil {
-				roots[root.Repository] = map[uint64]string{}
-			}
-			roots[root.Repository][root.Number] = root.Root
-		}
-	}
-	r.roots, r.rootsRead, r.rootsAvailable = roots, true, true
-	return nil
 }
 
 type review struct {
@@ -1317,17 +1227,6 @@ type gitConflictRow struct {
 	Conflicted uint8    `json:"conflicted"`
 	Files      []string `json:"files"`
 	OnsetSHA   string   `json:"onset_sha"`
-}
-
-type gitPairConflictRow struct {
-	Repo       string   `json:"repo"`
-	Root       string   `json:"root"`
-	RunAt      string   `json:"run_at"`
-	PRA        uint64   `json:"pr_a"`
-	PRB        uint64   `json:"pr_b"`
-	Conflicted uint8    `json:"conflicted"`
-	Files      []string `json:"files"`
-	OpenPRs    uint32   `json:"open_prs"`
 }
 
 type gitReturnFixRow struct {

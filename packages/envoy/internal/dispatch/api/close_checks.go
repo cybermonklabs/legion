@@ -62,6 +62,7 @@ type closeCheckInputs struct {
 	artifact, version    string
 	update               string
 	results, retractions []string
+	supersessions        []string
 	approvedVersion      int
 	approvalRequired     bool
 }
@@ -69,7 +70,8 @@ type closeCheckInputs struct {
 func (a closeCheckInputs) equal(b closeCheckInputs) bool {
 	return a.basis.equal(b.basis) && a.artifact == b.artifact && a.version == b.version && a.update == b.update &&
 		a.approvedVersion == b.approvedVersion && a.approvalRequired == b.approvalRequired &&
-		slices.Equal(a.results, b.results) && slices.Equal(a.retractions, b.retractions)
+		slices.Equal(a.results, b.results) && slices.Equal(a.retractions, b.retractions) &&
+		slices.Equal(a.supersessions, b.supersessions)
 }
 
 type closeBasisEdit struct {
@@ -138,7 +140,7 @@ func (s *server) proposedCloseBasis(ctx context.Context, q queryer, key string, 
 	if err != nil {
 		return false, false, err
 	}
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links})
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.links}, nil)
 	if err != nil {
 		return false, false, err
 	}
@@ -151,7 +153,7 @@ func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
 
 func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string, includeUnmerged bool) (closeCheckBasis, error) {
 	var basis closeCheckBasis
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil)
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return basis, err
 	}
@@ -217,11 +219,14 @@ func (s *server) closeCheckInputsFor(ctx context.Context, q queryer, key string,
 		                 where artifact_id = $1 order by version desc limit 1), '') else '' end,
 		       coalesce(array_agg(result.id::text order by result.id), '{}'),
 		       coalesce(array_agg(retraction.result_id::text order by result.id)
-		         filter (where retraction.result_id is not null), '{}')
+		         filter (where retraction.result_id is not null), '{}'),
+		       coalesce(array_agg(supersession.later_result_id::text order by result.id)
+		         filter (where supersession.later_result_id is not null), '{}')
 		  from check_results result
 		  left join check_result_retractions retraction on retraction.result_id = result.id
+		  left join check_result_supersessions supersession on supersession.later_result_id = result.id
 		 where result.check_artifact_id = $1
-	`, artifact.ID, inputs.approvedVersion == 0).Scan(&inputs.version, &inputs.update, &inputs.results, &inputs.retractions)
+	`, artifact.ID, inputs.approvedVersion == 0).Scan(&inputs.version, &inputs.update, &inputs.results, &inputs.retractions, &inputs.supersessions)
 	return inputs, artifact, err
 }
 

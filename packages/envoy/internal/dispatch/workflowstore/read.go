@@ -375,12 +375,18 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			left join receipts r on r.issue_key = l.key and r.run_id = n.id and n.kind = '`+KindStep+`'
 			union all
 			select a.issue_key, 'task_attempt', a.id::text, null, null, a.started_at,
-			       coalesce(launch.ended_at, r.ended_at), r.failed, coalesce(a.fix_check <> '', false),
-			       case when a.task->>'role' = 'retro' then r.rating end, r.rating_reason, launch.ended_at, null
+			       greatest(launch_ends.latest_end, coalesce(launch_ends.report_launch_end, r.ended_at)),
+			       r.failed, coalesce(a.fix_check <> '', false),
+			       case when a.task->>'role' = 'retro' then r.rating end, r.rating_reason,
+			       launch_ends.report_launch_end, null
 			from listed l join workflow_task_attempts a on a.issue_key = l.key
 			left join receipts r on r.issue_key = a.issue_key and r.run_id = a.id::text
-			left join workflow_run_launches launch on launch.issue_key = a.issue_key
-				and launch.run_id = a.id and launch.launch = r.launch
+			cross join lateral (
+				select max(launch.ended_at) as latest_end,
+				       max(launch.ended_at) filter (where launch.launch = r.launch) as report_launch_end
+				from workflow_run_launches launch
+				where launch.issue_key = a.issue_key and launch.run_id = a.id
+			) launch_ends
 		)
 		select (select count(*) from kept), (select count(*) from finished),
 		       l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_by, n.made_at,

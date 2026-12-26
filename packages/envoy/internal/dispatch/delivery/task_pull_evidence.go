@@ -40,7 +40,8 @@ func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool,
 	headRepo := headRepositoryOf(payload, repository)
 	facts := payloadFacts(repository, payload)
 	attributed, err := a.attributeHead(ctx, a.waits, slog.Default(), pool, client,
-		func() (string, error) { return token, nil }, nil, facts, headRepo, repository, number)
+		func(context.Context) (string, error) { return token, nil }, nil,
+		headCommitRead{at: payloadCommitHead(payload)}, facts, headRepo, repository, number)
 	if err != nil {
 		return PullRequestHead{}, err
 	}
@@ -49,7 +50,7 @@ func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool,
 		head.CheckedAt = nil
 	}
 	if attributed.complete {
-		facts.CommitMessages = attributed.messages
+		facts.CommitMessages, facts.commits = attributed.messages, attributed.commits
 		head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo}
 	}
 	return head, nil

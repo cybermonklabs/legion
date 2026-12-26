@@ -42,6 +42,7 @@ func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 		where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key); err != nil {
 		t.Fatal(err)
 	}
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
 
 	work := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), "work"))
 	implementer := f.worker(t, "session-generated-implementer")
@@ -442,7 +443,7 @@ func TestGeneratedProductionFollowsEachProtectedMerge(t *testing.T) {
 		}
 	}
 	facts := report.Facts{Summary: "Check of the protected delivery", Body: "{}", Commit: first.head, Verdict: "pass"}
-	wantStatus(t, "refuse stale production evidence", f.submit(t, attempt, binding, worker, facts), http.StatusConflict)
+	wantStatus(t, "refuse a production report on the pull request head", f.submit(t, attempt, binding, worker, facts), http.StatusBadRequest)
 	facts.Commit = first.landed
 	f.reportFor(t, attempt, binding, worker, facts)
 	if result := taskAttemptIn(t, f.workflow(t), attempt); !result.PassStands || result.Decision != "pass" {

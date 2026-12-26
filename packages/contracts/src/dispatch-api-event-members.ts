@@ -74,6 +74,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, EventTextEffect> = {
   "references.published": "no_text",
   "result.recorded": "no_text",
   "result.retracted": "no_text",
+  "result.superseded": "no_text",
   "role.undelivered": "no_text",
   "settings.architecture_source.updated": "no_text",
   "settings.project_default_assignee.updated": "no_text",

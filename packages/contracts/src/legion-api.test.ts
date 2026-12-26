@@ -1323,8 +1323,11 @@ test("a failed step's completion names the step its task returns to", () => {
 test("register_plan keeps exact cancellation names and reasons and permits legacy requests", () => {
   const request = fixtureBody("plan-register-cancellations-request.json");
   const { cancellations, ...legacy } = request;
-  expect(legionApi.LegionPlanRegisterRequest.parse(request).cancellations).toEqual(cancellations);
-  expect(legionApi.LegionPlanRegisterRequest.parse(legacy)).toEqual(legacy);
+  const parsedCancellations: unknown =
+    legionApi.LegionPlanRegisterRequest.parse(request).cancellations;
+  expect(parsedCancellations).toEqual(cancellations);
+  const parsedLegacy: unknown = legionApi.LegionPlanRegisterRequest.parse(legacy);
+  expect(parsedLegacy).toEqual(legacy);
   for (const invalid of [{ task: "drop" }, { reason: "duplicate" }, { task: "drop", reason: "" }]) {
     expect(
       legionApi.LegionPlanRegisterRequest.safeParse({ ...legacy, cancellations: [invalid] }).success

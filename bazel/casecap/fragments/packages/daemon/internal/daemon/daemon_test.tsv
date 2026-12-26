@@ -131,7 +131,6 @@
 ["TestACrashBeforeSettlementKeepsOneMerge"]	120
 ["TestACreateOfASupervisedClaimDoesNotReadOrWriteTheStore"]	120
 ["TestACreateThatWaitsOnTheStoreHoldsNoOtherClaim"]	120
-["TestACreateWritingItsPromptHoldsNoOtherClaim"]	120
 ["TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite"]	120
 ["TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt"]	120
 ["TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch"]	120
@@ -232,9 +231,7 @@
 ["TestAHeldCloseReadStaysUnleasedAndAReadAskKeepsItsRow"]	120
 ["TestAHeldDeliveryToALiveReviewRoleOutdatesAnOlderDecline"]	120
 ["TestAHeldProductionLookRechecksBeforeItsBound"]	120
-["TestAHeldRefreshNoticeWaitsForAnActiveRootWithoutAQueuedArchitectStart"]	120
 ["TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered"]	120
-["TestAHeldStalePluginRefreshKeepsOneNoticeForItsIssueAcrossRestart"]	120
 ["TestAHeldTaskIsNotToldItsPullRequestIsMissing"]	120
 ["TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent"]	120
 ["TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed"]	120
@@ -1051,7 +1048,6 @@
 ["TestPollHoldReleaseAppliesNoPositionShortOfTheTarget"]	120
 ["TestPollHoldReleaseRetriesAFailedClosingPass"]	120
 ["TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound"]	120
-["TestPostMessageSendsTheRowsKeyOnEveryTry"]	120
 ["TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot"]	120
 ["TestPrepareReadsTheDispatchChainAboveAParent"]	120
 ["TestPrepareResolvesThePluginPairFromTheConfiguration"]	120

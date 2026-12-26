@@ -316,7 +316,7 @@ func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer issueWriter,
 	if !workflow.OutsideGrantRecoverable(attempt) {
 		return workflowstore.TaskGrant{}, workflowstore.ErrTaskStale
 	}
-	if err := requireTaskSourceApproval(ctx, tx, workflow, attempt.Definition); err != nil {
+	if err := requireTaskLaunchSourceApproval(ctx, tx, workflow, slot, attempt); err != nil {
 		return workflowstore.TaskGrant{}, err
 	}
 	return workflowstore.TaskGrant{Task: slot.Key, Attempt: attempt.ID, TeamRun: attempt.TeamRun}, nil
@@ -608,7 +608,7 @@ func (s *server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if err := requireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
 			return err
 		}
-		if err := requireTaskSourceApproval(ctx, tx, workflow, attempt.Definition); err != nil {
+		if err := requireTaskLaunchSourceApproval(ctx, tx, workflow, slot, attempt); err != nil {
 			return err
 		}
 		requested, err := taskLaunchCapabilityRepository(workflow, attempt, input.Repository)
@@ -685,7 +685,7 @@ func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attemp
 	if capability == nil {
 		return requested, nil
 	}
-	task := workflow.PlanTask(attempt.Task)
+	_, task := workflow.MatchTask(attempt.TaskKey)
 	if task == nil || task.TaskKey() != attempt.TaskKey || task.Role != capability.Role ||
 		!strings.EqualFold(taskSourceRepository(workflow, *task), capability.Repository) ||
 		requested != "" && !strings.EqualFold(requested, capability.Repository) {
@@ -704,6 +704,21 @@ func requireCurrentTaskLaunchTeam(ctx context.Context, tx pgx.Tx, workflow *work
 		return nil
 	}
 	return taskAttemptTeamCurrent(ctx, tx, workflow.Issue, attempt)
+}
+
+func requireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow,
+	slot *workflowstore.TaskSlot, attempt *workflowstore.TaskAttempt,
+) error {
+	approval := attempt.Definition
+	if !approval.RequiresSourceApproval() {
+		return nil
+	}
+	task := workflow.PlanTask(slot.ID)
+	if slot.Attempt != attempt.ID || task == nil || task.TaskKey() != attempt.TaskKey {
+		return errReportStale
+	}
+	approval.ID = task.ID
+	return requireTaskSourceApproval(ctx, tx, workflow, approval)
 }
 
 func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
@@ -736,7 +751,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	plan := workflow.Plan
 	changedPlan := plan != nil && (plan.ID != a.PlanID || plan.Document != nil && plan.Document.Version != a.PlanVersion)
 	if !hasBoundTaskSession(a, number) || changedPlan {
-		if err := requireTaskSourceApproval(ctx, write.tx, workflow, a.Definition); err != nil {
+		if err := requireTaskLaunchSourceApproval(ctx, write.tx, workflow, slot, a); err != nil {
 			return nil, err
 		}
 	}
@@ -850,7 +865,7 @@ func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.
 	return place, nil
 }
 
-func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical bool) (string, int64, []string, error) {
+func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (string, int64, []string, error) {
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return "", 0, nil, errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
 	}
@@ -862,7 +877,13 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 			return "", 0, nil, errReportStale
 		}
 		delivery := workflow.ReportedPull(source)
-		if delivery == nil || placement.Revision != delivery.Merge || facts.Commit != delivery.Merge {
+		if delivery == nil || placement.Revision != delivery.Merge {
+			return "", 0, nil, errReportStale
+		}
+		if facts.Commit != delivery.Merge {
+			if liveSubmission && !historical {
+				return "", 0, nil, errorf(apicode.RunReportInput, "the production report must name its recorded merge commit %s", delivery.Merge)
+			}
 			return "", 0, nil, errReportStale
 		}
 		if facts.Verdict == "" {
@@ -1011,7 +1032,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	if err := validateTaskMergeReport(ctx, write.tx, workflow, a, slot, launch.Placement, facts); err != nil {
 		return nil, err
 	}
-	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical)
+	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1052,8 +1073,10 @@ func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstor
 	}
 	receipt.ID = id
 	if task.decision == "fail" {
+		productionSource, _ := task.workflow.ProductionSource(task.attempt)
 		for _, id := range task.failed {
-			if !slices.Contains(task.attempt.Inputs, workflowstore.AttemptInput{Attempt: id, Attests: true}) {
+			attested := slices.Contains(task.attempt.Inputs, workflowstore.AttemptInput{Attempt: id, Attests: true})
+			if !attested && (productionSource == nil || productionSource.ID != id) {
 				continue
 			}
 			if a := task.workflow.Attempt(id); a != nil && a.Delivered {

@@ -116,3 +116,65 @@ func TestHistoricalAttestedFailureRecordsTheDeliveredTargetDefect(t *testing.T) 
 		t.Fatalf("late review replaced standing work or opened a failure round: %+v", after)
 	}
 }
+
+func TestHistoricalGeneratedProductionFailureUsesItsProtectedMerge(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
+	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+	wantStatus(t, "select a generated production check", f.call(t, http.MethodPut,
+		"/plans/"+uuid.NewString(), f.daemon, map[string]any{
+			"source": "default", "generation": 1, "production_check_role": "tester",
+			"tasks": []map[string]any{{"id": "source", "role": "implementer", "merges": true}},
+		}), http.StatusOK)
+	writeHead(t, f.database, settlementRepo, settlementPull, taskWorkflowHead, "open", f.issue.Key)
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+	seedExec(t, f.database, "the source pull's complete issue attribution",
+		`update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`, settlementRepo, settlementPull)
+	source := f.take(t, "source", f.team)
+	producer := f.worker(t, "session-historical-production-source")
+	f.reportFor(t, source, f.confirm(t, source, f.team, producer), producer, report.Facts{
+		Summary: "Published work", Body: "{}", Commit: taskWorkflowHead,
+		PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull},
+	})
+	recordHistoricalDefectTestDelivery(t, f, taskWorkflowHead)
+	before := f.workflow(t)
+	slotIndex := slices.IndexFunc(before.Tasks, func(slot workflowstore.TaskSlot) bool {
+		return slot.Role == "tester" && slot.Serves != nil
+	})
+	if slotIndex < 0 || !before.Tasks[slotIndex].Ready || !taskAttemptIn(t, before, source).Delivered {
+		t.Fatalf("the source has no generated duty on its protected merge: %+v", before)
+	}
+	check := takeGeneratedRolesTask(t, f, before.Tasks[slotIndex])
+	if inputs := taskAttemptIn(t, f.workflow(t), check).Inputs; !slices.Equal(inputs, []workflowstore.AttemptInput{{Attempt: source}}) {
+		t.Fatalf("generated production custody had inputs %+v, want its non-attesting delivered source", inputs)
+	}
+	tester := f.worker(t, "session-historical-production-tester")
+	binding := uuid.NewString()
+	path := "/runs/" + check + "/launches/1"
+	wantStatus(t, "confirm the production launch on the recorded merge", f.call(t, http.MethodPut, path, f.daemon, report.Binding{
+		TeamRun: f.team, Session: tester.Token, AgentKey: tester.Token, BindingID: binding,
+		Repository: settlementRepo, PullRequest: settlementPull, Revision: mergeCommit, ReadinessRevision: f.launchRevision(t, check),
+	}), http.StatusOK)
+	wantStatus(t, "retire the bound production launch", f.call(t, http.MethodDelete, path+"?cancel=true", f.daemon, nil), http.StatusOK)
+	facts := report.Facts{Summary: "Production found a defect", Body: "{}", Verdict: "fail", Commit: taskWorkflowHead}
+	wantStatus(t, "refuse a retired launch's failure at the unmerged head", f.submit(t, check, binding, tester, facts), http.StatusConflict)
+	facts.Commit, facts.FailedTasks = mergeCommit, []string{"other"}
+	wantStatus(t, "refuse a retired launch's failure for a different target", f.submit(t, check, binding, tester, facts), http.StatusBadRequest)
+	if rejected := f.workflow(t); len(rejected.Defects) != 0 {
+		t.Fatalf("refused submissions produced defects: %+v", rejected.Defects)
+	}
+	facts.FailedTasks = []string{"source"}
+	receipt := decodeBody[report.Receipt](t, wantStatus(t, "retain the bound historical production failure",
+		f.submit(t, check, binding, tester, facts), http.StatusOK))
+	if receipt.ID == "" || receipt.Status != report.Historical || !receipt.ForLaunch(f.issue.Key, check, 1, tester.Token) || !receipt.Facts.SameAs(facts) {
+		t.Fatalf("missing exact historical receipt for the checked merge: %+v", receipt)
+	}
+	replay := decodeBody[report.Receipt](t, wantStatus(t, "replay the bound historical production failure",
+		f.submit(t, check, binding, tester, facts), http.StatusOK))
+	after := f.workflow(t)
+	if replay.ID != receipt.ID || !slices.Equal(after.Defects, []workflowstore.TaskDefect{{Attempt: source, Receipt: receipt.ID}}) ||
+		!taskAttemptIn(t, after, source).Delivered || len(after.FailureRounds) != 0 {
+		t.Fatalf("historical production failure did not retain one defect on the delivered source: receipt=%+v replay=%+v defects=%+v rounds=%+v",
+			receipt, replay, after.Defects, after.FailureRounds)
+	}
+}

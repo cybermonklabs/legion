@@ -177,6 +177,74 @@ func TestProjectPlansListsFinishedWorkAcrossStepsAndTaskAttempts(t *testing.T) {
 	}
 }
 
+func TestProjectPlansUsesLatestRecordedLaunchEndWithoutStandingReport(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWorkflowRig(t)
+	issue := rig.issue.Key
+	project := legionProjectOf(issue)
+	rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	team := uuid.NewString()
+	attempt := rig.take(t, "work", team)
+	firstWorker := rig.worker(t, "session-plans-first-launch")
+	firstBinding := rig.confirm(t, attempt, team, firstWorker)
+	firstLaunch := "/runs/" + attempt + "/launches/1"
+	secondLaunch := "/runs/" + attempt + "/launches/2"
+	recordEnd := func(path, binding string, ended time.Time) {
+		t.Helper()
+		wantStatus(t, "record the launch end", rig.call(t, http.MethodPut, path+"/execution", rig.daemon, map[string]any{
+			"team_run": team, "binding_id": binding, "ended_at": ended,
+		}), http.StatusOK)
+	}
+	wantStatus(t, "retire the first launch", rig.call(t, http.MethodDelete, firstLaunch, rig.daemon, nil), http.StatusOK)
+	secondWorker := rig.worker(t, "session-plans-second-launch")
+	secondBinding := uuid.NewString()
+	wantStatus(t, "confirm a second launch of the same attempt", rig.call(t, http.MethodPut, secondLaunch, rig.daemon, map[string]any{
+		"team_run": team, "session": secondWorker.Token, "binding_id": secondBinding,
+		"readiness_revision": rig.launchRevision(t, attempt),
+	}), http.StatusOK)
+	wantStatus(t, "retire the second launch", rig.call(t, http.MethodDelete, secondLaunch, rig.daemon, nil), http.StatusOK)
+	recordEnd(secondLaunch, secondBinding, at(6))
+	end := at(9)
+	recordEnd(firstLaunch, firstBinding, end)
+	late := decodeBody[report.Receipt](t, wantStatus(t, "keep a late failure as history",
+		rig.submit(t, attempt, firstBinding, firstWorker, report.Facts{
+			Summary: "The first launch failed", Verdict: "fail", Commit: taskWorkflowHead, Body: "{}",
+		}), http.StatusOK))
+	if late.ID == "" || late.Status != report.Historical || late.Verdict != "fail" {
+		t.Fatalf("first launch report = %+v, want a historical failure", late)
+	}
+	seedExec(t, rig.database, "set the attempt start time", `
+		update workflow_task_attempts set started_at = $3 where issue_key = $1 and id = $2`,
+		issue, attempt, at(2))
+	closeIssueAt(t, rig.handler, rig.database, issue, at(100))
+
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			path := "/api/" + version + "/projects/" + project + "/plans?planned_or_rated=true&limit=1"
+			response := wantStatus(t, "read the finished issue", dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
+			var rows []model.FinishedIssue
+			if version == "v1" {
+				rows = decodeBody[model.ProjectPlans](t, response).Issues
+			} else {
+				rows = decodeBody[page[model.FinishedIssue]](t, response).Items
+			}
+			if len(rows) != 1 || rows[0].Issue != issue {
+				t.Fatalf("want exactly the finished issue %s, got %s", issue, response.Body)
+			}
+			row := rows[0]
+			if row.EndedAt == nil || !row.EndedAt.Equal(end) {
+				t.Errorf("ended_at = %s, want %s", asJSON(t, row.EndedAt), end)
+			}
+			if row.DurationSeconds == nil || *row.DurationSeconds != 420 {
+				t.Errorf("duration_seconds = %s, want 420", asJSON(t, row.DurationSeconds))
+			}
+			if row.Attempts == nil || *row.Attempts != 1 || row.Failures == nil || *row.Failures != 0 {
+				t.Errorf("finished issue = %s, want one attempt and zero failures", asJSON(t, row))
+			}
+		})
+	}
+}
+
 func TestProjectPlansKeepsVersionsOfTheSameSelection(t *testing.T) {
 	tour := newRouteTour(t)
 	rig := newDependencyPlanIssue(t, tour, "work")

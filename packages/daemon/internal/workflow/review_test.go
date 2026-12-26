@@ -824,25 +824,60 @@ func TestAReviewOfTheCurrentEntryStillDecidesAfterTheReviewerStops(t *testing.T)
 func TestAReopenedPullRequestKeepsItsNewestReview(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	ctx := context.Background()
+	const issue, repo, number = "LEGION-208", "sjawhar/legion", 42
+	ctx := t.Context()
 	seedReview(t, pool, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	for i, fact := range []intake.Fact{
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, State: "approved", CommitID: headOne, Author: testReviewApp, Body: "approved", Submitted: reviewerSubmitted(headOne)},
-		intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne},
-		intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 3}},
-			Generation: 3, Snapshot: "green-again", Failing: []string{}},
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, State: "changes_requested", CommitID: headOne, Author: testReviewApp, Body: "redelivered", Submitted: reviewerSubmitted(headOne)},
-		intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1},
-	} {
-		id := fmt.Sprintf("reopen-%d", i)
-		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "test", id, fact, completion(pool, engine, id), engine)
+	observe := func(id string, fact intake.Fact) {
+		t.Helper()
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "github", id, fact, engine)
 		if err != nil || result.Refusal != nil {
-			t.Fatalf("fact %d (%T) = %+v, %v", i, fact, result.Refusal, err)
+			t.Fatalf("%s (%T) = %+v, %v", id, fact, result.Refusal, err)
+		}
+		if got := issuePhase(t, pool); got != phase.Reviewing {
+			t.Fatalf("after %s the issue is in %s, want reviewing without a Dispatch decision", id, got)
+		}
+		if row := reviewerRow(t, pool); row.Decision != nil || row.ReviewedHead != "" {
+			t.Fatalf("after %s the reviewer has decision %+v and reviewed head %q, want neither", id, row.Decision, row.ReviewedHead)
 		}
 	}
-	if got := issuePhase(t, pool); got != phase.Accepting {
-		t.Fatalf("the issue is in %s, want accepting: the redelivered request for changes is older than the approval", got)
+	review := func(id int64, state, body string) intake.PullRequestReview {
+		return intake.PullRequestReview{Repo: repo, Number: number, ID: id, State: state, CommitID: headOne,
+			Author: testReviewApp, Body: body, Submitted: reviewerSubmitted(headOne), SubmittedAt: reviewTestedAt}
+	}
+	observe("newer-approval", review(12, "approved", "approved"))
+	closedAt := reviewTestedAt.Add(time.Minute)
+	observe("closed", intake.PullRequestClosed{Repo: repo, Number: number, HeadSHA: headOne, ClosedAt: closedAt, UpdatedAt: closedAt})
+	if pr := storedPullRequest(t, pool, repo, number); pr == nil || pr.State != record.PullRequestClosed {
+		t.Fatalf("after close the pull request is %+v, want closed", pr)
+	}
+	reopenedAt := closedAt.Add(time.Minute)
+	observe("reopened", intake.PullRequestOpened{Repo: repo, Number: number, Branch: "legion/LEGION-208", HeadSHA: headOne,
+		Reopened: true, UpdatedAt: reopenedAt})
+	observe("checks-on-reopened-head", intake.PullRequestChecks{Repo: repo, Number: number, HeadSHA: headOne,
+		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 3}}, Generation: 3, Snapshot: "green-again", Failing: []string{}})
+	observe("older-request-for-changes", review(11, "changes_requested", "redelivered"))
+	pr := storedPullRequest(t, pool, repo, number)
+	if pr == nil || pr.State != record.PullRequestOpen || !pr.HeadUpdatedAt.Equal(reopenedAt) || pr.HeadSHA != headOne {
+		t.Fatalf("after reopen the pull request is %+v, want open at %s with head %s", pr, reopenedAt, headOne)
+	}
+	if seen := pr.ReviewSeen; seen.ID != 12 || !seen.SubmittedAt.Equal(reviewTestedAt) {
+		t.Fatalf("after the older request for changes the pull request saw %+v, want review 12 at %s", seen, reviewTestedAt)
+	}
+	if seen, err := intake.Applied(ctx, testpg.ForProject(pool), "github", []string{"older-request-for-changes"}); err != nil || !seen["older-request-for-changes"] {
+		t.Fatalf("older request for changes receipt = %v, %v, want the delivery recorded", seen, err)
+	}
+
+	mustTake(t, "the reviewer's completion", complete(t, pool, engine, "reviewer-handoff", intake.HandoffComplete{
+		Generation: 1, Issue: issue, Role: claim.RoleReviewer, Claim: reviewClaim,
+		Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1,
+	}))
+	if row := reviewerRow(t, pool); row.HandoffRecord != "review-1" || row.Decision != nil || row.ReviewedHead != "" {
+		t.Fatalf("after completion the reviewer has handoff %q, decision %+v, and reviewed head %q, want only the handoff",
+			row.HandoffRecord, row.Decision, row.ReviewedHead)
+	}
+	if got := issuePhase(t, pool); got != phase.Reviewing {
+		t.Fatalf("after completion the issue is in %s, want reviewing without a Dispatch decision", got)
 	}
 }
 

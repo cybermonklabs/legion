@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -72,7 +73,29 @@ const (
 	RequestWaits
 )
 
+// NeedsTaskRootReopen reports whether a stored verified close still requires its authorized reopen fact.
+func (e *Engine) NeedsTaskRootReopen(issue record.Issue) bool {
+	return e.taskSynchronize && (issue.VerifiedClosedRoot() || issue.Parent == nil && claim.IsTreeRoot(issue.Key, issue.Tree) &&
+		issue.ClosedOnChecksAt != nil && issue.Phase == phase.Done && issue.MergeReadWaits)
+}
+
+// TaskRootStatusWaitsForHistory reports whether an admission or stop could overtake a stored close.
+func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.DispatchIssue) bool {
+	read := fact.TaskRootHistory
+	admissionOrStop := fact.Status == "todo" || dispatch.Parked(fact.Status) || fact.Status == "triage" ||
+		fact.Status != record.DoneStatus && !fact.HandedOver
+	return e.taskSynchronize && admissionOrStop && issue.TaskRootNeedsHistory(fact.Seq) &&
+		(read == nil || read.After != issue.LastDispatchSeq || read.Through != fact.Seq)
+}
+
 func (e *Engine) RouteRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, req Request) (RequestRoute, error) {
+	if e.NeedsTaskRootReopen(issue) {
+		pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)
+		if err != nil {
+			return RequestRunsToday, err
+		}
+		return RequestStartsChange, e.endPendingRead(ctx, tx, issue, req, pending)
+	}
 	switch issue.Phase {
 	case phase.Verifying:
 		return RequestStartsChange, nil
@@ -202,6 +225,20 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	if err != nil {
 		return nil, err
 	}
+	reasons := requestedChangeReasons(open, nextGeneration(*issue))
+	if e.taskSynchronize && issue.ClosedOnChecksAt != nil && claim.IsTreeRoot(issue.Key, issue.Tree) {
+		var retained []record.Defect
+		for _, defect := range open {
+			if retainedClosedCheck(*issue, defect) {
+				retained = append(retained, defect)
+			}
+		}
+		if len(retained) != 0 {
+			issue.NextChange = 0
+			place.RetainedClosedChecks = true
+			reasons = append(reasons, retained...)
+		}
+	}
 	kept := slices.ContainsFunc(open, func(d record.Defect) bool {
 		return d.Open() && d.Kind == record.DefectKindRequest && d.Role == request.Requester && d.Text == request.Text
 	})
@@ -211,7 +248,7 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	} else {
 		place.Request = &request
 	}
-	return e.StartNextChange(ctx, tx, *issue, requestedChangeReasons(open, nextGeneration(*issue)), place)
+	return e.StartNextChange(ctx, tx, *issue, reasons, place)
 }
 
 func requestRow(issue record.Issue, req Request, now time.Time) record.Defect {
@@ -368,7 +405,7 @@ func unconfirmedMerge(history record.MergeHistoryRow, pending *record.PendingMer
 
 func (e *Engine) MergeReadRequest(ctx context.Context, tx pgx.Tx, fact intake.MergeRead) (record.Issue, Request, bool, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil || issue.Generation != fact.Generation || issue.Phase != phase.Done || issue.Status != "todo" {
+	if err != nil || issue == nil || issue.Generation != fact.Generation || issue.Phase != phase.Done || issue.Status != "todo" || e.NeedsTaskRootReopen(*issue) {
 		return record.Issue{}, Request{}, false, err
 	}
 	pending, err := e.store.PendingMergeRead(ctx, tx, fact.Issue)

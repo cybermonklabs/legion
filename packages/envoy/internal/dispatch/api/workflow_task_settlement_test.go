@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -31,7 +32,9 @@ type taskSettlementFixture struct {
 func newTaskSettlementFixture(t *testing.T, tasks ...map[string]any) taskSettlementFixture {
 	t.Helper()
 	rig := newTaskWorkflowRig(t)
-	rig.setPlan(t, tasks...)
+	if len(tasks) != 0 {
+		rig.setPlan(t, tasks...)
+	}
 	writeHead(t, rig.database, settlementRepo, settlementPull, taskWorkflowHead, "open", rig.issue.Key)
 	return taskSettlementFixture{rig, newCheckStatesSettler(rig.served.deps, nil, checkStatesTestSchedule, checkStatesHooks{}), uuid.NewString()}
 }
@@ -88,12 +91,22 @@ func (f taskSettlementFixture) requireStoredDecision(t *testing.T, receipt, want
 func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []string{"exact delivery", "changed head", "different input", "replaced checks", "revoked tester", "unrelated merge", "unprotected merge",
-		"after prune/changed head", "after prune/different input", "after prune/replaced checks", "after prune/revoked tester", "after prune/replaced launch"} {
+		"after prune/changed head", "after prune/different input", "after prune/replaced checks", "after prune/revoked tester", "after prune/replaced launch",
+		"after prune/attestation becomes a need", "after prune/a recorded defect loses its attestation"} {
 		t.Run(tc, func(t *testing.T) {
 			t.Parallel()
-			f := newTaskSettlementFixture(t, map[string]any{"id": "build", "role": "implementer", "merges": true},
-				map[string]any{"id": "test", "role": "tester", "attests": []string{"build"}},
-				map[string]any{"id": "other", "role": "implementer", "merges": false})
+			buildTask := map[string]any{"id": "build", "role": "implementer", "merges": true}
+			testerTask := map[string]any{"id": "test", "role": "tester", "attests": []string{"build"}}
+			var f taskSettlementFixture
+			var amendPlan func()
+			defectCase := tc == "after prune/a recorded defect loses its attestation"
+			if tc == "after prune/attestation becomes a need" || defectCase {
+				f = newTaskSettlementFixture(t)
+				amendPlan = f.selectSettlementAttestationPlan(t, buildTask, testerTask)
+			} else {
+				f = newTaskSettlementFixture(t, buildTask, testerTask,
+					map[string]any{"id": "other", "role": "implementer", "merges": false})
+			}
 			ctx := t.Context()
 			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
 			seedExec(t, f.database, "record the protected branch for both merge controls", `
@@ -103,13 +116,26 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				update pull_request_heads set attribution_complete = true where repo = $1 and number = $2 and issue_key = $3`,
 				settlementRepo, settlementPull, f.issue.Key)
 			verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
-			source := f.take(t, "build", f.team)
+			take := func(task string) string {
+				t.Helper()
+				if amendPlan == nil {
+					return f.take(t, task, f.team)
+				}
+				slot := taskSlotIn(t, f.workflow(t), task)
+				grant := decodeBody[taskTakeResult](t, wantStatus(t, "take "+task+" by its selected block key",
+					takeTaskApprovalFixture(t, f.taskWorkflowRig, task, slot.Key, f.team), http.StatusOK))
+				if grant.Attempt == "" || grant.TeamRun != f.team {
+					t.Fatalf("take %s did not grant the fixture team an attempt: %+v", task, grant)
+				}
+				return grant.Attempt
+			}
+			source := take("build")
 			author := f.worker(t, "session-tested-work")
 			f.reportFor(t, source, f.confirmAt(t, source, author, taskWorkflowHead), author, report.Facts{
 				Summary: "The build is ready", Commit: taskWorkflowHead, Body: "{}",
 				PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull},
 			})
-			test := f.take(t, "test", f.team)
+			test := take("test")
 			tester := f.worker(t, "session-exact-tester")
 			binding := f.confirmAt(t, test, tester, taskWorkflowHead)
 			f.publishAt(t, taskWorkflowHead, nil)
@@ -242,9 +268,148 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				if replacement == nil || replacement.Number != 2 || replacement.Session != "session-replacement-tester" {
 					t.Fatalf("replacement launch control did not become the latest launch: %+v", replacement)
 				}
+			case "after prune/attestation becomes a need", "after prune/a recorded defect loses its attestation":
+				sourceKey := taskSlotIn(t, after, "build").Key
+				if !slices.Equal(result.Independent, []string{sourceKey}) {
+					t.Fatalf("protected pruning did not preserve independence for %s: %+v", sourceKey, result)
+				}
+				if !taskSlotIn(t, after, "consume").Ready {
+					t.Fatal("the current protected tester pass did not satisfy its dependent task")
+				}
+				if defectCase {
+					f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "replacement", state: "no", reason: "fail", version: 1})
+					failed := f.workflow(t)
+					if !slices.ContainsFunc(failed.Defects, func(defect workflowstore.TaskDefect) bool {
+						return defect.Receipt == receipt.ID && defect.Attempt == source
+					}) || !taskAttemptIn(t, failed, test).PassStands {
+						t.Fatalf("failure did not record the defect against the original delivered work and receipt: %+v", failed.Defects)
+					}
+				}
+				amendPlan()
+				read := decodeBody[report.Receipt](t, wantStatus(t, "read the historical tester receipt after plan selection",
+					f.call(t, http.MethodGet, "/runs/"+test+"/reports/"+receipt.ID, tester, nil), http.StatusOK))
+				if read.ID != receipt.ID || read.Run != test || read.Status != report.Accepted || read.Commit != taskWorkflowHead {
+					t.Fatalf("plan amendment changed the accepted tester receipt: %+v", read)
+				}
+				amended := f.workflow(t)
+				pull := taskAttemptIn(t, amended, source)
+				if !pull.Delivered || pull.TaskKey != sourceKey || taskSlotIn(t, amended, "build").Attempt != source || !defectCase && len(amended.Checks) != 0 {
+					t.Fatalf("plan amendment changed the delivered result or live checks: source %+v, checks %+v", pull, amended.Checks)
+				}
+				assertNoStanding := func(stage string) {
+					t.Helper()
+					got := taskAttemptIn(t, f.workflow(t), test)
+					if got.Report == nil || got.Report.ID != receipt.ID || !got.Current || got.TaskKey != result.TaskKey ||
+						!slices.Equal(got.Inputs, standing.Inputs) {
+						t.Fatalf("%s did not keep the exact tester attempt and its historical inputs: %+v", stage, got)
+					}
+					if got.PassStands || got.Decision != "waiting" || slices.Contains(got.Independent, sourceKey) {
+						t.Errorf("%s kept tester standing or independence for %s: %+v", stage, sourceKey, got)
+					}
+					state := f.workflow(t)
+					if taskSlotIn(t, state, "consume").Ready {
+						t.Errorf("%s made downstream work ready using the stale tester receipt", stage)
+					}
+					if taskSlotIn(t, state, "test").Ready {
+						t.Errorf("%s made the tester ready to take again before ending its old launch", stage)
+					}
+				}
+				assertNoStanding("selecting the amended plan")
+				if defectCase {
+					if !slices.ContainsFunc(f.workflow(t).Defects, func(defect workflowstore.TaskDefect) bool {
+						return defect.Receipt == receipt.ID && defect.Attempt == source
+					}) {
+						t.Fatal("amending the plan erased the defect on the delivered source")
+					}
+					return
+				}
+				f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "replacement", state: "yes", version: 1})
+				checks := f.workflow(t).Checks
+				if len(checks) != 1 || !checks[0].Current || checks[0].Head != taskWorkflowHead || checks[0].Serial <= result.CheckSerial {
+					t.Fatalf("replacement did not publish a newer current check set at the tested head: %+v", checks)
+				}
+				assertNoStanding("publishing a newer passing check set")
+				path := "/tasks/" + url.PathEscape(result.TaskKey) + "/release/"
+				closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the stale tester's exact grant",
+					f.call(t, http.MethodPost, path+"close", f.daemon, map[string]string{"team_run": f.team, "attempt": test}), http.StatusOK))
+				wantStatus(t, "open the tester's stale grant after the original session stops",
+					f.call(t, http.MethodPost, path+"open", tourPerson("alice"), map[string]any{
+						"team_run": f.team, "release_id": closed.ReleaseID, "ended": closed.Launches, "verified_team_stop": true,
+					}), http.StatusOK)
+				reopened := f.workflow(t)
+				slot := taskSlotIn(t, reopened, "test")
+				if slot.Attempt != "" || slot.ClosedAt != nil || slot.Key != result.TaskKey {
+					t.Fatalf("the exact tester slot did not reopen: %+v", slot)
+				}
+				if !slot.Ready {
+					raw, err := workflowstore.ReadTaskWorkflow(taskDependencyContext(ctx, reopened.Project), f.database.Pool, f.issue.Key)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, definition := raw.MatchTask(slot.Key)
+					if definition == nil {
+						t.Fatalf("the reopened slot has no selected tester definition: %+v", slot)
+					}
+					inputs, ready := raw.CurrentInputs(*definition)
+					t.Fatalf("the reopened tester cannot be taken: %+v, inputs ready=%t %+v, selected %+v, prior %+v",
+						slot, ready, inputs, definition, raw.Attempt(test))
+				}
+				next := takeDispositionTask(t, f.taskWorkflowRig, slot, f.team)
+				after := f.workflow(t)
+				fresh := taskAttemptIn(t, after, next)
+				old := taskAttemptIn(t, after, test)
+				if next == test || fresh.Previous != test || !slices.Equal(fresh.Inputs, []workflowstore.AttemptInput{{Attempt: source}}) ||
+					old.Report == nil || old.Report.ID != receipt.ID || old.PassStands || len(old.Independent) != 0 {
+					t.Fatalf("retake did not preserve the historical report and take the new needs: fresh %+v, historical %+v", fresh, old)
+				}
+				return
 			}
 			requireNoStanding(tc)
 		})
+	}
+}
+
+func (f taskSettlementFixture) selectSettlementAttestationPlan(t *testing.T, build, tester map[string]any) func() {
+	t.Helper()
+	const initial = ":::plan_task{#build}\nBuild the change.\n:::\n\n" +
+		":::plan_task{#test}\nTest the change.\n:::\n\n" +
+		":::plan_task{#consume}\nUse the verified test outcome.\n:::\n"
+	consumer := map[string]any{"id": "consume", "role": "implementer", "merges": false, "needs": []string{"test"}}
+	plan := createIssueDocument(t, f.handler, f.issue.Key, "plan.md", initial)
+	planID := uuid.NewString()
+	selectPlan := func(version int, testingTask map[string]any) model.PlanRecord {
+		t.Helper()
+		awaitSettled(t, f.database, plan.ID)
+		selected := decodeBody[model.PlanRecord](t, wantStatus(t, "select the exact task plan version",
+			f.call(t, http.MethodPut, "/plans/"+planID, f.daemon, map[string]any{
+				"source": "owner", "generation": 1, "artifact_id": plan.ID, "version": version,
+				"tasks": []map[string]any{build, testingTask, consumer},
+			}), http.StatusOK))
+		if selected.ID != planID || selected.ArtifactID == nil || *selected.ArtifactID != plan.ID ||
+			selected.Version == nil || *selected.Version != version || len(selected.Tasks) != 3 ||
+			selected.Tasks[0].ID != "build" || selected.Tasks[1].ID != "test" ||
+			selected.Tasks[0].BlockID == "" || selected.Tasks[1].BlockID == "" {
+			t.Fatalf("plan version %d was not selected with the exact task identities: %+v", version, selected)
+		}
+		return selected
+	}
+	first := selectPlan(1, tester)
+	if !slices.Equal(first.Tasks[1].Attests, []string{"build"}) {
+		t.Fatalf("initial plan did not select the attestation edge: %+v", first.Tasks[1])
+	}
+	return func() {
+		t.Helper()
+		changed := strings.Replace(initial, "Test the change.", "Test the revised instructions.", 1)
+		draft := uploadDocument(t, f.handler, "/api/v1/issues/"+f.issue.Key, "plan.md", changed)
+		if draft.Artifact.ID != plan.ID || draft.Version.Number != 2 {
+			t.Fatalf("edited document did not become version 2 of the selected plan: %+v", draft)
+		}
+		second := selectPlan(2, map[string]any{"id": "test", "role": "tester", "needs": []string{"build"}})
+		testingTask := second.Tasks[1]
+		if second.Tasks[0].BlockID != first.Tasks[0].BlockID || testingTask.BlockID != first.Tasks[1].BlockID ||
+			len(testingTask.Attests) != 0 || testingTask.Needs == nil || !slices.Equal(*testingTask.Needs, []string{"build"}) {
+			t.Fatalf("amendment did not change the edge of the same task blocks: first %+v, second %+v", first.Tasks, second.Tasks)
+		}
 	}
 }
 
@@ -669,5 +834,142 @@ func expireFindingTakeover(t *testing.T, f taskSettlementFixture, intent string)
 		where id = $1 and state = 'pending' and first_tried_at is null returning first_tried_at < now() - interval '1 minute'`,
 		intent).Scan(&expired); err != nil || !expired {
 		t.Fatalf("UNKNOWN: the exact intent did not move past the listener takeover window: %t (%v)", expired, err)
+	}
+}
+
+func TestTaskTesterRejectsReusedSourceSlugAfterProtectedPrune(t *testing.T) {
+	t.Parallel()
+	f := newTaskSettlementFixture(t)
+	ctx := t.Context()
+	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+	seedExec(t, f.database, "record the protected branch", `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, settlementRepo, strings.Repeat("b", 40))
+	seedExec(t, f.database, "attribute the pull to the tested issue", `
+		update pull_request_heads set attribution_complete = true where repo = $1 and number = $2 and issue_key = $3`,
+		settlementRepo, settlementPull, f.issue.Key)
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+
+	const build = ":::plan_task{#build}\nBuild the change.\n:::\n\n"
+	const test = ":::plan_task{#test}\nTest the change.\n:::\n"
+	movedBuild := strings.Replace(build, "{#build}", "{#build-original}", 1)
+	plan := createIssueDocument(t, f.handler, f.issue.Key, "plan.md", build+test)
+	planID := uuid.NewString()
+	selectPlan := func(version int, tasks []map[string]any, extra map[string]any) model.PlanRecord {
+		t.Helper()
+		awaitSettled(t, f.database, plan.ID)
+		answer := decodeBody[model.PlanRecord](t, wantStatus(t, "select the exact plan version",
+			f.call(t, http.MethodPut, "/plans/"+planID, f.daemon, withFields(map[string]any{
+				"source": "owner", "generation": 1, "artifact_id": plan.ID, "version": version, "tasks": tasks,
+			}, extra)), http.StatusOK))
+		if answer.ID != planID || answer.ArtifactID == nil || *answer.ArtifactID != plan.ID ||
+			answer.Version == nil || *answer.Version != version || len(answer.Tasks) != len(tasks) {
+			t.Fatalf("plan version %d was not selected: %+v", version, answer)
+		}
+		return answer
+	}
+	upload := func(version int, text string) {
+		t.Helper()
+		draft := uploadDocument(t, f.handler, "/api/v1/issues/"+f.issue.Key, "plan.md", text)
+		if draft.Artifact.ID != plan.ID || draft.Version.Number != version {
+			t.Fatalf("expected version %d of the same document: %+v", version, draft)
+		}
+	}
+	buildTask := map[string]any{"id": "build", "role": "implementer", "merges": true}
+	testTask := map[string]any{"id": "test", "role": "tester", "attests": []string{"build"}}
+	original := selectPlan(1, []map[string]any{buildTask, testTask}, nil)
+	if original.Tasks[0].BlockID == "" || original.Tasks[1].BlockID == "" || !slices.Equal(original.Tasks[1].Attests, []string{"build"}) {
+		t.Fatalf("initial plan lacks the source identity or attestation: %+v", original)
+	}
+
+	buildSlot := taskSlotIn(t, f.workflow(t), "build")
+	source := takeDispositionTask(t, f.taskWorkflowRig, buildSlot, f.team)
+	author := f.worker(t, "session-original-build")
+	f.reportFor(t, source, f.confirmAt(t, source, author, taskWorkflowHead), author, report.Facts{
+		Summary: "The original build is ready", Commit: taskWorkflowHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull},
+	})
+	testSlot := taskSlotIn(t, f.workflow(t), "test")
+	attempt := takeDispositionTask(t, f.taskWorkflowRig, testSlot, f.team)
+	tester := f.worker(t, "session-original-build-tester")
+	binding := f.confirmAt(t, attempt, tester, taskWorkflowHead)
+	f.publishAt(t, taskWorkflowHead, nil)
+	receipt := f.reportFor(t, attempt, binding, tester, report.Facts{
+		Summary: "I tested the original build", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}",
+	})
+	assertOriginalStanding := func(stage string, workflow workflowstore.TaskWorkflow) {
+		t.Helper()
+		got := taskAttemptIn(t, workflow, attempt)
+		if got.Report == nil || got.Report.ID != receipt.ID || got.CheckSerial != 1 || got.TaskKey != testSlot.Key || !got.Current ||
+			!got.PassStands || got.Decision != "pass" || !slices.Equal(got.Independent, []string{buildSlot.Key}) ||
+			!slices.Equal(got.Inputs, []workflowstore.AttemptInput{{Attempt: source, Attests: true}}) {
+			t.Fatalf("%s did not preserve the original receipt, standing and independent source: %+v", stage, got)
+		}
+	}
+	assertOriginalStanding("reporting the pass on live checks", f.workflow(t))
+	now := time.Now()
+	if err := delivery.UpsertPullRequestHead(ctx, f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
+		Repo: settlementRepo, Number: settlementPull, HeadSHA: taskWorkflowHead, HeadRef: "legion/" + f.issue.Key,
+		BaseRef: "main", IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true,
+		State: "merged", MergeCommitSHA: strings.Repeat("c", 40), MergedAt: &now, EventAt: &now, CheckedAt: &now,
+		VerifiedHeadRepository: settlementRepo,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	before := f.workflow(t)
+	if !taskAttemptIn(t, before, source).Delivered || len(before.Checks) != 1 || !before.Checks[0].Current {
+		t.Fatalf("the exact source was not protected and delivered with current checks: %+v", before)
+	}
+	computed, err := f.settler.compute(ctx, f.issue.Key)
+	if err != nil || len(computed.heads) != 0 {
+		t.Fatalf("a merged pull is still a live check subject: %d heads, %v", len(computed.heads), err)
+	}
+	if _, err := f.settler.publish(ctx, f.issue.Key, nil, 0, computed); err != nil {
+		t.Fatal(err)
+	}
+	afterPrune := f.workflow(t)
+	if len(afterPrune.Checks) != 0 {
+		t.Fatalf("protected settlement did not prune the live checks: %+v", afterPrune.Checks)
+	}
+	assertOriginalStanding("pruning the exact protected check set", afterPrune)
+
+	upload(2, movedBuild+test)
+	movedTask := withFields(buildTask, map[string]any{"id": "build-original"})
+	movedTestTask := withFields(testTask, map[string]any{"attests": []string{"build-original"}})
+	transfer := selectPlan(2, []map[string]any{movedTask, movedTestTask}, map[string]any{
+		"transfers": []map[string]string{{"task": "build", "binding": "build-original"}},
+	})
+	if transfer.Tasks[0].ID != "build-original" || transfer.Tasks[1].BlockID != original.Tasks[1].BlockID ||
+		!slices.Equal(transfer.Tasks[1].Attests, []string{"build-original"}) {
+		t.Fatalf("transfer did not select the same tester and its original source under a new binding: %+v", transfer)
+	}
+	afterTransfer := f.workflow(t)
+	if moved := taskSlotIn(t, afterTransfer, "build-original"); moved.Key != buildSlot.Key || moved.Attempt != source || moved.Cancelled {
+		t.Fatalf("transfer did not retain the original source slot and attempt: %+v", moved)
+	}
+	assertOriginalStanding("transferring the source with its original edge", afterTransfer)
+
+	upload(3, movedBuild+build+test)
+	reused := selectPlan(3, []map[string]any{movedTask, buildTask, testTask}, nil)
+	if reused.Tasks[0].BlockID != transfer.Tasks[0].BlockID || reused.Tasks[1].ID != "build" ||
+		reused.Tasks[1].BlockID == "" || reused.Tasks[1].BlockID == original.Tasks[0].BlockID ||
+		reused.Tasks[1].Text != original.Tasks[0].Text || reused.Tasks[2].BlockID != original.Tasks[1].BlockID ||
+		!slices.Equal(reused.Tasks[2].Attests, []string{"build"}) {
+		t.Fatalf("reused slug did not select different source work while retaining the tester: original %+v, selected %+v", original.Tasks, reused.Tasks)
+	}
+	after := f.workflow(t)
+	fresh, prior := taskSlotIn(t, after, "build"), taskSlotIn(t, after, "build-original")
+	if fresh.Key == buildSlot.Key || fresh.Attempt != "" || fresh.Cancelled || prior.Key != buildSlot.Key ||
+		prior.Attempt != source || prior.Cancelled || !taskAttemptIn(t, after, source).Delivered || len(after.Checks) != 0 {
+		t.Fatalf("the old delivery must remain selected under the transferred key and the new source must have no attempt: old %+v, new %+v, checks %+v",
+			prior, fresh, after.Checks)
+	}
+	got := taskAttemptIn(t, after, attempt)
+	if got.Report == nil || got.Report.ID != receipt.ID || got.TaskKey != testSlot.Key || !got.Current ||
+		!slices.Equal(got.Inputs, []workflowstore.AttemptInput{{Attempt: source, Attests: true}}) {
+		t.Fatalf("reusing the source slug changed the tester's historical attempt or inputs: %+v", got)
+	}
+	if got.Decision != "waiting" || got.PassStands || len(got.Independent) != 0 {
+		t.Fatalf("stale tester standing or independence survived reusing source slug build for a different task: %+v", got)
 	}
 }

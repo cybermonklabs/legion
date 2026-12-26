@@ -324,6 +324,7 @@ const (
 	PassStandsReasonNoResult                = "no_result"
 	PassStandsReasonPassAndFail             = "pass_and_fail"
 	PassStandsReasonNotPlaced               = "not_placed"
+	PassStandsReasonSameRecordedTime        = "same_recorded_time"
 	PassStandsReasonReadFailed              = "read_failed"
 	PassStandsReasonProgramNotNamed         = "program_not_named"
 	PassStandsReasonNoDeploy                = "no_deploy"

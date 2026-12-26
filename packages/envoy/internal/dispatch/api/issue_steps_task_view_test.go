@@ -74,7 +74,8 @@ func TestIssueStepsShowsCurrentAndHistoricalTaskWork(t *testing.T) {
 		t.Fatalf("late retry returned %+v, want the original receipt %s", replayedHistory, history.ID)
 	}
 	wantStatus(t, "open after proving exactly which launch ended", f.call(t, http.MethodPost, "/tasks/other/release/open", f.daemon, map[string]any{
-		"team_run": f.team, "release_id": closed.ReleaseID, "ended": closed.Launches,
+		"team_run": f.team, "release_id": closed.ReleaseID,
+		"ended": []workflowstore.LaunchEnd{{Attempt: previous, Number: 1, BindingID: oldBinding}},
 	}), http.StatusOK)
 
 	nextTeam, requestID := uuid.NewString(), uuid.NewString()
@@ -140,12 +141,26 @@ func TestIssueStepsShowsCurrentAndHistoricalTaskWork(t *testing.T) {
 	if got.Issue != f.issue.Key || got.Plan == nil || got.Plan.Source != "default" || len(got.Tasks) != 2 || len(got.Attempts) != 3 {
 		t.Fatalf("issue workflow = %+v, want the selected plan, two slots and three actual attempts", got)
 	}
+	var sawReplacement bool
 	for _, slot := range got.Tasks {
-		if slot.ID == "other" && (slot.Attempt != grant.Attempt || slot.TeamRun != nextTeam || slot.ReadinessRevision <= 0) {
+		if slot.ID != "other" {
+			continue
+		}
+		sawReplacement = true
+		if slot.Attempt != grant.Attempt || slot.TeamRun != nextTeam || slot.ReadinessRevision <= 0 {
 			t.Errorf("replacement custody = %+v, want team %s and attempt %s", slot, nextTeam, grant.Attempt)
 		}
 	}
+	if !sawReplacement {
+		t.Fatal("Steps omitted the replacement task slot")
+	}
+	remaining := map[string]bool{older: true, previous: true, grant.Attempt: true}
 	for _, attempt := range got.Attempts {
+		if !remaining[attempt.ID] {
+			t.Errorf("read a duplicate or unexpected attempt: %s", attempt.ID)
+			continue
+		}
+		delete(remaining, attempt.ID)
 		switch attempt.ID {
 		case older:
 			if !attempt.PassStands || attempt.Delivered || attempt.Report == nil || attempt.Report.ID != stood.ID || len(attempt.Reports) != 1 {
@@ -173,9 +188,10 @@ func TestIssueStepsShowsCurrentAndHistoricalTaskWork(t *testing.T) {
 				len(attempt.Launches) != 1 || attempt.Launches[0].Session != worker.Token || attempt.Launches[0].Agent != "replacement-agent" {
 				t.Errorf("replacement = %+v, want its own author and no current result", attempt)
 			}
-		default:
-			t.Errorf("read an attempt outside the fixture: %s", attempt.ID)
 		}
+	}
+	if len(remaining) != 0 {
+		t.Errorf("Steps omitted recorded attempts: %v", remaining)
 	}
 }
 
@@ -388,27 +404,47 @@ func TestIssueStepsReadsOnlyCanonicalChildBinding(t *testing.T) {
 			if len(original.Attempts) != 2 || len(original.Checks) != 1 {
 				t.Fatalf("%s child needs two original attempts and one published check set: %s", endpoint, direct)
 			}
-			for _, slot := range original.Tasks {
-				if slot.ID == "join" && (slot.WorkReady == nil || !*slot.WorkReady || slot.AwaitingDelivery == nil || *slot.AwaitingDelivery == delivered) {
-					t.Errorf("%s separated work readiness and delivery incorrectly for delivered=%t: %+v", endpoint, delivered, slot)
-				}
-				if slot.ID == "test" && (slot.WorkReady == nil || *slot.WorkReady || slot.AwaitingDelivery == nil || *slot.AwaitingDelivery) {
-					t.Errorf("%s presented the pending verifier as work ready: %+v", endpoint, slot)
-				}
+			checkSet := original.Checks[0]
+			if checkSet.Repository != settlementRepo || checkSet.Head != taskWorkflowHead ||
+				len(checkSet.Checks) != 1 || checkSet.Checks[0].ID != "proof" ||
+				checkSet.Checks[0].State != "no" || checkSet.Checks[0].Reason != "no_result" {
+				t.Errorf("%s did not project the original pending proof check: %+v", endpoint, checkSet)
 			}
+			slots := make(map[string]int, len(original.Tasks))
+			for i, slot := range original.Tasks {
+				slots[slot.ID] = i
+			}
+			joinIndex, hasJoin := slots["join"]
+			testIndex, hasTest := slots["test"]
+			if !hasJoin || !hasTest {
+				t.Fatalf("%s child needs both the join and test slots: %s", endpoint, direct)
+			}
+			joinSlot, testSlot := original.Tasks[joinIndex], original.Tasks[testIndex]
+			if joinSlot.WorkReady == nil || !*joinSlot.WorkReady || joinSlot.AwaitingDelivery == nil || *joinSlot.AwaitingDelivery == delivered {
+				t.Errorf("%s separated work readiness and delivery incorrectly for delivered=%t: %+v", endpoint, delivered, joinSlot)
+			}
+			if testSlot.WorkReady == nil || *testSlot.WorkReady || testSlot.AwaitingDelivery == nil || *testSlot.AwaitingDelivery {
+				t.Errorf("%s presented the pending verifier as work ready: %+v", endpoint, testSlot)
+			}
+			var sawWork, sawTest bool
 			for _, row := range original.Attempts {
 				switch row.ID {
 				case work:
+					sawWork = true
 					if !row.PassStands || row.Delivered != delivered || row.Report == nil || row.Report.ID != receipt.ID {
 						t.Errorf("child work did not preserve standing and delivered=%t: %+v", delivered, row)
 					}
 				case test:
+					sawTest = true
 					if row.PassStands || row.Delivered || row.Decision != "waiting" || row.Report == nil || row.Report.ID != pending.ID {
 						t.Errorf("child test did not preserve pending verification: %+v", row)
 					}
 				default:
 					t.Errorf("unexpected child attempt %s", row.ID)
 				}
+			}
+			if !sawWork || !sawTest {
+				t.Errorf("%s child needs the original work %s and verifier %s attempts: %s", endpoint, work, test, direct)
 			}
 			if len(nested.Plan.Tasks) != len(tasks) || nested.Plan.Tasks[0].ChildIssue != child.issue.Key {
 				t.Errorf("%s selected plan did not name its visible canonical child: %+v", endpoint, nested.Plan)
@@ -1003,12 +1039,16 @@ func TestIssueStepsShowsOriginalPlanningCustodyBeforeAndAfterSelection(t *testin
 		map[string]any{"source": "default", "generation": 1, "plan_attempt": grant.Attempt, "architect_session": "session-architect",
 			"tasks": []map[string]any{{"id": "work", "role": "implementer", "merges": false}}}), http.StatusOK)
 	check(true, false)
-	release := decodeBody[struct {
-		ID string `json:"release_id"`
-	}](t, wantStatus(t, "close the original planner's release", source.call(t, http.MethodPost, "/tasks/@plan/release/close",
-		tourPerson("alice"), map[string]any{"team_run": team, "attempt": grant.Attempt}), http.StatusOK))
-	wantStatus(t, "open the planner slot with no running launches", source.call(t, http.MethodPost, "/tasks/@plan/release/open",
-		tourPerson("alice"), map[string]any{"team_run": team, "release_id": release.ID, "ended": []any{}}), http.StatusOK)
+	release := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the original planner's release",
+		source.call(t, http.MethodPost, "/tasks/@plan/release/close", tourPerson("alice"),
+			map[string]any{"team_run": team, "attempt": grant.Attempt}), http.StatusOK))
+	if release.Launches == nil || len(release.Launches) != 0 {
+		t.Fatalf("planner close returned %+v, want an empty confirmed launch list", release)
+	}
+	wantStatus(t, "open the planner slot after attesting the team stopped", source.call(t, http.MethodPost, "/tasks/@plan/release/open",
+		tourPerson("alice"), map[string]any{
+			"team_run": team, "release_id": release.ReleaseID, "ended": release.Launches, "verified_team_stop": true,
+		}), http.StatusOK)
 	check(true, true)
 	for _, suffix := range []string{"/steps", "/step-tasks"} {
 		response := wantStatus(t, "read the legacy v2 page", source.call(t, http.MethodGet, suffix, tourPerson("alice"), nil), http.StatusOK)

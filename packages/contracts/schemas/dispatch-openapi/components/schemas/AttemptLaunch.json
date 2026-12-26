@@ -36,6 +36,9 @@
     "retired": {
       "type": "boolean"
     },
+    "role_type": {
+      "type": "string"
+    },
     "session": {
       "type": "string"
     }
