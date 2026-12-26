@@ -17,18 +17,20 @@ import {
  * Nothing placed once for a mount runs again there, and the browser has dropped the focus of what
  * the tree held.
  *
- * What the reader left is theirs, so the focus goes back to the control they were on, and the
- * page places its own only where that control can no longer take it. The wait of a frame is the
- * shell's landing on its main element, which it makes after this tree is drawn, and which is why
- * that element counts as nobody's focus.
+ * One drawing carries one placing. The page gives back the control the reader was on, whatever
+ * drew it, and a destination places its own only where that control can no longer take the focus.
+ * The reader's own act ends the placing: a press, a move to another control, or a blur they made
+ * themselves. A remount that is not a drawing - the margin changing its host, say - places
+ * nothing, because no drawing was counted for it.
  */
 interface Drawing {
+  /** Counts the drawings the page could not give a control back for, so a destination places. */
   readonly count: number;
-  /** Whether the focus is nobody's: the document's, or the shell's landing on its main. */
-  readonly unplaced: () => boolean;
+  /** Takes this drawing's one placing, or answers false where it is spent or the reader acted. */
+  readonly claim: () => boolean;
 }
 
-const Drawings = createContext<Drawing>({ count: 0, unplaced: () => true });
+const Drawings = createContext<Drawing>({ count: 0, claim: () => false });
 
 export function PageDrawings({
   children,
@@ -39,18 +41,8 @@ export function PageDrawings({
 }): ReactNode {
   const [count, setCount] = useState(0);
   const held = useRef<HTMLElement | null>(null);
+  const spent = useRef(true);
   const drawnBefore = useRef(false);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
-  const unplaced = useCallback(() => {
-    const active = document.activeElement;
-    return active === null || active === document.body || active === page.current;
-  }, [page]);
   useEffect(() => {
     const main = page.current;
     if (main === null) return;
@@ -58,37 +50,63 @@ export function PageDrawings({
       const taken = event.target;
       if (taken instanceof HTMLElement && taken !== main) held.current = taken;
     };
-    // The listener is the page's own, not the window's: a focus the reader moves to a control of
-    // the shell is kept by the `unplaced` guard, which places nothing while the focus is not the
-    // page's, so the page need remember only the controls it draws.
     main.addEventListener("focusin", note);
     return () => main.removeEventListener("focusin", note);
   }, [page]);
+  const claim = useCallback(() => {
+    if (spent.current) return false;
+    spent.current = true;
+    return true;
+  }, []);
   useLayoutEffect(() => {
     if (!drawnBefore.current) {
       drawnBefore.current = true;
       return;
     }
     const left = held.current;
+    spent.current = false;
+    const ends = new AbortController();
+    const end = (): void => {
+      spent.current = true;
+      ends.abort();
+    };
+    const acted = (event: Event): void => {
+      // A move the reader made to another control, or a blur of their own, ends this drawing's
+      // placing. The focus the page gives back is not the reader acting, so it is let through.
+      if (event.type === "focusin" && event.target === left) return;
+      end();
+    };
+    for (const act of ["focusin", "focusout", "keydown", "pointerdown"]) {
+      window.addEventListener(act, acted, { capture: true, signal: ends.signal });
+    }
     const frame = requestAnimationFrame(() => {
-      if (!unplaced()) return;
+      if (spent.current) return;
       if (left?.isConnected === true) left.focus({ preventScroll: true });
-      if (left !== null && document.activeElement === left) return;
-      if (alive.current) setCount((drawn) => drawn + 1);
+      if (left !== null && document.activeElement === left) {
+        end();
+        return;
+      }
+      ends.abort();
+      setCount((drawn) => drawn + 1);
     });
-    // A hiding before the frame comes cancels it, so only the latest drawing places a focus.
-    return () => cancelAnimationFrame(frame);
-  }, [unplaced]);
-  const drawing = useMemo(() => ({ count, unplaced }), [count, unplaced]);
+    // A drawing after this one supersedes it: its frame and its watch go with it.
+    return () => {
+      cancelAnimationFrame(frame);
+      ends.abort();
+      spent.current = true;
+    };
+  }, []);
+  const drawing = useMemo(() => ({ claim, count }), [claim, count]);
   return <Drawings.Provider value={drawing}>{children}</Drawings.Provider>;
 }
 
-/** Counts the drawings whose focus the page must place itself. */
+/** Counts the drawings whose focus a destination must place itself. */
 export function useDrawing(): number {
   return useContext(Drawings).count;
 }
 
-/** Read as a placing runs, not as it is scheduled: the reader may have moved since. */
-export function useFocusUnplaced(): () => boolean {
-  return useContext(Drawings).unplaced;
+/** Answers true once for the drawing a destination is placing for: it is read as the placing
+ *  runs, since the reader may have acted since the drawing was counted. */
+export function useDrawingClaim(): () => boolean {
+  return useContext(Drawings).claim;
 }

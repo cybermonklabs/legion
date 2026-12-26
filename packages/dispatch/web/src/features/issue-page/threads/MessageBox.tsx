@@ -33,7 +33,7 @@ import { roleHolders } from "../../refs/role-holders";
 import { ownWords, useQuoteIntake, useQuotePlacement } from "../../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../../threads/thread-message-write";
 import { useKeyedWrite } from "../../writes/useKeyedWrite";
-import { useDrawing, useFocusUnplaced } from "../drawing";
+import { useDrawing, useDrawingClaim } from "../drawing";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 
@@ -118,15 +118,15 @@ export function MessageBox({
   });
   // Only where the reader has placed no focus since that drawing (`../drawing.tsx`).
   const drawing = useDrawing();
-  const unplaced = useFocusUnplaced();
+  const claimDrawing = useDrawingClaim();
   const drawnFor = useRef(drawing);
   useEffect(() => {
     if (!autoFocus) return;
     const again = drawnFor.current !== drawing;
     drawnFor.current = drawing;
-    if (again && !unplaced()) return;
+    if (again && !claimDrawing()) return;
     field.current?.focus();
-  }, [autoFocus, drawing, unplaced]);
+  }, [autoFocus, claimDrawing, drawing]);
   const placeQuote = useQuotePlacement(field, body);
   useQuoteIntake(name, (blocks) =>
     placeQuote(blocks, (quoted) => unsent.write(name, { body: quoted, replacement: "" }))
