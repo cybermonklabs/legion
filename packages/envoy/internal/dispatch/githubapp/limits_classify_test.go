@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -52,7 +52,7 @@ func TestEachGitHubLimitAnswerIsClassifiedAndWaitedAsGitHubAsks(t *testing.T) {
 			database := storetest.Open(t)
 			_, pem := githubtest.Key(t)
 			client, err := New(&auth.AppConfig{ClientID: "Iv1.limits", PEM: pem}, base,
-				WithLimits(ratelimit.New(database.Pool)), WithRateLimitClock(clocktest.New(now)))
+				WithLimits(lanestest.Limits(t, database.Pool)), WithRateLimitClock(clocktest.New(now)))
 			if err != nil {
 				t.Fatal(err)
 			}

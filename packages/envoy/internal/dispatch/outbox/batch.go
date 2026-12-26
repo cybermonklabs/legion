@@ -286,9 +286,9 @@ type chainSend struct {
 // (owner, destination key) (sendChains) and in the intent pass's lane of one (relayIntentLane).
 // Each relay waits for its turn (model.SendTurn) before its listener send, so the sends still go
 // one after another, in the chain's order, while each intent's reads, claim, resolution and
-// settle overlap the sends beside it. Four, the size of the relay's own pool (store.relayPoolSize,
-// unexported there): a relay holds a connection of that pool only for one statement or one short
-// transaction at a time, and never while it waits for its turn.
+// settle overlap the sends beside it. Four, the size of the relay's own pool (RelayPoolSize): a
+// relay holds a connection of that pool only for one statement or one short transaction at a time,
+// and never while it waits for its turn.
 const chainRelayWindow = 4
 
 // sent reports whether the send counts as one the batch made: its answer is in, it was not refused

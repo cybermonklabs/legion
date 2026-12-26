@@ -152,6 +152,7 @@ func testDocumentSocketProjectLoss(t *testing.T, write, reissue bool) {
 	})
 	if write {
 		persistence := docs.NewPgVersioned(rig.database)
+		testcleanup.Add(t, persistence.Close)
 		for _, target := range []struct {
 			peer     *docstest.Peer
 			document string

@@ -47,7 +47,7 @@ func storedTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, t
 func tableTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, text string) (json.RawMessage, bool) {
 	t.Helper()
 	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
-	stored, err := texttrees.New(database.Pool).ReadKeys(context.Background(), []texttrees.Key{key})
+	stored, err := texttrees.For(database).ReadKeys(context.Background(), []texttrees.Key{key})
 	if err != nil {
 		t.Fatalf("read the stored tree of %q: %v", text, err)
 	}

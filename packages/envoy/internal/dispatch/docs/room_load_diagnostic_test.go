@@ -180,12 +180,12 @@ func TestRoomLoadDiagnosticSmokeOfEachFailedLoad(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	logs, logger := testLogger(slog.LevelDebug)
-	stored := NewPgVersioned(database)
+	stored := testVersioned(t, database)
 	stored.logger = logger
-	mover := NewPgVersioned(database)
+	mover := testVersioned(t, database)
 	mover.logger = logger
 	faults := &roomLoadFaultStore{VersionedStore: stored, mover: mover}
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Persistence, deps.Logger, deps.Settle = faults, logger, time.Hour
 	service := New(deps)
 	testcleanup.Add(t, func() {

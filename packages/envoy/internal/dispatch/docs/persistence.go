@@ -25,6 +25,7 @@ const misreadWarning = "dispatch: a document's stored updates do not fold into a
 
 type PgVersioned struct {
 	store                *store.Store
+	pools                documentPools
 	locksMu              sync.Mutex
 	locks                map[string]*roomLock
 	afterAppendCommit    func(room string, version persistence.Version)
@@ -64,13 +65,30 @@ type roomLock struct {
 	users int
 }
 
+// NewPgVersioned creates the versioned store for a Dispatch database, with its document pools
+// declared beside the database's pool at production's sizes (documentPools). It opens none of
+// them; its builder closes them once nothing reads through the store (Close).
 func NewPgVersioned(database *store.Store) *PgVersioned {
+	return newPgVersioned(database, store.Budget{})
+}
+
+func newPgVersioned(database *store.Store, budget store.Budget) *PgVersioned {
 	return &PgVersioned{
 		store:           database,
+		pools:           newDocumentPools(database, budget),
 		foldSlots:       make(chan struct{}, bufferedFolds),
 		maxPendingItems: maxUpdateItems,
 		closeMargin:     closeMargin,
 	}
+}
+
+// Close closes the store's document pools (documentPools) and returns once every connection of
+// them in use has come back; a load, an append or a compaction after it fails with
+// store.ErrPoolClosed. Whoever built the store closes it: a Service the store it builds
+// (Service.ClosePools), a test the store it builds with NewPgVersioned. Closing twice does nothing
+// more.
+func (p *PgVersioned) Close() {
+	p.pools.close()
 }
 
 func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
@@ -101,7 +119,7 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 	if err := ctx.Err(); err != nil {
 		return DocumentStamp{}, err
 	}
-	rooms, err := p.store.Pool.Rooms()
+	rooms, err := p.pools.rooms.Open()
 	if err != nil {
 		return DocumentStamp{}, err
 	}
@@ -139,7 +157,7 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 }
 
 func (p *PgVersioned) Head(ctx context.Context, room string) (persistence.Version, error) {
-	rooms, err := p.store.Pool.Rooms()
+	rooms, err := p.pools.rooms.Open()
 	if err != nil {
 		return 0, err
 	}
@@ -147,7 +165,7 @@ func (p *PgVersioned) Head(ctx context.Context, room string) (persistence.Versio
 }
 
 func (p *PgVersioned) DocumentStamp(ctx context.Context, room string) (DocumentStamp, error) {
-	rooms, err := p.store.Pool.Rooms()
+	rooms, err := p.pools.rooms.Open()
 	if err != nil {
 		return DocumentStamp{}, err
 	}
@@ -158,7 +176,7 @@ func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]Doc
 	if len(rooms) == 0 {
 		return nil, nil
 	}
-	pool, err := p.store.Pool.Rooms()
+	pool, err := p.pools.rooms.Open()
 	if err != nil {
 		return nil, err
 	}

@@ -98,9 +98,10 @@ func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 	}
 	testcleanup.Add(t, counted.Close)
 	service := New(Deps{
-		Store:  &store.Store{Pool: store.NewPool(counted)},
-		Events: events.NewBroker(),
-		Settle: time.Hour,
+		Store:     &store.Store{Pool: store.NewPool(counted)},
+		Dedicated: storetest.Dedicated(t, database.Pool),
+		Events:    events.NewBroker(),
+		Settle:    time.Hour,
 	})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {

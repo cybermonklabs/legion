@@ -1,0 +1,39 @@
+kind: Changed
+body: |-
+  A Dispatch read at a past time, by `as_of` or by a read-only token's cut, is now bound to the
+  cut by a decorator of package `asof` that the server composes over its database pool
+  (`asof.WithCutDecorator`), in place of code inside `store.Pool`. Each statement still runs in
+  a read-only transaction of its own, and a refusal now names `asof:` where it named `store:`
+  (`asof.RefusedAtCutError`). `asof.Bind` reads SQL through `pgmigrate`'s transcription of
+  PostgreSQL's lexer, `scan.l`, so it refuses a text that PostgreSQL's lexer refuses, such as a
+  literal or a comment that is not closed, rather than send it. That reader asks only the lexer
+  rules that can match at each byte, and reads the same tokens as one that asks every rule. The
+  shadows of issues, their links, external links and components, projects, asks and their
+  followers, comments, messages, their delivery attempts and documents gain a typed history of
+  their entity (`issues_history` and eleven more tables), which a trigger on the event log writes
+  in each event's own transaction. A background fill, which the server starts at boot and waits
+  for none of, with `DISPATCH_MIGRATE_STEP` on as with it off, and which neither
+  `envoy-dispatch migrate` nor `/readyz` waits for, writes the rows of the events before the
+  trigger, one range of event ids at a time across the fleet, recorded in a progress row of its
+  own (`issues_history_fill` and eleven more). Until an entity's fill is done its reads at a past
+  time keep the payload derivation they read before; once it is, the process reads the history,
+  so a read at a past time answers what it answered before at every point of the fill. Each
+  purpose pool (the document rooms', their appends', the compaction's, the event horizon's, the
+  events outbox's, the delivery relay's, the display tree fill's, the two GitHub GraphQL lanes',
+  the health probe's, the lease pool and the listener pool) is now declared by the package that
+  uses it, outside `store`, and closed by its owner; the health probe's reads and its retirement
+  of a failed connection leave `store.Pool` for `store.HealthProbe`, over the health pool
+  `cmd/dispatch` declares, and a relay's statements reach the delivery relay's pool through a
+  route over the shared pool (`store.Route`, `outbox.NewRelayRoute`) rather than inside
+  `store.Pool`. A server process opens at most 138 connections to Postgres,
+  summed in `cmd/dispatch` (`connectionsPerProcess`), which a test holds equal to
+  `testlimits.ConnectionsPerProcess`.
+  A historical results read keeps the recorded results but leaves out `not_counted` where
+  qualification depends on the current deploy or workflow, without reading current workflow
+  state. An absent-job result with an empty or acceptance role keeps its role-only reason.
+  Migration first-lock discovery refuses Unicode-escaped index names instead of silently
+  omitting the table PostgreSQL locks. Pool metrics preserve lazy opening and read all
+  document-pool statistics together.
+time: 2026-12-04T07:40:26Z
+custom:
+  Issue: INFRA-7377

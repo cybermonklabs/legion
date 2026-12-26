@@ -94,6 +94,11 @@ func LockRegistry(ctx context.Context, tx pgx.Tx) error {
 
 const pruneLease = "server-processes"
 
+// RegistryPoolSize bounds the pool the registry's statements run on (Register): one connection of
+// its own, opened from the shared pool's configuration outside every other pool and closed by
+// Deregister.
+const RegistryPoolSize = 1
+
 // MembershipChannel is the Postgres channel the registry notifies at the commit of each change of
 // its members: a registration, a deregistration and a prune that found a row (migration
 // 20261222175300_server_processes_membership_notify), and the rejoin of a lapsed process (renew).
@@ -457,18 +462,18 @@ type Precondition func(ctx context.Context, tx pgx.Tx) (bool, error)
 // (Registration.renew).
 //
 // The registry's statements, especially the heartbeat, run on a separate pool. Register opens it
-// from the shared pool's configuration, sets its size from [store.RegistryPoolSize], and
-// Deregister closes it. A heartbeat queued behind requests waiting on a writer's lock can run
-// late, and missed heartbeats make a process that still serves look gone. Also, cmd/dispatch's
-// shutdown decides whether the database has stopped answering from the shared pool's
-// connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
+// from the shared pool's configuration, sets its size from RegistryPoolSize, and Deregister
+// closes it. A heartbeat queued behind requests waiting on a writer's lock can run late, and
+// missed heartbeats make a process that still serves look gone. Also, cmd/dispatch's shutdown
+// decides whether the database has stopped answering from the shared pool's connections
+// (store.ConnectionUseOf): a heartbeat timing out there every few seconds hands a connection
 // back each time, which reads as a database still answering, and the process would never exit.
 func Register(ctx context.Context, pool *store.Pool, instance Instance, check Precondition) (*Registration, error) {
 	if len(instance.SigningKeys) == 0 {
 		return nil, errors.New("register this server process: it names no signing key")
 	}
 	config := pool.Config()
-	config.MaxConns = store.RegistryPoolSize()
+	config.MaxConns = RegistryPoolSize
 	config.MinConns = 0
 	config.MinIdleConns = 0
 	own, err := pgxpool.NewWithConfig(ctx, config)

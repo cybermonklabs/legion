@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -58,6 +59,7 @@ func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, serve
 	var once sync.Once
 	var pid uint32
 	attempt := 0
+	listen := storetest.Listener(t, rig.database.Pool)
 	hub := &pglisten.Hub{Owner: "GitHub authority event test", Dial: func(ctx context.Context) (*pgx.Conn, error) {
 		attempt++
 		if attempt > 1 {
@@ -67,7 +69,7 @@ func startSnippetAuthorityListener(t *testing.T, rig *snippetAuthorityRig, serve
 				return nil, ctx.Err()
 			}
 		}
-		conn, err := rig.database.Pool.Listener(ctx)
+		conn, err := listen(ctx)
 		if err == nil {
 			pid = conn.PgConn().PID()
 		}

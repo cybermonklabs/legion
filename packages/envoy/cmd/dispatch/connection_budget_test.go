@@ -33,6 +33,55 @@ const budgetTakeOverWithin = 15 * time.Second
 
 // If this test fails because it is brittle, delete it.
 //
+// testlimits.MaxProcessesAtOnce Dispatch processes on one database and one NATS server, each with
+// its pools scaled to the budget the smallest server a suite runs on gives it
+// (testlimits.MinServerConnections plus the server's superuser reserve, where testlimits.PoolBudget
+// gives testlimits.MinBudget, every pool at its smallest), boot, serve load at once, hand both delivery
+// intakes' durables over from a dead holder, and drain the outbox, and none is read holding more
+// than that budget: on every read, every 100 ms from before the first start until the outbox has
+// drained, no process holds more connections to Postgres than its budget.
+//
+// Each process reaches Postgres through a relay of its own (connectionRelay), and a process's
+// count is the connections its relay holds open to the server, the harness's own reads through the
+// relay's URL among them: each from the moment the relay's dial succeeds, before its first byte
+// reaches Postgres, until both of its directions have closed.
+// That counts a connection a little longer than its backend lives, which only makes the budget
+// stricter: it never leaves out a connection the process holds. pg_stat_activity cannot say whose
+// a backend is. Its client_port is the port the server sees, which behind a service container
+// (CI's Postgres, reached through docker's proxy) is not the port the relay dialed from.
+// Its application_name is not the process's either: Dispatch names some of its pools' connections
+// itself, whatever the connection string sets - dispatch-rooms, dispatch-room-appends,
+// dispatch-compaction and dispatch-health, the same in every process
+// (store.PurposePool.Open, each pool's Purpose) - and its shared
+// listener and room-sync sender by a process id it mints at boot (store.Dedicated,
+// docs.ListenerApplicationPrefix). So pg_stat_activity gives the row only the database's count of
+// client backends, its sampler's own left out, which it logs. The processes together stay inside
+// that server's connections less the reserve and the suite's own testlimits.SuiteHeadroom whenever
+// each stays inside its budget, since PoolBudget gives each at most a MaxProcessesAtOnce-th of
+// that, so the row counts them one by one.
+//
+// On a server that small the connection guard gives every process that budget itself
+// (requireConnectionCeiling); on a larger one, as every CI lane's, the row gives it, so the claim is
+// held wherever the suite runs. What reaches each pool:
+//   - The load. Every process holds a live socket on the event feed and a document's room open in
+//     an editor that types into it, and serves many more requests at once than its shared pool has
+//     connections - issue reads, renames and document reads - each of which must succeed. The
+//     processes' requests start together, released at once when every process is set up.
+//   - The outbox. Whichever process holds it publishes the renames' events to the stream, every
+//     one of them by the row's end.
+//   - The intake take-over. Process 0 boots first, with the GitHub App, and binds both delivery
+//     durables and the Legion state intake's, which runs with or without the App; process 1 has
+//     the App too and stands by for both delivery durables; the other processes have none, so
+//     their delivery intakes are idle. Process 0 is killed, and while its holds lapse the row holds
+//     both delivery hold rows locked, so process 1's two takings of them (duty.TryHold) queue and
+//     are let go at one moment, and its two take-overs run at once: each holds its consumer lease's
+//     connection while its SetToken takes another, which is what the lease pool's minimum of four
+//     is argued from for all three intakes (duty.LeasePoolMinSize).
+//     Both must bind within budgetTakeOverWithin of the release.
+//
+// None of the processes' logs may show the server out of connections (SQLSTATE 53300,
+// outOfConnections).
+//
 //nolint:paralleltest // it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within which the standby must bind both durables), and its testlimits.MaxProcessesAtOnce processes take every slot of dispatchSlots.
 func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *testing.T) {
 	phase := time.Now()

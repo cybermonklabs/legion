@@ -404,12 +404,7 @@ var deliveryLivePresets = []int{7, 14, 28, 84}
 var deliveryReconciledSources = []string{"prs", "runs", "ci"}
 
 func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *deliveryHub {
-	return &deliveryHub{
-		server: s, clock: clock, lifetime: lifetime,
-		dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return s.deps.Store.Pool.Listener(ctx)
-		},
-	}
+	return &deliveryHub{server: s, clock: clock, lifetime: lifetime, dial: s.listen}
 }
 
 func (h *deliveryHub) startLocked() *hubGeneration {

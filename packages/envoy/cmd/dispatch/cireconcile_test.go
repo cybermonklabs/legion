@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -81,7 +82,7 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 	boot := bootConfig{IdentityHeader: "X-Test-Identity"}
 	identity := requestIdentityFor(boot, testSigningKey, people, nil, nil, nil)
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: identity})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Identity: identity})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(ctx); err != nil {
 			t.Errorf("shut down documents: %v", err)
@@ -166,7 +167,7 @@ func TestCIReconcileWriterKeepsTheWindowsAndTheBotsRunsOutOfTheOtherAppsRuns(t *
 	const windowApp = 4242
 	app := &auth.AppConfig{ID: windowApp, ClientID: "Iv1.cireconcile", PEM: pemText}
 	reconciler, err := ciReconciler(client, database, app, "http://"+testport.Refused(t), ciReconcileVerdictApp,
-		time.Minute, &registeredInstance{}, nil, newCIVerifyWatch(), clocktest.TimeoutsAtGiveUp(t, clock.Real()))
+		time.Minute, &registeredInstance{}, nil, lanestest.Lanes(t, database.Pool), newCIVerifyWatch(), clocktest.TimeoutsAtGiveUp(t, clock.Real()))
 	if err != nil || reconciler == nil {
 		t.Fatalf("build the CI reconciler: %v, %v", reconciler, err)
 	}

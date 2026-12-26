@@ -172,6 +172,9 @@ type AppContextOptions struct {
 	Decider                      *api.Decider
 	HorizonStallAfter            time.Duration
 	HorizonWarnEvery             time.Duration
+	Listen                       *store.PurposePool
+	Horizon                      *store.PurposePool
+	GitHubLimits                 githubapp.Limits
 	ListenerRosterUncached       bool
 	StagedCI                     bool
 	CIRecords                    api.CIRecords
@@ -306,6 +309,9 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		GoingRunEvents:               opts.GoingRunEvents,
 		HorizonStallAfter:            opts.HorizonStallAfter,
 		HorizonWarnEvery:             opts.HorizonWarnEvery,
+		Listen:                       opts.Listen,
+		Horizon:                      opts.Horizon,
+		GitHubLimits:                 opts.GitHubLimits,
 		ListenerRosterUncached:       opts.ListenerRosterUncached,
 		StagedCI:                     opts.StagedCI,
 		CIRecords:                    opts.CIRecords,

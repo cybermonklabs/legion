@@ -324,7 +324,7 @@ func (s *Service) writeObjectNodesAnotherBuildWrote(ctx context.Context, tick *B
 
 func (s *Service) blockIndexHorizon() *events.Horizon {
 	s.horizonOnce.Do(func() {
-		pool, err := s.store.Pool.Horizon()
+		pool, err := s.horizonPool.Open()
 		if err != nil && !errors.Is(err, store.ErrPoolClosed) {
 			s.log().Error("dispatch: could not open the event horizon's pool; the block-index tick observes the event log through the shared request pool until the process restarts",
 				"error", err)

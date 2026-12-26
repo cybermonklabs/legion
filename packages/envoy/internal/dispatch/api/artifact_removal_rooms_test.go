@@ -35,7 +35,7 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	}
 	runDocumentRoomSync(t, database, removing)
 	secondStore := storetest.SecondProcess(t, database)
-	holding := docs.New(docs.Deps{Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock})
+	holding := docs.New(docs.Deps{Store: secondStore, Dedicated: storetest.Dedicated(t, secondStore.Pool), Identity: headerIdentity(secondStore), Clock: holdingClock})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })
 	runDocumentRoomSync(t, secondStore, holding)
 
@@ -104,11 +104,11 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 
 	untouched := emptyDocument(t, handler, issue.Key, "Notes a third process holds")
 	thirdStore := storetest.SecondProcess(t, database)
-	third := docs.New(docs.Deps{Store: thirdStore, Identity: headerIdentity(thirdStore), Settle: pastTheRun})
+	third := docs.New(docs.Deps{Store: thirdStore, Dedicated: storetest.Dedicated(t, thirdStore.Pool), Identity: headerIdentity(thirdStore), Settle: pastTheRun})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), third) })
 	through := make(chan struct{})
 	var dials atomic.Int32
-	dial := documentListenerDial(thirdStore, third)
+	dial := documentListenerDial(t, thirdStore, third)
 	listening := runDocumentRoomSyncDialing(t, third, func(ctx context.Context) (*pgx.Conn, error) {
 		if dials.Add(1) == 1 {
 			return nil, errors.New("the listener hub has no connection")

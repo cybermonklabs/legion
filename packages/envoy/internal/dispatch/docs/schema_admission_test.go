@@ -202,7 +202,7 @@ func newAdmissionServer(t *testing.T, future bool) (*Service, string, *httptest.
 	}
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	seeding := New(testServiceDeps(database))
+	seeding := New(testServiceDeps(t, database))
 	seedServiceText(t, seeding, artifactID, markdown)
 	if err := seeding.Shutdown(context.Background()); err != nil {
 		t.Fatalf("shutdown the seeding document service: %v", err)

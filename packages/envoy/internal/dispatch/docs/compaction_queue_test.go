@@ -68,7 +68,7 @@ func TestTheCompactionQueueFoldsTheOldRowsOfADocumentItsWritesNoted(t *testing.T
 			}
 			waitForLandedAppends(t, service, artifactID)
 			before, cursor := storedRows(t, service.store, artifactID), settlementCursor(t, service.store, artifactID)
-			reading := storedReading(t, NewPgVersioned(service.store), artifactID)
+			reading := storedReading(t, testVersioned(t, service.store), artifactID)
 			foldPoint := old[len(old)-1].version
 
 			from := steps.count()
@@ -81,7 +81,7 @@ func TestTheCompactionQueueFoldsTheOldRowsOfADocumentItsWritesNoted(t *testing.T
 				return step.next.kind == compactionLater
 			})
 			requireCompactedFrom(t, service.store, artifactID, before, foldPoint, cursor)
-			if got := storedReading(t, NewPgVersioned(service.store), artifactID); got != reading {
+			if got := storedReading(t, testVersioned(t, service.store), artifactID); got != reading {
 				t.Fatalf("the compacted document reads\n%s\nwant\n%s", got, reading)
 			}
 		})
@@ -92,7 +92,7 @@ func TestTheCompactionQueueFoldsTheOldRowsOfADocumentItsWritesNoted(t *testing.T
 func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	loads := map[string]func(t *testing.T, artifactID string){
@@ -119,7 +119,7 @@ func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) 
 			t.Run(test.name+" noted by "+loadName, func(t *testing.T) {
 				artifactID := storeAgedRows(t, database, test.rows, test.age)
 				before := storedRows(t, database, artifactID)
-				reading := storedReading(t, NewPgVersioned(database), artifactID)
+				reading := storedReading(t, testVersioned(t, database), artifactID)
 				from := steps.count()
 				load(t, artifactID)
 				if test.dueIn == 0 {
@@ -133,7 +133,7 @@ func TestTheCompactionQueueCompactsALoadedDocumentOnlyWhenItIsDue(t *testing.T) 
 					if len(after) != 1 || after[0].version != before[len(before)-1].version {
 						t.Fatalf("the compacted document holds rows %v, want the head %d alone", rowVersions(after), before[len(before)-1].version)
 					}
-					if got := storedReading(t, NewPgVersioned(database), artifactID); got != reading {
+					if got := storedReading(t, testVersioned(t, database), artifactID); got != reading {
 						t.Fatalf("the compacted document reads\n%s\nwant\n%s", got, reading)
 					}
 					return
@@ -199,7 +199,7 @@ func TestDecisionDryRunsLeaveDocumentStorageUnchanged(t *testing.T) {
 
 			start := time.Now()
 			fake := clocktest.New(start)
-			service := New(Deps{Store: issue.database, Events: events.NewBroker(), Origins: testOrigins, Clock: fake, NoCompactionQueue: test.noCompactionQueue})
+			service := New(Deps{Store: issue.database, Dedicated: storetest.Dedicated(t, issue.database.Pool), Events: events.NewBroker(), Origins: testOrigins, Clock: fake, NoCompactionQueue: test.noCompactionQueue})
 			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 			service.SetFormGate(formKept)
 			steps := recordCompactionSteps(service)
@@ -262,8 +262,8 @@ func TestTheCompactionQueueComesBackToADocumentWhenItsRowsComeOfAge(t *testing.T
 func TestTheCompactionQueueRetriesACompactionAPruneDropped(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	persist := NewPgVersioned(database)
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	persist := testVersioned(t, database)
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	backoff := 50 * time.Millisecond
 	steps := quickCompactionQueue(service, backoff)
@@ -274,7 +274,7 @@ func TestTheCompactionQueueRetriesACompactionAPruneDropped(t *testing.T) {
 			t.Errorf("prune to version 4: %v", err)
 		}
 		var err error
-		if pruned, err = NewPgVersioned(database).LoadDocument(context.Background(), artifactID); err != nil {
+		if pruned, err = testVersioned(t, database).LoadDocument(context.Background(), artifactID); err != nil {
 			t.Errorf("load the pruned document: %v", err)
 		}
 	})
@@ -298,7 +298,7 @@ func TestTheCompactionQueueRetriesACompactionAPruneDropped(t *testing.T) {
 		t.Fatalf("the document holds rows %v after the retry, want the pruned rows folded into version 4", rowVersions(after))
 	}
 	prunedReading := docMarkdown(pruned.Doc) + "\n" + rawReading(t, pruned.Doc)
-	if reading := storedReading(t, NewPgVersioned(database), artifactID); reading != prunedReading {
+	if reading := storedReading(t, testVersioned(t, database), artifactID); reading != prunedReading {
 		t.Fatalf("the document reads\n%s\nwant the pruned one\n%s", reading, prunedReading)
 	}
 }
@@ -307,7 +307,7 @@ func TestTheCompactionQueueRetriesACompactionAPruneDropped(t *testing.T) {
 func TestTheCompactionQueueRetriesABusyDocumentUntilItsLockIsFree(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	backoff := 20 * time.Millisecond
 	steps := quickCompactionQueue(service, backoff)
@@ -342,7 +342,7 @@ func TestTheCompactionQueueRetriesABusyDocumentUntilItsLockIsFree(t *testing.T) 
 func TestTheCompactionQueueComesBackToARetriedDocumentWhenItsYoungRowsComeDue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	steps := quickCompactionQueue(service, 20*time.Millisecond)
 	artifactID := storeAgedRows(t, database, 4, 20*time.Minute)
@@ -385,13 +385,13 @@ func TestTheCompactionQueueComesBackToARetriedDocumentWhenItsYoungRowsComeDue(t 
 func TestTheCompactionQueueKeepsANoteThatComesWhileItsDocumentsStepRuns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	persist := NewPgVersioned(database)
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	persist := testVersioned(t, database)
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	artifactID := createDocument(t, database, "renoted")
 	writer := newProofHistory(t, 101)
-	appendUpdates(t, NewPgVersioned(database), artifactID, writer.write("Row 0.\n"), writer.write("Row 1.\n"), writer.write("Row 2.\n"))
+	appendUpdates(t, testVersioned(t, database), artifactID, writer.write("Row 0.\n"), writer.write("Row 1.\n"), writer.write("Row 2.\n"))
 	ageUpdatesThrough(t, database, artifactID, everyVersion, 20*time.Minute)
 	late := writer.write("Row 3.\n")
 	appended := make(chan error, 1)
@@ -446,13 +446,13 @@ func TestTheCompactionQueueKeepsANoteThatComesWhileItsDocumentsStepRuns(t *testi
 func TestABurstAfterAQuietCheckBringsTheDocumentsCheckForward(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	persist := NewPgVersioned(database)
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	persist := testVersioned(t, database)
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	artifactID := createDocument(t, database, "burst")
 	writer := newProofHistory(t, 101)
-	quiet := NewPgVersioned(database)
+	quiet := testVersioned(t, database)
 	for index := range 4 {
 		appendUpdates(t, quiet, artifactID, writer.write(fmt.Sprintf("Quiet %d.\n", index)))
 	}
@@ -531,8 +531,8 @@ func TestWritesReturnWhileTheCompactionQueueIsInsideTheirDocumentsFold(t *testin
 func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	persist := NewPgVersioned(database)
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	persist := testVersioned(t, database)
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	compacting := storeAgedRows(t, database, 4, 20*time.Minute)
@@ -601,8 +601,8 @@ func TestShutdownFinishesTheCompactionQueuesCompactionAndStopsItsWorker(t *testi
 func TestQuiesceWaitsForTheCompactionQueueAndReopensIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	persist := NewPgVersioned(database)
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	persist := testVersioned(t, database)
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	steps := quickCompactionQueue(service, 50*time.Millisecond)
 	compacting := storeAgedRows(t, database, 4, 20*time.Minute)
@@ -671,7 +671,7 @@ func TestShutdownsCompactionLeavesTheYoungRowsAsWritten(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	seedServiceText(t, service, artifactID, "First.\n")
 	editLiveTree(t, service, artifactID, appendBlocks(t, "Second.\n"))
@@ -850,7 +850,7 @@ func holdAfterStep(t *testing.T, service *Service, room string, want func(compac
 func storeAgedRows(t *testing.T, database *store.Store, rows int, age time.Duration) string {
 	t.Helper()
 	artifactID := createDocument(t, database, "aged")
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	writer := newProofHistory(t, 101)
 	for index := range rows {
 		appendUpdates(t, versioned, artifactID, writer.write(fmt.Sprintf("Row %d.\n", index)))

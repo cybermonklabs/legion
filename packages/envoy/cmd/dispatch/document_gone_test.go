@@ -86,8 +86,12 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	cache := identity.NewCache(clock.Real())
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, nil, cache)
 	broker := events.NewBroker()
+	listen := storetest.ListenerPool(t, database.Pool)
 	documents, _ := newDocumentService(boot, goneOrigin, docs.Deps{
 		Store: database, Events: broker, Identity: requestIdentity, BuildCommit: headBuildStamp,
+		Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
+			return store.Dedicated(ctx, database.Pool, listen, applicationName)
+		},
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	var waitRoutes func()
@@ -109,7 +113,7 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	}
 	step.UseDocuments(documents)
 	app, err := routes.BuildAppContext(appContextOptions(boot, routes.AppContextOptions{
-		Lifetime: ctx, Store: database, BuildCommit: headBuildStamp, ServerURL: goneOrigin,
+		Lifetime: ctx, Store: database, Listen: listen, BuildCommit: headBuildStamp, ServerURL: goneOrigin,
 		Docs: documents, Events: broker, Identity: requestIdentity, IdentityCache: cache,
 		People: people, SigningKey: signingKey, Sessions: sessions,
 	}))
@@ -118,7 +122,7 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	}
 	router, background := routes.New(app)
 	waitRoutes = background.Wait
-	handler := goneHandler{dispatchHandler(router, metrics.New(), database, nil, clock.Deadline{},
+	handler := goneHandler{dispatchHandler(router, metrics.New(), database, healthProbeOf(t, database), nil, clock.Deadline{},
 		natsHealth{}, nil, nil, headBuildStamp, nil, step, issuers{}, nil)}
 	if answer := handler.send(t, http.MethodGet, "/healthz", "", nil); answer.status != http.StatusOK {
 		t.Fatalf("the held candidate is not healthy: %s", answer)

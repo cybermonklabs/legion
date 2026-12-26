@@ -60,7 +60,7 @@ func TestASettlementStampsMoreBlocksThanYgosDefaultQueue(t *testing.T) {
 	if stamped, err := service.Blocks(ctx, artifactID); err != nil || len(stamped) != blocks+1 {
 		t.Fatalf("the settled document has %d blocks with ids (%v), want %d", len(stamped), err, blocks+1)
 	}
-	persist := NewPgVersioned(service.store)
+	persist := testVersioned(t, service.store)
 	head, err := persist.Head(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("read the settled document's head: %v", err)

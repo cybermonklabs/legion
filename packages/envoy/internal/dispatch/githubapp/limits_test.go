@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -207,10 +208,18 @@ func (f *limitGitHub) newClient(t *testing.T, options ...Option) *Client {
 // processes hold them, both calling one GitHub, and each built with options as well.
 func twoProcesses(t *testing.T, fake *limitGitHub, options ...Option) (database *store.Store, a, b *Client) {
 	t.Helper()
-	database = storetest.Open(t)
-	a = fake.newClient(t, append([]Option{WithLimits(ratelimit.New(database.Pool))}, options...)...)
-	b = fake.newClient(t, append([]Option{WithLimits(ratelimit.New(storetest.SecondProcess(t, database).Pool))}, options...)...)
+	database, _, a, b = twoProcessesWithLanes(t, fake, options...)
 	return database, a, b
+}
+
+func twoProcessesWithLanes(t *testing.T, fake *limitGitHub, options ...Option) (database *store.Store, lanes *ratelimit.GraphQLLanes, a, b *Client) {
+	t.Helper()
+	database = storetest.Open(t)
+	second := storetest.SecondProcess(t, database).Pool
+	lanes = lanestest.Lanes(t, database.Pool)
+	a = fake.newClient(t, append([]Option{WithLimits(ratelimit.New(database.Pool, lanes))}, options...)...)
+	b = fake.newClient(t, append([]Option{WithLimits(lanestest.Limits(t, second))}, options...)...)
+	return database, lanes, a, b
 }
 
 // stagedAhead is how far past the database's clock a row of this package stages the end of a
@@ -309,7 +318,7 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 				t.Errorf("the limit names scope %q, want %q", limited.Scope, want)
 			}
 
-			limits := ratelimit.New(database.Pool)
+			limits := ratelimit.New(database.Pool, nil)
 			recorded, found, err := limits.Get(ctx, want)
 			if err != nil || !found {
 				t.Fatalf("github_rate_limits holds no limit under %s: %v, %v", want, found, err)
@@ -410,7 +419,7 @@ func TestAGraphQLLimitHoldsTheInstallationScopeOfTheTokenThatMetIt(t *testing.T)
 			} else if limited.Scope != row.scope {
 				t.Errorf("A's limit names scope %q, want %q", limited.Scope, row.scope)
 			}
-			limits := ratelimit.New(database.Pool)
+			limits := ratelimit.New(database.Pool, nil)
 			for _, scope := range []string{GraphQLScope, "graphql:installation:7", "graphql:installation:8", InstallationScope(7)} {
 				_, found, err := limits.Get(ctx, scope)
 				if err != nil {
@@ -588,7 +597,8 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := startLimitGitHub(t)
-			limits := ratelimit.New(storetest.Open(t).Pool)
+			pool := storetest.Open(t).Pool
+			limits := lanestest.Limits(t, pool)
 			client := fake.newClient(t, WithLimits(limits))
 			token, err := client.Token(context.Background(), 7)
 			if err != nil {
@@ -1149,8 +1159,9 @@ func TestALimitGitHubAnsweredIsRecordedWhenTheCallersTimeEnds(t *testing.T) {
 	database := storetest.Open(t)
 	ctx, end := context.WithCancel(context.Background())
 	defer end()
-	a := fake.newClient(t, WithLimits(endingLimits{Limits: ratelimit.New(database.Pool), end: end}))
-	b := fake.newClient(t, WithLimits(ratelimit.New(storetest.SecondProcess(t, database).Pool)))
+	second := storetest.SecondProcess(t, database).Pool
+	a := fake.newClient(t, WithLimits(endingLimits{Limits: lanestest.Limits(t, database.Pool), end: end}))
+	b := fake.newClient(t, WithLimits(lanestest.Limits(t, second)))
 
 	fake.limit("/app/installations/9/access_tokens")
 	_, err := a.Token(ctx, 9)
@@ -1173,7 +1184,7 @@ func TestALimitGitHubAnsweredIsRecordedWhenTheCallersTimeEnds(t *testing.T) {
 func TestARedeliveryStrikeDoesNotHoldATokenMint(t *testing.T) {
 	fake := startLimitGitHub(t)
 	database := storetest.Open(t)
-	limits := ratelimit.New(database.Pool)
+	limits := ratelimit.New(database.Pool, nil)
 	ctx := context.Background()
 	for range 7 {
 		if _, err := limits.Strike(ctx, "redelivery", time.Minute, githubrate.CauseOwnBackoff); err != nil {
@@ -1195,7 +1206,7 @@ func TestAnUnreadableLimitLetsTheRequestGo(t *testing.T) {
 	fake := startLimitGitHub(t)
 	gone := storetest.SecondProcess(t, storetest.Open(t))
 	testwait.Returns(t, "every connection of the second process's pool to come back, so the pool closes", gone.Pool.Close)
-	client := fake.newClient(t, WithLimits(ratelimit.New(gone.Pool)))
+	client := fake.newClient(t, WithLimits(ratelimit.New(gone.Pool, nil)))
 	if _, err := client.Token(context.Background(), 7); err != nil {
 		t.Fatalf("token mint with the limits unreadable: %v", err)
 	}

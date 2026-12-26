@@ -30,11 +30,18 @@ func openFill(t *testing.T) (*store.Store, *store.Pool) {
 	t.Helper()
 	database := storetest.Open(t)
 	seed(t, database, `delete from graph_nodes where kind in ('`+kindLensKind+`', '`+kindConstraint+`')`)
-	fill, err := database.Pool.TextTrees()
+	opened, err := fillPurpose(t, database).Open()
 	if err != nil {
 		t.Fatalf("open the display tree fill's pool: %v", err)
 	}
-	return database, fill
+	return database, store.NewPool(opened, store.WithSameDecorators(database.Pool))
+}
+
+func fillPurpose(t *testing.T, database *store.Store) *store.PurposePool {
+	t.Helper()
+	purpose := store.NewPurposePool(database.Pool, PoolPurpose)
+	t.Cleanup(purpose.Close)
+	return purpose
 }
 
 func seed(t *testing.T, database *store.Store, statements ...string) {
@@ -49,7 +56,7 @@ func seed(t *testing.T, database *store.Store, statements ...string) {
 func storedTreeOf(t *testing.T, fill *store.Pool, mode pmdoc.DisplayMode, text string) ([]byte, bool) {
 	t.Helper()
 	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
-	stored, err := texttrees.New(fill).ReadKeys(context.Background(), []texttrees.Key{key})
+	stored, err := texttrees.New(fill, nil).ReadKeys(context.Background(), []texttrees.Key{key})
 	if err != nil {
 		t.Fatalf("read the stored tree of %.40q: %v", text, err)
 	}
@@ -134,7 +141,7 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	texts := seedOneOfEveryKind(t, database)
 	withFillBatch(t, 1)
 
-	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow(), unpaced())
+	done, err := fillVersion(ctx, fill, database.TextTreeVersions(), pmdoc.DisplayTreeVersionNow(), unpaced())
 	if err != nil {
 		t.Fatalf("fill the seeded texts: %v", err)
 	}
@@ -247,7 +254,7 @@ func TestTheFillStoresTheTreeOfEveryNodeModelText(t *testing.T) {
 		t.Fatalf("the pass of version %d has run already, so this one proves nothing", version)
 	}
 
-	done, err := fillVersion(ctx, fill, version, unpaced())
+	done, err := fillVersion(ctx, fill, database.TextTreeVersions(), version, unpaced())
 	if err != nil {
 		t.Fatalf("fill the seeded texts: %v", err)
 	}
@@ -318,7 +325,7 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the cursor: %v", err)
 	}
-	first, err := fillOneBatch(ctx, fill, texttrees.New(fill), version, at)
+	first, err := fillOneBatch(ctx, fill, texttrees.New(fill, database.TextTreeVersions()), version, at)
 	if err != nil {
 		t.Fatalf("take the first batch: %v", err)
 	}
@@ -337,7 +344,7 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 			kind, after, kindBroadcast, second)
 	}
 
-	done, err := fillVersion(ctx, fill, version, unpaced())
+	done, err := fillVersion(ctx, fill, database.TextTreeVersions(), version, unpaced())
 	if err != nil {
 		t.Fatalf("fill after the restart: %v", err)
 	}
@@ -361,7 +368,7 @@ func TestTheFillReadsOnlyTheRowsBeforeItsTimeBound(t *testing.T) {
 		t.Fatalf("write the bound: %v", err)
 	}
 
-	done, err := fillVersion(ctx, fill, version, unpaced())
+	done, err := fillVersion(ctx, fill, database.TextTreeVersions(), version, unpaced())
 	if err != nil || !done.finished {
 		t.Fatalf("fill under the bound: finished=%v, %v", done.finished, err)
 	}
@@ -468,7 +475,7 @@ func TestTheFillEndsDoneAndTakesNoFurtherBatch(t *testing.T) {
 	seedBroadcasts(t, database, 3)
 	version := pmdoc.DisplayTreeVersionNow()
 
-	done, err := fillVersion(ctx, fill, version, unpaced())
+	done, err := fillVersion(ctx, fill, database.TextTreeVersions(), version, unpaced())
 	if err != nil {
 		t.Fatalf("fill the seeded texts: %v", err)
 	}
@@ -484,7 +491,7 @@ func TestTheFillEndsDoneAndTakesNoFurtherBatch(t *testing.T) {
 		t.Error("the cursor row of the finished version does not say done")
 	}
 
-	again, err := fillVersion(ctx, fill, version, unpaced())
+	again, err := fillVersion(ctx, fill, database.TextTreeVersions(), version, unpaced())
 	if err != nil {
 		t.Fatalf("run the finished pass again: %v", err)
 	}
@@ -500,12 +507,12 @@ func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 	bodies := seedBroadcasts(t, database, 3)
 	was := pmdoc.DisplayTreeVersionNow()
 
-	if _, err := fillVersion(ctx, fill, was, unpaced()); err != nil {
+	if _, err := fillVersion(ctx, fill, database.TextTreeVersions(), was, unpaced()); err != nil {
 		t.Fatalf("fill at this version: %v", err)
 	}
 	restore := pmdoc.SetDisplayTreeVersionForTest(was + 1)
 	defer restore()
-	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow(), unpaced())
+	done, err := fillVersion(ctx, fill, database.TextTreeVersions(), pmdoc.DisplayTreeVersionNow(), unpaced())
 	if err != nil {
 		t.Fatalf("fill at the next version: %v", err)
 	}
@@ -537,13 +544,13 @@ func TestTheRetentionWaitsUntilThisBuildsFillHasFinished(t *testing.T) {
 	stopped := newRestRecorder(fake)
 	stopped.stop = func(rests int) bool { return rests == 0 }
 
-	pass(ctx, database.Pool, stopped.pace(discard), "current")
+	pass(ctx, database.Pool, database.TextTreeVersions(), fillPurpose(t, database), stopped.pace(discard), "current")
 	if counts := versionCounts(t, database); counts[now-2] != 5 || counts[now] != 2 {
 		t.Fatalf("a pass stopped after its first batch left %v, want the 5 rows of version %d kept and the 2 trees of that batch at %d",
 			counts, now-2, now)
 	}
 
-	pass(ctx, database.Pool, newRestRecorder(fake).pace(discard), "current")
+	pass(ctx, database.Pool, database.TextTreeVersions(), fillPurpose(t, database), newRestRecorder(fake).pace(discard), "current")
 	if counts := versionCounts(t, database); len(counts) != 2 || counts[now-1] != 5 || counts[now] != 6 {
 		t.Errorf("the pass that finished the fill left %v, want 5 rows at version %d and 6 at %d and none at %d",
 			counts, now-1, now, now-2)
@@ -574,7 +581,7 @@ func versionCounts(t *testing.T, database *store.Store) map[int]int {
 
 func seedTrees(t *testing.T, database *store.Store, version, count int) {
 	t.Helper()
-	if err := store.EnsureTextTreePartition(context.Background(), database.Pool, version); err != nil {
+	if err := store.EnsureTextTreePartition(context.Background(), database.Pool, database.TextTreeVersions(), version); err != nil {
 		t.Fatalf("make the partition of version %d: %v", version, err)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -676,7 +683,7 @@ func TestTheRetentionNeverDropsTheVersionThisBuildRunsAt(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
 	now := pmdoc.DisplayTreeVersionNow()
-	table := texttrees.New(fill)
+	table := texttrees.New(fill, database.TextTreeVersions())
 	for _, version := range []int{now, now + 1, now + 2} {
 		restore := pmdoc.SetDisplayTreeVersionForTest(version)
 		if err := table.Store(ctx, pmdoc.DisplayLatest, fmt.Sprintf("A text stored at version %d.", version)); err != nil {
@@ -720,7 +727,7 @@ func TestTheFillGetsThroughTheCorpusWellWithinADayAtTwoWorkers(t *testing.T) {
 	texts, bytes := seedCorpus(t, database)
 
 	started := time.Now()
-	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow(), newPacer(clock.Real(), discard))
+	done, err := fillVersion(ctx, fill, database.TextTreeVersions(), pmdoc.DisplayTreeVersionNow(), newPacer(clock.Real(), discard))
 	elapsed := time.Since(started)
 	if err != nil {
 		t.Fatalf("fill the seeded corpus: %v", err)

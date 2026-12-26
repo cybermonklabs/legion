@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestTheReviewerFallbackRequiresATaskWithoutATester(t *testing.T) {
@@ -107,10 +108,7 @@ func TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace(t *testing
 				seedExec(t, database, "the merge window's read of the check's repository", `
 					insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 					values ($1, 'main', $2, '{}', now())`, repo, headCommit)
-				callers, err := database.Pool.Leases()
-				if err != nil {
-					t.Fatal(err)
-				}
+				callers := storetest.LeaseCallers(t, database.Pool)
 				leases, err := callers.For("attester check publication")
 				if err != nil {
 					t.Fatal(err)

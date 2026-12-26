@@ -66,7 +66,14 @@ func withDocuments(t testing.TB, options AppContextOptions) AppContextOptions {
 		options.Events = events.NewBroker()
 	}
 	origins := text.ServerOrigins(options.ServerURL, options.ServedOrigins, options.FormerOrigins)
-	documents := docs.New(docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins})
+	deps := docs.Deps{Store: options.Store, Events: options.Events, Identity: options.Identity, Origins: origins}
+	if options.Store != nil {
+		deps.Dedicated = storetest.Dedicated(t, options.Store.Pool)
+		if options.Listen == nil {
+			options.Listen = storetest.ListenerPool(t, options.Store.Pool)
+		}
+	}
+	documents := docs.New(deps)
 	t.Cleanup(func() {
 		if err := docstest.Shutdown(t, context.Background(), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)

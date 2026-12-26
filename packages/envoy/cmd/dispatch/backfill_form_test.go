@@ -92,7 +92,7 @@ func leaveAnswerUnsettled(t *testing.T, database *store.Store, written string) s
 		t.Fatalf("create version 1: %v", err)
 	}
 
-	server := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	server := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour})
 	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 	backfillJoinedWrite(t, database, server, func(ctx context.Context, _ pgx.Tx) error {
 		_, err := server.SeedText(ctx, artifactID, markdown, model.Actor{Kind: "user", ID: "seed"})

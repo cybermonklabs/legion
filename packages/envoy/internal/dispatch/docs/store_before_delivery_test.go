@@ -65,7 +65,7 @@ func newStoreHoldRigWith(t *testing.T, shape func(*Deps), serve ...func(*websock
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# Held")
 	switches := &safedeletehooks.Switches{}
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.SafeDeleteHooks = switches
 	deps.StoreDeliveryLimit = time.Hour
 	shape(&deps)
@@ -950,7 +950,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		t.Parallel()
 		var failing failingRoomAppendStore
 		rig := newStoreHoldRigWith(t, func(deps *Deps) {
-			failing.VersionedStore = NewPgVersioned(deps.Store)
+			failing.VersionedStore = testVersioned(t, deps.Store)
 			deps.Persistence = &failing
 		})
 		writer := rig.writerSocket(t)
@@ -989,7 +989,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		t.Parallel()
 		var failing failingRoomAppendStore
 		rig := newStoreHoldRigWith(t, func(deps *Deps) {
-			failing.VersionedStore = NewPgVersioned(deps.Store)
+			failing.VersionedStore = testVersioned(t, deps.Store)
 			deps.Persistence = &failing
 		})
 		writer := rig.writerSocket(t)
@@ -1008,7 +1008,7 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		t.Parallel()
 		var failing failingRoomAppendStore
 		rig := newStoreHoldRigWith(t, func(deps *Deps) {
-			failing.VersionedStore = NewPgVersioned(deps.Store)
+			failing.VersionedStore = testVersioned(t, deps.Store)
 			deps.Persistence = &failing
 			deps.CloseFrameDeadline = clock.DeadlineAt(testwait.GiveUpAt(t))
 		})

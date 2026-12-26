@@ -98,7 +98,7 @@ func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Route to the reviewer"},
 	})
-	stop := runRetriesHeld(t, outboxOn(database, client, broker))
+	stop := runRetriesHeld(t, outboxOn(t, database, client, broker))
 	defer stop()
 
 	waitFor(t, "the outbox's first attempt at the event settled", func() bool {
@@ -158,7 +158,7 @@ func TestRunDeliversTheGrantedRoutesOfAnEventWhoseRoleForwardNATSDenies(t *testi
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	event := seedRoutedCommentReply(t, database, broker)
-	stop := runRetriesHeld(t, outboxOn(database, client, broker))
+	stop := runRetriesHeld(t, outboxOn(t, database, client, broker))
 	defer stop()
 
 	waitFor(t, "the outbox's first attempt at the event settled", func() bool {
@@ -192,7 +192,7 @@ func TestTheRetryAfterAGrantDeliversOnlyTheDeniedRoute(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	event := seedRoutedCommentReply(t, database, broker)
-	stop, retryNow := startRetryTest(t, outboxOn(database, client, broker))
+	stop, retryNow := startRetryTest(t, outboxOn(t, database, client, broker))
 	defer stop()
 
 	waitFor(t, "the first attempt backed off", func() bool {
@@ -276,7 +276,7 @@ func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
 	})
 	registry := metrics.New()
 	stop := runRetriesHeld(t, New(Deps{
-		Store: database, Publisher: client, Broker: broker, Listen: database.Pool.Listener,
+		Store: database, Publisher: client, Broker: broker, Listen: storetest.Listener(t, database.Pool),
 		PublishFailures: registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
 			"Destinations of an outbox publish attempt that did not reach NATS"),
 	}))
@@ -449,7 +449,7 @@ func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
 	})
 	registry := metrics.New()
 	stop := runRetriesHeld(t, New(Deps{
-		Store: database, Publisher: client, Broker: broker, Listen: database.Pool.Listener,
+		Store: database, Publisher: client, Broker: broker, Listen: storetest.Listener(t, database.Pool),
 		PublishFailures: registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
 			"Destinations of an outbox publish attempt that did not reach NATS"),
 	}))

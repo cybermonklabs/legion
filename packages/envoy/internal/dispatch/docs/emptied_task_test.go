@@ -19,7 +19,7 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	service := newSchemaRepairService(database)
+	service := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -59,7 +59,7 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("write the emptied task: %v", err)
 		}
-		if _, err := NewPgVersioned(database).AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
+		if _, err := testVersioned(t, database).AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(doc, nil)); err != nil {
 			t.Fatalf("store the emptied task: %v", err)
 		}
 		const want = "Intro.\n\n- - [x] C\n  - [ ] D\n- [ ] S\n"

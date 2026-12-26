@@ -630,7 +630,10 @@ func (l boundedLimits) hold(tb testing.TB, form string, read *boundedRead, bound
 
 const boundedSeedIssues = 3000
 
-var boundedIndexes = []string{"events_issue_state", "issues_pkey", "events_issue_parent", "events_issue_blocked_by"}
+var boundedIndexes = []string{"issues_history_state", "issue_links_history_state", "issues_pkey", "events_issue_parent", "events_issue_blocked_by"}
+
+var boundedTables = []string{"issues", "events", "issue_links", "issues_history", "issue_links_history",
+	"issue_external_links_history", "issue_components_history"}
 
 type boundedRig struct {
 	t                       *testing.T
@@ -684,7 +687,7 @@ func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store
 
 func (r *boundedRig) settleTables() {
 	r.t.Helper()
-	if err := testdb.ExecSetupMaintenance(r.t.Context(), r.database.Pool, `vacuum (analyze, disable_page_skipping) issues, events, issue_links`); err != nil {
+	if err := testdb.ExecSetupMaintenance(r.t.Context(), r.database.Pool, `vacuum (analyze, disable_page_skipping) `+strings.Join(boundedTables, ", ")); err != nil {
 		r.t.Fatalf("vacuum and analyze the tables the bulk writes: %v", err)
 	}
 }
@@ -788,8 +791,8 @@ func (r *boundedRig) indexSizes(names []string) map[string]boundedIndex {
 	rows, err := r.database.Pool.Query(r.t.Context(), `
 		select c.relname, t.relname, pg_relation_size(c.oid) / current_setting('block_size')::int
 		from pg_index x join pg_class c on c.oid = x.indexrelid join pg_class t on t.oid = x.indrelid
-		where c.relname = any($1) and t.relname in ('issues', 'events', 'issue_links')
-	`, names)
+		where c.relname = any($1) and t.relname = any($2)
+	`, names, boundedTables)
 	if err != nil {
 		r.t.Fatalf("read the sizes of the indexes the reads use: %v", err)
 	}
@@ -816,7 +819,7 @@ func (r *boundedRig) requireTwoLevels() {
 	now := r.indexSizes(names)
 	for _, name := range boundedIndexes {
 		if _, measured := r.indexes[name]; !measured {
-			t.Errorf("index %s is not on issues, events or issue_links, or is gone", name)
+			t.Errorf("index %s is not on a table the bulk writes (%s), or is gone", name, strings.Join(boundedTables, ", "))
 		}
 	}
 	for _, name := range names {

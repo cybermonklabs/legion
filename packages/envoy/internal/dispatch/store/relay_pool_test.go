@@ -9,14 +9,31 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// openRelayTestStore is a store opened as cmd/dispatch opens it - a shared pool with the delivery
-// relay's pool opened beside it, as the boot opens it before it builds the outbox. The shared pool
-// here holds four connections rather than sharedPoolSize's, as
-// TestListenerIsServedWhileTheSharedPoolIsFullyAcquired opens its store: what these tests read is
-// the relay's own pool, which is the same at any shared size. Holding every shared
-// connection per test while other packages share the server would exceed its test budget
-// (testlimits.SuiteHeadroom).
-func openRelayTestStore(t *testing.T) *Store {
+const relayApplicationName = "dispatch-relay-test"
+
+var testRelayPurpose = Purpose{Name: "test relay", Size: 4, MinSize: 1, ApplicationName: relayApplicationName, KeepOpen: true}
+
+type relayTestMark struct{}
+
+// OnRelayPool marks ctx for the route of openRelayTestStore, as outbox's OnRelayPool marks a
+// relay's context for the delivery relay's route.
+func OnRelayPool(ctx context.Context) context.Context {
+	return context.WithValue(ctx, relayTestMark{}, true)
+}
+
+func onRelayPool(ctx context.Context) bool {
+	marked, _ := ctx.Value(relayTestMark{}).(bool)
+	return marked
+}
+
+// openRelayTestStore is a store opened as cmd/dispatch opens it - a shared pool under a route
+// (Route) to a relay's pool, which it serves as the boot serves the delivery relay's before it
+// builds the outbox - and that relay's pool. The shared pool here holds four connections rather
+// than SharedPoolSize's, as TestListenerIsServedWhileTheSharedPoolIsFullyAcquired opens its store:
+// what these tests read is the relay's own pool, which is the same at any shared size. Holding
+// every shared connection per test while other packages share the server would exceed its test
+// budget (testlimits.SuiteHeadroom).
+func openRelayTestStore(t *testing.T) (*Store, *PurposePool) {
 	t.Helper()
 	config := openTestStore(t).Pool.Config().Copy()
 	config.MaxConns = 4
@@ -24,12 +41,15 @@ func openRelayTestStore(t *testing.T) *Store {
 	if err != nil {
 		t.Fatalf("open a four-connection shared pool: %v", err)
 	}
-	database := &Store{Pool: NewPool(shared)}
+	route := NewRoute(onRelayPool)
+	database := &Store{Pool: NewPool(shared, WithDecorator(route.Decorate))}
 	t.Cleanup(database.Pool.Close)
-	if err := database.Pool.OpenRelay(); err != nil {
+	relay := NewPurposePool(database.Pool, testRelayPurpose)
+	t.Cleanup(relay.Close)
+	if err := route.Serve(relay); err != nil {
 		t.Fatalf("open the delivery relay's pool: %v", err)
 	}
-	return database
+	return database, relay
 }
 
 // backendOf is the application_name of the connection the pool ran one statement of ctx on: how a
@@ -51,11 +71,10 @@ func backendOf(t *testing.T, database *Store, ctx context.Context) string {
 // are transactions and every statement of them must run where the relay's reads run.
 func TestAMarkedStatementRunsOnTheRelayPoolAndAnUnmarkedOneOnTheShared(t *testing.T) {
 	t.Parallel()
-	database := openRelayTestStore(t)
+	database, relay := openRelayTestStore(t)
 	ctx := context.Background()
-	relay := database.Pool.relay.Load()
-	if relay == nil {
-		t.Fatal("OpenRelay opened no pool")
+	if relay.Stat() == nil {
+		t.Fatal("Serve opened no pool")
 	}
 
 	sharedBefore, relayBefore := database.Pool.Stat().AcquireCount(), relay.Stat().AcquireCount()
@@ -104,7 +123,7 @@ func TestAMarkedStatementRunsOnTheRelayPoolAndAnUnmarkedOneOnTheShared(t *testin
 // create that waits a second for its delivery's outcome answers pending.
 func TestTheRelayAnswersWhileRequestsHoldEverySharedConnection(t *testing.T) {
 	t.Parallel()
-	database := openRelayTestStore(t)
+	database, _ := openRelayTestStore(t)
 	ctx := context.Background()
 
 	held := make([]*pgxpool.Conn, 0, database.Pool.Config().MaxConns)

@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -103,8 +104,8 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 			t.Errorf("the listener returned %d when the NATS exit deadline was armed", response.StatusCode)
 		}
 	}
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	deadline, err := serveUntilStopped(ctx, stop, server, startServing(stop, server, listener), service, database.Pool,
+	service := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker()})
+	deadline, err := serveUntilStopped(ctx, stop, server, startServing(stop, server, listener), testProcessPools(t, database, service),
 		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
@@ -328,12 +329,9 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	}
 
 	signalled := process.Terminate(t)
-	testwait.Quiet(t, "Dispatch's exit with the send still at the listener", process.Exited, time.Second,
-		"no state shows whether shutdown gives up on this held send; synctest cannot reach the child process, and releasing the listener, the only later action, ends the send")
-	releaseOnce()
-	t.Logf("the listener answered the send %v after SIGTERM", time.Since(signalled))
-	process.WaitExit(t, "the listener's answer")
+	process.WaitExit(t, "the send's request to answer")
 	t.Logf("exited %v after SIGTERM", time.Since(signalled))
+	releaseOnce()
 	if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Errorf("Dispatch exited %d after SIGTERM, want 0", code)
 	}
@@ -511,7 +509,8 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	documentService := docs.New(docs.Deps{Store: database, Events: broker})
+	documentService := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker})
+	t.Cleanup(documentService.ClosePools)
 	lifetime, stop := context.WithCancel(context.Background())
 	defer stop()
 	appCtx, err := appContextFor(t, resolveWith(t, nil), routes.AppContextOptions{
@@ -556,7 +555,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	})
 	go func() {
 		defer close(done)
-		shutdown(clock.Real(), server.Config, documentService, database.Pool, func() {
+		shutdown(clock.Real(), server.Config, testProcessPools(t, database, documentService), func() {
 			close(entered)
 			<-release
 			background.Wait()
@@ -610,7 +609,8 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	database := storetest.Open(t)
 	observer := storetest.SecondProcess(t, database)
 	broker := events.NewBroker()
-	documentService := docs.New(docs.Deps{Store: database, Events: broker})
+	documentService := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker})
+	t.Cleanup(documentService.ClosePools)
 	lifetime, stop := context.WithCancel(context.Background())
 	defer stop()
 	appCtx, err := appContextFor(t, resolveWith(t, nil), routes.AppContextOptions{
@@ -623,14 +623,11 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	server := httptest.NewServer(handler)
 	defer server.Close()
 
-	outboxPool, err := database.Pool.Outbox()
-	if err != nil {
-		t.Fatalf("open the outbox's pool: %v", err)
-	}
+	outboxPool := openOutboxPool(t, database)
 	publisher := &stallingPublisher{entered: make(chan struct{}), release: make(chan struct{})}
 	released := sync.OnceFunc(func() { close(publisher.release) })
 	defer released()
-	box := outbox.New(outbox.Deps{Store: &store.Store{Pool: outboxPool}, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener})
+	box := outbox.New(outbox.Deps{Store: &store.Store{Pool: outboxPool}, Publisher: publisher, Broker: broker, Listen: storetest.Listener(t, database.Pool)})
 	outboxStopped := make(chan struct{})
 	go func() {
 		defer close(outboxStopped)
@@ -670,7 +667,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(fake, server.Config, testProcessPools(t, database, documentService), background.Wait, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the exit deadline", exitDeadline)
 	select {
@@ -698,7 +695,8 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 //nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) {
 	database := storetest.Open(t)
-	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	documentService := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker()})
+	t.Cleanup(documentService.ClosePools)
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
 	var logged logtest.Buffer
@@ -710,7 +708,7 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(fake, server.Config, testProcessPools(t, database, documentService), func() {}, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the earlier exit deadline", exitDeadline)
 	select {
@@ -738,15 +736,35 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) 
 
 func intakeLeasesOf(t *testing.T, pool *store.Pool) delivery.IntakeLeases {
 	t.Helper()
-	callers, err := pool.Leases()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
-	}
+	callers := storetest.LeaseCallers(t, pool)
 	leases, err := delivery.ReserveIntakeLeases(callers)
 	if err != nil {
 		t.Fatalf("reserve the intakes' callers of the lease pool: %v", err)
 	}
 	return leases
+}
+
+func testProcessPools(t *testing.T, database *store.Store, documentService *docs.Service) processPools {
+	t.Helper()
+	return processPools{shared: database.Pool, documents: documentService, health: healthProbeOf(t, database)}
+}
+
+func healthProbeOf(t testing.TB, database *store.Store) *store.HealthProbe {
+	t.Helper()
+	health := newHealthProbe(database.Pool)
+	t.Cleanup(health.Close)
+	return health
+}
+
+func openOutboxPool(t testing.TB, database *store.Store) *store.Pool {
+	t.Helper()
+	purpose := store.NewPurposePool(database.Pool, outbox.PoolPurpose)
+	t.Cleanup(purpose.Close)
+	opened, err := purpose.Open()
+	if err != nil {
+		t.Fatalf("open the outbox's pool: %v", err)
+	}
+	return store.NewPool(opened, store.WithSameDecorators(database.Pool))
 }
 
 const githubAnswersAfterSignal = 3 * time.Second
@@ -844,12 +862,13 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	documentService := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker()})
+	t.Cleanup(documentService.ClosePools)
 	served := make(chan error, 1)
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
-		_, err := serveUntilStopped(ctx, cancel, server, startServing(cancel, server, listener), documentService,
-			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+		_, err := serveUntilStopped(ctx, cancel, server, startServing(cancel, server, listener),
+			testProcessPools(t, database, documentService), func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 		served <- err
 	}()
 	cancel()
@@ -1069,11 +1088,12 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	pool, relay := relayedPool(t)
+	pools, relay := relayedPool(t)
+	pool := pools.shared
 	if _, err := pool.Exec(ctx, "select 1"); err != nil {
 		t.Fatalf("open a shared connection through the relay: %v", err)
 	}
-	documentService := docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Events: events.NewBroker()})
+	pools.documents = docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Dedicated: storetest.Dedicated(t, pool), Events: events.NewBroker()})
 	relay.freeze()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1101,7 +1121,7 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server, documentService, pool, func() {}, func() {}, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
+		shutdown(fake, server, pools, func() {}, func() {}, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
 	}()
 	step := func(what string, at time.Time) {
 		t.Helper()
@@ -1154,7 +1174,7 @@ func awaitArmedUnlessReturned(t *testing.T, fake *clocktest.Fake, returned <-cha
 func waitForAConnectionInUse(t *testing.T, pool *store.Pool, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (store.ConnectionUse, bool) {
-		use := pool.Use()
+		use := store.ConnectionUseOf(pool)
 		return use, use.InUse > 0
 	})
 }
@@ -1169,13 +1189,16 @@ func requireSaysTheDatabaseStoppedAnswering(t *testing.T, logged, didNotSay stri
 	}
 }
 
-func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
+func relayedPool(t *testing.T) (processPools, *databaseRelay) {
 	t.Helper()
 	database := storetest.Open(t)
-	var pool *store.Pool
+	var pools processPools
 	t.Cleanup(func() {
-		if pool != nil {
-			pool.Close()
+		if pools.health != nil {
+			pools.health.Close()
+		}
+		if pools.shared != nil {
+			pools.shared.Close()
 		}
 	})
 	relay := startDatabaseRelay(t, database.Pool.Config().ConnString())
@@ -1191,22 +1214,40 @@ func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 	if err != nil {
 		t.Fatalf("open a pool through the relay: %v", err)
 	}
-	pool = store.NewPool(opened)
-	if _, err := pool.HealthyOnBy(context.Background(), clock.Real(), clock.DeadlineAt(testwait.GiveUpAt(t))); err != nil {
+	pools.shared = store.NewPool(opened)
+	pools.health = newHealthProbe(pools.shared)
+	if _, err := pools.health.SchemaVersionOnBy(context.Background(), clock.Real(), clock.DeadlineAt(testwait.GiveUpAt(t))); err != nil {
 		t.Fatalf("health probe through the relay: %v", err)
 	}
-	return pool, relay
+	return pools, relay
 }
 
-func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound(t *testing.T) {
+// A health probe over a connection the health pool already holds open, to a database that has
+// stopped answering, ends at the probe's own bound (store.HealthProbeTimeout). That is the warm case
+// its doc comment names as production's normal state, and the one nothing else bounds: pgxpool's
+// two-minute ConnectTimeout floor covers only a dial, and a /healthz request's context carries no
+// deadline. TestHealthzAnswersWhilePostgresStopsAnswering holds the cold case, the probe's first
+// dial. The row warms the health connection through the relay (relayedPool), freezes the relay, and
+// runs the probe on context.Background(), which sets no deadline, through store.HealthProbe.SchemaVersionOn
+// on a clocktest.Fake: /healthz calls SchemaVersionOnBy on clock.Real with the end dispatchHandler
+// takes, which main leaves at the zero value, the probe's bound, and the shutdown's probe calls
+// SchemaVersionOn on its bounds' clock, which shutdownProbes sets to clock.Real in every process, so
+// both callers in a deployment run under the bound the fake holds. The row requires the probe to arm
+// its bound and nothing else, to be still waiting on the frozen connection a nanosecond before that
+// bound, and to fail with context.DeadlineExceeded once the fake reaches it. A probe that bounds only
+// the dial (the two seconds moved into the pool's ConnectTimeout, say) arms nothing on the fake and
+// fails the row at testwait's deadline. Its verdict reads no clock. The probe waits on its schema
+// read over the open connection, as /healthz's probe every few seconds does when the database
+// stops answering.
+func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtItsOwnBound(t *testing.T) {
 	t.Parallel()
-	pool, relay := relayedPool(t)
+	pools, relay := relayedPool(t)
 	relay.freeze()
 	start := time.Date(2026, time.November, 28, 7, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
 	answered := make(chan error, 1)
 	go func() {
-		_, err := pool.HealthyOn(context.Background(), fake)
+		_, err := pools.health.SchemaVersionOn(context.Background(), fake)
 		answered <- err
 	}()
 	bound := store.HealthProbeTimeout
@@ -1214,23 +1255,24 @@ func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound(t
 	fake.AwaitArmedAt(t, "the health probe's bound on the fake", due)
 	fake.Advance(bound - time.Nanosecond)
 	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(due) {
-		t.Fatalf("a nanosecond before the store's bound the fake holds %v; want the probe's bound %s alone, not yet fired", armed, due.Format(time.RFC3339Nano))
+		t.Fatalf("a nanosecond before the probe's own bound the fake holds %v; want the probe's bound %s alone, not yet fired", armed, due.Format(time.RFC3339Nano))
 	}
 	select {
 	case err := <-answered:
-		t.Fatalf("the health probe over the open connection to the frozen database returned %v a nanosecond before the store's bound", err)
+		t.Fatalf("the health probe over the open connection to the frozen database returned %v a nanosecond before the probe's own bound", err)
 	default:
 	}
 	fake.Advance(time.Nanosecond)
-	if err := testwait.Receive(t, "the health probe's answer once the fake reaches the store's bound", answered); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the health probe over the open connection to the frozen database answered %v at the store's bound; want context.DeadlineExceeded: the caller set no deadline, so only the store's bound gives it", err)
+	if err := testwait.Receive(t, "the health probe's answer once the fake reaches the probe's own bound", answered); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the health probe over the open connection to the frozen database answered %v at the probe's own bound; want context.DeadlineExceeded: the caller set no deadline, so only the store's bound gives it", err)
 	}
 }
 
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *testing.T) {
 	ctx := context.Background()
-	pool, relay := relayedPool(t)
+	pools, relay := relayedPool(t)
+	pool := pools.shared
 	if _, err := pool.Exec(ctx, "select 1"); err != nil {
 		t.Fatalf("open a shared connection through the relay: %v", err)
 	}
@@ -1254,7 +1296,7 @@ func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		closePool(pool, bounds)
+		closePool(pools, bounds)
 	}()
 	awaitArmed := func(what string, at time.Time, failed int) {
 		t.Helper()
@@ -1278,6 +1320,222 @@ func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *
 	default:
 	}
 	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "closePool did not say it gave up")
+}
+
+// closePool keeps the health probe open while the shared pool's close waits for a connection still
+// in use, so a probe that fails then retires its connection and the probes after it answer; the
+// health probe's close, closePool's last, refuses later probes and joins every retirement, each
+// connection's BeforeClose run once and its cleanup done before closePool returns.
+//
+//nolint:paralleltest // it holds health probes to wall-clock bounds load could break: the held probe must fail at its 250 ms bound, and the probes after it must answer within one second.
+func TestClosingThePoolKeepsTheHealthProbeOpenUntilItsOwnCloseJoinsTheRetirements(t *testing.T) {
+	const bound = 250 * time.Millisecond
+	gate := storetest.NewStatementGate()
+	var hookMu sync.Mutex
+	beforeCloseCounts := map[*pgx.Conn]int{}
+	var observed []*pgx.Conn
+
+	base := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.BeforeClose = func(conn *pgx.Conn) {
+			if !isHealthConn(conn) {
+				return
+			}
+			hookMu.Lock()
+			beforeCloseCounts[conn]++
+			hookMu.Unlock()
+		}
+		config.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
+			if isHealthConn(conn) {
+				hookMu.Lock()
+				observed = append(observed, conn)
+				hookMu.Unlock()
+			}
+			return nil
+		}
+	})
+	database, link := storetest.LinkedStore(t, base, gate)
+	health := newHealthProbe(database.Pool)
+	t.Cleanup(health.Close)
+	ctx := context.Background()
+
+	// Warm health and hold a shared connection so the shared pool's close waits for it while
+	// health probes remain available: closePool closes the health probe last.
+	if err := health.PingWithin(ctx, time.Second); err != nil {
+		t.Fatalf("warm health pool: %v", err)
+	}
+	sharedConn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire shared connection: %v", err)
+	}
+	var sharedReleased sync.Once
+	releaseShared := func() { sharedReleased.Do(sharedConn.Release) }
+	t.Cleanup(releaseShared)
+
+	closed := make(chan struct{})
+	go func() {
+		closePool(processPools{shared: database.Pool, health: health},
+			silenceBounds{clock: clocktest.New(time.Now()), probeTimeout: store.HealthProbeTimeout, pause: drainPollInterval})
+		close(closed)
+	}()
+	if err := testwait.Until(t, "the shared pool's close to begin refusing statements", func() (error, bool) {
+		_, err := database.Pool.Exec(ctx, "select 2")
+		return err, err != nil
+	}); err == nil {
+		t.Fatal("a statement on the shared pool during closePool answered; want it refused")
+	}
+
+	// While the shared pool's close waits for sharedConn, trigger a timed-out health probe that
+	// retires its connection and verify concurrent probes recover before closePool finishes.
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "select 1" }, func(_ context.Context, conn *pgx.Conn) {
+		t.Cleanup(link.Hold(t, conn))
+	})
+	if err := health.PingWithin(ctx, bound); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("held probe during the shared pool's close wait = %v; want deadline exceeded", err)
+	}
+
+	var probesWG sync.WaitGroup
+	probeErrs := make(chan error, 4)
+	for range 4 {
+		probesWG.Add(1)
+		go func() {
+			defer probesWG.Done()
+			probeErrs <- health.PingWithin(ctx, time.Second)
+		}()
+	}
+	probesWG.Wait()
+	close(probeErrs)
+	for probeErr := range probeErrs {
+		if probeErr != nil {
+			t.Errorf("concurrent health probe while closePool waited on the shared pool: %v; want nil", probeErr)
+		}
+	}
+
+	// Now let closePool finish closing the shared pool, the health probe and any retirement.
+	releaseShared()
+	testwait.Receive(t, "closePool to finish closing health and retirements", closed)
+
+	if err := health.PingWithin(ctx, time.Second); !errors.Is(err, store.ErrPoolClosed) {
+		t.Fatalf("health probe after closePool = %v; want ErrPoolClosed", err)
+	}
+
+	hookMu.Lock()
+	defer hookMu.Unlock()
+	if len(observed) < 2 {
+		t.Fatalf("observed %d health connections; want at least 2 (warm + replacement)", len(observed))
+	}
+	for _, conn := range observed {
+		select {
+		case <-conn.PgConn().CleanupDone():
+		default:
+			t.Errorf("health connection %p did not finish CleanupDone before closePool returned", conn)
+		}
+		if got := beforeCloseCounts[conn]; got != 1 {
+			t.Errorf("BeforeClose ran %d times on health connection %p; want 1", got, conn)
+		}
+	}
+}
+
+// closePool gives up on a health retirement that outlasts its probes. The health probe's close,
+// closePool's last, joins each retirement of a failed health connection (store.HealthProbe.Close),
+// and a retirement's BeforeClose hook and cleanup run with no bound of their own. The probes the
+// closing health pool refuses fail, so after silentProbes of them closePool returns with the
+// retirement still held in BeforeClose, as it returns with any close still waiting once the
+// database has stopped answering. A closePool that closed the health probe only after its worker
+// returned would wait for the retirement, and the row would fail at testwait's deadline.
+func TestClosingThePoolGivesUpOnAHealthRetirementThatOutlastsItsProbes(t *testing.T) {
+	t.Parallel()
+	gate := storetest.NewStatementGate()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var held atomic.Bool
+	base := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.BeforeClose = func(conn *pgx.Conn) {
+			if isHealthConn(conn) && held.CompareAndSwap(false, true) {
+				close(entered)
+				<-release
+			}
+		}
+	})
+	database, link := storetest.LinkedStore(t, base, gate)
+	health := newHealthProbe(database.Pool)
+	t.Cleanup(health.Close)
+	// Registered after the probe, so it runs before the probe's Close, which joins the retirement.
+	t.Cleanup(sync.OnceFunc(func() { close(release) }))
+	ctx := context.Background()
+	if err := health.PingWithin(ctx, time.Second); err != nil {
+		t.Fatalf("warm the health connection: %v", err)
+	}
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "select 1" }, func(_ context.Context, conn *pgx.Conn) {
+		t.Cleanup(link.Hold(t, conn))
+	})
+	if err := health.PingWithin(ctx, 250*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the held probe answered %v; want context.DeadlineExceeded", err)
+	}
+	testwait.Receive(t, "the failed health connection's retirement to reach its BeforeClose", entered)
+
+	returned := make(chan struct{})
+	go func() {
+		closePool(processPools{shared: database.Pool, health: health},
+			silenceBounds{clock: clock.Real(), probeTimeout: store.HealthProbeTimeout, pause: time.Millisecond})
+		close(returned)
+	}()
+	testwait.Receive(t, "closePool to return while the health retirement is held in BeforeClose", returned)
+	if err := health.PingWithin(ctx, time.Second); !errors.Is(err, store.ErrPoolClosed) {
+		t.Fatalf("a health probe after closePool returned answered %v; want store.ErrPoolClosed", err)
+	}
+}
+
+func isHealthConn(conn *pgx.Conn) bool {
+	return conn.Config().RuntimeParams["application_name"] == healthPurpose.ApplicationName
+}
+
+// closePool closes every owner's pools at once: while a feature pool's close waits for a
+// connection still held, a GitHub GraphQL slot asked for is refused, and closePool returns only
+// once that connection is back.
+func TestClosingThePoolRefusesEveryOwnersWorkWhileOneCloseWaits(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	feature := store.NewPurposePool(database.Pool, store.Purpose{Name: "held feature", Size: 1})
+	t.Cleanup(feature.Close)
+	opened, err := feature.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := opened.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(held.Release)
+	t.Cleanup(release)
+	lanes := ratelimit.NewGraphQLLanes(database.Pool, store.Budget{})
+	t.Cleanup(lanes.Close)
+	pools := processPools{shared: database.Pool, features: []*store.PurposePool{feature}, githubLanes: lanes, health: healthProbeOf(t, database)}
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		closePool(pools, shutdownProbes(0))
+	}()
+	var last error
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the last GraphQL slot asked for answered %v", last)
+		}
+	})
+	testwait.Eventually(t, "a GraphQL slot refused with store.ErrPoolClosed while the feature pool's close waits", func() bool {
+		slot, err := lanes.TakeGraphQLSlot(ctx, 7, true)
+		if err == nil {
+			slot()
+		}
+		last = err
+		return errors.Is(err, store.ErrPoolClosed)
+	})
+	select {
+	case <-returned:
+		t.Fatal("closePool returned while the feature pool's connection was still held")
+	default:
+	}
+	release()
+	testwait.Receive(t, "closePool's return once the feature pool's connection is back", returned)
 }
 
 type databaseRelay struct {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -209,7 +210,7 @@ func relayUntilKilled(t *testing.T, encoded string) {
 		}
 	}
 	outbox := New(Deps{
-		Store: database, Publisher: &lanePublisher{lanes: newAgentLanes()}, Broker: broker, Listen: database.Pool.Listener,
+		Store: database, Publisher: &lanePublisher{lanes: newAgentLanes()}, Broker: broker, Listen: storetest.Listener(t, database.Pool),
 		Intents: relay,
 	})
 	switch marker.Point {

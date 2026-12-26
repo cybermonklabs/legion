@@ -11,16 +11,18 @@ import (
 
 func (startup *startupState) openOutboxPools() *store.Pool {
 	database := startup.database
-	if err := database.Pool.OpenRelay(); err != nil {
+	startup.relayPurpose = store.NewPurposePool(database.Pool, startup.budget.Of(outbox.RelayPurpose))
+	if err := startup.relayRoute.Serve(startup.relayPurpose); err != nil {
 		slog.Error("dispatch: open the delivery relay's pool", "error", err)
 		startup.exitBoot()
 	}
-	outboxPool, err := database.Pool.Outbox()
+	startup.outboxPurpose = store.NewPurposePool(database.Pool, startup.budget.Of(outbox.PoolPurpose))
+	outboxPool, err := startup.outboxPurpose.Open()
 	if err != nil {
 		slog.Error("dispatch: open the events outbox's pool", "error", err)
 		startup.exitBoot()
 	}
-	return outboxPool
+	return store.NewPool(outboxPool, store.WithSameDecorators(database.Pool))
 }
 
 func (startup *startupState) startOutbox(outboxPool *store.Pool) {
@@ -35,7 +37,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
 	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
-	deps.Broker, deps.Listen = broker, database.Pool.Listener
+	deps.Broker, deps.Listen = broker, startup.listenDial
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
 	if natsClient != nil {
 		deps.Publisher = natsClient

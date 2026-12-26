@@ -10,7 +10,7 @@ import { measured } from "./measure";
 import { recordedMigrationRegclassSql, scanMigrationTableCreators } from "./migration-tables";
 import { controlPort, restoreProcesses } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
-import { sqlLiteral } from "./seed";
+import { eventHistoryTables, sqlLiteral } from "./seed";
 
 const tables = [
   "agent_tokens",
@@ -226,6 +226,7 @@ const tablesIfPresent = [
   "merge_bot_tree_claims",
   "merge_bot_tree_checks",
   "merge_bot_stagings",
+  ...eventHistoryTables,
   "merge_bot_runner_event_failures",
   "merge_bot_runner_events_parked",
   "merge_bot_runner_events",
@@ -287,6 +288,8 @@ const keptBuildAssets =
 const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/leased_fill.go)";
 const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
+const keptHistoryFill =
+  "a history's fill's progress row, which its migration inserts: without it the server's fills pass that fill over, and a process that has not read the fill done keeps the entity's reads at a cut on its payload derivation (internal/dispatch/store/history_fill.go, history_gate.go). The reset empties each history with the events, and each event written after it fires its trigger, so a kept row, done or owed, leaves no event without its history row";
 const keptCoverageCounts =
   "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
 const keptQuestionRevisions =
@@ -333,6 +336,7 @@ const kept: Readonly<Record<string, string>> = {
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
   issue_resolved_fill: keptFillRecord,
+  ...Object.fromEntries(eventHistoryTables.map((history) => [`${history}_fill`, keptHistoryFill])),
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   document_search_backfill:

@@ -83,7 +83,7 @@ func newReadPair(t *testing.T) readPair {
 	writer, _ := newTestServiceInstance(t, database)
 	holdRoomsResident(t, writer)
 	second := storetest.SecondProcess(t, database)
-	loads := &loadCountingStore{VersionedStore: NewPgVersioned(second)}
+	loads := &loadCountingStore{VersionedStore: testVersioned(t, second)}
 	reader := newReadCacheService(t, second, loads)
 	holdRoomsResident(t, reader)
 	seedServiceText(t, writer, artifactID, "The quick brown fox.\n\nSecond.\n")

@@ -221,10 +221,7 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	fake := clocktest.New(fillClockStart)
 
 	other := storetest.SecondProcess(t, database)
-	otherCallers, err := other.Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the other process's lease pool: %v", err)
-	}
+	otherCallers := storetest.LeaseCallers(t, other.Pool)
 	otherLeases, err := otherCallers.For("search items fill test hold")
 	if err != nil {
 		t.Fatalf("reserve a caller of the other process's lease pool: %v", err)
@@ -410,10 +407,7 @@ func holdBM25CountsFillLease(t *testing.T, database *store.Store, caller string)
 	t.Helper()
 	ctx := context.Background()
 	other := storetest.SecondProcess(t, database)
-	callers, err := other.Pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
+	callers := storetest.LeaseCallers(t, other.Pool)
 	holder, err := callers.For(caller)
 	if err != nil {
 		t.Fatal(err)

@@ -22,27 +22,29 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 	const bound = 250 * time.Millisecond
 	for _, probe := range []struct {
 		name string
-		call func(context.Context, *store.Pool) error
+		call func(context.Context, *store.HealthProbe) error
 	}{
-		{"PingHealthWithin", func(ctx context.Context, pool *store.Pool) error {
-			return pool.PingHealthWithin(ctx, bound)
+		{"PingWithin", func(ctx context.Context, health *store.HealthProbe) error {
+			return health.PingWithin(ctx, bound)
 		}},
-		{"HealthyWithin", func(ctx context.Context, pool *store.Pool) error {
-			_, err := pool.HealthyWithin(ctx, bound)
+		{"SchemaVersionWithin", func(ctx context.Context, health *store.HealthProbe) error {
+			_, err := health.SchemaVersionWithin(ctx, bound)
 			return err
 		}},
-		{"HealthyOn", func(ctx context.Context, pool *store.Pool) error {
+		{"SchemaVersionOn", func(ctx context.Context, health *store.HealthProbe) error {
 			ctx, cancel := context.WithTimeout(ctx, bound)
 			defer cancel()
-			_, err := pool.HealthyOn(ctx, clock.Real())
+			_, err := health.SchemaVersionOn(ctx, clock.Real())
 			return err
 		}},
 	} {
 		t.Run(probe.name, func(t *testing.T) {
 			gate := storetest.NewStatementGate()
 			database, link := storetest.LinkedStore(t, store.OpenLatestMigratedTestStore(t), gate)
+			health := newHealthProbe(database.Pool)
+			t.Cleanup(health.Close)
 			ctx := context.Background()
-			want, err := database.Pool.HealthyWithin(ctx, time.Second)
+			want, err := health.SchemaVersionWithin(ctx, time.Second)
 			if err != nil {
 				t.Fatalf("warm the health connection: %v", err)
 			}
@@ -52,7 +54,7 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 				t.Cleanup(link.Hold(t, conn))
 			})
 			started := time.Now()
-			err = probe.call(ctx, database.Pool)
+			err = probe.call(ctx, health)
 			elapsed := time.Since(started)
 			if !errors.Is(err, context.DeadlineExceeded) || elapsed < bound || elapsed >= time.Second {
 				t.Fatalf("held health probe answered %v after %s; want deadline exceeded at %s and before 1s", err, elapsed, bound)
@@ -61,16 +63,16 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 				t.Fatal("the failed probe did not reach the warm health connection")
 			}
 
-			if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
-				t.Errorf("next PingHealthWithin while the timed-out connection is held: %v; want success", err)
+			if err := health.PingWithin(ctx, time.Second); err != nil {
+				t.Errorf("next PingWithin while the timed-out connection is held: %v; want success", err)
 			}
-			if got, err := database.Pool.HealthyWithin(ctx, time.Second); err != nil || got != want {
-				t.Errorf("HealthyWithin while the timed-out connection is held = %d, %v; want %d, nil", got, err, want)
+			if got, err := health.SchemaVersionWithin(ctx, time.Second); err != nil || got != want {
+				t.Errorf("SchemaVersionWithin while the timed-out connection is held = %d, %v; want %d, nil", got, err, want)
 			}
 			readCtx, cancel := context.WithTimeout(ctx, time.Second)
 			defer cancel()
-			if got, err := database.Pool.HealthyOn(readCtx, clock.Real()); err != nil || got != want {
-				t.Errorf("HealthyOn while the timed-out connection is held = %d, %v; want %d, nil", got, err, want)
+			if got, err := health.SchemaVersionOn(readCtx, clock.Real()); err != nil || got != want {
+				t.Errorf("SchemaVersionOn while the timed-out connection is held = %d, %v; want %d, nil", got, err, want)
 			}
 		})
 	}
@@ -90,7 +92,9 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 			}
 		})
 		database, link := storetest.LinkedStore(t, base, gate)
-		if err := database.Pool.PingHealthWithin(context.Background(), time.Second); err != nil {
+		health := newHealthProbe(database.Pool)
+		t.Cleanup(health.Close)
+		if err := health.PingWithin(context.Background(), time.Second); err != nil {
 			t.Fatalf("warm the health connection: %v", err)
 		}
 		failed := make(chan *pgx.Conn, 1)
@@ -102,16 +106,16 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 			failed <- conn
 		})
 		answered := make(chan error, 1)
-		go func() { answered <- database.Pool.PingHealthWithin(context.Background(), bound) }()
+		go func() { answered <- health.PingWithin(context.Background(), bound) }()
 		held := testwait.Receive(t, "the failed statement's health connection", failed)
 		testwait.Receive(t, "the failed statement to pause before returning its health connection", gate.ended)
 		closed := make(chan struct{})
 		go func() {
-			database.Pool.Close()
+			health.Close()
 			close(closed)
 		}()
 		if err := testwait.Until(t, "Close to refuse new health probes", func() (error, bool) {
-			err := database.Pool.PingHealthWithin(context.Background(), bound)
+			err := health.PingWithin(context.Background(), bound)
 			return err, errors.Is(err, store.ErrPoolClosed)
 		}); !errors.Is(err, store.ErrPoolClosed) {
 			t.Fatalf("health probe during Close: %v; want ErrPoolClosed", err)

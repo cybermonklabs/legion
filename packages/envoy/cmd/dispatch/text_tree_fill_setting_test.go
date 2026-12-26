@@ -37,7 +37,7 @@ func storedBodies(t *testing.T, database *store.Store, bodies []string) []bool {
 	for index, body := range bodies {
 		keys[index] = texttrees.Key{Sum: pmdoc.TextSum(body), Mode: pmdoc.DisplayBody}
 	}
-	stored, err := texttrees.New(database.Pool).ReadKeys(context.Background(), keys)
+	stored, err := texttrees.For(database).ReadKeys(context.Background(), keys)
 	if err != nil {
 		t.Fatalf("read the stored trees: %v", err)
 	}

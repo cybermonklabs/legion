@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -112,7 +113,7 @@ func TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved(t
 	var documents *docs.Service
 	wrapper := &afterCloseSettlementDocs{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		documents = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: time.Hour})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 		wrapper.API = documents
 		return wrapper
@@ -155,7 +156,7 @@ func TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered(t
 	var documents *docs.Service
 	wrapper := &afterCloseSettlementDocs{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		documents = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: time.Hour})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 		wrapper.API = documents
 		return wrapper
@@ -206,7 +207,7 @@ func TestClosingAnIssueLeavesTheSettledAnswerInADecisionsCopy(t *testing.T) {
 	t.Parallel()
 	var documents *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		documents = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: time.Hour})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 		return documents
 	})
@@ -325,7 +326,7 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 	var releaseOnce sync.Once
 	releaseSettlement := func() { releaseOnce.Do(func() { close(release) }) }
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documents = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: 20 * time.Millisecond})
 		documents.AfterSettleLockForTest(func(room string) {
 			if target := hold.Load(); target != nil && *target == room && hold.CompareAndSwap(target, nil) {
 				close(held)
@@ -420,7 +421,7 @@ func TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle(t *testing.T) {
 	var cancelOn atomic.Pointer[string]
 	var cancelClose atomic.Pointer[context.CancelFunc]
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: time.Hour})
 		documents.AfterSettleLockForTest(func(room string) {
 			if target := cancelOn.Load(); target != nil && *target == room && cancelOn.CompareAndSwap(target, nil) {
 				(*cancelClose.Load())()

@@ -179,50 +179,61 @@ func CheckTextTreesPartitioned(ctx context.Context, q Queryer, commit string) er
 		kind, recorded, textTreesPartitioningVersionList, textTreesMigrationsDirectory, source, TextTreesRecoveryCommand)
 }
 
-type ensuredVersions struct {
+// TextTreeVersions is the set of display-tree versions one database is known to have a partition
+// of text_trees for. The Store holds one (Store.TextTreeVersions), and each path that makes or
+// checks a partition is given it: the stores of display trees (InsertTextTrees) and the display
+// tree fill (EnsureTextTreePartition), whose pool beside the shared pool reads and writes the same
+// set, so a store makes one catalog read per database before its first store at a version, and
+// none after.
+type TextTreeVersions struct {
 	mu       sync.Mutex
 	versions map[int]struct{}
 }
 
-func (e *ensuredVersions) holds(version int) bool {
+// NewTextTreeVersions is a set that holds no version.
+func NewTextTreeVersions() *TextTreeVersions {
+	return &TextTreeVersions{versions: map[int]struct{}{}}
+}
+
+func (e *TextTreeVersions) holds(version int) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	_, held := e.versions[version]
 	return held
 }
 
-func (e *ensuredVersions) add(version int) {
+func (e *TextTreeVersions) add(version int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.versions[version] = struct{}{}
 }
 
-func (e *ensuredVersions) forget(version int) {
+func (e *TextTreeVersions) forget(version int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.versions, version)
 }
 
-func InsertTextTrees(ctx context.Context, pool *Pool, version int, insert func(context.Context) error) error {
-	if err := ensureTextTreePartitionOnce(ctx, pool, version); err != nil {
+func InsertTextTrees(ctx context.Context, pool *Pool, versions *TextTreeVersions, version int, insert func(context.Context) error) error {
+	if err := ensureTextTreePartitionOnce(ctx, pool, versions, version); err != nil {
 		return err
 	}
 	err := insert(ctx)
 	if !isNoTextTreePartition(err) {
 		return err
 	}
-	pool.textTreeVersions().forget(version)
-	if err := ensureTextTreePartition(ctx, pool, version); err != nil {
+	versions.forget(version)
+	if err := ensureTextTreePartition(ctx, pool, versions, version); err != nil {
 		return err
 	}
 	return insert(ctx)
 }
 
-func ensureTextTreePartitionOnce(ctx context.Context, pool *Pool, version int) error {
-	if pool.textTreeVersions().holds(version) {
+func ensureTextTreePartitionOnce(ctx context.Context, pool *Pool, versions *TextTreeVersions, version int) error {
+	if versions.holds(version) {
 		return nil
 	}
-	return ensureTextTreePartition(ctx, pool, version)
+	return ensureTextTreePartition(ctx, pool, versions, version)
 }
 
 var errTextTreeNameHeld = errors.New("a standalone table holds the partition's name")
@@ -250,15 +261,15 @@ func coveringTextTreePartition(partitions []TextTreePartition, version int) (Tex
 	return TextTreePartition{}, false
 }
 
-func EnsureTextTreePartition(ctx context.Context, pool *Pool, version int) error {
-	return ensureTextTreePartitionRepairing(ctx, pool, version, attachPendingTextTreePartitionAgain)
+func EnsureTextTreePartition(ctx context.Context, pool *Pool, versions *TextTreeVersions, version int) error {
+	return ensureTextTreePartitionRepairing(ctx, pool, versions, version, attachPendingTextTreePartitionAgain)
 }
 
 const textTreeRepairsPerEnsure = 3
 
-func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, version int, repair func(context.Context, *Pool, TextTreePartition) error) error {
+func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, versions *TextTreeVersions, version int, repair func(context.Context, *Pool, TextTreePartition) error) error {
 	for repairs := 0; ; repairs++ {
-		err := ensureTextTreePartition(ctx, pool, version)
+		err := ensureTextTreePartition(ctx, pool, versions, version)
 		var pending textTreePendingError
 		if !errors.As(err, &pending) || repairs == textTreeRepairsPerEnsure {
 			return err
@@ -269,13 +280,13 @@ func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, version i
 	}
 }
 
-func ensureTextTreePartition(ctx context.Context, pool *Pool, version int) error {
+func ensureTextTreePartition(ctx context.Context, pool *Pool, versions *TextTreeVersions, version int) error {
 	name := textTreePartitionName(version)
 	for range 3 {
 		err := ensureTextTreePartitionTry(ctx, pool, version, name)
 		switch {
 		case err == nil:
-			pool.textTreeVersions().add(version)
+			versions.add(version)
 			return nil
 		case errors.As(err, new(textTreePendingError)):
 			return fmt.Errorf("make the partition of display tree version %d: %w: envoy-dispatch migrate, a step-off boot or the display tree fill finishes its detach", version, err)
@@ -510,9 +521,10 @@ func detachTextTreePartitionOn(ctx context.Context, conn *pgxpool.Conn, name, ho
 // the bounds are session SETs: it runs the two SETs, the statement and the two RESETs as separate
 // statements, never one multi-statement string, which is an implicit transaction block. RESET gives
 // back the connection's own bounds: on the display tree pool its startup parameters
-// (TextTreeStatementTimeout; no lock_timeout), and on the shared pool, where the boot repairs, the
-// session's default, the role's (RoleStatementTimeout) on a session opened after the role-default
-// migration; a connection whose RESET fails is closed rather than given back with a SET on it.
+// (texttreefill.StatementTimeout; no lock_timeout), and on the shared pool, where the boot repairs,
+// the session's default, the role's (RoleStatementTimeout) on a session opened after the
+// role-default migration; a connection whose RESET fails is closed rather than given back with a
+// SET on it.
 func withDetachTimeouts(ctx context.Context, conn *pgxpool.Conn, statement string) error {
 	for _, set := range []string{
 		fmt.Sprintf(`set statement_timeout = %d`, textTreeDetachStatementTimeout.Milliseconds()),

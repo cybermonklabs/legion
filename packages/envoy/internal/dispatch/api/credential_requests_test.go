@@ -51,12 +51,13 @@ func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) 
 	t.Helper()
 	database := storetest.Open(t)
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: 20 * time.Millisecond,
+		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Origins: testOrigins, Settle: 20 * time.Millisecond,
 	})
 	testcleanup.Add(t, func() { _ = documentService.Shutdown(t.Context()) })
 	seedPeople(t, database, "alice", "bob")
 	depsInput := DepsInput{
 		Store:       database,
+		Listen:      storetest.ListenerPool(t, database.Pool),
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",

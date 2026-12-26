@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -75,7 +76,7 @@ func TestAskReadsAttachCanonicalOpenedEventID(t *testing.T) {
 	if opened == 0 || answeredEvent == 0 {
 		t.Fatalf("missing fallback events: opened=%d answered=%d", opened, answeredEvent)
 	}
-	if _, err := database.Pool.Exec(context.Background(), `delete from events where id = $1`, opened); err != nil {
+	if _, err := storetest.DeleteEvents(context.Background(), database.Pool, `delete from events where id = $1 returning id`, opened); err != nil {
 		t.Fatalf("delete legacy opened event: %v", err)
 	}
 
@@ -519,7 +520,7 @@ func TestIssueDetailAttachesTheBlockArtifactToEveryBlockAsk(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: 20 * time.Millisecond})
+		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: 20 * time.Millisecond})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})

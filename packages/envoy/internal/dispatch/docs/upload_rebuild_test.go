@@ -190,7 +190,7 @@ func TestARebuiltRoomRefusesTheHistoryItReplaced(t *testing.T) {
 		`insert into doc_retired_clients (artifact_id, client) values ($1, 7)`, artifactID); err != nil {
 		t.Fatalf("store the document's retired client: %v", err)
 	}
-	state := crdt.EncodeStateAsUpdateV1(loadDocument(t, NewPgVersioned(service.store), artifactID).Doc, nil)
+	state := crdt.EncodeStateAsUpdateV1(loadDocument(t, testVersioned(t, service.store), artifactID).Doc, nil)
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("open the rebuilt room: %v", err)
 	}
@@ -235,7 +235,7 @@ func silentMember(t *testing.T, service *Service) func() {
 
 func listenerConnection(t *testing.T, service *Service, id string) func() {
 	t.Helper()
-	conn, err := service.store.Pool.Dedicated(context.Background(), ListenerApplicationPrefix+id)
+	conn, err := service.dedicated(context.Background(), ListenerApplicationPrefix+id)
 	if err != nil {
 		t.Fatalf("connect as process %s's listener: %v", id, err)
 	}

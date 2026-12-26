@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +33,46 @@ const (
 )
 
 var fillWorkers = min(2, max(1, runtime.GOMAXPROCS(0)-1))
+
+// PoolSize bounds the pool the background display tree fill reads and writes through
+// (PoolPurpose). A pass reads its next batch of texts only once the batch before it has been
+// stored, and stores a batch with at most two readings in flight (fillWorkers, which is fewer on a
+// pod with fewer than three cores), so two connections are every connection it can use.
+const PoolSize = 2
+
+// PoolPurpose is where the background display tree fill takes its connections: the reads that take
+// a batch's rows and texts by key, the count of the rows left that a pass makes as it begins, the
+// inserts of the trees and the retention's detaches and drops of partitions. The fill is
+// housekeeping that runs for hours - its first pass of a version ends only once every stored text
+// has a tree - so on the shared pool it would hold a connection every request reads through for
+// that whole time, and on the compaction pool (docs.CompactionPurpose) it would queue a document's
+// fold behind a batch of markdown readings. Run opens it beside the shared pool and closes it when
+// it returns. Unlike the rooms and compaction pools it is inside the nested-acquire guard, because
+// the fill reaches it through a store.Pool and stores its trees through texttrees.Table, which
+// takes one: the fill drains each batch's cursor before it stores anything, so it never asks for a
+// second connection while it holds one. That store.Pool serves under the shared pool's decorators
+// (store.WithSameDecorators). For the same reason a test process's connection budget keeps it at
+// one connection at least (store.Purpose.MinSize). Its partitions are made and checked against the
+// database's one set of the display-tree versions known to have a partition of text_trees, which
+// Run is given (store.TextTreeVersions).
+var PoolPurpose = store.Purpose{Name: "display tree fill", Size: PoolSize, MinSize: 1, Settings: map[string]string{
+	"statement_timeout": strconv.FormatInt(store.StatementTimeout(StatementTimeout).Milliseconds(), 10),
+}}
+
+// StatementTimeout is the statement_timeout of every connection of the fill's pool (PoolPurpose),
+// sent in each connection's startup message as a bare number of milliseconds, which Postgres holds
+// each of the fill's statements to and ends with 57014 past it. The reads that take a batch's rows
+// and texts by key and the inserts of the trees are each sized to take seconds (fillBatch and
+// fillChunk), so one still running after a minute is one the database is too loaded to answer, and
+// the pass that sent it is better ended - its next tick starts again at its cursor - than left
+// holding a backend for as long as the load lasts. The count of the rows left that a pass makes as
+// it begins grows with the tables instead (rowsLeft): one past the minute is logged as a warning
+// and the pass goes on without it. The retention sets its own bounds: on a detach, 14 s on each
+// lock wait and 55 s on the statement, set on its connection and reset to this one after it
+// (store's withDetachTimeouts), and 10 min on a DROP, local to its transaction
+// (store.DropTextTreePartitionsBelow). The requests' reads and stores of trees run on the shared
+// pool, which this does not bound.
+const StatementTimeout = time.Minute
 
 const fillChunk = 50
 
@@ -211,22 +252,43 @@ func recordUnknownBuilds(ctx context.Context, pool *store.Pool) error {
 	return nil
 }
 
-func Run(ctx context.Context, pool *store.Pool, leases duty.Leases, commit string) {
+// Run fills the display trees of the stored texts that have none at this build's display parser
+// version, and then retains the versions retainBoundQuery keeps, once an aligned hour across every
+// process that serves the database and across restarts (duty.Exclusive, fillLease), at the pace
+// newPacer gives it on the wall clock, logging to the default logger. It runs until ctx ends, on
+// purpose, the pool of its own its caller declares beside pool (PoolPurpose at the size the
+// process's budget gives it), which it closes as it returns, making and checking partitions
+// against versions, the database's set of ensured versions. The caller keeps purpose to read its
+// figures (store.PurposePool.Stat).
+//
+// Its ticks are duty.RunLeased's, a ticker's of fillPeriod, the first at the moment it starts: a
+// deploy that ships a parser change begins storing the new version's trees as soon as a process
+// of it boots, because the pass keys on pmdoc.DisplayTreeVersionNow and finds no finished row for
+// it. A pass that runs longer than the period - the first one over a filled database does, since
+// it ends only when every text is stored - holds the lease for its whole length, and the ticks it
+// overran are dropped. leases is required, as it is of every leased loop.
+//
+// A process that must not fill - DISPATCH_TEXT_TREE_FILL=off, which cmd/dispatch reads at boot -
+// does not call Run. A pass it would have run is left where its cursor stands, and the next
+// process that runs Run takes the batch past that cursor.
+func Run(ctx context.Context, pool *store.Pool, versions *store.TextTreeVersions, purpose *store.PurposePool, leases duty.Leases, commit string) {
 	ctx = poolguard.WithTransactionTracking(ctx)
+	defer purpose.Close()
 	pace := newPacer(clock.Real(), slog.Default())
 	duty.RunLeased(ctx, leases, fillLease, fillPeriod, duty.TickAtStart, func(ctx context.Context) {
-		pass(ctx, pool, pace, commit)
+		pass(ctx, pool, versions, purpose, pace, commit)
 	})
 }
 
-func pass(ctx context.Context, pool *store.Pool, pace pacer, commit string) {
-	fill, err := pool.TextTrees()
+func pass(ctx context.Context, shared *store.Pool, versions *store.TextTreeVersions, purpose *store.PurposePool, pace pacer, commit string) {
+	opened, err := purpose.Open()
 	if err != nil {
 		pace.logger.Error("dispatch: display tree fill could not open its pool", "error", err)
 		return
 	}
+	fill := store.NewPool(opened, store.WithSameDecorators(shared))
 	version := pmdoc.DisplayTreeVersionNow()
-	if err := store.EnsureTextTreePartition(ctx, fill, version); err != nil {
+	if err := store.EnsureTextTreePartition(ctx, fill, versions, version); err != nil {
 		switch {
 		case ctx.Err() != nil:
 		case errors.Is(err, store.ErrTextTreePartitionRepairBusy):
@@ -237,7 +299,7 @@ func pass(ctx context.Context, pool *store.Pool, pace pacer, commit string) {
 		return
 	}
 	started := pace.now()
-	done, err := fillVersion(ctx, fill, version, pace)
+	done, err := fillVersion(ctx, fill, versions, version, pace)
 	if err != nil {
 		if ctx.Err() == nil {
 			pace.logger.Error("dispatch: display tree fill", "error", err, "version", version,
@@ -273,7 +335,7 @@ type filled struct {
 	finished bool
 }
 
-func fillVersion(ctx context.Context, fill *store.Pool, version int, pace pacer) (filled, error) {
+func fillVersion(ctx context.Context, fill *store.Pool, versions *store.TextTreeVersions, version int, pace pacer) (filled, error) {
 	began := pace.now()
 	at, err := openCursor(ctx, fill, version)
 	if err != nil {
@@ -292,7 +354,7 @@ func fillVersion(ctx context.Context, fill *store.Pool, version int, pace pacer)
 	}
 	pace.logger.Info(fillBeganMessage, append([]any{"version", version, "through", at.through, "kind", at.kind},
 		progress.leftAttrs(0, 0)...)...)
-	table := texttrees.New(fill)
+	table := texttrees.New(fill, versions)
 	var done filled
 	started := began
 	for {

@@ -1132,11 +1132,11 @@ The [connection budgets for one server and for two servers](/legion/dispatch/ref
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
-Each Dispatch server process has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
+Each Dispatch server process has a ceiling of `connectionsPerProcess` connections (`cmd/dispatch`), which include its `LeasePoolSize` lease connections and the HNSW freeze's direct work connections (`hnswfreeze`'s `Connections`); the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
 The HNSW freeze uses one lease reservation and those direct work connections.
 Those direct connections remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them.
-A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`: `floor((max_connections - superuser_reserved_connections) / ConnectionsPerProcess)`.
+A PostgreSQL instance permits as many Dispatch processes at this ceiling as `connectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`: `floor((max_connections - superuser_reserved_connections) / connectionsPerProcess)`.
 
 What a reader sees while two servers are serving:
 
@@ -1413,7 +1413,9 @@ files and configuration that its servers will use:
    `envoy-dispatch migrate wait` with the same image and configuration. It reads the
    prerequisites every two seconds without running them, exits 0 once they are complete, and
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
-   to change it). It does not wait for server registration.
+   to change it). It does not wait for server registration. Neither it nor `/readyz` waits for
+   the typed histories' fills, which each server runs in the background, with the step on as with
+   it off ([Reads at a past time](/legion/dispatch/server/reads-at-a-past-time/)).
 
 With the step off or unset, a server runs migrations and release passes before it listens.
 Concurrent migration runners take turns so a migration applies once.

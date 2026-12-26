@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,78 +11,87 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// PoolSizes holds every pool ConnectionsPerProcess counts beyond the ones every process opens at
-// the same size: the health probe's pool and retirement allowance, the registry's pool of one
-// connection, the HNSW freeze's direct connection and the listener connections
-// (ListenerConnections). A pool added to the sum and not here would open at production's size in a
-// test process whatever its budget.
-func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
-	t.Parallel()
-	if got := productionPoolSizes.total() + healthPoolSize + healthRetirementAllowance + registryPoolSize + ListenerConnections + HNSWFreezeConnections; got != ConnectionsPerProcess {
-		t.Fatalf("production's PoolSizes and the unscaled pools hold %d connections, ConnectionsPerProcess %d", got, ConnectionsPerProcess)
+var (
+	testBudgetedPools = []Purpose{
+		SharedPurpose, testRoomsPurpose, testRoomAppendsPurpose, testLeasePurpose, testOutboxPurpose,
+		testRelayPurpose, testCompactionPurpose, testTextTreesPurpose, testHorizonPurpose,
 	}
+	testBudgetFixed = 1 + 1 + 1 + 5 + 1
+)
+
+func testBudgetSizes(b Budget) []int32 {
+	sizes := make([]int32, len(testBudgetedPools))
+	for i, pool := range testBudgetedPools {
+		sizes[i] = b.Of(pool).Size
+	}
+	return sizes
 }
 
 // A budget scales every pool between its minimum and its production size and uses the whole
-// budget, the test hooks' listener counted; a budget that holds production's sizes gets exactly
+// budget, the fixed connections counted; a budget that holds production's sizes gets exactly
 // them; and one below the minimums is refused. One connection above MinBudget holds every pool at
-// the minimum its own argument names (minimumPoolSizes), the four connections the lease pool needs
-// for three intake take-overs at once among them, and gives the one connection left over to the
-// shared pool, which gives up the most of production's size. The sizes are written out, so a
-// minimum lowered below its argument fails here.
-func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
+// the minimum its own Purpose names, the four connections the lease pool needs for three intake
+// take-overs at once among them, and gives the one connection left over to the shared pool, which
+// gives up the most of production's size. The sizes are written out, so a minimum lowered below
+// its argument fails here. The zero Budget is no budget: every pool at its Size.
+func TestNewBudgetUsesTheBudgetAndKeepsEveryMinimum(t *testing.T) {
 	t.Parallel()
-	production := ConnectionsPerTestProcess
-	for budget := MinBudget(); budget <= production+10; budget++ {
-		sizes, err := ScaledPoolSizes(budget)
+	least := MinBudget(testBudgetFixed, testBudgetedPools...)
+	production := testBudgetFixed
+	for _, pool := range testBudgetedPools {
+		production += int(pool.Size)
+	}
+	for budget := least; budget <= production+10; budget++ {
+		scaled, err := NewBudget(budget, testBudgetFixed, testBudgetedPools...)
 		if err != nil {
 			t.Fatalf("budget %d: %v", budget, err)
 		}
-		scaled, floor, ceiling := sizes.fields(), minimumPoolSizes.fields(), productionPoolSizes.fields()
-		for i := range scaled {
-			if *scaled[i] < *floor[i] || *scaled[i] > *ceiling[i] {
-				t.Fatalf("budget %d: %+v holds a pool outside its minimum %+v and its production size %+v", budget, sizes, minimumPoolSizes, productionPoolSizes)
+		opened := testBudgetFixed
+		for i, size := range testBudgetSizes(scaled) {
+			pool := testBudgetedPools[i]
+			if size < pool.MinSize || size > pool.Size {
+				t.Fatalf("budget %d: the %s pool holds %d, outside its minimum %d and its production size %d", budget, pool.Name, size, pool.MinSize, pool.Size)
 			}
+			opened += int(size)
 		}
-		switch opened := sizes.total() + unscaledConnections; {
-		case budget >= production && sizes != productionPoolSizes:
-			t.Fatalf("budget %d holds production's sizes and got %+v", budget, sizes)
+		switch {
+		case budget >= production && opened != production:
+			t.Fatalf("budget %d holds production's sizes and opens %d (%v)", budget, opened, testBudgetSizes(scaled))
 		case budget < production && opened != budget:
-			t.Fatalf("budget %d: %+v opens %d", budget, sizes, opened)
+			t.Fatalf("budget %d: %v opens %d", budget, testBudgetSizes(scaled), opened)
 		}
 	}
 
-	minPlusOne := PoolSizes{
-		Shared: 3, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
-		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
+	scaled, err := NewBudget(least+1, testBudgetFixed, testBudgetedPools...)
+	if want := []int32{3, 1, 1, 4, 1, 1, 1, 1, 1}; err != nil || !slices.Equal(testBudgetSizes(scaled), want) {
+		t.Errorf("budget %d, one above MinBudget: %v, %v; want every pool at its minimum, the lease pool at 4, and the shared pool at 3 (%v)", least+1, testBudgetSizes(scaled), err, want)
 	}
-	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != minPlusOne {
-		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the lease pool at 4, and the shared pool at 3", MinBudget()+1, sizes, err)
+	if _, err := NewBudget(least-1, testBudgetFixed, testBudgetedPools...); err == nil || !strings.Contains(err.Error(), "store.MinBudget") {
+		t.Errorf("budget %d, one below MinBudget: err = %v, want the refusal naming store.MinBudget", least-1, err)
 	}
-	if _, err := ScaledPoolSizes(MinBudget() - 1); err == nil || !strings.Contains(err.Error(), "store.MinBudget") {
-		t.Errorf("budget %d, one below MinBudget: err = %v, want the refusal naming store.MinBudget", MinBudget()-1, err)
+	for _, pool := range testBudgetedPools {
+		if got := (Budget{}).Of(pool).Size; got != pool.Size {
+			t.Errorf("the zero Budget opens the %s pool at %d, want its Size %d", pool.Name, got, pool.Size)
+		}
 	}
 }
 
-// WithPoolBudget opens each pool PoolSizes names at the size its budget gives, keeps the URL's
-// nondefault idle time and health-check period when WithMaxConnIdleTime is omitted, and still
-// holds the lease pool's callers to LeasePoolSize, the wiring a deployment runs, whatever
-// connections the budget left them.
-func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
+// WithBudget opens the shared pool at the size its budget gives it, and a purpose pool declared at
+// the size the same budget gives it (Budget.Of) opens there; the URL's nondefault idle time and
+// health-check period stay when WithMaxConnIdleTime is omitted, and the lease pool's callers are
+// still held to duty.LeasePoolSize, the wiring a deployment runs, whatever connections the budget
+// left them.
+func TestOpenWithBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	t.Parallel()
-	budget := MinBudget()
-	want, err := ScaledPoolSizes(budget)
+	budget := MinBudget(testBudgetFixed, testBudgetedPools...)
+	scaled, err := NewBudget(budget, testBudgetFixed, testBudgetedPools...)
 	if err != nil {
 		t.Fatal(err)
-	}
-	for _, bad := range []int{0, -1, MinBudget() - 1} {
-		if _, err := Open(context.Background(), "postgres://user@127.0.0.1:1/never-opened", WithPoolBudget(bad)); err == nil || !strings.Contains(err.Error(), "store.MinBudget") {
-			t.Errorf("Open with WithPoolBudget(%d): %v, want the refusal naming store.MinBudget", bad, err)
-		}
 	}
 	testURL := testDatabaseURL(t)
 	parsed, err := url.Parse(testURL)
@@ -97,74 +107,33 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 		t.Fatal("pgx does not parse the test database URL")
 	}
 	databaseURL := testdb.DatabaseURL(*parsed, connConfig.Database, "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
-	database, err := Open(context.Background(), databaseURL, WithPoolBudget(budget))
+	database, err := Open(context.Background(), databaseURL, WithBudget(scaled))
 	if err != nil {
 		t.Fatalf("open with budget %d: %v", budget, err)
 	}
 	t.Cleanup(database.Pool.Close)
 	pool := database.Pool
-	if pool.Sizes() != want {
-		t.Errorf("Sizes = %+v, want %+v", pool.Sizes(), want)
+	if got, want := pool.Config().MaxConns, scaled.Of(SharedPurpose).Size; got != want {
+		t.Errorf("the shared pool holds at most %d connections, want %d", got, want)
 	}
-
-	rooms, err := pool.Rooms()
-	if err != nil {
-		t.Fatal(err)
+	open := func(spec Purpose) *pgxpool.Pool {
+		t.Helper()
+		declared := NewPurposePool(pool, scaled.Of(spec))
+		t.Cleanup(declared.Close)
+		opened, err := declared.Open()
+		if err != nil {
+			t.Fatalf("open the %s pool: %v", spec.Name, err)
+		}
+		return opened
 	}
-	appends, err := pool.RoomAppends()
-	if err != nil {
-		t.Fatal(err)
-	}
-	callers, err := pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
-	outbox, err := pool.Outbox()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := pool.OpenRelay(); err != nil {
-		t.Fatal(err)
-	}
-	relay := pool.relay.Load()
-	compaction, err := pool.Compaction()
-	if err != nil {
-		t.Fatal(err)
-	}
-	textTrees, err := pool.TextTrees()
-	if err != nil {
-		t.Fatal(err)
-	}
-	horizon, err := pool.Horizon()
-	if err != nil {
-		t.Fatal(err)
-	}
-	bulk, err := pool.githubGraphQLPool(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	targeted, err := pool.githubGraphQLPool(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bulk == targeted {
-		t.Fatal("bulk and targeted GraphQL reads share one connection pool")
-	}
-	for name, sized := range map[string]struct{ got, want int32 }{
-		"shared":                  {pool.Config().MaxConns, want.Shared},
-		"rooms":                   {rooms.Config().MaxConns, want.Rooms},
-		"room appends":            {appends.Config().MaxConns, want.RoomAppends},
-		"leases":                  {callers.pool.pool.Config().MaxConns, want.Leases},
-		"outbox":                  {outbox.Config().MaxConns, want.Outbox},
-		"relay":                   {relay.Config().MaxConns, want.Relay},
-		"compaction":              {compaction.Config().MaxConns, want.Compaction},
-		"text trees":              {textTrees.Config().MaxConns, want.TextTrees},
-		"horizon":                 {horizon.Config().MaxConns, want.Horizon},
-		"GitHub bulk GraphQL":     {bulk.Config().MaxConns, want.GitHubGraphQLBulk},
-		"GitHub targeted GraphQL": {targeted.Config().MaxConns, want.GitHubGraphQLTargeted},
-	} {
-		if sized.got != sized.want {
-			t.Errorf("the %s pool holds at most %d connections, want %d", name, sized.got, sized.want)
+	var rooms *pgxpool.Pool
+	for _, spec := range testBudgetedPools[1:] {
+		opened := open(spec)
+		if got, want := opened.Config().MaxConns, scaled.Of(spec).Size; got != want {
+			t.Errorf("the %s pool holds at most %d connections, want %d", spec.Name, got, want)
+		}
+		if spec.Name == testRoomsPurpose.Name {
+			rooms = opened
 		}
 	}
 
@@ -178,16 +147,22 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 		}
 	}
 
-	reserveLeaseCallers(t, callers, LeasePoolSize)
+	leases := NewPurposePool(pool, scaled.Of(testLeasePurpose))
+	callers, err := NewLeaseCallers(leases, duty.LeasePoolSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(callers.Close)
+	reserveLeaseCallers(t, callers, duty.LeasePoolSize)
 	if err := callers.Complete(); err != nil {
-		t.Errorf("%d callers of a lease pool scaled to %d: %v, want the wiring check to pass", LeasePoolSize, want.Leases, err)
+		t.Errorf("%d callers of a lease pool scaled to %d: %v, want the wiring check to pass", duty.LeasePoolSize, scaled.Of(testLeasePurpose).Size, err)
 	}
 }
 
 // WithMaxConnIdleTime refuses non-positive durations, keeps the URL's nondefault idle time and
 // health-check period when omitted, propagates MaxConnIdleTime and HealthCheckPeriod=max(idle/5,1s)
-// to the shared pool and every copied separate pool independently of or alongside WithPoolBudget,
-// and observably retires idle connections and opens fresh ones for subsequent queries.
+// to the shared pool and every purpose pool copied from it independently of or alongside
+// WithBudget, and observably retires idle connections and opens fresh ones for subsequent queries.
 func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testing.T) {
 	t.Parallel()
 	for _, invalid := range []time.Duration{0, -time.Second} {
@@ -211,6 +186,16 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	}
 	databaseURL := testdb.DatabaseURL(*parsed, connConfig.Database, "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
 	ctx := testwait.Context(t)
+	purpose := func(shared *Pool, spec Purpose) *pgxpool.Pool {
+		t.Helper()
+		declared := NewPurposePool(shared, spec)
+		t.Cleanup(declared.Close)
+		opened, err := declared.Open()
+		if err != nil {
+			t.Fatalf("open the %s pool: %v", spec.Name, err)
+		}
+		return opened
+	}
 
 	// Omitted option keeps the URL's nondefault idle time and health-check period on the shared
 	// pool and copied separate pools.
@@ -219,10 +204,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		t.Fatalf("open with default options: %v", err)
 	}
 	t.Cleanup(plain.Pool.Close)
-	plainRooms, err := plain.Pool.Rooms()
-	if err != nil {
-		t.Fatal(err)
-	}
+	plainRooms := purpose(plain.Pool, testRoomsPurpose)
 	for name, cfg := range map[string]*pgxpool.Config{
 		"shared": plain.Pool.Config(),
 		"rooms":  plainRooms.Config(),
@@ -233,8 +215,8 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		}
 	}
 
-	// Configured idle time alone preserves production pool sizes and sets HealthCheckPeriod=idle/5
-	// across the shared pool and every copied separate pool.
+	// Configured idle time alone keeps the shared pool at SharedPoolSize and sets
+	// HealthCheckPeriod=idle/5 across the shared pool and every copied purpose pool.
 	const idle15s = 15 * time.Second
 	wantPeriod15s := 3 * time.Second
 	withIdle, err := Open(ctx, databaseURL, WithMaxConnIdleTime(idle15s))
@@ -242,87 +224,41 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		t.Fatalf("open with idle %v: %v", idle15s, err)
 	}
 	t.Cleanup(withIdle.Pool.Close)
-	if withIdle.Pool.Sizes() != productionPoolSizes || withIdle.Pool.Config().MaxConns != sharedPoolSize {
-		t.Errorf("WithMaxConnIdleTime alone changed pool sizes: Sizes=%+v MaxConns=%d, want %+v and %d",
-			withIdle.Pool.Sizes(), withIdle.Pool.Config().MaxConns, productionPoolSizes, sharedPoolSize)
+	if got := withIdle.Pool.Config().MaxConns; got != SharedPoolSize {
+		t.Errorf("WithMaxConnIdleTime alone opened the shared pool at %d connections, want %d", got, SharedPoolSize)
 	}
-	rooms15, err := withIdle.Pool.Rooms()
-	if err != nil {
-		t.Fatal(err)
+	configs := map[string]*pgxpool.Config{"shared": withIdle.Pool.Config()}
+	for _, spec := range append(testBudgetedPools[1:], testHealthPurpose) {
+		configs[spec.Name] = purpose(withIdle.Pool, spec).Config()
 	}
-	appends15, err := withIdle.Pool.RoomAppends()
-	if err != nil {
-		t.Fatal(err)
-	}
-	leases15, err := withIdle.Pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
-	outbox15, err := withIdle.Pool.Outbox()
-	if err != nil {
-		t.Fatal(err)
-	}
-	compaction15, err := withIdle.Pool.Compaction()
-	if err != nil {
-		t.Fatal(err)
-	}
-	textTrees15, err := withIdle.Pool.TextTrees()
-	if err != nil {
-		t.Fatal(err)
-	}
-	horizon15, err := withIdle.Pool.Horizon()
-	if err != nil {
-		t.Fatal(err)
-	}
-	health15, err := withIdle.Pool.healthPool()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, cfg := range map[string]*pgxpool.Config{
-		"shared":       withIdle.Pool.Config(),
-		"rooms":        rooms15.Config(),
-		"room appends": appends15.Config(),
-		"leases":       leases15.pool.pool.Config(),
-		"outbox":       outbox15.Config(),
-		"compaction":   compaction15.Config(),
-		"text trees":   textTrees15.Config(),
-		"horizon":      horizon15.Config(),
-		"health":       health15.Config(),
-	} {
+	for name, cfg := range configs {
 		if cfg.MaxConnIdleTime != idle15s || cfg.HealthCheckPeriod != wantPeriod15s {
 			t.Errorf("%s pool: MaxConnIdleTime=%v HealthCheckPeriod=%v, want %v and %v",
 				name, cfg.MaxConnIdleTime, cfg.HealthCheckPeriod, idle15s, wantPeriod15s)
 		}
 	}
 
-	// Coexistence with WithPoolBudget and observable idle retirement plus subsequent reuse across
-	// the shared pool and copied separate pools, with HealthCheckPeriod floored at 1s.
-	budget := MinBudget()
+	// Coexistence with WithBudget and observable idle retirement plus subsequent reuse across
+	// the shared pool and copied purpose pools, with HealthCheckPeriod floored at 1s.
+	budget := MinBudget(testBudgetFixed, testBudgetedPools...)
 	const shortIdle = 100 * time.Millisecond
-	wantScaled, err := ScaledPoolSizes(budget)
+	scaled, err := NewBudget(budget, testBudgetFixed, testBudgetedPools...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// This store must retire to zero even when the input DSN asks to retain idle connections.
 	retirementURL := testdb.DatabaseURL(*parsed, connConfig.Database,
 		"pool_max_conn_idle_time=7m", "pool_health_check_period=13s", "pool_min_conns=0", "pool_min_idle_conns=0")
-	both, err := Open(ctx, retirementURL, WithPoolBudget(budget), WithMaxConnIdleTime(shortIdle))
+	both, err := Open(ctx, retirementURL, WithBudget(scaled), WithMaxConnIdleTime(shortIdle))
 	if err != nil {
 		t.Fatalf("open with budget %d and idle %v: %v", budget, shortIdle, err)
 	}
 	t.Cleanup(both.Pool.Close)
-	if both.Pool.Sizes() != wantScaled || both.Pool.Config().MaxConns != wantScaled.Shared {
-		t.Fatalf("budget+idle Sizes=%+v MaxConns=%d, want %+v and %d",
-			both.Pool.Sizes(), both.Pool.Config().MaxConns, wantScaled, wantScaled.Shared)
+	if got, want := both.Pool.Config().MaxConns, scaled.Of(SharedPurpose).Size; got != want {
+		t.Fatalf("budget+idle shared pool holds at most %d connections, want %d", got, want)
 	}
-	rooms, err := both.Pool.Rooms()
-	if err != nil {
-		t.Fatal(err)
-	}
-	outbox, err := both.Pool.Outbox()
-	if err != nil {
-		t.Fatal(err)
-	}
+	rooms := purpose(both.Pool, scaled.Of(testRoomsPurpose))
+	outbox := purpose(both.Pool, scaled.Of(testOutboxPurpose))
 	for name, cfg := range map[string]*pgxpool.Config{
 		"shared": both.Pool.Config(),
 		"rooms":  rooms.Config(),
@@ -333,9 +269,9 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 				name, cfg.MaxConnIdleTime, cfg.HealthCheckPeriod, shortIdle)
 		}
 	}
-	if rooms.Config().MaxConns != wantScaled.Rooms || outbox.Config().MaxConns != wantScaled.Outbox {
-		t.Fatalf("budget+idle separate MaxConns: rooms=%d outbox=%d, want %d and %d",
-			rooms.Config().MaxConns, outbox.Config().MaxConns, wantScaled.Rooms, wantScaled.Outbox)
+	if rooms.Config().MaxConns != scaled.Of(testRoomsPurpose).Size || outbox.Config().MaxConns != scaled.Of(testOutboxPurpose).Size {
+		t.Fatalf("budget+idle purpose pool MaxConns: rooms=%d outbox=%d, want %d and %d",
+			rooms.Config().MaxConns, outbox.Config().MaxConns, scaled.Of(testRoomsPurpose).Size, scaled.Of(testOutboxPurpose).Size)
 	}
 
 	for name, query := range map[string]func() error{

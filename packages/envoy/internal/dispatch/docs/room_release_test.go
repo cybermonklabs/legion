@@ -192,11 +192,12 @@ func newRoomReleaseService(t *testing.T) (*Service, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
 	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Identity: identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
-		Origins:  testOrigins,
-		Settle:   20 * time.Millisecond,
+		Store:     database,
+		Dedicated: storetest.Dedicated(t, database.Pool),
+		Events:    events.NewBroker(),
+		Identity:  identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
+		Origins:   testOrigins,
+		Settle:    20 * time.Millisecond,
 	})
 	service.srv.RoomIdleTimeout = time.Second
 	testcleanup.Add(t, func() {

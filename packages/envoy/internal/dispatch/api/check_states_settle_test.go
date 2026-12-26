@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -180,6 +181,7 @@ func startCheckStatesHub(t *testing.T, database *store.Store) *checkStatesHub {
 	t.Helper()
 	h := &checkStatesHub{connected: make(chan struct{}, 8), disconnected: make(chan struct{}, 8), gate: make(chan struct{})}
 	dials := 0
+	listen := storetest.Listener(t, database.Pool)
 	hub := &pglisten.Hub{Owner: "check states test", Dial: func(ctx context.Context) (*pgx.Conn, error) {
 		dials++
 		if dials > 1 {
@@ -189,7 +191,7 @@ func startCheckStatesHub(t *testing.T, database *store.Store) *checkStatesHub {
 				return nil, ctx.Err()
 			}
 		}
-		conn, err := database.Pool.Listener(ctx)
+		conn, err := listen(ctx)
 		if err == nil {
 			h.pid.Store(conn.PgConn().PID())
 		}

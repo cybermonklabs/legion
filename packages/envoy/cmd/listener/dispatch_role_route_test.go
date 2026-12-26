@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/id"
@@ -192,14 +193,14 @@ func roleRouteDispatchMux(
 	people := peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil)
 	broker := events.NewBroker()
 	caller := identity.HeaderIdentity{People: people}
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: caller, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: dispatchstoretest.Dedicated(t, database.Pool), Events: broker, Identity: caller, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
 	input := dispatchapi.DepsInput{
-		Store: database, Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example",
+		Store: database, Listen: dispatchstoretest.ListenerPool(t, database.Pool), Identity: caller, AgentTokens: tokens, ServerURL: "https://dispatch.example",
 		EnvoyURL: envoyURL, Docs: documents, Events: broker, AgentPublisher: publisher,
 	}
 	configure(&input)

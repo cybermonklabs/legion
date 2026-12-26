@@ -24,12 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-//nolint:paralleltest // its subtests hold health probes to wall-clock bounds load could break: a held PingHealthWithin must fail between its 250 ms bound and one second, and the probe after it must answer within one second.
+//nolint:paralleltest // its subtests hold health probes to wall-clock bounds load could break: a held PingWithin must fail between its 250 ms bound and one second, and the probe after it must answer within one second.
 func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 	const bound = 250 * time.Millisecond
 
-	t.Run("failure while healthRetirementAllowance retirements are in progress", func(t *testing.T) {
-		// Each of the first healthRetirementAllowance failures is retired and held in BeforeClose,
+	t.Run("failure while HealthRetirementAllowance retirements are in progress", func(t *testing.T) {
+		// Each of the first HealthRetirementAllowance failures is retired and held in BeforeClose,
 		// so that many retirements are in flight together; the failure after them finds the
 		// allowance spent and is released through the pool.
 		const retired = store.HealthRetirementAllowance
@@ -80,7 +80,10 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		tracer := multitracer.New(gate)
 		tracer.PoolReleaseTracers = append(tracer.PoolReleaseTracers, destroyed)
 		database, link := storetest.LinkedStore(t, base, tracer)
-		// Registered after the stores, so it runs before their Close, which joins the retirements.
+		health := newHealthProbe(database.Pool)
+		t.Cleanup(health.Close)
+		// Registered after the stores and the health probe, so it runs before their Close, which joins
+		// the retirements.
 		t.Cleanup(func() {
 			for _, unblockOne := range unblock {
 				unblockOne()
@@ -89,7 +92,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		ctx := context.Background()
 
 		// Warm health connection 1.
-		if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
+		if err := health.PingWithin(ctx, time.Second); err != nil {
 			t.Fatalf("warm health connection 1: %v", err)
 		}
 		if got := recorder.sessionDials(); got != 1 {
@@ -106,7 +109,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 				failed[i] = conn
 				t.Cleanup(link.Hold(t, conn))
 			})
-			if err := database.Pool.PingHealthWithin(ctx, bound); !errors.Is(err, context.DeadlineExceeded) {
+			if err := health.PingWithin(ctx, bound); !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("held probe on health connection %d = %v; want context.DeadlineExceeded", i+1, err)
 			}
 			testwait.Receive(t, fmt.Sprintf("BeforeClose of failed health connection %d", i+1), entered[i])
@@ -115,13 +118,13 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			}
 		}
 
-		// Each of the first healthRetirementAllowance failures is retired: Hijack gives back the
+		// Each of the first HealthRetirementAllowance failures is retired: Hijack gives back the
 		// pool's one permit, so while every retirement so far is still held in BeforeClose, the
 		// next probe succeeds on a fresh connection dialed strictly after the failed one's socket
 		// closed.
 		for i := range retired {
 			failProbe(i)
-			if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
+			if err := health.PingWithin(ctx, time.Second); err != nil {
 				t.Fatalf("probe while %d retirements are held in BeforeClose: %v; want success", i+1, err)
 			}
 			if got := recorder.sessionDials(); got != i+2 {
@@ -132,7 +135,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			}
 		}
 
-		// One more failure, with healthRetirementAllowance retirements still held, is released
+		// One more failure, with HealthRetirementAllowance retirements still held, is released
 		// through the pool rather than retired: its raw socket closes before Release, and
 		// pgxpool's destructor holds the single pool permit while it runs BeforeClose. Only that
 		// failed connection reached the pool's Release, so the others are the retirements in
@@ -145,7 +148,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		// A probe now, while the retirements and the fallback destructor are all in progress,
 		// fails at its own bound without opening another health connection.
 		started := time.Now()
-		err := database.Pool.PingHealthWithin(ctx, bound)
+		err := health.PingWithin(ctx, bound)
 		elapsed := time.Since(started)
 		if !errors.Is(err, context.DeadlineExceeded) || elapsed < bound || elapsed >= time.Second {
 			t.Fatalf("probe during active retirements + fallback destroy = %v after %s; want deadline exceeded at %s and before 1s", err, elapsed, bound)
@@ -157,7 +160,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		// Once the fallback destructor finishes, even while every retirement is still held, the
 		// single health permit frees and the next probe succeeds on a fresh session.
 		unblock[retired]()
-		if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
+		if err := health.PingWithin(ctx, time.Second); err != nil {
 			t.Fatalf("probe after the fallback destructor finished: %v; want success", err)
 		}
 		if got := recorder.sessionDials(); got != retired+2 {
@@ -170,12 +173,12 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			t.Fatalf("max simultaneously open health session sockets = %d; want 1", maxOpen)
 		}
 
-		// Release the retirements and close the pool; verify BeforeClose ran exactly once per
-		// closed health connection and observed every failed one already closed.
+		// Release the retirements and close the health probe; verify BeforeClose ran exactly once
+		// per closed health connection and observed every failed one already closed.
 		for _, unblockRetired := range unblock[:retired] {
 			unblockRetired()
 		}
-		database.Pool.Close()
+		health.Close()
 
 		hookMu.Lock()
 		defer hookMu.Unlock()
@@ -237,28 +240,30 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 				}
 			})
 		})
+		health := newHealthProbe(database.Pool)
+		t.Cleanup(health.Close)
 		t.Cleanup(unblockOuter)
 		ctx := context.Background()
-		if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
+		if err := health.PingWithin(ctx, time.Second); err != nil {
 			t.Fatalf("warm wrapped health connection: %v", err)
 		}
 		gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "select 1" }, func(_ context.Context, conn *pgx.Conn) {
 			t.Cleanup(link.Hold(t, conn))
 		})
-		if err := database.Pool.PingHealthWithin(ctx, bound); !errors.Is(err, context.DeadlineExceeded) {
+		if err := health.PingWithin(ctx, bound); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("held wrapped probe = %v; want context.DeadlineExceeded", err)
 		}
 		if !recorder.isSessionClosed(1) {
 			t.Fatal("inner socket #1 was not closed synchronously when wrapped probe timed out")
 		}
-		if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
+		if err := health.PingWithin(ctx, time.Second); err != nil {
 			t.Fatalf("next probe after NetConn-unwrapped close: %v; want success", err)
 		}
 		if outerCloseBlocked.Load() {
 			t.Fatal("outer blocking Close ran before the unwrapped inner socket was closed")
 		}
 		unblockOuter()
-		database.Pool.Close()
+		health.Close()
 		if !innerClosedFirst.Load() {
 			t.Fatal("expected inner socket #1 to be closed before outer Close ran")
 		}
@@ -277,6 +282,8 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 				return true
 			}
 		})
+		health := newHealthProbe(database.Pool)
+		t.Cleanup(health.Close)
 		ctx := context.Background()
 		if _, err := database.Pool.Exec(ctx, "select 1"); err != nil {
 			t.Fatalf("warm shared pool: %v", err)
@@ -287,10 +294,10 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 		if got := sharedPings.Load(); got == 0 {
 			t.Fatalf("shared pool ShouldPing calls = %d; want >= 1", got)
 		}
-		if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
+		if err := health.PingWithin(ctx, time.Second); err != nil {
 			t.Fatalf("warm health pool: %v", err)
 		}
-		if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
+		if err := health.PingWithin(ctx, time.Second); err != nil {
 			t.Fatalf("second health probe: %v", err)
 		}
 		if got := healthPings.Load(); got != 0 {
@@ -304,18 +311,20 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			gate := storetest.NewStatementGate()
 			tracer := multitracer.New(counter, gate)
 			database, _ := storetest.LinkedStore(t, store.OpenLatestMigratedTestStore(t), tracer)
+			health := newHealthProbe(database.Pool)
+			t.Cleanup(health.Close)
 			var stale *pgx.Conn
 			gate.Arm(func(pgx.TraceQueryStartData) bool { return true }, func(_ context.Context, conn *pgx.Conn) {
 				stale = conn
 			})
-			if err := database.Pool.PingHealthWithin(context.Background(), time.Second); err != nil {
+			if err := health.PingWithin(context.Background(), time.Second); err != nil {
 				t.Fatalf("warm health connection: %v", err)
 			}
 			if err := stale.PgConn().Conn().Close(); err != nil {
 				t.Fatalf("close idle health socket: %v", err)
 			}
 			before := counter.Count()
-			if err := database.Pool.PingHealthWithin(context.Background(), time.Second); err != nil {
+			if err := health.PingWithin(context.Background(), time.Second); err != nil {
 				t.Fatalf("probe over stale idle socket: %v; want success after one retry", err)
 			}
 			if got := counter.Count() - before; got != 2 {
@@ -328,7 +337,9 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			gate := storetest.NewStatementGate()
 			tracer := multitracer.New(counter, gate)
 			database, link := storetest.LinkedStore(t, store.OpenLatestMigratedTestStore(t), tracer)
-			if err := database.Pool.PingHealthWithin(context.Background(), time.Second); err != nil {
+			health := newHealthProbe(database.Pool)
+			t.Cleanup(health.Close)
+			if err := health.PingWithin(context.Background(), time.Second); err != nil {
 				t.Fatalf("warm health connection: %v", err)
 			}
 			gate.Arm(func(pgx.TraceQueryStartData) bool { return true }, func(_ context.Context, conn *pgx.Conn) {
@@ -336,7 +347,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			})
 			before := counter.Count()
 			started := time.Now()
-			err := database.Pool.PingHealthWithin(context.Background(), bound)
+			err := health.PingWithin(context.Background(), bound)
 			elapsed := time.Since(started)
 			if !errors.Is(err, context.DeadlineExceeded) || elapsed < bound || elapsed >= 2*bound {
 				t.Fatalf("timed-out probe = %v after %s; want deadline exceeded around 1x bound (%s)", err, elapsed, bound)
@@ -352,11 +363,13 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 				config.MinConns, config.MinIdleConns = 0, 0
 				config.ConnConfig.Tracer = counter
 			})
+			health := newHealthProbe(database.Pool)
+			t.Cleanup(health.Close)
 			before := counter.Count()
-			_, err := database.Pool.HealthyWithin(context.Background(), time.Second)
+			_, err := health.SchemaVersionWithin(context.Background(), time.Second)
 			var pgErr *pgconn.PgError
 			if !errors.As(err, &pgErr) || pgErr.Code != "42P01" {
-				t.Fatalf("HealthyWithin on empty database = %v; want PgError 42P01", err)
+				t.Fatalf("SchemaVersionWithin on empty database = %v; want PgError 42P01", err)
 			}
 			if got := counter.Count() - before; got != 1 {
 				t.Fatalf("statements attempted on PgError 42P01 = %d; want 1 (no retry)", got)
@@ -379,8 +392,10 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 							return &fatalPgErrorConn{Conn: conn}
 						})
 					})
+					health := newHealthProbe(database.Pool)
+					t.Cleanup(health.Close)
 					ctx := context.Background()
-					if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
+					if err := health.PingWithin(ctx, time.Second); err != nil {
 						t.Fatalf("warm health connection: %v", err)
 					}
 					var target *pgx.Conn
@@ -389,7 +404,7 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 						conn.PgConn().Conn().(*fatalPgErrorConn).armFatal(t, ended.code, ended.message)
 					})
 					before := counter.Count()
-					if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
+					if err := health.PingWithin(ctx, time.Second); err != nil {
 						t.Fatalf("probe over a connection the server ended (FATAL %s) = %v; want success after one retry", ended.code, err)
 					}
 					if target == nil || !target.IsClosed() {
@@ -402,113 +417,14 @@ func TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry(t *testing.T) {
 			}
 		})
 	})
+}
 
-	t.Run("Close concurrency keeps health open until healthClosed and joins retirements", func(t *testing.T) {
-		gate := storetest.NewStatementGate()
-		var hookMu sync.Mutex
-		beforeCloseCounts := map[*pgx.Conn]int{}
-		var observed []*pgx.Conn
-
-		base := storetest.Reopened(t, store.OpenLatestMigratedTestStore(t), func(config *pgxpool.Config) {
-			config.BeforeClose = func(conn *pgx.Conn) {
-				if !isHealthConn(conn) {
-					return
-				}
-				hookMu.Lock()
-				beforeCloseCounts[conn]++
-				hookMu.Unlock()
-			}
-			config.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
-				if isHealthConn(conn) {
-					hookMu.Lock()
-					observed = append(observed, conn)
-					hookMu.Unlock()
-				}
-				return nil
-			}
-		})
-		database, link := storetest.LinkedStore(t, base, gate)
-		ctx := context.Background()
-
-		// Warm health and hold a shared connection so Pool.Close waits on the shared pool
-		// while health probes remain available.
-		if err := database.Pool.PingHealthWithin(ctx, time.Second); err != nil {
-			t.Fatalf("warm health pool: %v", err)
-		}
-		sharedConn, err := database.Pool.Acquire(ctx)
-		if err != nil {
-			t.Fatalf("acquire shared connection: %v", err)
-		}
-		var sharedReleased sync.Once
-		releaseShared := func() { sharedReleased.Do(sharedConn.Release) }
-		t.Cleanup(releaseShared)
-
-		closed := make(chan struct{})
-		go func() {
-			database.Pool.Close()
-			close(closed)
-		}()
-		if err := testwait.Until(t, "Pool.Close to begin refusing separate pools", func() (error, bool) {
-			_, err := database.Pool.Rooms()
-			return err, errors.Is(err, store.ErrPoolClosed)
-		}); !errors.Is(err, store.ErrPoolClosed) {
-			t.Fatalf("open rooms pool during Close: %v; want ErrPoolClosed", err)
-		}
-
-		// While Pool.Close waits for sharedConn, trigger a timed-out health probe that retires
-		// its connection and verify concurrent probes recover before Close finishes.
-		gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "select 1" }, func(_ context.Context, conn *pgx.Conn) {
-			t.Cleanup(link.Hold(t, conn))
-		})
-		if err := database.Pool.PingHealthWithin(ctx, bound); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("held probe during shared-pool Close wait = %v; want deadline exceeded", err)
-		}
-
-		var probesWG sync.WaitGroup
-		probeErrs := make(chan error, 4)
-		for range 4 {
-			probesWG.Add(1)
-			go func() {
-				defer probesWG.Done()
-				probeErrs <- database.Pool.PingHealthWithin(ctx, time.Second)
-			}()
-		}
-		probesWG.Wait()
-		close(probeErrs)
-		for probeErr := range probeErrs {
-			if probeErr != nil {
-				t.Errorf("concurrent health probe while Close waited on shared pool: %v; want nil", probeErr)
-			}
-		}
-
-		// Now let Pool.Close finish closing the shared pool, health pool, and any retirement.
-		releaseShared()
-		testwait.Receive(t, "Pool.Close to finish closing health and retirements", closed)
-
-		if err := database.Pool.PingHealthWithin(ctx, time.Second); !errors.Is(err, store.ErrPoolClosed) {
-			t.Fatalf("health probe after Pool.Close = %v; want ErrPoolClosed", err)
-		}
-
-		hookMu.Lock()
-		defer hookMu.Unlock()
-		if len(observed) < 2 {
-			t.Fatalf("observed %d health connections; want at least 2 (warm + replacement)", len(observed))
-		}
-		for _, conn := range observed {
-			select {
-			case <-conn.PgConn().CleanupDone():
-			default:
-				t.Errorf("health connection %p did not finish CleanupDone before Pool.Close returned", conn)
-			}
-			if got := beforeCloseCounts[conn]; got != 1 {
-				t.Errorf("BeforeClose ran %d times on health connection %p; want 1", got, conn)
-			}
-		}
-	})
+func newHealthProbe(base *store.Pool) *store.HealthProbe {
+	return store.NewHealthProbe(base, store.HealthPurposeForTest)
 }
 
 func isHealthConn(conn *pgx.Conn) bool {
-	return conn.Config().RuntimeParams["application_name"] == store.HealthApplicationName
+	return conn.Config().RuntimeParams["application_name"] == store.HealthPurposeForTest.ApplicationName
 }
 
 func wrapDial(config *pgxpool.Config, wrap func(net.Conn) net.Conn) {

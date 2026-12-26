@@ -114,7 +114,7 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 			if service.srv.GetDoc(id) != nil {
 				t.Fatal("the failed room was not evicted")
 			}
-			appendUpdates(t, NewPgVersioned(service.store), id, update)
+			appendUpdates(t, testVersioned(t, service.store), id, update)
 			reloaded := newRoomPeer(t, service, id, 2, reuseAlice, nil)
 			if reloaded.room() == oldRoom {
 				t.Fatal("reload reused the failed room")

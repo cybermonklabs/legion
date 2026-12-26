@@ -11,6 +11,7 @@ go_library(
     srcs = [
         "exclusive.go",
         "hold.go",
+        "operating_limits.go",
         "session_lock.go",
         "ticker.go",
         "woken.go",
@@ -21,6 +22,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/oplimit",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

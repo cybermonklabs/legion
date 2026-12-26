@@ -36,7 +36,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	service.settle = time.Hour
 	ctx := context.Background()
 	const kept, commentID = "Kept paragraph.", "00000000-0000-4000-8000-000000000031"
-	appendUpdates(t, NewPgVersioned(service.store), artifactID, docstest.HistoryBelowDecodeCap(t, kept, maxUpdateItems))
+	appendUpdates(t, testVersioned(t, service.store), artifactID, docstest.HistoryBelowDecodeCap(t, kept, maxUpdateItems))
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, kept, nil); err != nil {
@@ -107,7 +107,7 @@ func TestAnUploadPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 		t.Fatalf("the document reads %d bytes (%v), want the upload's %d", len(text), err, len(written.Markdown))
 	}
 
-	loaded := loadDocument(t, NewPgVersioned(service.store), artifactID)
+	loaded := loadDocument(t, testVersioned(t, service.store), artifactID)
 	if count, ok := updateItems(crdt.EncodeStateAsUpdateV1(loaded.Doc, nil)); !ok || count*16 > maxUpdateItems {
 		t.Fatalf("the rebuilt history holds %d items, want under a 16th of the cap of %d: the upload's own 8,193 paragraphs and the margin", count, maxUpdateItems)
 	}

@@ -136,7 +136,7 @@ func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testi
 func declaredCIOKBaseline(t *testing.T, v backgroundVariant) {
 	database, _ := blockIndexService(t)
 	logs, logger := testLogger(slog.LevelWarn)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
 	testcleanup.Add(t, func() {
 		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -171,7 +171,7 @@ func declaredCIOKBaseline(t *testing.T, v backgroundVariant) {
 func declaredWindowPass(t *testing.T, v backgroundVariant) {
 	database, _ := blockIndexService(t)
 	logs, logger := testLogger(slog.LevelWarn)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
 	testcleanup.Add(t, func() {
 		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

@@ -75,12 +75,13 @@ func newRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	if tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	}
-	documents := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Identity: headerIdentity(database), Settle: settle, RoomIdleTimeout: repairRoomsNeverIdleOut})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	runDocumentRoomSync(t, database, documents)
 	seedPeople(t, database, "alice", "bob")
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
+		Listen:      storetest.ListenerPool(t, database.Pool),
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs:        documents,
@@ -227,14 +228,7 @@ func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) 
 	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
-	callers, err := f.database.Pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
-	leases, err := callers.For("issue ask repair")
-	if err != nil {
-		t.Fatal(err)
-	}
+	leases := storetest.Leases(t, f.database.Pool)
 	hold, err := f.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -506,7 +500,7 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 	swept := createInteractionIssue(t, f.handler, "TEST", "Written after its close", "Context\n")
 	untouched := createInteractionIssue(t, f.handler, "OTHER", "Settled after its close", "Context\n")
 	awaitSettled(t, f.database, swept.PrimaryArtifactID, untouched.PrimaryArtifactID)
-	other := docs.New(docs.Deps{Store: f.database, Identity: headerIdentity(f.database), Settle: time.Hour, CloseMargin: pastTheRun})
+	other := docs.New(docs.Deps{Store: f.database, Dedicated: storetest.Dedicated(t, f.database.Pool), Identity: headerIdentity(f.database), Settle: time.Hour, CloseMargin: pastTheRun})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), other) })
 	peers := map[string]*syncedPeer{
 		swept.PrimaryArtifactID:     connectBrowserPeer(t, other, swept.PrimaryArtifactID),
@@ -571,7 +565,7 @@ func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing
 	stale := createInteractionIssue(t, f.handler, "TEST", "Marked before the bound", "Context\n")
 	fresh := createInteractionIssue(t, f.handler, "OTHER", "Marked after the bound", "Context\n")
 	awaitSettled(t, f.database, stale.PrimaryArtifactID, fresh.PrimaryArtifactID)
-	other := docs.New(docs.Deps{Store: f.database, Identity: headerIdentity(f.database), Settle: time.Hour, CloseMargin: pastTheRun})
+	other := docs.New(docs.Deps{Store: f.database, Dedicated: storetest.Dedicated(t, f.database.Pool), Identity: headerIdentity(f.database), Settle: time.Hour, CloseMargin: pastTheRun})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), other) })
 	peers := map[string]*syncedPeer{
 		stale.PrimaryArtifactID: connectBrowserPeer(t, other, stale.PrimaryArtifactID),

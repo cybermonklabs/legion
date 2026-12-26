@@ -47,7 +47,7 @@ func TestAgentReplayRetryRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
 		replay       = `{"v":1,"kind":"late-replay"}`
 	)
 	database := storetest.Open(t)
-	notices := newNoticeHub(database)
+	notices := newNoticeHub(t, database)
 	source := &agentEpochReplaySource{
 		Memory: agentstream.NewMemory(), readers: make(chan model.Actor, 2), answering: make(chan struct{}),
 	}

@@ -99,7 +99,7 @@ func TestAGuardedInsertLaterAppliedIsAnsweredZeroThenTheResyncsOne(t *testing.T)
 					t.Fatalf("P was answered %v, want 1", b.statuses)
 				}
 			case "catch-up":
-				appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, s.store)), room, f.predecessor)
+				appendUpdates(t, testVersioned(t, storetest.SecondProcess(t, s.store)), room, f.predecessor)
 				if _, err := s.catchUpRoom(context.Background(), s.store.Pool, room, s.srv.GetDoc(room)); err != nil {
 					t.Fatal(err)
 				}

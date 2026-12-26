@@ -193,24 +193,26 @@ func versionColumnType(t *testing.T, store *Store) string {
 	return dataType
 }
 
-func TestHealthyAnswersAcrossTheWideningOfTheVersionColumn(t *testing.T) {
+func TestTheHealthProbesReadAnswersAcrossTheWideningOfTheVersionColumn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	databaseFromBeforeTheWidening(t, store)
-	if got, err := store.Pool.Healthy(ctx); err != nil || got != int(oooVersion(t, oooNumbered)) {
-		t.Fatalf("Healthy before the widening = %d, %v; want %d", got, err, oooVersion(t, oooNumbered))
+	health := NewHealthProbe(store.Pool, testHealthPurpose)
+	t.Cleanup(health.Close)
+	if got, err := readSchemaVersionOn(ctx, health); err != nil || got != int(oooVersion(t, oooNumbered)) {
+		t.Fatalf("SchemaVersion before the widening = %d, %v; want %d", got, err, oooVersion(t, oooNumbered))
 	}
 
 	if err := store.migrate(ctx, oooSet(oooNumbered, oooT1)); err != nil {
 		t.Fatalf("migrate a database whose version column is an integer: %v", err)
 	}
-	got, err := store.Pool.Healthy(ctx)
+	got, err := readSchemaVersionOn(ctx, health)
 	if err != nil {
-		t.Fatalf("Healthy after the widening: %v", err)
+		t.Fatalf("SchemaVersion after the widening: %v", err)
 	}
 	if want := int(oooVersion(t, oooT1)); got != want {
-		t.Errorf("Healthy after the widening = %d, want %d", got, want)
+		t.Errorf("SchemaVersion after the widening = %d, want %d", got, want)
 	}
 }
 
@@ -219,7 +221,9 @@ func TestMigrateWithNoTimestampedMigrationKeepsThePreviousReleasesHealthProbeAns
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	databaseFromBeforeTheWidening(t, store)
-	separate, err := store.Pool.Rooms()
+	separatePool := NewPurposePool(store.Pool, testRoomsPurpose)
+	t.Cleanup(separatePool.Close)
+	separate, err := separatePool.Open()
 	if err != nil {
 		t.Fatalf("open a separate pool: %v", err)
 	}

@@ -29,7 +29,6 @@ var (
 func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
 ) (model.IntentOutcome, error) {
-	ctx = store.OnRelayPool(ctx)
 	attempt := s.relayedAttemptOf(intent)
 	settle := func(in relaySettle) (model.IntentOutcome, error) {
 		return s.settleRelayIntent(ctx, intent, attempt, in, fence)

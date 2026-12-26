@@ -18,7 +18,7 @@ import (
 
 func lockOrderServiceFor(t *testing.T, database *store.Store) *Service {
 	t.Helper()
-	service := New(Deps{Store: database, Settle: time.Hour})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: time.Hour})
 	stop := testwait.Context(t)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, stop, service); err != nil {

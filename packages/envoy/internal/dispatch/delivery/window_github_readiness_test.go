@@ -601,7 +601,7 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 		default:
 		}
 	}
-	hub := &pglisten.Hub{Owner: "readiness-held-census-test", Dial: r.pool.Listener}
+	hub := &pglisten.Hub{Owner: "readiness-held-census-test", Dial: storetest.Listener(t, r.pool)}
 	notifications := hub.Wake(MergeWindowRefreshChannel)
 	hubDone := make(chan struct{})
 	go func() { defer close(hubDone); hub.Run(ctx) }()

@@ -165,7 +165,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 
 	dispatchDB := storetest.Open(t)
 	documentService := docs.New(docs.Deps{
-		Store: dispatchDB, Events: events.NewBroker(), Origins: testOrigins, Clock: clocktest.Held(),
+		Store: dispatchDB, Dedicated: storetest.Dedicated(t, dispatchDB.Pool), Events: events.NewBroker(), Origins: testOrigins, Clock: clocktest.Held(),
 	})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), documentService); err != nil {
@@ -174,7 +174,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	})
 	seedPeople(t, dispatchDB, contractApprover, contractOther)
 	input := DepsInput{
-		Store: dispatchDB, Identity: headerIdentity(dispatchDB),
+		Store: dispatchDB, Listen: storetest.ListenerPool(t, dispatchDB.Pool), Identity: headerIdentity(dispatchDB),
 		ServerURL: "https://dispatch.example", Docs: documentService, Events: events.NewBroker(),
 		AgentSecretsURL: brokerServer.URL, AgentSecretsTokenFile: accountTokenFile(t, dispatchToken),
 	}

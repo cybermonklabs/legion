@@ -92,11 +92,11 @@ func TestACutFrameWhoseAnswerWaitsForItsPagesEarlierFramesGetsNoOne(t *testing.T
 			database := storetest.Open(t)
 			room := createDocument(t, database, "Earlier.")
 			lockStore := storetest.SingleConnection(t, database)
-			versioned := NewPgVersioned(lockStore)
+			versioned := testVersioned(t, lockStore)
 			_, logger := testLogger(slog.LevelWarn)
 			versioned.logger = logger
 			appendUpdates(t, versioned, room, f.base)
-			deps := testServiceDeps(database)
+			deps := testServiceDeps(t, database)
 			deps.Persistence, deps.Logger, deps.Settle = versioned, logger, time.Hour
 			service := New(deps)
 			if mode.serve != nil {
@@ -147,9 +147,9 @@ func openRoomRefusedElsewhere(t *testing.T, f guardedHistory, before bool, serve
 	_, logger := testLogger(slog.LevelWarn)
 	database = storetest.Open(t)
 	room = createDocument(t, database, "Earlier.")
-	appendUpdates(t, NewPgVersioned(database), room, f.base)
+	appendUpdates(t, testVersioned(t, database), room, f.base)
 	refuse := func() {
-		if _, _, err := NewPgVersioned(database).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
+		if _, _, err := testVersioned(t, database).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
 			t.Fatal(err)
 		}
 	}

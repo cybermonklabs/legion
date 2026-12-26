@@ -25,12 +25,13 @@ const Application = "hubtest listener hub"
 // Hub is a listener hub of a test's own on a test store, as cmd/dispatch's configureWakes builds
 // the process's one: the test registers each wake on it (Wake) before Start, as configureWakes
 // registers every wake before the hub's Run, and hands the wakes to the loops it starts. Its one
-// connection, named Application, comes from the store's pool, and a test can end it and hold its
-// redial (Drop, HoldDial).
+// connection, named Application, is dialled from a listener pool beside the store's pool
+// (storetest.Dedicated), and a test can end it and hold its redial (Drop, HoldDial).
 type Hub struct {
 	t   testing.TB
 	hub *pglisten.Hub
-	// pool is the store's pool, which dials the hub's connection and ends it (Drop).
+	// pool is the store's pool, which ends the hub's connection (Drop); the hub dials it from a
+	// listener pool of its own beside it (storetest.Dedicated), as the process dials its hub's.
 	pool *store.Pool
 
 	mu sync.Mutex
@@ -44,11 +45,12 @@ type Hub struct {
 func New(t testing.TB, database *store.Store) *Hub {
 	t.Helper()
 	h := &Hub{t: t, pool: database.Pool}
+	dial := storetest.Dedicated(t, database.Pool)
 	h.hub = &pglisten.Hub{Owner: "hubtest", Dial: func(ctx context.Context) (*pgx.Conn, error) {
 		if err := h.pass(ctx); err != nil {
 			return nil, err
 		}
-		return h.pool.Dedicated(ctx, Application)
+		return dial(ctx, Application)
 	}}
 	return h
 }

@@ -2,12 +2,16 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "hnswfreeze",
-    srcs = ["freeze.go"],
+    srcs = [
+        "freeze.go",
+        "operating_limits.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/oplimit",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

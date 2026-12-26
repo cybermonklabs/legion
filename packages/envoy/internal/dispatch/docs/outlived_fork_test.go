@@ -17,8 +17,8 @@ func TestAWriteForksFromTheStoreWhenARoomThatLoadedBeforeADeletePublishesAfterTh
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Alpha paragraph.\n\nBravo paragraph.\n")
-	store := &insideFirstLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID}
-	deps := testServiceDeps(database)
+	store := &insideFirstLoadStore{VersionedStore: testVersioned(t, database), room: artifactID}
+	deps := testServiceDeps(t, database)
 	deps.Persistence, deps.Settle = store, stagedAhead
 	service := New(deps)
 	testcleanup.Add(t, func() {

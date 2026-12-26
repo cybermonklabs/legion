@@ -90,6 +90,7 @@ go_test(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/githubapp/ratelimit/lanestest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/processes",

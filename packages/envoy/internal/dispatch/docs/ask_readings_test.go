@@ -647,7 +647,7 @@ func TestPlacementAdviceNamesNoAnchorTheWriterRefuses(t *testing.T) {
 				markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
 			}
 			document := createDocument(t, database, markdown)
-			seeder := New(testServiceDeps(database))
+			seeder := New(testServiceDeps(t, database))
 			seeder.SetFormGate(formKept)
 			seedServiceText(t, seeder, document, markdown)
 			if err := seeder.Shutdown(ctx); err != nil {
@@ -781,7 +781,7 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
 			if path.table {
 				markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
 			}
-			seeder := New(testServiceDeps(database))
+			seeder := New(testServiceDeps(t, database))
 			seeder.SetFormGate(formKept)
 			seedServiceText(t, seeder, document, markdown)
 			if err := seeder.Shutdown(ctx); err != nil {
@@ -841,7 +841,7 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNo
 	if _, err := database.Pool.Exec(ctx, `update artifacts set slug = 'spec', is_primary = true where id = $1`, document); err != nil {
 		t.Fatal(err)
 	}
-	seeder := New(testServiceDeps(database))
+	seeder := New(testServiceDeps(t, database))
 	seeder.SetFormGate(formKept)
 	seedServiceText(t, seeder, document, ":::requirement{#r13}\nThe read succeeds.\n:::\n\n"+
 		":::check{#k9 serves=\"dispatch://DOC-2/spec#b-r13\" surface=\"cli\" run=\"go test ./x\" when=\"before_merge\"}\nProves it.\n:::\n\n"+

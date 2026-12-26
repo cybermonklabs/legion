@@ -211,6 +211,10 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
 	},
+	"internal/dispatch/store/history_fill.go": {
+		"failed": historyFillException,
+		"step":   historyFillException,
+	},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
@@ -240,6 +244,10 @@ const cursorFillException = "none, and none to take: its table is a boot fill's 
 	"priority_members' rows and its last batch's delete of the rows whose issue is gone, or the " +
 	"order fill's update of priority_members' rows), which write priority_members or " +
 	"issue_resolved, no item row either"
+
+const historyFillException = "none, and none to take: its table is a history fill's progress row " +
+	"(<entity>_history_fill), no item row, and the range's other write is its insert into the " +
+	"entity's typed history from public.events (historyFillWrites), no item row either"
 
 var CursorFillTables = []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_order_fill", "issue_resolved_fill"}
 

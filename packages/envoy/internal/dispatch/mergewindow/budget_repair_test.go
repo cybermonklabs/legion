@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -128,7 +128,7 @@ func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
 
 func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
-	limits := ratelimit.New(h.Store.Pool)
+	limits := lanestest.Limits(t, h.Store.Pool)
 	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithLimits(limits))
 	// Cache the scoped writer without posting, so the hold stops the write, not the mint.
 	h.Evaluator.Load = groupLoad(0)

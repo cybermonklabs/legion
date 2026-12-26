@@ -7,12 +7,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/push"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
 func (startup *startupState) openLeasePool() {
-	database := startup.database
-	leaseCallers, err := database.Pool.Leases()
+	leaseCallers, err := store.NewLeaseCallers(startup.leasePool, duty.LeasePoolSize)
 	if err != nil {
 		slog.Error("dispatch: open the lease pool for the maintenance loops", "error", err)
 		startup.exitBoot()

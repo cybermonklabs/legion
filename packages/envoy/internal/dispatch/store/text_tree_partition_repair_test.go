@@ -90,7 +90,7 @@ func TestAnEnsureOfAVersionOnlyAPendingPartitionCoversAttachesTheSameTableAgain(
 	leaveDetachPending(t, store, "text_trees_v12")
 	reads := readTableReads(t, store.Pool, before)
 
-	if err := EnsureTextTreePartition(ctx, store.Pool, 12); err != nil {
+	if err := EnsureTextTreePartition(ctx, store.Pool, store.TextTreeVersions(), 12); err != nil {
 		t.Fatalf("an ensure of version 12 while text_trees_v12's detach is pending: %v", err)
 	}
 	flushTableStats(t, store.Pool)
@@ -141,7 +141,7 @@ func TestTheRepairsAttachRunsUnderTheDetachsBound(t *testing.T) {
 		_, _ = store.Pool.Exec(context.Background(), `drop event trigger if exists record_alter_timeout`)
 	})
 
-	if err := EnsureTextTreePartition(ctx, store.Pool, 12); err != nil {
+	if err := EnsureTextTreePartition(ctx, store.Pool, NewTextTreeVersions(), 12); err != nil {
 		t.Fatalf("an ensure of version 12 while text_trees_v12's detach is pending: %v", err)
 	}
 	rows, err := store.Pool.Query(ctx, `select milliseconds from alter_timeouts_seen where query ilike '%attach partition%' order by seen`)
@@ -171,7 +171,7 @@ func TestAStoreAtAVersionOnlyAPendingPartitionCoversReturnsAtOnceHoldingNoConnec
 	insertTextTrees(t, store, 12, 5, "seed")
 	leaveDetachPending(t, store, "text_trees_v12")
 	holdOldSnapshot(t, store)
-	pool := otherProcessPool(t, store, 4)
+	pool, versions := otherProcessPool(t, store, 4), NewTextTreeVersions()
 	controlBegan := time.Now()
 	if _, err := pool.Exec(ctx, `select 1`); err != nil {
 		t.Fatal(err)
@@ -186,7 +186,7 @@ func TestAStoreAtAVersionOnlyAPendingPartitionCoversReturnsAtOnceHoldingNoConnec
 	began := time.Now()
 	for index := range 8 {
 		go func() {
-			err := InsertTextTrees(ctx, pool, 12, func(ctx context.Context) error {
+			err := InsertTextTrees(ctx, pool, versions, 12, func(ctx context.Context) error {
 				_, err := pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree)
 					values (sha256(convert_to('store/' || $1::integer, 'UTF8')), 0, 12, '\x7b7d')`, index)
 				return err
@@ -252,9 +252,9 @@ func TestAStoreBesideARepairWhoseFinalizeWaitsReturnsAtOnce(t *testing.T) {
 	leaveDetachPending(t, store, "text_trees_v12")
 	stores := func(label string) (pendingTook, coveredTook time.Duration) {
 		t.Helper()
-		pool := otherProcessPool(t, store, 2)
+		pool, versions := otherProcessPool(t, store, 2), NewTextTreeVersions()
 		began := time.Now()
-		err := InsertTextTrees(ctx, pool, 12, func(ctx context.Context) error {
+		err := InsertTextTrees(ctx, pool, versions, 12, func(ctx context.Context) error {
 			_, err := pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256(convert_to($1, 'UTF8')), 0, 12, '\x7b7d')`, label)
 			return err
 		})
@@ -263,7 +263,7 @@ func TestAStoreBesideARepairWhoseFinalizeWaitsReturnsAtOnce(t *testing.T) {
 			t.Errorf("%s: a store at version 12 answered %v, want an error naming the pending text_trees_v12", label, err)
 		}
 		began = time.Now()
-		if err := InsertTextTrees(ctx, pool, 13, func(ctx context.Context) error {
+		if err := InsertTextTrees(ctx, pool, versions, 13, func(ctx context.Context) error {
 			_, err := pool.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256(convert_to($1, 'UTF8')), 0, 13, '\x7b7d')`, label)
 			return err
 		}); err != nil {
@@ -276,7 +276,7 @@ func TestAStoreBesideARepairWhoseFinalizeWaitsReturnsAtOnce(t *testing.T) {
 	snapshot := holdOldSnapshot(t, store)
 	repaired := make(chan error, 1)
 	repair := otherProcessPool(t, store, 1)
-	go func() { repaired <- EnsureTextTreePartition(ctx, repair, 12) }()
+	go func() { repaired <- EnsureTextTreePartition(ctx, repair, NewTextTreeVersions(), 12) }()
 	waitForFinalizeWaiting(t, store, "text_trees_v12")
 
 	pendingTook, coveredTook := stores("beside a repair")
@@ -376,7 +376,7 @@ func TestConcurrentRepairsOfOnePendingPartitionFinalizeItOnce(t *testing.T) {
 	for _, pool := range pools {
 		repairs.Go(func() {
 			<-start
-			errs <- EnsureTextTreePartition(ctx, pool, 12)
+			errs <- EnsureTextTreePartition(ctx, pool, NewTextTreeVersions(), 12)
 		})
 	}
 	close(start)
@@ -446,7 +446,7 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 			finalizeEnded = true
 		default:
 		}
-		err := EnsureTextTreePartition(ctx, store.Pool, 14)
+		err := EnsureTextTreePartition(ctx, store.Pool, store.TextTreeVersions(), 14)
 		if err != nil && !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			t.Fatalf("an ensure of version 14 beside the FINALIZE answered %v, want a lock timeout or success", err)
 		}
@@ -559,7 +559,7 @@ func TestAnEnsureRepairsAPartitionThatStaysPendingThreeTimesAndAnswersItsError(t
 	ensure(t, store, 12)
 	leaveDetachPending(t, store, "text_trees_v12")
 	repairs := 0
-	err := ensureTextTreePartitionRepairing(ctx, store.Pool, 12, func(_ context.Context, _ *Pool, p TextTreePartition) error {
+	err := ensureTextTreePartitionRepairing(ctx, store.Pool, store.TextTreeVersions(), 12, func(_ context.Context, _ *Pool, p TextTreePartition) error {
 		repairs++
 		if p.Name != "text_trees_v12" {
 			t.Errorf("the ensure repaired %s, want text_trees_v12", p.Name)
@@ -589,7 +589,7 @@ func TestARepairBehindAnOldSnapshotEndsWithItsLockTimeout(t *testing.T) {
 	leaveDetachPending(t, store, "text_trees_v12")
 	holdOldSnapshot(t, store)
 	began := time.Now()
-	err := EnsureTextTreePartition(ctx, otherProcessPool(t, store, 1), 12)
+	err := EnsureTextTreePartition(ctx, otherProcessPool(t, store, 1), NewTextTreeVersions(), 12)
 	took := time.Since(began)
 	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Errorf("a repair behind a snapshot older than its FINALIZE answered %v after %s, want its lock timeout (55P03)", err, took)

@@ -205,6 +205,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/testlimits",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",

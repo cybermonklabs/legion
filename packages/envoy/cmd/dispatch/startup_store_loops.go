@@ -1,14 +1,17 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -33,6 +36,8 @@ func (startup *startupState) startStoreLoops() {
 	blockIndexLeases, refsFormsLeases := leases.blockIndex, leases.refsForms
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
 	meaningVectorsFillLeases := leases.meaningVectorsFill
+	go store.RunHistoryGate(ctx, database, startup.histories)
+	go store.RunHistoryFills(ctx, database, startup.histories)
 	registered := &startup.registered
 	go (&schemanodes.Installer{
 		Store: database.Pool,
@@ -92,7 +97,7 @@ func (startup *startupState) startStoreLoops() {
 
 func (startup *startupState) startTextTreeFill() {
 	slog.Info(textTreeFillStartLine)
-	go texttreefill.Run(startup.ctx, startup.database.Pool, startup.leases.textTreeFill, buildCommit)
+	go runTextTreeFill(startup.ctx, startup.database, startup.textTrees, startup.leases.textTreeFill)
 }
 
 func (startup *startupState) startMeaningVectorIndexBuild() {
@@ -106,4 +111,8 @@ func decisionsStepInterval(boot bootConfig) time.Duration {
 		return boot.DecisionsStepInterval
 	}
 	return docs.BlockIndexReconcileInterval
+}
+
+func runTextTreeFill(ctx context.Context, database *store.Store, pool *store.PurposePool, leases duty.Leases) {
+	texttreefill.Run(ctx, database.Pool, database.TextTreeVersions(), pool, leases, buildCommit)
 }

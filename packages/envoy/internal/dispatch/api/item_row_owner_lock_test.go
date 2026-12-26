@@ -859,10 +859,10 @@ func (f itemRowFixture) anchorBlockID(t *testing.T, commentID string) string {
 
 func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	t.Helper()
-	return oneConnectionStoreOn(t, deps.Store.Pool.Config())
+	return oneConnectionStoreOn(t, deps.Store.Pool, deps.Store.Pool.Config())
 }
 
-func oneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, uint32) {
+func oneConnectionStoreOn(t *testing.T, like *store.Pool, config *pgxpool.Config) (*store.Store, uint32) {
 	t.Helper()
 	config.MaxConns = 1
 	config.MinConns = 0
@@ -871,7 +871,7 @@ func oneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, u
 	if err != nil {
 		t.Fatalf("open the call's one-connection pool: %v", err)
 	}
-	callStore := &store.Store{Pool: store.NewPool(opened)}
+	callStore := &store.Store{Pool: store.NewPool(opened, store.WithSameDecorators(like))}
 	testcleanup.Add(t, func() {
 		testwait.Returns(t, "every connection of the call's one-connection pool to come back, so the pool closes",
 			callStore.Pool.Close)
@@ -889,10 +889,11 @@ func oneConnectionDocs(t *testing.T, deps Deps) (*docs.Service, uint32) {
 	t.Helper()
 	callStore, pid := oneConnectionStore(t, deps)
 	service := docs.New(docs.Deps{
-		Store:    callStore,
-		Events:   deps.Events,
-		Identity: deps.Identity,
-		Origins:  deps.Origins,
+		Store:     callStore,
+		Dedicated: storetest.Dedicated(t, callStore.Pool),
+		Events:    deps.Events,
+		Identity:  deps.Identity,
+		Origins:   deps.Origins,
 	})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {

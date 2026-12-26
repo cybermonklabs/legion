@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -266,7 +266,7 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		mustEncode(t, w, map[string]any{"message": "Not Found"})
 	})
 	client := newAppClient(t, githubtest.Spec{Handle: fake.mux.ServeHTTP},
-		githubapp.WithLimits(ratelimit.New(pool)),
+		githubapp.WithLimits(lanestest.Limits(t, pool)),
 		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	r := NewWindowReconcile(pool, client, &windowTestCI{}, repos, nil)
 	r.clock = clocktest.New(windowTestStart)

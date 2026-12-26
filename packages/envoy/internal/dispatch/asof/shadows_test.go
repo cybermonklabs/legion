@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var shadowedTables = []string{
@@ -27,6 +28,17 @@ var emptyAtEveryCut = map[string]bool{"graph_tuples": true, "artifact_version_co
 
 type column struct{ name, kind, collation string }
 
+// A route at a cut runs its present statements, which name each column of a table, select * from
+// it, or scan its columns by position. So each shadow answers every column of its table, by name,
+// type and collation and in the table's order, and a picked entity's shadow does so by both of its
+// definitions, its history reader and its payload derivation: a column a migration adds later
+// fails here by name until each definition answers it, and a text column read from a payload takes
+// the database's default collation where the table names another (issues.rank is "C", so that it
+// orders as its digits' bytes), so a statement that orders or compares it at a cut answers in
+// another order. Each definition also runs, bound in front of a statement at a cut of now, over a
+// database with a row in every shadowed table written as the writers write them, and at that cut
+// answers each table's rows, but for a table whose shadow holds none (emptyAtEveryCut), which
+// answers no row of the rows it holds.
 func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
@@ -38,16 +50,18 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 
 	cut := mustCut(t, "2026-11-10T00:00:00Z")
 	for _, table := range shadowed {
-		t.Run("columns of "+table, func(t *testing.T) {
-			want := catalogColumns(t, w.database.Pool, "public", table)
-			if len(want) == 0 {
-				t.Fatalf("information_schema holds no column of public.%s", table)
-			}
-			got := shadowColumns(t, w, cut, table)
-			for _, problem := range compareColumns(want, got) {
-				t.Errorf("the %s shadow: %s", table, problem)
-			}
-		})
+		for _, definition := range shadowDefinitions(cut, table) {
+			t.Run("columns of "+table+definition.name, func(t *testing.T) {
+				want := catalogColumns(t, w.database.Pool, "public", table)
+				if len(want) == 0 {
+					t.Fatalf("information_schema holds no column of public.%s", table)
+				}
+				got := shadowColumns(t, w, cut, table, definition.histories)
+				for _, problem := range compareColumns(want, got) {
+					t.Errorf("the %s shadow%s: %s", table, definition.name, problem)
+				}
+			})
+		}
 	}
 
 	seedEveryShadowedTable(t, w)
@@ -55,38 +69,56 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 	if err := w.database.Pool.QueryRow(ctx, `select to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`).Scan(&now); err != nil {
 		t.Fatalf("read the database's now: %v", err)
 	}
-	atNow := atCut(t, now)
+	nowCut := mustCut(t, now)
 	for _, table := range shadowed {
-		t.Run("rows of "+table+" at a cut of now", func(t *testing.T) {
-			var stored int
-			if err := w.database.Pool.QueryRow(ctx, "select count(*) from "+table).Scan(&stored); err != nil {
-				t.Fatalf("count the rows of %s: %v", table, err)
-			}
-			if stored == 0 {
-				t.Fatalf("the seed wrote no row of %s", table)
-			}
-			rows, err := w.database.Pool.Query(atNow, "select * from "+table)
-			if err != nil {
-				t.Fatalf("select * from %s at a cut of now: %v", table, err)
-			}
-			answered := 0
-			for rows.Next() {
-				if _, err := rows.Values(); err != nil {
-					t.Fatalf("read a row of %s at a cut of now: %v", table, err)
+		for _, definition := range shadowDefinitions(nowCut, table) {
+			t.Run("rows of "+table+definition.name+" at a cut of now", func(t *testing.T) {
+				var stored int
+				if err := w.database.Pool.QueryRow(ctx, "select count(*) from "+table).Scan(&stored); err != nil {
+					t.Fatalf("count the rows of %s: %v", table, err)
 				}
-				answered++
-			}
-			if err := rows.Err(); err != nil {
-				t.Fatalf("select * from %s at a cut of now: %v", table, err)
-			}
-			switch {
-			case emptyAtEveryCut[table] && answered != 0:
-				t.Errorf("%s at a cut of now answers %d of the %d rows it holds, want none: its shadow holds no row at any cut", table, answered, stored)
-			case !emptyAtEveryCut[table] && answered != stored:
-				t.Errorf("%s at a cut of now answers %d rows, want the %d it holds", table, answered, stored)
-			}
-		})
+				if stored == 0 {
+					t.Fatalf("the seed wrote no row of %s", table)
+				}
+				bound, err := asof.BindWith("select * from "+table, nowCut, definition.histories)
+				if err != nil {
+					t.Fatalf("bind a read of %s to a cut of now: %v", table, err)
+				}
+				rows, err := w.database.Pool.Query(ctx, bound)
+				if err != nil {
+					t.Fatalf("select * from %s at a cut of now: %v", table, err)
+				}
+				answered := 0
+				for rows.Next() {
+					if _, err := rows.Values(); err != nil {
+						t.Fatalf("read a row of %s at a cut of now: %v", table, err)
+					}
+					answered++
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatalf("select * from %s at a cut of now: %v", table, err)
+				}
+				switch {
+				case emptyAtEveryCut[table] && answered != 0:
+					t.Errorf("%s%s at a cut of now answers %d of the %d rows it holds, want none: its shadow holds no row at any cut", table, definition.name, answered, stored)
+				case !emptyAtEveryCut[table] && answered != stored:
+					t.Errorf("%s%s at a cut of now answers %d rows, want the %d it holds", table, definition.name, answered, stored)
+				}
+			})
+		}
 	}
+}
+
+type shadowDefinition struct {
+	name      string
+	histories store.HistoryDone
+}
+
+func shadowDefinitions(cut asof.Cut, table string) []shadowDefinition {
+	if asof.ShadowsWith(cut, 0, table) == asof.Shadows(cut, table) {
+		return []shadowDefinition{{"", store.AllHistoriesDone}}
+	}
+	return []shadowDefinition{{", its history reader", store.AllHistoriesDone}, {", its payload derivation", 0}}
 }
 
 type catalogQuerier interface {
@@ -106,7 +138,7 @@ func catalogColumns(t *testing.T, catalog catalogQuerier, schema, relation strin
 	return columns
 }
 
-func shadowColumns(t *testing.T, w world, cut asof.Cut, table string) []column {
+func shadowColumns(t *testing.T, w world, cut asof.Cut, table string, histories store.HistoryDone) []column {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := w.database.Pool.Begin(ctx)
@@ -115,7 +147,7 @@ func shadowColumns(t *testing.T, w world, cut asof.Cut, table string) []column {
 	}
 	defer tx.Rollback(ctx)
 	const view = "shadow_columns"
-	if _, err := tx.Exec(ctx, "create temporary view "+view+" as with "+asof.Shadows(cut, table)+"\nselect * from "+table); err != nil {
+	if _, err := tx.Exec(ctx, "create temporary view "+view+" as with "+asof.ShadowsWith(cut, histories, table)+"\nselect * from "+table); err != nil {
 		t.Fatalf("read the %s shadow: %v", table, err)
 	}
 	var schema string
@@ -496,13 +528,15 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 	} {
 		stamp := edit.at.Format(time.RFC3339Nano)
 		comment.Body, comment.EditedAt = edit.body, &stamp
-		w.event(issueOwned(key), "comment.edited", alice, commentPayload(comment), edit.at)
 		w.exec(`insert into post_body_history (comment_id, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
 			commentID, edit.replaced, w.encode(alice), edit.kept)
+		w.exec(`update comments set body = $2 where id = $1`, commentID, edit.body)
+		w.event(issueOwned(key), "comment.edited", alice, commentPayload(comment), edit.at)
 		message.Body, message.EditedAt = edit.body, &edit.at
-		w.event(issueOwned(key), "message.edited", alice, messagePayload(message), edit.at)
 		w.exec(`insert into post_body_history (message_id, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
 			messageID, edit.replaced, w.encode(alice), edit.kept)
+		w.exec(`update messages set body = $2 where id = $1`, messageID, edit.body)
+		w.event(issueOwned(key), "message.edited", alice, messagePayload(message), edit.at)
 	}
 
 	for _, row := range []struct {

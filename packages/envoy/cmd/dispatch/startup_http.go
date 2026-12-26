@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -89,7 +90,7 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 	if state.embedder != nil {
 		embedderIdentity = state.embedder.Identity()
 	}
-	return joinRegistry(state.ctx, state.database, processes.Instance{
+	return joinRegistry(state.ctx, state.database, state.health, processes.Instance{
 		Commit:             buildCommit,
 		DashboardBuild:     state.release.DashboardBuild,
 		SigningKeys:        state.signingKey.Fingerprints(),
@@ -232,7 +233,7 @@ func (state *startupState) serve() {
 	if !boot.MigrateStep {
 		release = &state.release
 	}
-	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
+	handler := dispatchHandler(routesHandler, met, database, state.health, release, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
@@ -264,7 +265,7 @@ func (state *startupState) serve() {
 	registration := state.registration
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
-	registerPoolMetrics(met, database.Pool, registration)
+	registerPoolMetrics(met, state.metricPools(registration))
 	ciInstance.set(registration.ID)
 	state.startEmbeddingQueue()
 	go processes.RunPrune(ctx, database.Pool, leases.registryPrune)
@@ -322,10 +323,13 @@ func (state *startupState) serve() {
 		<-deferredIndexesDone
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
+	pools := processPools{shared: database.Pool, documents: documentService,
+		features:    []*store.PurposePool{state.listen, state.horizon, state.relayPurpose, state.outboxPurpose},
+		githubLanes: state.githubLanes, leases: state.leaseCallers, health: state.health}
 	if !boot.MigrateStep {
 		state.serveErr = startServing(cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
+	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, pools, background.ArmExit, waitBackground, waitIntakes,
 		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
 	state.exitDeadline = exitDeadline
 	if err != nil {

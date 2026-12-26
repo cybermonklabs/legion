@@ -385,7 +385,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 
 	keywordless := r3Restore(t, tools, r3Dump(t, tools, w.database, "w", r3KeywordTables...))
 	copied := storetest.CopyOf(t, keywordless)
-	a, b := r3Open(t, keywordless, "A"), r3Open(t, copied, "B")
+	a, b := r3Open(t, keywordless, "A", w.database), r3Open(t, copied, "B", w.database)
 	fillTextVersionsPast(t, a, last.cut)
 	fillTextVersionsPast(t, b, last.cut)
 	swept, err := textversions.SweepToEnd(ctx, b)
@@ -400,7 +400,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		r3Strip(t, b)
 		r3Strip(t, w.database)
 	}
-	d := r3Open(t, r3Restore(t, tools, r3Dump(t, tools, b, "b")), "D")
+	d := r3Open(t, r3Restore(t, tools, r3Dump(t, tools, b, "b")), "D", w.database)
 	built := time.Since(began)
 
 	databases := []r3Database{
@@ -844,9 +844,9 @@ func r3Restore(t *testing.T, tools r3RestoreTools, dump string) string {
 	return target
 }
 
-func r3Open(t *testing.T, databaseURL, what string) *store.Store {
+func r3Open(t *testing.T, databaseURL, what string, like *store.Store) *store.Store {
 	t.Helper()
-	database, err := store.Open(t.Context(), databaseURL)
+	database, err := store.Open(t.Context(), databaseURL, store.WithSameDecorators(like.Pool))
 	if err != nil {
 		t.Fatalf("open the restored database %s: %v", what, err)
 	}

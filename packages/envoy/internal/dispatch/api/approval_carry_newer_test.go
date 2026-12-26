@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -75,10 +76,11 @@ func newerRendering(t *testing.T, markdown, blockID, value string) string {
 
 func newerBuildDocuments(t *testing.T, database *store.Store, settle time.Duration) (http.Handler, *docs.Service) {
 	t.Helper()
-	service := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle})
+	service := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Identity: headerIdentity(database), Settle: settle})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
+		Listen:      storetest.ListenerPool(t, database.Pool),
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs:        service,

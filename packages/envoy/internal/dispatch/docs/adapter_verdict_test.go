@@ -130,7 +130,7 @@ func TestTheAdapterReportsEachUpdateAsStoredOrNot(t *testing.T) {
 		{name: "stored-by-a-catch-up", stored: true, held: 1, arrange: func(t *testing.T) *verdictCall {
 			c := newVerdictCall(t)
 			update := paragraphUpdate()
-			c.commit(t, NewPgVersioned(c.database), update)
+			c.commit(t, testVersioned(t, c.database), update)
 			slot := c.service.prepareSuppressedPersistence(c.room)
 			c.service.finishSuppressedPersistence(slot, update)
 			c.calls(c.writersUpdate(1, update, true))

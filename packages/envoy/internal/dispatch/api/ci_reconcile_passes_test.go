@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -113,10 +114,7 @@ func TestCIReconcilePassesAnswersTheLastDayNewestFirst(t *testing.T) {
 
 func holdCIReconcileLease(t *testing.T, database *store.Store) {
 	t.Helper()
-	callers, err := database.Pool.Leases()
-	if err != nil {
-		t.Fatalf("the lease pool: %v", err)
-	}
+	callers := storetest.LeaseCallers(t, database.Pool)
 	leases, err := callers.For("CI reconcile test hold")
 	if err != nil {
 		t.Fatalf("reserve a caller of the lease pool: %v", err)

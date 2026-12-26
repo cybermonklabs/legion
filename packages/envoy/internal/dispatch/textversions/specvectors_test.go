@@ -717,7 +717,7 @@ type passBatch struct {
 // owner ends, such as t's parent, for a connection the later leaves use too.
 func besideThePass(t *testing.T, owner testing.TB, database *store.Store, name string) *pgx.Conn {
 	t.Helper()
-	conn, err := database.Pool.Dedicated(t.Context(), name)
+	conn, err := storetest.Dedicated(owner, database.Pool)(t.Context(), name)
 	if err != nil {
 		t.Fatalf("open the connection %s: %v", name, err)
 	}
@@ -1130,7 +1130,7 @@ func TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost(t *testing.T) {
 
 	t.Run("a batch and a sweep to the end over a log reset under the cursor write nothing", func(t *testing.T) {
 		ctx := t.Context()
-		if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
+		if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 			t.Fatalf("reset the event log: %v", err)
 		}
 		fill.holder = uuid.Nil

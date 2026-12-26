@@ -122,7 +122,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 	started := time.Now()
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
-		appends, err := p.store.Pool.RoomAppends()
+		appends, err := p.pools.roomAppends.Open()
 		if err != nil {
 			return nil, err
 		}
@@ -362,7 +362,7 @@ func (s *Service) suppressionQueued(room string) bool {
 }
 
 func (s *Service) warmRoomAppends() {
-	appends, err := s.store.Pool.RoomAppends()
+	appends, err := s.pools.roomAppends.Open()
 	if err != nil || appends.Stat().TotalConns() > 0 || !s.warmingAppends.CompareAndSwap(false, true) {
 		return
 	}

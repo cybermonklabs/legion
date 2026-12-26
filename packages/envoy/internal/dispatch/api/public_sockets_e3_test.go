@@ -95,7 +95,7 @@ func publicEventsUseSharedRead(t *testing.T) {
 
 func publicRoomKeepsExistingReadPace(t *testing.T) {
 	database, recorder := publicSocketStore(t)
-	notices := newNoticeHub(database)
+	notices := newNoticeHub(t, database)
 	clock := clocktest.New(time.Now())
 	first := clock.Now().Add(time.Second)
 	rig := newLiveSocketRig(t, testServerOptions{store: database, notices: notices.hub, documentSocket: true, clock: clock, credentialCheck: time.Second}, nil)
@@ -187,7 +187,7 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 	seedPeople(t, database, "bob@example.com")
 	gate := storetest.NewStatementGate()
 	database = tracePublicSocketStore(t, database, gate)
-	notices := newNoticeHub(database)
+	notices := newNoticeHub(t, database)
 	held := &heldWrites{}
 	rig := newLiveSocketRig(t, testServerOptions{
 		store: database, notices: notices.hub, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
@@ -245,7 +245,7 @@ func TestAnAccessChangeLosesNoPublicFrame(t *testing.T) {
 func TestPublicAccessChangeRepairsAnAlreadyBoundedReplay(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	notices := newNoticeHub(database)
+	notices := newNoticeHub(t, database)
 	held := &heldWrites{}
 	rig := newLiveSocketRig(t, testServerOptions{
 		store: database, notices: notices.hub, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),

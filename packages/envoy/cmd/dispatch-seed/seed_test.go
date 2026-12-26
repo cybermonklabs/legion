@@ -1483,7 +1483,7 @@ func requireNoStatementTimeout(t *testing.T, database *store.Store) {
 			t.Fatalf("a connection of the seed's store runs at statement_timeout %s, want 0", timeout)
 		}
 	}
-	dedicated, err := database.Pool.Dedicated(ctx, "dispatch-seed-test")
+	dedicated, err := storetest.Dedicated(t, database.Pool)(ctx, "dispatch-seed-test")
 	if err != nil {
 		t.Fatalf("open a dedicated connection of the seed's store: %v", err)
 	}

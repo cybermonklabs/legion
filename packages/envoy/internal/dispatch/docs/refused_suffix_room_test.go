@@ -60,7 +60,7 @@ func TestALaterFrameAfterThisProcessWinsTheRefusalIsRefusedAtOnce(t *testing.T) 
 	_, logger := testLogger(slog.LevelWarn)
 	database := storetest.Open(t)
 	room := createDocument(t, database, "Earlier.")
-	appendUpdates(t, NewPgVersioned(database), room, f.base)
+	appendUpdates(t, testVersioned(t, database), room, f.base)
 	service := newTestServiceOnTo(t, database, logger)
 	service.settle = time.Hour
 	refused := make(chan []crdt.ID, 1)

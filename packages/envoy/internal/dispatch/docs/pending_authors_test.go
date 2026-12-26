@@ -122,7 +122,9 @@ func resendUntilStored(t *testing.T, service *Service, artifactID string, connec
 
 func storedHoldsPeerEdit(t *testing.T, database *store.Store, artifactID string, peer *crdt.Doc) bool {
 	t.Helper()
-	loaded, err := NewPgVersioned(database).Load(context.Background(), artifactID)
+	versioned := NewPgVersioned(database)
+	defer versioned.Close()
+	loaded, err := versioned.Load(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("load the stored document: %v", err)
 	}
@@ -794,7 +796,7 @@ func TestAnUploadOnARoomLoadedFromACompactedHistoryConsumesExactlyItsRoomsAuthor
 	bob := model.Actor{Kind: "user", ID: "bob-on-task-b"}
 	editAsConnectedPeer(t, taskB, artifactID, 1, alice, appendBlocks(t, "Alice's paragraph.\n"))
 	waitForLandedAppends(t, taskB, artifactID)
-	compactAged(t, NewPgVersioned(database), database, artifactID)
+	compactAged(t, testVersioned(t, database), database, artifactID)
 	if rows := storedUpdateCount(t, database, artifactID); rows != 1 {
 		t.Fatalf("stored updates after compaction = %d, want 1", rows)
 	}
@@ -1008,9 +1010,10 @@ func TestTwoVersionsBeforeAnAppendAsksForTheLockListItsAuthorOnce(t *testing.T) 
 	artifactID := createDocument(t, database, "# First")
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	persistence := &blockingFirstAppendStore{VersionedStore: NewPgVersioned(database), entered: entered, release: release}
+	persistence := &blockingFirstAppendStore{VersionedStore: testVersioned(t, database), entered: entered, release: release}
 	service := New(Deps{
 		Store:       database,
+		Dedicated:   storetest.Dedicated(t, database.Pool),
 		Persistence: persistence,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),

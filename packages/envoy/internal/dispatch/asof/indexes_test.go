@@ -14,81 +14,155 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+// The reads at a cut each have an index of their own on events (decision 15 of the plan, each
+// measured on a copy of production's event log) or on their typed history. Through the history
+// readers, the issue listing reads each issue's newest state through issues_history_state, its
+// claim through issues_history_claim and when it last changed through issues_history_activity, and
+// an issue's links, external links and components read its newest state through their own
+// history's state index; the asks read each ask's newest state through asks_history_state and its
+// follows through ask_followers_history_ask; the comments and the messages with their delivery
+// attempts read their typed histories, each by its post's id; the documents read their renames
+// through artifacts_history_renamed, and the role of one retired after the cut from their typed
+// history by owner key; the projects read their settings through projects_history_setting.
+// Through the payload derivations, which a read binds until the entity's fill is done, the same
+// reads take events_issue_state, events_issue_claim, events_issue_activity, events_ask_state,
+// events_ask_follower, events_comment_state, events_message_state, events_artifact_renamed and
+// events_project_setting, a delivery attempt's receipts its owner's events, and a retired
+// document's role its owner's events by the owner's key. Each read is held through both. The
+// documents read their deleted marks through events_artifact_deleted, the one of these not
+// measured on the copy, and a retirement at the cut from its owner's events. An issue's children
+// and the issues it blocks take their candidates at the cut through events_issue_parent and
+// events_issue_blocked_by (asof.IssuesNamingParent, asof.IssuesNamingBlocker). The bound of an
+// event log's page reads the ids at the cut through events_created_at. A partial index applies
+// only when the planner can prove that the read's condition implies the index's predicate. If a
+// shadow's type list or expression drifts from its index, the shadow still answers right, but
+// reads each event of each issue or ask again. On the copy, the issue listing took 1,215 ms
+// without events_issue_state and 33 ms with it, and an issue's asks with their threads 19 s
+// without events_comment_state. A bound written as `order by id desc limit 1` reads each event
+// after the cut. The plan of each read, bound to a cut amid the seeded events, is what this test
+// holds.
 func TestTheShadowsUseTheirIndexes(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	seedIndexedReads(t, w)
 	cut := mustCut(t, "2026-11-01T01:40:00Z")
 	keys := explaintest.NewIndexKeys(w.database.Pool)
 
 	for _, read := range []struct {
-		name, statement string
-		arguments       []any
-		index           string
-		whole           bool
+		name, statement     string
+		arguments           []any
+		index, payloadIndex string
+		whole               bool
 	}{
 		{
 			name: "the issue listing",
 			statement: `select i.key, i.status, i.rank from issues i
 				where ($1 = '' or i.project_key = $1) and (not $2::boolean or i.closed_at is null)
 				order by i.rank asc, i.created_at asc, i.key asc`,
-			arguments: []any{"IDX", false},
-			index:     "events_issue_state",
+			arguments:    []any{"IDX", false},
+			index:        "issues_history_state",
+			payloadIndex: "events_issue_state",
 		},
 		{
-			name:      "the open asks",
-			statement: `select a.id, a.issue_key, a.question from asks a where a.state = 'open' order by a.created_at, a.id`,
-			index:     "events_ask_state",
+			name:         "the open asks",
+			statement:    `select a.id, a.issue_key, a.question from asks a where a.state = 'open' order by a.created_at, a.id`,
+			index:        "asks_history_state",
+			payloadIndex: "events_ask_state",
 		},
 		{
-			name:      "the claim of each issue",
-			statement: `select i.key, i.claimed_by from issues i where ($1 = '' or i.project_key = $1) order by i.key`,
-			arguments: []any{"IDX"},
-			index:     "events_issue_claim",
+			name:         "the claim of each issue",
+			statement:    `select i.key, i.claimed_by from issues i where ($1 = '' or i.project_key = $1) order by i.key`,
+			arguments:    []any{"IDX"},
+			index:        "issues_history_claim",
+			payloadIndex: "events_issue_claim",
 		},
 		{
-			name:      "when each issue last changed",
-			statement: `select i.key, i.updated_at from issues i where ($1 = '' or i.project_key = $1) order by i.key`,
-			arguments: []any{"IDX"},
-			index:     "events_issue_activity",
+			name:         "when each issue last changed",
+			statement:    `select i.key, i.updated_at from issues i where ($1 = '' or i.project_key = $1) order by i.key`,
+			arguments:    []any{"IDX"},
+			index:        "issues_history_activity",
+			payloadIndex: "events_issue_activity",
 		},
 		{
-			name:      "the comments of an issue",
-			statement: `select c.id, c.body, c.resolved from comments c where c.issue_key = $1 order by c.created_at`,
-			arguments: []any{"IDX-7"},
-			index:     "events_comment_state",
+			name:         "the links of an issue",
+			statement:    `select l.target_key, l.created_at from issue_links l where l.issue_key = $1`,
+			arguments:    []any{"IDX-10"},
+			index:        "issue_links_history_state",
+			payloadIndex: "events_issue_state",
 		},
 		{
-			name:      "the messages of an issue",
-			statement: `select m.id, m.body, m.edited_at from messages m where m.issue_key = $1 order by m.created_at`,
-			arguments: []any{"IDX-7"},
-			index:     "events_message_state",
+			name:         "the external links of an issue",
+			statement:    `select x.url, x.kind from issue_external_links x where x.issue_key = $1`,
+			arguments:    []any{"IDX-10"},
+			index:        "issue_external_links_history_state",
+			payloadIndex: "events_issue_state",
 		},
 		{
-			name:      "the followers of an ask",
-			statement: `select f.session_id, f.since from ask_followers f where f.ask_id = md5('ask-7')::uuid`,
-			index:     "events_ask_follower",
+			name:         "the component attachment of an issue",
+			statement:    `select c.mode, c.reason, c.updated_at from issue_components c where c.issue_key = $1`,
+			arguments:    []any{"IDX-10"},
+			index:        "issue_components_history_state",
+			payloadIndex: "events_issue_state",
 		},
 		{
-			name:      "the names of an issue's documents",
-			statement: `select a.id, a.name from artifacts a where a.issue_key = $1 order by a.slug`,
-			arguments: []any{"IDX-7"},
-			index:     "events_artifact_renamed",
+			name:         "the comments of an issue",
+			statement:    `select c.id, c.body, c.resolved from comments c where c.issue_key = $1 order by c.created_at`,
+			arguments:    []any{"IDX-7"},
+			index:        "comments_history_comment",
+			payloadIndex: "events_comment_state",
 		},
 		{
-			name:      "the deleted marks of an issue's documents",
-			statement: `select a.id, d.deleted_at, d.deleted_by from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.issue_key = $1 order by a.slug`,
-			arguments: []any{"IDX-7"},
-			index:     "events_artifact_deleted",
+			name:         "the messages of an issue",
+			statement:    `select m.id, m.body, m.edited_at from messages m where m.issue_key = $1 order by m.created_at`,
+			arguments:    []any{"IDX-7"},
+			index:        "messages_history_message",
+			payloadIndex: "events_message_state",
 		},
 		{
-			name:      "the default assignee of each project",
-			statement: `select p.key, p.default_assignee, p.gated_steps from projects p order by p.key`,
-			index:     "events_project_setting",
-			whole:     true,
+			name:         "the delivery attempts of a comment",
+			statement:    `select d.target, d.attempt, d.state from comment_deliveries d where d.comment_id = $1`,
+			arguments:    []any{"00000000-0000-4000-8000-000000000007"},
+			index:        "comment_deliveries_history_comment",
+			payloadIndex: anyKeyedIndex,
+		},
+		{
+			name:         "the delivery attempts of a message",
+			statement:    `select d.attempt, d.state from message_deliveries d where d.message_id = $1`,
+			arguments:    []any{"00000000-0000-4000-8000-000000000007"},
+			index:        "message_deliveries_history_message",
+			payloadIndex: anyKeyedIndex,
+		},
+		{
+			name:         "the followers of an ask",
+			statement:    `select f.session_id, f.since from ask_followers f where f.ask_id = md5('ask-7')::uuid`,
+			index:        "ask_followers_history_ask",
+			payloadIndex: "events_ask_follower",
+		},
+		{
+			name:         "the names of an issue's documents",
+			statement:    `select a.id, a.name from artifacts a where a.issue_key = $1 order by a.slug`,
+			arguments:    []any{"IDX-7"},
+			index:        "artifacts_history_renamed",
+			payloadIndex: "events_artifact_renamed",
+		},
+		{
+			name:         "the deleted marks of an issue's documents",
+			statement:    `select a.id, d.deleted_at, d.deleted_by from artifacts a left join artifact_deletions d on d.artifact_id = a.id where a.issue_key = $1 order by a.slug`,
+			arguments:    []any{"IDX-7"},
+			index:        "events_artifact_deleted",
+			payloadIndex: "events_artifact_deleted",
+		},
+		{
+			name:         "the default assignee of each project",
+			statement:    `select p.key, p.default_assignee, p.gated_steps from projects p order by p.key`,
+			index:        "projects_history_setting",
+			payloadIndex: "events_project_setting",
+			whole:        true,
 		},
 		{
 			name:      "the bound of an event log's page",
@@ -96,10 +170,11 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			index:     "events_created_at",
 		},
 		{
-			name:      "the asks whose wording no record gives, read alone",
-			statement: asof.AsksWordingUnknownStatement,
-			arguments: []any{[]string{"ask-7"}, cut.Time()},
-			index:     "events_ask_state",
+			name:         "the asks whose wording no record gives, read alone",
+			statement:    asof.AsksWordingUnknownStatement,
+			arguments:    []any{[]string{"ask-7"}, cut.Time()},
+			index:        "events_ask_state",
+			payloadIndex: "events_ask_state",
 		},
 		{
 			name:      "the historical approval candidates",
@@ -108,62 +183,90 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			index:     "events_approval_documents",
 		},
 		{
-			name:      "the comment anchors orphaned with no event",
-			statement: asof.CommentAnchorsOrphanedNotGivenStatement,
-			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
-			index:     "events_comment_state",
+			name:         "the comment anchors orphaned with no event",
+			statement:    asof.CommentAnchorsOrphanedNotGivenStatement,
+			arguments:    []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
+			index:        "events_comment_state",
+			payloadIndex: "events_comment_state",
 		},
 		{
-			name:      "the comment anchor blocks pinned with no event",
-			statement: asof.CommentAnchorBlocksNotGivenStatement,
-			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
-			index:     "events_comment_state",
+			name:         "the comment anchor blocks pinned with no event",
+			statement:    asof.CommentAnchorBlocksNotGivenStatement,
+			arguments:    []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
+			index:        "events_comment_state",
+			payloadIndex: "events_comment_state",
 		},
 		{
-			name:      "the ask anchor blocks pinned with no event",
-			statement: asof.AskAnchorBlocksNotGivenStatement,
-			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
-			index:     "events_ask_state",
+			name:         "the ask anchor blocks pinned with no event",
+			statement:    asof.AskAnchorBlocksNotGivenStatement,
+			arguments:    []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
+			index:        "events_ask_state",
+			payloadIndex: "events_ask_state",
 		},
 		{
-			name:      "the children of an issue",
-			statement: `select c.key from issues c where c.parent_key = $1 and c.key in (` + asof.IssuesNamingParent("$1") + `)`,
-			arguments: []any{"IDX-1"},
-			index:     "events_issue_parent",
+			name:         "the children of an issue",
+			statement:    `select c.key from issues c where c.parent_key = $1 and c.key in (` + asof.IssuesNamingParent("$1") + `)`,
+			arguments:    []any{"IDX-1"},
+			index:        "events_issue_parent",
+			payloadIndex: "events_issue_parent",
 		},
 		{
-			name:      "the issues an issue blocks",
-			statement: `select l.issue_key from issue_links l where l.target_key = $1 and l.kind = 'blocked_by' and l.issue_key in (` + asof.IssuesNamingBlocker("$1") + `)`,
-			arguments: []any{"IDX-6"},
-			index:     "events_issue_blocked_by",
+			name:         "the issues an issue blocks",
+			statement:    `select l.issue_key from issue_links l where l.target_key = $1 and l.kind = 'blocked_by' and l.issue_key in (` + asof.IssuesNamingBlocker("$1") + `)`,
+			arguments:    []any{"IDX-6"},
+			index:        "events_issue_blocked_by",
+			payloadIndex: "events_issue_blocked_by",
 		},
 		{
-			name:      "the role of an issue's document retired after the cut",
-			statement: `select a.id, a.role from artifacts a where a.issue_key = $1`,
-			arguments: []any{"IDX-10"},
-			index:     explaintest.AnyIndex,
+			name:         "the role of an issue's document retired after the cut",
+			statement:    `select a.id, a.role from artifacts a where a.issue_key = $1`,
+			arguments:    []any{"IDX-10"},
+			index:        anyKeyedIndex,
+			payloadIndex: anyKeyedIndex,
 		},
 		{
-			name:      "the role of a project document retired after the cut",
-			statement: `select a.id, a.role from artifacts a where a.id = md5('handbook-1')::uuid`,
-			index:     explaintest.AnyIndex,
+			name:         "the role of a project document retired after the cut",
+			statement:    `select a.id, a.role from artifacts a where a.id = md5('handbook-1')::uuid`,
+			index:        anyKeyedIndex,
+			payloadIndex: anyKeyedIndex,
 		},
 	} {
-		t.Run(read.name, func(t *testing.T) {
-			bound, err := asof.Bind(read.statement, cut)
-			if err != nil {
-				t.Fatalf("Bind(%q): %v", read.statement, err)
+		history, err := asof.Bind(read.statement, cut)
+		if err != nil {
+			t.Fatalf("Bind(%q): %v", read.statement, err)
+		}
+		payload, err := asof.BindWith(read.statement, cut, 0)
+		if err != nil {
+			t.Fatalf("BindWith(%q) with no fill done: %v", read.statement, err)
+		}
+		for _, through := range []struct{ definition, bound, index string }{
+			{"its history reader", history, read.index},
+			{"its payload derivation", payload, read.payloadIndex},
+		} {
+			if through.definition == "its payload derivation" && payload == history {
+				continue
 			}
-			plan := planWithoutSequentialScans(t, w, bound, read.arguments...)
-			rule := explaintest.CondRequired
-			if read.whole {
-				rule = explaintest.CondOptional
-			}
-			keys.RequireIndexKeyed(t, plan, read.index, read.name+" at a cut", rule)
-			if read.index == explaintest.AnyIndex && explaintest.SeqScansRelation(t, plan, "events") {
-				t.Errorf("%s at a cut scans events whole:\n%s", read.name, plan)
-			}
-		})
+			t.Run(read.name+" through "+through.definition, func(t *testing.T) {
+				index := through.index
+				switch index {
+				case "":
+					t.Fatalf("%s binds %s, and its row names no index for it to search", read.name, through.definition)
+				case anyKeyedIndex:
+					index = explaintest.AnyIndex
+				}
+				plan := planWithoutSequentialScans(t, w, through.bound, read.arguments...)
+				rule := explaintest.CondRequired
+				if read.whole {
+					rule = explaintest.CondOptional
+				}
+				keys.RequireIndexKeyed(t, plan, index, read.name+" at a cut", rule)
+				for _, relation := range []string{"events", "artifacts_history"} {
+					if index == explaintest.AnyIndex && explaintest.SeqScansRelation(t, plan, relation) {
+						t.Errorf("%s at a cut scans %s whole:\n%s", read.name, relation, plan)
+					}
+				}
+			})
+		}
 	}
 
 	eventIndexes := indexesOf(t, w, "events")
@@ -199,42 +302,53 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		})
 	}
 
-	for _, long := range []struct{ name, document, owner string }{
-		{"an issue's document", "long-notes", "issue_key"},
-		{"a project document", "long-handbook", "artifact_id"},
+	for _, through := range []struct {
+		definition, relation string
+		histories            store.HistoryDone
+	}{
+		{"its history reader", "artifacts_history", store.AllHistoriesDone},
+		{"its payload derivation", "events", 0},
 	} {
-		name := "the role at the cut of " + long.name + " whose owner holds 500 events after its retirement"
-		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
-			statement := `select coalesce(a.role, 'null') from artifacts a where a.id = md5($1)::uuid`
-			bound, err := asof.Bind(statement, cut)
-			if err != nil {
-				t.Fatalf("Bind(%q): %v", statement, err)
-			}
-			var role string
-			if err := w.database.Pool.QueryRow(ctx, bound, long.document).Scan(&role); err != nil {
-				t.Fatalf("read %s: %v", name, err)
-			}
-			if role != "plan" {
-				t.Errorf("%s answers %s, want plan, the role its retirement recorded", name, role)
-			}
-			plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, bound, long.document)
-			keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
-			read, probed := ownerEventsRead(t, keys, eventIndexes, plan, long.owner)
-			switch {
-			case !probed:
-				t.Errorf("%s runs no probe of an index of events keyed by %s:\n%s", name, long.owner, text)
-			case read > roleReadBound:
-				t.Errorf("%s reads %v rows of events through indexes keyed by %s, want at most %d: the read stops at the first retirement:\n%s",
-					name, read, long.owner, roleReadBound, text)
-			default:
-				t.Logf("%s reads %v rows of events through indexes keyed by %s, at most %d", name, read, long.owner, roleReadBound)
-			}
-		})
+		ownerIndexes := indexesOf(t, w, through.relation)
+		for _, long := range []struct{ name, document, owner string }{
+			{"an issue's document", "long-notes", "issue_key"},
+			{"a project document", "long-handbook", "artifact_id"},
+		} {
+			name := "the role at the cut of " + long.name + " whose owner holds 500 events after its retirement, through " + through.definition
+			t.Run(name, func(t *testing.T) {
+				ctx := context.Background()
+				statement := `select coalesce(a.role, 'null') from artifacts a where a.id = md5($1)::uuid`
+				bound, err := asof.BindWith(statement, cut, through.histories)
+				if err != nil {
+					t.Fatalf("BindWith(%q): %v", statement, err)
+				}
+				var role string
+				if err := w.database.Pool.QueryRow(ctx, bound, long.document).Scan(&role); err != nil {
+					t.Fatalf("read %s: %v", name, err)
+				}
+				if role != "plan" {
+					t.Errorf("%s answers %s, want plan, the role its retirement recorded", name, role)
+				}
+				plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, bound, long.document)
+				keys.RequireIndexKeyed(t, plan, explaintest.AnyIndex, name, explaintest.CondRequired)
+				read, probed := ownerEventsRead(t, keys, ownerIndexes, plan, long.owner)
+				switch {
+				case !probed:
+					t.Errorf("%s runs no probe of an index of %s keyed by %s:\n%s", name, through.relation, long.owner, text)
+				case read > roleReadBound:
+					t.Errorf("%s reads %v rows of %s through indexes keyed by %s, want at most %d: the read stops at the first retirement:\n%s",
+						name, read, through.relation, long.owner, roleReadBound, text)
+				default:
+					t.Logf("%s reads %v rows of %s through indexes keyed by %s, at most %d", name, read, through.relation, long.owner, roleReadBound)
+				}
+			})
+		}
 	}
 }
 
 const roleReadBound = 2
+
+const anyKeyedIndex = "any keyed index"
 
 func ownerEventsRead(t *testing.T, keys *explaintest.IndexKeys, eventIndexes map[string]bool, plan json.RawMessage, owner string) (read float64, probed bool) {
 	t.Helper()
@@ -248,7 +362,41 @@ func ownerEventsRead(t *testing.T, keys *explaintest.IndexKeys, eventIndexes map
 	return read, probed
 }
 
+// Each read of one item's events by the item's id goes through the item's own index, keyed by
+// that id: a comment's through events_comment_state, a message's through events_message_state, an
+// ask's edits, its answers, its opening event and its history through events_ask_state, and an
+// ask's own state, its hand-back reply and its followers through the typed histories' indexes:
+// asks_history_state and asks_history_created, ask_followers_history_item and
+// ask_followers_history_ask. Through the payload derivations, which a read binds until the
+// entity's history fill is done, a comment's and a message's reads take their events' indexes, an
+// ask's own state events_ask_state, its hand-back reply events_ask_state and events_comment_state,
+// and its followers those two and events_ask_follower; each read is held through both. Every scan
+// of events or of a history in a plan is such a read; a statement that reads several items' events
+// (an ask's followers, which reads its thread's comments) names the index of each. Other indexes
+// of events can serve such a read, and each reads far more of the log than the item's events:
+//   - events_post_text_changes (20261121160853) holds the text changes of every post, keyed by
+//     event id alone. A read of a post's first edit after the cut, in id order and limited to one
+//     row, can take that index in id order and filter each event by the post's id, expecting the
+//     limit to stop the walk early; for a post with no edit after the cut it walks the whole
+//     index and fetches each event.
+//   - events_created_at holds every event by its time. PostgreSQL keeps no statistics of
+//     payload->>'id' or payload->>'ask_id', so it takes an item to have hundreds of events, and a
+//     comparison of created_at beside the item's id can read as the cheaper scan through that
+//     index: with the cut near the start of the log, where few events are before it, or near its
+//     end, where few are after it, and with the time post_body_history began, a subquery's value,
+//     which it prices as a fixed share of the log. That scan reads every event of the range for
+//     each item.
+//   - events_ask_answered_by_user holds every person's answers by the person and their time, and
+//     events_person_words_with_declines every person's answers, declines and posts by their time.
+//     A read of an ask's answers with a comparison of created_at beside the ask's id can read
+//     through one of them every answer on one side of the cut.
+//
+// Each read is bound to a cut where it names a shadowed table, and planned at six cuts: four near
+// the start of the seeded events, where 1, 5, 43 and 162 of them are at or before the cut, one
+// amid them, and one near their end, where 36 of them are after the cut. Each runs on the
+// statistics of a log of production's size (postEditStatistics).
 func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	seedIndexedReads(t, w)
 	for _, statement := range postEditStatistics {
@@ -270,87 +418,100 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 			order by e.payload->>'id', e.id`
 		t.Run("at "+at, func(t *testing.T) {
 			for _, read := range []struct {
-				name, statement string
-				arguments       []any
-				indexes         []string
+				name, statement         string
+				arguments               []any
+				indexes, payloadIndexes []string
 			}{
 				{
-					name:      "the page's read of one comment hit",
-					statement: `select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) from comments c where c.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
+					name:           "the page's read of one comment hit",
+					statement:      `select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) from comments c where c.id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"comments_history_comment"},
+					payloadIndexes: []string{"events_comment_state"},
 				},
 				{
-					name:      "a comment's body",
-					statement: `select c.body from comments c where c.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
+					name:           "a comment's body",
+					statement:      `select c.body from comments c where c.id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"comments_history_comment"},
+					payloadIndexes: []string{"events_comment_state"},
 				},
 				{
-					name:      "a message's body",
-					statement: `select m.body from messages m where m.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_message_state"},
+					name:           "a message's body",
+					statement:      `select m.body from messages m where m.id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"messages_history_message"},
+					payloadIndexes: []string{"events_message_state"},
 				},
 				{
-					name:      "the comment bodies no record holds",
-					statement: asof.CommentBodiesNotGivenStatement,
-					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_comment_state"},
+					name:           "the comment bodies no record holds",
+					statement:      asof.CommentBodiesNotGivenStatement,
+					arguments:      []any{[]string{post}, cut.Time()},
+					indexes:        []string{"events_comment_state"},
+					payloadIndexes: []string{"events_comment_state"},
 				},
 				{
-					name:      "the comment anchors orphaned with no event",
-					statement: asof.CommentAnchorsOrphanedNotGivenStatement,
-					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_comment_state"},
+					name:           "the comment anchors orphaned with no event",
+					statement:      asof.CommentAnchorsOrphanedNotGivenStatement,
+					arguments:      []any{[]string{post}, cut.Time()},
+					indexes:        []string{"events_comment_state"},
+					payloadIndexes: []string{"events_comment_state"},
 				},
 				{
-					name:      "the comment anchor blocks pinned with no event",
-					statement: asof.CommentAnchorBlocksNotGivenStatement,
-					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_comment_state"},
+					name:           "the comment anchor blocks pinned with no event",
+					statement:      asof.CommentAnchorBlocksNotGivenStatement,
+					arguments:      []any{[]string{post}, cut.Time()},
+					indexes:        []string{"events_comment_state"},
+					payloadIndexes: []string{"events_comment_state"},
 				},
 				{
-					name:      "a comment's history rows",
-					statement: `select ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
+					name:           "a comment's history rows",
+					statement:      `select ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"events_comment_state", "comments_history_comment"},
+					payloadIndexes: []string{"events_comment_state"},
 				},
 				{
-					name:      "a message's history rows",
-					statement: `select ` + asof.MessageHistoryRowsAtCut(cut.Literal()) + ` from messages p where p.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_message_state"},
+					name:           "a message's history rows",
+					statement:      `select ` + asof.MessageHistoryRowsAtCut(cut.Literal()) + ` from messages p where p.id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"events_message_state", "messages_history_message"},
+					payloadIndexes: []string{"events_message_state"},
 				},
 				{
-					name:      "an ask",
-					statement: `select a.question, a.state from asks a where a.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_ask_state"},
+					name:           "an ask",
+					statement:      `select a.question, a.state from asks a where a.id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"asks_history_state"},
+					payloadIndexes: []string{"events_ask_state"},
 				},
 				{
-					name:      "an ask's hand-back reply",
-					statement: `select a.handed_back_reply_id from asks a where a.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_ask_state", "events_comment_state"},
+					name:           "an ask's hand-back reply",
+					statement:      `select a.handed_back_reply_id from asks a where a.id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"asks_history_state", "asks_history_created"},
+					payloadIndexes: []string{"events_ask_state", "events_comment_state"},
 				},
 				{
-					name:      "the asks whose wording no record gives",
-					statement: asof.AsksWordingUnknownStatement,
-					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_ask_state"},
+					name:           "the asks whose wording no record gives",
+					statement:      asof.AsksWordingUnknownStatement,
+					arguments:      []any{[]string{post}, cut.Time()},
+					indexes:        []string{"events_ask_state"},
+					payloadIndexes: []string{"events_ask_state"},
 				},
 				{
-					name:      "the ask anchor blocks pinned with no event",
-					statement: asof.AskAnchorBlocksNotGivenStatement,
-					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_ask_state"},
+					name:           "the ask anchor blocks pinned with no event",
+					statement:      asof.AskAnchorBlocksNotGivenStatement,
+					arguments:      []any{[]string{post}, cut.Time()},
+					indexes:        []string{"events_ask_state"},
+					payloadIndexes: []string{"events_ask_state"},
 				},
 				{
-					name:      "an ask's followers",
-					statement: `select f.session_id, f.since from ask_followers f where f.ask_id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_ask_state", "events_comment_state", "events_ask_follower"},
+					name:           "an ask's followers",
+					statement:      `select f.session_id, f.since from ask_followers f where f.ask_id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"ask_followers_history_item", "ask_followers_history_ask"},
+					payloadIndexes: []string{"events_ask_state", "events_comment_state", "events_ask_follower"},
 				},
 				{
 					name:      "an ask's edits",
@@ -405,14 +566,32 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"events_ask_state"},
 				},
 			} {
-				t.Run(read.name, func(t *testing.T) {
-					bound, err := asof.Bind(read.statement, cut)
-					if err != nil {
-						t.Fatalf("Bind(%q): %v", read.statement, err)
+				history, err := asof.Bind(read.statement, cut)
+				if err != nil {
+					t.Fatalf("Bind(%q): %v", read.statement, err)
+				}
+				payload, err := asof.BindWith(read.statement, cut, 0)
+				if err != nil {
+					t.Fatalf("BindWith(%q) with no fill done: %v", read.statement, err)
+				}
+				for _, through := range []struct {
+					definition, bound string
+					indexes           []string
+				}{
+					{"its history reader", history, read.indexes},
+					{"its payload derivation", payload, read.payloadIndexes},
+				} {
+					if through.definition == "its payload derivation" && payload == history {
+						continue
 					}
-					plan := planWithoutSequentialScans(t, w, bound, read.arguments...)
-					requireEventsReadThrough(t, keys, plan, read.name+" at "+at, read.indexes...)
-				})
+					t.Run(read.name+" through "+through.definition, func(t *testing.T) {
+						if len(through.indexes) == 0 {
+							t.Fatalf("%s binds %s, and its row names no index for it to search", read.name, through.definition)
+						}
+						plan := planWithoutSequentialScans(t, w, through.bound, read.arguments...)
+						requireEventsReadThrough(t, keys, plan, read.name+" at "+at+" through "+through.definition, through.indexes...)
+					})
+				}
 			}
 		})
 	}
@@ -420,6 +599,10 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 
 func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, indexes ...string) {
 	t.Helper()
+	held := []string{"events"}
+	for _, entity := range registeredHistory() {
+		held = append(held, entity.history())
+	}
 	read := map[string]bool{}
 	keyed := func(scan explaintest.Node) bool {
 		if !slices.Contains(indexes, scan.Index) || !explaintest.CondNamesFirstKey(scan.IndexCond, keys.FirstKey(t, scan.Index)) {
@@ -430,27 +613,29 @@ func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan js
 	}
 	want := strings.Join(indexes, " or ")
 	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation != "events" || node.Type == "Bitmap Heap Scan" {
+		if !slices.Contains(held, node.Relation) || node.Type == "Bitmap Heap Scan" {
 			continue
 		}
 		if !keyed(node) {
-			t.Errorf("%s reads events by %s on `%s`, not by %s keyed by its first key column:\n%s", subject, node, node.IndexCond, want, plan)
+			t.Errorf("%s reads %s by %s on `%s`, not by %s keyed by its first key column:\n%s", subject, node.Relation, node, node.IndexCond, want, plan)
 		}
 	}
-	for _, scan := range explaintest.BitmapHeapScans(t, plan, "events") {
-		if len(scan.BitmapIndexScans) == 0 {
-			t.Errorf("%s reads events by %s through no Bitmap Index Scan:\n%s", subject, scan.Scan, plan)
-		}
-		for _, bitmap := range scan.BitmapIndexScans {
-			if !keyed(bitmap) {
-				t.Errorf("%s reads events by a bitmap of %s on `%s`, not by %s keyed by its first key column:\n%s",
-					subject, bitmap, bitmap.IndexCond, want, plan)
+	for _, relation := range held {
+		for _, scan := range explaintest.BitmapHeapScans(t, plan, relation) {
+			if len(scan.BitmapIndexScans) == 0 {
+				t.Errorf("%s reads %s by %s through no Bitmap Index Scan:\n%s", subject, relation, scan.Scan, plan)
+			}
+			for _, bitmap := range scan.BitmapIndexScans {
+				if !keyed(bitmap) {
+					t.Errorf("%s reads %s by a bitmap of %s on `%s`, not by %s keyed by its first key column:\n%s",
+						subject, relation, bitmap, bitmap.IndexCond, want, plan)
+				}
 			}
 		}
 	}
 	for _, index := range indexes {
 		if !read[index] {
-			t.Errorf("%s reads no events through %s:\n%s", subject, index, plan)
+			t.Errorf("%s reads nothing through %s:\n%s", subject, index, plan)
 		}
 	}
 }
@@ -483,6 +668,16 @@ var postEditStatistics = []string{`
 	       'most_common_freqs', '{0.05,0.04,0.03,0.02,0.011,0.01,0.008,0.006,0.0018,0.0004,0.0003}'::real[])`,
 }
 
+// Each partial index of events that a shadow reads names, in its predicate, the event types that
+// its shadow reads, in its order, and so does each that a candidate read in front of a shadow reads
+// (events_issue_parent and events_issue_blocked_by, asof.IssuesNamingParent and
+// asof.IssuesNamingBlocker), whose read names the same list. events_issue_claim and
+// events_ask_follower serve the payload derivations of the issues and ask_followers shadows alone,
+// which a read binds until the entity's history fill is done. A migration writes the list by hand,
+// since a migration is SQL that never changes once applied: a type the shadow reads later would
+// leave the index unused, and a type the shadow no longer reads would keep its events in the index
+// for nothing. The activity index names the whole-issue types as `type not in`, which its read
+// names the same way.
 func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 	for _, index := range []struct {
 		name  string
@@ -624,8 +819,12 @@ func seedIndexedReads(t *testing.T, w world) {
 	seedLongHistory(t, w)
 	w.exec(`update issues set last_seq = (select max(e.seq) from events e where e.issue_key = issues.key)`)
 	w.exec(`update artifacts set last_seq = (select max(e.seq) from events e where e.artifact_id = artifacts.id) where issue_key is null`)
-	if err := testdb.ExecSetupMaintenance(context.Background(), w.database.Pool, `vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements`); err != nil {
-		t.Fatalf("seed (vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements): %v", err)
+	const settle = `vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements, artifacts_history,
+		issues_history, issue_links_history, issue_external_links_history, issue_components_history, projects_history,
+		asks_history, ask_followers_history, comments_history, messages_history, comment_deliveries_history,
+		message_deliveries_history`
+	if err := testdb.ExecSetupMaintenance(context.Background(), w.database.Pool, settle); err != nil {
+		t.Fatalf("seed (%s): %v", settle, err)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -105,7 +106,7 @@ func startOutbox(t *testing.T, deps Deps, timers clock.Clock) (stop func()) {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: deps.Store, Publisher: acceptingPublisher{}, Broker: deps.Events,
-			Listen: deps.Store.Pool.Listener, Clock: timers, Intents: relayOf(deps),
+			Listen: storetest.Listener(t, deps.Store.Pool), Clock: timers, Intents: relayOf(deps),
 		}).Run(ctx)
 	}()
 	return func() {

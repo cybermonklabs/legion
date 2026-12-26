@@ -4,6 +4,7 @@ go_library(
     name = "accesslog",
     srcs = [
         "accesslog.go",
+        "cut_count.go",
         "metrics.go",
         "shares.go",
     ],
@@ -23,6 +24,7 @@ go_test(
     name = "accesslog_test",
     srcs = [
         "accesslog_test.go",
+        "cut_count_test.go",
         "github_calls_test.go",
         "metrics_test.go",
         "sample_line_test.go",
@@ -31,6 +33,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/accesslog/accesslog_test.tsv",
     data = [
         "//docs/site:src/content/docs/dispatch/server/access-log.md",  # keep
+        "//packages/envoy/internal/dispatch/api:testdata/cut-request-lines.txt",  # keep
     ],
     embed = [":accesslog"],
     deps = [

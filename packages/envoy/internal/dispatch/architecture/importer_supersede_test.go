@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -131,7 +131,7 @@ func TestAHeldGitHubRateLimitEmitsOneSyncFailedEvent(t *testing.T) {
 	fake := &fakeSource{t: t, files: validFiles()}
 	_, database := newImporterFixture(t, fake)
 
-	limits := ratelimit.New(database.Pool)
+	limits := lanestest.Limits(t, database.Pool)
 	pemText, err := fixtureKeyPEM()
 	if err != nil {
 		t.Fatalf("generate fixture key: %v", err)

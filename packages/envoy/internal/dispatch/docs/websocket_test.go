@@ -217,7 +217,8 @@ func TestLoadFailureMakesDocumentServiceUnavailable(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
 		Store:       database,
-		Persistence: failingVersionedStore{VersionedStore: NewPgVersioned(database), loadErr: errors.New("load failed")},
+		Dedicated:   storetest.Dedicated(t, database.Pool),
+		Persistence: failingVersionedStore{VersionedStore: testVersioned(t, database), loadErr: errors.New("load failed")},
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 	})
@@ -245,7 +246,8 @@ func TestCorruptLoadRefusesTheSocketAndReadsAsUnloadable(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
 		Store:       database,
-		Persistence: failingVersionedStore{VersionedStore: NewPgVersioned(database), loadUpdate: []byte{0xff}},
+		Dedicated:   storetest.Dedicated(t, database.Pool),
+		Persistence: failingVersionedStore{VersionedStore: testVersioned(t, database), loadUpdate: []byte{0xff}},
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 	})
@@ -324,12 +326,13 @@ func TestTheStoreJudgesAnUpdateByItsHeader(t *testing.T) {
 				t.Fatalf("begin the append: %v", err)
 			}
 			defer tx.Rollback(ctx)
-			_, appended := NewPgVersioned(database).AppendUpdateTx(ctx, tx, artifactID, test.update, true)
+			_, appended := testVersioned(t, database).AppendUpdateTx(ctx, tx, artifactID, test.update, true)
 			test.appended(t, appended)
 
 			service := New(Deps{
 				Store:       database,
-				Persistence: failingVersionedStore{VersionedStore: NewPgVersioned(database), loadUpdate: test.update},
+				Dedicated:   storetest.Dedicated(t, database.Pool),
+				Persistence: failingVersionedStore{VersionedStore: testVersioned(t, database), loadUpdate: test.update},
 				Events:      events.NewBroker(),
 				Identity:    headerIdentity(database),
 				Settle:      time.Hour,
@@ -383,9 +386,10 @@ func TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "")
-			panicking := &panickingRoomLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID}
+			panicking := &panickingRoomLoadStore{VersionedStore: testVersioned(t, database), room: artifactID}
 			service := New(Deps{
 				Store:       database,
+				Dedicated:   storetest.Dedicated(t, database.Pool),
 				Persistence: panicking,
 				Events:      events.NewBroker(),
 				Identity:    headerIdentity(database),
@@ -544,7 +548,7 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
-		Store: database, Events: events.NewBroker(),
+		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(),
 		Identity: headerIdentity(database),
 	})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
@@ -575,7 +579,13 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 	if err := testwait.Receive(t, "Shutdown to answer once it closed the browser's socket", shutdown); err != nil {
 		t.Fatalf("shutdown with document peer: %v", err)
 	}
-	if got, err := service.Text(context.Background(), artifactID); err != nil || got != "before\n" {
+	reloaded := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour})
+	defer func() {
+		if err := docstest.Shutdown(t, context.Background(), reloaded); err != nil {
+			t.Errorf("shutdown the reloaded document service: %v", err)
+		}
+	}()
+	if got, err := reloaded.Text(context.Background(), artifactID); err != nil || got != "before\n" {
 		t.Fatalf("text after closing document peer = %q (%v), want before", got, err)
 	}
 }
@@ -586,7 +596,7 @@ func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *t
 	artifactID := createDocument(t, database, "before")
 	fake := clocktest.New(time.Now())
 	service := New(Deps{
-		Store: database, Events: events.NewBroker(),
+		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(),
 		Identity: headerIdentity(database),
 		Settle:   time.Hour,
 		Clock:    fake,
@@ -635,7 +645,7 @@ func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *t
 	if err := service.waitForDurableAppends(testwait.Context(t), artifactID); err != nil {
 		t.Fatalf("wait for the locked append to be stored: %v", err)
 	}
-	reloaded := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	reloaded := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour})
 	defer docstest.Shutdown(t, context.Background(), reloaded)
 	if got, err := reloaded.Text(context.Background(), artifactID); err != nil || got != "after\n" {
 		t.Fatalf("text after the shutdown the locked append outlasted = %q (%v), want after", got, err)
@@ -648,7 +658,8 @@ func TestAppendFailureClosesDocumentConnectionAndReloadsRoom(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
 		Store:       database,
-		Persistence: failingVersionedStore{VersionedStore: NewPgVersioned(database), appendErr: errors.New("append failed")},
+		Dedicated:   storetest.Dedicated(t, database.Pool),
+		Persistence: failingVersionedStore{VersionedStore: testVersioned(t, database), appendErr: errors.New("append failed")},
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 		Settle:      time.Hour,
@@ -680,7 +691,8 @@ func TestFailedRoomEvictsAndReloadsOnNextAccess(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{
 		Store:       database,
-		Persistence: &failingOnceVersionedStore{VersionedStore: NewPgVersioned(database)},
+		Dedicated:   storetest.Dedicated(t, database.Pool),
+		Persistence: &failingOnceVersionedStore{VersionedStore: testVersioned(t, database)},
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 	})

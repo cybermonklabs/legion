@@ -49,6 +49,7 @@ func newInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API, ad
 	seedPeople(t, database, "alice", "bob")
 	input := DepsInput{
 		Store:       database,
+		Listen:      storetest.ListenerPool(t, database.Pool),
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs:        docsAPI,
@@ -711,7 +712,7 @@ func TestAnchorsCaptureAnUnnamedVersionWhenLiveTextChanged(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -933,7 +934,7 @@ func TestCommentsSuggestionsAndArtifactFilter(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1031,7 +1032,7 @@ func TestSuggestionAcceptAppliesLiveDocument(t *testing.T) {
 	start := documentClock.Now()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
+		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Clock: documentClock})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1112,7 +1113,7 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1248,8 +1249,8 @@ func TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent(t *testing.T
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit ask: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		delete from events where type = 'ask.opened' and payload->>'id' = $1
+	if _, err := storetest.DeleteEvents(context.Background(), database.Pool, `
+		delete from events where type = 'ask.opened' and payload->>'id' = $1 returning id
 	`, ask.ID); err != nil {
 		t.Fatalf("delete ask.opened event: %v", err)
 	}
@@ -1309,7 +1310,7 @@ func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 	documentClock := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
+		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Clock: documentClock})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1351,7 +1352,7 @@ func TestResolveOrphanedSuggestionSucceeds(t *testing.T) {
 	documentClock := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
+		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Clock: documentClock})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1399,7 +1400,7 @@ func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
 	documentClock := clocktest.New(time.Now())
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
+		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Clock: documentClock})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1502,7 +1503,7 @@ func TestSuggestionAcceptClearsPendingAuthorBeforeNextVersion(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -1709,7 +1710,7 @@ func TestConcurrentSuggestionAcceptAppliesReplacementExactlyOnce(t *testing.T) {
 	var documentService *docs.Service
 	var gate *firstReplaceGate
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		gate = &firstReplaceGate{
 			API: documentService, firstEntered: make(chan struct{}), releaseFirst: make(chan struct{}), secondEntered: make(chan struct{}),
@@ -1766,7 +1767,7 @@ func TestSuggestionAcceptChecksClosureBeforeApplyingReplacement(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: clocktest.New(time.Now())})
+		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Clock: clocktest.New(time.Now())})
 		shutDownAtEnd(t, documentService)
 		return documentService
 	})
@@ -2633,7 +2634,9 @@ func awaitMarkProjection(t *testing.T, database *store.Store, artifactID, markID
 
 func findMarkProjection(t *testing.T, database *store.Store, artifactID, markID string) (map[string]any, bool) {
 	t.Helper()
-	loaded, err := docs.NewPgVersioned(database).Load(context.Background(), artifactID)
+	versioned := docs.NewPgVersioned(database)
+	defer versioned.Close()
+	loaded, err := versioned.Load(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("load persisted document: %v", err)
 	}

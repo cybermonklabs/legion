@@ -49,14 +49,14 @@ func insertRefusedPastTheDecodeCap(t *testing.T, conditional bool) {
 		markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
 	}
 	document := createDocument(t, database, markdown)
-	seeder := New(testServiceDeps(database))
+	seeder := New(testServiceDeps(t, database))
 	seeder.SetFormGate(formKept)
 	seedServiceText(t, seeder, document, markdown)
 	if err := seeder.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
 	const margin = 32
-	versioned := NewPgVersioned(database)
+	versioned := testVersioned(t, database)
 	fill := maxUpdateItems - margin - loadDocument(t, versioned, document).Doc.StructCount()
 	if err := AppendStoredChangeForTest(ctx, database, document, func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
 		filler := transaction.GetMap("decode-cap-filler")

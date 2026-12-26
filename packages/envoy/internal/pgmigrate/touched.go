@@ -19,22 +19,38 @@ const (
 	dropsTable
 )
 
+const relationForm = `(?:only\b\s*)?(?:\(\s*[\w."]+\s*\)|[\w."]+)`
+
 var touchedTablePatterns = []struct {
 	pattern   *regexp.Regexp
 	writes    rowWrite
 	skipFirst []string
 }{
-	{regexp.MustCompile(`(?is)\bcreate\s+(?:unique\s+)?index\s+(?:concurrently\s+)?(?:(?:if\s+not\s+exists\s+)?[\w."]+\s+)?on\s+(?:only\s+)?([\w."]+)`), 0, nil},
+	{regexp.MustCompile(`(?is)\bcreate\s+(?:unique\s+)?index\s+(?:concurrently\s+)?(?:(?:if\s+not\s+exists\s+)?[\w."]+\s+)?on\s+(` + relationForm + `)`), 0, nil},
 	{regexp.MustCompile(`(?is)\bdrop\s+table\s+(?:if\s+exists\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), dropsTable, nil},
-	{regexp.MustCompile(`(?is)\btruncate\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, []string{"on", "or"}},
+	{regexp.MustCompile(`(?is)\btruncate\s+(?:table\s+)?(` + relationForm + `(?:\s*,\s*` + relationForm + `)*)`), 0, []string{"on", "or"}},
 	{regexp.MustCompile(`(?is)\bcreate\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+[\w."]+.*?\bon\s+([\w."]+)`), 0, nil},
 	{regexp.MustCompile(`(?is)\bdrop\s+trigger\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`), 0, nil},
-	{regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?([\w."]+)(?:\s+(?:as\s+)?[\w"]+)?\s+set\b`), writesRows, nil},
-	{regexp.MustCompile(`(?is)\bdelete\s+from\s+(?:only\s+)?([\w."]+)`), writesRows, nil},
+	{regexp.MustCompile(`(?is)\bupdate\s+(` + relationForm + `)(?:\s*\*\s*|\s+|\b)(?:(?:as\s+)?[\w"]+\s+)?set\b`), writesRows, nil},
+	{regexp.MustCompile(`(?is)\bdelete\s+from\s+(` + relationForm + `)`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)`), writesRows, nil},
-	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, nil},
+	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?(` + relationForm + `(?:\s*,\s*` + relationForm + `)*)`), 0, nil},
 	{regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`), 0, nil},
 }
+
+var rowWritingPatterns = []extraPattern{
+	{pattern: regexp.MustCompile(`(?is)\bmerge\s+into\s+(` + relationForm + `)`)},
+	{pattern: regexp.MustCompile(`(?is)\bcopy\s+([\w."]+)(?:\s*\([\w\s,"]*\))?\s+from\b`)},
+	{pattern: regexp.MustCompile(`(?is)\bcreate\s+(?:(?:global|local)\s+)?(?:(?:temp|temporary|unlogged)\s+)?table\s+(?:if\s+not\s+exists\s+)?([\w."]+)(?:\s*\([\w\s,"]*\))?(?:\s+using\s+[\w"]+)?(?:\s+with\s*\([^;)]*\)|\s+without\s+oids)?(?:\s+on\s+commit\s+(?:drop|delete\s+rows|preserve\s+rows))?(?:\s+tablespace\s+[\w"]+)?\s+as\b[^;]*?(?:;|$)`), unless: noData},
+	{pattern: regexp.MustCompile(`(?is)\bselect\b[^;]*?\binto\s+(?:(?:temp|temporary|unlogged)\s+)?(?:table\s+)?([\w."]+)`)},
+}
+
+type extraPattern struct {
+	pattern *regexp.Regexp
+	unless  *regexp.Regexp
+}
+
+var noData = regexp.MustCompile(`(?is)\bwith\s+no\s+data\s*;?$`)
 
 func alterTableTouch(sql string, tokens []sqlToken) touch {
 	r := headReader{sql: sql, tokens: tokens}
@@ -44,15 +60,22 @@ func alterTableTouch(sql string, tokens []sqlToken) touch {
 	if r.keyword("if") && !r.keyword("exists") {
 		r.at--
 	}
-	only := r.keyword("only")
-	parenthesized := only && r.punctuation("(")
-	name := readLockName(&r)
-	if name == "" || parenthesized && !r.punctuation(")") {
+	name, only := readRelation(&r)
+	if name == "" {
 		return touch{}
 	}
 	enable := only && r.keyword("enable") && r.keyword("row") &&
 		r.keyword("level") && r.keyword("security") && r.at == len(tokens)
 	return touch{name: name, only: enable}
+}
+
+func readRelation(r *headReader) (name string, only bool) {
+	only = r.keyword("only")
+	parenthesized := only && r.punctuation("(")
+	if name = readLockName(r); name == "" || parenthesized && !r.punctuation(")") {
+		return "", false
+	}
+	return name, only
 }
 
 var plainLockNamePart = regexp.MustCompile(`^[a-z_][a-z0-9_$]*$`)
@@ -93,16 +116,48 @@ func readLockName(r *headReader) string {
 	return ""
 }
 
-var touchedIndexPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?is)\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?([\w."]+)`),
-	regexp.MustCompile(`(?is)\balter\s+index\s+(?:if\s+exists\s+)?([\w."]+)`),
+// TouchedTables names, sorted and once each, the tables a migration's statements lock above ACCESS
+// SHARE: the targets of alter table, create index … on, drop table, truncate, create trigger … on,
+// drop trigger … on, update (with or without an alias), delete from, insert into and lock table,
+// and the table a foreign key references. A table a statement only reads (insert … select from,
+// create view … as) is left out: its ACCESS SHARE waits only behind an ACCESS EXCLUSIVE holder. So is
+// the table of an index that drop index or alter index names, which FirstLockTables resolves. It
+// reads the statements the migration runs, as readMigration gives them. Simple names are normalized
+// without a public. qualifier or unnecessary quotes; quoted names keep the case PostgreSQL needs to
+// resolve them, and only alter table's keep other punctuation: elsewhere a quoted name holding a
+// character other than a letter, a digit, an underscore, a dot or a doubled quote is left out. It
+// reads the forms the repository's migrations use. It is not the runner's first lock, which
+// FirstLockTables answers from the same touches (firstLockNames).
+func TouchedTables(sql string) []string {
+	return tableNames(sql, func(touch) bool { return true }, nil)
 }
 
-func TouchedTables(sql string) []string {
-	_, matches := matchedTouches(sql)
+// RowWrittenTables names, sorted and once each, the tables whose rows a statement of the migration
+// writes: the targets of insert into, update and delete from (TouchedTables' writes), and of the
+// forms that touchedTablePatterns leaves out (rowWritingPatterns): merge into, copy … from, and a
+// table created from a query, by create table … as (but one created with no data) or
+// select … into. It reads the statements readMigration gives, as TouchedTables does, so a write
+// in dynamic SQL is not named, and in a do block select … into names the word after into: the
+// variable it fills, or strict.
+func RowWrittenTables(sql string) []string {
+	writes := func(t touch) bool { return t.writes == writesRows }
+	return tableNames(sql, writes, rowWritingPatterns)
+}
+
+func tableNames(sql string, keep func(touch) bool, extra []extraPattern) []string {
+	code, matches := matchedTouches(sql)
 	var names []string
 	for _, touch := range matches {
-		names = append(names, touch.name)
+		if keep(touch) {
+			names = append(names, touch.name)
+		}
+	}
+	for _, form := range extra {
+		for _, match := range form.pattern.FindAllStringSubmatch(code, -1) {
+			if form.unless == nil || !form.unless.MatchString(match[0]) {
+				names = append(names, namesIn(match[1])...)
+			}
+		}
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
@@ -115,9 +170,9 @@ type touch struct {
 }
 
 func matchedTouches(sql string) (string, []touch) {
-	var scrubbed strings.Builder
+	var scrubbed scrubbedCode
 	out := readMigration(sql, &scrubbed, nil, false)
-	code := scrubbed.String()
+	code := scrubbed.text.String()
 	for _, form := range touchedTablePatterns {
 		for _, name := range matchedNames(code, form.pattern, form.skipFirst) {
 			out = append(out, touch{name: name, writes: form.writes})
@@ -126,42 +181,106 @@ func matchedTouches(sql string) (string, []touch) {
 	return code, out
 }
 
-func indexMatches(code string) []string {
-	var out []string
-	for _, pattern := range touchedIndexPatterns {
-		out = append(out, matchedNames(code, pattern, nil)...)
+type scrubbedCode struct {
+	text             strings.Builder
+	gapped, afterDot bool
+}
+
+func (c *scrubbedCode) gap() {
+	c.gapped = true
+}
+
+func (c *scrubbedCode) token(text string) {
+	dot := text == "."
+	if c.gapped && !dot && !c.afterDot {
+		c.text.WriteByte(' ')
 	}
-	return out
+	c.gapped, c.afterDot = false, dot
+	c.text.WriteString(text)
+}
+
+func indexMatches(code string) ([]string, error) {
+	var tokens []sqlToken
+	scanSQL(code, func(token sqlToken) error {
+		if token.kind != sqlSpace && token.kind != sqlComment {
+			tokens = append(tokens, token)
+		}
+		return nil
+	})
+	var out []string
+	for at := range tokens {
+		r := headReader{sql: code, tokens: tokens, at: at}
+		drop := r.keyword("drop")
+		if !drop && !r.keyword("alter") {
+			continue
+		}
+		if !r.keyword("index") {
+			continue
+		}
+		if drop {
+			r.keyword("concurrently")
+		}
+		if r.keyword("if") && !r.keyword("exists") {
+			r.at--
+		}
+		for {
+			name := readLockName(&r)
+			if name == "" {
+				if r.at < len(tokens) && (tokens[r.at].kind == sqlUnicodeEscape || tokens[r.at].kind == sqlQuotedIdentifier) {
+					return nil, fmt.Errorf("read first-lock tables: cannot read the index name %s: write it as a plain or quoted name without Unicode escapes (U&)",
+						code[tokens[r.at].start:tokens[r.at].end])
+				}
+				break
+			}
+			out = append(out, name)
+			if !drop || !r.punctuation(",") {
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []string {
 	var names []string
 	for _, match := range pattern.FindAllStringSubmatch(code, -1) {
-		raws := strings.Split(match[1], ",")
-		if len(skipFirst) != 0 && slices.Contains(skipFirst, strings.ToLower(strings.TrimSpace(raws[0]))) {
+		first, _, _ := strings.Cut(match[1], ",")
+		if len(skipFirst) != 0 && slices.Contains(skipFirst, strings.ToLower(strings.TrimSpace(first))) {
 			continue
 		}
-		for _, raw := range raws {
-			name := normalizeMatchedName(strings.TrimSpace(raw))
-			if name != "" {
-				names = append(names, name)
-			}
+		names = append(names, namesIn(match[1])...)
+	}
+	return names
+}
+
+func namesIn(list string) []string {
+	var names []string
+	for _, raw := range strings.Split(list, ",") {
+		if name := TableName(strings.TrimSpace(raw)); name != "" {
+			names = append(names, name)
 		}
 	}
 	return names
 }
 
-func normalizeMatchedName(raw string) string {
-	if !strings.ContainsRune(raw, '"') {
+// TableName is a table as a statement names it (raw), named as TouchedTables and RowWrittenTables
+// name it. An unquoted name is folded to lower case without a public. qualifier on the fast path.
+// A name with quotes, ONLY or parentheses is read as
+// alterTableTouch reads ALTER TABLE's relation (readRelation), so a recursive touch can resolve to
+// the same relation: a quoted part keeps its quotes where PostgreSQL needs them.
+func TableName(raw string) string {
+	if !strings.ContainsAny(raw, "\"( \t\n\f\r") {
 		return strings.TrimPrefix(downcaseIdentifier(raw), "public.")
 	}
 	var tokens []sqlToken
 	scanSQL(raw, func(token sqlToken) error {
-		tokens = append(tokens, token)
+		if token.kind != sqlSpace {
+			tokens = append(tokens, token)
+		}
 		return nil
 	})
 	r := headReader{sql: raw, tokens: tokens}
-	name := readLockName(&r)
+	name, _ := readRelation(&r)
 	if r.at != len(tokens) {
 		return ""
 	}
@@ -213,7 +332,7 @@ func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
 	return keys, nil
 }
 
-func readMigration(sql string, code *strings.Builder, out []touch, inBody bool) []touch {
+func readMigration(sql string, code *scrubbedCode, out []touch, inBody bool) []touch {
 	statement := ""
 	var alter []sqlToken
 	finishAlter := func() {
@@ -238,17 +357,17 @@ func readMigration(sql string, code *strings.Builder, out []touch, inBody bool) 
 		}
 		switch {
 		case token.kind == sqlComment, token.kind == sqlSpace:
-			code.WriteByte(' ')
+			code.gap()
 		case token.kind == sqlString, token.kind == sqlUnicodeEscape && text[2] == '\'':
-			code.WriteString("''")
+			code.token("''")
 		case token.kind == sqlDollarString && statement == "do":
 			open := strings.IndexByte(text[1:], '$') + 2
 			body := strings.TrimSuffix(text[open:], text[:open])
-			code.WriteByte(' ')
+			code.gap()
 			out = readMigration(body, code, out, true)
-			code.WriteByte(' ')
+			code.gap()
 		case token.kind == sqlDollarString:
-			code.WriteString("''")
+			code.token("''")
 		default:
 			switch {
 			case token.kind == sqlWord && statement == "":
@@ -256,7 +375,7 @@ func readMigration(sql string, code *strings.Builder, out []touch, inBody bool) 
 			case text == ";":
 				statement = ""
 			}
-			code.WriteString(text)
+			code.token(text)
 		}
 		return nil
 	})
@@ -285,7 +404,11 @@ func firstLockNames(ctx context.Context, q Querier, code string, matches []touch
 			dropped[touch.name] = true
 		}
 	}
-	for _, index := range indexMatches(code) {
+	indexes, err := indexMatches(code)
+	if err != nil {
+		return nil, err
+	}
+	for _, index := range indexes {
 		table, err := indexTable(ctx, q, index)
 		if err != nil {
 			return nil, err

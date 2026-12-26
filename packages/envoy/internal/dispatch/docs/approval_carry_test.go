@@ -590,7 +590,7 @@ func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Context\n")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: stagedAhead})
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
@@ -675,7 +675,7 @@ func seededRegionDocumentGated(t *testing.T, gate FormGate) (*store.Store, *Serv
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, regionSpec)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: stagedAhead})
 	if gate != nil {
 		service.SetFormGate(gate)
 	}
@@ -1164,7 +1164,7 @@ func TestATransactionCannotCarryOneDocumentsApprovalTwice(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Context\n")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: stagedAhead})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: stagedAhead})
 	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, ctx, service); err != nil {
 			t.Errorf("shutdown document service: %v", err)

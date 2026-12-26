@@ -675,12 +675,13 @@ func newRetiringRoomService(t *testing.T, serviceClock clock.Clock) (*Service, *
 	t.Helper()
 	database := storetest.Open(t)
 	service := New(Deps{
-		Store:    database,
-		Events:   events.NewBroker(),
-		Identity: headerIdentity(database),
-		Origins:  testOrigins,
-		Settle:   time.Hour,
-		Clock:    serviceClock,
+		Store:     database,
+		Dedicated: storetest.Dedicated(t, database.Pool),
+		Events:    events.NewBroker(),
+		Identity:  headerIdentity(database),
+		Origins:   testOrigins,
+		Settle:    time.Hour,
+		Clock:     serviceClock,
 	})
 	testcleanup.Add(t, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

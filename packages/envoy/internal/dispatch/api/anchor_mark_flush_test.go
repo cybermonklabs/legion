@@ -31,7 +31,7 @@ func TestAMarkAnchoredCommentAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
 			documentService, handler, database, _ := browserDocumentServerLoggingTo(t, logger)
 			runDocumentRoomSync(t, database, documentService)
 			second := storetest.SecondProcess(t, database)
-			other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: time.Hour, Logger: logger})
+			other := docs.New(docs.Deps{Store: second, Dedicated: storetest.Dedicated(t, second.Pool), Identity: headerIdentity(second), Settle: time.Hour, Logger: logger})
 			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), other) })
 			runDocumentRoomSync(t, second, other)
 

@@ -58,7 +58,7 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	logs := &logtest.Buffer{}
-	limits := ratelimit.New(pool)
+	limits := ratelimit.New(pool, nil)
 	github := newRepairGitHub(t)
 	client := github.client(limits)
 	h := &harness{

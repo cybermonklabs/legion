@@ -1892,8 +1892,8 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	appends := &failingBrowserAppendStore{VersionedStore: NewPgVersioned(database)}
-	service := New(Deps{Store: database, Persistence: appends, Events: events.NewBroker(), Settle: time.Hour})
+	appends := &failingBrowserAppendStore{VersionedStore: testVersioned(t, database)}
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: appends, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)

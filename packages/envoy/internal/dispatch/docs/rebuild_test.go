@@ -66,14 +66,14 @@ func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown
 func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
-	persistence := NewPgVersioned(database)
+	persistence := testVersioned(t, database)
 	for _, update := range oversizedHistory(t) {
 		if _, err := persistence.AppendUpdate(context.Background(), artifactID, update); err != nil {
 			t.Fatalf("append accepted history update: %v", err)
 		}
 	}
 
-	service := newSchemaRepairService(database)
+	service := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown rebuilt service: %v", err)
@@ -152,7 +152,7 @@ func TestAStoredHistoryYgoRefusesFromItsClocksCannotLoad(t *testing.T) {
 			t.Errorf("write the seed document: %v", err)
 		}
 	})
-	persist := NewPgVersioned(database)
+	persist := testVersioned(t, database)
 	if _, err := persist.AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(seed, nil)); err != nil {
 		t.Fatalf("store the document's first update: %v", err)
 	}
@@ -166,7 +166,7 @@ func TestAStoredHistoryYgoRefusesFromItsClocksCannotLoad(t *testing.T) {
 		t.Fatalf("store the update an earlier release took: %v", err)
 	}
 
-	service := newSchemaRepairService(database)
+	service := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown service: %v", err)
@@ -193,7 +193,7 @@ func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testi
 			t.Errorf("write the seed document: %v", err)
 		}
 	})
-	if _, err := NewPgVersioned(database).AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(seed, nil)); err != nil {
+	if _, err := testVersioned(t, database).AppendUpdate(ctx, artifactID, crdt.EncodeStateAsUpdateV1(seed, nil)); err != nil {
 		t.Fatalf("store the document's first update: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
@@ -202,7 +202,7 @@ func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testi
 		t.Fatalf("store the update an earlier release took: %v", err)
 	}
 
-	service := newSchemaRepairService(database)
+	service := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown service: %v", err)
@@ -292,7 +292,7 @@ func TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $2 where artifact_id = $1`, artifactID, heavy); err != nil {
 		t.Fatalf("store a version past the element limit: %v", err)
 	}
-	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: &rebuildCaptureStore{VersionedStore: testVersioned(t, database), invalid: true}})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
 		t.Fatalf("rebuild from a version past the element limit: %v", err)
@@ -307,7 +307,7 @@ func storeLatestVersion(t *testing.T, database *store.Store, artifactID, markdow
 	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $2 where artifact_id = $1`, artifactID, markdown); err != nil {
 		t.Fatalf("store the latest version: %v", err)
 	}
-	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: &rebuildCaptureStore{VersionedStore: testVersioned(t, database), invalid: true}})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	return service
 }
@@ -369,8 +369,8 @@ func TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge(t *testing.T) {
 		return rows
 	}
 	before := history(t)
-	persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
-	service := New(Deps{Store: database, Persistence: persist})
+	persist := &rebuildCaptureStore{VersionedStore: testVersioned(t, database), invalid: true}
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: persist})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	_, _, err := rebuildDocument(t, service, artifactID, nil)
 	if !errors.Is(err, ErrDocumentTooLarge) || !strings.HasPrefix(err.Error(), "document too large to store: ") || !strings.Contains(err.Error(), fmt.Sprintf("exceed the %d", maxUpdateItems)) {
@@ -385,8 +385,8 @@ func TestARebuildFromSuppliedMarkdownIsWeighedAsANewDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
-	persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
-	service := New(Deps{Store: database, Persistence: persist})
+	persist := &rebuildCaptureStore{VersionedStore: testVersioned(t, database), invalid: true}
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: persist})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	headings := func(width int) string {
 		return strings.Repeat("# "+strings.Repeat("a", width-3)+"\n", 16_384)
@@ -416,8 +416,8 @@ func TestARebuildFromMarkdownTheLatestVersionHoldsInAnotherSpellingWritesNoVersi
 	approveStoredVersion(t, database, same, approved, "alice")
 	changed := createDocument(t, database, looseList)
 	stored := respellLatestVersion(t, database, changed, respelledLooseList, pmdoc.RendererVersion-1)
-	persist := &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}
-	service := New(Deps{Store: database, Persistence: persist})
+	persist := &rebuildCaptureStore{VersionedStore: testVersioned(t, database), invalid: true}
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: persist})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 
 	markdown := looseList
@@ -449,7 +449,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
-	service := newSchemaRepairService(database)
+	service := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown: %v", err)
@@ -477,7 +477,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 		`update artifact_versions set markdown = $2 where artifact_id = $1`, second, stored); err != nil {
 		t.Fatalf("store the version: %v", err)
 	}
-	rebuilding := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
+	rebuilding := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: &rebuildCaptureStore{VersionedStore: testVersioned(t, database), invalid: true}})
 	testcleanup.Add(t, func() {
 		if err := rebuilding.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown rebuilding service: %v", err)
@@ -492,7 +492,7 @@ func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 
 	var invalid *ErrInvalidAskBlock
 	third := createDocument(t, database, "")
-	fresh := newSchemaRepairService(database)
+	fresh := newSchemaRepairService(t, database)
 	testcleanup.Add(t, func() {
 		if err := fresh.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown fresh service: %v", err)

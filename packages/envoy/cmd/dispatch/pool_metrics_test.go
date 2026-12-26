@@ -9,97 +9,79 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts is the pool-metrics inventory: with
-// every pool of the store opened and a process registered, scraping /metrics carries the three
-// connection gauges for exactly the fourteen pools (thirteen of store.Pool.Stats plus registry),
-// reports a held connection of the shared pool in dispatch_db_pool_in_use_conns{pool="requests"},
-// and sums every pool's max_conns but listen's, plus store.ListenerConnections,
-// store.HNSWFreezeConnections and store.HealthRetirementConnections, to
-// store.ConnectionsPerProcess. listen is left out of that sum because its one-connection pool
-// bounds dials in flight; the connections it hands off are hijacked out of it and counted by
-// store.ListenerConnections. The HNSW freeze's one direct connection and a retiring health
-// backend belong to no pool, so no gauge carries them.
 func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database := storetest.Open(t)
-
-	keys, err := auth.ParseSigningKeys("pool-metrics-test-signing-key")
+	fixture := storetest.Open(t)
+	config := fixture.Pool.Config()
+	config.MaxConns = store.SharedPurpose.Size
+	config.MinConns = 0
+	config.MinIdleConns = 0
+	shared, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
-		t.Fatalf("parse signing keys: %v", err)
+		t.Fatalf("construct the unopened shared pool: %v", err)
 	}
-	registration, err := processes.Register(ctx, database.Pool, processes.Instance{
-		Commit:      "test",
-		SigningKeys: keys.Fingerprints(),
-	}, nil)
-	if err != nil {
-		t.Fatalf("register server process: %v", err)
-	}
-	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
+	database := &store.Store{Pool: store.NewPool(shared)}
+	t.Cleanup(database.Pool.Close)
 
-	if _, err := database.Pool.Rooms(); err != nil {
-		t.Fatalf("open rooms pool: %v", err)
+	declare := func(spec store.Purpose) *store.PurposePool {
+		t.Helper()
+		pool := store.NewPurposePool(database.Pool, spec)
+		t.Cleanup(pool.Close)
+		return pool
 	}
-	if _, err := database.Pool.RoomAppends(); err != nil {
-		t.Fatalf("open room-appends pool: %v", err)
+	health := newHealthProbe(database.Pool)
+	t.Cleanup(health.Close)
+	lanes := ratelimit.NewGraphQLLanes(database.Pool, store.Budget{})
+	t.Cleanup(lanes.Close)
+	state := &startupState{
+		database:      database,
+		health:        health,
+		githubLanes:   lanes,
+		listen:        declare(listenPurpose),
+		leasePool:     declare(leasePurpose),
+		outboxPurpose: declare(outbox.PoolPurpose),
+		relayPurpose:  declare(outbox.RelayPurpose),
+		horizon:       declare(events.HorizonPurpose),
+		textTrees:     declare(texttreefill.PoolPurpose),
 	}
-	if _, err := database.Pool.Healthy(ctx); err != nil {
-		t.Fatalf("open health pool: %v", err)
+	documents := docs.New(docs.Deps{
+		Store: database, Dedicated: storetest.Dedicated(t, database.Pool),
+		Events: events.NewBroker(), Horizon: state.horizon,
+	})
+	t.Cleanup(documents.ClosePools)
+	state.documentService = documents
+	rooms, roomAppends := documents.RoomPools()
+	purposePools := map[string]*store.PurposePool{
+		"rooms":        rooms,
+		"room-appends": roomAppends,
+		"compaction":   documents.CompactionPool(),
+		"listen":       state.listen,
+		"leases":       state.leasePool,
+		"outbox":       state.outboxPurpose,
+		"relay":        state.relayPurpose,
+		"horizon":      state.horizon,
+		"text-trees":   state.textTrees,
 	}
-	listener, err := database.Pool.Listener(ctx)
-	if err != nil {
-		t.Fatalf("open listener pool: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close(context.Background()) })
-	if _, err := database.Pool.Leases(); err != nil {
-		t.Fatalf("open leases pool: %v", err)
-	}
-	if err := database.Pool.OpenRelay(); err != nil {
-		t.Fatalf("open relay pool: %v", err)
-	}
-	if _, err := database.Pool.Outbox(); err != nil {
-		t.Fatalf("open outbox pool: %v", err)
-	}
-	if _, err := database.Pool.Compaction(); err != nil {
-		t.Fatalf("open compaction pool: %v", err)
-	}
-	if _, err := database.Pool.Horizon(); err != nil {
-		t.Fatalf("open horizon pool: %v", err)
-	}
-	if _, err := database.Pool.TextTrees(); err != nil {
-		t.Fatalf("open text-trees pool: %v", err)
-	}
-	for _, bulk := range []bool{false, true} {
-		release, err := database.Pool.TakeGraphQLSlot(ctx, 1, bulk)
-		if err != nil {
-			t.Fatalf("open the GitHub GraphQL lane pool (bulk %t): %v", bulk, err)
-		}
-		release()
-	}
-
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a shared connection: %v", err)
-	}
-	released := false
-	release := func() {
-		if !released {
-			released = true
-			conn.Release()
-		}
-	}
-	defer release()
-
 	registry := metrics.New()
-	registerPoolMetrics(registry, database.Pool, registration)
+	registerPoolMetrics(registry, state.metricPools(nil))
 
 	scrape := func() (string, map[string]map[string]int64) {
 		t.Helper()
@@ -127,6 +109,83 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		}
 		return body, series
 	}
+
+	body, cold := scrape()
+	for _, metricName := range []string{
+		"dispatch_db_pool_in_use_conns",
+		"dispatch_db_pool_open_conns",
+		"dispatch_db_pool_max_conns",
+	} {
+		byPool := cold[metricName]
+		if _, ok := byPool["requests"]; !ok || len(byPool) != 1 {
+			t.Errorf("cold %s pools = %v, want only requests\nscrape:\n%s", metricName, byPool, body)
+		}
+	}
+	for _, metricName := range []string{"dispatch_db_pool_in_use_conns", "dispatch_db_pool_open_conns"} {
+		if got := cold[metricName]["requests"]; got != 0 {
+			t.Errorf("cold %s{pool=\"requests\"} = %d, want 0", metricName, got)
+		}
+	}
+	if got := cold["dispatch_db_pool_max_conns"]["requests"]; got != int64(store.SharedPurpose.Size) {
+		t.Errorf("cold dispatch_db_pool_max_conns{pool=\"requests\"} = %d, want %d", got, store.SharedPurpose.Size)
+	}
+	if stat := database.Pool.Stat(); stat.TotalConns() != 0 || stat.NewConnsCount() != 0 || stat.AcquireCount() != 0 {
+		t.Errorf("cold scrape left shared total=%d, created=%d, acquisitions=%d, want all zero",
+			stat.TotalConns(), stat.NewConnsCount(), stat.AcquireCount())
+	}
+	for name, pool := range purposePools {
+		if stat := pool.Stat(); stat != nil {
+			t.Errorf("cold scrape opened the %s purpose pool", name)
+		}
+	}
+	if stat := health.Stat(); stat != nil {
+		t.Error("cold scrape opened the health purpose pool")
+	}
+	if bulk, targeted := lanes.Stats(); bulk != nil || targeted != nil {
+		t.Error("cold scrape opened a GitHub GraphQL lane purpose pool")
+	}
+
+	keys, err := auth.ParseSigningKeys("pool-metrics-test-signing-key")
+	if err != nil {
+		t.Fatalf("parse signing keys: %v", err)
+	}
+	registration, err := processes.Register(ctx, database.Pool, processes.Instance{
+		Commit:      "test",
+		SigningKeys: keys.Fingerprints(),
+	}, nil)
+	if err != nil {
+		t.Fatalf("register server process: %v", err)
+	}
+	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
+	registry = metrics.New()
+	registerPoolMetrics(registry, state.metricPools(registration))
+	for name, pool := range purposePools {
+		if _, err := pool.Open(); err != nil {
+			t.Fatalf("open the %s pool: %v", name, err)
+		}
+	}
+	if err := health.PingWithin(ctx, time.Minute); err != nil {
+		t.Fatalf("open the health pool: %v", err)
+	}
+	for _, bulk := range []bool{false, true} {
+		release, err := lanes.TakeGraphQLSlot(ctx, 1, bulk)
+		if err != nil {
+			t.Fatalf("open the GitHub GraphQL lane pool (bulk %t): %v", bulk, err)
+		}
+		release()
+	}
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a shared connection: %v", err)
+	}
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			conn.Release()
+		}
+	}
+	defer release()
 
 	body, got := scrape()
 
@@ -176,9 +235,9 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		}
 		maxSum += maxConns
 	}
-	if total := maxSum + store.ListenerConnections + store.HNSWFreezeConnections + store.HealthRetirementConnections; total != store.ConnectionsPerProcess {
-		t.Errorf("sum(dispatch_db_pool_max_conns without listen) (%d) + store.ListenerConnections (%d) + store.HNSWFreezeConnections (%d) + store.HealthRetirementConnections (%d) = %d, want store.ConnectionsPerProcess (%d)",
-			maxSum, store.ListenerConnections, store.HNSWFreezeConnections, store.HealthRetirementConnections, total, store.ConnectionsPerProcess)
+	if total := maxSum + int64(listenerConnections+hnswfreeze.Connections+store.HealthRetirementAllowance); total != int64(connectionsPerProcess()) {
+		t.Errorf("sum(dispatch_db_pool_max_conns without listen) (%d) + listenerConnections (%d) + hnswfreeze.Connections (%d) + store.HealthRetirementAllowance (%d) = %d, want connectionsPerProcess() (%d)",
+			maxSum, listenerConnections, hnswfreeze.Connections, store.HealthRetirementAllowance, total, connectionsPerProcess())
 	}
 
 	release()

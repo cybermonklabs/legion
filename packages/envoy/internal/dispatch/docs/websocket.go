@@ -384,7 +384,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		}
 		return err
 	}
-	rooms, err := s.store.Pool.Rooms()
+	rooms, err := s.pools.rooms.Open()
 	if err != nil {
 		return err
 	}

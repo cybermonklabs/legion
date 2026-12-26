@@ -54,14 +54,14 @@ func newServedOriginsRig(t *testing.T) *servedOriginsRig {
 	people := headerIdentity(database)
 	served, former := []string{readersServed}, []string{readersFormer}
 	documents := docs.New(docs.Deps{
-		Store: database, Events: broker, Identity: people,
+		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Identity: people,
 		Origins: text.ServerOrigins(readersCanonical, served, former),
 		Settle:  time.Hour,
 	})
 	shutDownAtEnd(t, documents)
 	seedPeople(t, database, "alice", "bob")
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: people, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: database, Listen: storetest.ListenerPool(t, database.Pool), Identity: people, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: readersCanonical, ServedOrigins: served, FormerOrigins: former,
 		Docs: documents, Events: broker,
 	})

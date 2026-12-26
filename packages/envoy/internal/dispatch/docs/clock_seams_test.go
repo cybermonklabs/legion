@@ -44,7 +44,7 @@ func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Settle, deps.Clock = settle, fake
 	service := newSeamService(t, deps)
 	service.SetFormGate(formKept)
@@ -82,7 +82,7 @@ func TestACreatedDocumentsSettlementFiresOnDepsClockOnlyOnceTheClockReachesIt(t 
 		t.Fatalf("create the test project: %v", err)
 	}
 	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Settle, deps.Clock = settle, fake
 	service := newSeamService(t, deps)
 	project := "DOC"
@@ -190,8 +190,8 @@ func TestShutdownsDrainEndsAtItsDeadlineOnTheWallClockWhateverDepsClockIs(t *tes
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
-	deps := testServiceDeps(database)
+	appends := &heldStore{VersionedStore: testVersioned(t, database), room: artifactID, entered: make(chan struct{}), release: make(chan struct{})}
+	deps := testServiceDeps(t, database)
 	deps.Persistence = appends
 	deps.Clock = clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
 	deps.ShutdownDrainDeadline = clock.DeadlineAt(time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC), true)

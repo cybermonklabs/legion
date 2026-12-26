@@ -332,7 +332,7 @@ func TestControllerReplacementDoesNotDiscardRateLimit(t *testing.T) {
 	rig := newSettingsScopeRig(t)
 	rig.saySession("controller", brokerTestProject, brokerTestSession)
 	rig.publishRevision(t, brokerTestProject, new(brokerTestSession), 1)
-	limits := ratelimit.New(rig.database.Pool)
+	limits := ratelimit.New(rig.database.Pool, nil)
 	var recordErr error
 	marked := false
 	rig.served.afterControllerAdmitted = func(ctx context.Context) {

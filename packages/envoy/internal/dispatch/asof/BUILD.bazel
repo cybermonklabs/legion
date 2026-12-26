@@ -7,6 +7,7 @@ go_library(
         "answer.go",
         "asof.go",
         "bind.go",
+        "decorator.go",
         "doc.go",
         "event_log.go",
         "shadows.go",
@@ -20,7 +21,12 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/pgmigrate",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
@@ -28,13 +34,31 @@ go_test(
     name = "asof_test",
     srcs = [
         "absent_fields_test.go",
+        "bind_bench_test.go",
         "bind_test.go",
         "cut_test.go",
+        "decorator_test.go",
         "events_shadow_test.go",
+        "history_artifacts_test.go",
+        "history_asks_test.go",
+        "history_comment_deliveries_test.go",
+        "history_comments_test.go",
+        "history_gate_test.go",
+        "history_harness_test.go",
+        "history_issue_components_test.go",
+        "history_issue_external_links_test.go",
+        "history_issue_links_test.go",
+        "history_issues_test.go",
+        "history_message_deliveries_test.go",
+        "history_messages_test.go",
+        "history_posts_test.go",
+        "history_projects_test.go",
+        "history_test.go",
         "indexes_test.go",
         "issue_needs_test.go",
         "payload_shapes_test.go",
         "send_request_keys_test.go",
+        "shadow_templates_test.go",
         "shadows_seed_test.go",
         "shadows_test.go",
         "undated_writes_test.go",
@@ -43,16 +67,20 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
+    embed = [":asof"],
     services = ["postgres"],
     deps = [
-        ":asof",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -64,4 +92,11 @@ go_test(
 exports_files(
     ["testdata/absent-fields.json"],
     visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+# The statements Bind's tests read, which pgmigrate's driver comparison reads too.
+# keep
+exports_files(
+    ["testdata/bind-statements.txt"],
+    visibility = ["//packages/envoy/internal/pgmigrate:__pkg__"],
 )

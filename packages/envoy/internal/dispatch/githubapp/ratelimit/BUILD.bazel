@@ -2,19 +2,31 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "ratelimit",
-    srcs = ["ratelimit.go"],
+    srcs = [
+        "lanes.go",
+        "operating_limits.go",
+        "ratelimit.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/oplimit",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
 go_test(
     name = "ratelimit_test",
-    srcs = ["ratelimit_test.go"],
+    srcs = [
+        "lanes_test.go",
+        "lock_waits_test.go",
+        "ratelimit_test.go",
+    ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimit_test.tsv",
     embed = [":ratelimit"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
@@ -24,6 +36,9 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

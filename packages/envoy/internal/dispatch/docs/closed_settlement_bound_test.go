@@ -134,6 +134,7 @@ func boundedResumptionService(t *testing.T) (*store.Store, *Service) {
 	}
 	service := New(Deps{
 		Store:     database,
+		Dedicated: storetest.Dedicated(t, database.Pool),
 		Events:    events.NewBroker(),
 		Origins:   testOrigins,
 		Settle:    time.Hour,

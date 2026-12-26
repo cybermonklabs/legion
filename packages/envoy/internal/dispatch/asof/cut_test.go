@@ -10,7 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+// TestMain opens each test's store under the cut decorator, as the server opens the pool it serves
+// from, so a read at a cut reads through it, and makes the history tests' templates of the release
+// before the history (historyStart) before the tests, so no test's time pays for them.
+func TestMain(m *testing.M) {
+	storetest.SetDefaultPoolOptions(asof.WithCutDecorator(storetest.DoneHistoryGate()))
+	os.Exit(storetest.MainEagerBuilt(m, releaseBeforeTheHistory, releaseBeforeThroughTheTriggers))
+}
 
 func TestParseCutRoundsDownToTheMicrosecond(t *testing.T) {
 	for _, row := range []struct {

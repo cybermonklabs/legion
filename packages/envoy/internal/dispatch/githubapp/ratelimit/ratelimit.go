@@ -46,9 +46,10 @@ import (
 // after rate-limited answers in a row (CauseOwnBackoff).
 type Cause = githubrate.Cause
 
-// Store reads and writes github_rate_limits on a pool.
+// Store reads and writes github_rate_limits on a pool, and takes GraphQL slots through lanes.
 type Store struct {
-	pool *store.Pool
+	pool  *store.Pool
+	lanes *GraphQLLanes
 	// setBy is the process each row this Store writes names as the one that set its hold.
 	setBy string
 }
@@ -60,10 +61,11 @@ type Option func(*Store)
 // place of githubrate.ProcessName, for a test that runs two Dispatch processes in one binary.
 func SetBy(name string) Option { return func(s *Store) { s.setBy = name } }
 
-// New returns the store on pool, naming this process (githubrate.ProcessName) in each row it
-// writes unless SetBy names another.
-func New(pool *store.Pool, options ...Option) *Store {
-	s := &Store{pool: pool, setBy: githubrate.ProcessName()}
+// New returns the store on pool, which takes its GraphQL slots through lanes: the process's one
+// GraphQLLanes, which every Store of the process is given. A Store given none takes no slot. Each
+// row it writes names this process (githubrate.ProcessName) unless SetBy names another.
+func New(pool *store.Pool, lanes *GraphQLLanes, options ...Option) *Store {
+	s := &Store{pool: pool, lanes: lanes, setBy: githubrate.ProcessName()}
 	for _, option := range options {
 		option(s)
 	}
@@ -124,9 +126,13 @@ func detail(cause Cause, struck int) string {
 	return ""
 }
 
-// TakeGraphQLSlot acquires the installation's lane on the same pool all local clients share.
+// TakeGraphQLSlot takes the installation's slot in its lane (GraphQLLanes.TakeGraphQLSlot). With no
+// lanes it takes none, and its release does nothing.
 func (s *Store) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bool) (func(), error) {
-	return s.pool.TakeGraphQLSlot(ctx, installation, bulk)
+	if s.lanes == nil {
+		return func() {}, nil
+	}
+	return s.lanes.TakeGraphQLSlot(ctx, installation, bulk)
 }
 
 // Limit is one scope's row as it was read or written.

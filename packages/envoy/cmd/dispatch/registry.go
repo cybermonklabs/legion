@@ -23,7 +23,7 @@ const deregisterTimeout = 5 * time.Second
 
 const bootProbeTimeout = 30 * time.Second
 
-func joinRegistry(ctx context.Context, database *store.Store, instance processes.Instance,
+func joinRegistry(ctx context.Context, database *store.Store, health *store.HealthProbe, instance processes.Instance,
 	assets []string, gate *readinessGate) (*processes.Registration, error) {
 	precondition := func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return readiness.CheckAssets(ctx, tx, instance.DashboardBuild, assets)
@@ -33,7 +33,7 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 		var registration *processes.Registration
 		var err error
 		if first || retryingConnection {
-			if _, err = database.Pool.HealthyWithin(ctx, bootProbeTimeout); err != nil {
+			if _, err = health.SchemaVersionWithin(ctx, bootProbeTimeout); err != nil {
 				err = fmt.Errorf("probe the database: %w", err)
 			}
 		}

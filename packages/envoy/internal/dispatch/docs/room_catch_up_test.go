@@ -129,7 +129,7 @@ func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markd
 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 		t.Fatalf("lock the document: %v", err)
 	}
-	persist := NewPgVersioned(database)
+	persist := testVersioned(t, database)
 	head, err := persist.head(ctx, tx, artifactID)
 	if err != nil {
 		t.Fatalf("read the head the rebuild replaces: %v", err)
@@ -426,7 +426,7 @@ func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 		t.Fatalf("begin the write: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	version, err := NewPgVersioned(database).AppendUpdateTx(ctx, tx, artifactID, paragraphUpdate(), true)
+	version, err := testVersioned(t, database).AppendUpdateTx(ctx, tx, artifactID, paragraphUpdate(), true)
 	if err != nil {
 		t.Fatalf("append the write's update: %v", err)
 	}
@@ -684,7 +684,7 @@ func listenForDocumentChanges(t *testing.T, database *store.Store) <-chan docume
 	done := make(chan struct{})
 	var connects atomic.Int32
 	listener := &pglisten.Listener{
-		Dial:     database.Pool.Listener,
+		Dial:     storetest.Listener(t, database.Pool),
 		Channels: []string{documentHeadChannel, documentChangedChannel, documentTestMarkerChannel},
 		OnConnected: func() {
 			if connects.Add(1) == 1 {
@@ -759,7 +759,7 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	heard := listenForDocumentChanges(t, database)
-	persist := NewPgVersioned(database)
+	persist := testVersioned(t, database)
 	persist.processID = "process-under-test"
 	ctx := context.Background()
 
@@ -826,7 +826,7 @@ func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
-	service := New(Deps{Store: database, Persistence: &rebuildCaptureStore{VersionedStore: NewPgVersioned(database), invalid: true}})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: &rebuildCaptureStore{VersionedStore: testVersioned(t, database), invalid: true}})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	heard := listenForDocumentChanges(t, database)
 

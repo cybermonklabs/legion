@@ -29,27 +29,27 @@ type natsHealth struct {
 	presence *streamPresence
 }
 
-func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, health *store.HealthProbe, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
-	mountDispatchHandlers(mux, handler, registry, database, release, d, nats, publisher, fileStore, commit, announcer,
+	mountDispatchHandlers(mux, handler, registry, database, health, release, d, nats, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads)
 	return refuseContentSniffing(routes.ServiceDescLink(mux))
 }
 
-func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, health *store.HealthProbe, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) {
-	healthzPath.Handle(mux, healthzHandler(database, clock.Real(), d, nats, publisher, fileStore, commit, announcer,
+	healthzPath.Handle(mux, healthzHandler(health, clock.Real(), d, nats, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads))
-	readyzPath.HandleFunc(mux, readyzHandler(database, release))
+	readyzPath.HandleFunc(mux, readyzHandler(database, health, release))
 	livezPath.HandleFunc(mux, livez)
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)
@@ -153,7 +153,7 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 	}
 }
 
-func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func healthzHandler(health *store.HealthProbe, probeClock clock.Clock, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.HandlerFunc {
@@ -178,10 +178,10 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		} else {
 			close(filesProbed)
 		}
-		databaseOK := database != nil && database.Pool != nil
+		databaseOK := health != nil
 		var schemaVersion *int
 		if databaseOK {
-			version, err := database.Pool.HealthyOnBy(req.Context(), probeClock, d)
+			version, err := health.SchemaVersionOnBy(req.Context(), probeClock, d)
 			if err != nil {
 				slog.Warn("dispatch: health probe failed", "error", err)
 				databaseOK = false

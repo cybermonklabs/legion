@@ -5,18 +5,25 @@
 -- 20261120004316_events_ask_state.up.sql: the index on events through which a read at a cut
 -- finds the state of each ask, built concurrently.
 --
--- Why it exists. A read at a cut reads each ask from its newest event at or before the cut whose
--- payload is the whole ask, by event id (internal/dispatch/asof, asksShadow). The inbox and the
--- open asks at a cut do this read for every ask of every project. On a copy of production's event
--- log (813,034 events, 2026-11-19), the read of the state of every ask at a cut took 2,382 ms with
--- the indexes that production had, and 1,534 ms with this index. The index holds only the events
--- of those types, keyed by the ask's id in the payload and in id order for each ask. So the read
--- finds the newest of them at the cut with no sort. The index includes created_at, which the read
--- compares with the cut. On the copy it was 1.7 MB. events_ask_payload_id (0030) has the same
--- first key, but its predicate names four of these seven types, so it cannot serve this read.
+-- Why it exists. Until the asks history fill is done, a read at a cut reads each ask from its
+-- newest event at or before the cut whose payload is the whole ask, by event id (asof's
+-- asksPayloadShadow). The inbox and the open asks at a cut do this read for every ask of every
+-- project. On a copy of production's event log (813,034 events, 2026-11-19), the read of the state
+-- of every ask at a cut took 2,382 ms with the indexes that production had, and 1,534 ms with this
+-- index. The index holds only the events of those types, keyed by the ask's id in the payload and
+-- in id order for each ask, so the read fetches each ask's few state events from it and sorts them
+-- (asof's ownEvents says why the order does not stop the scan). The index includes created_at,
+-- which the read compares with the cut. On the copy it was 1.7 MB. events_ask_payload_id (0030) has
+-- the same first key, but its predicate names four of these seven types, so it cannot serve this
+-- read.
 -- It also serves reads built on asof.AskEventsAtCut: ask edits and answers (api.askEventsSource),
 -- opening event ids (events.openedEventIDsQuery), a copied ask's history
 -- (docs.copiedAskHistoryStatement) and a session's answers (sessionanswers.cutAnswerEvents).
+-- The asks shadow reads an ask's state through it only until the asks history fill is done
+-- (store.HistoryGate); from then on its history reader reads it from asks_history, through
+-- asks_history_state. The ask_followers shadow's payload derivation reads an ask's opening through
+-- it, and asof.AsksWordingUnknownStatement and asof.AskAnchorBlocksNotGivenStatement read each
+-- ask's events through it whatever the fills.
 --
 -- The predicate is the shadow's type list and `created_at is not null`. The types must stay the
 -- shadow's word for word: they are asof.AskStateTypes (internal/dispatch/asof/shadows_asks.go),
@@ -27,9 +34,10 @@
 -- asof.TestEachEventIndexNamesTheTypesItsShadowReads reads this file and compares the two lists,
 -- and asof.TestTheShadowsUseTheirIndexes reads the plan.
 --
--- Why `created_at is not null`. Every read of this index compares created_at with a cut (the asks
--- shadow's `created_at <= cut`, asof.AsksWordingUnknownStatement's `created_at > $2`), which
--- implies it, since the comparison is strict. A present read of an ask's events names no time, so
+-- Why `created_at is not null`. Every read of this index tests created_at > '-infinity' in the
+-- subquery that reads it (asof's ownEvents), a test every event passes that proves the predicate to
+-- the planner, since the comparison is strict; a comparison with the cut outside that subquery does
+-- not reach the index. A present read of an ask's events names no time, so
 -- it cannot take this index, and its plan stays the plan it had before this index. With the type
 -- list alone, three present reads (the edits and answers of an issue's asks and of one ask, and an
 -- agent's answers) read an ask's events through this index in place of events_ask_payload_id, the
@@ -49,6 +57,7 @@
 -- This change did not measure the build's time, which depends on the machine.
 --
 -- replaces: 20261120004316_events_ask_state.up.sql sha256:131fd3f971eb36c33c2b99213d8cedbefd10a3085168b1f509e73c8ad48df223
+-- replaces: 20261120004316_events_ask_state.up.sql sha256:a98c6f0d37510a6bd59f75ce41178e56894eec17d567ffe3afca432d22ba99f0
 -- This marked migration runs its single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS
 -- outside the runner's transaction (pgmigrate/nontransactional.go). It takes SHARE UPDATE
 -- EXCLUSIVE on events, which no

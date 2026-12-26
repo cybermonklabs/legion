@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -64,7 +65,7 @@ func newRig(t *testing.T) *rig {
 	return &rig{
 		t: t, db: db, clock: clock, gh: startFakeGitHub(t, clock, &key.PublicKey), logs: &logtest.Buffer{},
 		pem:    string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})),
-		limits: ratelimit.New(db.Pool),
+		limits: lanestest.Limits(t, db.Pool),
 	}
 }
 

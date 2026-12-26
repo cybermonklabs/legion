@@ -433,7 +433,7 @@ func tokenStepDocumentWithHooks(t *testing.T) (*store.Store, *Service, string, s
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Settle, deps.TestHooks = time.Hour, true
 	service := New(deps)
 	testcleanup.Add(t, func() {

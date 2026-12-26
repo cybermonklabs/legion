@@ -35,7 +35,7 @@ func TestAnIssueCreateOnARepeatableReadDatabaseCommits(t *testing.T) {
 		t.Fatalf("control: a plain connection runs at %q (%v), want repeatable read: else this test reads another default", isolation, err)
 	}
 
-	database, err := store.Open(ctx, url)
+	database, err := store.Open(ctx, url, store.WithSameDecorators(base.Pool))
 	if err != nil {
 		t.Fatalf("open Dispatch's store on the repeatable-read database: %v", err)
 	}

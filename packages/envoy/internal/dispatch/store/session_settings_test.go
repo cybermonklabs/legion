@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	neturl "net/url"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -12,6 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
+// Every session Dispatch opens on its database runs with JIT off (sessionSettings says why): the
+// shared pool, before and after the reset the migration runner gives a connection; each purpose
+// pool PurposePool.Open opens and the connections Hijack and Dedicated hand out; a pool or a
+// connection opened from Pool.Config or from a pooled connection's own configuration, as the server
+// process registry's pool, the migration runner's lock watch and the tests' own pools are; and the
+// connections of CheckVersions. The database is given jit = on as its own default
+// first, so a session that does not send the setting reads on whatever the server's default is,
+// and the control, a plain connection to the same database, must read on: a row that reads off
+// then reads what Dispatch sent.
 func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -193,15 +204,23 @@ func TestEverySessionDispatchOpensRunsAtReadCommittedOnARepeatableReadDatabase(t
 
 type sessionQuery func(ctx context.Context, sql string, args ...any) pgx.Row
 
+const testTextTreeStatementTimeout = time.Minute
+
 func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read func(name string, query sessionQuery)) {
 	t.Helper()
-	separate := func(name string, open func() (*pgxpool.Pool, error)) {
+	purpose := func(spec Purpose) *PurposePool {
 		t.Helper()
-		pool, err := open()
+		pool := NewPurposePool(s.Pool, spec)
+		t.Cleanup(pool.Close)
+		return pool
+	}
+	separate := func(spec Purpose) {
+		t.Helper()
+		pool, err := purpose(spec).Open()
 		if err != nil {
-			t.Fatalf("open the %s pool: %v", name, err)
+			t.Fatalf("open the %s pool: %v", spec.Name, err)
 		}
-		read("the "+name+" pool", pool.QueryRow)
+		read("the "+spec.Name+" pool", pool.QueryRow)
 	}
 
 	read("the shared pool", s.Pool.QueryRow)
@@ -222,13 +241,13 @@ func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read 
 	t.Cleanup(func() { watch.Close(context.Background()) })
 	read("a connection opened from a pooled connection's configuration", watch.QueryRow)
 
-	separate("document rooms", s.Pool.Rooms)
-	separate("document room appends", s.Pool.RoomAppends)
-	separate("document compaction", s.Pool.Compaction)
-	separate("event horizon", s.Pool.Horizon)
-	separate("health", s.Pool.healthPool)
+	for _, spec := range []Purpose{
+		testRoomsPurpose, testRoomAppendsPurpose, testCompactionPurpose, testHorizonPurpose, testHealthPurpose, testRelayPurpose,
+	} {
+		separate(spec)
+	}
 	func() {
-		callers, err := s.Pool.Leases()
+		callers, err := NewLeaseCallers(purpose(testLeasePurpose), int(testLeasePurpose.Size))
 		if err != nil {
 			t.Fatalf("open the loop leases pool: %v", err)
 		}
@@ -243,28 +262,24 @@ func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read 
 		defer leaseConn.Release()
 		read("the loop leases pool", leaseConn.QueryRow)
 	}()
-	outbox, err := s.Pool.Outbox()
-	if err != nil {
-		t.Fatalf("open the events outbox pool: %v", err)
+	trees := testTextTreesPurpose
+	trees.Settings = map[string]string{"statement_timeout": strconv.FormatInt(StatementTimeout(testTextTreeStatementTimeout).Milliseconds(), 10)}
+	for _, spec := range []Purpose{testOutboxPurpose, trees} {
+		opened, err := purpose(spec).Open()
+		if err != nil {
+			t.Fatalf("open the %s pool: %v", spec.Name, err)
+		}
+		read("the "+spec.Name+" pool under the shared pool's decorators", NewPool(opened, WithSameDecorators(s.Pool)).QueryRow)
 	}
-	read("the events outbox pool", outbox.QueryRow)
-	if err := s.Pool.OpenRelay(); err != nil {
-		t.Fatalf("open the delivery relay pool: %v", err)
-	}
-	read("the delivery relay pool", s.Pool.relay.Load().QueryRow)
-	trees, err := s.Pool.TextTrees()
-	if err != nil {
-		t.Fatalf("open the display tree fill pool: %v", err)
-	}
-	read("the display tree fill pool", trees.QueryRow)
 
-	listener, err := s.Pool.Listener(ctx)
+	listen := purpose(testListenerPurpose)
+	listener, err := Hijack(ctx, s.Pool, listen)
 	if err != nil {
 		t.Fatalf("open a listener connection: %v", err)
 	}
 	t.Cleanup(func() { listener.Close(context.Background()) })
 	read("a listener connection", listener.QueryRow)
-	dedicated, err := s.Pool.Dedicated(ctx, "session settings test")
+	dedicated, err := Dedicated(ctx, s.Pool, listen, "session settings test")
 	if err != nil {
 		t.Fatalf("open a dedicated connection: %v", err)
 	}

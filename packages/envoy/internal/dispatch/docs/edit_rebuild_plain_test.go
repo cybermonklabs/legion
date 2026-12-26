@@ -77,7 +77,7 @@ func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	}
 	requireRebuiltEditHistory(t, service, artifactID, history, []crdt.ClientID{docstest.CapHistoryClient}, saved)
 
-	loaded := loadDocument(t, NewPgVersioned(service.store), artifactID)
+	loaded := loadDocument(t, testVersioned(t, service.store), artifactID)
 	after, err := treeOf(loaded.Doc)
 	if err != nil {
 		t.Fatalf("read the rebuilt tree: %v", err)
@@ -247,5 +247,5 @@ func appendEditHistory(t *testing.T, service *Service, artifactID string) {
 	if editHistory.stored == nil {
 		t.Fatal("building the shared edit history failed")
 	}
-	appendUpdates(t, NewPgVersioned(service.store), artifactID, editHistory.stored)
+	appendUpdates(t, testVersioned(t, service.store), artifactID, editHistory.stored)
 }

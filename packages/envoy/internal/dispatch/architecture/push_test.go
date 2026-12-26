@@ -436,10 +436,7 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 		t.Fatalf("connect the publisher: %v", err)
 	}
 	t.Cleanup(publisher.Close)
-	callers, err := database.Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
-	}
+	callers := storetest.LeaseCallers(t, database.Pool)
 	leases, err := delivery.ReserveIntakeLeases(callers)
 	if err != nil {
 		t.Fatalf("reserve the intakes' callers of the lease pool: %v", err)

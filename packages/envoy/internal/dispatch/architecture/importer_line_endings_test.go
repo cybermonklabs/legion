@@ -119,7 +119,7 @@ func TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds(t *testing.T) {
 			t.Errorf("%s's facts record the digest %s, want %s, the digest of the component notes.Parse read", id, facts[id].Digest, asRead)
 		}
 	}
-	trees := texttrees.New(database.Pool)
+	trees := texttrees.For(database)
 	for id, prose := range want {
 		key := texttrees.Key{Sum: pmdoc.TextSum(prose), Mode: pmdoc.DisplayLatest}
 		stored, err := trees.ReadKeys(ctx, []texttrees.Key{key})

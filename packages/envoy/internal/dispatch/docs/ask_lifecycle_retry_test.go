@@ -28,7 +28,7 @@ func newSettleRetryService(t *testing.T, fake *clocktest.Fake) (*Service, string
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Settle, deps.Clock = time.Hour, fake
 	service := newSeamService(t, deps)
 	service.SetFormGate(formKept)

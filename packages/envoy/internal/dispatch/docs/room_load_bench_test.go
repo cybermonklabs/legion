@@ -64,7 +64,7 @@ func newRoomLoadFixture(tb testing.TB, versions, young int) *roomLoadFixture {
 	tb.Helper()
 	database := storetest.Open(tb)
 	ctx := context.Background()
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(tb, database.Pool), Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour})
 	testcleanup.Add(tb, func() {
 		if err := docstest.Shutdown(tb, context.Background(), service); err != nil {
 			tb.Errorf("shutdown room load benchmark service: %v", err)

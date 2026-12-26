@@ -11,9 +11,37 @@ export async function insertExternalLink(issueKey: string, url: string): Promise
   );
 }
 
+export const eventHistoryTables = [
+  "issues_history",
+  "issue_links_history",
+  "issue_external_links_history",
+  "issue_components_history",
+  "projects_history",
+  "asks_history",
+  "ask_followers_history",
+  "comments_history",
+  "messages_history",
+  "comment_deliveries_history",
+  "message_deliveries_history",
+  "artifacts_history",
+] as const;
+
+function historiesDatedAsTheirEvents(where: string): string {
+  return `DO $$
+DECLARE history text;
+BEGIN
+  FOREACH history IN ARRAY ARRAY[${eventHistoryTables.map(sqlLiteral).join(", ")}] LOOP
+    IF to_regclass('public.' || history) IS NOT NULL THEN
+      EXECUTE format('UPDATE public.%I h SET created_at = e.created_at FROM events e WHERE e.id = h.event_id AND %s', history, ${sqlLiteral(where)});
+    END IF;
+  END LOOP;
+END $$`;
+}
+
 export async function setEventCreatedAt(eventId: number, iso: string): Promise<void> {
   await sql(
-    `UPDATE events SET created_at = ${sqlLiteral(iso)}::timestamptz WHERE id = ${Number(eventId)}`
+    `UPDATE events SET created_at = ${sqlLiteral(iso)}::timestamptz WHERE id = ${Number(eventId)}`,
+    historiesDatedAsTheirEvents(`e.id = ${Number(eventId)}`)
   );
 }
 
@@ -27,6 +55,7 @@ export async function dateIssueBack(key: string, interval: string): Promise<void
   const by = `interval ${sqlLiteral(interval)}`;
   await sql(
     `UPDATE events SET created_at = created_at - ${by} WHERE issue_key = ${sqlLiteral(key)}`,
+    historiesDatedAsTheirEvents(`e.issue_key = ${sqlLiteral(key)}`),
     `UPDATE issues SET created_at = created_at - ${by}, updated_at = updated_at - ${by}, last_event_at = last_event_at - ${by} WHERE key = ${sqlLiteral(key)}`
   );
 }

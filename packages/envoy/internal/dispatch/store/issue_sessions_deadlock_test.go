@@ -1361,7 +1361,7 @@ func TestTheFillNeverDeadlocksWithAWriter(t *testing.T) {
 
 		truncDone := make(chan error, 1)
 		wg.Go(func() {
-			_, err := truncTx.Exec(ctx, `truncate events restart identity cascade`)
+			_, err := truncTx.Exec(ctx, `truncate events restart identity cascade;`+storetest.ClearEventHistory)
 			truncDone <- err
 		})
 		defer func() {
@@ -1461,7 +1461,7 @@ func TestTheFillNeverDeadlocksWithAWriter(t *testing.T) {
 		truncDone := make(chan error, 1)
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			_, err := truncTx.Exec(ctx, `truncate events restart identity cascade`)
+			_, err := truncTx.Exec(ctx, `truncate events restart identity cascade;`+storetest.ClearEventHistory)
 			truncDone <- err
 		})
 		defer wg.Wait()

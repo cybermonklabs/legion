@@ -286,7 +286,7 @@ func replacedLogConnection(t *testing.T, since *int64, climbPast bool) {
 	expectEventsInOrder(t, first, "events", old)
 	reads.hold(t)
 
-	if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+	if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 		t.Fatalf("reset the event log: %v", err)
 	}
 	renameIssue(t, rig.handler, issue, "Renamed after the reset")

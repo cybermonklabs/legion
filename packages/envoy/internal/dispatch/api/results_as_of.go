@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
@@ -63,25 +64,22 @@ func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]str
 	return checks
 }
 
-func checksAtTheCut(ctx context.Context, checks []displaymodel.CheckBlock) {
-	at := elementsOf("/checks")
-	for index := range checks {
-		check := &checks[index]
-		place := at(index)
-		leaveOut(ctx, place+"/version", place+"/sha256")
-		leaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
-		leaveOut(ctx, place+"/repo")
-		if validCICheck(*check, hasOrdinaryResult(check.Results)) {
-			leaveOut(ctx, place+"/ci")
-		}
-		resultAt := elementsOf(place + "/results")
-		live := readsTheLiveDeploy(*check)
-		for number := range check.Results {
-			result := resultAt(number)
-			leaveOut(ctx, result+"/commit_stands", result+"/currency", result+"/check_words_moved")
-			if live {
-				leaveOut(ctx, result+"/not_counted")
-			}
+func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, index int, ci bool) {
+	place := elementsOf("/checks")(index)
+	leaveOut(ctx, place+"/version", place+"/sha256")
+	leaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
+	leaveOut(ctx, place+"/repo")
+	if ci {
+		leaveOut(ctx, place+"/ci")
+	}
+	resultAt := elementsOf(place + "/results")
+	live := readsTheLiveDeploy(*check)
+	for number := range check.Results {
+		result := resultAt(number)
+		leaveOut(ctx, result+"/commit_stands", result+"/currency", result+"/check_words_moved")
+		recorded := &check.Results[number]
+		if live || (recorded.CIAbsent && recorded.Role != "" && recorded.Role != workflowstore.RoleAcceptance) {
+			leaveOut(ctx, result+"/not_counted")
 		}
 	}
 }

@@ -63,7 +63,7 @@ func TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits(t *
 	database := storetest.Open(t)
 	version := pmdoc.DisplayTreeVersionNow()
 	for _, v := range []int{version - 1, version, version + 1} {
-		if err := store.EnsureTextTreePartition(ctx, database.Pool, v); err != nil {
+		if err := store.EnsureTextTreePartition(ctx, database.Pool, database.TextTreeVersions(), v); err != nil {
 			t.Fatalf("make the partition of version %d: %v", v, err)
 		}
 	}

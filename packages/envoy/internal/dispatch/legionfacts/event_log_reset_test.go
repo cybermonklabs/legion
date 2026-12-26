@@ -3,6 +3,8 @@ package legionfacts
 import (
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestAPassAfterTheEventLogIsResetReadsTheEventsTheNewLogWrites(t *testing.T) {
@@ -15,7 +17,7 @@ func TestAPassAfterTheEventLogIsResetReadsTheEventsTheNewLogWrites(t *testing.T)
 	oldPairs := run.pairsBeforeTheReset(t)
 
 	run.exec(t, "reset the event log as e2e/reset.ts does", `
-		delete from events;
+		delete from events;`+storetest.ClearEventHistory+`
 		delete from session_titles;
 		delete from issue_sessions;
 		delete from issue_facts;

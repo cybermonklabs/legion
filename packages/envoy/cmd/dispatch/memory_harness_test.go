@@ -370,7 +370,7 @@ func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, items
 	if owed.settlements+owed.documents+owed.items+owed.itemBlocks+owed.texts == 0 {
 		return 0, 0, 0, 0
 	}
-	service := docs.New(docs.Deps{Store: h.database, Events: events.NewBroker(), Origins: text.NewOrigins(origin)})
+	service := docs.New(docs.Deps{Store: h.database, Dedicated: storetest.Dedicated(t, h.database.Pool), Events: events.NewBroker(), Origins: text.NewOrigins(origin)})
 	defer service.Shutdown(context.Background())
 	if owed.settlements > 0 {
 		h.settleOwed(t, service)

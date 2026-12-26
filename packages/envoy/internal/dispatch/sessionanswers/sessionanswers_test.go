@@ -28,6 +28,7 @@ const serverVisibility = `{"all":true}`
 // pay for none of their writes.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
+	storetest.SetDefaultPoolOptions(asof.WithCutDecorator(storetest.DoneHistoryGate()))
 	os.Exit(storetest.MainEager(m, answersTemplate, messageDeliveriesTemplate))
 }
 

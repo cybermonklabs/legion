@@ -700,7 +700,7 @@ func storeFixture(t testing.TB, database *store.Store, artifactID string, fixtur
 	if err != nil {
 		t.Fatalf("encode the fixture: %v", err)
 	}
-	if _, err := NewPgVersioned(database).AppendUpdate(context.Background(), artifactID, update); err != nil {
+	if _, err := testVersioned(t, database).AppendUpdate(context.Background(), artifactID, update); err != nil {
 		t.Fatalf("store the fixture: %v", err)
 	}
 }
@@ -1509,7 +1509,7 @@ func liveCommitRows() []liveCommitRow {
 				t.Fatalf("decode the stored fixture: %v", err)
 			}
 			waits, predecessor := parkedParagraph(t, stored, "blk-restored", "A paragraph restored at load.")
-			if _, _, err := NewPgVersioned(room.database).AppendGuardedUpdate(ctx, room.artifactID, waits); err != nil {
+			if _, _, err := testVersioned(t, room.database).AppendGuardedUpdate(ctx, room.artifactID, waits); err != nil {
 				t.Fatalf("store the paragraph's text guarded: %v", err)
 			}
 			room.load(t)
@@ -2315,7 +2315,7 @@ func TestATreeReadLeavesTheSettlementOfACommitPastItsPoint(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	fake := clocktest.New(time.Now())
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Settle, deps.Clock = settle, fake
 	service := newSeamService(t, deps)
 	service.SetFormGate(formKept)
@@ -2949,7 +2949,7 @@ func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
 			if row.stored != nil {
-				if _, err := NewPgVersioned(room.database).AppendUpdate(context.Background(), room.artifactID, row.stored(t, room, ids)); err != nil {
+				if _, err := testVersioned(t, room.database).AppendUpdate(context.Background(), room.artifactID, row.stored(t, room, ids)); err != nil {
 					t.Fatalf("store the row's update after its fixture: %v", err)
 				}
 			}

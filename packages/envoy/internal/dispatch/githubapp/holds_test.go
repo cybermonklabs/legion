@@ -33,7 +33,7 @@ type reportingProcess struct {
 
 func newReportingProcess(t *testing.T, fake *limitGitHub, database *store.Store, name string) reportingProcess {
 	t.Helper()
-	limits := ratelimit.New(database.Pool, ratelimit.SetBy(name))
+	limits := ratelimit.New(database.Pool, nil, ratelimit.SetBy(name))
 	holds := githubrate.NewAccumulator()
 	counter := githubrate.NewCounter()
 	counter.SetAccumulator(holds, false)
@@ -285,7 +285,7 @@ func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 	}} {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
-			limits := ratelimit.New(database.Pool, ratelimit.SetBy("dispatch-causes/1"))
+			limits := ratelimit.New(database.Pool, nil, ratelimit.SetBy("dispatch-causes/1"))
 			holds := githubrate.NewAccumulator()
 			counter := githubrate.NewCounter()
 			counter.SetAccumulator(holds, false)
@@ -451,7 +451,7 @@ func wantRESTOnlyHolds(t *testing.T, got []githubrate.Hold, scope, id string, st
 func TestACallRefusedUnderAHoldIsCountedInItsMessageAlone(t *testing.T) {
 	fake := startLimitGitHub(t)
 	database := storetest.Open(t)
-	limits := ratelimit.New(database.Pool)
+	limits := ratelimit.New(database.Pool, nil)
 	holds := githubrate.NewAccumulator()
 	counter := githubrate.NewCounter()
 	counter.SetAccumulator(holds, false)

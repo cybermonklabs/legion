@@ -102,12 +102,12 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 	database := storetest.TracedStore(t, storetest.Open(t), hook)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{
-		Store: database, Events: broker, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true,
+		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true,
 	})
 	shutDownAtEnd(t, documents)
 	seedPeople(t, database, "alice", "bob")
 	deps, err := NewDeps(DepsInput{
-		Store: database, Events: broker, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: database, Listen: storetest.ListenerPool(t, database.Pool), Events: broker, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documents, ServerURL: testServerURL,
 	})
 	if err != nil {

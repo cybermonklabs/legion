@@ -181,7 +181,7 @@ func newAnswersRig(t *testing.T) *answersRig {
 		"s-btw-only":    {title: "btw only", capabilities: []string{"btw"}},
 	}, map[string]string{"mention-holder": "s-role-holder"})
 	database := storetest.Open(t)
-	notices := newNoticeHub(database)
+	notices := newNoticeHub(t, database)
 	fake := clocktest.New(time.Now())
 	rig := &answersRig{
 		intentRig: newIntentRig(t, "GLD", listener, fake, testServerOptions{store: database, notices: notices.hub}),
@@ -606,8 +606,9 @@ func readAsBeforeEntries(t *testing.T) map[string][]byte {
 const relaySettleNoticeChannel = "dispatch_delivery_settled"
 
 type noticeHub struct {
-	hub      *pglisten.Hub
-	database *store.Store
+	hub       *pglisten.Hub
+	database  *store.Store
+	dedicated func(ctx context.Context, applicationName string) (*pgx.Conn, error)
 
 	mu        sync.Mutex
 	pid       uint32
@@ -617,9 +618,10 @@ type noticeHub struct {
 	connected chan struct{}
 }
 
-func newNoticeHub(database *store.Store) *noticeHub {
+func newNoticeHub(t testing.TB, database *store.Store) *noticeHub {
 	notices := &noticeHub{
 		database:  database,
+		dedicated: storetest.Dedicated(t, database.Pool),
 		redialing: make(chan struct{}, 1), lost: make(chan struct{}, 1), connected: make(chan struct{}, 1),
 	}
 	notices.hub = &pglisten.Hub{Owner: "dispatch-test-notices", Dial: notices.dial}
@@ -648,7 +650,7 @@ func (n *noticeHub) dial(ctx context.Context) (*pgx.Conn, error) {
 			return nil, ctx.Err()
 		}
 	}
-	conn, err := n.database.Pool.Dedicated(ctx, "dispatch-test-notices")
+	conn, err := n.dedicated(ctx, "dispatch-test-notices")
 	if err != nil {
 		return nil, err
 	}

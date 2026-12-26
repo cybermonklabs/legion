@@ -159,10 +159,7 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 	fake := clocktest.New(fillClockStart)
 
 	dying := storetest.SecondProcess(t, database)
-	dyingCallers, err := dying.Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the dying process's lease pool: %v", err)
-	}
+	dyingCallers := storetest.LeaseCallers(t, dying.Pool)
 	dyingLeases, err := dyingCallers.For("embeddings project key fill test hold")
 	if err != nil {
 		t.Fatalf("reserve a caller of the dying process's lease pool: %v", err)

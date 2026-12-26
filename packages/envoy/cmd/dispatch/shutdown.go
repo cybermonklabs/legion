@@ -6,10 +6,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -61,6 +63,23 @@ func shutdownProbes(probe time.Duration) silenceBounds {
 	return silenceBounds{clock: clock.Real(), probeTimeout: probe, pause: min(probe/8, drainPollInterval)}
 }
 
+type processPools struct {
+	shared      *store.Pool
+	documents   *docs.Service
+	features    []*store.PurposePool
+	githubLanes *ratelimit.GraphQLLanes
+	leases      *store.LeaseCallers
+	health      *store.HealthProbe
+}
+
+func (p processPools) use() store.ConnectionUse {
+	if p.documents == nil {
+		return store.ConnectionUseOf(p.shared)
+	}
+	rooms, roomAppends := p.documents.RoomPools()
+	return store.ConnectionUseOf(p.shared, rooms, roomAppends)
+}
+
 var processStarted = time.Now()
 
 func startServing(cancel context.CancelFunc, server *http.Server, listener net.Listener) <-chan error {
@@ -77,7 +96,7 @@ func startServing(cancel context.CancelFunc, server *http.Server, listener net.L
 }
 
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
-	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
+	pools processPools, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
 	var refused error
 	select {
 	case <-ctx.Done():
@@ -87,9 +106,11 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	}
 	exitDeadline := time.Now().Add(stopGrace - shutdownExitReserve)
 	armExit(exitDeadline)
-	pool.ArmLeaseExit(exitDeadline)
+	if pools.leases != nil {
+		pools.leases.ArmExit(exitDeadline)
+	}
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	shutdown(clock.Real(), server, pools, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err
@@ -98,7 +119,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	}
 }
 
-func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
+func shutdown(c clock.Clock, server *http.Server, pools processPools, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -113,15 +134,15 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	}
 	documentCtx, cancelDocuments := c.WithTimeout(context.Background(), documentShutdownTimeout)
 	defer cancelDocuments()
-	if err := documentService.Shutdown(documentCtx); err != nil {
+	if err := pools.documents.Drain(documentCtx); err != nil {
 		slog.Warn("dispatch: shutdown document service", "error", err)
 	}
 	waitBackground()
 	waitIntakes()
-	if waitUntilIdle(drained, pool, probes) {
+	if waitUntilIdle(drained, pools, probes) {
 		waitForOutbox(c, outboxStopped, exitDeadline)
 		deregister()
-		closePool(pool, probes)
+		closePool(pools, probes)
 	}
 }
 
@@ -143,10 +164,10 @@ func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
 	}
 }
 
-func waitUntilIdle(drained <-chan struct{}, pool *store.Pool, bounds silenceBounds) bool {
+func waitUntilIdle(drained <-chan struct{}, pools processPools, bounds silenceBounds) bool {
 	silent := silence{bounds: bounds}
 	for {
-		before := pool.Use()
+		before := pools.use()
 		select {
 		case <-drained:
 			if before.InUse == 0 {
@@ -154,28 +175,41 @@ func waitUntilIdle(drained <-chan struct{}, pool *store.Pool, bounds silenceBoun
 			}
 		default:
 		}
-		if silent.probe(pool, before) {
+		if silent.probe(pools, before) {
 			return false
 		}
 		<-bounds.clock.After(bounds.pause)
 	}
 }
 
-func closePool(pool *store.Pool, bounds silenceBounds) {
+func closePool(pools processPools, bounds silenceBounds) {
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
-		pool.Close()
+		var owners sync.WaitGroup
+		if pools.documents != nil {
+			owners.Go(pools.documents.ClosePools)
+		}
+		owners.Go(func() { store.ClosePurposePools(pools.features...) })
+		if pools.githubLanes != nil {
+			owners.Go(pools.githubLanes.Close)
+		}
+		if pools.leases != nil {
+			owners.Go(pools.leases.Close)
+		}
+		owners.Wait()
+		pools.shared.Close()
+		pools.health.Close()
 	}()
 	silent := silence{bounds: bounds}
 	for {
-		before := pool.Use()
+		before := pools.use()
 		select {
 		case <-closed:
 			return
 		case <-bounds.clock.After(bounds.pause):
 		}
-		if silent.probe(pool, before) {
+		if silent.probe(pools, before) {
 			return
 		}
 	}
@@ -186,17 +220,22 @@ type silence struct {
 	bounds silenceBounds
 }
 
-func (s *silence) probe(pool *store.Pool, before store.ConnectionUse) bool {
+func (s *silence) probe(pools processPools, before store.ConnectionUse) bool {
 	probing, cancel := s.bounds.clock.WithTimeout(context.Background(), s.bounds.probeTimeout)
 	defer cancel()
-	_, err := pool.HealthyOn(probing, s.bounds.clock)
-	after := pool.Use()
+	_, err := pools.health.SchemaVersionOn(probing, s.bounds.clock)
+	after := pools.use()
 	if err == nil || after.Returned > before.Returned {
 		s.failed = 0
 		return false
 	}
 	if s.failed++; s.failed < silentProbes {
 		return false
+	}
+	if errors.Is(err, store.ErrPoolClosed) {
+		slog.Warn("dispatch: exit with the health probe's close still waiting for its pool's connections or a failed health connection's cleanup",
+			"failed_probes", s.failed)
+		return true
 	}
 	slog.Warn("dispatch: exit with database connections still in use once the database stopped answering",
 		"in_use", after.InUse, "failed_probes", s.failed, "error", err)

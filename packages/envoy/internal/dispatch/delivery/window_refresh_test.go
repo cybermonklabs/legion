@@ -345,19 +345,6 @@ func TestAFencedNullDirectReadAsksForAnotherRefresh(t *testing.T) {
 	}
 }
 
-func windowReconcileLeaseOf(t *testing.T, r *WindowReconcile) duty.Leases {
-	t.Helper()
-	leases, err := r.pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease, err := leases.For(windowReconcileLease)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return lease
-}
-
 func windowPassesRead(t *testing.T, r *WindowReconcile) int {
 	t.Helper()
 	var n int
@@ -374,13 +361,13 @@ type windowRunLoop struct {
 
 func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *windowRunLoop {
 	t.Helper()
-	leases := windowReconcileLeaseOf(t, r)
+	callers := storetest.LeaseCallers(t, r.pool)
+	leases, err := callers.For(windowReconcileLease)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var readinessLeases, sweepLeases duty.Leases
 	if len(r.readiness) != 0 {
-		callers, err := r.pool.Leases()
-		if err != nil {
-			t.Fatal(err)
-		}
 		readinessLeases, err = callers.For(windowReadinessRepairLease)
 		if err != nil {
 			t.Fatal(err)
@@ -409,7 +396,7 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 func startWokenWindowRun(t *testing.T, r *WindowReconcile) (*windowRunLoop, time.Time, func() (time.Time, bool)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	hub := &pglisten.Hub{Owner: "window-refresh-test", Dial: r.pool.Listener}
+	hub := &pglisten.Hub{Owner: "window-refresh-test", Dial: storetest.Listener(t, r.pool)}
 	wake := hub.Wake(MergeWindowRefreshChannel)
 	hubDone := make(chan struct{})
 	go func() { defer close(hubDone); hub.Run(ctx) }()

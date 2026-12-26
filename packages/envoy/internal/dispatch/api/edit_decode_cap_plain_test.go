@@ -28,7 +28,7 @@ func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
 	artifact := uploadIssueDocument(t, handler, issue.Key, "notes.md", "Seed paragraph.\n")
 	const beforeText, afterText = "Editable paragraph.", "Revised paragraph."
 	history := docstest.HistoryBelowDecodeCap(t, "Kept paragraph.\n\n"+beforeText, uint64(docs.MaxUpdateItems()))
-	if _, err := docs.NewPgVersioned(database).AppendUpdate(t.Context(), artifact.ID, history); err != nil {
+	if _, err := testVersioned(t, database).AppendUpdate(t.Context(), artifact.ID, history); err != nil {
 		t.Fatalf("append the history just below the decode cap: %v", err)
 	}
 

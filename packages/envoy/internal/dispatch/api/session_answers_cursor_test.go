@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func (f *answersFixture) newestEvent(t *testing.T) (int64, time.Time) {
@@ -182,11 +183,11 @@ func TestACursorTheLogNoLongerHoldsAnswers409(t *testing.T) {
 	`, first).Scan(&floor); err != nil {
 		t.Fatalf("read the first comment's event: %v", err)
 	}
-	if _, err := f.database.Pool.Exec(context.Background(), `
-		with gone as (delete from events where id >= $1)
-		select setval(pg_get_serial_sequence('events', 'id'), $1 - 1)
-	`, floor); err != nil {
+	if _, err := storetest.DeleteEvents(context.Background(), f.database.Pool, `delete from events where id >= $1 returning id`, floor); err != nil {
 		t.Fatalf("reset the log below event %d: %v", floor, err)
+	}
+	if _, err := f.database.Pool.Exec(context.Background(), `select setval(pg_get_serial_sequence('events', 'id'), $1 - 1)`, floor); err != nil {
+		t.Fatalf("set the log's sequence back below event %d: %v", floor, err)
 	}
 	requireAnswersRefusal(t, "a cursor above the reset log's newest event", f.answersRead(t, answersSession, "?after="+url.QueryEscape(full.Cursor)),
 		http.StatusConflict, "ANSWERS_CURSOR_STALE")

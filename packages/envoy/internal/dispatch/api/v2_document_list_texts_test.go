@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -56,8 +55,8 @@ func TestAListOfDocumentsAnswersEachRowAsItsOwnReadDoes(t *testing.T) {
 		eachFirst bool
 	}{
 		{name: "the server that wrote the documents", handler: writer},
-		{name: "a server holding no room, reading each list first", handler: readingServer(t, database, docs.NewPgVersioned(database), nil)},
-		{name: "a server holding no room, reading each document first", handler: readingServer(t, database, docs.NewPgVersioned(database), nil), eachFirst: true},
+		{name: "a server holding no room, reading each list first", handler: readingServer(t, database, testVersioned(t, database), nil)},
+		{name: "a server holding no room, reading each document first", handler: readingServer(t, database, testVersioned(t, database), nil), eachFirst: true},
 	} {
 		t.Run(server.name, func(t *testing.T) {
 			if server.eachFirst {

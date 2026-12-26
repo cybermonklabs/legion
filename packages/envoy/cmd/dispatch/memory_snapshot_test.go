@@ -15,6 +15,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -29,7 +32,7 @@ var seededMemoryIssue string
 var seededMemory = storetest.Built{
 	Key: "cmd/dispatch memory: project MEM and its issue",
 	Build: func(ctx context.Context, databaseURL string) error {
-		database, err := store.Open(ctx, databaseURL)
+		database, err := store.Open(ctx, databaseURL, asof.WithCutDecorator(storetest.DoneHistoryGate()))
 		if err != nil {
 			return fmt.Errorf("open the seeded memory template: %w", err)
 		}
@@ -76,7 +79,11 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	identity := requestIdentityFor(boot, signingKey, people, sessions, nil, nil)
 	broker := events.NewBroker()
-	documents, _ := newDocumentService(boot, "", docs.Deps{Store: database, Events: broker, Identity: identity})
+	listen := store.NewPurposePool(database.Pool, listenPurpose)
+	documents, _ := newDocumentService(boot, "", docs.Deps{Store: database, Events: broker, Identity: identity,
+		Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
+			return store.Dedicated(ctx, database.Pool, listen, applicationName)
+		}})
 	lifetime, cancel := context.WithCancel(context.Background())
 	var waitBackground func()
 	defer func() {
@@ -93,10 +100,11 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 			_, waitErr := testwait.ReceiveInHelper("withMemorySeedRouter", "the router's background work to end", done)
 			err = errors.Join(err, waitErr)
 		}
+		listen.Close()
 	}()
 
 	app, err := routes.BuildAppContext(appContextOptions(boot, routes.AppContextOptions{
-		Store: database, People: people, Sessions: sessions, SigningKey: signingKey,
+		Store: database, Listen: listen, People: people, Sessions: sessions, SigningKey: signingKey,
 		Identity: identity, Events: broker, Docs: documents, Lifetime: lifetime,
 	}))
 	if err != nil {
@@ -153,7 +161,7 @@ var memorySnapshotResults sync.Map
 func memorySnapshot[T any](t *testing.T, key string, from *storetest.Built, build func(*testing.T, *memoryHarness) T) memoryTemplate[T] {
 	t.Helper()
 	return memoryTemplate[T]{built: storetest.Built{Key: key, From: from, Build: func(ctx context.Context, databaseURL string) error {
-		database, err := store.Open(ctx, databaseURL)
+		database, err := store.Open(ctx, databaseURL, asof.WithCutDecorator(storetest.DoneHistoryGate()))
 		if err != nil {
 			return fmt.Errorf("open the memory snapshot template: %w", err)
 		}

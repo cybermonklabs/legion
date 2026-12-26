@@ -22,6 +22,11 @@ func PlannedApplication(plan Plan) string {
 	return "storetest planned " + string(plan)
 }
 
+// Planned opens a pool on pool's database whose every connection scans tables with plan alone,
+// under pool's decorators (store.WithSameDecorators), closed after t ends
+// (closeThroughTheSharedWait), with every pool it opens apart (a listener's). A table a test fills
+// holds too few rows for Postgres to choose either plan as it does for a production read, so a test
+// that reads under each is how it shows a read answers in one order whichever plan serves it.
 func Planned(t testing.TB, pool *store.Pool, plan Plan) *store.Pool {
 	t.Helper()
 	var settings map[string]string
@@ -42,7 +47,7 @@ func Planned(t testing.TB, pool *store.Pool, plan Plan) *store.Pool {
 	if err != nil {
 		t.Fatalf("open a pool reading with a %s: %v", plan, err)
 	}
-	planned := store.NewPool(opened)
+	planned := store.NewPool(opened, store.WithSameDecorators(pool))
 	closeThroughTheSharedWait(t, "the pool reading with a "+string(plan), planned)
 	return planned
 }

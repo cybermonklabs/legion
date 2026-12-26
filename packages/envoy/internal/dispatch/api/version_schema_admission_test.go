@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -586,8 +587,8 @@ func unloadableStoredText(t *testing.T, v declaredVariant) (http.Handler, *inval
 	var broken *invalidLoadOnceStore
 	var service *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
-		service = docs.New(docs.Deps{Store: database, Persistence: broken, Settle: time.Hour, Identity: headerIdentity(database)})
+		broken = &invalidLoadOnceStore{VersionedStore: testVersioned(t, database), invalid: make(map[string]bool)}
+		service = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: broken, Settle: time.Hour, Identity: headerIdentity(database)})
 		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		return service
 	})

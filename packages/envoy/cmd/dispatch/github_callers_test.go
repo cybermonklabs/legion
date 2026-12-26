@@ -34,7 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -264,10 +264,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		return events != nil && events.PushBound && jobs != nil && jobs.PushBound
 	})
 
-	callers, err := database.Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
-	}
+	callers := storetest.LeaseCallers(t, database.Pool)
 	leases := func(t *testing.T, name string) duty.Leases {
 		t.Helper()
 		pool, err := callers.For(name)
@@ -398,7 +395,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if _, err := bucket.Create(mergestate.Key(owed.PullRequest), value); err != nil {
 				t.Fatalf("store the record that owes a read: %v", err)
 			}
-			loop, err := mergeStateLoop(natsClient, database, app, server.URL, counter)
+			loop, err := mergeStateLoop(natsClient, database, app, server.URL, counter, lanestest.Lanes(t, database.Pool))
 			if err != nil || loop == nil {
 				t.Fatalf("build the merge-state loop: %v, %v", loop, err)
 			}
@@ -519,10 +516,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', $1)`, ciResultsRepo); err != nil {
 				t.Fatalf("seed the project whose default repository the repair reads: %v", err)
 			}
-			repairCallers, err := repairDatabase.Pool.Leases()
-			if err != nil {
-				t.Fatalf("open the lease pool of the row's database: %v", err)
-			}
+			repairCallers := storetest.LeaseCallers(t, repairDatabase.Pool)
 			repairLeases, err := repairCallers.For("delivery reconcile")
 			if err != nil {
 				t.Fatalf("reserve the lease pool for the delivery reconcile: %v", err)
@@ -541,7 +535,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			repair.drive(t, natsClient, database, app, server.URL, counter)
 		}},
 		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {
-			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter)
+			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter, lanestest.Lanes(t, database.Pool))
 			if err != nil || sweeper == nil {
 				t.Fatalf("build the webhook redelivery sweep: %v, %v", sweeper, err)
 			}
@@ -555,7 +549,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			cancelBoot := boot
 			cancelBoot.MergeGroupCancels = []mergecancel.Entry{{Repo: "acme/cancelled", Workflow: "ci.yaml"}}
 			cancelBoot.CancelApp = &auth.AppConfig{ID: 4343, ClientID: "Iv1.cancel", PEM: pemText}
-			client, err := cancelBoot.mergeGroupCancelClient(ratelimit.New(database.Pool), counter)
+			client, err := cancelBoot.mergeGroupCancelClient(lanestest.Limits(t, database.Pool), counter)
 			if err != nil || client == nil {
 				t.Fatalf("build the merge-group cancel client: %v, %v", client, err)
 			}

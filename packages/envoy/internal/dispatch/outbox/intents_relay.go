@@ -93,7 +93,7 @@ func relayWithTurn(
 		return model.IntentOutcome{}, nil
 	}
 	defer deps.relaying.release(intent.ID)
-	outcome, err := deps.Intents(poolguard.ForConcurrentWorker(ctx), intent, turn, intentFence(deps, holder, intent))
+	outcome, err := deps.Intents(OnRelayPool(poolguard.ForConcurrentWorker(ctx)), intent, turn, intentFence(deps, holder, intent))
 	settled := err == nil && outcome.Settled
 	turn.Release(settled)
 	if settled && deps.afterIntentSettle != nil {

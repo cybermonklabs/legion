@@ -39,19 +39,27 @@ func (p *probeReadDeadline) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 
 func (*probeReadDeadline) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func TestHealthyOnEndsItsProbeAtTheBoundArmedOnItsClock(t *testing.T) {
+// A health probe on a clock a test moves ends when the test moves that clock to the probe's bound,
+// and not before: SchemaVersionOn arms HealthProbeTimeout on its clock, SchemaVersionOnBy arms the
+// moment its Deadline names there, and no wall-clock bound runs beneath the read. The probe is
+// held by a lock on schema_migrations, so only its bound can end it. A probe that armed its bound
+// on the wall clock arms nothing on the fake. One with a wall-clock bound beneath the fake's hands
+// its read a context that reports that bound's deadline, where a context the fake made reports
+// only its parent's (clocktest's deadline contexts), so the read starts under a deadline other
+// than the row's own context's, which a tracer on the probe's pool reads as the read starts.
+func TestTheHealthProbeEndsItsReadAtTheBoundArmedOnItsClock(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.November, 28, 7, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
 		name  string
 		bound time.Duration
-		probe func(ctx context.Context, p *Pool, c clock.Clock) (int, error)
+		probe func(ctx context.Context, health *HealthProbe, c clock.Clock) (int, error)
 	}{
-		{"HealthyOn arms healthProbeTimeout", healthProbeTimeout, func(ctx context.Context, p *Pool, c clock.Clock) (int, error) {
-			return p.HealthyOn(ctx, c)
+		{"SchemaVersionOn arms HealthProbeTimeout", HealthProbeTimeout, func(ctx context.Context, health *HealthProbe, c clock.Clock) (int, error) {
+			return health.SchemaVersionOn(ctx, c)
 		}},
-		{"HealthyOnBy arms its deadline's moment", 7 * time.Second, func(ctx context.Context, p *Pool, c clock.Clock) (int, error) {
-			return p.HealthyOnBy(ctx, c, clock.DeadlineAt(start.Add(7*time.Second), true))
+		{"SchemaVersionOnBy arms its deadline's moment", 7 * time.Second, func(ctx context.Context, health *HealthProbe, c clock.Clock) (int, error) {
+			return health.SchemaVersionOnBy(ctx, c, clock.DeadlineAt(start.Add(7*time.Second), true))
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -60,6 +68,8 @@ func TestHealthyOnEndsItsProbeAtTheBoundArmedOnItsClock(t *testing.T) {
 			t.Cleanup(func() {
 				testwait.Returns(t, "every connection of the traced store's pool to come back, so the pool closes", database.Pool.Close)
 			})
+			health := NewHealthProbe(database.Pool, testHealthPurpose)
+			t.Cleanup(health.Close)
 			ctx := testwait.Context(t)
 			holder, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -72,7 +82,7 @@ func TestHealthyOnEndsItsProbeAtTheBoundArmedOnItsClock(t *testing.T) {
 			fake := clocktest.New(start)
 			answered := make(chan error, 1)
 			go func() {
-				_, err := row.probe(ctx, database.Pool, fake)
+				_, err := row.probe(ctx, health, fake)
 				answered <- err
 			}()
 			due := start.Add(row.bound)

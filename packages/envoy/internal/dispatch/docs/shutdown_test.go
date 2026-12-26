@@ -165,7 +165,7 @@ func TestShutdownSettlesEveryOtherRoomWhileOneRoomsQueuedAppendIsHeld(t *testing
 	database := storetest.Open(t)
 	quiet := createIssueDocument(t, database, 1, "quiet")
 	held := createIssueDocument(t, database, 2, "held")
-	appends := &heldStore{VersionedStore: NewPgVersioned(database), room: held, entered: make(chan struct{}), release: make(chan struct{})}
+	appends := &heldStore{VersionedStore: testVersioned(t, database), room: held, entered: make(chan struct{}), release: make(chan struct{})}
 	drainClock := clocktest.New(time.Now())
 	service := newShutdownTestServiceOn(t, database, appends, drainClock, nil)
 	testcleanup.Add(t, appends.let)
@@ -218,7 +218,7 @@ func TestShutdownSettlesABurstOfAppendsIncludingOneRecordedAfterItsScan(t *testi
 	first := &burstGate{entered: make(chan struct{}), release: make(chan struct{})}
 	second := &burstGate{entered: make(chan struct{}), release: make(chan struct{})}
 	var secondCommitted, settleStarted, settleStartedEarly atomic.Bool
-	persist := NewPgVersioned(database)
+	persist := testVersioned(t, database)
 	persist.afterAppendCommit = func(room string, _ persistence.Version) {
 		if room != artifactID {
 			return
@@ -560,7 +560,7 @@ func newShutdownTestService(t *testing.T, database *store.Store, appends Version
 func newShutdownTestServiceOn(t *testing.T, database *store.Store, appends VersionedStore, serviceClock clock.Clock, logger *slog.Logger) *Service {
 	t.Helper()
 	service := New(Deps{
-		Store: database, Persistence: appends, Events: events.NewBroker(),
+		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: appends, Events: events.NewBroker(),
 		Identity: identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)},
 		Settle:   time.Hour,
 		Clock:    serviceClock,

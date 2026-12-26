@@ -61,18 +61,28 @@ func (w world) encode(value any) []byte {
 }
 
 type owner struct {
-	issue, project *string
+	issue, artifact, project *string
 }
 
 func issueOwned(key string) owner   { return owner{issue: &key} }
+func artifactOwned(id string) owner { return owner{artifact: &id} }
 func projectOwned(key string) owner { return owner{project: &key} }
+
+type eventAppender interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
 
 func (w world) event(o owner, kind string, actor model.Actor, payload any, at time.Time) int64 {
 	w.t.Helper()
+	return w.eventThrough(w.database.Pool, o, kind, actor, payload, at)
+}
+
+func (w world) eventThrough(q eventAppender, o owner, kind string, actor model.Actor, payload any, at time.Time) int64 {
+	w.t.Helper()
 	_, carriesRankRevision := payload.(interface{ WithRankRevision(*int64) any })
-	args := []any{o.issue, nil, o.project, kind, w.encode(actor), w.encode(payload), at, carriesRankRevision && o.issue != nil}
+	args := []any{o.issue, o.artifact, o.project, kind, w.encode(actor), w.encode(payload), at, carriesRankRevision && o.issue != nil}
 	var id int64
-	if err := w.database.Pool.QueryRow(context.Background(), `
+	if err := q.QueryRow(context.Background(), `
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, created_at)
 			values ($1, $2::uuid, $3, coalesce(

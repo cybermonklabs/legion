@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -68,6 +70,18 @@ type startupState struct {
 	agentPublisher api.AgentPublisher
 
 	database                  *store.Store
+	budget                    store.Budget
+	histories                 *store.HistoryGate
+	githubLanes               *ratelimit.GraphQLLanes
+	health                    *store.HealthProbe
+	listen                    *store.PurposePool
+	horizon                   *store.PurposePool
+	leasePool                 *store.PurposePool
+	textTrees                 *store.PurposePool
+	relayPurpose              *store.PurposePool
+	relayRoute                *store.Route
+	outboxPurpose             *store.PurposePool
+	listenDial                func(ctx context.Context) (*pgx.Conn, error)
 	mergeWindow               []string
 	approvalCheck             mergewindow.ApprovalCheck
 	mergeableReadSince        time.Time

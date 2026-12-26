@@ -488,7 +488,7 @@ func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: deps.Store, Publisher: publisher, Broker: deps.Events,
-			Listen: deps.Store.Pool.Listener, Intents: relayOf(deps), Logger: deps.Logger,
+			Listen: storetest.Listener(t, deps.Store.Pool), Intents: relayOf(deps), Logger: deps.Logger,
 		}).Run(ctx)
 	}()
 	testcleanup.Add(t, func() {

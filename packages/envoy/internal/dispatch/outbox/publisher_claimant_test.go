@@ -549,7 +549,7 @@ func TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt(t *testing.T) {
 		Payload: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"},
 	})
 	publisher := &recordingPublisher{failTopic: askerTopic}
-	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
+	stop, retryNow := startRetryTest(t, outboxOn(t, database, publisher, broker))
 	defer stop()
 
 	waitFor(t, "the first attempt backed off after reaching the claimant", func() bool {

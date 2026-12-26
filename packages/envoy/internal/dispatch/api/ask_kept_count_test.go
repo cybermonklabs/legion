@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -48,11 +48,7 @@ type keptServers struct {
 func newKeptServers(t *testing.T) *keptServers {
 	t.Helper()
 	handler, database := newTestHandlerWithStore(t)
-	second, err := store.Open(t.Context(), database.Pool.Config().ConnString())
-	if err != nil {
-		t.Fatalf("open the second process's store: %v", err)
-	}
-	testcleanup.Add(t, second.Pool.Close)
+	second := storetest.SecondProcess(t, database)
 	other, _, _ := newTestServer(t, testServerOptions{store: second})
 	return &keptServers{
 		t: t, database: database,
@@ -125,10 +121,7 @@ func (k *keptServers) expand() {
 
 func (k *keptServers) requireAsLive(asks, lists []string, when string) {
 	k.t.Helper()
-	third, err := store.Open(k.t.Context(), k.database.Pool.Config().ConnString())
-	if err != nil {
-		k.t.Fatalf("open the third process's store: %v", err)
-	}
+	third := storetest.SecondProcess(k.t, k.database)
 	defer third.Pool.Close()
 	started, _, _, stop := newStoppableTestServer(k.t, testServerOptions{store: third})
 	defer stop()

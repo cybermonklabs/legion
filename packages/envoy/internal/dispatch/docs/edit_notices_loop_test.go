@@ -20,7 +20,7 @@ import (
 
 func newEditNoticeSweeper(t *testing.T, database *store.Store, logger *slog.Logger, c *clocktest.Fake) *Service {
 	t.Helper()
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger, Clock: c})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger, Clock: c})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	return service
 }
@@ -41,7 +41,7 @@ func runEditNoticeLoop(t *testing.T, run func(ctx context.Context)) {
 
 func startEditNoticeHub(t *testing.T, database *store.Store) <-chan struct{} {
 	t.Helper()
-	hub := &pglisten.Hub{Owner: "edit notices test", Dial: database.Pool.Listener}
+	hub := &pglisten.Hub{Owner: "edit notices test", Dial: storetest.Listener(t, database.Pool)}
 	wake := hub.Wake(EditNoticesChannel)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))

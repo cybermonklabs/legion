@@ -85,15 +85,78 @@ func optionsWithoutIDs(options string) string {
 
 var commentCreatedTypes = []string{"comment.created", "comment.answered"}
 
+// CommentCreatedTypes are the event types the asks, ask followers and comment deliveries shadows
+// read a reply's creating event from.
+func CommentCreatedTypes() []string { return slices.Clone(commentCreatedTypes) }
+
 var (
 	askStateList       = sqlList(askStateTypes)
 	askFollowerList    = sqlList(askFollowerTypes)
 	commentCreatedList = sqlList(commentCreatedTypes)
 )
 
+var askHistoryWording = askWording{
+	question: `coalesce(s.question, '')`,
+	options:  jsonArray(`s.options`),
+	multiple: `coalesce(s.multiple, false)`,
+	urgency:  `coalesce(s.urgency, 'med')`,
+}
+
 var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 
 func asksShadow(cut string) string {
+	question, options := askHistoryWording.question, askHistoryWording.options
+	answer := jsonValue(`s.answer`)
+	state := `coalesce(s.state, 'open')`
+	return `select a.id as id,
+		a.issue_key as issue_key,
+		a.author as author,
+		` + question + ` as question,
+		` + options + ` as options,
+		` + askHistoryWording.multiple + ` as multiple,
+		` + askHistoryWording.urgency + ` as urgency,
+		` + jsonValue(`s.anchor`) + ` as anchor,
+		` + state + ` as state,
+		case when a.node_kind is null or ` + state + ` = 'answered' then ` + answer + ` end as answer,
+		a.created_at as created_at,
+		case when a.node_kind is null or ` + state + ` = 'resolved' then ` + jsonValue(`s.resolution`) + ` end as resolution,
+		a.artifact_id as artifact_id,
+		s.edited_at as edited_at,
+		a.kind as kind,
+		` + jsonValue(`s.approval`) + ` as approval,
+		s.block_id as block_id,
+		coalesce(s.block_artifact_id, a.block_artifact_id) as block_artifact_id,
+		public.search_vector('', public.search_text(` + question + ` || ' ' || public.ask_search_suffix(` + options + `, ` + answer + `))) as search,
+		case when a.kind = 'approval' then (
+			select r.item_id::uuid
+			from (
+				select ev.event_id from public.asks_history ev
+				where ev.item_id = a.id::text and ev.kind in ` + askStateList + `
+					and ev.kind = 'ask.handed_back' and ev.created_at <= ` + cut + `
+				order by ev.event_id desc limit 1
+			) h
+			cross join lateral (
+				select ce.item_id from public.comments c
+				cross join lateral (` + replyCreatedInHistory("asks_history", ", ce.item_id", "c", "") + `) ce
+				where c.ask_id = a.id and ce.event_id < h.event_id
+				order by ce.event_id desc limit 1
+			) r
+		) end as handed_back_reply_id,
+		a.written_version as written_version,
+		s.asked_of as asked_of,
+		s.asked_of_by as asked_of_by,
+		s.asked_of_at as asked_of_at,
+		null::text as node_kind,
+		null::text as node_address
+	from public.asks a
+	cross join lateral (
+		select h.* from public.asks_history h
+		where h.item_id = a.id::text and h.kind in ` + askStateList + ` and h.created_at <= ` + cut + `
+		order by h.event_id desc limit 1
+	) s`
+}
+
+func asksPayloadShadow(cut string) string {
 	question, options := askWordingAt.question, askWordingAt.options
 	answer := jsonValue(`s.payload->'answer'`)
 	state := `coalesce(s.payload->>'state', 'open')`
@@ -154,6 +217,37 @@ func askFollowersShadow(cut string) string {
 			select w.session_id, w.follows, w.id, w.created_at,
 				coalesce(max(w.id) filter (where not w.follows) over (partition by w.session_id), 0) as left_at
 			from (
+				select ev.author_id as session_id, true as follows, ev.event_id as id, ev.created_at
+				from public.ask_followers_history ev
+				where ev.item_id = a.id::text and ev.kind = 'ask.opened' and ev.created_at <= ` + cut + `
+					and ev.author_kind = 'session'
+				union all
+				select e.author_id, true, e.event_id, e.created_at
+				from public.comments c
+				cross join lateral (` + replyCreatedInHistory("ask_followers_history", ", ce.author_kind, ce.author_id", "c", cut) + `) e
+				where c.ask_id = a.id and e.author_kind = 'session'
+				union all
+				select ev.session_id, ev.kind = 'ask.follower_added', ev.event_id, ev.created_at
+				from public.ask_followers_history ev
+				where ev.ask_id = a.id::text and ev.kind in ` + askFollowerList + ` and ev.created_at <= ` + cut + `
+			) w
+			where coalesce(w.session_id, '') <> ''
+		) v
+		group by v.session_id
+	) f
+	where f.since is not null`
+}
+
+func askFollowersPayloadShadow(cut string) string {
+	return `select a.id as ask_id, f.session_id as session_id, f.since as since,
+		null::text as node_kind, null::text as node_address
+	from public.asks a
+	cross join lateral (
+		select v.session_id, min(v.created_at) filter (where v.follows and v.id > v.left_at) as since
+		from (
+			select w.session_id, w.follows, w.id, w.created_at,
+				coalesce(max(w.id) filter (where not w.follows) over (partition by w.session_id), 0) as left_at
+			from (
 				select ev.payload->'author'->>'id' as session_id, true as follows, ev.id, ev.created_at
 				from (` + askEvents("a.id") + `) ev
 				where ev.type = 'ask.opened' and ev.created_at <= ` + cut + `
@@ -178,6 +272,16 @@ func askFollowersShadow(cut string) string {
 var askFollowerTypes = []string{"ask.follower_added", "ask.follower_removed"}
 
 func AskFollowerTypes() []string { return slices.Clone(askFollowerTypes) }
+
+func replyCreatedInHistory(table, columns, comment, cut string) string {
+	bound := ""
+	if cut != "" {
+		bound = ` and ce.created_at <= ` + cut
+	}
+	return `select ce.event_id, ce.created_at` + columns + ` from public.` + table + ` ce
+					where ce.item_id = ` + comment + `.id::text and ce.kind in ` + commentCreatedList + bound + `
+					order by ce.event_id limit 1`
+}
 
 func commentCreatedEvent(comment, cut string) string {
 	bound := ""

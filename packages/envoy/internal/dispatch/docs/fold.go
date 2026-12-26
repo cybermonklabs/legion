@@ -78,7 +78,7 @@ func mergedThrough(updates updateSource) ([]byte, error) {
 
 const foldBufferBytes = 32 << 20
 
-const bufferedFolds = store.RoomsPoolSize
+const bufferedFolds = RoomsPoolSize
 
 func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, version persistence.Version, rows int, bytes int64, what string, cuts *guardedCuts, use func(updateSource) error) error {
 	commit := func() error {

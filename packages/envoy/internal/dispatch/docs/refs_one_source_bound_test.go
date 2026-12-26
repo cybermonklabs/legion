@@ -337,7 +337,7 @@ func TestASeedStoppedByItsContextLogsNoError(t *testing.T) {
 			database := storetest.Open(t)
 			blockIndexServiceOn(t, database)
 			var logs logtest.Buffer
-			service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour,
+			service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour,
 				Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
 			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 			storeCodeComments(t, database)

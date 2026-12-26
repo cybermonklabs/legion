@@ -87,7 +87,7 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	holds := githubrate.NewAccumulator()
 	counter := githubrate.NewCounter()
 	counter.SetAccumulator(holds, false)
-	limits := ratelimit.New(h.database.Pool, ratelimit.SetBy("dispatch-holds/1"))
+	limits := ratelimit.New(h.database.Pool, nil, ratelimit.SetBy("dispatch-holds/1"))
 	app := &auth.AppConfig{ID: appID, ClientID: clientID, PEM: h.pemText}
 	calls, err := githubapp.New(app, installationsGitHub(t), githubapp.WithLimits(limits), githubapp.WithRateCounter(counter))
 	if err != nil {
@@ -257,7 +257,7 @@ func TestTheSweepsOwnBackoffHoldsItsCallsAloneForItsOwnCause(t *testing.T) {
 	holds := githubrate.NewAccumulator()
 	counter := githubrate.NewCounter()
 	counter.SetAccumulator(holds, false)
-	limits := ratelimit.New(h.database.Pool, ratelimit.SetBy("dispatch-backoff/1"))
+	limits := ratelimit.New(h.database.Pool, nil, ratelimit.SetBy("dispatch-backoff/1"))
 	sweeps, err := githubapp.New(&auth.AppConfig{ID: appID, ClientID: clientID, PEM: h.pemText}, h.webhook.URL(),
 		githubapp.WithLimits(limits), githubapp.WithRateCounter(counter),
 		githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))

@@ -568,7 +568,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		t.Error("no live view read delivery_runs: the tracer saw none of the delivery views' work")
 	}
 
-	documents := docs.New(docs.Deps{Store: traced, Identity: cookies, Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{Store: traced, Dedicated: storetest.Dedicated(t, traced.Pool), Identity: cookies, Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 	sockets := &servedSockets{finished: make(map[string]chan struct{})}
 	roomServer := httptest.NewServer(sockets.serve(documents.ServeHTTP))

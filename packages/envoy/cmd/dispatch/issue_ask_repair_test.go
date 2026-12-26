@@ -72,19 +72,12 @@ func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
 	broker, ask := seedClosedBootRepair(t, ctx, database)
 	issueKey := "TEST-1"
 	closer := model.Actor{Kind: "user", ID: "alice"}
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	callers, err := database.Pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
-	leases, err := callers.For("issue ask repair")
-	if err != nil {
-		t.Fatal(err)
-	}
+	leases := storetest.Leases(t, database.Pool)
 	loop, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stopped := make(chan struct{})
@@ -140,7 +133,9 @@ func TestTheFirstLeasedIssueAskRepairLogsNoDocumentText(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write the initial document: %v", err)
 	}
-	if _, err := docs.NewPgVersioned(database).AppendUpdate(ctx, document, crdt.EncodeStateAsUpdateV1(stored, nil)); err != nil {
+	versioned := docs.NewPgVersioned(database)
+	defer versioned.Close()
+	if _, err := versioned.AppendUpdate(ctx, document, crdt.EncodeStateAsUpdateV1(stored, nil)); err != nil {
 		t.Fatalf("store the initial document: %v", err)
 	}
 	if err := docs.AppendStoredChangeForTest(ctx, database, document, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
@@ -153,7 +148,7 @@ func TestTheFirstLeasedIssueAskRepairLogsNoDocumentText(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the private enum value: %v", err)
 	}
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Settle: time.Hour})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Settle: time.Hour})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	deps := api.Deps{Store: database, Docs: documents, Events: broker}
 	_, refusal := documents.Text(ctx, document)
@@ -162,14 +157,7 @@ func TestTheFirstLeasedIssueAskRepairLogsNoDocumentText(t *testing.T) {
 	}
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)
-	callers, err := database.Pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
-	leases, err := callers.For("issue ask repair")
-	if err != nil {
-		t.Fatal(err)
-	}
+	leases := storetest.Leases(t, database.Pool)
 	loop, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stopped := make(chan struct{})

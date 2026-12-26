@@ -46,7 +46,7 @@ func newOlderRead(t *testing.T, slug, olderText string, control bool) olderRead 
 	database, writer := blockIndexService(t)
 	document := writeIndexedDocument(t, database, writer, slug, olderText)
 	settle(t, database, document)
-	persisted := NewPgVersioned(database)
+	persisted := testVersioned(t, database)
 	captured := func(want string) LoadedDocument {
 		t.Helper()
 		loaded, err := persisted.LoadDocument(ctx, document)
@@ -93,7 +93,7 @@ func newOlderRead(t *testing.T, slug, olderText string, control bool) olderRead 
 	}
 
 	loads := &staleFirstLoad{VersionedStore: persisted, document: document, stale: older}
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Persistence, deps.Settle = loads, time.Hour
 	return olderRead{
 		database: database, writer: writer, reader: newSeamService(t, deps), loads: loads,
@@ -730,8 +730,8 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 		unindexed[index], answers[d.id] = d, outcome.answer
 	}
 	answers[b.id] = readAnswer{from: unindexed[0].id}
-	reads := &answeredReads{VersionedStore: NewPgVersioned(database), answers: answers, reads: map[string]int{}}
-	deps := testServiceDeps(database)
+	reads := &answeredReads{VersionedStore: testVersioned(t, database), answers: answers, reads: map[string]int{}}
+	deps := testServiceDeps(t, database)
 	deps.Persistence, deps.Settle = reads, time.Hour
 	reader := newSeamService(t, deps)
 

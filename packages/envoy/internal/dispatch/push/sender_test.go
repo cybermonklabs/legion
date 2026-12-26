@@ -493,7 +493,7 @@ func (f *senderTest) start(cfg Config) func() {
 
 func (f *senderTest) hub() (*pglisten.Hub, func()) {
 	f.t.Helper()
-	hub := &pglisten.Hub{Dial: f.db.Listener}
+	hub := &pglisten.Hub{Dial: storetest.Listener(f.t, f.db)}
 	ctx, cancel := context.WithCancel(f.ctx)
 	ready, done := make(chan struct{}, 1), make(chan struct{})
 	hub.OnConnected(func() {
@@ -798,12 +798,12 @@ func (f *senderTest) logout(sessions *peoplestore.PgSessionStore, generation int
 	people := peoplestore.NewPgPeopleStore(f.db, signing, nil)
 	browser := identity.CookieIdentity{SigningKey: signing, Sessions: sessions, RecordRequest: people.RecordRequest}
 	database, broker := &store.Store{Pool: f.db}, events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: browser})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(f.t, f.db), Events: broker, Identity: browser})
 	f.t.Cleanup(func() { checkTest(f.t, docstest.Shutdown(f.t, context.WithoutCancel(f.ctx), documents)) })
 	ctx, cancel := context.WithCancel(f.ctx)
 	app, err := routes.BuildAppContext(routes.AppContextOptions{
 		SigningKey: signing, People: people, Sessions: sessions, Identity: browser, Store: database,
-		Events: broker, Docs: documents, Lifetime: ctx, ServerURL: canonical,
+		Listen: storetest.ListenerPool(f.t, f.db), Events: broker, Docs: documents, Lifetime: ctx, ServerURL: canonical,
 	})
 	if err != nil {
 		cancel()

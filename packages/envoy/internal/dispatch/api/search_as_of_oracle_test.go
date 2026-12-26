@@ -1745,7 +1745,7 @@ func cutReadsVersionHolds(t *testing.T, head map[string]cutReadsArm, kind, label
 func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 	t.Helper()
 	ctx := t.Context()
-	connection, err := database.Pool.Dedicated(ctx, "test-cut-planner-inputs")
+	connection, err := storetest.Dedicated(t, database.Pool)(ctx, "test-cut-planner-inputs")
 	if err != nil {
 		t.Fatalf("open the connection that keeps the planner inputs stable: %v", err)
 	}

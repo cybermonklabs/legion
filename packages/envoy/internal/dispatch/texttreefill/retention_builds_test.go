@@ -54,7 +54,7 @@ func TestRetentionUsesBuildVersions(t *testing.T) {
 				seedTrees(t, database, version, 1)
 			}
 			for _, version := range tc.empty {
-				if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+				if err := store.EnsureTextTreePartition(ctx, database.Pool, database.TextTreeVersions(), version); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -129,10 +129,11 @@ func TestRetentionReadsTheTwoNewestVersionsOfALegacyPartitionThatHoldsTwo(t *tes
 	if len(partitions) != 1 || partitions[0].Name != "text_trees_legacy" || partitions[0].To != 10 {
 		t.Fatalf("control: after the migrations text_trees holds %+v, want text_trees_legacy alone, below 10", partitions)
 	}
-	fill, err := database.Pool.TextTrees()
+	opened, err := fillPurpose(t, database).Open()
 	if err != nil {
 		t.Fatal(err)
 	}
+	fill := store.NewPool(opened, store.WithSameDecorators(database.Pool))
 	done, err := retain(ctx, fill, 9, "B")
 	if err != nil {
 		t.Fatal(err)
@@ -294,7 +295,7 @@ func TestRetentionKeepsTheVersionOfALiveBuildThatRecordsNoVersion(t *testing.T) 
 	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, owner_lock_protocol) values (gen_random_uuid(), 'rolled-back', %d)`,
 		store.OwnerLockProtocol))
 
-	pass(context.Background(), database.Pool, unpaced(), "N2")
+	pass(context.Background(), database.Pool, database.TextTreeVersions(), fillPurpose(t, database), unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with a process of an unrecorded build in the fleet the retention left %v, want %v", got, want)
 	}
@@ -310,7 +311,7 @@ func TestRetentionKeepsTheVersionOfALiveBuildThatRecordsNoVersion(t *testing.T) 
 func TestRetentionKeepsTheVersionOfAnUnknownBuildAfterItsProcessesStop(t *testing.T) {
 	database := afterTheRolledBackBuildStopped(t)
 
-	pass(context.Background(), database.Pool, unpaced(), "N2")
+	pass(context.Background(), database.Pool, database.TextTreeVersions(), fillPurpose(t, database), unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with the unknown build before N2 stopped the retention left %v, want %v", got, want)
 	}
@@ -330,13 +331,13 @@ func TestRetentionDropsTheVersionBelowOnceTheBuildBeforeItIsRecorded(t *testing.
 		values (gen_random_uuid(), 'long-gone', now() - interval '30 minutes', now() - make_interval(secs => %f) - interval '1 minute', %d)`,
 		store.OwnerLockLegacyWindow.Seconds(), store.OwnerLockProtocol))
 
-	pass(context.Background(), database.Pool, unpaced(), "N2")
+	pass(context.Background(), database.Pool, database.TextTreeVersions(), fillPurpose(t, database), unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with the build before N2 unknown the retention left %v, want %v", got, want)
 	}
 
 	bootBuild(t, database, "N3", 0)
-	pass(context.Background(), database.Pool, unpaced(), "N3")
+	pass(context.Background(), database.Pool, database.TextTreeVersions(), fillPurpose(t, database), unpaced(), "N3")
 	if got, want := versionCounts(t, database), (map[int]int{9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with N2 at 9 the build before N3 the retention left %v, want %v", got, want)
 	}
@@ -355,7 +356,7 @@ func TestRetentionKeepsTheVersionOfAnUnknownBuildStillInTheFleetBehindANewerBuil
 	bootBuild(t, database, "N1", time.Hour)
 	bootBuild(t, database, "N2", 0)
 
-	pass(context.Background(), database.Pool, unpaced(), "N2")
+	pass(context.Background(), database.Pool, database.TextTreeVersions(), fillPurpose(t, database), unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with an unknown build in the fleet behind N1 the retention left %v, want %v", got, want)
 	}
@@ -403,7 +404,7 @@ func TestRetentionKeepsTheVersionOfAnAnnouncedBuildNoProcessOfWhichRuns(t *testi
 			path.served(t, database)
 			bootBuild(t, database, "N2", time.Hour)
 
-			pass(ctx, database.Pool, unpaced(), "N2")
+			pass(ctx, database.Pool, database.TextTreeVersions(), fillPurpose(t, database), unpaced(), "N2")
 			if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 				t.Errorf("with the announced build before N2 unknown the retention left %v, want %v", got, want)
 			}
@@ -413,7 +414,7 @@ func TestRetentionKeepsTheVersionOfAnAnnouncedBuildNoProcessOfWhichRuns(t *testi
 
 			announce(t, database, "N2", 50*time.Minute)
 			bootBuild(t, database, "N3", 0)
-			pass(ctx, database.Pool, unpaced(), "N3")
+			pass(ctx, database.Pool, database.TextTreeVersions(), fillPurpose(t, database), unpaced(), "N3")
 			if got, want := versionCounts(t, database), (map[int]int{9: 2}); !reflect.DeepEqual(got, want) {
 				t.Errorf("with N2 at 9 the build before N3 the retention left %v, want %v", got, want)
 			}
@@ -500,7 +501,7 @@ func TestRetentionKeepsThePreviousUnknownAnnouncementAfterThisBuildIsAnnounced(t
 	// A stop-path rollback runs rolled-back again; its announcer writes no duplicate row.
 	bootBuild(t, database, "N2", time.Hour)
 
-	pass(ctx, database.Pool, unpaced(), "N2")
+	pass(ctx, database.Pool, database.TextTreeVersions(), fillPurpose(t, database), unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with the last announcement unknown the retention left %v, want %v", got, want)
 	}
@@ -512,7 +513,7 @@ func TestRetentionKeepsThePreviousUnknownAnnouncementAfterThisBuildIsAnnounced(t
 	}
 
 	announce(t, database, "N2", 30*time.Minute)
-	pass(ctx, database.Pool, unpaced(), "N2")
+	pass(ctx, database.Pool, database.TextTreeVersions(), fillPurpose(t, database), unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("after recorded N2 is announced the retention left %v, want %v", got, want)
 	}
@@ -524,7 +525,7 @@ func TestRetentionKeepsThePreviousUnknownAnnouncementAfterThisBuildIsAnnounced(t
 	}
 
 	bootBuild(t, database, "N3", 0)
-	pass(ctx, database.Pool, unpaced(), "N3")
+	pass(ctx, database.Pool, database.TextTreeVersions(), fillPurpose(t, database), unpaced(), "N3")
 	if got, want := versionCounts(t, database), (map[int]int{9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with N2 the last other announcement, N3's retention left %v, want %v", got, want)
 	}
@@ -546,7 +547,7 @@ func TestRetentionKeepsTheUnknownBuildAfterAStalledRollIsUndone(t *testing.T) {
 	seed(t, database, `delete from server_processes where commit = 'rolled-back'`)
 	announce(t, database, "N2", 30*time.Minute)
 
-	pass(ctx, database.Pool, unpaced(), "N2")
+	pass(ctx, database.Pool, database.TextTreeVersions(), fillPurpose(t, database), unpaced(), "N2")
 	if got, want := versionCounts(t, database), (map[int]int{8: 2, 9: 2}); !reflect.DeepEqual(got, want) {
 		t.Errorf("after a stalled roll is undone the retention left %v, want %v", got, want)
 	}
@@ -580,7 +581,7 @@ func TestARollbackToAVersionANewerBuildLeftPendingStoresAtItOnItsFirstPass(t *te
 	database, fill := openFill(t)
 	now := pmdoc.DisplayTreeVersionNow()
 	for _, version := range []int{now, now + 1} {
-		if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+		if err := store.EnsureTextTreePartition(ctx, database.Pool, database.TextTreeVersions(), version); err != nil {
 			t.Fatalf("make the partition of version %d: %v", version, err)
 		}
 	}
@@ -592,7 +593,7 @@ func TestARollbackToAVersionANewerBuildLeftPendingStoresAtItOnItsFirstPass(t *te
 	partition := fmt.Sprintf("text_trees_v%d", now)
 	storetest.LeaveTextTreePartitionPending(t, database, partition)
 
-	pass(ctx, database.Pool, unpaced(), "current")
+	pass(ctx, database.Pool, database.TextTreeVersions(), fillPurpose(t, database), unpaced(), "current")
 	if p, found := partitionCalled(t, database, partition); !found || p.DetachPending || p.From != now || p.To != now+1 {
 		t.Fatalf("%s is %+v (found %t) after the first pass, want it attached from %d to %d", partition, p, found, now, now+1)
 	}
@@ -612,7 +613,7 @@ func passLog(t *testing.T, database *store.Store) []map[string]any {
 	var logs logtest.Buffer
 	pace := unpaced()
 	pace.logger = slog.New(slog.NewJSONHandler(&logs, nil))
-	pass(context.Background(), database.Pool, pace, "current")
+	pass(context.Background(), database.Pool, database.TextTreeVersions(), fillPurpose(t, database), pace, "current")
 	return logtest.JSONLines(t, logs.String())
 }
 
@@ -624,7 +625,7 @@ func TestAFillPassBesideAnotherProcesssRepairLogsTheSkipAtInfo(t *testing.T) {
 	ctx := context.Background()
 	database, _ := openFill(t)
 	now := pmdoc.DisplayTreeVersionNow()
-	if err := store.EnsureTextTreePartition(ctx, database.Pool, now); err != nil {
+	if err := store.EnsureTextTreePartition(ctx, database.Pool, database.TextTreeVersions(), now); err != nil {
 		t.Fatalf("make the partition of version %d: %v", now, err)
 	}
 	storetest.LeaveTextTreePartitionPending(t, database, fmt.Sprintf("text_trees_v%d", now))
@@ -684,7 +685,7 @@ func TestTheRetentionBoundsFallbackLeavesOutAPartitionWhoseDetachIsPending(t *te
 	ctx := context.Background()
 	database, fill := openFill(t)
 	for _, version := range []int{9, 10, 11} {
-		if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
+		if err := store.EnsureTextTreePartition(ctx, database.Pool, database.TextTreeVersions(), version); err != nil {
 			t.Fatalf("make the partition of version %d: %v", version, err)
 		}
 		seed(t, database, fmt.Sprintf(`insert into text_trees (sum, mode, version, tree)

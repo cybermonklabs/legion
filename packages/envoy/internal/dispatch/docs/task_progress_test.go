@@ -303,7 +303,7 @@ func reconcileInTheBackground(t *testing.T, service *Service) <-chan bool {
 func taskProgressService(t *testing.T, database *store.Store) (*Service, *storetest.LockedLog) {
 	t.Helper()
 	logs, logger := testLogger(slog.LevelInfo)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	return service, logs
 }
@@ -312,7 +312,7 @@ func newTaskProgressServiceOn(t *testing.T, database *store.Store) (*Service, *c
 	t.Helper()
 	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
 	_, logger := testLogger(slog.LevelInfo)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	return service, fake
 }

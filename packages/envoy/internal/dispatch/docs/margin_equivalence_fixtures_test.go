@@ -473,7 +473,7 @@ func (side *equivalenceSide) setUp(t *testing.T, document *equivalenceDocument, 
 			t.Fatalf("create the flow's document: %v", err)
 		}
 	}
-	if _, err := NewPgVersioned(side.database).AppendUpdate(ctx, ids.artifact, document.seed); err != nil {
+	if _, err := testVersioned(t, side.database).AppendUpdate(ctx, ids.artifact, document.seed); err != nil {
 		t.Fatalf("store the seed: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `

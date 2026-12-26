@@ -40,7 +40,9 @@
 //
 // A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
 // query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
-// no cut carries no cut field. The line never carries the time of the cut.
+// no cut carries no cut field. The line never carries the time of the cut. A count of the reads
+// served at a cut reads the line back (ParseCutRequestLine) and counts it per method, route, cut
+// and status (CutCount); cmd/cutcount runs that count over the lines Cloud Logging holds.
 //
 // A signed-in person's successful Inbox request names what it did there: how many threads it
 // dismissed (NoteInboxDismissed), the state and the page of a replies read (NoteInboxState,

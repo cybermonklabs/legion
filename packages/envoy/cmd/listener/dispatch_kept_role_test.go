@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -94,7 +95,7 @@ func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, databa
 	stopped := make(chan struct{})
 	go func() {
 		outbox.New(outbox.Deps{
-			Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
+			Store: database, Publisher: publisher, Broker: broker, Listen: storetest.Listener(t, database.Pool),
 			RoleClaims: claims, Sessions: holders, KeptLanes: harness.client, Intents: intents,
 		}).Run(ctx)
 		close(stopped)

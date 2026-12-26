@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -74,10 +75,7 @@ func newSettlingMarksRig(t *testing.T, issues int) *marksRig {
 	}
 	awaitSettledDocuments(t, r.database)
 	served, _ := newSettlerServer(t, r.database)
-	callers, err := r.database.Pool.Leases()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
-	}
+	callers := storetest.LeaseCallers(t, r.database.Pool)
 	leases, err := callers.For("check states")
 	if err != nil {
 		t.Fatalf("reserve a lease connection for the settler: %v", err)

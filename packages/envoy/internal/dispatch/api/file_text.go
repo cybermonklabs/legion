@@ -25,8 +25,8 @@ const fileTextExtractorInterval = time.Second
 // It takes no lease. A lease is a session lock held on one connection for the whole pass
 // (duty.Exclusive), and this pass waits on the network for as long as each read of the file store
 // takes: on the shared pool that connection would be one fewer for every request for that long
-// (store.Pool.Leases' comment), and on the lease pool it would be one more connection of every
-// process (store.LeasePoolSize, whose headroom is zero). Nothing here needs one. Each batch claims
+// (duty.LeasePoolSize's comment), and on the lease pool it would be one more connection of every
+// process (duty.LeasePoolSize, whose headroom is zero). Nothing here needs one. Each batch claims
 // its rows in one short statement (claimed_at, for a minute, `for update skip locked`), so two
 // processes read no file twice within a minute and a claim a stopped process left lapses on its
 // own; it holds no transaction and no connection while it reads a file; and each write is made

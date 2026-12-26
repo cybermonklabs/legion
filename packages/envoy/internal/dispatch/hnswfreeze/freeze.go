@@ -29,6 +29,15 @@ const (
 	connectionTimeout       = 5 * time.Second
 )
 
+// Connections counts the one direct per-pass connection on which a pass reads the catalog and
+// vacuums heaps. It is separate from both the lease and request pools, and remains one connection
+// at every test budget, so cmd/dispatch counts it among the connections no budget scales.
+const Connections = 1
+
+// Worker owns one process's inventory barrier. Run and Pass must not be called concurrently
+// on the same Worker. The direct per-pass connection is counted by Connections.
+// Threshold and Every are test-only overrides; zero keeps the server limit minus Margin and
+// Interval. A nil Logger uses the process's default logger.
 type Worker struct {
 	Pool        *store.Pool
 	Threshold   int64

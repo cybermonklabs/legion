@@ -75,6 +75,7 @@ func TestEveryUploadAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 func appendColdReadMemoryUpdates(t *testing.T, memory *memoryHarness, artifactID string, count int) {
 	t.Helper()
 	versioned := docs.NewPgVersioned(memory.database)
+	defer versioned.Close()
 	loaded, err := versioned.Load(context.Background(), artifactID)
 	if err != nil {
 		t.Fatalf("load compacted source for extra updates: %v", err)
@@ -939,7 +940,9 @@ func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	server.stop(t)
 
 	history := docstest.HistoryBelowDecodeCap(t, lead, uint64(docs.MaxUpdateItems()))
-	if _, err := docs.NewPgVersioned(memory.database).AppendUpdate(ctx, artifactID, history); err != nil {
+	versioned := docs.NewPgVersioned(memory.database)
+	defer versioned.Close()
+	if _, err := versioned.AppendUpdate(ctx, artifactID, history); err != nil {
 		t.Fatalf("append the compact history just below the decode cap: %v", err)
 	}
 	if _, err := memory.database.Pool.Exec(ctx, `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -520,7 +521,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 	})
 	options := []githubapp.Option{githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
 	if rateLedger {
-		options = append(options, githubapp.WithLimits(ratelimit.New(pool)))
+		options = append(options, githubapp.WithLimits(lanestest.Limits(t, pool)))
 	}
 	if rateClock != nil {
 		options = append(options, githubapp.WithRateLimitClock(rateClock))
@@ -814,7 +815,7 @@ func onInstallationTwo(t *testing.T, r *WindowReconcile, fake *windowTestGitHub)
 
 func requireOnlyLimit(t *testing.T, r *WindowReconcile, scope string) {
 	t.Helper()
-	limits := ratelimit.New(r.pool)
+	limits := ratelimit.New(r.pool, nil)
 	for _, held := range []string{githubapp.AppScope, githubapp.GraphQLScope, githubapp.InstallationScope(1), githubapp.InstallationScope(2), "graphql:installation:1", "graphql:installation:2"} {
 		_, found, err := limits.InForce(t.Context(), held)
 		if err != nil {

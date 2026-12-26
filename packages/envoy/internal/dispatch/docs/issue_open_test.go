@@ -360,6 +360,7 @@ func newHeldAppendsServiceWithCloseMargin(t *testing.T, database *store.Store, m
 	t.Helper()
 	service := New(Deps{
 		Store:       database,
+		Dedicated:   storetest.Dedicated(t, database.Pool),
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 		Origins:     testOrigins,

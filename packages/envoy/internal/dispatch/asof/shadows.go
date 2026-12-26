@@ -1,20 +1,36 @@
 package asof
 
-import "strings"
+import (
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 // shadow is the definition of one table at a cut. Definition gives a statement that answers
 // every column of Table, by name and type, as the table stood at the cut whose timestamptz
 // literal it is given. Inside a definition every base table has its schema (public.events), so
-// no shadow reads another shadow of the same WITH list by its name.
+// no shadow reads another shadow of the same WITH list by its name. Definition writes that
+// literal as it is given, or not at all, since shadowList calls no Definition: it writes each
+// shadow from its template (shadowMembers), made once from Definition's text.
+//
+// The shadow of an entity with a typed history (store.HistoryEntities) has two definitions, each
+// held to those rules: Definition, its history reader, reads public.<table>_history, and Payload,
+// the payload derivation of the release before the history, reads the event payloads in
+// public.events. Until the entity's history fill is done the history lacks the rows of the events
+// written before its trigger, so shadowList writes Payload until the set of fills done that it is
+// given holds the entity's (BindWith). Payload is nil for every other shadow.
 type shadow struct {
 	Table      string
 	Definition func(cut string) string
+	Payload    func(cut string) string
 }
 
 // shadows are the shadowed tables, in the order Shadows writes them. Each one is the plan's
 // decision 2 for its table. No definition reads another shadow: each reads public.<table>, and
-// what it needs of another table at the cut it reads from public.events itself. It is an array,
-// so that Bind marks the tables a statement names in an array of its length, with no allocation.
+// what it needs of another table at the cut it reads from public.events, or from its entity's
+// typed history (public.<table>_history), itself. It is an array, so that Bind marks the tables a
+// statement names in an array of its length, with no allocation.
 var shadows = [...]shadow{
 	// An event exists at the cut when the transaction that wrote it began at or before the cut:
 	// created_at is that transaction's start. The index events_created_at (created_at, id) holds
@@ -22,20 +38,20 @@ var shadows = [...]shadow{
 	// now. No cut read uses refused_destinations. Session answers requires published_at at or
 	// before the cut to count a topic in published_destinations.
 	{Table: "events", Definition: createdByTheCut("events")},
-	{Table: "issues", Definition: issuesShadow},
+	{Table: "issues", Definition: issuesShadow, Payload: issuesPayloadShadow},
 	{Table: "delivery_rank_issue_revisions", Definition: deliveryRankIssueRevisionsShadow},
-	{Table: "issue_links", Definition: issueLinksShadow},
-	{Table: "issue_external_links", Definition: issueExternalLinksShadow},
-	{Table: "issue_components", Definition: issueComponentsShadow},
+	{Table: "issue_links", Definition: issueLinksShadow, Payload: issueLinksPayloadShadow},
+	{Table: "issue_external_links", Definition: issueExternalLinksShadow, Payload: issueExternalLinksPayloadShadow},
+	{Table: "issue_components", Definition: issueComponentsShadow, Payload: issueComponentsPayloadShadow},
 	{Table: "priority_tuples", Definition: priorityTuplesShadow},
-	{Table: "projects", Definition: projectsShadow},
-	{Table: "asks", Definition: asksShadow},
-	{Table: "ask_followers", Definition: askFollowersShadow},
-	{Table: "comments", Definition: commentsShadow},
-	{Table: "messages", Definition: messagesShadow},
-	{Table: "comment_deliveries", Definition: commentDeliveriesShadow},
-	{Table: "message_deliveries", Definition: messageDeliveriesShadow},
-	{Table: "artifacts", Definition: artifactsShadow},
+	{Table: "projects", Definition: projectsShadow, Payload: projectsPayloadShadow},
+	{Table: "asks", Definition: asksShadow, Payload: asksPayloadShadow},
+	{Table: "ask_followers", Definition: askFollowersShadow, Payload: askFollowersPayloadShadow},
+	{Table: "comments", Definition: commentsShadow, Payload: commentsPayloadShadow},
+	{Table: "messages", Definition: messagesShadow, Payload: messagesPayloadShadow},
+	{Table: "comment_deliveries", Definition: commentDeliveriesShadow, Payload: commentDeliveriesPayloadShadow},
+	{Table: "message_deliveries", Definition: messageDeliveriesShadow, Payload: messageDeliveriesPayloadShadow},
+	{Table: "artifacts", Definition: artifactsShadow, Payload: artifactsPayloadShadow},
 	{Table: "artifact_retirements", Definition: artifactRetirementsShadow},
 	{Table: "artifact_deletions", Definition: artifactDeletionsShadow},
 	// A row of artifact_version_counts holds the artifact's present count of versions, and no
@@ -66,6 +82,67 @@ func ShadowedTables() []string {
 		tables[index] = shadows[index].Table
 	}
 	return tables
+}
+
+const cutSentinel = "\x00cut\x00"
+
+type shadowTemplate struct {
+	parts  []string
+	length int
+}
+
+type shadowMember struct {
+	definition, payload shadowTemplate
+	fill                store.HistoryDone
+}
+
+func (m *shadowMember) template(histories store.HistoryDone) *shadowTemplate {
+	if histories&m.fill != m.fill {
+		return &m.payload
+	}
+	return &m.definition
+}
+
+var shadowMembers = func() (members [len(shadows)]shadowMember) {
+	var fills store.HistoryDone
+	for index := range shadows {
+		s := &shadows[index]
+		members[index].definition = templateOf(s.Table, s.Definition)
+		switch place := store.HistoryIndex(s.Table); {
+		case place < 0 && s.Payload != nil:
+			panic("asof: the shadow of " + s.Table + " has a payload derivation, and store.HistoryEntities has no fill of it")
+		case place >= 0 && s.Payload == nil:
+			panic("asof: store.HistoryEntities has the fill of " + s.Table + ", and its shadow has no payload derivation")
+		case place >= 0:
+			members[index].payload = templateOf(s.Table, s.Payload)
+			members[index].fill = 1 << place
+			fills |= members[index].fill
+		}
+	}
+	if fills != store.AllHistoriesDone {
+		panic("asof: store.HistoryEntities has the fill of a table that no shadow holds")
+	}
+	return members
+}()
+
+func templateOf(table string, definition func(cut string) string) shadowTemplate {
+	parts := strings.Split(definition(cutSentinel), cutSentinel)
+	for _, part := range parts {
+		if strings.IndexByte(part, 0) >= 0 {
+			panic("asof: the shadow of " + table + " writes its cut in a form other than the literal it is given")
+		}
+	}
+	first := CutAt(time.Time{}).Literal()
+	if strings.Join(parts, first) != definition(first) {
+		panic("asof: the shadow of " + table + " at " + first + " is not its template at that cut")
+	}
+	parts[0] = table + " as not materialized (" + parts[0]
+	parts[len(parts)-1] += ")"
+	template := shadowTemplate{parts: parts}
+	for _, part := range parts {
+		template.length += len(part)
+	}
+	return template
 }
 
 // createdByTheCut is the shadow of an append-only table: each row whose insert began at or before
@@ -240,22 +317,55 @@ func rewriteAfterCut(post, states, rewrites, cut string) string {
 		order by r.id limit 1`
 }
 
+func postHistoryRows(history, column, id, kinds string) string {
+	return `select h.* from public.` + history + ` h where h.` + column + ` = ` + id + ` and h.kind in ` + kinds
+}
+
+func historyRewriteAfterCut(post, history, column, states, rewrites, cut string) string {
+	return `select r.event_id as id, r.created_at from (` + postHistoryRows(history, column, post+".id", states) + `) r
+		where r.kind in ` + rewrites + ` and r.created_at > ` + cut + `
+		order by r.event_id limit 1`
+}
+
+func historyRewritesCount(post, history, column, states, rewrites, cut string) string {
+	return `(select count(*) from (` + postHistoryRows(history, column, post+".id", states) + `) r
+		where r.kind in ` + rewrites + ` and r.created_at >= ` + postHistoryBegan + ` and r.created_at <= ` + cut + `)`
+}
+
 // postBodyAtCut is the body a comment or a message had at the cut, by decision 2's one clock,
-// the events'. post is the row's alias and column post_body_history's column that names it;
-// newest is the alias of its newest state event at the cut and later the alias of its first
-// edit or delete event after the cut (rewriteAfterCut; each with no row when there is none);
-// states and rewrites are the post's state types and its edit and delete types (SQL lists). A
-// post deleted at any time reads with no body (decision 14), as the present read gives it.
+// the events', read from the post's typed history (history, which column keys). post is the row's
+// alias; newest is the alias of the history row of its newest state event at the cut and later the
+// alias of its first edit or delete after the cut (historyRewriteAfterCut; each with no row when
+// there is none); states and rewrites are the post's state types and its edit and delete types
+// (SQL lists). A post deleted at any time reads with no body (decision 14), as the present read
+// gives it.
 //
 //   - No edit or delete after the cut: the row's body.
 //   - The first such event began at or after post_body_history did: the body that event
-//     replaced, the history row its transaction wrote. The post's edits and deletes at the cut
-//     since the history began wrote the rows before it (historyEventsCount), so it is the row
-//     after as many rows as those events.
-//   - An edit made before that history began (no row holds what it replaced): the body of the
-//     newest event at the cut, unless that event cut it at 32,000 UTF-16 units
+//     replaced, the post_body_history row its transaction wrote, which the history copies onto
+//     an edit or a delete of the post (replaced_body). The post's edits and deletes at the cut
+//     since post_body_history began wrote the rows before it (historyRewritesCount), so it is the
+//     copy after as many copies as those events, in the rows' own (edited_at, id) order: the
+//     time decides only how many, and an edit's transaction begins before it takes the post's
+//     lock, so two edits can overlap, and the first then writes its row after the second began.
+//   - An edit made before post_body_history began (no row holds what it replaced): the payload
+//     body of the newest event at the cut, unless that event cut it at 32,000 UTF-16 units
 //     (body_truncated), which the answer names absent (reason T).
-func postBodyAtCut(post, column, newest, later, states, rewrites, cut string) string {
+func postBodyAtCut(post, history, column, newest, later, states, rewrites, cut string) string {
+	return `case
+			when ` + post + `.deleted_at is not null then ''
+			when ` + later + `.id is null then ` + post + `.body
+			when ` + later + `.created_at >= ` + postHistoryBegan + ` then coalesce((
+				select h.replaced_body from public.` + history + ` h
+				where h.` + column + ` = ` + post + `.id and h.replaced_id is not null
+				order by h.replaced_edited_at, h.replaced_id
+				offset ` + historyRewritesCount(post, history, column, states, rewrites, cut) + ` limit 1), '')
+			when coalesce(` + newest + `.body_truncated, false) then ''
+			else coalesce(` + newest + `.payload_body, '')
+		end`
+}
+
+func postEventBodyAtCut(post, column, newest, later, states, rewrites, cut string) string {
 	return `case
 			when ` + post + `.deleted_at is not null then ''
 			when ` + later + `.id is null then ` + post + `.body
@@ -281,20 +391,39 @@ func postBodyAtCut(post, column, newest, later, states, rewrites, cut string) st
 // log the issues shadow materialized made each statement measured slower: the issue listing 6.7 s
 // against 8.5 s, the issue read's row 0.15 s against 7.5 s, an issue's asks 0.4 s against 11 s.
 func Shadows(cut Cut, tables ...string) string {
+	return ShadowsWith(cut, store.AllHistoriesDone, tables...)
+}
+
+// ShadowsWith is Shadows with the shadow of each entity with a typed history chosen by histories,
+// the set of history fills done: its history reader where histories holds the entity's fill, else
+// its payload derivation (shadow).
+func ShadowsWith(cut Cut, histories store.HistoryDone, tables ...string) string {
 	var named [len(shadows)]bool
 	for _, table := range tables {
 		if index := shadowNamed(table, true); index >= 0 {
 			named[index] = true
 		}
 	}
-	return shadowList(cut, &named)
+	return shadowList(cut, &named, histories)
 }
 
 // shadowList is the body of a WITH list that holds the shadow of each table that named marks, by
 // its place in shadows.
-func shadowList(cut Cut, named *[len(shadows)]bool) string {
+func shadowList(cut Cut, named *[len(shadows)]bool, histories store.HistoryDone) string {
 	literal := cut.Literal()
+	length := 0
+	for index := range shadows {
+		if !named[index] {
+			continue
+		}
+		if length > 0 {
+			length += len(",\n")
+		}
+		template := shadowMembers[index].template(histories)
+		length += template.length + (len(template.parts)-1)*len(literal)
+	}
 	var list strings.Builder
+	list.Grow(length)
 	for index := range shadows {
 		if !named[index] {
 			continue
@@ -302,10 +431,12 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 		if list.Len() > 0 {
 			list.WriteString(",\n")
 		}
-		list.WriteString(shadows[index].Table)
-		list.WriteString(" as not materialized (")
-		list.WriteString(shadows[index].Definition(literal))
-		list.WriteString(")")
+		parts := shadowMembers[index].template(histories).parts
+		list.WriteString(parts[0])
+		for _, part := range parts[1:] {
+			list.WriteString(literal)
+			list.WriteString(part)
+		}
 	}
 	return list.String()
 }
@@ -405,9 +536,11 @@ var CutReadTables = map[string]string{
 	"item_person_mentions": "Only current naming evidence, to decide which logins a limited member can see in the answer at a cut.",
 	"people":               "Only current membership status, for project authorization at the cut.",
 	"project_access":       "Only current project grants, for project authorization at the cut.",
-	"post_body_history": "Only the body that the first comment.edited, comment.deleted, message.edited or message.deleted event " +
+	"post_body_history": "In the payload derivations of the comments and messages shadows, which a read binds until that entity's history " +
+		"fill is done, only the body that the first comment.edited, comment.deleted, message.edited or message.deleted event " +
 		"of the post after the cut replaced, for an event at or after the time schema_migrations records for 20261110224508: " +
 		"the row of the post, in edited_at and id order, after as many rows as the post has such events at the cut at or after that time. " +
+		"Their history readers read the history's copies of these rows (comments_history, messages_history), not the table. " +
 		"In the history read of one post, only the rows that the post's edit and delete events at the cut wrote: " +
 		"the first rows in edited_at and id order, as many as the post has such events at or after that time " +
 		"(CommentHistoryRowsAtCut, MessageHistoryRowsAtCut).",
@@ -416,4 +549,9 @@ var CutReadTables = map[string]string{
 		"as the version of the highest event_seq of those that started at or before the cut, the same version " +
 		"(api's searchAsOfVersionThen).",
 	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
+	"text_trees": "Only the tree of a text the read shapes, keyed by that text's sum, in the display mode it reads it in, " +
+		"at the display-tree version this build reads (api's displayTreeReader.storedTrees, through texttrees.Table.ReadKeys): " +
+		"a tree is a function of its text alone and no write changes the tree of a sum, so a tree is as true to the cut as its text, " +
+		"and an answer that leaves out a text it read as it stands now leaves out its tree with it (the block a reply names, " +
+		"api's replyBlocksAtTheCut).",
 }

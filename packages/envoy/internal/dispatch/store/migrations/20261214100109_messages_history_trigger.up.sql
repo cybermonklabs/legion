@@ -1,0 +1,70 @@
+-- 20261214100109_messages_history_trigger.up.sql
+--
+-- Writes 20261214100009's messages_history row of each event the messages shadow reads, in the
+-- event's own transaction. A trigger rather than a write in events.Broker.Append, because the
+-- release before still serves while this one starts, and it appends the same events through its own
+-- Append, which writes no history row. The events stored before this migration commits are the
+-- background fill's (store.RunHistoryFills, its progress row in 20261218191518).
+--
+-- The selection rule, which the fill writes word for word: the when list is the message's state
+-- types (asof's messageStateTypes), and the function's guard keeps an event whose payload names a
+-- message by its id, as the shadow reads a message's events whatever owns them, a direct
+-- message's, which no issue owns, among them (api/messages.go). It reads `is not true`, as every
+-- history guard does, so a null leaves the event out as the fill's `where` does.
+--
+-- At the insert the message's row holds the body the event left, because each route writes the row
+-- before its event in the event's transaction, in a store.RunWrite batch or, for a broadcast's copy
+-- (api/broadcasts.go), by a statement of its own, and the post's newest post_body_history row is
+-- the one an edit or a delete wrote before its event in the same batch (api/message_corrections.go,
+-- api/post_history.go): the trigger copies both.
+--
+-- A payload value that is no value of its column's type is stored as null and never raises, so no
+-- payload refuses the writer's event: each cast is of a case that answers the text only where
+-- pg_input_is_valid takes it, which the planner cannot fold before the case runs. A time that names
+-- the moment a cast runs ('now', 'today' and the like) is null too, since the shadow resolved it at
+-- each read. The message's id, which the shadow compared as text with the row's
+-- (`payload->>'id' = m.id::text`), is a uuid only where it is a uuid's own text, lower-case hex in
+-- hyphenated groups: an id that comparison matched with no message, in upper case or in braces,
+-- names none here either.
+--
+-- A plain trigger after each insert, not a constraint trigger deferred to the commit as
+-- 20261117100015's events_session_title is: that one defers for its row lock on session_titles,
+-- and this one inserts the row of a new event's id, which no other writer waits on. Deferred, it
+-- would read the transaction's last body for each of its edits.
+--
+-- The function sets no lock_timeout, which would last for the rest of the writer's transaction.
+-- Only a function and a trigger, so the migration holds the lock of events alone: create trigger
+-- takes SHARE ROW EXCLUSIVE on events, which waits for the transactions that have inserted an event
+-- and holds back new inserts for as long as it waits, under the runner's five-second bound.
+--
+-- A rollback to the release before leaves the function and the trigger in place: that release
+-- reads no history, and each event it appends that the trigger selects still writes its row, while
+-- a fill the rollback cut short waits at its cursor until a release that runs the fill boots again.
+create or replace function public.messages_history_capture() returns trigger language plpgsql as $$
+begin
+  if (new.payload->>'id' is not null) is not true then return null; end if;
+  insert into public.messages_history (event_id, event_seq, created_at, kind, issue_key, message_id, edited_at, body_truncated,
+      payload_body, body, replaced_body, replaced_edited_at, replaced_id)
+  select new.id, new.seq, new.created_at, new.type, new.issue_key, post.id,
+         (case when pg_input_is_valid(new.payload->>'edited_at', 'timestamptz')
+                    and new.payload->>'edited_at' !~* '(now|today|tomorrow|yesterday)'
+               then new.payload->>'edited_at' end)::timestamptz,
+         post.truncated, new.payload->>'body',
+         coalesce((select m.body from public.messages m where m.id = post.id),
+                  case when post.truncated then '' else coalesce(new.payload->>'body', '') end),
+         replaced.body, replaced.edited_at, replaced.id
+  from (select (case when new.payload->>'id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                     then new.payload->>'id' end)::uuid as id,
+               coalesce((case when pg_input_is_valid(new.payload->>'body_truncated', 'boolean')
+                              then new.payload->>'body_truncated' end)::boolean, false) as truncated) post
+  left join lateral (
+    select h.id, h.body, h.edited_at from public.post_body_history h
+    where h.message_id = post.id and new.type in ('message.edited', 'message.deleted')
+    order by h.edited_at desc, h.id desc limit 1
+  ) replaced on true;
+  return null;
+end;
+$$;
+create trigger messages_history_capture after insert on public.events for each row
+  when (new.type in ('message.created', 'message.answered', 'message.edited', 'message.deleted'))
+  execute function public.messages_history_capture();

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -179,7 +180,7 @@ func TestARowStillHoldingItsBytesIsServedFromTheRow(t *testing.T) {
 
 	memory := filestest.NewMemory()
 	deps, err := NewDeps(withDocumentService(t, DepsInput{
-		Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: database, Listen: storetest.ListenerPool(t, database.Pool), Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: "https://dispatch.example", Files: memory,
 	}))
 	if err != nil {
@@ -228,7 +229,7 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 	}
 
 	noStore, err := NewDeps(withDocumentService(t, DepsInput{
-		Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: database, Listen: storetest.ListenerPool(t, database.Pool), Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: "https://dispatch.example",
 	}))
 	if err != nil {
@@ -295,7 +296,7 @@ func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 			}
 
 			bucketless, err := NewDeps(withDocumentService(t, DepsInput{
-				Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+				Store: database, Listen: storetest.ListenerPool(t, database.Pool), Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 				ServerURL: "https://dispatch.example",
 			}))
 			if err != nil {

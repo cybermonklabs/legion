@@ -1532,10 +1532,7 @@ func TestAVerifyPassLetsItsLeaseGoWhenADeleteIsNotAnsweredWithinRecordWait(t *te
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	h := newVerifyHarnessOn(t, verdictAppID, hold.URL(), bus.WithRequestWait(time.Hour))
 	h.listHead()
-	callers, err := h.pool.Leases()
-	if err != nil {
-		t.Fatalf("the lease pool: %v", err)
-	}
+	callers := storetest.LeaseCallers(t, h.pool)
 	leases, err := callers.For("CI verify test pass")
 	if err != nil {
 		t.Fatalf("reserve the pass's caller of the lease pool: %v", err)

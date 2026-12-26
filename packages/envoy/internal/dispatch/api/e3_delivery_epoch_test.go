@@ -24,7 +24,7 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 	seedPeople(t, database, bob)
 	gate := storetest.NewStatementGate()
 	database = tracePublicSocketStore(t, database, gate)
-	notices := newNoticeHub(database)
+	notices := newNoticeHub(t, database)
 	now := time.Now().UTC()
 	clock := clocktest.New(now)
 	rig := newLiveSocketRig(t, testServerOptions{store: database, notices: notices.hub, clock: clock}, nil)

@@ -230,10 +230,9 @@ type eventIntent struct {
 
 // intentPassWorkers bounds how many lanes the intent pass relays side by side: concurrentBatches,
 // the bound the scan runs its batches under, so the pass puts no more lanes in flight at once
-// than a scan puts batches. The relay's own pool is sized from this bound (store.relayPoolSize),
-// so a change here moves that constant too; the relays one lane runs side by side
-// (chainRelayWindow) share that pool, each holding a connection only for one statement or one
-// short transaction at a time.
+// than a scan puts batches. The relay's own pool is this bound (RelayPoolSize); the relays one lane
+// runs side by side (chainRelayWindow) share that pool, each holding a connection only for one
+// statement or one short transaction at a time.
 const intentPassWorkers = concurrentBatches
 
 // intentLane is the due intents of one (event owner, destination key), in the order the pass read
@@ -700,9 +699,9 @@ func (o *Outbox) intentPasses(ctx context.Context, hold *duty.Hold, lost chan<- 
 		return
 	}
 	// The pass's own transaction-tracking mark: its reads are no part of the publisher's. Its
-	// statements run on the relay's own pool (store.OnRelayPool), the pool each relay the pass
-	// calls writes on, so neither the pass's reads nor its adoptions wait behind a request.
-	ctx = store.OnRelayPool(poolguard.ForConcurrentWorker(ctx))
+	// statements run on the relay's own pool (OnRelayPool), the pool each relay the pass calls
+	// writes on, so neither the pass's reads nor its adoptions wait behind a request.
+	ctx = OnRelayPool(poolguard.ForConcurrentWorker(ctx))
 	var relayTimer, adoptTimer clock.Timer
 	var relayDue, adoptDue <-chan time.Time
 	stopTimers := func() {

@@ -40,7 +40,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	redeliverLeases := leases.redeliver
 	windowReconcileLeases, mergeWindowLeases := leases.windowReconcile, leases.mergeWindow
 	architectureImportLeases := leases.architectureImport
-	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls)
+	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool, startup.githubLanes), gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: build the merge-group cancel App client", "error", err)
 		startup.exitBoot()
@@ -72,7 +72,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		go gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default())
 	}
 
-	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, 0, gitHubCalls)
+	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, 0, gitHubCalls, startup.githubLanes)
 	if err != nil {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
 		startup.exitBoot()
@@ -105,7 +105,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			}
 		}
 	}
-	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls)
+	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls, startup.githubLanes)
 	if err != nil {
 		slog.Error("dispatch: open the merge-state reader", "error", err)
 		startup.exitBoot()
@@ -137,7 +137,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			slog.Error("dispatch: open the session at the secrets broker", "error", err)
 			os.Exit(1)
 		}
-		writeOptions := []githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls)}
+		writeOptions := []githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool, startup.githubLanes)), githubapp.WithRateCounter(gitHubCalls)}
 		writer, err := openMergeBotWriter(ctx, boot, appCfg, mergeWindow, broker, slog.Default(), writeOptions...)
 		if err != nil {
 			slog.Error("dispatch: open the merge bot's writer", "error", err)

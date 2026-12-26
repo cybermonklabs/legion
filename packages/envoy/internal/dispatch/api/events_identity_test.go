@@ -64,14 +64,14 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	person := &endableIdentity{}
 	logins := &countedLogins{Identity: person}
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
+		Store: database, Listen: storetest.ListenerPool(t, database.Pool), Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
 		CredentialCheck: lookupCheck, Clock: fake,
 		HorizonStallAfter: horizontest.StallWarning, HorizonWarnEvery: horizontest.StallWarning,
 	})
@@ -96,7 +96,7 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	person := &endableIdentity{}
 	logins := &countedLogins{Identity: person}
@@ -105,7 +105,7 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
+		Store: database, Listen: storetest.ListenerPool(t, database.Pool), Identity: logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: documents, Events: broker,
 		AgentStream: source, CredentialCheck: lookupCheck, Clock: fake,
 	})
 	if err != nil {
@@ -269,11 +269,11 @@ func newDocumentSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fak
 		},
 	}
 	broker := events.NewBroker()
-	rig.documents = docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
+	rig.documents = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Identity: person, Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), rig.documents) })
 	rig.logins = &countedLogins{Identity: person}
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: rig.documents, Events: broker,
+		Store: database, Listen: storetest.ListenerPool(t, database.Pool), Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"), Docs: rig.documents, Events: broker,
 		CredentialCheck: check, Clock: fake,
 	})
 	if err != nil {

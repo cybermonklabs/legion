@@ -131,7 +131,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			"DISPATCH_APP_ID":          "4242",
 			"DISPATCH_GITHUB_API_BASE": github.URL(),
 		}), &stdout, &stderr)
-		limits := ratelimit.New(database.Pool)
+		limits := ratelimit.New(database.Pool, nil)
 		own, _, ownErr := limits.Wait(t.Context(), githubapp.AppIDScope(4242))
 		primary, _, primaryErr := limits.Wait(t.Context(), githubapp.AppScope)
 		if ownErr != nil || primaryErr != nil || own == 0 || primary != 0 {
@@ -301,7 +301,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		database := storetest.Open(t)
 		key, pemText := githubtest.Key(t)
 		app := &auth.AppConfig{ClientID: "Iv1.hooked", PEM: pemText}
-		sweeper, err := webhookSweeper(client, database, app, "", 1, resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": "other-app"}).RedeliveryHook, 0, nil)
+		sweeper, err := webhookSweeper(client, database, app, "", 1, resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": "other-app"}).RedeliveryHook, 0, nil, nil)
 		if err != nil || sweeper.Hook != "other-app" {
 			t.Fatalf("the server's sweep keeps the hook %q (%v), want other-app", sweeper.Hook, err)
 		}

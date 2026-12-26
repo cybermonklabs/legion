@@ -117,7 +117,9 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 }
 
 func analyzeLoaded(ctx context.Context, pool *store.Pool) error {
-	connection, err := pool.Dedicated(ctx, "legionbench-analyze")
+	dial := store.NewPurposePool(pool, store.Purpose{Name: "legionbench analyze", Size: 1})
+	defer dial.Close()
+	connection, err := store.Dedicated(ctx, pool, dial, "legionbench-analyze")
 	if err != nil {
 		return err
 	}

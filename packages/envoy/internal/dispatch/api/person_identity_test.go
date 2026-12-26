@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -406,7 +407,7 @@ func (r *identityRig) publish(t *testing.T, issue string) {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: r.database, Publisher: acceptingPublisher{}, Broker: r.deps.Events,
-			Listen:     r.database.Pool.Listener,
+			Listen:     storetest.Listener(t, r.database.Pool),
 			Intents:    relayOf(r.deps),
 			RoleClaims: holder, Sessions: holder,
 		}).Run(ctx)

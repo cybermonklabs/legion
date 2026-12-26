@@ -64,7 +64,7 @@ func TestAStoredHistoryLoadsEveryItemOneClientWroteAheadOfItsParent(t *testing.T
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	ctx := context.Background()
-	persist := NewPgVersioned(service.store)
+	persist := testVersioned(t, service.store)
 	live := crdt.New(crdt.WithClientID(1_000_000))
 	liveFragment := live.GetXmlFragment(fragmentName)
 	live.Transact(func(txn *crdt.Transaction) {
@@ -147,7 +147,7 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 	service.settle = time.Hour
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, "before")
-	persist := NewPgVersioned(service.store)
+	persist := testVersioned(t, service.store)
 	seeded, err := persist.Load(ctx, artifactID)
 	if err != nil {
 		t.Fatalf("load the seeded document: %v", err)

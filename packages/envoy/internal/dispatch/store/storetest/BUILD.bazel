@@ -11,6 +11,8 @@ go_library(
         "clones.go",
         "document_storage.go",
         "elsewhere.go",
+        "event_history.go",
+        "history_gate.go",
         "holds.go",
         "judgements.go",
         "large_arguments.go",
@@ -62,6 +64,7 @@ go_test(
     name = "storetest_test",
     srcs = [
         "applied_texts_test.go",
+        "event_history_test.go",
         "filled_test.go",
         "fixture_timeout_test.go",
         "jit_test.go",

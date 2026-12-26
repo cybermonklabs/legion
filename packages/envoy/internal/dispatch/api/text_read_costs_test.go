@@ -246,19 +246,14 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 		}
 	}
 	closeIdle(r.pool)
-	for _, open := range []func() (*pgxpool.Pool, error){r.pool.Rooms, r.pool.RoomAppends, r.pool.Compaction, r.pool.Horizon} {
-		separate, err := open()
+	documentService := routedDocuments(t, r.served)
+	rooms, roomAppends := documentService.RoomPools()
+	for _, purpose := range []*store.PurposePool{rooms, roomAppends, documentService.CompactionPool(), r.served.deps.Horizon} {
+		separate, err := purpose.Open()
 		if err != nil {
 			t.Fatalf("open a separate pool of the counted store: %v", err)
 		}
 		separate.Reset()
-	}
-	for _, open := range []func() (*store.Pool, error){r.pool.TextTrees, r.pool.Outbox} {
-		separate, err := open()
-		if err != nil {
-			t.Fatalf("open a separate pool of the counted store: %v", err)
-		}
-		closeIdle(separate)
 	}
 	conn, err := r.pool.Acquire(ctx)
 	if err != nil {

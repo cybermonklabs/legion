@@ -130,7 +130,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			strings.TrimSpace(env.get("DISPATCH_TEST_DEFINE_BOUND")), api.DefineBound))
 	}
 	if boot.ShutdownProbe > store.HealthProbeTimeout {
-		problems.invalid("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=%q (expected at most %s, a deployment's probe: the store's own bound on a health probe, which bounds every probe whatever the setting)",
+		problems.invalid("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=%q (expected at most %s, a deployment's probe: the health probe's own bound, which bounds every probe whatever the setting)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT")), store.HealthProbeTimeout))
 	}
 	if boot.SearchFillReleaseTimeout > textversions.MaxReleaseTimeout {
@@ -267,8 +267,8 @@ func testHookPoolBudget(env settingValues, testHooksEnabled bool) (int, error) {
 		return 0, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
 	}
 	budget, err := strconv.Atoi(raw)
-	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || budget < store.MinBudget() {
-		return 0, fmt.Errorf("%s=%q (expected a whole number of connections, at least store.MinBudget's %d)", name, raw, store.MinBudget())
+	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || budget < minBudget() {
+		return 0, fmt.Errorf("%s=%q (expected a whole number of connections, at least minBudget's %d)", name, raw, minBudget())
 	}
 	return budget, nil
 }

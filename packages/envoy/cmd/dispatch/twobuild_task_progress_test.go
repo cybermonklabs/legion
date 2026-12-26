@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -37,7 +38,7 @@ func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 	stopTaskProgressActor(t, roll.database, old, oldInstance)
 
 	source := taskProgressHeadingSource(t, head)
-	seeder := docs.New(docs.Deps{Store: roll.database, Events: events.NewBroker(), Settle: time.Hour})
+	seeder := docs.New(docs.Deps{Store: roll.database, Dedicated: storetest.Dedicated(t, roll.database.Pool), Events: events.NewBroker(), Settle: time.Hour})
 	version, seedErr := seeder.SeedStoredVersionForTest(testwait.Context(t), artifact, source, nil, docs.SeedUncounted)
 	shutdownErr := seeder.Shutdown(testwait.Context(t))
 	if seedErr != nil || shutdownErr != nil {

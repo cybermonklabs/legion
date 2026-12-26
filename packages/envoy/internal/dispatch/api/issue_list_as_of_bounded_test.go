@@ -55,7 +55,7 @@ func atCutListingRows(t *testing.T, database *store.Store, statement string, arg
 	return rowTexts(answer)
 }
 
-var listingNoiseTables = []string{"issues", "events", "issue_links"}
+var listingNoiseTables = boundedTables
 
 func vacuumCutTables(t *testing.T, database *store.Store) {
 	t.Helper()

@@ -82,14 +82,14 @@ type Publisher interface {
 type Deps struct {
 	// Store is what the outbox reads and records events through, and its pool is the one the
 	// publisher hold is taken and renewed on. cmd/dispatch gives it a store on a pool of its own
-	// (store.Pool.Outbox), so the requests queued on the shared pool never hold a publish or a
-	// renewal back.
+	// (PoolPurpose), so the requests queued on the shared pool never hold a publish or a renewal
+	// back.
 	Store     *store.Store
 	Publisher Publisher
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
-	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes
-	// store.Pool.Listener.
+	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes a
+	// dial of store.Hijack on its process's listener pool (listenPurpose).
 	Listen func(ctx context.Context) (*pgx.Conn, error)
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.
@@ -126,11 +126,11 @@ type Deps struct {
 	Intents model.RelayFunc
 	// IntentStore is the store the intent pass and the claim renewal read and write on: the API's
 	// own, where the relay writes its attempt rows (api.Deps.Store), which cmd/dispatch passes.
-	// Their statements carry the relay mark (store.OnRelayPool), so they run on that store's relay
-	// pool, which the boot opens before it builds the outbox (store.Pool.OpenRelay), and on its
-	// shared pool where no relay pool is open, as this package's tests run them.
+	// Their statements carry the relay mark (OnRelayPool), so they run on the relay's own pool
+	// through the shared pool's route (NewRelayRoute), which the boot serves before it builds the
+	// outbox, and on the shared pool where no route serves one, as this package's tests run them.
 	// The outbox's own pool holds two connections, the publisher hold's renewal and the scan's
-	// one statement at a time (store.outboxPoolSize), and the pass runs beside both, so a third
+	// one statement at a time (PoolSize), and the pass runs beside both, so a third
 	// caller there would have a renewal wait behind a batch's statement. Nil reads on Store, as
 	// this package's tests do, whose two stores are one pool.
 	IntentStore *store.Store

@@ -1239,7 +1239,7 @@ func TestComputedMentionRecordingKeepsQueuedVersionsAndRebuilds(t *testing.T) {
 		if _, err := database.Pool.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, document); err != nil {
 			t.Fatal(err)
 		}
-		listener, err := database.Pool.Listener(ctx)
+		listener, err := storetest.Listener(t, database.Pool)(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}

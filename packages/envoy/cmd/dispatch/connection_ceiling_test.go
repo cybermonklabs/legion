@@ -15,8 +15,17 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
+	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 )
 
 var dispatchProcessesRunning atomic.Int64
@@ -55,7 +64,7 @@ func serverPoolBudget(t *testing.T, databaseURL string) int {
 func requireRoomAtProductionSizes(t *testing.T, databaseURL, binary string, processes int) {
 	t.Helper()
 	ceiling := serverCeilingOf(t, databaseURL)
-	opened := processes * store.ConnectionsPerProcess
+	opened := processes * testlimits.ConnectionsPerProcess
 	need := opened + ceiling.reserved
 	if ceiling.maxConnections >= need {
 		return
@@ -63,13 +72,13 @@ func requireRoomAtProductionSizes(t *testing.T, databaseURL, binary string, proc
 	suite := testlimits.ServerConnections + ceiling.reserved
 	t.Fatalf("this start runs %s, a build that does not read DISPATCH_TEST_POOL_BUDGET, so it opens its pools at "+
 		"its own production sizes whatever budget it is given. It would run %d Dispatch process(es) at once in "+
-		"this test binary, which this check counts as %d connections, store.ConnectionsPerProcess=%d for each, "+
-		"without the test hooks' listener each one holds (store.ConnectionsPerTestProcess=%d with it), against "+
+		"this test binary, which this check counts as %d connections, testlimits.ConnectionsPerProcess=%d for each, "+
+		"without the test hooks' listener each one holds (testlimits.ConnectionsPerTestProcess=%d with it), against "+
 		"a Postgres that allows %d with %d of them reserved for superusers. The server must allow at least %d "+
 		"for this start; testlimits.ServerConnections plus the reserve, %d, counts all "+
 		"testlimits.MaxProcessesAtOnce=%d processes the same way, beside testlimits.SuiteHeadroom=%d. "+
 		"Restart the server with -c max_connections=%d or more.",
-		binary, processes, opened, store.ConnectionsPerProcess, store.ConnectionsPerTestProcess,
+		binary, processes, opened, testlimits.ConnectionsPerProcess, testlimits.ConnectionsPerTestProcess,
 		ceiling.maxConnections, ceiling.reserved, need, suite, testlimits.MaxProcessesAtOnce,
 		testlimits.SuiteHeadroom, suite)
 }
@@ -162,13 +171,13 @@ func connectionRefusalCause(refused, databaseURL string, budget int) string {
 	if err != nil {
 		return reason + fmt.Sprintf("Reading the server's max_connections and its open client backends failed too: %v", err)
 	}
-	opens := fmt.Sprintf("%d (store.ConnectionsPerTestProcess, production's pool sizes and the test hooks' listener)",
-		store.ConnectionsPerTestProcess)
+	opens := fmt.Sprintf("%d (testlimits.ConnectionsPerTestProcess, production's pool sizes and the test hooks' listener)",
+		testlimits.ConnectionsPerTestProcess)
 	if budget > 0 {
 		opens = fmt.Sprintf("%d, the budget requireConnectionCeiling answered for its start on this server, or %d "+
-			"(store.ConnectionsPerTestProcess, production's pool sizes and the test hooks' listener) where it "+
+			"(testlimits.ConnectionsPerTestProcess, production's pool sizes and the test hooks' listener) where it "+
 			"runs a build that does not read DISPATCH_TEST_POOL_BUDGET",
-			budget, store.ConnectionsPerTestProcess)
+			budget, testlimits.ConnectionsPerTestProcess)
 	}
 	return reason + fmt.Sprintf("The server allows max_connections=%d and has %d client backends open now "+
 		"(pg_stat_activity), while %d other Dispatch process(es) of this test binary run, each of which may "+
@@ -190,4 +199,41 @@ func serverInt(t *testing.T, conn *pgx.Conn, name string) int {
 		t.Fatalf("read the server's %s as a number: %q: %v", name, text, err)
 	}
 	return value
+}
+
+func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
+	t.Parallel()
+	if storetest.LeasePoolSize != duty.LeasePoolSize {
+		t.Errorf("storetest.LeasePoolSize = %d, want duty.LeasePoolSize = %d", storetest.LeasePoolSize, duty.LeasePoolSize)
+	}
+	counted := map[string]int{}
+	for _, pool := range budgetedPools {
+		counted[pool.Name]++
+	}
+	declared := processes.RegistryPoolSize + hnswfreeze.Connections + listenerConnections + int(healthPurpose.Size) + store.HealthRetirementAllowance
+	for _, purpose := range []store.Purpose{
+		store.SharedPurpose, docs.RoomsPurpose, docs.RoomAppendsPurpose, docs.CompactionPurpose, leasePurpose,
+		outbox.PoolPurpose, outbox.RelayPurpose, texttreefill.PoolPurpose, events.HorizonPurpose,
+		ratelimit.TargetedGraphQLPurpose, ratelimit.BulkGraphQLPurpose,
+	} {
+		if counted[purpose.Name] != 1 {
+			t.Errorf("the pool %q is counted %d times among the pools connectionsPerProcess sums (budgetedPools), want once", purpose.Name, counted[purpose.Name])
+		}
+		declared += int(purpose.Size)
+	}
+	if declared != testlimits.ConnectionsPerProcess {
+		t.Errorf("the pools the server opens, as their users declare them, with the health retirement allowance and the registry's, the HNSW freeze's and the listeners' connections, sum to %d, and testlimits.ConnectionsPerProcess states %d: raise the one with the other", declared, testlimits.ConnectionsPerProcess)
+	}
+	if got := connectionsPerProcess(); got != testlimits.ConnectionsPerProcess {
+		t.Errorf("the server's pools and listeners sum to %d connections (connectionsPerProcess) and testlimits.ConnectionsPerProcess states %d", got, testlimits.ConnectionsPerProcess)
+	}
+	if got := declared + testHooksListenerConnections; got != testlimits.ConnectionsPerTestProcess {
+		t.Errorf("a test process opens %d connections with the test hooks' listener and testlimits.ConnectionsPerTestProcess states %d", got, testlimits.ConnectionsPerTestProcess)
+	}
+	if got := minBudget(); got != testlimits.MinBudget {
+		t.Errorf("every budgeted pool at its floor beside the unbudgeted connections is %d (minBudget) and testlimits.MinBudget states %d", got, testlimits.MinBudget)
+	}
+	if connectionsPerProcess() != 138 {
+		t.Errorf("connectionsPerProcess() = %d, want 138: a change of the server's connection count is checked against the database's max_connections and the deployments' rolls (store.SharedPoolSize), then written here", connectionsPerProcess())
+	}
 }

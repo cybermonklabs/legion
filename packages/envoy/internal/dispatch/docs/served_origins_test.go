@@ -45,7 +45,7 @@ func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 	linked := "The plan is at " + strings.Join(pages, " and ") + " today."
 
 	service := New(Deps{
-		Store: database, Events: events.NewBroker(), Identity: headerIdentity(database),
+		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Identity: headerIdentity(database),
 		Origins: text.ServerOrigins(links[0].origin, []string{links[1].origin}, []string{links[2].origin}),
 		Settle:  time.Hour,
 	})

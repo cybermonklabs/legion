@@ -101,7 +101,7 @@ func measureCorpusSearch(t testing.TB, handler http.Handler, seeded bool) {
 func newRestoredCorpusSearchHandler(t testing.TB, databaseURL string) http.Handler {
 	t.Helper()
 	ctx := context.Background()
-	database, err := store.Open(ctx, databaseURL)
+	database, readGate, err := openWithItsHistoryGate(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open corpus database: %v", err)
 	}
@@ -111,14 +111,18 @@ func newRestoredCorpusSearchHandler(t testing.TB, databaseURL string) http.Handl
 		t.Fatalf("migrate corpus database: %v", err)
 	}
 	buildCorpusSearchIndexes(t, ctx, database)
+	if err := readGate(ctx); err != nil {
+		t.Fatalf("read the corpus database's history fills: %v", err)
+	}
 
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, Origins: testOrigins, Settle: time.Hour,
+		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Origins: testOrigins, Settle: time.Hour,
 	})
 	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
+		Listen:      storetest.ListenerPool(t, database.Pool),
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",

@@ -29,27 +29,32 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// Table is the text_trees table over one connection pool. It is a value, not a pointer: a caller
-// holds a pool already and builds one of these where it needs it, so no server has a field for it
-// and no test has one to wire.
+// Table is the text_trees table over one connection pool and its database's set of the display-tree
+// versions known to have a partition (store.TextTreeVersions). It is a value, not a pointer: a
+// caller holds a store already and builds one of these where it needs it, so no server has a field
+// for it and no test has one to wire.
 type Table struct {
-	pool *store.Pool
+	pool     *store.Pool
+	versions *store.TextTreeVersions
 }
 
-// New is the table over pool. A nil pool - a server built with no database, which every route
-// refuses anyway - answers errNoPool from every method rather than panicking: storing a tree is
-// never allowed to fail the write it belongs to.
-func New(pool *store.Pool) Table { return Table{pool: pool} }
+// New is the table over pool, a pool on the database whose set of ensured versions is versions. A
+// nil pool - a server built with no database, which every route refuses anyway - answers errNoPool
+// from every method rather than panicking: storing a tree is never allowed to fail the write it
+// belongs to.
+func New(pool *store.Pool, versions *store.TextTreeVersions) Table {
+	return Table{pool: pool, versions: versions}
+}
 
-// For is the table over the pool of st, the store a server or a service was built with, and over
-// no pool at all where that store is nil - a test builds one, and every route of it refuses
-// anyway - so a caller unwraps no pool of its own and a nil store costs a refusal rather than a
-// panic.
+// For is the table over the pool of st, the store a server or a service was built with, and its
+// set of ensured versions, and over no pool at all where that store is nil - a test builds one, and
+// every route of it refuses anyway - so a caller unwraps no pool of its own and a nil store costs a
+// refusal rather than a panic.
 func For(st *store.Store) Table {
 	if st == nil {
 		return Table{}
 	}
-	return New(st.Pool)
+	return New(st.Pool, st.TextTreeVersions())
 }
 
 // errNoPool is every method's answer on a table with no pool behind it.
@@ -175,10 +180,10 @@ func appendStoredTree(trees []ModeTree, text string, mode pmdoc.DisplayMode) []M
 // (TestOverlappingStoresInOppositeOrdersBothLand).
 //
 // text_trees is partitioned by version, and a row no partition covers is refused, so the insert
-// runs through store.InsertTextTrees, which makes the version's partition before the pool's first
-// store at it - in production envoy-dispatch migrate or a step-off boot has made it, so that is one
-// catalog read per database - and makes it again and inserts once more where retention dropped it
-// since.
+// runs through store.InsertTextTrees, which makes the version's partition before the database's
+// first store at it (t's set of ensured versions) - in production envoy-dispatch migrate or a
+// step-off boot has made it, so that is one catalog read per database - and makes it again and
+// inserts once more where retention dropped it since.
 func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	if t.pool == nil {
 		return errNoPool
@@ -204,7 +209,7 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 		return nil
 	}
 	version := pmdoc.DisplayTreeVersionNow()
-	if err := store.InsertTextTrees(ctx, t.pool, version, func(ctx context.Context) error {
+	if err := store.InsertTextTrees(ctx, t.pool, t.versions, version, func(ctx context.Context) error {
 		return t.storeTrees(ctx, version, sums, modes, encoded)
 	}); err != nil {
 		return fmt.Errorf("store %d display trees: %w", len(sums), err)

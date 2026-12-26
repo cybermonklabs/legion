@@ -126,7 +126,7 @@ func seedDryRunIssue(t *testing.T, database *store.Store) []string {
 			t.Fatalf("seed the issue: %v", err)
 		}
 	}
-	server := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
+	server := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour})
 	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 	const ask = ":::ask{#q-open urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 	const region = "## Which region goes first\n\n" + ask + "\nWe lean east until someone rules.\n"

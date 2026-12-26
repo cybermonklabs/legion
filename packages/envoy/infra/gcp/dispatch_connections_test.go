@@ -12,13 +12,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 )
 
 func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, store.ConnectionsPerProcess, dispatchConnectionsPerPod,
-		"dispatchConnectionsPerPod must be envoy-dispatch's store.ConnectionsPerProcess")
+	require.Equal(t, testlimits.ConnectionsPerProcess, dispatchConnectionsPerPod,
+		"dispatchConnectionsPerPod must be envoy-dispatch's testlimits.ConnectionsPerProcess")
 }
 
 func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
@@ -36,7 +36,7 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 		fmt.Sprintf("the account holds 5 × `dispatchConnectionsPerPod` + 4, which this build's constant puts above %d", today),
 		fmt.Sprintf("This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, %d in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.", 6*dispatchConnectionsPerPod),
 		"the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.",
-		"(the `leases` pool opens at most `store.LeasePoolSize`);",
+		"(the `leases` pool opens at most `duty.LeasePoolSize`);",
 	} {
 		require.True(t, strings.Contains(text, sentence), "infra/docs/gcp-dispatch-inputs.md's connection baseline no longer says: %s", sentence)
 	}
@@ -98,7 +98,7 @@ func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
 		want int
 	}{
 		{"off", false, 0},
-		{"on", true, store.ConnectionsPerProcess},
+		{"on", true, testlimits.ConnectionsPerProcess},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, err := newDispatchSettings(&DispatchArgs{

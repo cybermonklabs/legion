@@ -318,11 +318,12 @@ func newCorpusReadsHandler(t *testing.T, database *store.Store, embedder embed.E
 	t.Helper()
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, Origins: testOrigins, Settle: time.Hour,
+		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Origins: testOrigins, Settle: time.Hour,
 	})
 	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
+		Listen:      storetest.ListenerPool(t, database.Pool),
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",

@@ -2,7 +2,7 @@ kind: Added
 body: |-
     Dispatch bounds its use of Postgres. `DISPATCH_CONNECTION_BUDGET` and
     `DISPATCH_CONNECTION_PROCESSES`, set together, make the server refuse to start when that many
-    processes at `store.ConnectionsPerProcess` connections each pass the budget, naming the budget,
+    processes at `connectionsPerProcess` connections each pass the budget, naming the budget,
     the processes, the connections of one process and their product; within it the server logs one
     `dispatch: connection budget` line naming the four. `envoy-infra`'s `gcp:Dispatch` takes a
     `connectionBudget` (the instance's `maxConnections`, its `otherDatabases`, each role's budget and

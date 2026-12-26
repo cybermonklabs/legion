@@ -282,7 +282,9 @@ func checkedPageStoredHolds(t *testing.T, db *store.Store, id string, client crd
 
 func checkedPageStored(t *testing.T, db *store.Store, id string) *crdt.Doc {
 	t.Helper()
-	loaded, err := docs.NewPgVersioned(db).Load(context.Background(), id)
+	versioned := docs.NewPgVersioned(db)
+	defer versioned.Close()
+	loaded, err := versioned.Load(context.Background(), id)
 	if err != nil {
 		t.Fatalf("load the stored document: %v", err)
 	}

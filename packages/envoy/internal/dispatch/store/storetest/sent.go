@@ -228,6 +228,12 @@ func SentStoreWithMaxConns(maxConns int32) SentStoreOption {
 	}
 }
 
+// SentStore is a store on database's database whose every connection records what it sends in
+// sent: the pool's connections, and those of every purpose pool opened from its configuration
+// (store.PurposePool: the lease and listener pools among them). It opens no encrypted connection,
+// since sent could not read one: a server that requires encryption refuses the connection, and the
+// test fails rather than reading nothing. The store ends the settings restore and the lock-holder
+// diagnosis of its migrations at t's give-up (withTestDeadline).
 func SentStore(t testing.TB, database *store.Store, sent *SentStatements, options ...SentStoreOption) *store.Store {
 	t.Helper()
 	sending := &store.Store{Pool: reopenedPool(t, database.Pool, func(config *pgxpool.Config) {

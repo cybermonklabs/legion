@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -26,6 +27,7 @@ type ciAttesterPlan struct {
 }
 
 func annotateCIAttesters(ctx context.Context, q queryer, results map[string][]displaymodel.CheckResult) error {
+	_, atCut := asof.CutFrom(ctx)
 	var plans map[string]ciAttesterPlan
 	for _, group := range results {
 		for i := range group {
@@ -35,6 +37,9 @@ func annotateCIAttesters(ctx context.Context, q queryer, results map[string][]di
 			}
 			if result.Role == "" || result.Role == workflowstore.RoleAcceptance {
 				result.NotCounted = notCIResultRole
+				continue
+			}
+			if atCut {
 				continue
 			}
 			basis, read := plans[result.IssueKey]

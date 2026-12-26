@@ -159,7 +159,7 @@ func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
 	victim := subscribe(t, subscriber, "notifications.agent.*.victim")
 	var logged lockedBuffer
 	stop := runDeps(t, Deps{
-		Store: database, Publisher: client, Broker: broker, Listen: database.Pool.Listener,
+		Store: database, Publisher: client, Broker: broker, Listen: storetest.Listener(t, database.Pool),
 		Logger: slog.New(slog.NewTextHandler(&logged, nil)),
 	})
 	defer stop()

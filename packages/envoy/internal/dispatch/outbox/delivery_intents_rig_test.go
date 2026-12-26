@@ -66,7 +66,7 @@ func relayAPI(
 	options ...func(*api.DepsInput),
 ) (http.Handler, api.Background) {
 	t.Helper()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)
@@ -82,8 +82,9 @@ func relayAPI(
 		t.Fatalf("write Dispatch's test account token: %v", err)
 	}
 	input := api.DepsInput{
-		Store: database, Identity: identity.HeaderIdentity{People: people},
-		AgentTokens: tokens, ServerURL: "https://dispatch.example", Docs: documents, Events: broker,
+		Store: database, Listen: storetest.ListenerPool(t, database.Pool),
+		Identity: identity.HeaderIdentity{People: people}, AgentTokens: tokens,
+		ServerURL: "https://dispatch.example", Docs: documents, Events: broker,
 		EnvoyURL: listener, EnvoyAccountTokenFile: tokenFile,
 	}
 	for _, option := range options {
@@ -142,7 +143,7 @@ func (rig *relayRig) deps(t *testing.T) Deps {
 	rig.requireRelay(t)
 	holders := standInRoles{Windows: roles.Windows{Now: roleRigNow}, listener: rig.listener}
 	return Deps{
-		Store: rig.database, Publisher: rig.published, Broker: rig.broker, Listen: rig.database.Pool.Listener,
+		Store: rig.database, Publisher: rig.published, Broker: rig.broker, Listen: storetest.Listener(t, rig.database.Pool),
 		RoleClaims: holders, Sessions: holders, Intents: rig.relay,
 	}
 }

@@ -27,11 +27,12 @@ import (
 
 const redeliveryPace = time.Second
 
-func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter) (*redeliver.Sweeper, error) {
+func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, hook string, appID int64, counted *githubrate.Counter,
+	lanes *ratelimit.GraphQLLanes) (*redeliver.Sweeper, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
-	limits := ratelimit.New(database.Pool)
+	limits := ratelimit.New(database.Pool, lanes)
 	options := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateCounter(counted)}
 	var scope string
 	if appID > 0 {
@@ -134,7 +135,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load app credentials: %v\n", err)
 		return 1
 	}
-	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, app.ID, nil)
+	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, app.ID, nil, nil)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1

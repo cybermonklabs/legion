@@ -245,7 +245,7 @@ func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 	artifactID := createDocument(t, database, "# First")
 	recorder := &roundTripRecorder{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, recorder, nil)}
-	deps := testServiceDeps(traced)
+	deps := testServiceDeps(t, traced)
 	deps.Settle = time.Hour
 	service := newSeamService(t, deps)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")

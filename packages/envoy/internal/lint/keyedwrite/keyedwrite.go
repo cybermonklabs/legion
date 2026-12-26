@@ -106,12 +106,37 @@ type Exception struct {
 
 const pool = "the pool itself: its statement methods are what the rule looks for at their call sites"
 
+const decorated = "the cut decorator under the pool: the rule reads each statement at the pool's call site, and its transaction at a cut is read-only"
+
+const routed = "a route under the pool: it sends the pool's call on to another pool unchanged, and the rule reads each statement at the pool's call site"
+
 // Stops are the functions the rule does not follow, each with the reason what it runs is no write
 // of the request's.
 var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
 	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.Exec"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.Query"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.QueryRow"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.SendBatch"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.CopyFrom"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.Begin"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.BeginTx"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.BeginRead"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Exec"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Query"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.QueryRow"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.SendBatch"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Begin"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.Exec"}, Reason: routed},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.Query"}, Reason: routed},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.QueryRow"}, Reason: routed},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.SendBatch"}, Reason: routed},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.CopyFrom"}, Reason: routed},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.Begin"}, Reason: routed},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.BeginTx"}, Reason: routed},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.BeginRead"}, Reason: routed},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
@@ -119,7 +144,7 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.CopyFrom"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.BeginTx"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/pool.go", "Pool.begin"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.BeginTx"}, Reason: "the shared pool's transaction opener installs the context's commit step on the tracked transaction it returns"},
 }
 
 // Allowed are the bare writes a keyed route may make, each with the reason the request's key

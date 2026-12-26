@@ -1562,7 +1562,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	rig.settlePastQuiet(t)
 
 	firstReset := rig.mark()
-	if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+	if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 		t.Fatalf("truncate events: %v", err)
 	}
 	patchHubIssue(t, rig.handler, key, map[string]any{"title": "Ship the widgets"})
@@ -1584,7 +1584,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 
 	reset := rig.mark()
 	if _, err := rig.database.Pool.Exec(t.Context(), `
-		truncate events restart identity cascade;
+		truncate events restart identity cascade;`+storetest.ClearEventHistory+`
 		update issues set title = 'Ship every widget' where key = '`+key+`';
 		insert into events (project_key, seq, type, actor, payload, notify, created_at)
 		select 'HUB', n, 'user_state.updated', '{"kind":"user","id":"alice"}', '{}', false, now() - interval '1 hour'
@@ -2277,10 +2277,10 @@ func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
 	rig.settlePastQuiet(t)
 
 	other := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: rig.database, Events: other, Origins: testOrigins, Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{Store: rig.database, Dedicated: storetest.Dedicated(t, rig.database.Pool), Events: other, Origins: testOrigins, Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	deps, err := NewDeps(DepsInput{
-		Store: rig.database, Identity: headerIdentity(rig.database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: rig.database, Listen: storetest.ListenerPool(t, rig.database.Pool), Identity: headerIdentity(rig.database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: "https://dispatch.example", Docs: documents, Events: other,
 	})
 	if err != nil {

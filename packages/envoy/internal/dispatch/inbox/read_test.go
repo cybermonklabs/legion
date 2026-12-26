@@ -750,7 +750,7 @@ func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 		}
 	}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: db, Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
+	documents := docs.New(docs.Deps{Store: db, Dedicated: storetest.Dedicated(t, db.Pool), Events: broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Error(err)
@@ -761,7 +761,7 @@ func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 		t.Fatal(err)
 	}
 	deps, err := api.NewDeps(api.DepsInput{
-		Store: db, Docs: documents, Events: broker, Identity: identity.HeaderIdentity{People: people},
+		Store: db, Listen: storetest.ListenerPool(t, db.Pool), Docs: documents, Events: broker, Identity: identity.HeaderIdentity{People: people},
 		AgentTokens: tokens, ServerURL: "https://dispatch.example",
 	})
 	if err != nil {

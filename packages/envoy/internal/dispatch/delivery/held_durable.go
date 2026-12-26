@@ -64,6 +64,10 @@ func parseIntakeHoldToken(token string) intakeHoldToken {
 	return intakeHoldToken{subject: subject, start: sequence}
 }
 
+// DurableLeases is the pool a held durable takes its hold and consumer lease on and renews the hold
+// through: the reservation ReserveDurableLeases makes of the lease pool (store.LeaseCallers), which
+// StartIntakes hands each intake and a held durable outside this package (NewHeldDurable) takes
+// from its own. A *pgxpool.Pool is both.
 type DurableLeases interface {
 	duty.Leases
 	duty.Holds

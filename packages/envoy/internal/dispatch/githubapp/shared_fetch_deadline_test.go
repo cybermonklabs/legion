@@ -23,7 +23,7 @@ import (
 
 // stalledLimits is the shared rate-limit ledger (Limits) on a database connection that stopped
 // answering: the first read of the limit on scope never answers and ends only when its own
-// context does, as a query on a dead connection ends (store's healthProbeTimeout says why nothing
+// context does, as a query on a dead connection ends (store.HealthProbeTimeout says why nothing
 // else ends it). Every other read finds no limit. torn, closed as the row ends, frees a read still
 // stalled then, so a row that fails leaves no goroutine blocked in its bubble.
 type stalledLimits struct {

@@ -2139,7 +2139,7 @@ func holdTransactionIDWithoutAnEvent(ctx context.Context, t *testing.T, database
 
 func resetEventLog(ctx context.Context, t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `truncate events restart identity cascade;`+storetest.ClearEventHistory); err != nil {
 		t.Fatalf("reset the event log: %v", err)
 	}
 }

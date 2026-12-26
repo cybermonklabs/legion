@@ -139,12 +139,12 @@ type unreadableDocumentStore struct {
 	reads      *failedReads
 }
 
-func newUnreadableDocumentStore(database *store.Store, unreadable ...string) unreadableDocumentStore {
+func newUnreadableDocumentStore(t testing.TB, database *store.Store, unreadable ...string) unreadableDocumentStore {
 	documents := make(map[string]bool, len(unreadable))
 	for _, document := range unreadable {
 		documents[document] = true
 	}
-	return unreadableDocumentStore{VersionedStore: NewPgVersioned(database), unreadable: documents, reads: &failedReads{}}
+	return unreadableDocumentStore{VersionedStore: testVersioned(t, database), unreadable: documents, reads: &failedReads{}}
 }
 
 func (s unreadableDocumentStore) DocumentStamp(ctx context.Context, room string) (DocumentStamp, error) {
@@ -276,7 +276,7 @@ func newExcerptService(t *testing.T, database *store.Store, persistence Versione
 
 func newExcerptServiceTo(t *testing.T, database *store.Store, persistence VersionedStore, logger *slog.Logger) *Service {
 	t.Helper()
-	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
+	service := New(Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Persistence: persistence, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	return service
 }
@@ -320,7 +320,7 @@ func TestAnUnreadableDocumentIsDeferredAndDoesNotHoldBackItsExcerptBatch(t *test
 	ctx := context.Background()
 	documents := owedDocuments(t, database, referenceExcerptBatch)
 	first := documents[0]
-	persistence := newUnreadableDocumentStore(database, first)
+	persistence := newUnreadableDocumentStore(t, database, first)
 	service := newExcerptService(t, database, persistence)
 
 	reconciled, full, err := service.ReconcileReferenceExcerpts(ctx)
@@ -402,9 +402,9 @@ func TestADocumentTheExcerptReconciliationCannotRecordIsDeferredAndStaysOwed(t *
 func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
 	database := storetest.Open(t)
 	failing := owedDocuments(t, database, 1)[0]
-	persistence := newUnreadableDocumentStore(database, failing)
+	persistence := newUnreadableDocumentStore(t, database, failing)
 	fake := clocktest.New(time.Date(2026, time.December, 1, 9, 0, 0, 0, time.UTC))
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Persistence, deps.Clock, deps.Settle = persistence, fake, time.Hour
 	service := newSeamService(t, deps)
 	ctx := context.Background()
@@ -432,7 +432,7 @@ func TestTwentyFailingDocumentsDoNotHoldBackATwentyFirstsExcerpts(t *testing.T) 
 	database := storetest.Open(t)
 	documents := owedDocuments(t, database, referenceExcerptBatch+1)
 	failing, last := documents[:referenceExcerptBatch], documents[referenceExcerptBatch]
-	persistence := newUnreadableDocumentStore(database, failing...)
+	persistence := newUnreadableDocumentStore(t, database, failing...)
 	service := newExcerptService(t, database, persistence)
 	for pass, want := range []int{0, 1, 0} {
 		if reconciled, full, err := service.reconcileReferenceExcerpts(context.Background(), time.Hour); err != nil || reconciled != want || full != (pass == 0) {
@@ -456,7 +456,7 @@ func TestTwentyFailingDocumentsDoNotHoldBackATwentyFirstsExcerpts(t *testing.T) 
 func TestAMentionOwedAnExcerptWakesTheReconciliation(t *testing.T) {
 	database := storetest.Open(t)
 	document := owedDocuments(t, database, 1)[0]
-	hub := &pglisten.Hub{Owner: "reference excerpts test", Dial: database.Pool.Listener}
+	hub := &pglisten.Hub{Owner: "reference excerpts test", Dial: storetest.Listener(t, database.Pool)}
 	wake := hub.Wake(ExcerptsOwedChannel)
 	hubCtx, stopHub := context.WithCancel(context.Background())
 	hubDone := make(chan struct{})

@@ -188,7 +188,7 @@ func useIssueTeller(t *testing.T, r *stagingRig) {
 	}
 	database := &store.Store{Pool: r.p}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	r.b.Teller = api.NewMergeBotTeller(api.Deps{Store: database, Docs: documents, Events: broker})
 }

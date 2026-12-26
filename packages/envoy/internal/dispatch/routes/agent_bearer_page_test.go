@@ -655,7 +655,9 @@ func writeAfterProjectLoss(t *testing.T, bearer bool) {
 
 func (rig *agentBearerRig) storedDocument(t *testing.T) (string, int64) {
 	t.Helper()
-	loaded, err := docs.NewPgVersioned(rig.database).LoadDocument(t.Context(), rig.artifactID)
+	versioned := docs.NewPgVersioned(rig.database)
+	defer versioned.Close()
+	loaded, err := versioned.LoadDocument(t.Context(), rig.artifactID)
 	if err != nil || loaded.Doc == nil {
 		t.Fatalf("load the stored document: %v (stamp %+v)", err, loaded.Stamp)
 	}

@@ -13,8 +13,9 @@
 //
 // GET /healthz is the readiness probe. It needs no credential.
 //
-// Postgres alone determines readiness. If it answers within store.HealthProbeTimeout, the response
-// is 200 and ok is true.
+// Once the process serves, Postgres alone determines readiness: if it answers within
+// store.HealthProbeTimeout, the response is 200 and ok is true. A step-on process answers 503 until
+// its readiness gate opens.
 //
 // The probe uses the dedicated health pool, not the shared pool.
 //
@@ -312,7 +313,7 @@
 // describes the per-minute caller-share log.
 //
 // dispatch_db_pool_in_use_conns, dispatch_db_pool_open_conns and dispatch_db_pool_max_conns report
-// each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
+// each opened pool's acquired, open and maximum connections, labeled by pool (pool_metrics.go).
 // A scrape opens no pool.
 //
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
@@ -419,13 +420,20 @@
 // replicas, the surge pods and the old pods still in their grace period, and with the migrate step
 // the migrate process beside them.
 //
-// The server multiplies the processes by store.ConnectionsPerProcess, the connections of one
-// process at its ceiling: every pool plus store.ListenerConnections, store.HNSWFreezeConnections
-// and store.HealthRetirementConnections (see the [Operating limits] reference for their values).
+// The server multiplies the processes by connectionsPerProcess (startup_database.go), the
+// connections of one process at its ceiling: every pool plus listenerConnections,
+// hnswfreeze.Connections and store.HealthRetirementAllowance (see the [Operating limits] reference
+// for their values).
 // It refuses to start when the product is above the budget, and names the budget, the processes,
 // the connections of one process, the product and how to fix it. It checks the configured worst
 // case, not the connections open now, because the worst case is what reaches the database's
 // max_connections while a release rolls.
+// PostgreSQL's cancel sockets are not server backends and are outside the count. One connection is
+// not in it either: while a migration runs, the migration runner's lock watch (pgmigrate's
+// Locking.watchExec) dials a connection of its own beside the migration's, to read what the
+// migration's backend waits for, and closes it when the migration's statement returns. So the
+// infra component's connection budget counts the lock watch as a process kind of its own, of one
+// connection, beside the server's processes.
 //
 // At or below the budget it starts and logs one INFO line, msg="dispatch: connection budget", with
 // budget, processes, connections_per_process and connections (the product). The two settings are
@@ -550,7 +558,7 @@
 //     FINALIZE (store/text_tree_partitions.go, withDetachTimeouts), and the repair's attach of a
 //     detach-pending partition again (attachPendingTextTreePartitionAgain). The boot repairs on the
 //     shared pool, whose sessions opened after the role-default migration start at the role's
-//     default, and the fill pass on the display tree pool, at TextTreeStatementTimeout.
+//     default, and the fill pass on the display tree pool, at texttreefill.StatementTimeout.
 //
 // The index of a whole version of a document runs under a bound of its own, since its reads and
 // writes grow with the version's blocks: a 150,000-block version's settlement measured its
@@ -657,10 +665,10 @@
 //   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
 //     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     lock that the priority_members and issue_resolved boot fills' batches take
-//     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); a
-//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
-//     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
-//     (Pool.TakeGraphQLSlot).
+//     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); and a
+//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink). In
+//     ratelimit: a GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
+//     (GraphQLLanes.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a

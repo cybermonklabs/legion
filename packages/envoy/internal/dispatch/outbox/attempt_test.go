@@ -80,7 +80,7 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	})
 	unreachable := fmt.Errorf("bus: %w: waiting for NATS to reconnect: context deadline exceeded", bus.ErrUnavailable)
 	publisher := &countingPublisher{fail: unreachable}
-	outbox := outboxOn(database, publisher, broker)
+	outbox := outboxOn(t, database, publisher, broker)
 	timers := clocktest.New(time.Time{})
 	stop, atRest := runResting(t, outbox, timers)
 	defer stop()
@@ -123,7 +123,7 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	publisher := &countingPublisher{}
 	var logs lockedBuffer
 	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker,
-		Listen: database.Pool.Listener, Logger: slog.New(slog.NewTextHandler(&logs, nil))}))
+		Listen: storetest.Listener(t, database.Pool), Logger: slog.New(slog.NewTextHandler(&logs, nil))}))
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
 

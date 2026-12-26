@@ -28,7 +28,7 @@ func TestDocumentAdmissionRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
 	)
 	database := storetest.Open(t)
 	gate := storetest.NewStatementGate()
-	notices := newNoticeHub(database)
+	notices := newNoticeHub(t, database)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: tracePublicSocketStore(t, database, gate), notices: notices.hub,
 		documentSocket: true, credentialCheck: time.Hour, settle: time.Hour,

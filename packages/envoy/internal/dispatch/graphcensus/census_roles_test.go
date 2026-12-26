@@ -381,7 +381,7 @@ func newRoleCensusRig(t *testing.T) *roleCensusRig {
 	go func() {
 		outbox.New(outbox.Deps{
 			Store: writes.database, Publisher: censusStream{}, Broker: writes.broker,
-			Listen: writes.database.Pool.Listener, RoleClaims: holders, Sessions: holders,
+			Listen: storetest.Listener(t, writes.database.Pool), RoleClaims: holders, Sessions: holders,
 		}).Run(ctx)
 		close(done)
 	}()
@@ -440,7 +440,7 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 	`); err != nil {
 		t.Fatalf("watch the outbox's database writes: %v", err)
 	}
-	conn, err := database.Pool.Listener(ctx)
+	conn, err := storetest.Listener(t, database.Pool)(ctx)
 	if err != nil {
 		t.Fatalf("open the outbox commit listener: %v", err)
 	}

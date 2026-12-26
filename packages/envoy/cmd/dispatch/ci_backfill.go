@@ -100,7 +100,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		}
 	})
 	wire := newBackfillWire(network, clk)
-	github, err := githubapp.New(app, gitHubAPIBase, githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(counter),
+	github, err := githubapp.New(app, gitHubAPIBase, githubapp.WithLimits(ratelimit.New(database.Pool, nil)), githubapp.WithRateCounter(counter),
 		githubapp.WithUserAgent(ciBackfillUserAgent), githubapp.WithHTTPClient(&http.Client{Transport: wire}))
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: %v\n", err)

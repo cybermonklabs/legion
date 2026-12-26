@@ -91,7 +91,7 @@ func storeGuardedHistory(t *testing.T, invalid, complete bool) (*store.Store, *P
 func storeGuardedHistoryIn(t *testing.T, db *store.Store, invalid, complete bool) (*PgVersioned, string, guardedHistory) {
 	t.Helper()
 	room := createDocument(t, db, "Earlier.")
-	p := NewPgVersioned(db)
+	p := testVersioned(t, db)
 	f := makeGuardedHistory(t, invalid)
 	appendUpdates(t, p, room, f.base)
 	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
@@ -372,7 +372,7 @@ func TestACatchUpDivertsAGuardedPartThatAnotherProcessStored(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	room := createDocument(t, database, "Earlier.")
-	p := NewPgVersioned(database)
+	p := testVersioned(t, database)
 	f := makeGuardedHistory(t, false)
 	appendUpdates(t, p, room, f.base)
 	s := newTestServiceOn(t, storetest.SecondProcess(t, database))
@@ -490,7 +490,7 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 		t.Helper()
 		db := storetest.Open(t)
 		room := createDocument(t, db, "Earlier.")
-		p := NewPgVersioned(db)
+		p := testVersioned(t, db)
 		f := makeGuardedHistory(t, false)
 		appendUpdates(t, p, room, f.base, f.predecessor, f.update)
 		if guardedMarkerCount(t, db, room) != 0 {
@@ -512,7 +512,7 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	}{
 		{"no stored row", func(t *testing.T) (*store.Store, *PgVersioned, string) {
 			db := storetest.Open(t)
-			return db, NewPgVersioned(db), createDocument(t, db, "Earlier.")
+			return db, testVersioned(t, db), createDocument(t, db, "Earlier.")
 		}},
 		{"no guarded range", ordinary},
 		{"a prune's checkpoint standing", func(t *testing.T) (*store.Store, *PgVersioned, string) {
@@ -915,7 +915,7 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 		{"readCompaction", func(t *testing.T, p *PgVersioned, r string) []byte {
 			appendUpdates(t, p, r, emptyUpdateV1)
 			ageUpdatesThrough(t, p.store, r, everyVersion, time.Hour)
-			pool, err := p.store.Pool.Compaction()
+			pool, err := p.pools.compaction.Open()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1064,7 +1064,7 @@ func TestAGuardedAppendOrderedAfterARefusalStoresNoRefusedSuffix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := NewPgVersioned(storetest.SecondProcess(t, db)).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
+	if _, _, err := testVersioned(t, storetest.SecondProcess(t, db)).RefuseGuarded(context.Background(), room, []crdt.ID{{Client: f.client, Clock: f.clock}}, errors.New("membership")); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, mixed); err != nil {
@@ -1095,7 +1095,7 @@ func TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth(t *testi
 	t.Parallel()
 	database := storetest.Open(t)
 	room := createDocument(t, database, "Earlier.")
-	p := NewPgVersioned(database)
+	p := testVersioned(t, database)
 	f := makeGuardedHistory(t, false)
 	appendUpdates(t, p, room, f.base)
 	writer := copyPageDocument(t, f.base, 75)

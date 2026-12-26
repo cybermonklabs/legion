@@ -302,7 +302,7 @@ func oneConnectionHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 
 func oneConnectionHandlerOn(t *testing.T, deps Deps, config *pgxpool.Config) (http.Handler, uint32) {
 	t.Helper()
-	callStore, pid := oneConnectionStoreOn(t, config)
+	callStore, pid := oneConnectionStoreOn(t, deps.Store.Pool, config)
 	callDeps := deps
 	callDeps.Store = callStore
 	callDeps.Notices = nil
@@ -459,7 +459,7 @@ func TestCommentOnMovedApprovalAskReportsItsDerivedWaitingOn(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		documentService = docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Settle: time.Hour})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
 	})

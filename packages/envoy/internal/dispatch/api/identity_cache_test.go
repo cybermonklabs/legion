@@ -180,7 +180,7 @@ func standingDatabaseClock(t *testing.T, database *store.Store, at time.Time) *s
 
 func documentsFor(t *testing.T, database *store.Store, broker *events.Broker, person identity.Identity) *docs.Service {
 	t.Helper()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Identity: person, Settle: time.Hour})
 	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut the document service down: %v", err)
@@ -195,7 +195,7 @@ func newAPIProcess(t *testing.T, off bool, raw *store.Store, person func(*cacheP
 	broker := events.NewBroker()
 	caller := person(process)
 	deps, err := api.NewDeps(api.DepsInput{
-		Store: recorded, Identity: caller, IdentityCache: process.cache, IdentityCacheOff: off,
+		Store: recorded, Listen: storetest.ListenerPool(t, recorded.Pool), Identity: caller, IdentityCache: process.cache, IdentityCacheOff: off,
 		Docs: documentsFor(t, recorded, broker, caller), Events: broker,
 	})
 	if err != nil {
@@ -568,7 +568,7 @@ func newRevocationProcess(t *testing.T) *revocationProcess {
 	broker := events.NewBroker()
 	appCtx, err := routes.BuildAppContext(routes.AppContextOptions{
 		SigningKey: cacheSigningKey, People: process.people, Sessions: process.sessions, Identity: person, IdentityCache: process.cache,
-		SignIn: flow, SignInRule: rule, Store: recorded, Docs: documentsFor(t, recorded, broker, person), Events: broker,
+		SignIn: flow, SignInRule: rule, Store: recorded, Listen: storetest.ListenerPool(t, recorded.Pool), Docs: documentsFor(t, recorded, broker, person), Events: broker,
 		InsecureCookie: true, Lifetime: t.Context(),
 	})
 	if err != nil {

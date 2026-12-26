@@ -31,6 +31,22 @@ const bootProbeDeadline = `msg="dispatch: register this server process" ` +
 
 const registryRefusalLine = "a live server process refuses this one's signing keys; waiting for its heartbeat to lapse"
 
+// The boot's first probe of the database outlasts the bound /healthz's probe reads within, and it
+// leaves that pool warm for the first /healthz a prober makes. Why that read is the one that is
+// always cold, and why the warm bound is no bound for it, is on store.HealthProbe.SchemaVersionWithin; the
+// boot's own bound is bootProbeTimeout, thirty seconds. The proxy delays only the health pool's
+// dial. The process must still register, serve, and answer that first /healthz 200.
+//
+// The listening line comes after joinRegistry. Narrow the boot probe's bound to two seconds and
+// the process exits 1 before it serves anything. The wait fails with the whole output and the
+// hint below names the boot probe's deadline failure.
+//
+// The test reads /healthz once. Delete the boot probe and this read pays the three-second dial
+// inside the two-second warm bound, so it answers 503 with db false. A poll could see a later
+// 200 and hide that failure, so the test also checks for failed health probes in the log.
+// At the listening line, a delayed dispatch-health dial proves boot paid the delay, not this
+// request.
+// The registration line names the step the process reached for a reader of a later failure.
 func TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm(t *testing.T) {
 	t.Parallel()
 	checkBootWithSlowPostgres(t, false)

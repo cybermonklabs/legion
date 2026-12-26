@@ -150,7 +150,7 @@ func NewCIResultsRepair(pool *store.Pool, github *githubapp.Client) *CIResultsRe
 	return &CIResultsRepair{
 		Pool:      pool,
 		GitHub:    github,
-		Limits:    ratelimit.New(pool),
+		Limits:    ratelimit.New(pool, nil),
 		CIResults: NewCIResults(pool, github),
 		Logger:    slog.Default(),
 		Pace:      CIResultsRequestPace,

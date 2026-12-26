@@ -34,11 +34,11 @@ func writeReadyz(w http.ResponseWriter, missing []string) {
 	api.WriteJSON(w, http.StatusServiceUnavailable, readyzResponse{Missing: missing})
 }
 
-func readyzHandler(database *store.Store, release *readiness.Build) http.HandlerFunc {
+func readyzHandler(database *store.Store, health *store.HealthProbe, release *readiness.Build) http.HandlerFunc {
 	var prerequisitesDone atomic.Bool
 	prerequisitesDone.Store(release == nil)
 	return func(w http.ResponseWriter, r *http.Request) {
-		if database == nil {
+		if database == nil || health == nil {
 			writeReadyz(w, []string{"database"})
 			return
 		}
@@ -57,7 +57,7 @@ func readyzHandler(database *store.Store, release *readiness.Build) http.Handler
 			}
 			return
 		}
-		if database.Pool.PingHealthWithin(r.Context(), readyzTimeout) != nil {
+		if health.PingWithin(r.Context(), readyzTimeout) != nil {
 			writeReadyz(w, []string{"database"})
 			return
 		}
@@ -164,7 +164,7 @@ func (g *readinessGate) openAfterRegistration(ctx context.Context, handler http.
 	return g.served.Load() != nil
 }
 
-func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readiness.Build) {
+func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, health *store.HealthProbe, build readiness.Build) {
 	defer close(g.pollDone)
 	ticker := time.NewTicker(readinessPollPeriod)
 	defer ticker.Stop()
@@ -181,7 +181,7 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 			g.mu.Unlock()
 			available, err = readiness.CheckAssets(readCtx, pool, build.DashboardBuild, build.DashboardAssets)
 			if err == nil && build.DashboardBuild == "" {
-				err = pool.PingHealthWithin(readCtx, readinessPollTimeout)
+				err = health.PingWithin(readCtx, readinessPollTimeout)
 			}
 		} else {
 			report, err = readiness.Check(readCtx, pool, build)
@@ -225,14 +225,18 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 	}
 }
 
-func openStepDatabase(ctx context.Context, boot bootConfig) *store.Store {
-	opened := make(chan *store.Store)
+func openStepDatabase(ctx context.Context, boot bootConfig, histories *store.HistoryGate, route *store.Route) (*store.Store, store.Budget) {
+	type openedStore struct {
+		database *store.Store
+		budget   store.Budget
+	}
+	opened := make(chan openedStore)
 	go func() {
 		for ctx.Err() == nil {
-			database, err := openServerStore(ctx, boot)
+			database, budget, err := openServerStore(ctx, boot, histories, route)
 			if err == nil {
 				select {
-				case opened <- database:
+				case opened <- openedStore{database, budget}:
 				case <-ctx.Done():
 					database.Pool.Close()
 				}
@@ -252,9 +256,9 @@ func openStepDatabase(ctx context.Context, boot bootConfig) *store.Store {
 		}
 	}()
 	select {
-	case database := <-opened:
-		return database
+	case got := <-opened:
+		return got.database, got.budget
 	case <-ctx.Done():
-		return nil
+		return nil, store.Budget{}
 	}
 }

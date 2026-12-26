@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -2004,10 +2005,10 @@ func settledMessageDeliveryOn(
 
 func strandMessageAttempt(t *testing.T, database *store.Store, messageID string) time.Time {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
+	if _, err := storetest.DeleteEvents(context.Background(), database.Pool, `
 		delete from events
 		where type = 'message.delivery' and payload ->> 'message_id' = $1
-		  and (payload ->> 'attempt')::int = 1
+		  and (payload ->> 'attempt')::int = 1 returning id
 	`, messageID); err != nil {
 		t.Fatalf("drop the stranded attempt's receipt: %v", err)
 	}

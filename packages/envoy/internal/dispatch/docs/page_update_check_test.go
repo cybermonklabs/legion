@@ -192,7 +192,7 @@ func pageCheckRoomJudged(t *testing.T, seed string, judged func(crdt.InsertedIte
 	if err != nil {
 		t.Fatal(err)
 	}
-	appendUpdates(t, NewPgVersioned(database), room, update)
+	appendUpdates(t, testVersioned(t, database), room, update)
 	s := newTestServiceOnTo(t, database, logger)
 	s.settle = time.Hour
 	s.pageCheckJudged = judged
@@ -932,7 +932,7 @@ func TestEveryOutsideSchemaTreeIsJudgedAsAPageUpdate(t *testing.T) {
 			}
 			db := storetest.Open(t)
 			artifact := createDocument(t, db, "Earlier.")
-			p := NewPgVersioned(db)
+			p := testVersioned(t, db)
 			seed := newDocumentCopy()
 			testcleanup.Add(t, seed.Destroy)
 			seed.Transact(typeParagraph(seed, "Earlier."))
@@ -1138,9 +1138,9 @@ func pageCheckRoomHeld(t *testing.T) (*Service, string, *statusFramePage, *statu
 	if err != nil {
 		t.Fatal(err)
 	}
-	appendUpdates(t, NewPgVersioned(database), room, update)
-	gate := newGatedAppends(database, logger)
-	deps := testServiceDeps(database)
+	appendUpdates(t, testVersioned(t, database), room, update)
+	gate := newGatedAppends(t, database, logger)
+	deps := testServiceDeps(t, database)
 	deps.Logger = logger
 	deps.Persistence = gate
 	deps.StoreDeliveryLimit = time.Hour

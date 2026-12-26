@@ -125,7 +125,7 @@ func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
 	ask, issue := seedUnmarkedAsk(t, database, "SLOW")
 	slow := atRoleDefault(t, database, storetest.LockWaitRoleDefault)
 
-	conn, err := slow.Pool.Dedicated(ctx, "test-decision-step-holder")
+	conn, err := storetest.Dedicated(t, slow.Pool)(ctx, "test-decision-step-holder")
 	if err != nil {
 		t.Fatalf("open the connection that holds the step's lock: %v", err)
 	}
@@ -170,7 +170,7 @@ func TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	deps := testServiceDeps(database)
+	deps := testServiceDeps(t, database)
 	deps.Settle = time.Hour
 	service := newSeamService(t, deps)
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
@@ -178,7 +178,7 @@ func TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault(t *testing.T) {
 	head := storedHead(t, service.store, artifactID)
 
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
-	appends, err := service.store.Pool.RoomAppends()
+	appends, err := service.pools.roomAppends.Open()
 	if err != nil {
 		t.Fatalf("take the room-appends pool: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestAWaitingRoomLockWaitsPastTheRolesDefault(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	slow := atRoleDefault(t, database, storetest.LockWaitRoleDefault)
-	persistence := NewPgVersioned(slow)
+	persistence := testVersioned(t, slow)
 
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {

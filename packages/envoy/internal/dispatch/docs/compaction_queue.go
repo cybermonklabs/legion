@@ -51,7 +51,7 @@ type compactionCheck struct {
 }
 
 func (s *Service) checkCompaction(ctx context.Context, room string) (compactionCheck, error) {
-	pool, err := s.store.Pool.Compaction()
+	pool, err := s.pools.compaction.Open()
 	if err != nil {
 		return compactionCheck{}, err
 	}

@@ -1159,7 +1159,7 @@ func TestRunRetriesSubscriptionRemovedWhenTheAuthorRoutePublishFails(t *testing.
 		},
 	})
 	publisher := &recordingPublisher{failTopic: "notifications.agent.planner"}
-	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
+	stop, retryNow := startRetryTest(t, outboxOn(t, database, publisher, broker))
 	defer stop()
 
 	waitFor(t, "issue-topic publication despite the failing author route", func() bool {
@@ -1683,7 +1683,7 @@ func TestRunRetriesEventWhenRequiredRoleRouteFails(t *testing.T) {
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Retry role delivery"},
 	})
 	publisher := &recordingPublisher{failTopic: "notifications.role.legion-controller-x"}
-	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
+	stop, retryNow := startRetryTest(t, outboxOn(t, database, publisher, broker))
 	defer stop()
 
 	waitFor(t, "issue topic publication despite a failing role route", func() bool {
@@ -1721,7 +1721,7 @@ func TestRunRetriesEventWhenRequiredAuthorRouteFails(t *testing.T) {
 		}},
 	})
 	publisher := &recordingPublisher{failTopic: "notifications.agent.writer"}
-	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
+	stop, retryNow := startRetryTest(t, outboxOn(t, database, publisher, broker))
 	defer stop()
 
 	waitFor(t, "issue topic publication despite a failing author route", func() bool {
@@ -1754,7 +1754,7 @@ func TestRunRetriesFailedIssuePublication(t *testing.T) {
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Retry me"},
 	})
 	publisher := &recordingPublisher{failures: 1, attempt: make(chan struct{}, 1)}
-	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
+	stop, retryNow := startRetryTest(t, outboxOn(t, database, publisher, broker))
 	defer stop()
 
 	testwait.Receive(t, "the initial publication attempt", publisher.attempt)
@@ -1903,7 +1903,7 @@ func TestRunReplacesOverflowedSubscriptionWithoutBusyLoop(t *testing.T) {
 		Payload:  model.Message{ID: "message-1", IssueKey: new("T-1"), Body: "Retry me"},
 	})
 	publisher := &blockingFailPublisher{started: make(chan struct{}), release: make(chan struct{})}
-	outbox := outboxOn(database, publisher, broker)
+	outbox := outboxOn(t, database, publisher, broker)
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
 
@@ -1988,11 +1988,22 @@ func TestRunSettlesAPriorityEventPublishedWithoutASend(t *testing.T) {
 
 func run(t *testing.T, database *store.Store, publisher Publisher, broker *events.Broker) func() {
 	t.Helper()
-	return runOn(t, outboxOn(database, publisher, broker))
+	return runOn(t, outboxOn(t, database, publisher, broker))
 }
 
-func outboxOn(database *store.Store, publisher Publisher, broker *events.Broker) *Outbox {
-	return New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener}))
+func outboxOn(t testing.TB, database *store.Store, publisher Publisher, broker *events.Broker) *Outbox {
+	return New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, Listen: storetest.Listener(t, database.Pool)}))
+}
+
+func openOutboxPool(t testing.TB, database *store.Store) *store.Pool {
+	t.Helper()
+	purpose := store.NewPurposePool(database.Pool, PoolPurpose)
+	t.Cleanup(purpose.Close)
+	opened, err := purpose.Open()
+	if err != nil {
+		t.Fatalf("open the outbox's pool: %v", err)
+	}
+	return store.NewPool(opened, store.WithSameDecorators(database.Pool))
 }
 
 func runDeps(t *testing.T, deps Deps) func() {

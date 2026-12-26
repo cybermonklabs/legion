@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -17,8 +16,8 @@ import (
 // for renewal (older than intentClaimRenewEvery) and on its matching comment_deliveries or
 // message_deliveries row, to the exact same now() value, in one statement fenced by the
 // publisher hold (Decision 1, plan v9 W4). Its caller marks it for the relay's own pool
-// (keepIntentClaimsRenewed, store.OnRelayPool), where the relay writes, so it takes no connection
-// of the outbox's two and waits behind no request.
+// (keepIntentClaimsRenewed, OnRelayPool), where the relay writes, so it takes no connection of the
+// outbox's two and waits behind no request.
 func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID) error {
 	var mine bool
 	err := o.deps.intentStore().Pool.QueryRow(ctx, `
@@ -78,13 +77,13 @@ func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID)
 // never older than two of those ticks - a third of the lapse, as Decision 1 asks - whatever a
 // slow send or a long batch is doing meanwhile. It renews on a ticker of its own, and the intent
 // pass renews none: a pass waiting on a listener's window would let them lapse. Its statements
-// run on the relay's own pool (store.OnRelayPool), where the relay writes, so a renewal waits
-// for no request's connection.
+// run on the relay's own pool (OnRelayPool), where the relay writes, so a renewal waits for no
+// request's connection.
 func (o *Outbox) keepIntentClaimsRenewed(ctx context.Context, hold *duty.Hold) {
 	if o.deps.Intents == nil {
 		return
 	}
-	workerCtx := store.OnRelayPool(poolguard.ForConcurrentWorker(ctx))
+	workerCtx := OnRelayPool(poolguard.ForConcurrentWorker(ctx))
 	ticker := time.NewTicker(intentClaimRenewEvery)
 	defer ticker.Stop()
 	for {

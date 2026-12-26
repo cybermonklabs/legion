@@ -23,12 +23,23 @@ var largeArgumentRows = []struct {
 		func(text string) any { return []*string{&text, nil} }, true},
 }
 
+// A pooled connection keeps no statement's large arguments once it is back in its pool. pgx keeps
+// a statement's encoded arguments on its connection until a later statement overwrites them
+// (argumentReleaser), and an idle connection of the shared pool held its last large write for the
+// half hour pgxpool keeps it. The pool is a health probe's, which PurposePool.Open opens at one
+// connection from a copy of the shared pool's configuration, as it opens every purpose pool: the
+// statement runs on the connection the pool then holds idle, the pool must keep that connection
+// rather than drop the arguments by destroying it, and a copy that lost the shared pool's tracer
+// fails here.
+//
 //nolint:paralleltest // it holds the process's live heap (liveHeap, runtime.ReadMemStats) to 2 MiB of growth, which the parallel tests' allocations would move.
 func TestAReleasedConnectionKeepsNoLargeArguments(t *testing.T) {
 	for _, row := range largeArgumentRows {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := context.Background()
-			pool, err := openTestStore(t).Pool.healthPool()
+			health := NewHealthProbe(openTestStore(t).Pool, testHealthPurpose)
+			t.Cleanup(health.Close)
+			pool, err := health.pool.Open()
 			if err != nil {
 				t.Fatalf("open the health probe's pool: %v", err)
 			}

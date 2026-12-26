@@ -401,7 +401,7 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 	}
 	secondStore := storetest.SecondProcess(t, database)
 	holding := docs.New(docs.Deps{
-		Store: secondStore, Identity: headerIdentity(secondStore), Clock: holdingClock,
+		Store: secondStore, Dedicated: storetest.Dedicated(t, secondStore.Pool), Identity: headerIdentity(secondStore), Clock: holdingClock,
 		RoomIdleTimeout: repairRoomsNeverIdleOut, TestHooks: true,
 	})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), holding) })

@@ -189,11 +189,12 @@ func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string)
 	t.Helper()
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond,
+		Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond,
 	})
 	shutDownAtEnd(t, documentService)
 	deps, err := NewDeps(DepsInput{
 		Store:       database,
+		Listen:      storetest.ListenerPool(t, database.Pool),
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",

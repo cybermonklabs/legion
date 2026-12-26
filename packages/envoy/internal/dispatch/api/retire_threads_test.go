@@ -263,7 +263,7 @@ func TestARebuildOfARetiredDocumentIsRefusedAndWritesNothing(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{
 		settle: time.Hour,
 		persistence: func(database *store.Store) docs.VersionedStore {
-			broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
+			broken = &invalidLoadOnceStore{VersionedStore: testVersioned(t, database), invalid: make(map[string]bool)}
 			return broken
 		},
 	})

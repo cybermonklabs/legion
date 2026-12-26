@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -125,7 +126,7 @@ func (r *storeWriterRig) approvalRequest() storeWriter {
 }
 
 func (r *storeWriterRig) askBlockSettle(t *testing.T) storeWriter {
-	settler := docs.New(docs.Deps{Store: r.callStore, Events: r.direct.deps.Events, Origins: testOrigins, Clock: clocktest.New(time.Now())})
+	settler := docs.New(docs.Deps{Store: r.callStore, Dedicated: storetest.Dedicated(t, r.callStore.Pool), Events: r.direct.deps.Events, Origins: testOrigins, Clock: clocktest.New(time.Now())})
 	shutDownAtEnd(t, settler)
 	return storeWriter{
 		name: "createAskBlock",

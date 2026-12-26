@@ -17,6 +17,11 @@ import (
 const (
 	DefaultListenIdle  = 30 * time.Second
 	DefaultPingTimeout = 5 * time.Second
+	// DefaultDialTimeout bounds each dial, Dial's own statements on the new connection included,
+	// such as the shared hub's naming of its connection (store.Dedicated). pgx bounds a
+	// connect alone, at two minutes (pgxpool's ConnectTimeout); a statement on a connection that
+	// went half-open after its connect waits until the operating system gives the socket up. A
+	// minute leaves a slow connect to a loaded database room to finish.
 	DefaultDialTimeout = time.Minute
 	backoffFirst       = time.Second
 	backoffMax         = 30 * time.Second

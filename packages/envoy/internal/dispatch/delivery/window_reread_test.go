@@ -46,12 +46,9 @@ func TestWindowReconcileReadsAnUnreadPullRequestAgain(t *testing.T) {
 	h.Evaluator.Clock = evaluatorClock
 	start := evaluatorClock.Now()
 	ctx, cancel := context.WithCancel(t.Context())
-	hub := &pglisten.Hub{Owner: "window-reread-test", Dial: h.Store.Pool.Listener}
+	hub := &pglisten.Hub{Owner: "window-reread-test", Dial: storetest.Listener(t, h.Store.Pool)}
 	wake := hub.Wake(mergewindow.MergeWindowChannel)
-	leases, err := h.Store.Pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
+	leases := storetest.LeaseCallers(t, h.Store.Pool)
 	lease, err := leases.For("merge-window")
 	if err != nil {
 		t.Fatal(err)

@@ -13,6 +13,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,6 +38,15 @@ type Store struct {
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	locking                        pgmigrate.Locking
+	textTreeVersions               atomic.Pointer[TextTreeVersions]
+}
+
+func (s *Store) TextTreeVersions() *TextTreeVersions {
+	if versions := s.textTreeVersions.Load(); versions != nil {
+		return versions
+	}
+	s.textTreeVersions.CompareAndSwap(nil, NewTextTreeVersions())
+	return s.textTreeVersions.Load()
 }
 
 func (s *Store) clk() clock.Clock {
@@ -61,51 +71,47 @@ const poolSizeParam = "pool_max_conns"
 
 const DSNSetting = "DATABASE_URL"
 
-type OpenOption func(*openOptions)
+type OpenOption interface {
+	applyOpen(*openOptions)
+}
 
 type openOptions struct {
-	budget             int
-	hasBudget          bool
+	pool               []PoolOption
+	budget             Budget
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
 }
 
-func WithPoolBudget(budget int) OpenOption {
-	return func(options *openOptions) {
+func (option PoolOption) applyOpen(options *openOptions) {
+	options.pool = append(options.pool, option)
+}
+
+type sharedPoolOption func(*openOptions)
+
+func (option sharedPoolOption) applyOpen(options *openOptions) { option(options) }
+
+func WithBudget(budget Budget) OpenOption {
+	return sharedPoolOption(func(options *openOptions) {
 		options.budget = budget
-		options.hasBudget = true
-	}
+	})
 }
 
 func WithMaxConnIdleTime(idle time.Duration) OpenOption {
-	return func(options *openOptions) {
+	return sharedPoolOption(func(options *openOptions) {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
-	}
+	})
 }
 
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
 	var options openOptions
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&options)
-		}
-	}
-	sizes := productionPoolSizes
-	if options.hasBudget {
-		var err error
-		sizes, err = ScaledPoolSizes(options.budget)
-		if err != nil {
-			return nil, err
-		}
+	for _, option := range opts {
+		option.applyOpen(&options)
 	}
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
-}
-
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
+	shared := options.budget.Of(SharedPurpose).Size
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -116,16 +122,16 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	if declared {
 		return nil, fmt.Errorf(
 			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter",
-			poolSizeParam, sizes.Shared)
+			poolSizeParam, shared)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = sizes.Shared
-	if maxConnIdleTime > 0 {
-		config.MaxConnIdleTime = maxConnIdleTime
-		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
+	config.MaxConns = shared
+	if options.hasMaxConnIdleTime {
+		config.MaxConnIdleTime = options.maxConnIdleTime
+		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
@@ -136,7 +142,9 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
+	database := &Store{Pool: NewPool(pool, options.pool...)}
+	database.textTreeVersions.Store(NewTextTreeVersions())
+	return database, nil
 }
 
 var sessionSettings = map[string]string{"jit": "off", "default_transaction_isolation": "read committed"}

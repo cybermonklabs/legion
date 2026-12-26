@@ -190,6 +190,27 @@ func BenchmarkMarkedLoads(b *testing.B) {
 	}
 }
 
+// BenchmarkCatchUpCostProbe counts the connections a room's catch-up, its load and the publish of a
+// live write into it take from the service's store, on the one-client history
+// BenchmarkDurableApplies stores:
+//
+//   - catch-up-row: BenchmarkDurableApplies' catch-up-row, a resident room's catch-up of one row
+//     that another process stored, which is how another process's update reaches this room.
+//   - catch-up-row-guarded: the same, in a room whose history also holds the rows of
+//     BenchmarkMarkedLoads, stored before the room loads, so that on a build with the check the
+//     room holds guarded ranges and its catch-up reads their markers.
+//   - load: BenchmarkDurableApplies' load (loadOnce).
+//   - load-guarded: BenchmarkMarkedLoads' load-marked, a load that installs the check and restores
+//     the guarded parts, of a history like catch-up-row-guarded's.
+//   - live-write-guarded: BenchmarkDurableApplies' live-write, the publish of a committed live
+//     write (publishLiveUpdate) into a resident room of a history like catch-up-row-guarded's.
+//
+// Each reports acquires/op: how many connections the store's shared, document-room and
+// room-append pools (store.ConnectionUseOf) were given back across the timed calls alone, over
+// b.N. A connection the service's own background work gives back during a call is counted too, so
+// a fraction of one is not the call's. Like BenchmarkDurableApplies' resident ops, the resident ops
+// run at -benchtime 100x: one iteration on the framework's first call and 100 on its second, below
+// Server.CompactEvery, so their room compacts nothing under them.
 func BenchmarkCatchUpCostProbe(b *testing.B) {
 	database := storetest.Open(b)
 	history := costBenchHistoryOf(b, 1)
@@ -253,7 +274,7 @@ func newDurableFixture(tb testing.TB, database *store.Store, history *costBenchH
 	tb.Helper()
 	ctx := context.Background()
 	service := New(Deps{
-		Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour,
+		Store: database, Dedicated: storetest.Dedicated(tb, database.Pool), Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour,
 		RoomIdleTimeout: time.Hour, Logger: slog.New(slog.DiscardHandler),
 	})
 	testcleanup.Add(tb, func() {
@@ -264,7 +285,7 @@ func newDurableFixture(tb testing.TB, database *store.Store, history *costBenchH
 	service.compactions.pause(ctx)
 	fixture := &durableFixture{
 		service:    service,
-		other:      NewPgVersioned(database),
+		other:      testVersioned(tb, database),
 		artifactID: createIssueDocument(tb, database, 1, "Cost benchmark document.\n"),
 	}
 	for index, row := range history.rows {
@@ -384,18 +405,21 @@ func (f *durableFixture) liveWrite(b *testing.B) {
 }
 
 func (f *durableFixture) probe(b *testing.B, prepare, op func()) {
-	pool := f.service.store.Pool
+	pg := f.service.persistence.(*PgVersioned)
+	use := func() store.ConnectionUse {
+		return store.ConnectionUseOf(f.service.store.Pool, pg.pools.rooms, pg.pools.roomAppends)
+	}
 	var acquires int64
 	b.ReportAllocs()
 	b.ResetTimer()
 	b.StopTimer()
 	for range b.N {
 		prepare()
-		before := pool.Use().Returned
+		before := use().Returned
 		b.StartTimer()
 		op()
 		b.StopTimer()
-		acquires += pool.Use().Returned - before
+		acquires += use().Returned - before
 	}
 	b.ReportMetric(float64(acquires)/float64(b.N), "acquires/op")
 }

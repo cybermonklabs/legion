@@ -1,13 +1,3 @@
-// as_of_equality_test.go holds every route that answers as_of (readEntry.AsOf, asOfAnswers) to
-// what it answered at that time. One world is written through the routes (seedAsOfWorld), so its
-// events are the ones the writers write. Every answers route is read once for each caller, the cut
-// is taken from the database's clock after those reads, the world is written again after the cut
-// (writeAfterTheCut), and every route is read again with as_of at the cut. The second answer must
-// be the first one, but for the exceptions the plan's decisions 5, 12 and 14 and the Verification
-// document's negative control name (asOfComparison): the fields the answer names absent, the
-// posts deleted after the cut, which read as deleted, the document removed after the cut, which is
-// absent, and the clocks of a window, which count from the cut. A search route's two bodies are not
-// held equal (asOfSearchRoutes says why), only the rest of the comparison.
 package api
 
 import (
@@ -73,13 +63,14 @@ type asOfWorld struct {
 	spec, notes, verification, removed, handbook              string
 	notesSlug, handbookSlug, uploadSlug                       string
 	threadRoot, longComment                                   string
-	delivered, editedMessage                                  string
+	delivered, unrepliedMessage, editedMessage                string
 	approval                                                  string
 	since                                                     string
 	deleted                                                   map[string]string
 	openQuestion, handbookAsk, deletedComment, deletedMessage string
 	resolved                                                  string
 	hidden                                                    string
+	beforeArtifactRename                                      asof.Cut
 }
 
 func asOfWrite(t *testing.T, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
@@ -138,6 +129,7 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 	parent := asOfIssue(t, handler, map[string]any{
 		"project": asOfProject, "title": "Read the past as it was", "labels": []string{"history"},
 		"spec": "# Spec\n\nThe parent's spec, as first written.\n", "advances": []string{asOfKeptPriority},
+		"components": map[string]any{"mode": "none", "reason": "The read records process work."},
 	})
 	w.parent, w.spec = parent.Key, parent.PrimaryArtifactID
 	w.child = asOfIssue(t, handler, map[string]any{
@@ -165,7 +157,14 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 	w.removed = asOfUpload(t, handler, "/api/v1/issues/"+w.parent, "Scratch", "").ID
 
 	w.threadRoot = decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/comments",
-		map[string]any{"body": "The " + asOfSearchWord + " keeps its first log."}, "alice")).ID
+		map[string]any{
+			"body":     "The " + asOfSearchWord + " keeps its first log.",
+			"mentions": []map[string]any{{"target": "session:" + asOfListenerSession}},
+			"delivery": "btw",
+		}, "alice")).ID
+	if attempts := settledCommentDeliveries(t, database, w.threadRoot); len(attempts) != 1 || attempts[0].State != "sent" {
+		t.Fatalf("the mentioned comment's attempts = %+v, want one sent attempt", attempts)
+	}
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/comments",
 		map[string]any{"body": "Bob answers the first log.", "reply_to": w.threadRoot}, "bob")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+w.threadRoot,
@@ -202,6 +201,17 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/messages",
 		map[string]any{"body": "Bob quotes it before it goes.", "in_reply_to": w.deletedMessage}, "bob")
 
+	unreplied := decodeBody[model.Message](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/messages", map[string]any{
+		"body": "Please check the receipts without replying.", "target": "session:" + asOfListenerSession, "delivery": "btw",
+	}, "alice"))
+	if len(unreplied.Deliveries) != 1 {
+		t.Fatalf("the unreplied message's deliveries = %+v, want one attempt", unreplied.Deliveries)
+	}
+	if attempt := settledMessageDelivery(t, database, unreplied.ID, 1); attempt.State != "sent" {
+		t.Fatalf("the unreplied message's attempt = %+v, want sent", attempt)
+	}
+	w.unrepliedMessage = unreplied.ID
+
 	options := []map[string]string{{"label": "Yes"}, {"label": "No"}}
 	question := decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/asks",
 		map[string]any{"question": "Read the issue first?", "options": options})).ID
@@ -235,6 +245,10 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 		t.Fatalf("upload the agent's brief: status=%d body=%s", upload.Code, upload.Body.String())
 	}
 	w.uploadSlug = decodeBody[uploadedArtifact](t, upload).Artifact.Slug
+	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
+	w.beforeArtifactRename = databaseCut(t, database)
+	awaitDatabasePast(t, database, w.beforeArtifactRename.Time())
+	correctedTitle(t, handler, w.handbook, "Historical handbook.md")
 	return w
 }
 
@@ -402,7 +416,9 @@ var asOfEqualityRows = []asOfRow{
 	{route: "GET /api/v1/issues/{key}/messages/{id}", reads: asOfOne(func(w *asOfWorld) string {
 		return "/api/v1/issues/" + w.parent + "/messages/" + w.editedMessage
 	})},
-	{route: "GET /api/v1/messages/{id}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/messages/" + w.delivered })},
+	{route: "GET /api/v1/messages/{id}", reads: func(w *asOfWorld) []asOfRead {
+		return []asOfRead{{target: "/api/v1/messages/" + w.delivered}, {target: "/api/v1/messages/" + w.unrepliedMessage}}
+	}},
 	{route: "GET /api/v1/issues/{key}/asks", reads: asOfOne(func(w *asOfWorld) string {
 		return "/api/v1/issues/" + w.parent + "/asks?state=all&thread=1"
 	})},
@@ -1388,6 +1404,61 @@ func abbreviateAnswer(body []byte) string {
 		return text
 	}
 	return text[:most] + fmt.Sprintf("… (%d bytes)", len(text))
+}
+
+// TestEveryAnswersRouteHasAnEqualityRow holds the harness's rows to the routes of kind answers
+// their declarations state (declaredReads), both ways and each once: a route that answers as_of
+// with no row, and a row whose route does not answer as_of, each fail by name.
+func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
+	t.Parallel()
+	rows := map[string]bool{}
+	var problems []string
+	for _, row := range asOfEqualityRows {
+		if rows[row.route] {
+			problems = append(problems, row.route+": the harness holds two equality rows for it")
+		}
+		rows[row.route] = true
+	}
+	answers := map[string]bool{}
+	for name, entry := range declaredReads() {
+		if entry.AsOf == asOfAnswers {
+			answers[name] = true
+		}
+	}
+	if len(answers) == 0 {
+		t.Fatal("no route's declaration states kind asOfAnswers, so the rows are held to nothing")
+	}
+	for name := range answers {
+		if !rows[name] {
+			problems = append(problems, name+": it answers as_of, and the harness holds no equality row for it")
+		}
+	}
+	for name := range rows {
+		if !answers[name] {
+			problems = append(problems, name+": the harness holds an equality row for it, and its read class's AsOf is "+asOfKindName(declared(name).Read.AsOf))
+		}
+	}
+	slices.Sort(problems)
+	t.Logf("%d equality rows; the declarations state %d routes of kind asOfAnswers", len(rows), len(answers))
+	if len(problems) > 0 {
+		t.Errorf("the equality rows differ from the routes of kind answers in %d ways:\n%s", len(problems), strings.Join(problems, "\n"))
+	}
+}
+
+func asOfKindName(kind asOfKind) string {
+	switch kind {
+	case asOfUnset:
+		return "asOfUnset"
+	case asOfAnswers:
+		return "asOfAnswers"
+	case asOfNoHistory:
+		return "asOfNoHistory"
+	case asOfCaller:
+		return "asOfCaller"
+	case asOfMemberReads:
+		return "asOfMemberReads"
+	}
+	return fmt.Sprintf("asOfKind(%d), which is no kind", int(kind))
 }
 
 // TestAWindowCountsFromTheCut: a window a route counts back from now counts back from the cut

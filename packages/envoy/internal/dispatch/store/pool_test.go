@@ -15,10 +15,31 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
+
+var (
+	testRoomsPurpose       = Purpose{Name: "document rooms", Size: 4, MinSize: 1, ApplicationName: "dispatch-rooms"}
+	testRoomAppendsPurpose = Purpose{Name: "document room appends", Size: 8, MinSize: 1, ApplicationName: "dispatch-room-appends"}
+	testCompactionPurpose  = Purpose{Name: "document compaction", Size: 2, MinSize: 1, ApplicationName: "dispatch-compaction"}
+	testHealthPurpose      = Purpose{Name: "health probe", Size: 1, ApplicationName: "dispatch-health"}
+	testListenerPurpose    = Purpose{Name: "listener", Size: 1}
+	testLeasePurpose       = Purpose{Name: duty.LeasePoolName, Size: duty.LeasePoolSize, MinSize: duty.LeasePoolMinSize}
+	testOutboxPurpose      = Purpose{Name: "events outbox", Size: 2, MinSize: 1}
+	testTextTreesPurpose   = Purpose{Name: "display tree fill", Size: 2, MinSize: 1}
+	testHorizonPurpose     = Purpose{Name: "event horizon", Size: 2, MinSize: 1}
+)
+
+func readSchemaVersionOn(ctx context.Context, health *HealthProbe) (int, error) {
+	pool, err := health.pool.Open()
+	if err != nil {
+		return 0, err
+	}
+	return health.readSchemaVersion(ctx, pool)
+}
 
 // The pool refuses a second connection to a caller that already holds one of its transactions:
 // that acquisition is what deadlocks the pool once every connection is held by a writer waiting
@@ -55,9 +76,11 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	if _, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("second transaction with options: %v, want ErrNestedAcquire", err)
 	}
-	// Healthy is the deliberate exception: it probes its own pool, so it cannot close the
-	// cycle the guard prevents and must answer even for a caller holding a connection.
-	if _, err := database.Pool.Healthy(ctx); err != nil {
+	// The health probe is the deliberate exception: it probes its own pool, so it cannot close
+	// the cycle the guard prevents and must answer even for a caller holding a connection.
+	health := NewHealthProbe(database.Pool, testHealthPurpose)
+	t.Cleanup(health.Close)
+	if _, err := readSchemaVersionOn(ctx, health); err != nil {
 		t.Fatalf("health probe inside a transaction: %v, want success", err)
 	}
 	if _, err := database.Pool.Acquire(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
@@ -374,11 +397,12 @@ func TestAConcurrentWorkerKeepsAMarkOfItsOwn(t *testing.T) {
 	}
 }
 
-// Listener hands out a connection of its own, outside the shared pool: one taken while every shared
-// connection is held is still served, it receives notifications, and once it is closed the next
-// call is served too. The shared pool here holds four connections rather than store.sharedPoolSize:
-// the property is the same at any size, and holding every connection of the shared pool while
-// the other packages' tests share the server would push a default Postgres past its hundred.
+// Hijack hands out a connection of its own, from the listener pool and outside the shared pool:
+// one taken while every shared connection is held is still served, it receives notifications, and
+// once it is closed the next call is served too. The shared pool here holds four connections
+// rather than SharedPoolSize's: the property is the same at any size, and holding sixty-four
+// server connections while the other packages' tests share the server would push a default
+// Postgres past its hundred.
 func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -392,6 +416,8 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the four-connection shared pool to come back, so the pool closes", database.Pool.Close)
 	})
+	listen := NewPurposePool(database.Pool, testListenerPurpose)
+	t.Cleanup(listen.Close)
 	held := make([]*pgxpool.Conn, 0, database.Pool.Config().MaxConns)
 	for range database.Pool.Config().MaxConns {
 		conn, err := database.Pool.Acquire(ctx)
@@ -411,9 +437,9 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 
 	for round := range 2 {
 		waitCtx := testwait.Context(t)
-		listener, err := database.Pool.Listener(waitCtx)
+		listener, err := Hijack(waitCtx, database.Pool, listen)
 		if err != nil {
-			t.Fatalf("round %d: Listener with the shared pool fully acquired: %v", round, err)
+			t.Fatalf("round %d: Hijack with the shared pool fully acquired: %v", round, err)
 		}
 		if _, err := listener.Exec(waitCtx, "listen pool_listener_test"); err != nil {
 			t.Fatalf("round %d: listen: %v", round, err)
@@ -431,28 +457,34 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	}
 }
 
-// RoomAppends hands out connections of a pool of its own: a connection taken there is not one of
-// the shared pool's, names itself dispatch-room-appends to Postgres, and is counted by Use, which
-// the process drain waits on (cmd/dispatch's waitUntilIdle) before it closes the pool. A rooms
-// connection names itself dispatch-rooms, so pg_stat_activity tells a load from a room's append
-// and both from a request.
-func TestRoomAppendsIsAPoolOfItsOwnThatUseCounts(t *testing.T) {
+// A purpose pool hands out connections of a pool of its own: a connection taken there is not one
+// of the shared pool's, names itself its Purpose's ApplicationName to Postgres, and is counted by
+// ConnectionUseOf, which the process drain waits on (cmd/dispatch's waitUntilIdle) before it
+// closes the pools. A document load's pool names itself dispatch-rooms and a room's appends'
+// dispatch-room-appends, so pg_stat_activity tells a load from a room's append and both from a
+// request.
+func TestAPurposePoolIsAPoolOfItsOwnThatConnectionUseOfCounts(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := context.Background()
-	appends, err := database.Pool.RoomAppends()
+	appendsPool := NewPurposePool(database.Pool, testRoomAppendsPurpose)
+	t.Cleanup(appendsPool.Close)
+	if stat := appendsPool.Stat(); stat != nil {
+		t.Fatalf("an unopened pool's Stat = %+v, want nil: reading it opened the pool", stat)
+	}
+	appends, err := appendsPool.Open()
 	if err != nil {
 		t.Fatalf("open the room-appends pool: %v", err)
 	}
-	if again, err := database.Pool.RoomAppends(); err != nil || again != appends {
-		t.Fatalf("a second RoomAppends = %p, %v; want the pool the first opened, %p", again, err, appends)
+	if again, err := appendsPool.Open(); err != nil || again != appends {
+		t.Fatalf("a second Open = %p, %v; want the pool the first opened, %p", again, err, appends)
 	}
-	if got, want := appends.Config().MaxConns, int32(roomAppendsPoolSize); got != want {
-		t.Fatalf("room-appends pool holds at most %d connections, want %d", got, want)
+	if got := appends.Config().MaxConns; got != testRoomAppendsPurpose.Size {
+		t.Fatalf("room-appends pool holds at most %d connections, want %d", got, testRoomAppendsPurpose.Size)
 	}
 
 	sharedAcquires := database.Pool.Stat().AcquireCount()
-	before := database.Pool.Use()
+	before := ConnectionUseOf(database.Pool, appendsPool)
 	conn, err := appends.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a room-appends connection: %v", err)
@@ -467,43 +499,54 @@ func TestRoomAppendsIsAPoolOfItsOwnThatUseCounts(t *testing.T) {
 	if err := conn.QueryRow(ctx, "select current_setting('application_name')").Scan(&name); err != nil {
 		t.Fatalf("read the room-appends connection's application name: %v", err)
 	}
-	if name != roomAppendsApplicationName {
-		t.Fatalf("room-appends connection's application_name = %q, want %q", name, roomAppendsApplicationName)
+	if name != testRoomAppendsPurpose.ApplicationName {
+		t.Fatalf("room-appends connection's application_name = %q, want %q", name, testRoomAppendsPurpose.ApplicationName)
 	}
 	if got := database.Pool.Stat().AcquireCount(); got != sharedAcquires {
 		t.Fatalf("a room-appends connection took %d connections of the shared pool, want none", got-sharedAcquires)
 	}
-	if use := database.Pool.Use(); use.InUse != before.InUse+1 {
-		t.Fatalf("Use counts %d connections in use with one room-appends connection held, want %d", use.InUse, before.InUse+1)
+	if use := ConnectionUseOf(database.Pool, appendsPool); use.InUse != before.InUse+1 {
+		t.Fatalf("ConnectionUseOf counts %d connections in use with one room-appends connection held, want %d", use.InUse, before.InUse+1)
 	}
 	conn.Release()
 	released = true
-	if use := database.Pool.Use(); use.InUse != before.InUse || use.Returned != before.Returned+1 {
-		t.Fatalf("after the room-appends connection's release Use = %+v, want %d in use and %d returned",
+	if use := ConnectionUseOf(database.Pool, appendsPool); use.InUse != before.InUse || use.Returned != before.Returned+1 {
+		t.Fatalf("after the room-appends connection's release ConnectionUseOf = %+v, want %d in use and %d returned",
 			use, before.InUse, before.Returned+1)
 	}
 
-	rooms, err := database.Pool.Rooms()
+	roomsPool := NewPurposePool(database.Pool, testRoomsPurpose)
+	t.Cleanup(roomsPool.Close)
+	rooms, err := roomsPool.Open()
 	if err != nil {
 		t.Fatalf("open the rooms pool: %v", err)
 	}
 	if err := rooms.QueryRow(ctx, "select current_setting('application_name')").Scan(&name); err != nil {
 		t.Fatalf("read the rooms connection's application name: %v", err)
 	}
-	if name != roomsApplicationName {
-		t.Fatalf("rooms connection's application_name = %q, want %q", name, roomsApplicationName)
+	if name != testRoomsPurpose.ApplicationName {
+		t.Fatalf("rooms connection's application_name = %q, want %q", name, testRoomsPurpose.ApplicationName)
 	}
 }
 
-// Close waits for every connection in use to come back, and the health probe answers for as long
-// as it waits: a caller waiting on Close (cmd/dispatch's closePool) asks it whether the connection
-// it waits on will ever come back. Use keeps counting that connection, and once Close has returned
-// the health probe's pool has closed too.
+// The shared pool's Close waits for every connection in use to come back, and the health probe
+// answers for as long as it waits: a caller waiting on that close (cmd/dispatch's closePool, which
+// closes the purpose pools, then the shared pool, then the health pool last) asks it whether the
+// connection it waits on will ever come back. A purpose pool refuses from the moment its close
+// begins, ConnectionUseOf keeps counting the shared connection the close waits for, and once the
+// health pool has closed too the probe refuses.
 func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 	t.Parallel()
 	// The health probe reads the applied schema version, which openTestStore's copy carries.
 	database := openTestStore(t)
 	ctx := context.Background()
+	health := NewHealthProbe(database.Pool, testHealthPurpose)
+	t.Cleanup(health.Close)
+	rooms := NewPurposePool(database.Pool, testRoomsPurpose)
+	t.Cleanup(rooms.Close)
+	if _, err := rooms.Open(); err != nil {
+		t.Fatalf("open the rooms pool: %v", err)
+	}
 	held, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a shared connection: %v", err)
@@ -518,18 +561,21 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
+		rooms.Close()
 		database.Pool.Close()
 	}()
-	// Close refuses the other separate pools from the moment it begins.
-	testwait.Until(t, "Close to begin, which Rooms shows by answering ErrPoolClosed", func() (error, bool) {
-		_, err := database.Pool.Rooms()
-		return err, errors.Is(err, ErrPoolClosed)
+	refused := testwait.Until(t, "the close to begin, which the rooms pool shows by refusing an Open", func() (error, bool) {
+		_, err := rooms.Open()
+		return err, err != nil
 	})
-	if _, err := database.Pool.Healthy(ctx); err != nil {
+	if !errors.Is(refused, ErrPoolClosed) {
+		t.Fatalf("the rooms pool refused an Open with %v once the close began, want ErrPoolClosed", refused)
+	}
+	if _, err := readSchemaVersionOn(ctx, health); err != nil {
 		t.Fatalf("health probe while Close waits for a connection in use: %v, want an answer", err)
 	}
-	if use := database.Pool.Use(); use.InUse != 1 {
-		t.Fatalf("Use counts %d connections in use while Close waits for the one held, want 1", use.InUse)
+	if use := ConnectionUseOf(database.Pool, rooms); use.InUse != 1 {
+		t.Fatalf("ConnectionUseOf counts %d connections in use while Close waits for the one held, want 1", use.InUse)
 	}
 	select {
 	case <-closed:
@@ -540,8 +586,77 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 	held.Release()
 	released = true
 	testwait.Receive(t, "Close to return once the connection in use came back", closed)
-	if _, err := database.Pool.Healthy(ctx); !errors.Is(err, ErrPoolClosed) {
+	health.Close()
+	if _, err := readSchemaVersionOn(ctx, health); !errors.Is(err, ErrPoolClosed) {
 		t.Fatalf("health probe after Close: %v, want ErrPoolClosed", err)
+	}
+}
+
+// An owner's pools all refuse from the moment their close begins, also while an Open of one of them
+// is still under way: ClosePurposePools marks each closed before it waits on any, so a load that
+// asks for the rooms pool while the appends pool is being opened is refused, rather than started
+// under a shutdown that would then wait for it, and each pool closes on its own, so the close of the
+// rooms pool a caller opened earlier begins without waiting for that Open. The close returns once
+// that Open has.
+func TestAnOwnersPoolsRefuseWhileAnOpenOfOneIsUnderWay(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openTestStore(t)
+	appends := NewPurposePool(database.Pool, testRoomAppendsPurpose)
+	rooms := NewPurposePool(database.Pool, testRoomsPurpose)
+	t.Cleanup(func() { ClosePurposePools(appends, rooms) })
+	opened, err := rooms.Open()
+	if err != nil {
+		t.Fatalf("open the rooms pool: %v", err)
+	}
+	appends.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			appends.mu.Unlock()
+		}
+	}()
+
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		ClosePurposePools(appends, rooms)
+	}()
+	refused := testwait.Until(t, "the rooms pool to refuse while an Open of the appends pool is under way", func() (error, bool) {
+		_, err := rooms.Open()
+		return err, err != nil
+	})
+	if !errors.Is(refused, ErrPoolClosed) {
+		t.Fatalf("the rooms pool refused an Open with %v while an Open of the appends pool was under way, want ErrPoolClosed", refused)
+	}
+	closedPool, err := pgxpool.NewWithConfig(ctx, opened.Config())
+	if err != nil {
+		t.Fatalf("open a pool to close: %v", err)
+	}
+	closedPool.Close()
+	_, closedErr := closedPool.Acquire(ctx)
+	acquired := testwait.Until(t, "the close of the opened rooms pool to begin while an Open of the appends pool is under way", func() (error, bool) {
+		conn, err := opened.Acquire(ctx)
+		if err == nil {
+			conn.Release()
+			return nil, false
+		}
+		return err, true
+	})
+	if !errors.Is(acquired, closedErr) {
+		t.Fatalf("an Acquire on the opened rooms pool: %v, want the error of a closed pool (%v)", acquired, closedErr)
+	}
+	select {
+	case <-closed:
+		t.Fatal("ClosePurposePools returned while an Open of one of its pools was under way")
+	default:
+	}
+
+	appends.mu.Unlock()
+	locked = false
+	testwait.Receive(t, "ClosePurposePools to return once the Open under way returned", closed)
+	if _, err := appends.Open(); !errors.Is(err, ErrPoolClosed) {
+		t.Fatalf("an Open of the appends pool after its close: %v, want ErrPoolClosed", err)
 	}
 }
 
@@ -581,7 +696,9 @@ func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 		t.Fatalf("shared pool holds %d of %d connections, want all", stat.AcquiredConns(), stat.MaxConns())
 	}
 
-	horizon, err := database.Pool.Horizon()
+	horizonPool := NewPurposePool(database.Pool, testHorizonPurpose)
+	t.Cleanup(horizonPool.Close)
+	horizon, err := horizonPool.Open()
 	if err != nil {
 		t.Fatalf("open the horizon pool: %v", err)
 	}
@@ -620,7 +737,7 @@ func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 
 // A refusal is keyed and logged by the call site that asked for the connection: one caller
 // tripping the guard in a loop logs its stack once, and another caller still logs its own.
-// Leaving Begin's guard to BeginTx, instead of to the unexported begin both entry points share,
+// Leaving Begin's guard to BeginTx, instead of running it in each of the two entry points,
 // records Begin's own frame instead, which is no call site at all - every caller the compiler
 // gives no inlined copy of Begin, a transaction opened through an interface (refs.Pool) among
 // them, then shares that single key and only the first of them ever logs a stack.

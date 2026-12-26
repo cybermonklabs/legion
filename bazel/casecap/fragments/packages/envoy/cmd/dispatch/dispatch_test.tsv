@@ -22,7 +22,7 @@
 ["TestAFillCutOffByAStopFillsAgainAtTheNextStart"]	120
 ["TestAFillPastItsTimeoutIsAFailedFill"]	120
 ["TestAFilledStartListensBeforeItsRecountEnds"]	120
-["TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound"]	120
+["TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtItsOwnBound"]	120
 ["TestAKeywordFillTableReadEndsBeforeTheClientsDeadlineOnTheClock"]	120
 ["TestALegacySessionCookieAloneIsNoGitHubPrincipal"]	120
 ["TestAListThatChangesAndARepositoryThatWentAreReadAgain"]	120

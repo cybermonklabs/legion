@@ -202,10 +202,10 @@ func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, r
 	person := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions}
 	rig.logins = &countedLogins{Identity: person}
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: person, Settle: time.Hour})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Identity: person, Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: database, Listen: storetest.ListenerPool(t, database.Pool), Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: documents, Events: broker, CredentialCheck: check, Clock: fake,
 		Metrics: registry,
 	})
@@ -309,9 +309,9 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 	headerIdentity := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Settle: time.Hour})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
-	deps, err := NewDeps(DepsInput{Store: database, Docs: documents, Events: broker, Identity: cookieIdentity, Metrics: registry})
+	deps, err := NewDeps(DepsInput{Store: database, Listen: storetest.ListenerPool(t, database.Pool), Docs: documents, Events: broker, Identity: cookieIdentity, Metrics: registry})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}

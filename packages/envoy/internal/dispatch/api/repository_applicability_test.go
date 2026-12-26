@@ -37,7 +37,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		handler, database, deps := linkedRepositoriesGitHubWith(t, github, testServerOptions{
 			settle: time.Hour, browserPeers: true,
 			persistence: func(database *store.Store) docs.VersionedStore {
-				broken = &invalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), invalid: make(map[string]bool)}
+				broken = &invalidLoadOnceStore{VersionedStore: testVersioned(t, database), invalid: make(map[string]bool)}
 				return broken
 			},
 		})

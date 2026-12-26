@@ -41,13 +41,14 @@ func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID stri
 	var releaseOnce sync.Once
 	letLoad := func() { releaseOnce.Do(func() { close(release) }) }
 	testcleanup.Add(t, letLoad)
-	store := &insideFirstLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID, during: func() {
+	store := &insideFirstLoadStore{VersionedStore: testVersioned(t, database), room: artifactID, during: func() {
 		close(reading)
 		<-release
 	}}
 	store.armed.Store(true)
 	service = New(Deps{
 		Store:       database,
+		Dedicated:   storetest.Dedicated(t, database.Pool),
 		Persistence: store,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),

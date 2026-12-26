@@ -2,11 +2,13 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"testing/synctest"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -122,4 +124,19 @@ func TestRegisterRefusesANilLifetime(t *testing.T) {
 	//nolint:staticcheck // the nil lifetime is what this test passes.
 	Register(http.NewServeMux(), nil, Deps{})
 	t.Fatal("api.Register with no lifetime returned, want a panic")
+}
+
+// A server given a store and no listener pool is refused where it is built: a listener pool it
+// declared itself would dial connections that no count of the process's includes (cmd/dispatch's
+// listenerConnections).
+func TestRegisterRefusesAStoreWithNoListenerPool(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		refusal, ok := recover().(string)
+		if !ok || !strings.Contains(refusal, "Deps.Listen is required with a Store") {
+			t.Fatalf("api.Register with a store and no listener pool panicked with %v, want the refusal naming Deps.Listen", refusal)
+		}
+	}()
+	Register(http.NewServeMux(), t.Context(), Deps{Store: &store.Store{}})
+	t.Fatal("api.Register with a store and no listener pool returned, want a panic")
 }

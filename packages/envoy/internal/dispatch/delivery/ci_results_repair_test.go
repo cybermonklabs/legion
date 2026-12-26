@@ -577,7 +577,7 @@ func TestTheDailySweepReadsAReRunOfARunCreatedMoreThanSevenDaysAgo(t *testing.T)
 
 func (h *harness) restart() {
 	h.t.Helper()
-	limits := ratelimit.New(h.pool)
+	limits := ratelimit.New(h.pool, nil)
 	github := h.github.client(limits)
 	h.reconciler = &CIResultsRepair{
 		Pool: h.pool, GitHub: github, Limits: limits, CIResults: NewCIResults(h.pool, github),
