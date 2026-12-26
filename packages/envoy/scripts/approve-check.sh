@@ -234,7 +234,7 @@ else
   result "1b control: the box's token comments" FAIL "$(jq -c 'del(.body)' <<<"$box_comment")"
 fi
 (umask 077 && printf '%s\n' "$BROKER_DB_URL" >"$STACK_DIR/revoke-url")
-REVOKE_COMMAND=". '$SCRIPT_DIR/lib/pg-url.sh' && pg_url_run \"\$(<'$STACK_DIR/revoke-url')\" psql -Atqc \"update launcher_credentials set revoked_at = now() where id = (select credential_id from approve_grants order by created_at desc limit 1)\""
+REVOKE_COMMAND=". $(printf %q "$SCRIPT_DIR/lib/pg-url.sh") && pg_url_run \"\$(<$(printf %q "$STACK_DIR/revoke-url"))\" psql -Atqc \"update launcher_credentials set revoked_at = now() where id = (select credential_id from approve_grants order by created_at desc limit 1)\""
 revoked="$(session approve-then-revoked)"
 if [[ "$(jq -r .first.status <<<"$revoked")" == 2?? ]] && [ "$(jq -r .second.status <<<"$revoked")" = 407 ]; then
   result "1a control: the grant revoked" PASS "the review $(jq -r .first.status <<<"$revoked"), then on the same placeholder after the sign-in's credential was revoked 407 $(jq -r .second.proxy_code <<<"$revoked")"
