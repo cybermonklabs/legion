@@ -22,6 +22,8 @@ body: |-
   production latency queries retain each family's routes within Logging's filter-size limit.
   Statement tracing preserves retained query contexts after completion without changing their
   parent values, deadlines or cancellation.
+  The label-cardinality proof loads every seeded document before comparing pool labels, so
+  lazy pool creation cannot masquerade as data-dependent label growth.
 time: 2026-12-18T17:23:59Z
 custom:
   Issue: pr7155

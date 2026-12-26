@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -51,15 +52,6 @@ type labelScale struct{ projects, issues, sessions, roles, people int }
 
 var identityValue = regexp.MustCompile(`(?i)\bLBL[A-Z]?(-[0-9]+)?\b|\blabels-session-[0-9]+\b|@example\.com|\blabels-role-[0-9]+\b|role:|notifications\.role\.`)
 
-// The series of newSeries carry the same label sets whether a server's data holds 1 project,
-// 3 issues, 2 sessions, 1 role and 1 person or 3, 9, 5, 3 and 3, each label key is one of
-// newSeriesLabels (and `le` only on a histogram's buckets, each a bound the registry writes), and no
-// label value names a project, an issue, a session, a person or a role. A label that took a value
-// from the data would give the larger run more label sets, or a value that names one of them.
-// The statement timer's label sets are left out of the count: they grow with the code paths a run
-// reaches, its background loops' included, and the longer run reaches more;
-// TestStatementNamesDoNotGrowWithTheData proves that one statement keeps one name whatever the data.
-// So are the size series' (schemaSeries).
 func TestNewSeriesLabelsAreBounded(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -119,6 +111,7 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 		process.call(t, http.MethodPost, "/api/v1/projects", fmt.Sprintf(`{"key":%q,"name":"Labels %d"}`, project, p), http.StatusCreated)
 	}
 	var keys []string
+	documents := make([]struct{ artifactID, login string }, scale.issues)
 	for i := range scale.issues {
 		person := labelsPerson(i % scale.people)
 		created := process.send(t, http.MethodPost, "/api/v1/issues",
@@ -127,6 +120,13 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 			t.Fatalf("create issue %d: %s", i, created)
 		}
 		key := createdKey(t, created.body)
+		var issue struct {
+			PrimaryArtifactID string `json:"primary_artifact_id"`
+		}
+		if err := json.Unmarshal(created.body, &issue); err != nil || issue.PrimaryArtifactID == "" {
+			t.Fatalf("create issue %d's primary document: %v: %s", i, err, created.body)
+		}
+		documents[i].artifactID, documents[i].login = issue.PrimaryArtifactID, person
 		keys = append(keys, key)
 		role := fmt.Sprintf("role:labels-role-%d", i%scale.roles)
 		if routed := process.send(t, http.MethodPatch, "/api/v1/issues/"+key, censusBody(t, map[string]any{"route": role}), asUser(person)); routed.status != http.StatusOK {
@@ -144,6 +144,10 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 		if commented := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", censusBody(t, body), agentBearer()); commented.status != http.StatusCreated {
 			t.Fatalf("session %d's comment on %s: %s", i, key, commented)
 		}
+	}
+	for _, document := range documents {
+		editor := process.openEditorAs(t, document.login, document.artifactID, "before\n")
+		defer editor.Close()
 	}
 	awaitDatabaseReads(t, process)
 	return scrapeNewSeries(t, ctx, process.url("/metrics"))
