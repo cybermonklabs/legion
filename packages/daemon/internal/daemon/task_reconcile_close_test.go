@@ -211,13 +211,16 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 
 func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		change func(*dispatch.WorkflowLaunch, time.Time)
-		keeps  bool
+		name      string
+		change    func(*dispatch.WorkflowLaunch, time.Time)
+		cancelled bool
+		keeps     bool
 	}{
 		{name: "the bound session", keeps: true},
 		{name: "another session", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Session = "ses-other" }},
 		{name: "an ended launch", change: func(l *dispatch.WorkflowLaunch, now time.Time) { l.EndedAt = &now }},
+		{name: "a replaced launch", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Retired = true }},
+		{name: "an explicitly cancelled retro", cancelled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -295,7 +298,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: project, Revision: revision, Status: "done", Labeled: true,
 				Tasks: []dispatch.WorkflowTaskSlot{{ID: task, Key: task, Role: "retro", Serves: new("default/build"),
-					Attempt: custodyTestAttempt, TeamRun: take.TeamRun, LaunchReady: true}},
+					Attempt: custodyTestAttempt, TeamRun: take.TeamRun, LaunchReady: true, Cancelled: tc.cancelled}},
 				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, Task: task, TaskKey: task, Current: true,
 					TeamProject: project, TeamRun: take.TeamRun, Launches: []dispatch.WorkflowLaunch{shown},
 					Definition: dispatch.WorkflowTask{ID: task, BlockID: task, Role: "retro"}}},

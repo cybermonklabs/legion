@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -44,6 +45,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 		advanceBase   bool
 		pendingTester bool
 		stalePlan     bool
+		directOnly    bool
 		wantFailing   []string
 		wantCarries   int
 	}{
@@ -52,10 +54,13 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "complete_join", joinRunner: true, wantCarries: 5},
 		{name: "pending_runner_tester", joinRunner: true, pendingTester: true, wantCarries: 5},
-		{name: "stale_plan_version", joinRunner: true, stalePlan: true},
+		{name: "stale_plan_version", joinRunner: true, stalePlan: true, directOnly: true},
+		{name: "retargeted_base_ref", joinRunner: true, directOnly: true},
+		{name: "retracted_verification_result", joinRunner: true, directOnly: true, wantCarries: 5},
+		{name: "wrong_preview_parents", joinRunner: true, directOnly: true},
 	}
 	for _, tc := range cases {
-		if tc.pendingTester && !settleWithoutBot || tc.stalePlan && settleWithoutBot {
+		if tc.pendingTester && !settleWithoutBot || tc.directOnly && settleWithoutBot {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
@@ -435,12 +440,13 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 				if err := f.database.Pool.QueryRow(t.Context(), `
 					select count(*), coalesce(array_agg(receipt_id::text order by receipt_id) filter (
 						where repository = $2 and pull_request = $3 and base_ref = 'main' and base_sha = $4 and head_sha = $5
+						  and not joined_withdrawn
 					), '{}'::text[])
 					from workflow_task_carried_heads where issue_key = $1`, f.issue.Key, repo, joinPull, currentBase, head).Scan(&total, &got); err != nil {
 					t.Fatalf("%s: read report carries for %s: %v", stage, f.issue.Key, err)
 				}
 				if total != wantTotal || !slices.Equal(got, want) {
-					t.Fatalf("%s: got %d carries with receipts %v at %s#%d base=%s head=%s, want %d total and receipts %v there",
+					t.Fatalf("%s: got %d carries with active receipts %v at %s#%d base=%s head=%s, want %d total and active receipts %v there",
 						stage, total, got, repo, joinPull, currentBase, head, wantTotal, want)
 				}
 			}
@@ -469,6 +475,129 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 
 			assertCarries("before joined verification", joinHead, 0, nil)
 			assertMergers("before joined verification", 0)
+			switch tc.name {
+			case "retargeted_base_ref":
+				const newBaseRef = "joined-gate-renamed-main"
+				push(newBaseRef, base)
+				runnerTree := git("rev-parse", runnerHead+"^{tree}")
+				retargeted := false
+				transport.afterTree = func(_ context.Context, tree string) error {
+					if tree != runnerTree || retargeted {
+						return nil
+					}
+					retargeted = true
+					if changed := h.Exec(`update merge_window_repositories set default_branch = $2
+						where repo = $1 and default_branch = 'main' and base_sha = $3`, repo, newBaseRef, base); changed.RowsAffected() != 1 {
+						t.Fatalf("rename the protected ref at %s: changed %d repository rows, want one", base, changed.RowsAffected())
+					}
+					h.Retarget(joinPull, newBaseRef)
+					verifyFixturePullRepository(t, f.database, repo, joinPull)
+					after := f.workflow(t)
+					if after.Revision != standing.Revision {
+						t.Fatalf("retargeting changed issue revision from %d to %d", standing.Revision, after.Revision)
+					}
+					if pull := after.Pull(repo, joinPull); pull == nil || pull.Base != newBaseRef ||
+						pull.Head != joinHead || pull.State != "open" || pull.HeadRepository != repo {
+						t.Fatalf("retargeted sink should still be open at %s in %s and now target %s, got %+v", joinHead, repo, newBaseRef, pull)
+					}
+					return nil
+				}
+				result, err := gate.ResultsAt(t.Context(), f.issue.Key, joinHead, repo, base, joinPull)
+				if !retargeted || !errors.Is(err, errReportStale) || result.Read || result.AcceptancePassed {
+					t.Errorf("gate after a same-commit retarget: retargeted=%t result=%+v err=%v, want a stale refusal", retargeted, result, err)
+				}
+				assertCarries("after the same-commit retarget", joinHead, 0, nil)
+				assertMergers("after the same-commit retarget", 0)
+				return
+			case "retracted_verification_result":
+				const (
+					manual  = "sink-verification"
+					ciCheck = "sink-ci"
+					ciJob   = "joined-sink-unit"
+				)
+				branch := ` branches="` + sinkBranch + `"`
+				doc := uploadDocument(t, f.handler, "/api/v1/issues/"+f.issue.Key, "verification.md",
+					checkStatesBlock(manual, ciCheckOrdinary+branch, "Verify the joined components at the pull request head.")+
+						"\n"+checkStatesBlock(ciCheck, ciCheckOrdinary+branch+` ci_check="`+ciJob+`"`, "CI tests the joined pull request."))
+				awaitSettled(t, f.database, doc.Artifact.ID)
+				approveVersion(t, f.handler, doc.Artifact.ID, "alice", doc.Version.Number)
+				ci := newCIRecordRig(t)
+				ci.attach(f.database.Pool)
+				ci.webhook(repo, joinHead, ciJob, runnerCIRun, "completed", "success", ciRunCompletedAt)
+				recordPass := func(observed string) string {
+					t.Helper()
+					response := recordResult(t, f.handler, f.issue.Key, resultBody(manual, "pass", joinHead,
+						map[string]any{"role": "", "observed": observed}))
+					result := decodeBody[recordedResult](t, wantStatus(t, "record the exact Verification pass", response, http.StatusCreated)).Result
+					if result.ID == "" || result.CommitSHA != joinHead || result.Verdict != "pass" {
+						t.Fatalf("recorded Verification result at %s: %+v", joinHead, result)
+					}
+					return result.ID
+				}
+				retract := func(id string) {
+					t.Helper()
+					wantStatus(t, "retract the Verification pass",
+						retractAsPerson(t, f.handler, id, "The result did not establish the required behavior."), http.StatusCreated)
+				}
+				first := recordPass("The first run passed.")
+				beforeRetraction := f.workflow(t).Revision
+				raceDeps := deps
+				evidence := deps.ciEvidence()
+				retracted := false
+				raceDeps.CIEvidence = joinedGateCIReader(func(ctx context.Context, repository, head string) (cievents.Head, error) {
+					record, err := evidence.Read(ctx, repository, head)
+					if err == nil && repository == repo && head == joinHead && !retracted {
+						retracted = true
+						retract(first)
+						if got := f.workflow(t).Revision; got <= beforeRetraction {
+							t.Fatalf("retracting the result left the issue revision at %d, started at %d", got, beforeRetraction)
+						}
+					}
+					return record, err
+				})
+				racingGate := NewGateReader(raceDeps, h.Evaluator.Worker)
+				result, err := racingGate.ResultsAt(t.Context(), f.issue.Key, joinHead, repo, base, joinPull)
+				if !retracted || !errors.Is(err, errReportStale) || result.Read || result.AcceptancePassed {
+					t.Errorf("gate interrupted by Verification retraction: retracted=%t result=%+v err=%v, want a stale refusal", retracted, result, err)
+				}
+				assertCarries("after the interrupted gate", joinHead, 0, nil)
+				assertMergers("after the interrupted gate", 0)
+				readSink("fresh gate after the first retraction", []string{manual})
+				assertCarries("after reading the retracted result", joinHead, 0, nil)
+
+				second := recordPass("An independent rerun passed.")
+				readSink("with the replacement Verification pass", nil)
+				assertCarries("with the replacement Verification pass", joinHead, tc.wantCarries, wantReceipts)
+				assertMergers("with the replacement Verification pass", 1)
+				clearMarks("before retracting the replacement pass")
+				retract(second)
+				if marks := dueMarks(); len(marks) == 0 {
+					t.Fatal("the retraction did not wake the check settler")
+				}
+				settle("withdraw joined approval after the Verification retraction")
+				assertCarries("after the settler withdrew the prior approval", joinHead, tc.wantCarries, nil)
+				assertMergers("after the settler withdrew the prior approval", 0)
+				assertStanding("after the Verification retraction", f.workflow(t), false)
+				readSink("after withdrawing the prior approval", []string{manual})
+				return
+			case "wrong_preview_parents":
+				advanceMain(h.Origin.Commit(t, work, currentBase, "Advance main without changing either component",
+					map[string]string{"main-only-content.txt": "main\n"}))
+				cleanPreview := setPreview(joinHead)
+				tree := git("rev-parse", cleanPreview+"^{tree}")
+				wrongPreview := git("commit-tree", tree, "-p", joinHead, "-p", currentBase, "-m", "Reverse the test-merge parents")
+				if parents := git("show", "-s", "--format=%P", wrongPreview); parents != joinHead+" "+currentBase {
+					t.Fatalf("test-merge %s parents = %s, want %s then %s", wrongPreview, parents, joinHead, currentBase)
+				}
+				transport.previewCommit = wrongPreview
+				result, err := gate.ResultsAt(t.Context(), f.issue.Key, joinHead, repo, currentBase, joinPull)
+				if err == nil || !strings.Contains(err.Error(), "does not match protected base") || result.Read || result.AcceptancePassed {
+					t.Errorf("gate with reversed test-merge parents: %+v, err=%v, want the protected-base refusal", result, err)
+				}
+				assertCarries("after reading the test-merge with reversed parents", joinHead, 0, nil)
+				assertMergers("after reading the test-merge with reversed parents", 0)
+				return
+			}
 			if tc.stalePlan {
 				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 				defer cancel()
@@ -683,6 +812,12 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot bool) {
 			assertMergers("after reading the moved sink", 0)
 		})
 	}
+}
+
+type joinedGateCIReader func(context.Context, string, string) (cievents.Head, error)
+
+func (read joinedGateCIReader) Read(ctx context.Context, repo, head string) (cievents.Head, error) {
+	return read(ctx, repo, head)
 }
 
 type joinedContentGitTransport struct {
