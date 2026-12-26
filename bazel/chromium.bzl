@@ -208,6 +208,8 @@ def _webkit_impl(module_ctx):
             ],
         }),
         env = {
+            "GST_PLUGIN_SCANNER_1_0": "runtime/usr/lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner",
+            "GST_PLUGIN_SYSTEM_PATH_1_0": "runtime/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
             "LIBGL_DRIVERS_PATH": "runtime/usr/lib/x86_64-linux-gnu/dri",
             "__EGL_VENDOR_LIBRARY_DIRS": "runtime/usr/share/glvnd/egl_vendor.d",
         },
