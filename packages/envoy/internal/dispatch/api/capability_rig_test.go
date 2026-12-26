@@ -217,13 +217,13 @@ func credentialClasses(t *testing.T, issuer *serviceTokenIssuer, cut asof.Cut, r
 		t.Fatalf("parse the browser session cookie: %v", err)
 	}
 	caller := newBrokerCaller(t)
-	broker := func(name string, answer ciphertoken.Introspection) func(*testing.T, string, string, any) *http.Request {
+	broker := func(name, token string, answer ciphertoken.Introspection) credentialClass {
 		for _, rig := range rigs {
-			rig.broker.Says(name, answer)
+			rig.broker.Says(token, answer)
 		}
-		return func(t *testing.T, method, path string, body any) *http.Request {
-			return caller.presenting(t, method, path, name, body)
-		}
+		return credentialClass{name: name, session: answer.Session, request: func(t *testing.T, method, path string, body any) *http.Request {
+			return caller.presenting(t, method, path, token, body)
+		}}
 	}
 	bearer := func(token string) func(*testing.T, string, string, any) *http.Request {
 		return func(t *testing.T, method, path string, body any) *http.Request {
@@ -247,16 +247,16 @@ func credentialClasses(t *testing.T, issuer *serviceTokenIssuer, cut asof.Cut, r
 	delegated.Act = &oauthwire.Actor{Subject: ciphertoken.LegionDaemonSessionPrefix + brokerTestProject}
 	return []credentialClass{
 		{name: "browser", request: browser},
-		{name: "person-broker", session: brokerTestSession, request: broker("person", personScopedTokenAnswer(caller.jkt))},
-		{name: "person-pod", session: brokerTestSession, request: broker("pod", pod)},
-		{name: "project-scoped", session: brokerTestSession, request: broker("project", liveNamedToken(caller.jkt))},
-		{name: "service-broker", session: brokerTestSession, request: broker("service", serviceOnlyToken(caller.jkt))},
-		{name: "box-sign-in", session: brokerTestSession, request: broker("box", signInApproveAnswer(caller.jkt))},
-		{name: "results-only", session: brokerTestSession, request: broker("results", resultsOnlyToken(caller.jkt, resultsTokenProject))},
-		{name: "approve-only", session: brokerTestSession, request: broker("approve", approveOnlyAnswer(caller.jkt))},
-		{name: "delegated", session: brokerTestSession, request: broker("delegated", delegated)},
-		{name: "read-only-broker", session: brokerTestSession, request: broker("reader", readOnlyToken(caller.jkt))},
-		{name: "cut", session: brokerTestSession, request: broker("cut", cutTokenAnswer(t, caller.jkt, cut))},
+		broker("person-broker", "person", personScopedTokenAnswer(caller.jkt)),
+		broker("person-pod", "pod", pod),
+		broker("project-scoped", "project", liveNamedToken(caller.jkt)),
+		broker("service-broker", "service", serviceOnlyToken(caller.jkt)),
+		broker("box-sign-in", "box", signInApproveAnswer(caller.jkt)),
+		broker("results-only", "results", resultsOnlyToken(caller.jkt, resultsTokenProject)),
+		broker("approve-only", "approve", approveOnlyAnswer(caller.jkt)),
+		broker("delegated", "delegated", delegated),
+		broker("read-only-broker", "reader", readOnlyToken(caller.jkt)),
+		broker("cut", "cut", cutTokenAnswer(t, caller.jkt, cut)),
 		{name: "read-only-personal", acting: true, request: bearer(readOnlyPersonalToken)},
 		{name: "writing-personal", acting: true, request: bearer(writingPersonalToken)},
 		{name: "shared-agent", acting: true, request: bearer("agent-token")},

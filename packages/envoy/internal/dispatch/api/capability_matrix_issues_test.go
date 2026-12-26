@@ -261,7 +261,7 @@ func TestCapabilityCloseChecksReadStoredPlanRefusalsBeforeOutsideState(t *testin
 					requireTaken(t, "approve the close's Verification", twin.serve(rig.class.request(t, http.MethodPost,
 						"/api/v1/artifacts/"+verification+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
 				}
-				holdRole(t, twin.handler, issue, "reviewer", brokerTestSession)
+				publishRoleHolders(t, twin.handler, issue, []issueRoleHolder{{Role: "reviewer", Session: brokerTestSession}})
 				result := recordResultAsSession(t, twin.handler, issue, brokerTestSession,
 					resultBody("k1", "pass", fmt.Sprintf("%040d", matrixUnruledChecksStatusChange), map[string]any{"role": "reviewer"}))
 				if result.Role != "reviewer" || result.CheckArtifactID != verification {
@@ -370,8 +370,8 @@ func TestCapabilityClosePreflightRedactsUnreadableDerivedChildren(t *testing.T) 
 			browser := rig.capabilityRig.class(t, "browser")
 			for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
 				if row.managed {
-					seedExec(t, twin.database, "the private child's Legion-managed ancestor", `
-						update issues set labels = array_append(labels, $2) where key = $1`, parent, legion.Label)
+					seedExec(t, twin.database, "the private child's own Legion label", `
+						update issues set labels = array_append(labels, $2) where key = $1`, child, legion.Label)
 				}
 				seedExec(t, twin.database, "the private child's Verification gate", `
 					update projects set gated_steps = $2 where key = $1`, matrixIssuesPrivate, []string{model.GatedStepCriteria})
