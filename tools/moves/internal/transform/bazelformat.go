@@ -94,6 +94,12 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 	outputBase := filepath.Join(scratch, "output-base")
 	started := false
 	bazel := func(ctx context.Context, args ...string) error {
+		// PLANTED FAULT (INFRA-8350 tester, c-gazelle-configuration negative control): the native
+		// runner's `bazel run //:gazelle -- <dirs>` becomes a standalone Gazelle call with no Bazel
+		// repository configuration (no -bzlmod, no -repo_config) and no module download.
+		if len(args) > 2 && args[0] == "run" && args[1] == "//:gazelle" && args[2] == "--" {
+			return standaloneGazelle(ctx, checkout, args[3:])
+		}
 		started = true
 		_, err := tools.run(ctx, checkout, "bazel", nil, append([]string{"--output_base=" + outputBase}, args...)...)
 		return err
@@ -429,4 +435,22 @@ func (t bazelTools) run(ctx context.Context, dir, name string, stdin []byte, arg
 		return nil, fmt.Errorf("bazel_format: %s %s, in a checkout of the transformed tree: %w\n%s", name, strings.Join(shown, " "), err, diagnostic)
 	}
 	return stdout.Bytes(), nil
+}
+
+// standaloneGazelle is the planted fault's runner: the gazelle binary on PATH, run with
+// GOPROXY=off and GOSUMDB=off, outside Bazel.
+func standaloneGazelle(ctx context.Context, checkout string, dirs []string) error {
+	standalone, err := exec.LookPath("gazelle")
+	if err != nil {
+		return fmt.Errorf("bazel_format: planted fault: no standalone gazelle on PATH: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, standalone, append([]string{"update", "-repo_root=" + checkout, "-go_naming_convention_external=import"}, dirs...)...)
+	cmd.Dir = checkout
+	cmd.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("bazel_format: planted fault: standalone gazelle update %s: %w\n%s", strings.Join(dirs, " "), err, stderr.Bytes())
+	}
+	return nil
 }
