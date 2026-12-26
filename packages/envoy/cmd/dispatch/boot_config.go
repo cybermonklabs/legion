@@ -138,6 +138,7 @@ type bootConfig struct {
 	AgentSecretsURL           string
 	AgentSecretsTokenFile     string
 	IssueCreateScope          bool
+	InboxMuteEnabled          bool
 	OutageIssueProjects       []string
 	DeployRecorderRows        api.DeployRecorderRows
 	LegionStateTokenDir       string

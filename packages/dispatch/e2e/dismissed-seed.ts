@@ -30,9 +30,7 @@ export async function seedDismissedThreads({
 
 export function dismissedPageQuery(request: Request): URLSearchParams | null {
   const url = new URL(request.url());
-  return request.method() === "GET" &&
-    url.pathname === "/api/v1/me/replies" &&
-    url.searchParams.get("state") === "dismissed"
+  return request.method() === "GET" && url.pathname === "/api/v2/me/inbox/dismissed"
     ? url.searchParams
     : null;
 }

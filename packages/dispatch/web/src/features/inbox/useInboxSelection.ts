@@ -99,7 +99,7 @@ export interface InboxSelection {
   readonly clearSelection: () => void;
   readonly dismissedHere: (id: string) => boolean;
   readonly dismissPick: () => void;
-  readonly dismissRows: (rows: readonly InboxDismissRow[]) => void;
+  readonly dismissRows: (rows: readonly InboxDismissRow[], mute?: boolean) => void;
   readonly dismissWrite: InboxDismiss;
   readonly forgetDismissed: (drawn: (id: string) => boolean) => void;
   readonly lastMarked: () => string | null;
@@ -252,11 +252,19 @@ export function useInboxSelection({
       });
     });
   };
-  const dismissRows = (named: readonly InboxDismissRow[]) => {
-    for (const { id } of named) pressedHere.current.add(id);
-    dismissWrite.submit({ restore: showDismissed, rows: [...named] });
+  const dismissRows = (named: readonly InboxDismissRow[], mute = false) => {
+    if (!dismissWrite.canSubmitRows(named)) return;
+    if (!mute || !showDismissed) {
+      for (const { id } of named) pressedHere.current.add(id);
+    }
+    dismissWrite.submit(
+      mute
+        ? { mute: true, rows: named, fromDismissed: showDismissed }
+        : { restore: showDismissed, rows: named }
+    );
   };
   const dismissPick = () => {
+    if (!dismissWrite.canSubmitRows(selectedThreads)) return;
     if (allRows && showDismissed && asOf !== undefined) {
       for (const { id } of selectedThreads) pressedHere.current.add(id);
       dismissWrite.submit({ filters, restore: true, through: asOf });

@@ -6,6 +6,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
+const inboxMuteEnabledSetting = "DISPATCH_INBOX_MUTE_ENABLED"
+
 var _ = declareSettingGroup(settingGroup{
 	Order: 30,
 	Settings: []setting{
@@ -17,6 +19,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "An inherited listening TCP socket (descriptor number) the server serves on instead of binding; for test harnesses that hold the port. `DISPATCH_PORT` and `DISPATCH_LISTEN_HOST`, when set and not empty, must name the socket's address; `DISPATCH_SERVER_URL` is not derived from it. A descriptor that is not a listening TCP socket refuses startup, and the server binds nothing in its place."},
 		{Name: "DISPATCH_PPROF_PORT", Required: "no",
 			Description: "Port on `127.0.0.1` the Go profiler (`net/http/pprof`, under `/debug/pprof/`) and the process's `expvar` variables (`/debug/vars`, the document rooms' figures as `dispatch_rooms`) listen on, reachable only from inside the pod or through `kubectl port-forward`; unset or empty, nothing listens. `0` listens on a port the kernel chooses, which the `dispatch: pprof listening` line names; for test harnesses. Any other value that is not a port 1-65535 refuses startup."},
+		{Name: inboxMuteEnabledSetting, Default: "`off`", Required: "no",
+			Description: "Set to `on` to allow new Inbox mutes. When unset or `off`, POST `/api/v2/me/inbox/mute` answers `503 INBOX_MUTE_HELD`. Existing mutes still suppress replies and can be restored from Done. Any other value refuses startup."},
 		{Name: "DISPATCH_MAX_LIVE_ROOMS", Default: "`1000`", Required: "no",
 			Description: "Most document rooms the server holds in memory at once; a document socket that would open one more is refused (503) until a room goes. A positive integer." +
 				" The limit is per process. Admission reserves a room before loading it. It counts loaded rooms and " +

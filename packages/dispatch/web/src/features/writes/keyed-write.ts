@@ -6,6 +6,7 @@ import {
   ApiError,
   busyRetryAfterMs,
   goesUnderKey,
+  INBOX_MUTE_PATH,
   isKeyCommitted,
   isKeyInFlight,
   isNotOfferedYet,
@@ -82,6 +83,13 @@ export class SendExpiredError extends SendStoppedError {
     super(`${STOPPED_SEND_WORDS.unconfirmed} ${expiredRetryNote(STOPPED_SEND_WORDS.made)}`);
     this.name = "SendExpiredError";
   }
+}
+
+export const EXPIRED_INBOX_MUTE_NOTE =
+  "The mute is still unconfirmed. Its request key expired. Check Done before trying again from the current thread.";
+
+export function isExpiredInboxMute(path: string | undefined, refusal: unknown): boolean {
+  return path === INBOX_MUTE_PATH && refusal instanceof SendExpiredError;
 }
 
 export class WriteBoundError extends SendStoppedError {
@@ -285,6 +293,9 @@ export async function writeUnderKey<T>(
         });
       } catch (error) {
         if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) return null;
+        if (error instanceof ApiError && error.status === 503 && error.code === "INBOX_MUTE_HELD") {
+          throw unanswered || carried !== null ? stoppedErrorFor(first?.method ?? underKey) : error;
+        }
         if (isNotOfferedYet(error) && (unanswered || carried !== null)) {
           throw stoppedErrorFor(first?.method ?? underKey);
         }

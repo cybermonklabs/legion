@@ -336,7 +336,10 @@ var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + `
 	where a.id = $1 and ` + inboxsql.InboxOpenAsk
 
 var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + inboxsql.AskedOfPersonJoins + `
-	where a.id = $2 and ` + inboxsql.InboxListedAsks("$1", "$3") + ` and ` + inboxsql.AskedOfPersonExpression + ` = $4)`
+	where a.id = $2 and ` + inboxsql.InboxListedAsks("$1", "$3") + ` and ` + inboxsql.AskedOfPersonExpression + ` = $4
+	  and ($5::boolean or not exists (
+		select 1 from user_threads t where t.login = $4 and t.thread_id = a.id and t.muted
+	  )))`
 
 func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
 	payload, _ := event.Payload.(map[string]any)
@@ -418,7 +421,8 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 		return err
 	}
 	askID := ""
-	if strings.HasPrefix(event.Type, "ask.") {
+	askEvent := strings.HasPrefix(event.Type, "ask.")
+	if askEvent {
 		askID = id
 	} else {
 		askID, _ = payload["ask_id"].(string)
@@ -444,7 +448,7 @@ func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Eve
 	}
 	var visible bool
 	if err := pool.QueryRow(ctx, inboxRecipientVisibleQuery,
-		"", askID, access.VisibilityArgument(viewer), *person).Scan(&visible); err != nil {
+		"", askID, access.VisibilityArgument(viewer), *person, askEvent).Scan(&visible); err != nil {
 		return err
 	}
 	if visible {
@@ -656,6 +660,10 @@ func (s *server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 		rows, err := s.deps.Store.Pool.Query(ctx, messageThreadCTE+`
 			select lower(root.author->>'id') from messages root join thread on thread.id = root.id
 			where `+rootFilter+`
+			  and not exists (
+				select 1 from user_agent_thread_dismissed d
+				where d.message_id = root.id and d.login = lower(root.author->>'id') and d.muted
+			  )
 		`, id)
 		if err != nil {
 			return err

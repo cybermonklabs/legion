@@ -3,6 +3,11 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgerrcode"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const beforeUserThreads = 94
@@ -305,8 +310,7 @@ func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 	insertReturningID(t, store, `
 		insert into messages (issue_key, author, body, in_reply_to) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Deepest', $1)
 		returning id::text`, chain[64])
-	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := store.migrate(ctx, migrationsThrough(t, 99)); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if _, ok := readUserThread(t, store, "alice", chain[0]); ok {
@@ -325,4 +329,187 @@ func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 	if threads != 1 {
 		t.Fatalf("alice has %d threads, want the seed's and the trigger's to be one", threads)
 	}
+}
+
+func TestIssueMessageRootRepairKeepsLegacyMarksAndSerializesWithTheirWriters(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, 20261226074649)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank)
+			values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
+	`); err != nil {
+		t.Fatalf("seed issue: %v", err)
+	}
+	var base time.Time
+	if err := database.Pool.QueryRow(ctx, `select date_trunc('second', now()) - interval '1 hour'`).Scan(&base); err != nil {
+		t.Fatal(err)
+	}
+	at := func(seconds int) time.Time { return base.Add(time.Duration(seconds) * time.Second) }
+	message := func(kind, author string, parent *string, seconds int) string {
+		t.Helper()
+		return insertReturningID(t, database, `
+			insert into messages (issue_key, author, body, in_reply_to, created_at)
+			values ('CORE-1', jsonb_build_object('kind', $1::text, 'id', $2::text), 'Message', $3, $4)
+			returning id::text`, kind, author, parent, at(seconds))
+	}
+	root := message("user", "alice", nil, 0)
+	alias := message("session", "s1", &root, 1)
+	parent := alias
+	for depth := 2; depth <= 64; depth++ {
+		parent = message("session", "s1", &parent, depth)
+	}
+	message("user", "alice", &parent, 65)
+	message("user", "bob", &parent, 66)
+	message("user", "carol", &parent, 67)
+	newest := message("session", "s1", &parent, 68)
+
+	for _, want := range []struct{ login, id string }{{"alice", root}, {"alice", alias}, {"bob", alias}, {"carol", alias}} {
+		if row, ok := readUserThread(t, database, want.login, want.id); !ok || row.kind != "message" {
+			t.Fatalf("legacy trigger did not write %s's %s mark: %+v", want.login, want.id, row)
+		}
+	}
+	if _, ok := readUserThread(t, database, "bob", root); ok {
+		t.Fatal("Bob must enter the upgrade with only an alias mark")
+	}
+	if err := database.MigrateThrough(ctx, 20261226074705); err != nil {
+		t.Fatalf("install the triggers that find the real root: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update user_threads
+		set dismissed_at = case when login = 'alice' then $3::timestamptz else $4::timestamptz end,
+		    read_through = case when login = 'alice' then $3::timestamptz else $4::timestamptz end,
+		    muted = login = 'carol'
+		where (login = 'alice' and thread_id = $1) or (login = 'carol' and thread_id = $2)
+	`, root, alias, at(65), at(69)); err != nil {
+		t.Fatalf("mark Alice's root and Carol's alias: %v", err)
+	}
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if err := LockOwner(ctx, holder, IssueOwner("CORE-1")); err != nil {
+		t.Fatal(err)
+	}
+	migrationCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	database.locking.Timeout = 10 * time.Second
+	result := make(chan error, 1)
+	go func() { result <- database.Migrate(migrationCtx) }()
+	waited := testwait.Until(t, "the repair to wait for the issue owner", func() (bool, bool) {
+		select {
+		case err := <-result:
+			t.Errorf("repair finished without waiting for the issue owner: %v", err)
+			return false, true
+		default:
+		}
+		var blocked bool
+		if err := database.Pool.QueryRow(ctx, `
+			select exists (select 1 from pg_locks where locktype = 'advisory' and not granted
+			  and $1::int = any(pg_blocking_pids(pid)))
+		`, holder.Conn().PgConn().PID()).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return blocked, blocked
+	})
+	marked, err := holder.Exec(ctx, `
+		update user_threads set read_through = $2, dismissed_at = $2 where login = 'bob' and thread_id = $1
+	`, alias, at(70))
+	if err != nil || marked.RowsAffected() != 1 {
+		t.Fatalf("the held writer did not dismiss Bob's legacy alias: %s, %v", marked, err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if waited {
+		if err := testwait.Receive(t, "the root repair after the issue owner commits", result); err != nil {
+			t.Fatalf("the root repair failed: %v", err)
+		}
+	}
+
+	type mark struct {
+		reply         string
+		read          time.Time
+		dismissed     *time.Time
+		version       int64
+		unread, muted bool
+	}
+	readMark := func(login string) mark {
+		t.Helper()
+		var got mark
+		var count int
+		err := database.Pool.QueryRow(ctx, `
+			select last_reply_id::text, read_through, dismissed_at, version, unread, muted,
+				(select count(*) from user_threads where login = $1 and issue_key = 'CORE-1' and kind = 'message')
+			from user_threads where login = $1 and thread_id = $2 and issue_key = 'CORE-1' and project_key = 'CORE'
+		`, login, root).Scan(&got.reply, &got.read, &got.dismissed, &got.version, &got.unread, &got.muted, &count)
+		if err != nil || count != 1 {
+			t.Fatalf("%s must have one mark on the real root %s: count=%d, err=%v", login, root, count, err)
+		}
+		return got
+	}
+	if alice := readMark("alice"); alice.reply != newest || !alice.read.Equal(at(65)) || alice.dismissed != nil ||
+		alice.version != 65 || !alice.unread || alice.muted {
+		t.Errorf("the newer branch reply should reopen Alice's merged mark at version 65: %+v", alice)
+	}
+	if bob := readMark("bob"); bob.reply != newest || !bob.read.Equal(at(70)) || bob.dismissed == nil ||
+		!bob.dismissed.Equal(at(70)) || bob.version != 2 || bob.unread || bob.muted {
+		t.Errorf("the move must keep Bob's alias-only version and dismissal committed under the owner lock: %+v", bob)
+	}
+	if carol := readMark("carol"); carol.reply != newest || !carol.read.Equal(at(69)) || carol.dismissed == nil ||
+		!carol.dismissed.Equal(at(69)) || carol.version != 1 || carol.unread || !carol.muted {
+		t.Errorf("the move must keep Carol's mute and its dismissal: %+v", carol)
+	}
+
+	later := message("session", "s1", &newest, 71)
+	if bob := readMark("bob"); bob.reply != later || bob.dismissed != nil || !bob.unread || bob.version != 3 {
+		t.Errorf("the next deep message should clear Bob's ordinary dismissal: %+v", bob)
+	}
+	if carol := readMark("carol"); carol.reply != later || carol.dismissed == nil || !carol.dismissed.Equal(at(69)) ||
+		!carol.read.Equal(at(71)) || carol.unread || !carol.muted || carol.version != 2 {
+		t.Errorf("the next deep message should leave Carol's muted thread dismissed and read: %+v", carol)
+	}
+}
+
+func TestIssueMessageTriggerUpgradeRefusesAnOpenLegacyInsert(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const upgrade = 20261226074650
+	database := openMigratedTestStore(t, upgrade-1)
+	writer, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback(ctx)
+	if _, err := writer.Exec(ctx, `
+		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Open write', 'session:s1')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	var holdsMarks bool
+	if err := writer.QueryRow(ctx, `
+		select exists (select 1 from pg_locks where pid = pg_backend_pid()
+			and relation = 'user_threads'::regclass and granted)
+	`).Scan(&holdsMarks); err != nil || holdsMarks {
+		t.Fatalf("the legacy insert must hold the message table independently of the mark table: holds marks=%t, err=%v", holdsMarks, err)
+	}
+	attempt, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer attempt.Rollback(ctx)
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version != upgrade {
+			continue
+		}
+		err := database.locking.Exec(ctx, attempt, migration, database.Pool.Config().BeforeConnect)
+		if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			t.Fatalf("the trigger installation returned %v while the old message insert was open, want lock not available", err)
+		}
+		return
+	}
+	t.Fatal("the issue-message trigger installation is absent from the migration set")
 }

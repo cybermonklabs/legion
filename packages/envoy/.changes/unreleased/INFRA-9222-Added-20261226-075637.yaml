@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Mute a Reply or Agent thread in Dispatch to keep later replies out of the Inbox and unread counts. The Done view marks muted threads. Move to Inbox ends the mute.
+  POST /api/v2/me/inbox/mute takes named threads and the replies the page displayed. Thread lists and version 2 marks include muted when it is true.
+time: 2026-12-26T07:56:37Z
+custom:
+    Issue: INFRA-9222

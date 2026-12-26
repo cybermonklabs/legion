@@ -306,6 +306,10 @@ var (
 	MarkKindUnknown = Condition{"mark kind unknown"}
 	// MarkStateInvalid is a mark's set or a document mark's read_version the write refuses.
 	MarkStateInvalid = Condition{"mark state invalid"}
+	// InboxMuteInvalid is a mute request without named rows and their displayed replies, or with restore or filters.
+	InboxMuteInvalid = Condition{"inbox mute invalid"}
+	// InboxMuteDisabled refuses to create a mute while Inbox mute creation is held.
+	InboxMuteDisabled = Condition{"inbox mute creation disabled"}
 	// SnoozeInvalid is an ask mark's snoozed_until left out or not in the future.
 	SnoozeInvalid = Condition{"snooze invalid"}
 	// RoleHoldersInvalid is a role-holder set the write refuses: holders left out,

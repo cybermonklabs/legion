@@ -19,11 +19,12 @@ type routeDecl struct {
 }
 
 type routeRow struct {
-	Method     string
-	Pattern    string
-	Handler    http.HandlerFunc
-	Versions   routeVersions
-	OfINFRA979 bool
+	Method              string
+	Pattern             string
+	Handler             http.HandlerFunc
+	Versions            routeVersions
+	OfINFRA979          bool
+	RefuseNewKeyedWrite func() error
 }
 
 var routeRegistry []routeDecl
@@ -57,7 +58,10 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPost, Pattern: "/messages", Handler: s.postMessage, Versions: onlyV2}
+	return routeRow{
+		Method: http.MethodPost, Pattern: "/messages", Handler: s.postMessage, Versions: onlyV2,
+		RefuseNewKeyedWrite: func() error { return http.ErrServerClosed },
+	}
 })
 
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/spec-results", Handler: (*server).recordSpecCheckResult})

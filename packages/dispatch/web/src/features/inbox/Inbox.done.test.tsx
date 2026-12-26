@@ -11,10 +11,13 @@ import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAgreements,
   answerAskAnswers,
+  answerInboxDismisses,
   answerIssueComments,
+  answerRoute,
   answerThreadReads,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import { dismissedThreadsQuery } from "../../api/queries";
 import type {
   AnswerAskInput,
   Ask,
@@ -22,6 +25,7 @@ import type {
   AskRead,
   Comment,
   DisplayTree,
+  InboxDismissResponse,
   MyAgreementsResponse,
   MyAnswerRow,
   MyAnswersResponse,
@@ -32,6 +36,7 @@ import { pressMadeIn } from "../../components/focus-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
+import { writesOf } from "../writes/write-store";
 import {
   answerEntry,
   answersPage,
@@ -95,13 +100,20 @@ function doneReads({
   answers,
   dismissed = [],
   marks = NO_MARKS,
+  muteHeld,
 }: {
   answers: () => Promise<MyAnswersResponse> | MyAnswersResponse;
   dismissed?: readonly MyReplyRow[];
   marks?: MyAgreementsResponse | Error;
+  muteHeld?: boolean;
 }) {
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
-  restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage(dismissed)));
+  restores.push(
+    spyOn(api, "listMyReplies").mockResolvedValue({
+      ...dismissedPage(dismissed),
+      ...(muteHeld === undefined ? {} : { mute_held: muteHeld }),
+    })
+  );
   restores.push(
     marks instanceof Error
       ? spyOn(api, "listMyAgreements").mockRejectedValue(marks)
@@ -226,6 +238,146 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
       row("reply:c1").querySelector('[data-inbox-dismiss="reply:c1"]')?.getAttribute("aria-label")
     ).toBe("Move to Inbox: A dismissed root");
     expect(document.querySelector('[data-inbox-show-more="done"]')).toBeNull();
+  } finally {
+    unmount();
+  }
+});
+
+test("Done offers Move to Inbox on a muted ask reassigned to the reader", async () => {
+  const user = userEvent.setup();
+  const restored = answerInboxDismisses().mockResolvedValue({ dismissed: 1 });
+  doneReads({
+    answers: () => answersPage([replyEntry({ ask_state: "open", waiting_on_person: "alice" })]),
+    dismissed: [
+      dismissedAskThread("ask-1", "2026-10-08T06:00:00Z", {
+        muted: true,
+        subject: "Which release path?",
+      }),
+    ],
+  });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:ask-1"]));
+    const thread = within(row("reply:ask-1"));
+    expect(thread.getByText("Muted", { exact: true })).toBeInTheDocument();
+    await user.click(thread.getByRole("button", { name: "Move to Inbox: Which release path?" }));
+    await waitFor(() => expect(restored).toHaveBeenCalledTimes(1));
+    expect(restored.mock.calls[0]?.[0]).toEqual({ restore: true, threads: ["reply:ask-1"] });
+  } finally {
+    unmount();
+  }
+});
+
+test("e cannot restore the same Done row while its Mute reply is held", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<InboxDismissResponse>();
+  const mute = answerRoute<() => Promise<InboxDismissResponse>>(
+    "POST",
+    "/api/v2/me/inbox/mute"
+  ).mockReturnValue(answer.promise);
+  const restore = answerInboxDismisses().mockResolvedValue({ dismissed: 1 });
+  const id = "reply:c1";
+  doneReads({
+    answers: () => answersPage([]),
+    dismissed: [replyRow("c1", { dismissed_at: "2026-10-08T06:00:00Z", subject: "Replay window" })],
+    muteHeld: false,
+  });
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([id]));
+    await user.click(within(row(id)).getByRole("button", { name: "Mute: Replay window" }));
+    await waitFor(() => expect(mute).toHaveBeenCalledTimes(1));
+    act(() => row(id).focus());
+    await user.keyboard("e");
+    expect(
+      writesOf(queryClient)
+        .rows()
+        .filter(({ subject }) => subject === "dismiss:dismissed")
+    ).toHaveLength(1);
+    expect(restore).not.toHaveBeenCalled();
+    expect(rowIds()).toEqual([id]);
+
+    await act(async () => answer.resolve({ dismissed: 1 }));
+    await waitFor(() =>
+      expect(
+        within(row(id)).getByRole("button", { name: "Move to Inbox: Replay window" })
+      ).not.toHaveAttribute("aria-disabled")
+    );
+    act(() => row(id).focus());
+    await user.keyboard("e");
+    await waitFor(() => expect(restore).toHaveBeenCalledTimes(1));
+    expect(restore.mock.calls[0]?.[0]).toEqual({ restore: true, threads: [id] });
+  } finally {
+    await act(async () => answer.resolve({ dismissed: 1 }));
+    unmount();
+  }
+});
+
+test("a rollout hold removes Mute from Done and keeps the existing restore actions", async () => {
+  const user = userEvent.setup();
+  const mute = answerRoute<() => Promise<InboxDismissResponse>>(
+    "POST",
+    "/api/v2/me/inbox/mute"
+  ).mockResolvedValue({ dismissed: 1 });
+  doneReads({
+    answers: () => answersPage([]),
+    dismissed: [
+      replyRow("c1", { dismissed_at: "2026-10-08T06:00:00Z", subject: "Replay window" }),
+      replyRow("c2", {
+        dismissed_at: "2026-10-08T05:00:00Z",
+        muted: true,
+        subject: "Stays muted",
+      }),
+    ],
+    muteHeld: true,
+  });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c2"]));
+    const ordinary = within(row("reply:c1"));
+    expect(ordinary.queryByRole("button", { name: "Mute: Replay window" })).toBeNull();
+    expect(ordinary.getByRole("button", { name: "Move to Inbox: Replay window" })).toBeEnabled();
+    act(() => row("reply:c1").focus());
+    await user.keyboard("m");
+    expect(mute).not.toHaveBeenCalled();
+    const alreadyMuted = within(row("reply:c2"));
+    expect(alreadyMuted.getByText("Muted", { exact: true })).toBeInTheDocument();
+    expect(alreadyMuted.getByRole("button", { name: "Move to Inbox: Stays muted" })).toBeEnabled();
+  } finally {
+    unmount();
+  }
+});
+
+test("legacy Done warns that it cannot show mute status until a capable refetch", async () => {
+  const rows = [replyRow("c1", { dismissed_at: "2026-10-08T06:00:00Z", subject: "Replay window" })];
+  doneReads({ answers: () => answersPage([]), dismissed: rows });
+  const replies = spyOn(api, "listMyReplies");
+  const { queryClient, unmount } = renderInbox("/?show=done");
+  try {
+    await screen.findByText("This server cannot show mute status.");
+    const ordinary = within(row("reply:c1"));
+    expect(ordinary.queryByRole("button", { name: "Mute: Replay window" })).toBeNull();
+    expect(ordinary.getByRole("button", { name: "Move to Inbox: Replay window" })).toBeEnabled();
+    const capable = { ...dismissedPage(rows), mute_held: false };
+    replies.mockResolvedValue(capable);
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: dismissedThreadsQuery().queryKey });
+    });
+    await waitFor(() =>
+      expect(screen.queryByText("This server cannot show mute status.")).toBeNull()
+    );
+    expect(ordinary.getByRole("button", { name: "Mute: Replay window" })).toBeEnabled();
+  } finally {
+    unmount();
+  }
+});
+
+test("legacy Done warns about unavailable mute status even when there are no rows", async () => {
+  doneReads({ answers: () => answersPage([]) });
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await screen.findByText("This server cannot show mute status.");
+    expect(rowIds()).toEqual([]);
   } finally {
     unmount();
   }

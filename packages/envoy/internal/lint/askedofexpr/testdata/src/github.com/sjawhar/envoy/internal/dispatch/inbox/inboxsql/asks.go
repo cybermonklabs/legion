@@ -14,5 +14,6 @@ const AskedOfPersonJoins = `
 // AskReadColumns names the constant.
 var AskReadColumns = "a.id, " + AskedOfPersonExpression + " as waiting_on_person" // allowed: a read that names the constant
 
-// myRepliesNotOpenAsk names the constant in a value.
-var myRepliesNotOpenAsk = " and " + AskedOfPersonExpression + " = $1" // allowed: a read that names the constant
+func ReplyIsNotOpenAskFor(thread, login string) string {
+	return "where a.id = " + thread + " and " + AskedOfPersonExpression + " = " + login
+}

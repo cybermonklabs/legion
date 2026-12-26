@@ -393,6 +393,7 @@ exec "${listen[@]}" env \
   "${iap_env[@]}" \
   DISPATCH_IDENTITY="$identity" \
   DISPATCH_INSECURE_COOKIE=1 \
+  DISPATCH_INBOX_MUTE_ENABLED="${DISPATCH_INBOX_MUTE_ENABLED:-on}" \
   DISPATCH_LISTEN_HOST=127.0.0.1 \
   "${nats_env[@]}" \
   "${port_env[@]}" \

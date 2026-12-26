@@ -123,6 +123,7 @@ var Unmodelled = map[string]map[string]string{
 		"BodyLimit":               "the largest body it reads",
 		"RefusesClosedOwner":      "that an owner's closed state refuses its upload",
 		"AuthorizeRequestKey":     "the caller and request checks before the route judges a key",
+		"RefuseNewKeyedWrite":      "whether to admit a new keyed execution while preserving replay for matching requests",
 		"AuthorizeStoredSuccess":  "the visibility check before releasing a kept keyed success",
 		"Replay":                  "how a repeat of its keyed write is answered",
 		"Reread":                  "how a repeat of its keyed write is read again",

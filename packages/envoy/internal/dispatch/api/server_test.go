@@ -265,6 +265,7 @@ type testServerOptions struct {
 	metrics                      *metrics.Registry
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
+	inboxMuteEnabled             bool
 	outageIssueProjects          []string
 	deployRecorderRows           DeployRecorderRows
 	projectRepositoryReaders     []ServiceSubject
@@ -511,6 +512,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Metrics:                  options.metrics,
 		Shares:                   options.shares,
 		IssueCreateScope:         options.issueCreateScope,
+		InboxMuteEnabled:         options.inboxMuteEnabled,
 		OutageIssueProjects:      options.outageIssueProjects,
 		DeployRecorderRows:       options.deployRecorderRows,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,

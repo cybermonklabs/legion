@@ -1,6 +1,6 @@
 ---
 title: The Inbox and asks
-description: How the Inbox lists your questions and threads, and how to answer, reply, ask back, snooze, and approve.
+description: How the Inbox lists your questions and threads, and how to answer, reply, ask back, snooze, approve, and mute a thread.
 sidebar:
   order: 1
 ---
@@ -91,7 +91,7 @@ the opened row in its own way ([On a phone](#on-a-phone)): its strip's **←** s
 **← Inbox**, above the opened row, goes back to the list, at the row you opened, and so do the
 browser's **Back** and `Escape`; a screen reader names it "Back to the Inbox list". The opened row
 has no checkbox: `x` marks it, or its row's checkbox in the list. Answering, snoozing or
-dismissing the row opens the next one, as the right column does; after the last one you are back
+muting or dismissing the row opens the next one, as the right column does; after the last one you are back
 at the list. A row that leaves your Inbox while you read it - the agent withdraws it, or it is
 answered elsewhere - takes you back to the list at its place, which says "This item left your
 Inbox." until your next key or click, or until the window is 1280 px wide.
@@ -102,7 +102,7 @@ shows.
 
 The [Inbox drawer](#opening-the-inbox-as-a-drawer), at any width, has no right column either: each
 of its rows holds its own card, a question with its controls, a thread with its messages,
-**Open**, **Mark read** and **Dismiss**.
+**Open**, **Mark read**, **Mute** and **Dismiss**.
 
 ## How the list is ordered and grouped
 
@@ -326,18 +326,20 @@ your Inbox, and out of nobody else's.
 A new write by somebody else in a thread you took part in puts it back in your Inbox, unread, also
 the thread of an ask you answered.
 
-To remove a thread, choose **Dismiss** on its row, in the reading column's
-header, or on the card.
-Press `e` to dismiss the current row.
-If you select several rows, the selection bar dismisses them together.
-An open question has no **Dismiss** control: answer or snooze it instead.
+On a thread's row or in its reading header, choose **Dismiss** to remove it until somebody else replies.
+That reply brings the thread back unread.
+Choose **Mute** to keep the thread out of the Inbox and unread counts through later replies.
+On a phone, the opened thread has both actions under **More**.
+Press `e` to dismiss the current thread or `m` to mute it.
+If you select several rows, the selection bar can dismiss them together.
+An open question can be answered or snoozed.
 
-What you dismissed is in [Done](#done), newest handled first.
+Dismissed and muted threads appear in [Done](#done), newest handled first.
 The view loads the next page when you scroll near the end of the rows it has loaded.
 You can also choose **Show more** to load the next page.
-Choose **Move to Inbox** to put a thread back.
-A new reply from somebody else brings the thread back unread.
-Your reply from Done leaves the thread there.
+In Done, **Muted** marks the threads that stay out through later replies, and **Mute** can change an ordinary dismissal.
+Choose **Move to Inbox** to put a thread back and end its mute.
+Your own reply from Done leaves the thread there.
 
 When **Dismiss**, **Snooze**, or **Move to Inbox** on the selection bar removes rows, keyboard focus moves to the row after the last one you acted on.
 If no row follows, focus moves to the nearest row before it that you did not act on.
@@ -347,7 +349,7 @@ If no row remains, focus moves to the empty message.
 The address `/replies` opens the Inbox with **Threads** selected.
 
 In the drawer each thread row is a card, with **Open**, which goes to the thread's own page,
-**Mark read** and **Dismiss**.
+**Mark read**, **Mute** and **Dismiss**.
 
 ## Done
 
@@ -364,7 +366,7 @@ It stays pressed while Done shows; press it again to go back to the Inbox.
 Done is in the address as `?show=done`.
 A link to `?show=dismissed`, the earlier Dismissed view, and to `/answers`, the earlier **Answered by you** page, opens Done.
 
-A dismissed thread is a thread row, with **Move to Inbox** in place of **Dismiss**.
+A dismissed thread is a thread row with **Move to Inbox** and either a **Mute** action or a **Muted** status.
 A row of an ask you answered shows the question, and under it how you dealt with it and the issue or document it belongs to: **Answered**, **Approved**, **Answer changed**, **Changes requested**, **Replied**, or **Dismissed** when you dismissed its thread after your last answer.
 The issue or document is a link to that issue or document; `o` on the row opens the ask's own page.
 An answer an agent gave for you, through one of your personal tokens that holds the `approve` scope, says so instead: `<agent> answered through your token` (`approved` or `requested changes` for an approval), where `<agent>` is the session that used the token, or the token's name.
@@ -740,7 +742,9 @@ first line and shows the first two lines of the question under its issue or docu
 thread shows its subject and, under its issue, who replied.
 
 Tap a row to open it.
-One strip, 44 px tall, lies over the top of the item: **←** back to the list, the item's title on one line, a settled ask record's urgency when it is blocking or high, **‹** and **›** to the previous and the next item, and **⋯** (More), which opens the item's controls over it: **Open page**, **Priority**, **Assign to me**, **Snooze**, the copy button, **Dismiss**, and **Approve** and **Request changes** for an approval.
+One strip, 44 px tall, lies over the top of the item.
+It has **←** back to the list, the item's title on one line, a settled ask record's urgency when it is blocking or high, **‹** and **›** to the previous and the next item, and **⋯** (More).
+More opens the item's controls, including **Mute** and **Dismiss** on a thread and **Approve** and **Request changes** on an approval.
 An open question's card shows its urgency on its coloured edge alone, with no label in the strip.
 The strip slides away as you scroll the item down and comes back as you scroll up, or as you move the focus into it; it stays while **⋯** is open.
 The item's words start right under the strip, also while the keyboard is up.

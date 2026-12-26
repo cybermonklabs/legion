@@ -58,6 +58,10 @@ the earlier build's broadcast send reads and writes the table `0141` drops, so e
 A tab opened before the deploy needs a reload:
 `GET /api/v1/events` is gone, so it shows `Live updates unavailable`, and its broadcast body still carries `idempotency_key`, which this release refuses by name (`400 INVALID_JSON`, "idempotency_key is the Idempotency-Key header, not a body member"), so that tab sends no broadcast until it reloads.
 
+**Inbox Mute has a preparatory release.** Leave `DISPATCH_INBOX_MUTE_ENABLED` unset or `off` during that release. Its server can label existing mutes in Done, suppress ordinary write receipts for their readers, and restore them through Move to Inbox. It refuses to create a mute while the setting is off, and it can still answer a retry of a mute already committed under the same idempotency key.
+
+Before setting it to `on`, verify that every server and web build serving the deployment, including the rollback target, has the preparatory behavior. With the preparatory migrations applied, the earlier server respects the database's read and dismissal marks, but its Done response cannot show mute state and its direct Agent reply receipt can name a muted reader. The new web client warns if it has to read Done from that server. Turning off new Mute requests leaves existing marks in place, so a rollback after activation must still use a prepared build.
+
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
 The next start repairs them, and with `DISPATCH_MIGRATE_STEP=on` so do the next `envoy-dispatch migrate` run and each new server once it is ready ([The parent status repair](#parent-status-repair)).

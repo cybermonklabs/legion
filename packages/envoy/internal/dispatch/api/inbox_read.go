@@ -89,7 +89,7 @@ const inboxReadMarkThreads = `
 	update user_threads set read_through = least($2::text::timestamptz, now())
 	where login = $1 and thread_id = any($3::uuid[])
 	  and read_through < least($2::text::timestamptz, now())
-	returning project_key`
+	returning project_key, false`
 
 const inboxReadMarkAgentReplies = `
 	insert into user_agent_reply_read (login, session_id, reply_id)
@@ -135,7 +135,7 @@ type inboxReadThreads struct {
 	rootSessions  map[string]string
 	replyVersions map[string]int64
 	rootVersions  map[string]string
-	drawnUnread   []string
+	drawnUnread   map[string][]string
 }
 
 func newInboxReadThreads() inboxReadThreads {
@@ -235,18 +235,11 @@ func (s *server) markInboxReadUnder(
 //  5. the caller's dead user_agent_reply_read rows, `for no key update`, in ascending reply_id
 //     order, which the same statement deletes (pruneAgentReplies, api/state.go); the other
 //     writer of that table, putUserAgentState, takes them in that order too;
-//  6. the project of every row that update moved, through LockOwners, in sorted key order and
-//     before the first append.
+//  6. the projects, through LockOwners in sorted key order before the first append.
 //
-// Step 2 comes before the caller's rows because that is the order a session's reply takes those
-// two in. Postgres fires a table's row triggers in name order, so on messages
-// user_agent_thread_dismissed_clear (migration 20261105093507) runs before user_threads_message
-// (0095, attached by 0097) on an issue message, and on an Agent thread's reply it is the only
-// one of the two that runs at all: that other trigger returns at once for a message with no
-// issue key, and an Agent thread's messages carry none. So a session's reply takes the thread's
-// root - the row the clear trigger locks before its delete - before any row of this caller's it
-// reaches. A dismiss that took the caller's rows first and the root second would be the opposite
-// order, and the two would meet each holding what the other waits for.
+// A session's reply to an Agent thread locks the root before it reaches the dismissal rows.
+// The Agent trigger ignores issue messages, which use their issue's owner lock and the Reply
+// trigger instead. Keep the same root-first order when a mark request mixes Reply and Agent rows.
 //
 // PUT /api/v1/me/threads/{id}/read is ordered against this transaction by the owner alone, as an
 // ordinary writer is (below), and not by this list: it takes its one thread's owner lock
@@ -259,10 +252,9 @@ func (s *server) markInboxReadUnder(
 // for the project and that route would hold the project while it waited for the row, a cycle
 // Postgres breaks with a 40P01 that the caller reads as a 500.
 //
-// Rows before project here rather than project before rows, because the projects this
-// transaction locks are the projects of the rows its update moved, which it learns from that
-// update (inboxReadMarkThreads answers them) and not before it; a press that moved nothing locks
-// none and appends none.
+// Mark all read locks the projects named by the rows its update moves. Dismiss, Mute and restore
+// lock the candidate projects before changing Reply marks. Their first read may precede a
+// grant revocation, so they resolve access again under the same project locks as the grant write.
 //
 // Two presses of this button by one person - two tabs, two devices, a narrowed press against an
 // unfiltered one - are ordered by step 3 and nothing else: they can name the same threads and
@@ -583,17 +575,24 @@ func lockInboxReadOwners(
 }
 
 type inboxReadMarked struct {
-	marked int
-	keys   []string
+	marked    int
+	dismissed int
+	keys      []string
 }
 
 func writeInboxThreadMarks(
 	ctx context.Context, tx pgx.Tx, login string, threads []string, query string, mark []any, seen ...any,
 ) (inboxReadMarked, error) {
-	moved := inboxReadMarked{}
 	if err := lockInboxThreads(ctx, tx, login, threads); err != nil {
-		return moved, err
+		return inboxReadMarked{}, err
 	}
+	return writeLockedInboxThreadMarks(ctx, tx, login, threads, query, mark, seen...)
+}
+
+func writeLockedInboxThreadMarks(
+	ctx context.Context, tx pgx.Tx, login string, threads []string, query string, mark []any, seen ...any,
+) (inboxReadMarked, error) {
+	moved := inboxReadMarked{}
 	rows, err := tx.Query(ctx, query, inboxMarkArgs(login, mark, threads, seen...)...)
 	if err != nil {
 		return moved, err
@@ -602,10 +601,14 @@ func writeInboxThreadMarks(
 	projects := map[string]struct{}{}
 	for rows.Next() {
 		var project string
-		if err := rows.Scan(&project); err != nil {
+		var dismissed bool
+		if err := rows.Scan(&project, &dismissed); err != nil {
 			return moved, err
 		}
 		moved.marked++
+		if dismissed {
+			moved.dismissed++
+		}
 		projects[project] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {

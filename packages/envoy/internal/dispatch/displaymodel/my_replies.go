@@ -33,6 +33,7 @@ type MyReplyRow struct {
 	Anchor           *model.Anchor          `json:"anchor,omitempty"`
 	Session          *model.MyReplySession  `json:"session,omitempty"`
 	DismissedAt      *time.Time             `json:"dismissed_at,omitempty"`
+	Muted            bool                   `json:"muted,omitempty" description:"This dismissal stays in effect through later writes until Move to Inbox."`
 	Version          *int64                 `json:"version,omitempty"`
 	model.NamedDocument
 }
@@ -56,4 +57,5 @@ type MyRepliesResponse struct {
 	Offset     int          `json:"offset"`
 	AsOf       time.Time    `json:"as_of"`
 	NextCursor string       `json:"next_cursor,omitzero"`
+	MuteHeld   *bool        `json:"mute_held,omitempty"`
 }

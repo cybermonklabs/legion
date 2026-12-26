@@ -121,6 +121,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", EnvoyURL: listener.URL,
 		EnvoyAccountTokenFile:  listenerToken,
 		ListenerTakeoverWindow: time.Millisecond,
+		InboxMuteEnabled:       true,
 		ResolveWriteDestinations: func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 			f.mu.Lock()
 			before := f.beforeResolve
@@ -939,6 +940,77 @@ func TestWriteRecipientsKeepInboxPeopleAfterANewerReply(t *testing.T) {
 	}
 	if slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool { return item.Kind == "person" && item.ID == "bob" }) {
 		t.Fatalf("thread_logins' writer was mistaken for a notified person: %#v", answer)
+	}
+}
+
+func TestWriteRecipientsNameAPersonWhoDismissedTheThreadAndLeaveOutOneWhoMutedIt(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	if answer := f.request(t, http.MethodPatch, "/api/v1/issues/"+f.issue,
+		map[string]any{"assignee": "bob"}, false, "", false); answer.Code != http.StatusOK {
+		t.Fatalf("assign issue: %d %s", answer.Code, answer.Body.String())
+	}
+	messages := "/api/v1/issues/" + f.issue + "/messages"
+	issueMessage := f.write(t, messages, map[string]any{"body": "What time is the deploy?"}, false)["id"].(string)
+	comments := "/api/v1/issues/" + f.issue + "/comments"
+	for _, thread := range []struct {
+		name, root, path, parent string
+	}{
+		{"comment", f.comment, comments, "reply_to"},
+		{"ask", f.ask, comments, "ask_id"},
+		{"issue message", issueMessage, messages, "in_reply_to"},
+		{"agent", f.direct, "/api/v1/messages/" + f.direct + "/reply?follow_up=true", ""},
+	} {
+		t.Run(thread.name, func(t *testing.T) {
+			agent := thread.parent == ""
+			row := "reply:" + thread.root
+			if agent {
+				row = "agent:" + thread.root
+			}
+			write := func(body string, wantInbox bool) {
+				t.Helper()
+				input := map[string]any{"body": body}
+				if agent {
+					input["actor"] = model.Actor{Kind: "session", ID: "recipient"}
+					input["attempt"] = 1
+				} else {
+					input[thread.parent] = thread.root
+				}
+				answer := audienceOf(t, f.request(t, http.MethodPost, thread.path, input, agent, uuid.NewString(), false, "bob"))
+				hasAlice := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
+					return item.Kind == "person" && item.ID == "alice" && item.State == "inbox"
+				})
+				if hasAlice != wantInbox {
+					t.Fatalf("%s gave audience %+v, want Alice in the Inbox audience: %t", body, answer.Items, wantInbox)
+				}
+			}
+			takeOut := func(route string) {
+				t.Helper()
+				page := recipientInbox(t, f, "alice")
+				index := slices.IndexFunc(page.Rows, func(candidate displaymodel.MyReplyRow) bool {
+					return candidate.ThreadID == thread.root
+				})
+				if index < 0 {
+					t.Fatalf("%s: the Inbox does not show %s", route, row)
+				}
+				drawn := page.Rows[index]
+				var seen any = map[string]any{"version": drawn.Version}
+				if agent {
+					seen = map[string]any{"newest_reply": drawn.Reply.ID, "unread_replies": drawn.UnreadReplyIDs}
+				}
+				response := f.request(t, http.MethodPost, route, map[string]any{
+					"threads": []string{row}, "seen_replies": map[string]any{row: seen},
+				}, false, uuid.NewString(), false)
+				if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"dismissed":1`) {
+					t.Fatalf("%s of %s: %d %s, want the thread taken out", route, row, response.Code, response.Body.String())
+				}
+			}
+			write("First reply.", true)
+			takeOut("/api/v1/me/inbox/dismiss")
+			write("Reply after Dismiss.", true)
+			takeOut("/api/v2/me/inbox/mute")
+			write("Reply after Mute.", false)
+		})
 	}
 }
 

@@ -271,6 +271,18 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			return
 		}
 		login := requestKeyLogin(actor, human)
+		if mounted.RefuseNewKeyedWrite != nil {
+			if refusal := mounted.RefuseNewKeyedWrite(); refusal != nil {
+				s.answerFromKeyAlone(w, r, mounted, wildcards, login, key, route, func(w http.ResponseWriter, stopped bool, _ json.RawMessage) {
+					if stopped {
+						s.refuseKeyed(w, r, route, errorf(apicode.RequestBodyUnreadable, "could not read the request body"), nil)
+						return
+					}
+					s.refuseKeyed(w, r, route, refusal, nil)
+				})
+				return
+			}
+		}
 		inFlight, err := s.requestKeyInFlight(r.Context(), login, key)
 		if err != nil {
 			w.Header().Set(contracts.IdempotencyKeyHeader, key)

@@ -8,11 +8,13 @@ import { settle } from "../../__tests__/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
 import { ApiError, NetworkError, type WriteMethod, type WriteRequest } from "../../api/client";
 import {
+  endedWithoutVerdict,
   keyExpired,
   keySpent,
   MAX_BACKOFF_MS,
   OneRequestPerWriteError,
   refusedByDispatch,
+  retriesUnderItsKey,
   retryNote,
   SendExpiredError,
   SendInterruptedError,
@@ -150,6 +152,27 @@ test("a refusal after an attempt the page had no answer to is no verdict that no
   expect(await verdictAfter([lost(), lapsed(), lapsed()])).toBe(false);
 });
 
+test("a held Mute refuses a first try and preserves the retry key after an unanswered try", async () => {
+  const held = () => new ApiError(503, { code: "INBOX_MUTE_HELD", error: "Inbox Mute is held" });
+  const path = "/api/v2/me/inbox/mute";
+  const request = (): WriteRequest => ({ method: "POST", path });
+  const lost = new NetworkError(path, new TypeError("Failed to fetch"));
+  const first = held();
+
+  expect(await endingOf([first], request)).toBe(first);
+  expect(endedWithoutVerdict(first)).toBe(false);
+  expect(retriesUnderItsKey(first)).toBe(false);
+  for (const refusal of [
+    await endingOf([lost, held()], request),
+    await endingOf([held()], request, "POST"),
+  ]) {
+    expect(refusal).toBeInstanceOf(SendStoppedError);
+    expect(endedWithoutVerdict(refusal)).toBe(true);
+    if (!(refusal instanceof Error)) throw new Error("the held attempt did not end with an error");
+    expect(retriesUnderItsKey(refusal)).toBe(true);
+  }
+});
+
 test("a refusal in a try after an earlier try sent under the key is no verdict that nothing was made", async () => {
   const lapsed = () => new ApiError(401, { code: "UNAUTHORIZED", error: "sign in" });
   expect(
@@ -209,7 +232,8 @@ const bodySave = {
 
 async function endingOf(
   failures: readonly Error[],
-  request: (attempt: number) => WriteRequest = () => bodySave
+  request: (attempt: number) => WriteRequest = () => bodySave,
+  carried: WriteMethod | null = null
 ): Promise<unknown> {
   jest.useFakeTimers();
   try {
@@ -222,7 +246,7 @@ async function endingOf(
         return Promise.reject(failure);
       },
       keyMinted(Date.now()),
-      { carried: null }
+      { carried }
     ).catch((error: unknown) => error);
     for (let wait = 1; wait < failures.length; wait += 1) {
       await settle();
