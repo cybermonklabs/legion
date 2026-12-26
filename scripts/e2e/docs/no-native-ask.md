@@ -26,7 +26,8 @@ The driver writes its evidence beneath `NO_NATIVE_ASK_OUT` when set, or beneath 
   The driver reads the terminal, the Dispatch live-view stream, the Inbox and the recorded take for sent messages.
   It compares the launcher's catalog with `codex debug models` and the full model picker, including hidden models, with plain Codex.
 
-- Each managed configuration case runs with a private `/etc/codex` bound through PRoot.
+- Each managed configuration case runs in its own Linux mount namespace with its fixture directory bound to `/etc/codex`.
+  The Codex build job needs unprivileged user and mount namespaces and OverlayFS support.
   The cloud policy cases use a loopback HTTPS configuration server and run alongside the other cases while the pinned Codex app server waits for its background refresh.
   Queue checks read the native `queue_1.sqlite` while the session is running and compare the queue rows with the marked inputs and delivery records.
   Negative controls change the targeted input at the recorded protocol boundary or build a private copy of the targeted launcher or plugin bundle.

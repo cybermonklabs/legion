@@ -28,7 +28,7 @@ function recordSocketOwner(output: string, advertised: string) {
   const descendants = new Set([process.pid]);
   for (const pid of descendants) {
     const proc = `/proc/${pid}`;
-    const tasks = probe(`${proc}/task`, readdirSync) ?? [];
+    const tasks = probe(`${proc}/task`, (path) => readdirSync(path)) ?? [];
     const children = [];
     for (const task of tasks) {
       const text = probe(`${proc}/task/${task}/children`, (path) => readFileSync(path, "utf8"));
@@ -39,9 +39,9 @@ function recordSocketOwner(output: string, advertised: string) {
         }
       }
     }
-    const descriptors = probe(`${proc}/fd`, readdirSync) ?? [];
+    const descriptors = probe(`${proc}/fd`, (path) => readdirSync(path)) ?? [];
     const sockets = descriptors.flatMap((fd) => {
-      const descriptor = probe(`${proc}/fd/${fd}`, readlinkSync);
+      const descriptor = probe(`${proc}/fd/${fd}`, (path) => readlinkSync(path));
       const path = descriptor ? listeners.get(descriptor) : undefined;
       return path ? [{ fd, descriptor, path }] : [];
     });

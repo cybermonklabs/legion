@@ -90,17 +90,9 @@ if [[ -z "$runtime" || "$runtime" == codex ]]; then
   export LEGION_TEST_CODEX="$codex_bin"
   codex_build_market "$root"
   : "${PROOF_JOB_NAME:?Run the Codex cases on the build service}"
-  mkdir -p /work/tmp "$work/proot"
+  mkdir -p /work/tmp
   codex_tmp=$(mktemp -d /work/tmp/na.XXXXXX)
   export NO_NATIVE_ASK_CODEX_TMP="$codex_tmp"
-  extract_codex_package() {
-    local path=$1 digest=$2 archive="$codex_tmp/${1##*/}"
-    curl -fsSL "https://deb.debian.org/debian/pool/main/$path" -o "$archive"
-    printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status
-    dpkg-deb -x "$archive" "$work/proot"
-  }
-  extract_codex_package p/proot/proot_5.1.0-1.3_amd64.deb ba51946d76c0a681c034b93266d870db7e21b0d3230a4d2dea3bffb556271aeb
-  extract_codex_package t/talloc/libtalloc2_2.3.1-2+b1_amd64.deb 9a870146bfb43e8104a8fe4b2e395c65c8ca2fe30bc617e3a2ec51968b2255da
 fi
 
 bash "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" "$work/cli" >/dev/null

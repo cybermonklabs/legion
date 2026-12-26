@@ -30,6 +30,7 @@ import {
   shellLine,
   type Turn,
 } from "./no-native-ask-codex-model";
+import { managedCodexCommand } from "./no-native-ask-codex-overlay";
 import { envValue, type Rig, requireCase, sessionEnv } from "./no-native-ask-common";
 
 const caseContext = new AsyncLocalStorage<{ signal: AbortSignal; hookAudit?: HookAudit }>();
@@ -270,18 +271,6 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       );
     return { status: out.exitCode, stdout, stderr };
   }
-  function overlay(argv: string[]) {
-    if (!options.overlay) return argv;
-    const proot = join(rig.work, "proot");
-    return [
-      "env",
-      `LD_LIBRARY_PATH=${join(proot, "usr/lib/x86_64-linux-gnu")}`,
-      join(proot, "usr/bin/proot"),
-      "-b",
-      `${managed}:/etc/codex`,
-      ...argv,
-    ];
-  }
   function install(market: string) {
     const listing = fields(
       JSON.parse(readFileSync(join(market, ".agents/plugins/marketplace.json"), "utf8"))
@@ -312,6 +301,9 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
           ...argv.slice(1),
         ]
       : argv;
+    const execution = options.overlay
+      ? managedCodexCommand(directory, managed, commandArgs)
+      : commandArgs;
     let submitted: { slash: string; offset: number } | undefined;
     const tmux = ["tmux", "-S", socket, "-f", join(directory, "tmux.conf")];
     const command = [
@@ -326,7 +318,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       "50",
       "-c",
       cwd,
-      `while [ ! -e ${shellLine([started])} ]; do sleep 0.02; done; exec ${shellLine(overlay(commandArgs))}`,
+      `while [ ! -e ${shellLine([started])} ]; do sleep 0.02; done; exec ${shellLine(execution)}`,
     ];
     const execute = (args: string[], allowance = false) => run([...tmux, ...args], {}, allowance);
     const screen = () => execute(["capture-pane", "-p", "-t", "codex", "-S", "-100"], true).stdout;
