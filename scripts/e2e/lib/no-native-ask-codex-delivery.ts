@@ -871,6 +871,314 @@ export function deliveryCases(rig: Rig): Case[] {
     return `thread=${thread} plain resume refused by the writer lock`;
   });
 
+  {
+    let handoff:
+      | {
+          prompt: string;
+          forwarded: ReturnType<typeof Promise.withResolvers<void>>;
+          resumed: boolean;
+          control: boolean;
+        }
+      | undefined;
+    const removedHandoff = "proof/removed-queue-handoff";
+    const matches = ({ route, direction, packet }: WireRow, prompt: string) =>
+      route === "backend" &&
+      direction === "client" &&
+      packet.method === "thread/queue/add" &&
+      blocks(fields(packet.params).input).some(
+        ({ text: input }) => typeof input === "string" && input.includes(prompt)
+      );
+    add(
+      "dispatch-resume-queued-send",
+      async (runtime) => {
+        async function readAsSender(path: string) {
+          const answer = await fetch(`${rig.stack.url}${path}`, {
+            headers: { "X-Dispatch-User": rig.stack.person },
+            signal: AbortSignal.timeout(15_000),
+          });
+          requireCase(answer.ok, `Dispatch ${path} returned HTTP ${answer.status}`);
+          return fields(await answer.json());
+        }
+        async function exercise(control: boolean) {
+          const label = control ? "control" : "delivery";
+          const cut = runtime.wire.terminal.length;
+          const original = await runtime.pane(`served-${label}-start`, [runtime.dispatch, "codex"]);
+          await runtime.thread("thread/start", cut);
+          await runtime.trust();
+          const next = runtime.wire.terminal.length;
+          await original.send("/new");
+          const thread = await runtime.thread("thread/start", next);
+          requireCase(
+            (await retainedTurn(runtime, original, `${label} before restart`)) === thread,
+            "The original thread did not run"
+          );
+          await waitUntilRegistered(rig, thread);
+          const old = runtime.record();
+          const sqlite = join(launchDirectory(old), "sqlite");
+          const replyBody = `Received after Dispatch-managed restart ${crypto.randomUUID()}`;
+          let sent: Send | undefined;
+          const turn = runtime.model.turn(`${label} queued Send across restart`, "", {
+            reply: () => {
+              requireCase(sent, "The old server ran the Send before it was recorded");
+              return { message: sent.id, body: replyBody };
+            },
+          });
+          const gate = {
+            prompt: turn.prompt,
+            forwarded: Promise.withResolvers<void>(),
+            resumed: false,
+            control,
+          };
+          handoff = gate;
+          try {
+            const sending = send(rig, thread, turn.prompt);
+            void sending.catch(() => undefined);
+            const held = await waitFor(
+              "the original relay holding the real Send before its native queue write",
+              async () => runtime.wire.backend.find((row) => matches(row, turn.prompt)),
+              25_000
+            );
+            const conversation = await readAsSender(`/api/v2/agents/${thread}/messages?limit=200`);
+            const stored = blocks(conversation.items)
+              .map((row) => fields(row.message))
+              .find((row) => row.body === turn.prompt && fields(row.author).kind === "user");
+            const id = text(stored?.id);
+            requireCase(id, "Dispatch had not stored the queued Send before restart");
+            sent = { id, body: turn.prompt, author: fields(stored?.author) };
+            const before = await attempt(rig, sent, thread);
+            requireCase(
+              before.session_id === thread &&
+                !queueRows(sqlite, thread).some(({ payload_json }) =>
+                  payload_json.includes(turn.prompt)
+                ) &&
+                !runtime.rollout(thread).includes(turn.prompt) &&
+                !(await hasTaken(runtime, thread, sent.id)),
+              `Send ${sent.id} had already reached Codex before restart`
+            );
+            writeFileSync(
+              join(runtime.evidence, `${label}-restart-held.json`),
+              JSON.stringify({ thread, sent, before, pid: old.pid, held })
+            );
+            process.kill(old.pid, "SIGKILL");
+            await waitFor(
+              "the original app server to exit and its launcher to remove the private queue",
+              async () =>
+                (!existsSync(`/proc/${old.pid}`) && !existsSync(old.directory)) || undefined,
+              20_000
+            );
+            gate.forwarded.resolve();
+            requireCase(
+              (await sending).id === sent.id,
+              "The Send POST and stored conversation identify different Sends"
+            );
+            const resumeCut = runtime.wire.terminal.length;
+            gate.resumed = true;
+            const live = observeLive(rig, thread, runtime.evidence);
+            try {
+              const resumed = await runtime.pane(`served-${label}-resume`, [
+                runtime.dispatch,
+                "codex",
+                "resume",
+                thread,
+              ]);
+              requireCase(
+                (await runtime.thread("thread/resume", resumeCut)) === thread,
+                "The Dispatch launcher resumed another thread"
+              );
+              const launch = runtime.record();
+              requireCase(
+                launch.pid !== old.pid &&
+                  launch.marker !== old.marker &&
+                  runtime.mark(thread, launch) === "admitted",
+                "The resumed thread did not have a new admitted Dispatch host"
+              );
+              const queued = await waitFor(
+                "the new Dispatch host handing over the original Send",
+                async () =>
+                  runtime.wire.backend.find(
+                    (row) =>
+                      row.sequence > held.sequence &&
+                      row.connection !== held.connection &&
+                      matches(row, turn.prompt)
+                  ),
+                40_000
+              );
+              const queueReply = await waitFor(
+                "the resumed app server answering the queue handover",
+                async () =>
+                  runtime.wire.backend.find(
+                    (row) =>
+                      row.direction === "server" &&
+                      row.connection === queued.connection &&
+                      row.sequence > queued.sequence &&
+                      row.packet.id === queued.packet.id &&
+                      row.packet.method === undefined
+                  ),
+                10_000
+              );
+              if (control) {
+                requireCase(
+                  queued.forwarded.method === removedHandoff &&
+                    queueReply.packet.error !== undefined,
+                  "The removal control did not block the resumed native queue request"
+                );
+                const following = await retainedTurn(
+                  runtime,
+                  resumed,
+                  "resumed host still runs an ordinary turn"
+                );
+                requireCase(
+                  following === thread &&
+                    !turn.requests.length &&
+                    !runtime.rollout(thread).includes(turn.prompt) &&
+                    !(await hasTaken(runtime, thread, sent.id)),
+                  `Send ${sent.id} was taken with the native handover removed`
+                );
+                writeFileSync(
+                  join(runtime.evidence, "restart-removal-control.json"),
+                  JSON.stringify({ thread, sent, before, queued, queueReply, taken: false })
+                );
+                return `control-send=${sent.id} handover=rejected take=absent`;
+              }
+              requireCase(
+                fields(fields(queueReply.packet.result).queuedSubmission).id &&
+                  queueReply.packet.error === undefined,
+                `The resumed app server did not accept the queued Send: ${JSON.stringify(queueReply.packet)}`
+              );
+              const queueId = text(fields(queued.packet.params).clientUserMessageId);
+              requireCase(
+                queueId && fields(queued.packet.params).threadId === thread,
+                "The native queue request did not identify the resumed thread and input"
+              );
+              const nativeTake = await waitFor(
+                "the resumed app server consuming the queued input",
+                async () =>
+                  runtime.wire.backend.find((row) => {
+                    const params = fields(row.packet.params);
+                    const item = fields(params.item);
+                    return (
+                      row.direction === "server" &&
+                      row.connection === queued.connection &&
+                      row.sequence > queued.sequence &&
+                      row.packet.method === "item/completed" &&
+                      params.threadId === thread &&
+                      item.type === "userMessage" &&
+                      item.id === queueId
+                    );
+                  }),
+                35_000
+              );
+              const message = sent;
+              const disposition = await waitFor(
+                "the resumed thread's real take and the Send card's disposition",
+                async () => {
+                  const row = await attempt(rig, message, thread);
+                  if (
+                    row.state === "sent" &&
+                    row.accepted_as === "user_turn" &&
+                    row.accepted_at &&
+                    (await hasTaken(runtime, thread, message.id))
+                  )
+                    return row;
+                },
+                35_000
+              );
+              requireCase(
+                fields(disposition.requested_by).id === sent.author.id,
+                "The Send card names a different sender"
+              );
+              const frame = await live.see(turn.prompt);
+              requireCase(
+                JSON.stringify(frame).includes(sent.id),
+                "The live stream did not identify the original Send"
+              );
+              const receipt = await waitFor(
+                "the matching reply in the person's Inbox and original Send card",
+                async () => {
+                  const card = await readAsSender(`/api/v1/messages/${message.id}`);
+                  const reply = blocks(card.replies).find(
+                    (row) =>
+                      row.in_reply_to === message.id &&
+                      row.body === replyBody &&
+                      fields(row.author).id === thread
+                  );
+                  if (!reply?.id) return undefined;
+                  const inboxRows = blocks(
+                    (await readAsSender("/api/v2/me/inbox?type=thread")).items
+                  );
+                  const inboxRow = inboxRows
+                    .map((row) => fields(row.thread))
+                    .find(
+                      (row) =>
+                        row.kind === "agent" &&
+                        row.thread_id === message.id &&
+                        fields(row.reply).id === reply.id
+                    );
+                  if (inboxRow) return { card, reply, inboxRow };
+                },
+                25_000
+              );
+              await waitFor(
+                "the native reply command result",
+                async () => result(turn, "shell") || undefined,
+                15_000
+              );
+              assertOffer(turn, []);
+              requireCase(
+                runtime.rollout(thread).includes(turn.prompt),
+                "The original Send did not become a native turn and reply"
+              );
+              writeFileSync(
+                join(runtime.evidence, "restart-queued-send.json"),
+                JSON.stringify({
+                  thread,
+                  sent,
+                  original: old.pid,
+                  resumed: launch.pid,
+                  held,
+                  queued,
+                  queueReply,
+                  nativeTake,
+                  disposition,
+                  frame,
+                  ...receipt,
+                })
+              );
+              return `thread=${thread} old-pid=${old.pid} resumed-pid=${launch.pid} send=${sent.id} take=recorded card=sent inbox-reply=${receipt.reply.id}`;
+            } finally {
+              live.close();
+              const launch = runtime.record();
+              process.kill(launch.pid, "SIGKILL");
+              await waitFor(
+                "the resumed launcher to stop",
+                async () => !existsSync(launch.directory) || undefined,
+                20_000
+              );
+            }
+          } finally {
+            handoff = undefined;
+            gate.forwarded.resolve();
+          }
+        }
+        const delivery = await exercise(false);
+        return `${delivery} ${await exercise(true)}`;
+      },
+      {
+        overlay: true,
+        pause(row) {
+          const gate = handoff;
+          if (gate && !gate.resumed && matches(row, gate.prompt)) return gate.forwarded.promise;
+        },
+        modify(row) {
+          const gate = handoff;
+          if (gate?.resumed && gate.control && matches(row, gate.prompt))
+            return { ...row.packet, method: removedHandoff };
+          return row.packet;
+        },
+      }
+    );
+  }
+
   for (const mode of [
     "plain-resume-after-release",
     "plain-resume-after-sigkill",

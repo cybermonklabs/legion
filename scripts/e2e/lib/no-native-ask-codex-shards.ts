@@ -2,9 +2,9 @@ import { accessSync, constants, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { requireCase } from "./no-native-ask-common";
 
-const expectedCaseCount = 75;
-const expectedPodCount = 22;
-const expectedResultCount = 77;
+const expectedCaseCount = 76;
+const expectedPodCount = 23;
+const expectedResultCount = 78;
 
 export const expectedCaseNames = [
   "codex-startup",
@@ -67,6 +67,7 @@ export const expectedCaseNames = [
   "codex-plain-resume-after-sigkill-native",
   "codex-control-post-tool-use-admission",
   "codex-successful-send-one-connection",
+  "codex-dispatch-resume-queued-send",
   "codex-control-queue-second-client",
   "codex-managed-policy-during-admission",
   "codex-cold-resume-takes-back-queue",
@@ -103,6 +104,7 @@ const managedCaseNames = new Set([
   "codex-control-refused-mark",
   "codex-requirements-sqlite-home",
   "codex-managed-policy-during-admission",
+  "codex-dispatch-resume-queued-send",
   "codex-cold-resume-takes-back-queue",
   "codex-control-cold-resume-keeps-queue",
   "codex-control-private-sqlite",

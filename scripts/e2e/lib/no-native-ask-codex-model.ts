@@ -17,6 +17,7 @@ export type ModelRead = ToolOffer & { input: Fields[]; body: Fields; number: num
 export type TurnChecks = {
   dispatch?: boolean;
   shell?: boolean;
+  reply?: () => { message: string; body: string };
   envoy?: boolean;
   spawn?: string;
   hold?: Promise<void>;
@@ -212,11 +213,14 @@ export function modelFixture(rig: Rig, directory: string, dispatch: string) {
         arguments: { query: `Envoy ${name} Dispatch CLI command`, limit: 8 },
       }));
     };
-    const command = [
-      shellLine([dispatch, ...shellAskArgs(rig, turn.ask)]),
-      `printf '\\nPROOF_CALLER thread=%s marker=%s\\n' "$CODEX_THREAD_ID" "$DISPATCH_CODEX_PROCESS"`,
-      'p=$PPID; while [ "$p" -gt 1 ]; do if [ "$(cat "/proc/$p/comm")" = codex ]; then printf "PROOF_CODEX_PID %s\\n" "$p"; break; fi; p=$(ps -o ppid= -p "$p" | tr -d " "); done',
-    ].join("; ");
+    const reply = turn.checks.reply?.();
+    const command = reply
+      ? shellLine([dispatch, "message", "--in-reply-to", reply.message, "--body", reply.body])
+      : [
+          shellLine([dispatch, ...shellAskArgs(rig, turn.ask)]),
+          `printf '\\nPROOF_CALLER thread=%s marker=%s\\n' "$CODEX_THREAD_ID" "$DISPATCH_CODEX_PROCESS"`,
+          'p=$PPID; while [ "$p" -gt 1 ]; do if [ "$(cat "/proc/$p/comm")" = codex ]; then printf "PROOF_CODEX_PID %s\\n" "$p"; break; fi; p=$(ps -o ppid= -p "$p" | tr -d " "); done',
+        ].join("; ");
     const shell = { cmd: command, login: false };
     return (
       (turn.native &&
@@ -235,7 +239,7 @@ export function modelFixture(rig: Rig, directory: string, dispatch: string) {
           : directMcp("dispatch", { args: ["--help"] }))) ||
       (turn.checks.envoy &&
         (code ? next("envoy_list", () => mcp("envoy_list", {})) : directMcp("envoy_list", {}))) ||
-      (turn.checks.shell &&
+      ((turn.checks.shell || turn.checks.reply) &&
         next("shell", () =>
           code
             ? execCall(

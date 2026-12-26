@@ -88,6 +88,7 @@ const socketPrefix = "ws+unix://";
 async function tap(
   socket: string,
   target: string,
+  nextConnection: () => number,
   record: (
     direction: WireRow["direction"],
     connection: number,
@@ -95,7 +96,7 @@ async function tap(
   ) => { data: Fields; barrier?: Promise<void> }
 ) {
   type Connection = { id: number; upstream: WebSocket };
-  let connections = 0;
+  let connection = 0;
   let current: WebSocket | undefined;
   const server = Bun.serve<Connection>({
     unix: socket,
@@ -120,13 +121,14 @@ async function tap(
         },
         20_000
       );
-      if (listener.upgrade(request, { data: { id: ++connections, upstream } })) return;
+      if (listener.upgrade(request, { data: { id: nextConnection(), upstream } })) return;
       upstream.close();
       return new Response(null, { status: 400 });
     },
     websocket: {
       open(client) {
         const { id, upstream } = client.data;
+        connection = id;
         current = upstream;
         upstream.onmessage = ({ data }) => {
           const { data: packet } = record("server", id, fields(JSON.parse(String(data))));
@@ -149,7 +151,7 @@ async function tap(
   return {
     send(packet: Fields) {
       requireCase(current?.readyState === WebSocket.OPEN, `No active client for ${socket}`);
-      current.send(JSON.stringify(record("client", connections, packet).data));
+      current.send(JSON.stringify(record("client", connection, packet).data));
     },
     close: () => server.stop(true),
   };
@@ -190,6 +192,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
   const model = modelFixture(rig, evidence, dispatch);
   const wire: Record<"backend" | "terminal", WireRow[]> = { backend: [], terminal: [] };
   const taps = new Map<string, WireTap>();
+  let terminalTap: WireTap | undefined;
   const panes: Pane[] = [];
   const planDrafts = new Set<string>();
   let servedPane: Pane | undefined;
@@ -212,6 +215,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     );
   }
   let sequence = 0;
+  const connections = { backend: 0, terminal: 0 };
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -262,7 +266,9 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
           }
           return { data: forwarded, barrier: options.pause?.(row) };
         };
-        taps.set(socket, await tap(socket, target, observe));
+        const recorder = await tap(socket, target, () => ++connections[route], observe);
+        taps.set(socket, recorder);
+        if (route === "terminal") terminalTap = recorder;
       }
       return new Response(null, { status: 204 });
     },
@@ -610,9 +616,8 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
   }
   async function rpc(method: string, params: Fields = {}) {
     const id = `proof:${crypto.randomUUID()}`;
-    const peer = taps.get(join(directory, "terminal.sock"));
-    requireCase(peer, "The terminal has not attached through the wire recorder");
-    peer.send({ id, method, params });
+    requireCase(terminalTap, "The terminal has not attached through the wire recorder");
+    terminalTap.send({ id, method, params });
     const row = await waitFor(
       `${method} host reply`,
       async () => {
@@ -743,7 +748,6 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     env.CODEX_HOME = home;
     env.XDG_RUNTIME_DIR = directory;
     env.CODEX_PROOF_CAPTURE = `${server.url.origin}/tap`;
-    env.CODEX_PROOF_TERMINAL_SOCKET = join(directory, "terminal.sock");
     env.CODEX_PROOF_BACKEND_LOG = join(evidence, "backend.stderr");
     if (label === "resume") env.CODEX_PROOF_SOCKET_TRACE = join(evidence, "launch-socket.jsonl");
     writeFileSync(
@@ -756,9 +760,10 @@ capture() {
   curl -fsS -H 'Content-Type: application/json' --data "{\\"route\\":\\"$route\\",\\"socket\\":\\"$socket\\",\\"target\\":\\"$peer\\"}" "$CODEX_PROOF_CAPTURE"
 }
 if [[ \${1:-} == --remote && \${2:-} == unix://*/relay.sock ]]; then
-  capture terminal "$CODEX_PROOF_TERMINAL_SOCKET" "\${2#unix://}"
+  target=\${2#unix://}
+  capture terminal "$target.tap" "$target"
   shift 2
-  exec "$codex" --remote "unix://$CODEX_PROOF_TERMINAL_SOCKET" "$@"
+  exec "$codex" --remote "unix://$target.tap" "$@"
 fi
 if (( $# >= 3 )) && [[ \${*: -3: 2} == 'app-server --listen' && \${!#} == unix://*/sock ]]; then
   endpoint=\${!#}
