@@ -1,0 +1,202 @@
+package convert
+
+import (
+	"bufio"
+	"cmp"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+
+	"github.com/sjawhar/legion/tools/reuse"
+)
+
+type rawLine struct {
+	Kind    string   `json:"kind"`
+	Base    uint64   `json:"base"`
+	Path    string   `json:"path"`
+	Decls   []string `json:"decls"`
+	Hashes  []string `json:"hashes"`
+	Name    string   `json:"name"`
+	Package string   `json:"package"`
+	Result  string   `json:"result"`
+	IDs     string   `json:"ids"`
+}
+
+type testName struct{ pkg, name string }
+
+type testLine struct {
+	test   testName
+	result reuse.Result
+	ids    []uint64
+	fault  string
+}
+
+type rawFile struct {
+	path     string
+	packages []rawLine
+	tests    []testLine
+	shared   []uint64
+	lost     []string
+	faults   []string
+}
+
+func (f *rawFile) whole() bool { return len(f.lost) == 0 && len(f.faults) == 0 }
+
+func (f *rawFile) lose(format string, args ...any) {
+	f.lost = append(f.lost, fmt.Sprintf(format, args...)+", so a line has no record and no record of the file is complete")
+}
+
+func (f *rawFile) fault(format string, args ...any) {
+	f.faults = append(f.faults, fmt.Sprintf(format, args...)+", so no record of the file is complete")
+}
+
+func readFile(path string) (*rawFile, error) {
+	handle, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = handle.Close() }()
+	file := &rawFile{path: path}
+	reader := bufio.NewReader(handle)
+	for number := 1; ; number++ {
+		line, err := reader.ReadBytes('\n')
+		if err == nil {
+			file.take(line, number)
+			continue
+		}
+		if !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if len(line) > 0 {
+			file.lose("ends mid-line, at line %d", number)
+		}
+		file.settle()
+		return file, nil
+	}
+}
+
+func (f *rawFile) take(line []byte, number int) {
+	var raw rawLine
+	if err := json.Unmarshal(line, &raw); err != nil {
+		f.lose("line %d does not parse (%v)", number, err)
+		return
+	}
+	ids, err := decodeIDs(raw.IDs)
+	switch raw.Kind {
+	case "pkg":
+		if len(raw.Decls) != len(raw.Hashes) {
+			f.fault("line %d gives %s %d declarations and %d hashes", number, raw.Path, len(raw.Decls), len(raw.Hashes))
+			return
+		}
+		if len(raw.Decls) > 0 {
+			f.packages = append(f.packages, raw)
+		}
+	case "test":
+		result, known := map[string]reuse.ResultKind{"pass": reuse.ResultPass, "fail": reuse.ResultFailure}[raw.Result]
+		if raw.Name == "" || !known {
+			f.lose("line %d gives the test %q the result %q", number, raw.Name, raw.Result)
+			return
+		}
+		test := testLine{test: testName{pkg: raw.Package, name: raw.Name}, result: reuse.Result{Kind: result}, ids: ids}
+		if err != nil {
+			test.fault = fmt.Sprintf("holds marks that do not decode (%v)", err)
+		}
+		f.tests = append(f.tests, test)
+	case "unattributed":
+		if err != nil {
+			f.fault("line %d holds marks that do not decode (%v)", number, err)
+		}
+		f.shared = append(f.shared, ids...)
+	default:
+		f.lose("line %d is of the unknown kind %q", number, raw.Kind)
+	}
+}
+
+func (f *rawFile) settle() {
+	slices.SortFunc(f.packages, func(a, b rawLine) int { return cmp.Compare(a.Base, b.Base) })
+	for i := 1; i < len(f.packages); i++ {
+		before, after := f.packages[i-1], f.packages[i]
+		if after.Base-before.Base < uint64(len(before.Decls)) {
+			f.fault("gives declaration %d to both %s and %s", after.Base, before.Path, after.Path)
+		}
+	}
+	slices.Sort(f.shared)
+	f.shared = slices.DeleteFunc(slices.Compact(f.shared), func(id uint64) bool {
+		_, known := f.declaration(id)
+		if !known {
+			f.fault("marks declaration %d outside every test, and no package line names it", id)
+		}
+		return !known
+	})
+}
+
+func (f *rawFile) reads(line testLine) ([]reuse.Read, []string) {
+	ids := slices.Concat(line.ids, f.shared)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	reads := make([]reuse.Read, 0, len(ids))
+	var missing []uint64
+	for _, id := range ids {
+		if read, known := f.declaration(id); known {
+			reads = append(reads, read)
+		} else {
+			missing = append(missing, id)
+		}
+	}
+	var causes []string
+	if line.fault != "" {
+		causes = append(causes, line.fault)
+	}
+	if line.test.pkg == "" {
+		causes = append(causes, "names no package")
+	}
+	if len(missing) > 0 {
+		causes = append(causes, fmt.Sprintf("marks %d declarations that no package line of the file names, the first %d", len(missing), missing[0]))
+	}
+	if len(ids) == 0 {
+		causes = append(causes, "marks no declaration")
+	}
+	return reads, causes
+}
+
+func (f *rawFile) declaration(id uint64) (reuse.Read, bool) {
+	at, found := slices.BinarySearchFunc(f.packages, id, func(p rawLine, id uint64) int { return cmp.Compare(p.Base, id) })
+	if !found {
+		at--
+	}
+	if at < 0 || id-f.packages[at].Base >= uint64(len(f.packages[at].Decls)) {
+		return reuse.Read{}, false
+	}
+	held := f.packages[at]
+	return reuse.Read{
+		Question: reuse.Question{Kind: QuestionKind, Name: held.Decls[id-held.Base]},
+		Answer:   reuse.Answer{Hash: held.Hashes[id-held.Base]},
+	}, true
+}
+
+func decodeIDs(encoded string) ([]uint64, error) {
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uint64, 0, len(raw))
+	var last uint64
+	for len(raw) > 0 {
+		delta, size := binary.Uvarint(raw)
+		if size <= 0 {
+			return ids, fmt.Errorf("mark %d is no whole number", len(ids)+1)
+		}
+		if next := last + delta; len(ids) > 0 && next <= last {
+			return ids, fmt.Errorf("mark %d does not rise from %d", len(ids)+1, last)
+		}
+		last += delta
+		ids = append(ids, last)
+		raw = raw[size:]
+	}
+	return ids, nil
+}
