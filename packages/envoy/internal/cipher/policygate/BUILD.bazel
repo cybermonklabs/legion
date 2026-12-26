@@ -1,0 +1,62 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "policygate",
+    srcs = [
+        "appoperations.go",
+        "cases.go",
+        "controls.go",
+        "decisions.go",
+        "doc.go",
+        "report.go",
+        "requests.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/policygate",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/appops",
+        "//packages/envoy/internal/cipher/cedarconvert",
+        "//packages/envoy/internal/cipher/cedarpolicy",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/ghrequest",
+        "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/proxyrules",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/requests",
+        "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/wire",
+    ],
+)
+
+go_test(
+    name = "policygate_test",
+    size = "small",  # keep
+    srcs = [
+        "appoperations_test.go",
+        "capped_controls_acceptance_test.go",
+        "controls_test.go",
+        "decisions_test.go",
+        "report_test.go",
+        "requests_test.go",
+        "scale_parity_test.go",
+        "scale_test.go",
+    ],
+    embed = [":policygate"],
+    deps = [
+        "//packages/envoy/internal/cipher/cedarconvert",
+        "//packages/envoy/internal/cipher/cedarpolicy",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/ghrequest",
+        "//packages/envoy/internal/cipher/groups/groupstest",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/proxyrules",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/wire",
+    ],
+)

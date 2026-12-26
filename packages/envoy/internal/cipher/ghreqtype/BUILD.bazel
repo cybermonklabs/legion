@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ghreqtype",
+    srcs = [
+        "ghreqtype.go",
+        "match.go",
+        "segments.go",
+    ],
+    embedsrcs = [
+        "data/SOURCE.md",
+        "data/server-to-server-permissions.json",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/ghreqtype",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "ghreqtype_test",
+    size = "small",  # keep
+    srcs = [
+        "ghreqtype_test.go",
+        "segments_test.go",
+    ],
+    embed = [":ghreqtype"],
+)

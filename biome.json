@@ -57,6 +57,7 @@
       "!!packages/envoy/cmd/merge-bot-check/testdata/required-set/today.json",
       "!!packages/envoy/cmd/listener/testdata/recipient-counts-at-main.json",
       "!!packages/envoy/internal/cipher/api/testdata",
+      "!!packages/envoy/internal/cipher/ghreqtype/data",
       "!!tools/moves/internal/transform/testdata/specifiers",
       "!!packages/envoy/internal/cipher/approval/templates",
       "!!packages/daemon/docker/language-servers/package-lock.json",

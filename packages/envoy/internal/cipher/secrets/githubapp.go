@@ -31,6 +31,8 @@ type GitHubApp struct {
 	KMS            *KMS
 	KMSKeyVersions map[string]string
 	Log            *slog.Logger
+	// ObserveInstallationCleanup lets a gate account for tokens that Mint never returns.
+	ObserveInstallationCleanup func(installationID int64, err error)
 }
 
 type githubInstallation struct {
@@ -227,10 +229,18 @@ const unrevokableMessage = "broker: GitHub minted a token the broker cannot revo
 
 const revokedUnreleasedMessage = "broker: GitHub did not revoke a token a release minted and handed to nobody; it lapses at its expiry"
 
-func (m GitHubApp) revokeInstallationToken(ctx context.Context, mint *mintRetry, token string) error {
+func (m GitHubApp) revokeInstallationToken(ctx context.Context, mint *mintRetry, installationID int64, token string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
 	defer cancel()
-	return m.revokeToken(ctx, mint, token)
+	err := m.revokeToken(ctx, mint, token)
+	if m.ObserveInstallationCleanup != nil {
+		m.ObserveInstallationCleanup(installationID, err)
+	}
+	return err
+}
+
+func (m GitHubApp) RevokeInstallationToken(ctx context.Context, kind string, installationID int64, token string) error {
+	return m.revokeInstallationToken(ctx, m.Retry.startOnce(kind), installationID, token)
 }
 
 func (m GitHubApp) revokeToken(ctx context.Context, mint *mintRetry, token string) error {
@@ -300,10 +310,13 @@ func skipJSONValue(decoder *json.Decoder) error {
 
 func (m GitHubApp) giveBackUnusable(ctx context.Context, mint *mintRetry, appID string, installationID int64, token string, why error) {
 	if token == "" {
+		if m.ObserveInstallationCleanup != nil {
+			m.ObserveInstallationCleanup(installationID, why)
+		}
 		m.logger().Warn(unrevokableMessage, "app", appID, "installation", installationID, "error", why)
 		return
 	}
-	if revokeErr := m.revokeInstallationToken(ctx, mint, token); revokeErr != nil {
+	if revokeErr := m.revokeInstallationToken(ctx, mint, installationID, token); revokeErr != nil {
 		m.logger().Warn(revokedUnusableMessage, "app", appID, "installation", installationID, "error", revokeErr)
 	}
 }
@@ -314,7 +327,7 @@ func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted
 		if installation.Token == "" {
 			continue
 		}
-		if err := m.revokeInstallationToken(ctx, mint, installation.Token); err != nil {
+		if err := m.revokeInstallationToken(ctx, mint, installation.InstallationID, installation.Token); err != nil {
 			m.logger().Warn(revokedUnreleasedMessage, slices.Concat(named, []any{"installation", installation.InstallationID, "expires_at", installation.ExpiresAt, "error", err})...)
 		}
 	}
@@ -448,7 +461,7 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 		}
 		if err := heldBy(token, one.repositories, one.asked); err != nil {
 			if !req.Check {
-				if revokeErr := m.revokeInstallationToken(ctx, mint, token.Token); revokeErr != nil {
+				if revokeErr := m.revokeInstallationToken(ctx, mint, one.installation.ID, token.Token); revokeErr != nil {
 					m.logger().Warn(revokedWiderMessage, "app", appID, "installation", one.installation.ID, "expires_at", token.ExpiresAt, "error", revokeErr)
 				}
 			}

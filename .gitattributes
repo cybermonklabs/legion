@@ -41,6 +41,7 @@ lean-toolchain quality-class=lean
 *.jq           quality-class=jq
 *.grit         quality-class=gritql
 *.toml         quality-class=toml
+*.cedarschema  quality-class=config
 Dockerfile     quality-class=dockerfile
 *.Dockerfile   quality-class=dockerfile
 *.c            quality-class=c

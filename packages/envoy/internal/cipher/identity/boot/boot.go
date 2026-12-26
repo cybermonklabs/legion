@@ -491,3 +491,16 @@ func (b ServiceBindings) Services() []string {
 	slices.Sort(services)
 	return slices.Compact(services)
 }
+
+// MachineService recognizes a stored machine subject without opening an identity provider.
+func (b ServiceBindings) MachineService(subject string) string {
+	for _, bindings := range b.byKind {
+		reader, ok := bindings.(interface{ MachineService(string) string })
+		if ok {
+			if service := reader.MachineService(subject); service != "" {
+				return service
+			}
+		}
+	}
+	return ""
+}

@@ -2,6 +2,7 @@ package policy_test
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -63,7 +64,7 @@ func TestAProfileOfAPrivateProjectSecretGoesOnlyToACredentialThatNamesIt(t *test
 			policy.Decision{Outcome: policy.Deny, Reason: policy.ReasonProjectMissing, Source: policytest.Source("GONE_KEY")}},
 	} {
 		got, err := set.Evaluate(c.secret, c.requester)
-		if err != nil || got != c.want {
+		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("Evaluate(%s) for %s = %+v, %v; want %+v", c.secret, c.name, got, err, c.want)
 		}
 	}
