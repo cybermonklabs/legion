@@ -560,6 +560,13 @@ RUN adduser -D -u 1000 builder \
 ARG MUSL_VERSION
 ARG MUSL_SHA256
 RUN set -eu; \
+    permanent=''; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     apk info -v > /tmp/apk-info; \
     echo "tar: the builder's packages (apk info -v):"; sed 's/^/    /' /tmp/apk-info; \
     musl="$(sed -n 's/^musl-dev-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
@@ -571,15 +578,8 @@ RUN set -eu; \
     case "$branch" in [0-9]*.[0-9]*) ;; *) bad ;; esac; \
     case "$branch" in *[!0-9.]*) bad ;; esac; \
     scratch="$(mktemp -d)"; \
-    fetch() { \
-      dest=$1; name=$2; shift 2; \
-      for url in "$@"; do \
-        rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
-        if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
-        rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; \
-      done; \
-      return 1; \
-    }; \
+    sweep='dest=$1; name=$2; shift 2; for url in "$@"; do rc=0; timeout 80 curl -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; exit 0; fi; rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; done; exit 1'; \
+    fetch() { dest=$1; name=$2; shift 2; retry 260 "$name" sh -c "$sweep" sh "$dest" "$name" "$@"; }; \
     fetch "$scratch/musl.tar.gz" "musl-${MUSL_VERSION}.tar.gz" \
       "https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz" \
       "https://distfiles.alpinelinux.org/distfiles/edge/musl-${MUSL_VERSION}.tar.gz" \
@@ -598,6 +598,13 @@ ARG TAR_ORIG_SHA256
 ARG TAR_DEBIAN_SHA256
 ARG UBUNTU_SNAPSHOT
 RUN set -eu; \
+    permanent=''; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     bad() { echo "tar: ARG TAR_VERSION is '$TAR_VERSION', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch, so no address is fetched" >&2; exit 1; }; \
     case "$TAR_VERSION" in [0-9]*-*) ;; *) bad ;; esac; \
     case "$TAR_VERSION" in *[!A-Za-z0-9.+~-]* | *-) bad ;; esac; \
@@ -606,15 +613,8 @@ RUN set -eu; \
       *) echo "tar: ARG UBUNTU_SNAPSHOT is '$UBUNTU_SNAPSHOT', which is no Snapshot ID of 8 digits, T, 6 digits and Z, so no address is fetched" >&2; exit 1 ;; \
     esac; \
     orig="tar_${TAR_VERSION%-*}.orig.tar.xz"; debian="tar_${TAR_VERSION}.debian.tar.xz"; \
-    fetch() { \
-      dest=$1; name=$2; shift 2; \
-      for url in "$@"; do \
-        rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
-        if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
-        rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; \
-      done; \
-      return 1; \
-    }; \
+    sweep='dest=$1; name=$2; shift 2; for url in "$@"; do rc=0; timeout 80 curl -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; exit 0; fi; rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; done; exit 1'; \
+    fetch() { dest=$1; name=$2; shift 2; retry 260 "$name" sh -c "$sweep" sh "$dest" "$name" "$@"; }; \
     for file in "$orig" "$debian"; do \
       fetch "/src/$file" "$file" \
         "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}" \
