@@ -23,7 +23,8 @@ Set `TMPDIR` to the runner's scratch directory and `LEGION_TEST_PG_DSN` to that 
 Never use the sessions database or a production database.
 Expected successful verbose output includes `rollback 6cece6d2631cdcae657df24b08c873a9acc6e08d: 20 intents retained exact 204/array bytes` and the named test's `PASS`.
 
-For a request not waiting for `100 Continue`, an answer Dispatch gives before reading its body waits until the rest of the body has been read and discarded, never spooled, up to the route's limit.
+On a non-GET API-table route, an early answer to a request not waiting for `100 Continue` first drains the unread body to `io.Discard`, up to the route's remaining limit plus one byte.
+A read failure or the drain deadline can stop it sooner; an over-limit body replaces the early answer with the route's size refusal, except that a `401` stands.
 A browser that sends a whole upload before it reads the answer (WebKit, Firefox) would otherwise meet the connection's close as a reset and never see the answer.
 A client that sends `Expect: 100-continue` waits for permission before sending its body, so an early answer must leave that body unread.
 

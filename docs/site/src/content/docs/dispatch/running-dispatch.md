@@ -1464,11 +1464,14 @@ Concurrent migration runners take turns so a migration applies once.
 Each transactional migration waits for each lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/), unless it sets its own `lock_timeout`.
 A shorter bound applies to the lock Dispatch takes first, before the migration's statements, on a table that an autovacuum could hold, and a longer one to each wait of a concurrent index build or drop, but for the build of an optional index (below).
 The first lock is SHARE UPDATE EXCLUSIVE, which conflicts with vacuum, `ANALYZE`, index builds and some DDL, and with no plain read or write.
-Every form of `ALTER INDEX` takes it on the index's table, since each can wait for a vacuum of that table.
-Its bound, `pgmigrate.FirstLockTimeout`, is longer than PostgreSQL's default `deadlock_timeout` of 1 s, so PostgreSQL cancels a routine autovacuum that holds the table; an anti-wraparound autovacuum is not cancelled, and the first lock times out if one outlasts the bound.
+Before an `ALTER INDEX` statement on a named index, Dispatch takes the first lock on its resolved table when that table is eligible for first locking.
+When PostgreSQL's configured `deadlock_timeout` is shorter than the effective bound of `pgmigrate.FirstLockTimeout`, PostgreSQL can cancel a conflicting routine autovacuum before the first lock times out.
+An anti-wraparound autovacuum is not normally cancelled; a first lock that cannot be granted within its bound times out.
 Once the first lock is held, a routine autovacuum skips the table, and PostgreSQL grants the migration's stronger lock on it ahead of a waiter that the first lock holds back.
 A migration's own `SET LOCAL lock_timeout` sets the bound of its statements, not of the first lock.
-A concurrent index build waits for every transaction whose snapshot is older than its own, and a concurrent drop for every transaction that holds a lock on its table; the bound applies to each such wait, not to the whole build.
+A concurrent index build can wait for older snapshots in the same database, excluding vacuum processes and concurrent index operations PostgreSQL marks safe.
+A concurrent drop waits for transactions that could still use the index.
+The lock timeout applies to each such wait, not to the whole build or drop.
 Neither blocks a plain read or write of the table, but vacuum, `ANALYZE`, another index build and DDL on that table wait for it.
 A concurrent index build runs with `statement_timeout` and, on a server that has it, `transaction_timeout` at 0; PostgreSQL 16 has no `transaction_timeout`.
 A migration whose lock wait times out is tried again after pauses, within a retry budget (`pgmigrate.LockTimeoutRetryBudget`).

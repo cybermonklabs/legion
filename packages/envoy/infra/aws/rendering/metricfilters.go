@@ -161,10 +161,8 @@ var ListenerLogSignals = []LogSignal{
 			"envoy_interests missing while the session is not gone, so the consumer keeps the filter it " +
 			"had and starts no pull, skipping no followed-topic message. The line is logged at the held " +
 			"rebuild and each minute while the session stays held, so the alarm stays raised meanwhile. " +
-			"The hold ends within two heartbeats, or when the session is gone. Many sessions at once mean " +
-			"envoy_interests lost rows (a restore, an expiry, damage); during a rolling release a listener " +
-			"of the earlier build deletes the row at a deregistration, holding that session until its next " +
-			"registration, or until it is gone after an unclean stop. Read the session's registration " +
+			"The hold ends when a leader read finds its row stored or the session gone. Many sessions at once mean " +
+			"envoy_interests lost rows (a restore, an expiry, damage). Read the session's registration " +
 			"errors and the interest bucket's health, and %s for the line's session_id, writer and cause.",
 	},
 	{
@@ -177,7 +175,7 @@ var ListenerLogSignals = []LogSignal{
 			"has no known-session record`): a role claim replaced a session with no envoy_known_sessions " +
 			"record while its subject holds unread messages. Nothing verifies that both sessions are one " +
 			"principal, so the messages wait until the handover record ends or the replaced session " +
-			"registers again as the successor's principal; the successor was told once. Each five-minute " +
+			"registers again as the successor's principal; the listener attempts a deduplicated notice. Each five-minute " +
 			"pass that finds mail logs it again, so the alarm stays raised; mail_check \"did not finish\" " +
 			"means the pass could not read the subject in time: mail may wait, or a long subject with none " +
 			"repeats it until the record ends. Find why envoy_known_sessions lost the record, and write no " +

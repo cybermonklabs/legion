@@ -154,7 +154,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Build N answers a route that only build N+1 serves with the JSON `404 NOT_FOUND` `no route for <METHOD> <path>`, or `404 NO_ROUTE` with the same message under `/api/v2` (`writeNoRoute`).
   The page (`web/src/api/client.ts`), on either code, and the `dispatch` command (`packages/envoy-client/src/dispatch-http.ts`), on `404 NOT_FOUND` alone (`isNoRoute` in each), send that request again, with the same body, after 1, 2 and 4 seconds, each wait jittered by a quarter:
   no handler ran, and the next attempt can reach the other build.
-  After the last attempt they say that the action is not offered yet because a release is in progress.
+  After the last attempt, the shared retry path reports that the action is not offered yet because a release is in progress.
+  Some `dispatch` commands replace that message with an operation-specific refusal explaining that the server lacks the route.
   A route is removed only in the release after the one that stops calling it, so no page or command still serving calls a route that is gone.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.

@@ -1739,13 +1739,13 @@ One route per line. Blank lines and lines that start with `#` are skipped.
     proposal's part documents instead, drawn exactly as `{part_artifact_id}` is, so a route that
     uses it lands only on a proposal that holds a part document.
   - `{key_ref}`: `dispatch://<key>`, URL-escaped for a query string.
-  - Six more resolve against the proposal the request landed on, and only the loop's own seed
-    fills them (The spec loop's route mix, below): `{part_artifact_id}` and `{part_slug}`, the
-    artifact id and the slug of one of the proposal's part documents;
-    `{review_page_artifact_id}` and `{review_index_artifact_id}`, one of its review pages and its
-    review index; `{search_term}`, a proposal name, which is the target of a requirement query;
-    and `{status_term}`, one of the six words a thread's status ends under (`live`, `met`,
-    `rejected`, `parked`, `withdrawn`, `other`).
+  - Only the loop's own seed fills six more placeholders (The spec loop's route mix, below):
+    `{part_artifact_id}` and `{part_slug}`, the artifact id and the slug of one of the selected
+    proposal's part documents; `{review_page_artifact_id}` and `{review_index_artifact_id}`, one
+    of its review pages and its review index; `{search_term}`, a name drawn from all seed
+    proposal names, which is the target of a requirement query; and `{status_term}`, drawn from
+    the seed's six words a thread's status ends under (`live`, `met`, `rejected`, `parked`,
+    `withdrawn`, `other`).
 
 `loadgen run` refuses the file, with its line number, before any request when a line has:
 
@@ -4903,7 +4903,8 @@ its cores and working set from `cgroup.json`. It also holds:
 `up --dispatch-commit` resolves `ghcr.io/cybermonklabs/legion/envoy:<full sha>` by digest.
 If that production tag is missing, it tries `envoy:test-<full sha>`.
 To publish a branch image for a test, run `gh workflow run image-candidate-build.yaml --ref <branch>` on a branch other than `main`, then wait for its `Image Candidate` publisher.
-If neither tag is available, `up` refuses before creating resources and names the newest first-parent ancestor on `main` with an image.
+If both tags are absent, `up` refuses before creating resources.
+It checks up to 100 first-parent ancestors of the requested commit and, when it finds one with a production image, names the first one.
 
 ### Clean up after a killed run
 

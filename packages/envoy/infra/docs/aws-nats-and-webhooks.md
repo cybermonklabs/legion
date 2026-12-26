@@ -349,11 +349,11 @@ refused its durable consumer, or whose NATS grant refused the durable's read, cr
 `<N>-subscribe-exhausted` (a start that gave up binding its durable subscription),
 `<N>-interest-row-held` (a rebuild of a session consumer's filter that found the session's
 interest row missing while the session is not gone, so the consumer keeps the filter it had and
-skips no followed-topic message; the hold ends within two heartbeats, or when the session is
+skips no followed-topic message; the hold ends when a leader read finds its row stored or the session
 gone), `<N>-handover-pending` (a role handover that copies nothing because the replaced
 session has no known-session record while its subject holds unread messages: those messages wait
 until the handover record ends after the stream's retention or the replaced session registers
-again as the successor's principal, and the successor was told once) and
+again as the successor's principal; the listener attempts a deduplicated pending-handover notice) and
 `<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
 holds until the operator creates it with [`envoy-infra buckets create`](buckets.md)).
 For `envoy_known_sessions`, a WARN is logged once per start:
@@ -365,14 +365,13 @@ That WARN raises the alarm for one five-minute period; it clears even while the 
 A re-check each minute drops a session once the buckets' leaders show its row stored or the session gone, and a relay restart of the session drops it once the interest bucket's leader shows its row stored.
 Read the session's registration errors and the interest bucket's health.
 For holds across many sessions at once, check whether `envoy_interests` lost rows (a restore, an expiry or damage) and inspect the logged `cause` for rows this build cannot decode.
-During a rolling release a listener of the earlier build still deletes a session's row at a deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session_id>`), so a session such a listener deregistered holds its rebuilds on a listener of this build until its next registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
-`<N>-handover-pending` stays raised while the handover waits: each five-minute handover pass that finds the mail waiting logs the line again, naming `role`, `previous_session_id`, `session_id`, `record_ends_at`, when the handover record ends, and `mail_check`, `found mail`.
+`<N>-handover-pending` stays raised while passes find pending mail or cannot finish checking for it in time; each five-minute handover pass that finds mail logs the line again, naming `role`, `previous_session_id`, `session_id`, `record_ends_at`, when the handover record ends, and `mail_check`, `found mail`.
 A pass whose check for mail did not finish in time logs the line too, with `mail_check` `did not finish`, since mail may wait.
 A subject too long to read in time logs that line at every pass until the handover record ends, whether or not it holds mail.
 Find why `envoy_known_sessions` lost the replaced session's record, and write no known-session record by hand: nothing verifies that a written copy is the session's last registration.
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's first failure for each action and result (`<action> failed` or `<action> refused`) in each listener task.
 A later failure of the same delivery with the same action and result, such as each of the redeliveries Dispatch's sweep asks for over 72 hours, is logged `redelivery <delivery>: <action> <result>: <error>`, which no filter counts; a later failure with another action or result counts as a first one.
-So one delivery pages once per task for each action and result while the task remembers it (`githubFailuresKept` and `githubFailureAge` in `internal/webhook/github_failures.go`), and again after a restart.
+So one delivery contributes one alarm-counted log line per task for each action and result while the task remembers it (`githubFailuresKept` and `githubFailureAge` in `internal/webhook/github_failures.go`), and again after a restart.
 A held CI refusal alone does not fail its delivery, so the refusal is counted once.
 A later failure of the same delivery, such as a failed envelope publish, still answers it 503 and Dispatch asks for it again; the refusal it meets then is logged with the `redelivery` prefix and not counted.
 A later delivery that the same record refuses is a new delivery, counted again.

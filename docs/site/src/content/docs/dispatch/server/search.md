@@ -3,13 +3,14 @@ title: Search
 ---
 ## Search
 
-A document's markdown, and so an issue's spec, passes through `search_document_text` (`20261121060636`), which removes the ask blocks and then applies `search_text`:
-removed after it, a block between two runs joined them into one run that nothing broke, which the text-search parser read again from each letter, so 41,000 bytes of `a_` runs between ask blocks took 5 s per vector.
+A document's markdown, and so an issue's spec, passes through `search_document_text` (`20261121060636`), which removes the ask blocks and then applies `search_text`.
+Removing ask blocks first prevents their removal from joining underscore runs after `search_text` has broken them.
 A query Postgres's query parser cannot hold, more than about 30 dashes before one word, is refused `400 INVALID_QUERY` (`searchQueryTooComplex`), since that parser holds at most 32 pending operators.
-`OR` is an operator only in capitals, so `or` is a word, which the english configuration drops as a stop word, as a web search does, and an address, a host or a path that begins with it (`or@example.com`, `or.example.com`, `or/x`) stays one word.
+`OR` is an operator only in capitals, so `or` is a word, which the english configuration drops as a stop word, and an address, a host or a path that begins with it (`or@example.com`, `or.example.com`, `or/x`) stays one word.
 `websearch_to_tsquery` reads an `or` in any case as `OR`, so without that rule a question in a sentence (`in a day or two`, `a layer on top of it or something`) would ask for either half of it; an `or` inside a quoted phrase stays the phrase's own word.
-`websearch_to_tsquery` requires every word written beside an operator, so a question that quotes a phrase no item holds, or one whose `-word` stands beside a word no item holds, matches nothing at all.
-Where a question's conditions leave out every item its narrowing and visibility keep, a search of the present reads the question's words again as plain words, since pasted text writes dashes that are no exclusion (a list's bullets, a command's flags).
+`websearch_to_tsquery` conjoins adjacent terms and enforces quoted phrases and exclusions; an unsatisfied conjunct can leave no keyword match.
+If an operator query has positive ranking words and its first keyword read runs but finds no visible candidate under its filters, a search of the present retries those words without the operator conditions.
+This lets pasted bullets or flags be searched as words.
 
 The present's meaning ask and message arms test no window's project label in the statement of shape `meaning-joined`, which reads each window's project off its owner (`searchMeaningArms`).
 A search takes that statement when it narrows by status, author or date window, or names projects before the label fill is done (`meaningStatementFor`); there a label test on the window's scan can make the planner read the ask arm's windows again for each candidate.
@@ -72,19 +73,11 @@ there the nine of 5,217 to 77,737 candidates read 0.15 to 7.26 s faster than the
 A kind past the cut-off reads by its ordered scan: a query of 229 matches, whose read took 9.9 s, spends most of it scoring 172 long texts at about 41 ms each, which the cut-off does not change.
 Each kind's read by ctid tests its kind as `(s.kind = 'X') is true`, which no btree index of the kind can serve;
 with bitmap scans on, the read of the few names would read the GIN index too.
-The words are read by the function `search_condition_words` (migration `20261218151056_search_condition_words`, `searchConditionWordsFunction`), which sets sequential scans off, bitmap scans on and `work_mem` to 16 MB for its own statement:
-PostgreSQL never inlines a function that sets a setting, so it plans that statement on its own and restores the settings when it returns, and no other statement of the read or the search runs under them (`TestTheWordsFunctionsSettingsHoldForItsStatementAlone`).
-Under the read's settings, a bitmap scan, the one read PostgreSQL makes of a GIN index, and a sequential scan each count one plan node the settings turn off, which the planner counts before cost, so a scan of the words in the read's text took the cheaper of the two:
-it read `search_items` in order where many rows held them, testing each row's stored vector, for a search whose words 198,765 rows held 0.30 s to count 20,001 and 0.80 s to count 50,001 (the gate read above);
-and a bitmap scan of the GIN index at the server's 4 MB of `work_mem` went lossy and tested the stored vectors anyway, 0.72 s to count 50,001.
-At 16 MB its bitmap stays exact, and the same count took 86 ms, 127 ms to 100,001 (the words read above):
-PostgreSQL 18 keeps a bitmap exact while its estimate of 64 bytes a heap page fits `work_mem`, so 16 MB keeps about 262,000 pages exact, and `search_items` had 155,902 (`TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem`).
-The count reads one heap page for each page that holds a matching row, 4,862 to 53,570 pages for the 11 searches at 100,001 rows:
-9 to 148 ms warm, and at the 0.687 ms a read of storage that LINUX-2878 measured for production up to 3.3 to 36.8 s cold, an upper bound, since PostgreSQL 18 prefetches a bitmap scan's pages.
-Its memory is one bitmap, about 12 MiB at today's 155,902 pages, about 18 MiB while its table grows and about 36 MiB at most, where the estimate meets 16 MB (the page table's 48-byte entries in a table it doubles to grow), and its result, held at the function's 16 MB `work_mem`, about 4.7 MB at 100,001 rows, which the read keeps to its end;
-it runs inside the read, after which the capped count's 16 MB, a statement of its own, can run, so a search holds at most one of the two bitmaps.
-The candidates' CTE holds 49 bytes a row at the read's 4 MB, so from about 85,600 candidates to 100,001 it spills to a temporary file that each kind's read scans again;
-no measured search fell in that range, the largest holding 77,737.
+The words are read by the function `search_condition_words` (migration `20261218151056_search_condition_words`, `searchConditionWordsFunction`), with sequential scans off and bitmap scans on for its statement.
+PostgreSQL does not inline a function that sets configuration parameters, so it plans that statement separately and restores the settings when the function returns (`TestTheWordsFunctionsSettingsHoldForItsStatementAlone`).
+Without those function-local settings, the surrounding read disables both sequential scans and bitmap scans, the only way PostgreSQL reads a GIN index, so the planner can choose the cheaper sequential scan and test each row's vector.
+Counting candidates through the GIN index still reads the heap pages that hold matches; a cold cache can require storage reads for those pages, which PostgreSQL can prefetch.
+The materialized candidate CTE keeps its rows until the read ends and can spill to a temporary file under the surrounding read's `work_mem`; each kind reads those candidates again.
 Each kind's own index scores on its own kind's statistics, so a read over those indexes scores every candidate on the indexes over every kind's text and name (`search_items_bm25`, `search_items_name_bm25`), which index the expressions `text || ''` and `name || ''` so that no ordered scan of `text` or `name` can choose them;
 the title list also reads the name index by a Boolean scan, and the read over the index over every kind orders its text scans by that same expression.
 Where at most `contracts.SearchKindDepth` names hold every word and the question's name holds at most 64 lexemes, as many as a Boolean scan of pg_textsearch 1.5.1 answers (`searchBM25BooleanOperands`), the read takes them from a Boolean scan of `search_items_name_bm25` (pg_textsearch's `@@`) rather than from the name scans, which read the names that hold any word in score order and hold back each that lacks one (`searchBM25FewTitlesScan`):
@@ -130,23 +123,27 @@ A model change on Azure takes a new deployment name, since the embedder's identi
 
 ### Ranking and paging
 
-A search at a past time weighs each leg's own score onto one scale — the keyword leg's `ts_rank_cd` with length normalisation (flag 32), the meaning leg's cosine similarity ([`searchKeywordWeight` 1, `searchMeaningWeight` 0.4](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search.go)) — and divides the sum by 61 (`searchFusionK` + 1), so that a sum of 1 scores 1/61, what reciprocal rank fusion gives the first row of a list, the scale `rank` is published on; a row both legs find scores the sum of both, which is above what either leg alone gives it.
+For hits not promoted as named issue keys, a search at a past time weighs each leg's own score onto one scale — the keyword leg's `ts_rank_cd` with length normalisation (flag 32), the meaning leg's cosine similarity ([`searchKeywordWeight` 1, `searchMeaningWeight` 0.4](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/search.go)) — and divides the sum by 61 (`searchFusionK` + 1), so that a sum of 1 scores 1/61, what reciprocal rank fusion gives the first row of a list, the scale `rank` is published on; a row both legs find scores the sum of both, which is above what either leg alone gives it.
 In a search of the present, an issue that is itself a hit ranks directly above its highest-ranked matching document unless it already ranks higher.
 Its search text includes its spec, and BM25 can rank the longer issue text below the spec document.
 A query with a phrase, an exclusion or `OR` adds no issue that is not itself a hit, even with [`DISPATCH_SEARCH_ADDED_ISSUES`](/legion/dispatch/reference/configuration/) on or after broadening.
 Testing those conditions would read the issue's search vector, where adding an issue otherwise reads only the owner fields its document's row already carries.
 Hits that score alike are ordered by recency and id, so the order is total and consecutive `offset`s walk it once while the corpus holds still.
-Of the forms a person writes an issue key in (`searchKeyForms`), only `INFRA-1042` and `infra-1042` match an issue's own vector, which holds its key as two adjacent lexemes, its project and the hyphen with the number (`'infra' <-> '-1042'`), so the statement is given the keys themselves (`q.own_keys`) and its issue arm matches an issue named by key as well as one its tsquery finds.
+Hyphenated issue keys match an issue's own vector regardless of letter case; the vector holds the key as two adjacent lexemes, its project and the hyphen with the number (`'infra' <-> '-1042'`).
+The statement also takes the keys themselves (`q.own_keys`) to match an issue named in another form accepted by `searchKeyForms`, even when its tsquery does not match the issue's vector.
 `number_project` is the one thing the page a person searches from decides, so the bar can search everything from an issue page and still put that issue first for its own number.
-The forms are read in Go rather than by a pattern inside the statement, because the statement then matches a list of keys against the issues primary key, which an index answers, where a pattern tested over every row of `issues` is a scan of that table on every search.
-For a search of the present that names a project, or several, the count is the one statement the search itself sets to a `work_mem` of 16 MB (`searchCountWorkMemSize` in `api/search.go`, `countBM25` in `api/search_bm25.go`), right before it and back to the default right after it, in one round trip, so the count's bitmap stays exact: at production's default of 4 MB it goes lossy, and the count then tests the words again on every row of each lossy block.
-On production on 2026-12-17 the count was 97 to 99% of the meaning statement of a search of a small project ([the plans](dispatch://INFRA-8556/artifact/infra8556-meaning-explain-production-txt)); in second runs of the count alone, eight searches of JASON (537 items) and VLX (20,771) took 5.18 to 7.50 s, 1.56 to 2.36 s with the label first ([measurement](dispatch://INFRA-8556/artifact/infra8556-count-explain-production-txt)), and 0.17 to 0.31 s with it at 16 MB ([measurement](dispatch://INFRA-8556/artifact/infra8556-workmem-explain-production-txt)), with the same answers; 32 and 64 MB were no faster, and 8 MB was not measured.
-An unfiltered search of every project by a viewer who sees most projects keeps most of the rows its count fetches and stops at 1,001 after the first blocks, lossy or not.
-The meaning arms' HNSW walks, whose scan memory `work_mem` caps (pgvector 0.8.5: `work_mem` times `hnsw.scan_mem_multiplier`, least value 1, or `hnsw.max_scan_tuples`, 20,000, whichever comes first), run at the default: on production [the meaning statements of 16 searches of LINUX, BET, OSSV and VLX](dispatch://INFRA-8556/artifact/infra8556-scoped-walk-explain-production-txt) answered the same pages in the same order at 4 and 16 MB, in the same time.
-`work_mem` bounds each sort, bitmap and HNSW scan of a statement, and each hash at `hash_mem_multiplier` (2) times it, not the statement, and Postgres frees a statement's nodes when it ends.
-So a scoped search runs at most two nodes at 16 MB of `work_mem`, one in each of two statements: the words function's bitmap inside the bm25 read, and the count's bitmap after it; each is freed when its statement ends.
-Every node of its other statements runs at the server's default: a sort, a bitmap or an HNSW scan takes at most `work_mem`, 4 MB on production, and a hash at most twice that.
-A node takes only what it needs, 25 to 64 kB in production's plans, so the growth that counts is a bitmap's: PostgreSQL 18 keeps one exact while its estimate of 64 bytes a heap page fits `work_mem`, but holds each page in a 48-byte entry of a table it sizes to a power of two and doubles to grow, so a bitmap of 118,177 to 155,902 pages, the largest measured and the whole table, takes about 12 MiB, about 18 MiB while it grows, and at most about 36 MiB, where its estimate meets 16 MB.
+Go normalizes these forms into issue keys, so the statement can join them by the `issues` primary key instead of testing a key-format pattern against every issue row.
+
+For present searches naming one or more projects, `countBM25` batches `SET LOCAL work_mem = '16MB'`, the count, and `SET LOCAL work_mem TO DEFAULT` in one round trip (`searchCountWorkMemSize` in `api/search.go`, `countBM25` in `api/search_bm25.go`).
+The higher budget gives the count's bitmap more space before it becomes lossy, at which point PostgreSQL must recheck the words on rows in lossy blocks.
+The `search_condition_words` function uses the same `work_mem` budget only inside the function; other search statements, including meaning reads, retain the session default.
+The capped count runs after the BM25 read finishes, rather than at the same time as its words-function scan.
+
+[`work_mem`](https://www.postgresql.org/docs/18/runtime-config-resource.html#GUC-WORK-MEM) is a per-operation memory budget, not a hard allocation limit or a limit on a statement's total memory.
+Hash operations use `work_mem` times `hash_mem_multiplier`; pgvector iterative scans use `work_mem` times `hnsw.scan_mem_multiplier`.
+pgvector 0.8.5 checks its memory and tuple thresholds before continuing an iterative HNSW scan; those checks do not cap the initial scan or guarantee a maximum total allocation ([the scan implementation](https://github.com/pgvector/pgvector/blob/v0.8.5/src/hnswscan.c)).
+The unfiltered count stops after `searchTotalCap + 1` matching rows; that does not bound the work needed to build its bitmap.
+
 Search's meaning statements inline `q`, the one-row query-parameter CTE, and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
 Measure a ranking or latency change on a copy of the production corpus, in a `builds` Job as the evaluation account, with `scripts/search-measure/copy_run.py` ([The copy run](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md#the-copy-run)).
 `packages/envoy/scripts/corpus-copy.sh` restores a search corpus in that Job; for its own tests it restores a local directory that holds a dump of a seeded database.
