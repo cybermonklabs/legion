@@ -74,13 +74,59 @@ func TestTheGitHubReadRowsAndTablesLeaveTheStore(t *testing.T) {
 	if got := rowsAsText(t, store, githubReadRowsKinds); !reflect.DeepEqual(got, githubReadRowsKept) {
 		t.Errorf("the outbox after the migration = %q, want %q: the ten deleted kinds go and the rest stay", got, githubReadRowsKept)
 	}
-	if got := rowsAsText(t, store, githubReadRowsShape); !reflect.DeepEqual(got, []string{"- - - - 0"}) {
-		t.Errorf("the four tables and the forward read after the migration = %q, want none of them", got)
+	if got := rowsAsText(t, store, githubReadRowsShape); !reflect.DeepEqual(got, []string{"review_assignments submitted_reviews - - 0"}) {
+		t.Errorf("the tables and the forward read after the migration = %q, want the two review tables alone", got)
 	}
 	indexAfter := rowsAsText(t, store, githubReadRowsIndex)
 	if len(indexAfter) != 1 || strings.Contains(indexAfter[0], "task_attestation_read") || strings.Contains(indexAfter[0], "issue_release") {
 		t.Errorf("the due index after the migration = %q, want neither retired task_attestation_read nor issue_release", indexAfter)
 	}
+}
+
+func TestTheGitHubReadMigrationPreservesAnOpenReviewersAssignment(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, githubReadRowsVersion-1)
+	execAll(t, st,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		 values ('LEGION-1', 'LEGION-1', 'LEGION', 'Review', 'reviewing', 1, 'needs_review', 'U', 1)`,
+		`insert into step_starts (issue,generation,task,kind,place,starts,claim,started_at,run,entry,branch,role,pr_repo,pr_number,start_commit)
+		 values ('LEGION-1',1,'default','step',4,1,'legion-legion-legion-1-reviewer',now(),'open',7,'legion/LEGION-1','reviewer','acme/widgets',42,repeat('1',40))`,
+		`insert into review_assignments (issue,generation,tree_generation,own_pull_request,repo,number,head,assigned_by,assigned_at)
+		 select key,generation,tree_generation,42,'acme/widgets',77,repeat('2',40),'legion-legion-legion-1-architect',now() from issues where key='LEGION-1'`)
+	ctx := t.Context()
+	before := func() string {
+		return rowsAsText(t, st, `select concat_ws(' ',issue,generation,task,place,starts,entry,run,pr_number,start_commit)
+		 from step_starts where issue='LEGION-1'`)[0]
+	}
+	const wantRun = "LEGION-1 1 default 4 1 7 open 42 1111111111111111111111111111111111111111"
+	if run := before(); run != wantRun {
+		t.Fatalf("predecessor reviewer = %q, want %q", run, wantRun)
+	}
+	const pending = `select concat_ws(' ',own_pull_request,number,head) from review_assignments where issue='LEGION-1'`
+	const wantAssignment = "42 77 2222222222222222222222222222222222222222"
+	if assigned := rowsAsText(t, st, pending); !slices.Equal(assigned, []string{wantAssignment}) {
+		t.Fatalf("predecessor assignment = %v, want %q", assigned, wantAssignment)
+	}
+	if count := rowsAsText(t, st, `select count(*)::text from submitted_reviews`); !slices.Equal(count, []string{"0"}) {
+		t.Fatalf("predecessor submissions = %v, want 0", count)
+	}
+	t.Logf("before migration: %s; assignment %s; zero submitted reviews", wantRun, wantAssignment)
+	if applied := migrateThrough(t, st, githubReadRowsVersion); applied != 1 {
+		t.Fatalf("applied %d migrations, want this one", applied)
+	}
+	if run := before(); run != wantRun {
+		t.Fatalf("upgraded reviewer = %q, want the original %q", run, wantRun)
+	}
+	t.Logf("after migration: %s", wantRun)
+	var assignment string
+	if err := st.Pool().QueryRow(ctx, pending).Scan(&assignment); err != nil {
+		t.Fatalf("the open reviewer's original assignment cannot be completed: %v", err)
+	}
+	if assignment != wantAssignment {
+		t.Fatalf("upgraded assignment = %q, want the original %q", assignment, wantAssignment)
+	}
+	t.Logf("after migration: assignment %s", assignment)
 }
 
 func TestTheGitHubReadRowsWayBackRestoresTheReleaseBefore(t *testing.T) {
@@ -89,12 +135,14 @@ func TestTheGitHubReadRowsWayBackRestoresTheReleaseBefore(t *testing.T) {
 	migrateThrough(t, store, githubReadRowsVersion-1)
 	fresh := schemaShape(t, store)
 	t.Run("detect_missing_triggers", func(t *testing.T) {
+		control := emptyStore(t)
+		migrateThrough(t, control, githubReadRowsVersion-1)
 		before := fresh
 		for _, table := range githubReviewTables {
 			for _, suffix := range []string{"_tree_fence", "_truncate_fence"} {
 				name := table.name + suffix
-				execAll(t, store, "drop trigger "+name+" on "+table.name)
-				after := schemaShape(t, store)
+				execAll(t, control, "drop trigger "+name+" on "+table.name)
+				after := schemaShape(t, control)
 				extra, missing := shapeDiff(after, before)
 				if len(extra) != 0 || len(missing) != 1 || !strings.HasPrefix(missing[0], "trigger CREATE TRIGGER "+name+" ") {
 					t.Errorf("after dropping %s the schema comparison reported extra %q and missing %q", name, extra, missing)
@@ -126,8 +174,8 @@ func TestTheGitHubReadRowsWayBackRestoresTheReleaseBefore(t *testing.T) {
 	if applied := migrateThrough(t, store, githubReadRowsVersion); applied != 1 {
 		t.Fatalf("the roll forward applied %d migrations, want this one again", applied)
 	}
-	if got := rowsAsText(t, store, githubReadRowsShape); !reflect.DeepEqual(got, []string{"- - - - 0"}) {
-		t.Errorf("the four tables and the forward read after the roll forward = %q, want none of them", got)
+	if got := rowsAsText(t, store, githubReadRowsShape); !reflect.DeepEqual(got, []string{"review_assignments submitted_reviews - - 0"}) {
+		t.Errorf("the tables and the forward read after the roll forward = %q, want the two review tables alone", got)
 	}
 }
 
