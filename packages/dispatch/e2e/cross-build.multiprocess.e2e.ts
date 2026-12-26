@@ -3230,15 +3230,14 @@ async function expectNoDeleteCloses(id: string): Promise<void> {
   expectNoProhibitedCloses(sockets, "no 4409 and no 4410 close");
 }
 
-async function expectNoLifecycleCloses(id: string): Promise<void> {
+async function checkNoLifecycleCloses(id: string): Promise<string | undefined> {
   const { doc, live } = await pageSockets(baseUrl, id);
   expectNoProhibitedCloses(doc, "no 4409 and no 4410 close on the document socket");
   expectNoProhibitedCloses(live, "no 4409 and no 4410 close on the live socket");
   if (doc.length === 0 || live.length === 0) {
-    unknown(
-      `the proxy lost its socket records for ${id}: ${doc.length} document, ${live.length} live`
-    );
+    return `the proxy lost its socket records for ${id}: ${doc.length} document, ${live.length} live`;
   }
+  return undefined;
 }
 
 async function witnessOldReplay(
@@ -3709,9 +3708,8 @@ test("safe delete: flag and capability: already open: the flag does not reconnec
 }) => {
   test.setTimeout(180_000);
   await requireEarlierBuild();
-  const [document] = await savedEditDocuments("An editor open before the flag changes", [
-    "Open notes",
-  ]);
+  const heading = "Open notes";
+  const [document] = await savedEditDocuments("An editor open before the flag changes", [heading]);
   if (document === undefined) throw new Error("one document");
   const context = await splitContext(browser, "b", "a");
   const editsPath = `/api/v1/artifacts/${document.id}/edits`;
@@ -3788,17 +3786,43 @@ test("safe delete: flag and capability: already open: the flag does not reconnec
     if (openFlagControl) {
       await checkedStoredText(document, "after the restore", (text) => text.includes(typed));
     }
-    await checkedStoredDocument(document, "after the restore", (doc, text) => {
-      expect(text, "no update of the page is stored").not.toContain(typed);
-      expect(text, "no update of the page is stored").not.toContain(typedWhileDeleted);
-      const inPostgres = updateMembership(doc);
-      expect(
-        rows.filter((row) => inPostgres(Uint8Array.from(row.update))),
-        "no update of the page is stored"
-      ).toEqual([]);
+    const missing: string[] = [];
+    const clocks = [typedWhileDeleted, typed].flatMap((marker) => {
+      const found = savedTextClocks(rows, marker);
+      if (found === undefined) {
+        missing.push(`the saved rows did not contain item clocks for ${marker}`);
+      }
+      return found ?? [];
     });
-    await expectNoLifecycleCloses(document.id);
+    const checkStorage = async (when: string) => {
+      await withStoredDocument(document.id, (doc) => {
+        const text = documentText(doc);
+        expect(text, "the queued write is not stored").not.toContain(queued);
+        expect(text, "no update of the page is stored").not.toContain(typed);
+        expect(text, "no update of the page is stored").not.toContain(typedWhileDeleted);
+        expect(clocksIn(doc, clocks), "no update of the page is stored").toEqual([]);
+        const inPostgres = updateMembership(doc);
+        expect(
+          rows.filter((row) => inPostgres(Uint8Array.from(row.update))),
+          "no update of the page is stored"
+        ).toEqual([]);
+        if (text === "") {
+          missing.push(`doc_updates returned no document text ${when}`);
+        } else {
+          expect(text, `doc_updates holds only the original document ${when}`).toBe(
+            `${heading}\n${document.shows}`
+          );
+        }
+      }).catch((error: unknown) => {
+        if (!(error instanceof Error) || !error.message.startsWith("UNKNOWN: ")) throw error;
+        missing.push(`${error.message.slice("UNKNOWN: ".length)} ${when}`);
+      });
+    };
+    const missingOpenSockets = await checkNoLifecycleCloses(document.id);
+    if (missingOpenSockets !== undefined) missing.push(missingOpenSockets);
     await rowsStay(page, document.id, rows, "the saved rows stay while still open");
+    await checkStorage("after the restore");
+    if (missing.length > 0) unknown(missing.join("; "));
 
     await context.setOffline(true);
     await sleep(Math.max(0, loadedAt + 31_000 - Date.now()));
@@ -3806,23 +3830,24 @@ test("safe delete: flag and capability: already open: the flag does not reconnec
     end();
     await context.setOffline(false);
     await focusReturnedPage(page);
-    const missingUpgrade = await checkEarlierRefusal(document.id, returnedAt);
-    if (missingUpgrade !== undefined) unknown(missingUpgrade);
-    const answer = await waitForReading(
-      () => edits.find((entry) => entry.key === key && entry.status > 0),
-      "the already-open page's queued edit did not receive an answer on return",
-      60_000
-    );
-    expect(answered([answer]), "the already-open page's queued edit on return").toEqual([
-      "409 EARLIER_PAGE_REFUSED",
+    const [answer, missingUpgrade] = await Promise.all([
+      pollReading(() => edits.find((entry) => entry.key === key && entry.status > 0), 60_000),
+      checkEarlierRefusal(document.id, returnedAt),
     ]);
-    await expectNoLifecycleCloses(document.id);
+    if (missingUpgrade !== undefined) missing.push(missingUpgrade);
+    if (answer === undefined) {
+      missing.push("the already-open page's queued edit did not receive an answer on return");
+    } else {
+      expect(answered([answer]), "the already-open page's queued edit on return").toEqual([
+        "409 EARLIER_PAGE_REFUSED",
+      ]);
+    }
+    const missingReturnedSockets = await checkNoLifecycleCloses(document.id);
+    if (missingReturnedSockets !== undefined) missing.push(missingReturnedSockets);
     await rowsStay(page, document.id, rows, "the saved rows stay after the page returns");
-    const after = await checkedStoredText(document, "after the page returned");
-    expect(after, "no update of the page is stored").not.toContain(typed);
-    expect(after, "no update of the page is stored").not.toContain(typedWhileDeleted);
-    expect(after, "the queued write is not stored").not.toContain(queued);
+    await checkStorage("after the page returned");
     expectEarlierPage(named);
+    if (missing.length > 0) unknown(missing.join("; "));
   } finally {
     await context.close();
     if (openFlagControl) await setSafeDeleteSwitches("a", {});
