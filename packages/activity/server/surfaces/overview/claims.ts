@@ -54,6 +54,9 @@ export interface OverviewSources {
   /** S10: the merges of the check-in the production step cannot place, once it has answered,
    * with how many merges each reason covers. Such a merge is never waiting for a deploy. */
   productionNotKnown?: { merges: number; reasons: { reason: string; merges: number }[] };
+  /** S10: a reason the whole production figure is unknown, not partial — every merge of the
+   * selection is in a repository with no current deploy, so no zero is shown as fact. */
+  productionUnknown?: string;
 }
 
 /** What a claim needs from the request besides its sources. */
@@ -329,10 +332,14 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
       unknownPulls,
     ]),
     production: figure(
-      "deploy records",
-      [deploys],
-      noIssues ?? missing(pulls, pullData) ?? missing(deploys, productionData),
-      [productionData, notPlaced]
+      `${pullRequests} and deploy records`,
+      [pulls, deploys],
+      noIssues ??
+        missing(pulls, pullData) ??
+        missing(deploys, productionData) ??
+        sources.productionUnknown ??
+        null,
+      [pullData, productionData, notPlaced]
     ),
     finished: pageRecords,
     records: pageRecords,
