@@ -1435,6 +1435,7 @@ What each part is for:
   Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, for at most 3600 seconds, and list
   the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`, or under
   `daemon/-/-` with `scoped_nats_intake: true`. A scoped daemon still reads public Dispatch and GitHub events and the shared wake. It reads private intake only for its account's exchange projects.
+  The scoped grant does not let the daemon delete either name of its project wake consumer.
   The daemon reads the file again at each connect. The key outranks the variable
   `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed
   (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
