@@ -27,7 +27,10 @@ go_test(
     data = [":environment_read_sources"],  # keep
     deadline = 900,  # keep
     embed = [":textcheck"],
-    deps = ["//packages/envoy/testgo"],
+    deps = [
+        "//packages/envoy/testgo",
+        "@org_golang_x_sync//errgroup",
+    ],
 )
 
 # keep

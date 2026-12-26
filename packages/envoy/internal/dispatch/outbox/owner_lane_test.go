@@ -251,10 +251,11 @@ func TestABatchKeepsDeniedUnreachableAndUnsentOwnerOutcomes(t *testing.T) {
 	if row := readEventRow(t, database, denied.ID); row.publishedAt != nil || row.nextAttempt == nil {
 		t.Fatalf("event %d has published_at %v and next_attempt_at %v, want it backed off", denied.ID, row.publishedAt, row.nextAttempt)
 	}
-	attempts, failure, _ = eventState(t, database, unreachable.ID)
-	if row := readEventRow(t, database, unreachable.ID); attempts != 0 || failure != nil || row.publishedAt != nil || row.nextAttempt != nil {
-		t.Fatalf("event %d has attempt_count %d, publish_error %s, published_at %v and next_attempt_at %v, want it released with no attempt counted: 0, none, none and none",
-			unreachable.ID, attempts, publishFailure(failure), row.publishedAt, row.nextAttempt)
+	reached = []string{contracts.LegacyDispatchIssueSubject("T-1", unreachable.Type)}
+	attempts, failure, destinations = eventState(t, database, unreachable.ID)
+	if row := readEventRow(t, database, unreachable.ID); attempts != 0 || failure != nil || !slices.Equal(destinations, reached) || row.publishedAt != nil || row.nextAttempt != nil {
+		t.Fatalf("event %d has attempt_count %d, publish_error %s, published_destinations %v, published_at %v and next_attempt_at %v, want it released with no attempt counted and %v reached",
+			unreachable.ID, attempts, publishFailure(failure), destinations, row.publishedAt, row.nextAttempt, reached)
 	}
 	attempts, failure, destinations = eventState(t, database, next.ID)
 	if row := readEventRow(t, database, next.ID); attempts != 0 || failure != nil || len(destinations) != 0 || row.publishedAt != nil || row.nextAttempt != nil {

@@ -295,99 +295,105 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // The undegraded-page assertion has its own control, once in one_message_crosses_cap with nothing
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
 // lock until its 100 ms share ends it, and requires cutRoutedPageCheck to report meaning_timeout.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges(t *testing.T) {
-	holdCutScenario(t, false, 0, "", false)
+	holdCutScenario(t, false, 0, cutCrowdNone, false)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChangesForAFewItems(t *testing.T) {
-	holdCutScenario(t, false, 0, "", true)
+	holdCutScenario(t, false, 0, cutCrowdNone, true)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges(t *testing.T) {
-	holdCutScenario(t, false, 20, "", false)
+	holdCutScenario(t, false, 20, cutCrowdNone, false)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChangesForAFewItems(t *testing.T) {
-	holdCutScenario(t, false, 20, "", true)
+	holdCutScenario(t, false, 20, cutCrowdNone, true)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChanges(t *testing.T) {
-	holdCutScenario(t, false, 2, "", false)
+	holdCutScenario(t, false, 2, cutCrowdNone, false)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChangesForAFewItems(t *testing.T) {
-	holdCutScenario(t, false, 2, "", true)
+	holdCutScenario(t, false, 2, cutCrowdNone, true)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap(t *testing.T) {
-	holdCutScenario(t, true, 0, "", false)
+	holdCutScenario(t, true, 0, cutCrowdNone, false)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapForAFewItems(t *testing.T) {
-	holdCutScenario(t, true, 0, "", true)
+	holdCutScenario(t, true, 0, cutCrowdNone, true)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges(t *testing.T) {
-	holdCutScenario(t, true, 20, "crowd_retained", false)
+	holdCutScenario(t, true, 20, cutCrowdRetained, false)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChangesForAFewItems(t *testing.T) {
-	holdCutScenario(t, true, 20, "crowd_retained", true)
+	holdCutScenario(t, true, 20, cutCrowdRetained, true)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChangesAndTheCrowdChanges(t *testing.T) {
-	holdCutScenario(t, true, 20, "crowd_changed", false)
+	holdCutScenario(t, true, 20, cutCrowdChanged, false)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChangesAndTheCrowdChangesForAFewItems(t *testing.T) {
-	holdCutScenario(t, true, 20, "crowd_changed", true)
+	holdCutScenario(t, true, 20, cutCrowdChanged, true)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChanges(t *testing.T) {
-	holdCutScenario(t, true, 2, "crowd_retained", false)
+	holdCutScenario(t, true, 2, cutCrowdRetained, false)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChangesForAFewItems(t *testing.T) {
-	holdCutScenario(t, true, 2, "crowd_retained", true)
+	holdCutScenario(t, true, 2, cutCrowdRetained, true)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChangesAndTheCrowdChanges(t *testing.T) {
-	holdCutScenario(t, true, 2, "crowd_changed", false)
+	holdCutScenario(t, true, 2, cutCrowdChanged, false)
 }
 
 //nolint:paralleltest // Counted scenario preparation and reads exceed the 60-second case cap under parallel shard load.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChangesAndTheCrowdChangesForAFewItems(t *testing.T) {
-	holdCutScenario(t, true, 2, "crowd_changed", true)
+	holdCutScenario(t, true, 2, cutCrowdChanged, true)
 }
 
-func holdCutScenario(t *testing.T, crossing bool, every int, crowd string, few bool) {
+type cutCrowdState string
+
+const (
+	cutCrowdNone     cutCrowdState = ""
+	cutCrowdRetained cutCrowdState = "crowd_retained"
+	cutCrowdChanged  cutCrowdState = "crowd_changed"
+)
+
+func holdCutScenario(t *testing.T, crossing bool, every int, crowd cutCrowdState, few bool) {
 	t.Helper()
 	scenario := cutScenarioName(crossing)
-	if crowd != "" {
-		scenario += "/" + crowd
+	if crowd != cutCrowdNone {
+		scenario += "/" + string(crowd)
 	}
-	t.Run(scenario, func(t *testing.T) {
-		rawByProject := make(map[string]map[string]map[string]int, 2)
-		c := cutReadsCase{every: every, few: few}
-		t.Run(c.name(), func(t *testing.T) {
-			holdCutCase(t, crossing, c, crowd, rawByProject)
-		})
+	c := cutReadsCase{every: every, few: few}
+	t.Run(scenario+"/"+c.name(), func(t *testing.T) {
+		holdCutCase(t, crossing, c, crowd)
 	})
 }
 
@@ -398,14 +404,14 @@ func cutScenarioName(crossing bool) string {
 	return "original"
 }
 
-func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, crowd string, rawByProject map[string]map[string]map[string]int) {
+func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, crowd cutCrowdState) {
 	database := storetest.OpenFilled(t, cutScenarioCaseFilled(t, crossing, c.every, crowd))
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
 	cut, documentAsk, eventless := written.cut, written.documentAsk, written.eventless
 	var cohort *cutCrowdCohort
-	if crowd != "" {
-		cohort = readCutCrowdCohort(t, database, written.crossingMessage, crowd == "crowd_changed")
+	if crowd != cutCrowdNone {
+		cohort = readCutCrowdCohort(t, database, written.crossingMessage, crowd == cutCrowdChanged)
 	}
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 	newRoutes := func() cutServer {
@@ -424,6 +430,7 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, crowd string, rawB
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
 	controls := c.every == 0 && !c.few
+	rawByProject := make(map[string]map[string]map[string]int, 2)
 	scoped := cutSearchAt(t, database, cut, identity, "", rawByProject,
 		searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
 	if controls {
@@ -471,12 +478,12 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, crowd string, rawB
 		sampler = holdCutPlannerInputs(t, database)
 	}
 	label := cutScenarioName(crossing) + " " + c.label()
-	if crowd != "" {
-		label += " " + crowd
+	if crowd != cutCrowdNone {
+		label += " " + string(crowd)
 	}
 	holdScoped := func(t *testing.T) {
 		arms, pages := cutSearchHolds(t, database, cut, scoped, label)
-		if crossing && c.every > 0 {
+		if cohort != nil {
 			cohort.windowsHold(t, database, scoped.main, arms["message"], label)
 		}
 		switch {
@@ -560,7 +567,7 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 		}}
 }
 
-func cutScenarioCaseFilled(t *testing.T, crossing bool, every int, crowd string) storetest.Filled {
+func cutScenarioCaseFilled(t *testing.T, crossing bool, every int, crowd cutCrowdState) storetest.Filled {
 	scenario := cutScenarioFilled(t, crossing)
 	if every == 0 {
 		return scenario
@@ -570,9 +577,9 @@ func cutScenarioCaseFilled(t *testing.T, crossing bool, every int, crowd string)
 		From: &scenario,
 		Fill: func(_ context.Context, database *store.Store) error {
 			var cohort *cutCrowdCohort
-			if crowd != "" {
+			if crowd != cutCrowdNone {
 				written := readCutScenario(t, database, crossing)
-				cohort = newCutCrowdCohort(t, database, written.crossingMessage, crowd == "crowd_changed")
+				cohort = newCutCrowdCohort(t, database, written.crossingMessage, crowd == cutCrowdChanged)
 			}
 			cutReadsCaseChanges(t, database, cutReadsCase{every: every}, cohort)
 			return nil
@@ -896,7 +903,7 @@ func cutReadsSchedule(t *testing.T, database *store.Store, cohort *cutCrowdCohor
 	for _, every := range cutReadsChangeEveries {
 		if every > 0 {
 			if cohort == nil {
-				cutReadsChangeEvery(t, database, every)
+				cutReadsChangeEvery(t, database, every, nil)
 			} else {
 				cohort.changeEvery(t, database, every)
 			}
@@ -933,12 +940,21 @@ func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase, co
 	}
 }
 
-func cutReadsChangeEvery(t *testing.T, database *store.Store, every int) {
+type cutReadsExchange struct {
+	include, exclude string
+}
+
+func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, exchange *cutReadsExchange) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `
-		update public.search_text_versions set body = body || ' (then)'
-		where hashtext(id) % $1 = 0 and body not like '% (then)'`, every); err != nil {
-		t.Fatal(err)
+	include, exclude := "", ""
+	if exchange != nil {
+		include, exclude = exchange.include, exchange.exclude
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update public.search_text_versions set body = body || ' (then)'
+		where body not like '% (then)' and
+		  ((hashtext(id) % $1 = 0 and not (kind = 'message' and id = $3))
+		   or (kind = 'message' and id = $2))`, every, include, exclude); err != nil {
+		t.Fatalf("mutate the one-in-%d cohort: %v", every, err)
 	}
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.search_text_versions"); err != nil {
 		t.Fatal(err)

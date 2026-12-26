@@ -2750,18 +2750,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					return answer
 				}
 				parameters := parametersOf(at.project, at.filter)
-				tx, err := fixture.database.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatalf("begin the bm25 read's transaction: %v", err)
-				}
-				defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-				answer, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
-				if err != nil {
-					t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
-				}
-				if answer, err = countBM25(ctx, tx, parameters, answer); err != nil {
-					t.Fatalf("run the capped count for %q: %v", parameters.text, err)
-				}
+				answer := readCountedBM25ForTest(t, ctx, fixture.database, parameters)
 				bm25[at] = answer
 				return answer
 			}

@@ -93,9 +93,8 @@ body: |-
   at its first topic send in `event_message_ids`. Event append creates its nonnull opaque value
   in the same statement and transaction as the event; neither commits alone. An earlier build's
   event has no companion and keeps today's form, sent singly in its lane between its neighboring
-  windows. The existing private-ID derivation is unchanged. The outbox only records and reverts
-  forms on existing companions, waiting for an open recorder before rechecking the form and
-  unpublished event. The cutoff and mixed-build protocol are unchanged.
+  windows. The outbox only records and reverts forms on existing companions, waiting for an open
+  recorder before rechecking the form and unpublished event.
   The cutoff is the last event id when it is recorded: the pass that finds every live process serving
   the new build records it where none stands, while the publisher hold names that build and no
   process of an earlier build is registered, and the revert after a take-over of the publisher
@@ -122,35 +121,6 @@ body: |-
   The application declares its required reader-preparation capability and withheld column in
   `internal/dispatch/store/reader-preparation.json` for deployment consumers to read from the
   selected image's verified source before admitting companion creation on the protected database.
-
-  The prebuilt ClickHouse store builder observes process exit during its readiness polling and
-  finishes cleanup when that exit was already read, rather than waiting for the same result twice.
-
-  Companion migration tests keep their exercise deadline separate from historical fixture
-  construction. The asynchronous batch-refusal proof reports worker errors to its test goroutine,
-  and search-at-a-cut scenarios finalize their full text-history fixture once after their writes.
-
-  The orbit.go import boundary scans Go files with bounded parallel reads and reports violations
-  in source-path order.
-
-  Search-at-a-cut proofs exercise retained and changed crowd owners deterministically, preserve
-  exact cumulative mutation and visibility counts, and reuse equivalent prepared templates.
-
-  Search-scenario cases run serially within their shards with fixture work still counted against
-  their existing case caps. Warm-list cache proofs account for the mandatory viewer resolution
-  before checking the single basis read.
-
-  The search-order oracle reuses unchanged BM25 inputs within each fixture while executing every
-  page, whole-answer query and reference comparison.
-
-  Outbox outcome tests keep destination order and denied, unreachable and unsent owner states
-  without requiring a fixed number of physical event-row updates.
-
-  Search fixtures load their three vector-index definitions once per test binary while preserving
-  migration order and refusing unreadable source inputs.
-
-  Search-at-a-cut proofs run each reader in an independent serial case, retaining counted cold
-  fixture construction, cumulative replay, and all visibility, walk, page, and read-cost checks.
 time: 2026-12-23T19:12:28Z
 custom:
     Issue: INFRA-9586

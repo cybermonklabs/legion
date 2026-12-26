@@ -8,8 +8,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
+
+	"golang.org/x/sync/errgroup"
 )
 
 func TestOnlyTheBusImportsOrbit(t *testing.T) {
@@ -29,7 +30,7 @@ func TestOnlyTheBusImportsOrbit(t *testing.T) {
 		}
 		if entry.IsDir() {
 			name := entry.Name()
-			if at != root && (name == "node_modules" || name == ".git" || name == ".jj" || strings.HasPrefix(name, "bazel-")) {
+			if at != root && (name == "node_modules" || name == ".git" || name == ".jj") {
 				return filepath.SkipDir
 			}
 			return nil
@@ -45,35 +46,30 @@ func TestOnlyTheBusImportsOrbit(t *testing.T) {
 		sources = append(sources, source{at: at, rel: rel})
 		return nil
 	})
-	work := make(chan int)
-	var workers sync.WaitGroup
-	for range min(8, len(sources)) {
-		workers.Go(func() {
-			for i := range work {
-				src := &sources[i]
-				file, err := parser.ParseFile(token.NewFileSet(), src.at, nil, parser.ImportsOnly|parser.SkipObjectResolution)
+	var group errgroup.Group
+	group.SetLimit(8)
+	for i := range sources {
+		group.Go(func() error {
+			src := &sources[i]
+			file, err := parser.ParseFile(token.NewFileSet(), src.at, nil, parser.ImportsOnly|parser.SkipObjectResolution)
+			if err != nil {
+				src.err = fmt.Errorf("parse imports in %s: %w", src.rel, err)
+				return nil
+			}
+			for _, spec := range file.Imports {
+				importPath, err := strconv.Unquote(spec.Path.Value)
 				if err != nil {
-					src.err = fmt.Errorf("parse imports in %s: %w", src.rel, err)
-					continue
+					src.err = fmt.Errorf("unquote import in %s: %w", src.rel, err)
+					break
 				}
-				for _, spec := range file.Imports {
-					importPath, err := strconv.Unquote(spec.Path.Value)
-					if err != nil {
-						src.err = fmt.Errorf("unquote import in %s: %w", src.rel, err)
-						break
-					}
-					if (importPath == orbit || strings.HasPrefix(importPath, orbit+"/")) && !strings.HasPrefix(src.rel, bus) {
-						src.forbidden = append(src.forbidden, importPath)
-					}
+				if (importPath == orbit || strings.HasPrefix(importPath, orbit+"/")) && !strings.HasPrefix(src.rel, bus) {
+					src.forbidden = append(src.forbidden, importPath)
 				}
 			}
+			return nil
 		})
 	}
-	for i := range sources {
-		work <- i
-	}
-	close(work)
-	workers.Wait()
+	_ = group.Wait()
 	for _, src := range sources {
 		for _, importPath := range src.forbidden {
 			t.Errorf("%s imports %q outside %s", src.rel, importPath, bus)

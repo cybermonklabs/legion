@@ -64,25 +64,20 @@ func TestCutCrowdCohortsPreserveCumulativeMutationAndVisibilityCounts(t *testing
 				if cohort.versions != 3 {
 					t.Fatalf("crowd %s has %d historical versions, want 3 among owners with one, two and three", crowd, cohort.versions)
 				}
-				for _, every := range []int{0, 20, 2} {
-					if every > 0 {
-						cohort.changeEvery(t, database, every)
+				cutReadsSchedule(t, database, cohort, func(c cutReadsCase) bool {
+					if !c.few {
+						cohort.keepVisible(t, database, false)
 					}
-					for _, few := range []bool{false, true} {
-						cutReadsFewItems(t, database, few)
-						cohort.keepVisible(t, database, few)
-						cohort.holds(t, database, every)
-						var rows, owners int
-						if err := database.Pool.QueryRow(t.Context(), `select count(*), count(distinct (kind, id))
-							from search_text_versions`).Scan(&rows, &owners); err != nil {
-							t.Fatal(err)
-						}
-						if rows != 23 || owners != 9 {
-							t.Fatalf("cohort has %d versions of %d owners, want 23 versions of 9 owners", rows, owners)
-						}
+					var rows, owners int
+					if err := database.Pool.QueryRow(t.Context(), `select count(*), count(distinct (kind, id))
+						from search_text_versions`).Scan(&rows, &owners); err != nil {
+						t.Fatal(err)
 					}
-					cutReadsFewItems(t, database, false)
-				}
+					if rows != 23 || owners != 9 {
+						t.Fatalf("cohort has %d versions of %d owners, want 23 versions of 9 owners", rows, owners)
+					}
+					return true
+				})
 			})
 		}
 	}
@@ -176,26 +171,18 @@ func cutCrowdExchange(ctx context.Context, database *store.Store, crowd string, 
 
 func (c *cutCrowdCohort) changeEvery(t *testing.T, database *store.Store, every int) {
 	t.Helper()
-	include, exclude := "", ""
+	var exchange *cutReadsExchange
 	original := c.twentieth
 	if every == 2 {
 		original = c.half
 	}
 	if original != c.changed {
-		include, exclude = c.message, c.exchange
+		exchange = &cutReadsExchange{include: c.message, exclude: c.exchange}
 		if !c.changed {
-			include, exclude = exclude, include
+			exchange.include, exchange.exclude = exchange.exclude, exchange.include
 		}
 	}
-	if _, err := database.Pool.Exec(t.Context(), `update public.search_text_versions set body = body || ' (then)'
-		where body not like '% (then)' and
-		  ((hashtext(id) % $1 = 0 and not (kind = 'message' and id = $3))
-		   or (kind = 'message' and id = $2))`, every, include, exclude); err != nil {
-		t.Fatalf("mutate the one-in-%d cohort of crowd %s: %v", every, c.message, err)
-	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.search_text_versions"); err != nil {
-		t.Fatal(err)
-	}
+	cutReadsChangeEvery(t, database, every, exchange)
 }
 
 func (c *cutCrowdCohort) holds(t *testing.T, database *store.Store, every int) {
