@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "convert.go",
         "raw.go",
+        "run.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/reusego/record/convert",
     visibility = ["//visibility:public"],
@@ -17,7 +18,11 @@ go_library(
 go_test(
     name = "convert_test",
     size = "small",
-    srcs = ["convert_test.go"],
+    srcs = [
+        "convert_test.go",
+        "run_test.go",
+    ],
+    data = ["//bazel/go:wrapper.sh"],  # keep
     embed = [":convert"],
     deps = [
         "//tools/reuse",

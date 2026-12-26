@@ -1,8 +1,12 @@
-// Command reuse-record turns the raw lines a recorded Go test binary wrote into the records of
-// tools/reuse.
+// Command reuse-record turns what recorded Go tests left in their undeclared outputs into the
+// records of tools/reuse.
 //
-//	reuse-record -store <directory> -target <bazel label> -run <id> -commit <40 hex digits> \
-//	  -writer <name> -exit <status> [-shard <n>] [-answers <file>] <raw file or directory>...
+//	reuse-record -store <directory> -run <id> -commit <40 hex digits> -writer <name> \
+//	  [-answers <file>] <directory>...
+//
+// Each directory is the directory reuse of one test's undeclared outputs: the run file its runner
+// wrote, which names the test target, the shard and the exit status of the test binary, beside the
+// raw files of the test binary. All of them are runs of one target where -answers is given.
 //
 // Without -answers each record is answered by the running binary alone, which hashes each
 // declaration's own syntax and closes over nothing it refers to, so no such record is complete.
@@ -10,13 +14,11 @@
 // the binary was built and what it ran before any test. The file is the one testkeys' answers
 // command writes for the same commit and target.
 //
-// Each path names one raw file or the directory the recorded run wrote them into, which stands for
-// every *.jsonl file directly in it, and each test line names the package its test belongs to. The
-// command writes one record for each test line, and names on standard error the exit status of a
+// The command writes one record for each test line, and names on standard error the exit status of a
 // run that did not end cleanly, each raw file it could not read whole, each test whose record is
-// not complete and each test line it could write no record for. It exits 0 where every record was
-// written, 1 where a path could not be read or a record could not be written, and 2 where its
-// flags are wrong.
+// not complete and each test line it could write no record for. A fault in one directory stops none
+// of the others. It exits 0 where every record was written, 1 where a directory could not be read or
+// a record could not be written, and 2 where its flags are wrong.
 package main
 
 import (
@@ -47,19 +49,15 @@ func command(ctx context.Context, args []string, notes io.Writer) int {
 	flags := flag.NewFlagSet("reuse-record", flag.ContinueOnError)
 	flags.SetOutput(notes)
 	store := flags.String("store", "", "the directory of the record store to write to")
-	target := flags.String("target", "", "the Bazel label of the test target that ran")
-	run := flags.String("run", "", "the run the raw files came from")
+	run := flags.String("run", "", "the run the tests ran in")
 	commit := flags.String("commit", "", "the 40 hex digits of the commit the run was made at")
 	writer := flags.String("writer", "", "the name of the writer a later decision trusts or does not")
-	shard := flags.Int("shard", 0, "the shard of the test target that ran, counted from 1, and 0 where it has none")
-	exit := flags.Int("exit", -1, "the exit status of the test binary, where anything but 0 leaves every record of the run incomplete")
 	answersPath := flags.String("answers", "", "the file testkeys' answers command wrote for this commit and target; without it no record is complete")
 	if err := flags.Parse(args); err != nil {
 		return codeUsage
 	}
 	for _, needed := range []struct{ flag, value string }{
 		{"store", *store},
-		{"target", *target},
 		{"run", *run},
 		{"commit", *commit},
 		{"writer", *writer},
@@ -73,16 +71,8 @@ func command(ctx context.Context, args []string, notes io.Writer) int {
 		fmt.Fprintf(notes, "reuse-record needs %d hex digits in -commit, and was given %q\n", commitDigits, *commit)
 		return codeUsage
 	}
-	if *shard < 0 {
-		fmt.Fprintf(notes, "reuse-record counts a shard from 1, and was given %d\n", *shard)
-		return codeUsage
-	}
-	if *exit < 0 {
-		fmt.Fprintln(notes, "reuse-record needs -exit, the exit status of the test binary the raw files came from")
-		return codeUsage
-	}
 	if flags.NArg() == 0 {
-		fmt.Fprintln(notes, "reuse-record needs the path of a raw file or of the directory the run wrote them into")
+		fmt.Fprintln(notes, "reuse-record needs the directory reuse of a recorded test's undeclared outputs")
 		return codeUsage
 	}
 	records, err := reuse.Dir(*store)
@@ -90,24 +80,34 @@ func command(ctx context.Context, args []string, notes io.Writer) int {
 		fmt.Fprintln(notes, err)
 		return codeFailed
 	}
-	options := convert.Options{Target: *target, Run: *run, Commit: *commit, Writer: *writer, Shard: *shard, Exit: *exit}
+	var file *answers.File
 	if *answersPath != "" {
-		file, err := answers.Read(*answersPath)
-		if err != nil {
+		if file, err = answers.Read(*answersPath); err != nil {
 			fmt.Fprintln(notes, err)
 			return codeFailed
 		}
-		if file.Commit != *commit || file.Target != *target {
-			fmt.Fprintf(notes, "reuse-record was given the answers of %s at %s, and records %s at %s\n", file.Target, file.Commit, *target, *commit)
-			return codeFailed
+	}
+	code := codeWritten
+	for _, dir := range flags.Args() {
+		options := convert.Options{Run: *run, Commit: *commit, Writer: *writer, Answers: file}
+		if err := record(ctx, records, options, dir, notes); err != nil {
+			fmt.Fprintln(notes, err)
+			code = codeFailed
 		}
-		options.Answers = file
 	}
-	if err := convert.Run(ctx, records, options, flags.Args(), notes); err != nil {
-		fmt.Fprintln(notes, err)
-		return codeFailed
+	return code
+}
+
+func record(ctx context.Context, records reuse.Store, options convert.Options, dir string, notes io.Writer) error {
+	ran, err := convert.ReadRun(dir)
+	if err != nil {
+		return err
 	}
-	return codeWritten
+	if file := options.Answers; file != nil && (file.Commit != options.Commit || file.Target != ran.Target) {
+		return fmt.Errorf("reuse-record was given the answers of %s at %s, and %s holds a run of %s at %s", file.Target, file.Commit, dir, ran.Target, options.Commit)
+	}
+	options.Target, options.Shard, options.Exit = ran.Target, ran.Shard, ran.Exit
+	return convert.Run(ctx, records, options, []string{convert.RawDir(dir)}, notes)
 }
 
 func isCommit(commit string) bool {
