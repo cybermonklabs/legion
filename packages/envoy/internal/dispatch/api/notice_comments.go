@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -107,16 +106,19 @@ func (s *server) createNoticeCommentV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidComment, fmt.Sprintf("notice-comments does not take %s", field))
 		return
 	}
-	normalized, err := dispatchbody.NoticeInput(input.Body, session)
+	normalized, err := dispatchbody.NoticeSource(input.Body)
 	if err != nil {
-		var block *itemblocks.CapExceeded
-		var count *itemblocks.CountExceeded
-		var decision *itemblocks.DecisionBlock
-		switch {
-		case errors.Is(err, dispatchbody.ErrNoticeTooLarge):
+		writeError(w, r, apicode.InvalidComment, err.Error())
+		return
+	}
+	if err := blockBoundError(itemblocks.Check("body", normalized)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := dispatchbody.CheckNoticeRequest(normalized, session); err != nil {
+		switch err {
+		case dispatchbody.ErrNoticeTooLarge:
 			s.writeHandlerError(w, r, errJSONTooLarge)
-		case errors.As(err, &block), errors.As(err, &count), errors.As(err, &decision):
-			s.writeHandlerError(w, r, blockBoundError(err))
 		default:
 			writeError(w, r, apicode.InvalidComment, err.Error())
 		}

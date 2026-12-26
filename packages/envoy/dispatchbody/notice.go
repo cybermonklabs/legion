@@ -57,8 +57,8 @@ func noticeMarkerStart(body string) (int, error) {
 	return match[0], nil
 }
 
-// NoticeInput normalizes raw notice intent and validates its marker, source and canonical bytes.
-func NoticeInput(body, session string) (normalized string, err error) {
+// NoticeSource normalizes raw notice intent and requires a final row marker after nonempty text.
+func NoticeSource(body string) (normalized string, err error) {
 	normalized = lineending.ToLF(body)
 	marker, err := noticeMarkerStart(normalized)
 	if err != nil {
@@ -67,25 +67,41 @@ func NoticeInput(body, session string) (normalized string, err error) {
 	if strings.TrimSpace(normalized[:marker]) == "" {
 		return normalized, errors.New("notice body before its row marker is required")
 	}
+	return normalized, nil
+}
+
+// NoticeInput normalizes raw notice intent and validates its marker, source and canonical bytes.
+func NoticeInput(body, session string) (normalized string, err error) {
+	normalized, err = NoticeSource(body)
+	if err != nil {
+		return normalized, err
+	}
 	if err := Check(normalized); err != nil {
 		return normalized, err
 	}
+	return normalized, CheckNoticeRequest(normalized, session)
+}
+
+// CheckNoticeRequest checks the canonical raw body-and-session request against its byte bound.
+// The body must be the unchanged output of NoticeSource and have passed Check.
+// Call it before adding receiver-generated party escapes or artifact-refusal text.
+func CheckNoticeRequest(body, session string) error {
 	request := struct {
 		Body  string `json:"body"`
 		Actor struct {
 			Kind string `json:"kind"`
 			ID   string `json:"id"`
 		} `json:"actor"`
-	}{Body: normalized}
+	}{Body: body}
 	request.Actor.Kind, request.Actor.ID = "session", session
 	encoded, err := json.Marshal(request)
 	if err != nil {
-		return normalized, err
+		return err
 	}
 	if len(encoded) > noticeBaseBytes {
-		return normalized, ErrNoticeTooLarge
+		return ErrNoticeTooLarge
 	}
-	return normalized, nil
+	return nil
 }
 
 const noticeRefusalPrefix = "\n\nDispatch refused the full list that this comment links, with status "

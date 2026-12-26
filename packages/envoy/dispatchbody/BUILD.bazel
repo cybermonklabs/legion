@@ -26,4 +26,5 @@ go_test(
         "notice_test.go",
     ],
     embed = [":dispatchbody"],
+    deps = ["//packages/envoy/internal/dispatch/itemblocks"],
 )

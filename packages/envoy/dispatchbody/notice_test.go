@@ -1,8 +1,11 @@
 package dispatchbody
 
 import (
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 )
 
 func TestNoticeInputKeepsRawBoundsAndExactMarker(t *testing.T) {
@@ -32,6 +35,38 @@ func TestNoticeInputKeepsRawBoundsAndExactMarker(t *testing.T) {
 				}
 			} else if err == nil {
 				t.Fatal("NoticeInput accepted invalid raw source")
+			}
+		})
+	}
+}
+
+func TestNoticeInputPreservesValidationOrder(t *testing.T) {
+	t.Parallel()
+	const suffix = "\n\n<!-- legion-outbox:7 -->"
+	const decision = ":::ask{urgency=\"med\"}\nWhich transport?\n\n- A: first\n- B: second\n:::"
+	blockOverflow := strings.Repeat("x", (1<<20)+1)
+	canonicalOverflow := strings.Repeat(strings.Repeat("&", 30000)+"\n\n", 6)
+	for _, row := range []struct {
+		name, body string
+		refused    func(error) bool
+	}{
+		{"marker before block and request bounds", blockOverflow, func(err error) bool {
+			var cap *itemblocks.CapExceeded
+			return err != nil && !errors.As(err, &cap) && !errors.Is(err, ErrNoticeTooLarge)
+		}},
+		{"block before request bound", blockOverflow + suffix, func(err error) bool {
+			var cap *itemblocks.CapExceeded
+			return errors.As(err, &cap)
+		}},
+		{"decision before request bound", decision + "\n\n" + canonicalOverflow + suffix, IsDecisionBlock},
+		{"canonical request bound", canonicalOverflow + suffix, func(err error) bool {
+			return errors.Is(err, ErrNoticeTooLarge)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := NoticeInput(row.body, "legion-daemon:TEST")
+			if !row.refused(err) {
+				t.Fatalf("NoticeInput refused with %T: %v", err, err)
 			}
 		})
 	}

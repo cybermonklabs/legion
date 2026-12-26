@@ -93,10 +93,10 @@ var ItemRowWriters = map[string]map[string]string{
 		"reopenCommentAs": "the comment's owner lock (lockedComment, lockOwnerOfComment)",
 	},
 	"internal/dispatch/api/comment_create.go": {
-		"writeComment": "the owner's lock, taken inside the comment's transaction " +
+		"commitValidatedComment": "the owner's lock, taken inside the comment's transaction " +
 			"(lockCommentOwner)",
-		"queueCommentRow": "the owner's lock, which every caller holds: the comment route's, " +
-			"taken inside its transaction (createCommentFor, lockCommentOwner), and the issue " +
+		"queueCommentRow": "the owner's lock, which every caller holds: the ordinary and notice " +
+			"comment transaction's (commitValidatedComment, lockCommentOwner), and the issue " +
 			"write's that leaves a comment (writeIssue, lockIssueOwners)",
 	},
 	"internal/dispatch/api/comment_delivery.go": {

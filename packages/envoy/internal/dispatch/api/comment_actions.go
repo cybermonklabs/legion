@@ -231,17 +231,13 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		return
 	}
-	ordinary := itemblocks.Check("body", input.Body)
-	if bound == nil {
-		if refusal := blockBoundError(ordinary); refusal != nil {
-			bound = refusal
-		}
+	ordinary := blockBoundError(itemblocks.Check("body", input.Body))
+	if bound == nil && ordinary != nil {
+		bound = ordinary
 	}
 	needsAllowance := bound != nil
 	if needsAllowance {
-		var units *itemblocks.CapExceeded
-		var count *itemblocks.CountExceeded
-		sizeOnly := int64(len(raw)) > maxJSONRequestBytes || errors.As(ordinary, &units) || errors.As(ordinary, &count)
+		sizeOnly := int64(len(raw)) > maxJSONRequestBytes || ordinary != nil && ordinary.code == apicode.CapExceeded
 		if _, _, daemon := s.noticeDaemonCredential(r); !sizeOnly || !daemon {
 			s.writeHandlerError(w, r, bound)
 			return

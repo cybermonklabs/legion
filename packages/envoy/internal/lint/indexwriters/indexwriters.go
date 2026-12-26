@@ -43,7 +43,7 @@ var writeFunctions = graphstoretest.WriteFunctions()
 var IndexPasses = map[string]string{
 	"api/comment_actions.go#commentActionAs":                   "the request naming the action and the comment it acts on",
 	"api/comment_actions.go#reopenCommentAs":                   "the reopen request",
-	"api/comment_create.go#writeComment":                       "the create request's own body",
+	"api/comment_create.go#commitValidatedComment":             "the validated comment body (ordinary input or a rendered daemon notice) and the reply root read under the owner's lock",
 	"api/comment_actions.go#editCommentAs":                     "the edit request's own body, the comment's row it locked and the comment's own event",
 	"api/asks.go#writeAskEdit":                                 "the edit's wording (the edit request's own body, or a Rewrite's result), the ask's row its caller locked and the ask's own event",
 	"api/comment_delivery.go#answerCommentDelivery":            "the reply a delivery recorded",
