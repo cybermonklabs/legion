@@ -253,13 +253,15 @@ A fact passes through one pipeline:
 
 - First admission fixes whether an issue uses the exact-issue Codex opt-in.
   Later selection changes cannot switch an admitted issue's implementer backend.
-  A selection conflict can end an open update round while keeping the issue's pod.
+  A selection conflict holds restart and ends the round over a confirmed live pod while keeping that pod.
+  If the original pod is terminal or gone, the owning daemon queues the report of its work before ending the round. An unread pod status or a failed report write keeps the round open.
   The first scoped role launch fixes ownership of the retained volume.
   An incompatible storage class or size blocks recovery while that disk remains retained.
   If a replacement detects this mismatch before taking the pod, the update round ends and frees its slot for other issues.
   Automatic updates wait for compatible storage before opening another round.
   Cleanup of an old tree preserves the scoped disk when the issue has another live home.
   Task text follows the receiving pod's recorded checkout.
+  For a scoped issue whose repository defaults to virtual workspaces, the daemon waits for the ready owner's verified receiving checkout before saving the first acceptance notice.
   Before displacing a live pod that needs a new clone, the daemon checks the destination repository cache. This includes replacement for a changed worker stream and relabelling a carried issue for its new tree.
   A role that needs a different checkout waits for that pod's update round before it starts.
 

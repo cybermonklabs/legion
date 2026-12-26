@@ -142,22 +142,42 @@ func storedClaimTemplates(u *unstructured.Unstructured) ([]volumeClaimTemplate, 
 }
 
 func (r *Runtime) IssuePod(issue string) (string, bool) {
+	pod, read := r.ownedIssuePod(issue)
+	if pod == nil {
+		return "", read
+	}
+	return string(pod.UID), read
+}
+
+// IssuePodGone reports whether the named pod is absent, displaced, or terminal, and whether that status was read.
+func (r *Runtime) IssuePodGone(issue, podUID string) (bool, bool) {
+	if podUID == "" {
+		return false, false
+	}
+	pod, read := r.ownedIssuePod(issue)
+	if !read {
+		return false, false
+	}
+	return pod == nil || string(pod.UID) != podUID || terminal(pod), true
+}
+
+func (r *Runtime) ownedIssuePod(issue string) (*corev1.Pod, bool) {
 	name, err := r.issueSandbox(issue)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	u, err := r.storedObject(name)
 	if err != nil {
-		return "", false
+		return nil, false
 	}
 	if u == nil {
-		return "", true
+		return nil, true
 	}
 	pod := r.storedPod(name)
 	if !ownedBy(pod, u.GetUID()) {
-		return "", true
+		return nil, true
 	}
-	return string(pod.UID), true
+	return pod, true
 }
 
 func (r *Runtime) VirtualWorkspaceOf(loc runtime.Locator) (bool, error) {
