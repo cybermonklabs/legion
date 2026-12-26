@@ -4,6 +4,7 @@ package textcheck
 //ci:reads packages/envoy/internal/intake/**/*.go !**/*_test.go !**/testdata/** TestNoReaderBypassesTheSettingsTable environmentReads walks receiver packages
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -16,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
 const (
@@ -36,9 +39,17 @@ var environmentReaders = map[string][]string{
 }
 
 func environmentReads(roots ...string) (reads, supportImporters []string, err error) {
+	return environmentReadsFrom(".", roots...)
+}
+
+func environmentReadsFrom(checkerDir string, roots ...string) (reads, supportImporters []string, err error) {
+	checkerDir, err = filepath.Abs(checkerDir)
+	if err != nil {
+		return nil, nil, err
+	}
 	readers := slices.Sorted(maps.Keys(environmentReaders))
 	supports := slices.Sorted(maps.Keys(testSupport))
-	_, err = goFiles(roots, false, func(at string, file *ast.File, fileSet *token.FileSet) {
+	_, walkErr := goFiles(roots, false, func(at string, file *ast.File, fileSet *token.FileSet) {
 		for _, importPath := range supports {
 			if strings.Contains(filepath.ToSlash(at), testSupport[importPath]) {
 				return
@@ -46,7 +57,20 @@ func environmentReads(roots ...string) (reads, supportImporters []string, err er
 		}
 		for _, importPath := range supports {
 			if len(importNames(file, importPath)) > 0 {
-				supportImporters = append(supportImporters, at)
+				absolute, pathErr := filepath.Abs(at)
+				if pathErr != nil {
+					err = errors.Join(err, pathErr)
+					return
+				}
+				relative, pathErr := filepath.Rel(checkerDir, absolute)
+				if pathErr != nil {
+					err = errors.Join(err, pathErr)
+					return
+				}
+				repoDir := path.Join("packages/envoy/internal/textcheck", filepath.ToSlash(filepath.Dir(relative)))
+				if !tables.IsTestSupport(repoDir) {
+					supportImporters = append(supportImporters, at)
+				}
 				break
 			}
 		}
@@ -75,7 +99,7 @@ func environmentReads(roots ...string) (reads, supportImporters []string, err er
 			return true
 		})
 	})
-	if err != nil {
+	if err = errors.Join(err, walkErr); err != nil {
 		return nil, nil, err
 	}
 	return reads, supportImporters, nil
