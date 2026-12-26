@@ -45,8 +45,26 @@ func eachStore(t *testing.T, check func(t *testing.T, store Store, clock *fakeCl
 	})
 	t.Run("directory", func(t *testing.T) {
 		clock := startClock()
-		check(t, dir{root: t.TempDir(), now: clock.read}, clock)
+		check(t, dirStore(t, t.TempDir(), clock.read), clock)
 	})
+}
+
+func mustDir(t *testing.T, root string) Store {
+	t.Helper()
+	store, err := Dir(root)
+	if err != nil {
+		t.Fatalf("Dir(%s): %v", root, err)
+	}
+	return store
+}
+
+func dirStore(t *testing.T, root string, now func() time.Time) dir {
+	t.Helper()
+	store, err := newDir(root, now)
+	if err != nil {
+		t.Fatalf("newDir(%s): %v", root, err)
+	}
+	return store
 }
 
 func mustAdd(t *testing.T, store Store, records ...Record) {
@@ -180,7 +198,7 @@ func TestStoreHoldsTheRecordsOfWritersAtTheSameTime(t *testing.T) {
 	memory := Memory()
 	for name, handles := range map[string][]Store{
 		"memory":    {memory, memory},
-		"directory": {Dir(root), Dir(root)},
+		"directory": {mustDir(t, root), mustDir(t, root)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			const each = 16
@@ -243,10 +261,10 @@ func TestInvalidateWithdrawsTheNewestRecordAndLeavesOneThatDoesNotHold(t *testin
 func TestInvalidateWithdrawsEveryRecordThatHoldsForAStoreOpenedAfresh(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	store := Dir(root)
+	store := mustDir(t, root)
 	one, two := recordOf("run-1", "h"), recordOf("run-2", "h")
 	mustAdd(t, store, one, two)
-	if dec := decideFrom(t, Dir(root), "h"); !dec.Reuse {
+	if dec := decideFrom(t, mustDir(t, root), "h"); !dec.Reuse {
 		t.Fatalf("before the invalidation the unit runs for %q", dec.Reason)
 	}
 	marked, err := store.Invalidate(t.Context(), testUnit(), AnswerMap{fileQ: {Hash: "h"}}, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
@@ -259,7 +277,7 @@ func TestInvalidateWithdrawsEveryRecordThatHoldsForAStoreOpenedAfresh(t *testing
 	if !slices.Equal(marked, want) {
 		t.Fatalf("Invalidate marked %v, want %v", marked, want)
 	}
-	dec := decideFrom(t, Dir(root), "h")
+	dec := decideFrom(t, mustDir(t, root), "h")
 	if dec.Reuse || len(dec.Verdicts) != 2 {
 		t.Fatalf("a store opened afresh gives reuse=%t with %d verdicts, want a run with 2", dec.Reuse, len(dec.Verdicts))
 	}
@@ -291,7 +309,7 @@ func TestInvalidateKeepsTheFirstCause(t *testing.T) {
 func TestInvalidateNamesTheRecordsItCouldNotRead(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	store := Dir(root)
+	store := mustDir(t, root)
 	rec := recordOf("run-1", "h")
 	mustAdd(t, store, rec)
 	writeRecordFile(t, root, "damaged.json", "{not json")
@@ -307,7 +325,7 @@ func TestInvalidateNamesTheRecordsItCouldNotRead(t *testing.T) {
 func TestADamagedInvalidationStillWithdrawsItsRecord(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	store := Dir(root)
+	store := mustDir(t, root)
 	rec := recordOf("run-1", "h")
 	mustAdd(t, store, rec)
 	if _, err := store.Invalidate(t.Context(), testUnit(), AnswerMap{fileQ: {Hash: "h"}}, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"}); err != nil {
@@ -361,7 +379,7 @@ func TestAFileTheDirectoryStoreCannotReadMakesTheUnitRun(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
-			store := Dir(root)
+			store := mustDir(t, root)
 			mustAdd(t, store, recordOf("run-1", "h"))
 			if dec := decideFrom(t, store, "h"); !dec.Reuse {
 				t.Fatalf("before the file is there the unit runs for %q", dec.Reason)
@@ -381,7 +399,7 @@ func TestAFileTheDirectoryStoreCannotReadMakesTheUnitRun(t *testing.T) {
 func TestAddRepairsADamagedFileOfTheSameRecord(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	store := Dir(root)
+	store := mustDir(t, root)
 	rec := recordOf("run-1", "h")
 	mustAdd(t, store, rec)
 	writeRecordFile(t, root, string(rec.ID)+".json", "")
@@ -409,7 +427,7 @@ func TestAStoreRefusesAnInvalidUnit(t *testing.T) {
 func TestAddRepairsAFileHoldingAnotherRecord(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	store := Dir(root)
+	store := mustDir(t, root)
 	rec, other := recordOf("run-1", "h"), recordOf("run-2", "h")
 	mustAdd(t, store, other)
 	held, err := EncodeRecord(other, startClock().now)
@@ -429,7 +447,7 @@ func TestAddRepairsAFileHoldingAnotherRecord(t *testing.T) {
 func TestInvalidateNamesNoRecordItCouldNotWrite(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	store := Dir(root)
+	store := mustDir(t, root)
 	rec := recordOf("run-1", "h")
 	mustAdd(t, store, rec)
 	blocked := filepath.Join(dirUnitPath(root, testUnit()), invalidDirName)
@@ -448,7 +466,7 @@ func TestInvalidateNamesNoRecordItCouldNotWrite(t *testing.T) {
 func TestInvalidateDoesNotMistakeADirectoryForItsInvalidationFile(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	store := Dir(root)
+	store := mustDir(t, root)
 	rec := recordOf("run-1", "h")
 	mustAdd(t, store, rec)
 	if err := os.MkdirAll(filepath.Join(dirUnitPath(root, testUnit()), invalidDirName, string(rec.ID)+recordSuffix), 0o755); err != nil {
@@ -457,7 +475,7 @@ func TestInvalidateDoesNotMistakeADirectoryForItsInvalidationFile(t *testing.T) 
 	if _, err := store.Invalidate(t.Context(), testUnit(), AnswerMap{fileQ: {Hash: "h"}}, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"}); err == nil {
 		t.Fatal("Invalidate over a directory at the invalidation path returned no error")
 	}
-	if dec := decideFrom(t, Dir(root), "h"); dec.Reuse {
+	if dec := decideFrom(t, mustDir(t, root), "h"); dec.Reuse {
 		t.Fatalf("a store opened afresh reuses the record for %q, want it withdrawn", dec.Reason)
 	}
 }
@@ -609,7 +627,7 @@ func TestAStoreRefusesEveryStringItCannotStoreUnchanged(t *testing.T) {
 func TestADirectoryWhereARecordBelongsMakesTheUnitRun(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	store := Dir(root)
+	store := mustDir(t, root)
 	good := recordOf("run-1", "h")
 	mustAdd(t, store, good)
 	if dec := decideFrom(t, store, "h"); !dec.Reuse {
@@ -720,7 +738,7 @@ func TestInvalidateKeepsTheCausePublishedFirstOfTwoRunningAtOnce(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	rec := recordOf("run-1", "h")
-	mustAdd(t, Dir(root), rec)
+	mustAdd(t, mustDir(t, root), rec)
 	first := Cause{Run: "weekly-1", Commit: "c1", Reason: "the test failed"}
 	second := Cause{Run: "weekly-2", Commit: "c2", Reason: "the test failed again"}
 	answers := AnswerMap{fileQ: {Hash: "h"}}
@@ -728,12 +746,12 @@ func TestInvalidateKeepsTheCausePublishedFirstOfTwoRunningAtOnce(t *testing.T) {
 	var once sync.Once
 	var firstMarked []RecordID
 	var firstErr error
-	paused := dir{root: root, now: func() time.Time {
+	paused := dirStore(t, root, func() time.Time {
 		once.Do(func() {
-			firstMarked, firstErr = Dir(root).Invalidate(context.Background(), testUnit(), answers, first)
+			firstMarked, firstErr = mustDir(t, root).Invalidate(context.Background(), testUnit(), answers, first)
 		})
 		return clock.now
-	}}
+	})
 	marked, err := paused.Invalidate(t.Context(), testUnit(), answers, second)
 	if firstErr != nil || !slices.Equal(firstMarked, []RecordID{rec.ID}) {
 		t.Fatalf("the invalidation that published first marked (%v, %v), want %v", firstMarked, firstErr, rec.ID)
@@ -741,11 +759,68 @@ func TestInvalidateKeepsTheCausePublishedFirstOfTwoRunningAtOnce(t *testing.T) {
 	if err != nil || !slices.Equal(marked, []RecordID{rec.ID}) {
 		t.Fatalf("the invalidation that found the cause published marked (%v, %v), want %v", marked, err, rec.ID)
 	}
-	if got, ok := mustInvalidations(t, Dir(root)).Cause(rec.ID); !ok || got != first {
+	if got, ok := mustInvalidations(t, mustDir(t, root)).Cause(rec.ID); !ok || got != first {
 		t.Fatalf("the cause is (%+v, %t), want the one published first %+v", got, ok, first)
 	}
-	if dec := decideFrom(t, Dir(root), "h"); dec.Reuse || dec.Reason != ReasonInvalidated {
+	if dec := decideFrom(t, mustDir(t, root), "h"); dec.Reuse || dec.Reason != ReasonInvalidated {
 		t.Fatalf("a store opened afresh gives reuse=%t for %q, want a run for %q", dec.Reuse, dec.Reason, ReasonInvalidated)
+	}
+}
+
+func TestADirectoryStoreWithdrawsBesideItsRecordsWhenItsAnswersMoveTheWorkingDirectory(t *testing.T) {
+	base, other := t.TempDir(), t.TempDir()
+	t.Chdir(base)
+	store := mustDir(t, "records")
+	rec := recordOf("run-1", "h")
+	mustAdd(t, store, rec)
+	var moved error
+	answers := &answersThen{
+		answers: AnswerMap{fileQ: {Hash: "h"}},
+		then:    func() { moved = os.Chdir(other) },
+	}
+	marked, err := store.Invalidate(t.Context(), testUnit(), answers, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
+	if moved != nil {
+		t.Fatalf("the answers could not move the working directory: %v", moved)
+	}
+	if back := os.Chdir(base); back != nil {
+		t.Fatalf("Chdir back to the directory the store was made in: %v", back)
+	}
+	if err != nil || !slices.Equal(marked, []RecordID{rec.ID}) {
+		t.Fatalf("Invalidate = (%v, %v), want %v", marked, err, rec.ID)
+	}
+	if dec := decideFrom(t, store, "h"); dec.Reuse || dec.Reason != ReasonInvalidated {
+		t.Fatalf("after the invalidation the record gives reuse=%t for %q, want a run for %q", dec.Reuse, dec.Reason, ReasonInvalidated)
+	}
+	if dec := decideFrom(t, mustDir(t, "records"), "h"); dec.Reuse {
+		t.Fatalf("a store opened afresh reuses the record for %q, want it withdrawn", dec.Reason)
+	}
+	held := dirUnitPath(filepath.Join(base, "records"), testUnit())
+	if !published(filepath.Join(held, invalidDirName, string(rec.ID)+recordSuffix)) {
+		t.Fatalf("the withdrawal of %s is not beside the record under %s", rec.ID, held)
+	}
+	if _, err := os.Stat(filepath.Join(other, "records")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the store wrote under the directory its answers moved to: Stat = %v", err)
+	}
+}
+
+func TestADirectoryStoreMadeWithARelativeRootKeepsItWhenTheWorkingDirectoryMoves(t *testing.T) {
+	base, other := t.TempDir(), t.TempDir()
+	t.Chdir(base)
+	store := mustDir(t, "records")
+	if err := os.Chdir(other); err != nil {
+		t.Fatalf("Chdir: %v", err)
+	}
+	rec := recordOf("run-1", "h")
+	mustAdd(t, store, rec)
+	if got := runsOf(mustRecords(t, store).Records()); !slices.Equal(got, []string{rec.Run}) {
+		t.Fatalf("after the working directory moved the store holds %v, want the record of %s", got, rec.Run)
+	}
+	held := dirUnitPath(filepath.Join(base, "records"), testUnit())
+	if !published(filepath.Join(held, string(rec.ID)+recordSuffix)) {
+		t.Fatalf("the record of %s is not under %s", rec.Run, held)
+	}
+	if _, err := os.Stat(filepath.Join(other, "records")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the store wrote under the working directory of the moment: Stat = %v", err)
 	}
 }
 
@@ -851,8 +926,10 @@ var scheduleStores = []scheduleStore{
 		name:       "directory",
 		unreadable: true,
 		open: func(t *testing.T, root string, step stepHook) scheduleFixture {
+			held := dirStore(t, root, startClock().read)
+			held.step = step
 			return scheduleFixture{
-				store:  dir{root: root, now: startClock().read, step: step},
+				store:  held,
 				damage: func() { writeRecordFile(t, root, damagedRecordName, "{not json") },
 			}
 		},

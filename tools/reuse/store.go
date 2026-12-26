@@ -226,16 +226,36 @@ func (m *memory) Invalidations(_ context.Context, unit Unit) (Invalidations, err
 	return held, nil
 }
 
+type dirRoot string
+
 type dir struct {
-	root string
+	root dirRoot
 	now  func() time.Time
 	step stepHook
 }
 
 // Dir returns a store that keeps each unit's records in a directory of its own under root, one
-// file per record, written whole or not at all.
-func Dir(root string) Store {
-	return dir{root: root, now: time.Now}
+// file per record, written whole or not at all. It resolves root against the working directory as
+// it is when Dir is called, so a working directory that moves later moves no record of the store
+// it returns.
+func Dir(root string) (Store, error) {
+	store, err := newDir(root, time.Now)
+	if err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
+func newDir(root string, now func() time.Time) (dir, error) {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return dir{}, fmt.Errorf("could not resolve the root %s against the working directory: %w", root, err)
+	}
+	return dir{root: dirRoot(abs), now: now}, nil
+}
+
+func (r dirRoot) unitPath(unit Unit) string {
+	return dirUnitPath(string(r), unit)
 }
 
 func dirUnitPath(root string, unit Unit) string {
@@ -251,11 +271,11 @@ const (
 )
 
 func (d dir) recordPath(unit Unit, id RecordID) string {
-	return filepath.Join(dirUnitPath(d.root, unit), string(id)+recordSuffix)
+	return filepath.Join(d.root.unitPath(unit), string(id)+recordSuffix)
 }
 
 func (d dir) invalidPath(unit Unit, id RecordID) string {
-	return filepath.Join(dirUnitPath(d.root, unit), invalidDirName, string(id)+recordSuffix)
+	return filepath.Join(d.root.unitPath(unit), invalidDirName, string(id)+recordSuffix)
 }
 
 func readDir(path string) ([]os.DirEntry, error) {
@@ -278,7 +298,7 @@ func (d dir) Records(_ context.Context, unit Unit) (RecordSet, error) {
 		return RecordSet{}, err
 	}
 	unit = unit.clone()
-	path := dirUnitPath(d.root, unit)
+	path := d.root.unitPath(unit)
 	entries, err := readDir(path)
 	if err != nil {
 		return RecordSet{}, err
@@ -435,7 +455,7 @@ func (d dir) Invalidations(_ context.Context, unit Unit) (Invalidations, error) 
 		return nil, err
 	}
 	unit = unit.clone()
-	path := filepath.Join(dirUnitPath(d.root, unit), invalidDirName)
+	path := filepath.Join(d.root.unitPath(unit), invalidDirName)
 	entries, err := readDir(path)
 	if err != nil {
 		return nil, err
