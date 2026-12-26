@@ -1,7 +1,7 @@
 # one-direction: the comment-to-message mirror writes nothing, so release 1's writes never reach the message side and sidesEqualAfterCopy fails.
 --- a/packages/envoy/internal/dispatch/store/postmirror/post_mirror.qnt
 +++ b/packages/envoy/internal/dispatch/store/postmirror/post_mirror.qnt
-@@ -180,7 +180,7 @@ module post_mirror {
+@@ -203,7 +203,7 @@ module post_mirror {
      { ...wrote, owed: wrote.owed or owesUnpaired(p, dst.row, wrote.row) }
    }
  

@@ -150,9 +150,6 @@ var ItemRowWriters = map[string]map[string]string{
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
 	},
-	"internal/dispatch/outbox/intents_adoption.go": {
-		"adoptAttempt": relayClaimException,
-	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
 			"reads the rows (LockCommentOwners): the backfill's comment batch (graphcensus's " +

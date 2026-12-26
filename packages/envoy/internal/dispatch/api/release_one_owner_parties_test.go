@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestReleaseOneRestatesTheRolePostsPartiesWhenItNamesTheOwner: a carried post to a role that no
@@ -74,7 +75,7 @@ func TestReleaseOneRestatesTheRolePostsPartiesWhenItNamesTheOwner(t *testing.T) 
 func (rig *directPostRig) heldRolePost(t *testing.T, body string) string {
 	t.Helper()
 	var id string
-	if err := rig.database.Pool.QueryRow(context.Background(), `
+	if err := storetest.QueryAttempts(context.Background(), rig.database.Pool, `
 		with written as (
 			insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, $2) returning id
 		), attempt as (

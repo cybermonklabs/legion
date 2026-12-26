@@ -1,7 +1,7 @@
 # echo-guard-off: the triggers ignore the mirroring guard, so the twin the mirror writes fires its own trigger and noEcho fails.
 --- a/packages/envoy/internal/dispatch/store/postmirror/post_mirror.qnt
 +++ b/packages/envoy/internal/dispatch/store/postmirror/post_mirror.qnt
-@@ -122,7 +122,7 @@ module post_mirror {
+@@ -130,7 +130,7 @@ module post_mirror {
    pure def withSide(t: Tx, s: str, v: Side): Tx = if (s == MESSAGE) { ...t, message: v } else { ...t, comment: v }
  
    /// A mirror trigger runs only outside the mirroring guard: a write the mirror makes fires none.

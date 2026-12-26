@@ -61,6 +61,7 @@ const (
 	mirrorKeepsWatermark  = "the comment lists' watermarks move on every write of a comment, the mirror's among them"
 	mirrorKeepsCoverage   = "the search coverage counts every window, the mirror's among them"
 	mirrorKeepsBacklinks  = "the kept backlink count of an ask reads these rows (the base's on both sides, release 1's on the comment side), so the mirror's write of a twin changes what a count reads and marks the ask as the writer's write does; a mark asks the worker to count again, so a second mark costs a recount, never a wrong count"
+	mirrorKeepsAddress    = "every attempt's address is checked against its reservation or its twin, the mirror's and the copy's writes among them, since they write addresses too"
 	mirrorKeepsTruncate   = "a truncate of a table the kept backlink count reads marks every ask, whoever truncates; no mirror truncates"
 )
 
@@ -151,7 +152,10 @@ var mirrorSortedTriggers = map[string]mirrorSortedTrigger{
 		fire:   `delete from embedding_window_states where kind = 'message_block' and owner_key = 'message/{cited}'`,
 		effect: `select count(*)::text from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()`},
 
+	"message_deliveries.message_deliveries_attempt_pair":           {sort: sortedKept, reason: mirrorKeepsAddress},
+	"comment_deliveries.comment_deliveries_attempt_pair":           {sort: sortedKept, reason: mirrorKeepsAddress},
 	"comments.comments_moved_mark":                                 {sort: sortedKept, reason: mirrorKeepsAMark},
+	"comments.comments_attempt_import_metadata":                    {sort: sortedKept, reason: "frozen original ranges must remain immutable under the mirror's echo guard"},
 	"embeddings.embeddings_moved_mark":                             {sort: sortedKept, reason: mirrorKeepsAMark},
 	"embeddings.embeddings_moved_copy_insert":                      {sort: sortedKept, reason: mirrorKeepsACopy},
 	"embeddings.embeddings_moved_copy_update":                      {sort: sortedKept, reason: mirrorKeepsACopy},

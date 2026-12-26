@@ -1048,6 +1048,29 @@ func reachesItself(table string, parents map[string][]string, placed map[string]
 	return false
 }
 
+var applyOrderUnarmedTables = []string{"comment_deliveries", "message_deliveries"}
+
+func withMirrorUnarmed(ctx context.Context, tx pgx.Tx, write func(pgx.Tx) error) error {
+	var arms bool
+	if err := tx.QueryRow(ctx, `select pg_catalog.to_regclass('public.mirror_carry_armed') is not null`).Scan(&arms); err != nil {
+		return fmt.Errorf("find the mirror's arm: %w", err)
+	}
+	if !arms {
+		return write(tx)
+	}
+	unarmed, err := tx.Exec(ctx, `update public.mirror_carry_armed set armed = false where armed`)
+	if err != nil {
+		return fmt.Errorf("unarm the mirror: %w", err)
+	}
+	if err := write(tx); err != nil || unarmed.RowsAffected() == 0 {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `update public.mirror_carry_armed set armed = true`); err != nil {
+		return fmt.Errorf("arm the mirror again: %w", err)
+	}
+	return nil
+}
+
 func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(format string, args ...any)) error {
 	var held int
 	if err := conn.QueryRow(ctx, "select count(*) from "+table.name).Scan(&held); err != nil {
@@ -1073,7 +1096,7 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 		parentRows[key.name] = read
 	}
 	ordinal, landed := 0, 0
-	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+	write := func(tx pgx.Tx) error {
 		for i, row := range rows {
 			ordinal = i + 1
 			statement, args, err := seedInsert(table, row, ordinal, parentRows)
@@ -1098,6 +1121,12 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 		}
 		ordinal = 0
 		return nil
+	}
+	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if !slices.Contains(applyOrderUnarmedTables, table.name) {
+			return write(tx)
+		}
+		return withMirrorUnarmed(ctx, tx, write)
 	})
 	if err == nil {
 		if landed == 1 {

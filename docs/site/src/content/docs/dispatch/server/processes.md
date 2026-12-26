@@ -747,6 +747,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Each process of this build registers at admission as one that writes every plain-text post as a comment (`server_process_comment_posts`), so a live process with no such row is one of the earlier build (`processes.EarlierCommentPosts`).
   Nothing that either build stores is lost, since the comments keep every post.
   This build serves only once the copy of the moved posts is done: `envoy-dispatch migrate`, or a step-off boot before it listens, runs it after every migration as its first release pass (`moved-posts-copy`, `store.CopyMovedPosts`), and `/readyz` and `migrate wait` name `pass moved-posts-copy` until then.
+  It rolls out only over an earlier build whose writers reserve each new attempt's address (`store.EnterPostAttemptWrite` and `public.reserve_post_attempt`): once the migrations arm the mirror, the database refuses an attempt written without one (`23514`), so any other earlier build answers an error to each new message, mention and Retry.
   While the two serve, or after a rollback, each sees the other's posts with these costs:
 
   - A page of the earlier build lists each moved issue post twice, once from its message list and once from its comment list, until it reloads, and its agents' answers view can list a moved post twice while a carried attempt is sent or queued.

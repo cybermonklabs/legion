@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -22,7 +23,7 @@ func seedCreatedAttempt(t *testing.T, database *store.Store, commentID, target, 
 	`, commentID, target, mode); err != nil {
 		t.Fatalf("record the mention of %s: %v", target, err)
 	}
-	if _, err := database.Pool.Exec(ctx, `
+	if _, err := storetest.ExecAttempts(ctx, database.Pool, `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, created_at, claimed_at)
 		values ($1, $2, 1, $3, null, null, 'pending', now() + $4::interval, now() + $4::interval)
 	`, commentID, target, mode, stagedAhead); err != nil {

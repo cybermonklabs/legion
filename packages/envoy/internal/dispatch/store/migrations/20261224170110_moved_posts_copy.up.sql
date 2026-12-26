@@ -18,10 +18,8 @@
 -- are foreign keys that cannot be deferred. The copy empties it in the batch that ends the copy of
 -- the messages' threads.
 --
--- A database that holds no message has nothing to copy: every row a copy carries names a message,
--- and the mirror triggers and their arm (20261224170109) come before this migration, so a message
--- written after it is carried by the mirror. So the record starts done there, as on an empty
--- database, and otherwise not.
+-- A database with no messages and no unassigned comment-attempt aliases starts done. The arm
+-- precedes this record, so later writers commit complete pairs in their own transactions.
 --
 -- The release before this one reads neither table; rolling back past this migration is its
 -- .down.sql.
@@ -34,7 +32,9 @@ create table moved_posts_copy (
   done boolean not null
 );
 
-insert into moved_posts_copy (done) select not exists (select from messages);
+insert into moved_posts_copy (done)
+select not exists (select from messages)
+   and not exists (select from comment_deliveries where post_attempt is null);
 
 create table moved_posts_copy_threads (
   id uuid primary key,

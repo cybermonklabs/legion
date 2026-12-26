@@ -871,7 +871,7 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 	handler, database, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
 	first := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 	second := sendWithdrawalMessage(t, handler, "", interruptTestSession)
-	seedExec(t, database, "a newer attempt to the same session and a later one elsewhere", `
+	seedAttempts(t, database, "a newer attempt to the same session and a later one elsewhere", `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 		values ($1, 'session:' || $2, 2, 'steer', $2, 'queued'), ($1, 'session:' || $2, 3, 'steer', 'another-session', 'queued')
 	`, first.ID, interruptTestSession)

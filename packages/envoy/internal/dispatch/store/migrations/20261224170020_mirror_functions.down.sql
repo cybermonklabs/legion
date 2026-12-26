@@ -1,6 +1,13 @@
--- The rollback an operator runs by hand, after the rollbacks of every mirror trigger migration that
--- follows it: the mirror's functions go, and with them the queue of block texts the carried indexes
--- owe, whose rows release 1's texts arm would have drained.
+-- Run after the mirror-trigger and concurrent identity-index rollbacks. The pair functions and
+-- frozen metadata guard are removed before their additive columns; delivery primary keys stay.
+drop trigger comments_attempt_import_metadata on public.comments;
+drop function public.validate_attempt_import_metadata();
+drop function public.import_post_attempt(uuid, integer);
+drop function public.validate_message_attempt_pair();
+drop function public.validate_comment_attempt_pair();
+drop function public.assign_comment_attempt_alias(uuid, text, integer);
+drop function public.reserve_post_attempt(uuid, text);
+drop function public.require_post_attempt_lock(uuid);
 drop function mirror_owed_queue();
 drop function mirror_owed(text, text, uuid);
 drop function mirror_word_question(text, text);
@@ -46,3 +53,6 @@ drop function mirror_enter();
 drop function mirror_armed();
 drop table mirror_carry_armed;
 drop table comment_block_texts_owed;
+alter table public.message_deliveries drop column comment_attempt, drop column comment_target;
+alter table public.comment_deliveries drop column post_attempt;
+alter table public.comments drop column attempt_import_through, drop column attempt_import_target;

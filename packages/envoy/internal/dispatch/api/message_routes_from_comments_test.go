@@ -80,7 +80,7 @@ func (rig *messageRouteRig) issuePost(t *testing.T, kind postKind) written {
 		rig.issue, body, "session:"+directSession).Scan(&id); err != nil {
 		t.Fatalf("write a base issue message: %v", err)
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `
+	if _, err := storetest.ExecAttempts(ctx, rig.database.Pool, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
 		values ($1, 1, 'steer', $2, 'sent', 'envelope-moved', '{"kind":"user","id":"alice"}')`, id, directSession); err != nil {
 		t.Fatalf("write the attempt of the base issue message %s: %v", id, err)
@@ -992,7 +992,7 @@ func TestTheMessageReplyRoutesTakeADelegatedTokenOnlyOnItsSessionsPost(t *testin
 				directText("A moved post to "+session), "session:"+session).Scan(&id); err != nil {
 				t.Fatalf("write a base message to %s: %v", session, err)
 			}
-			seedExec(t, delegated.database, "write the attempt of the base message", `
+			seedAttempts(t, delegated.database, "write the attempt of the base message", `
 				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
 				values ($1, 1, 'steer', $2, 'sent', '{"kind":"user","id":"alice"}')`, id, session)
 			return id
@@ -1261,7 +1261,7 @@ func TestACarriedBaseMessageToAnUnknownSessionIsQueued(t *testing.T) {
 				returning id::text`).Scan(&id); err != nil {
 				t.Fatalf("write the base's message: %v", err)
 			}
-			if _, err := database.Pool.Exec(ctx, `
+			if _, err := storetest.ExecAttempts(ctx, database.Pool, `
 				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
 				values ($1, 1, 'steer', 's1', 'pending', '{"kind":"user","id":"alice"}')`, id); err != nil {
 				t.Fatalf("write the base's pending attempt: %v", err)

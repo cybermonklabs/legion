@@ -417,6 +417,20 @@ func releaseOneScan(t *testing.T, database *store.Store, what, sql string, args 
 	}
 }
 
+func releaseOneExecAttempts(t *testing.T, database *store.Store, what, sql string, args ...any) {
+	t.Helper()
+	if _, err := storetest.ExecAttempts(context.Background(), database.Pool, sql, args...); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
+func releaseOneScanAttempts(t *testing.T, database *store.Store, what, sql string, args []any, into ...any) {
+	t.Helper()
+	if err := storetest.QueryAttempts(context.Background(), database.Pool, sql, args...).Scan(into...); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
 // releaseOneStrings is every row of sql, one text column each.
 func releaseOneStrings(t *testing.T, database *store.Store, what, sql string, args ...any) []string {
 	t.Helper()
@@ -796,16 +810,23 @@ func releaseOneMovedDiffsAllowing(t *testing.T, database *store.Store, allow fun
 			continue
 		}
 		for rows.Next() {
-			var key []string
+			var rawKey []*string
 			var message, comment bool
 			equal := make([]bool, len(checks))
-			destinations := []any{&key, &message, &comment}
+			destinations := []any{&rawKey, &message, &comment}
 			for index := range checks {
 				destinations = append(destinations, &equal[index])
 			}
 			if err := rows.Scan(destinations...); err != nil {
 				diffs = append(diffs, fmt.Sprintf("%s: read a compared row: %v", pair.Name(), err))
 				break
+			}
+			key := make([]string, len(rawKey))
+			for index, value := range rawKey {
+				key[index] = "<null>"
+				if value != nil {
+					key[index] = *value
+				}
 			}
 			switch {
 			case !comment:

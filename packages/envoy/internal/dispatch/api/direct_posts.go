@@ -171,9 +171,11 @@ func (s *server) awaitOneAttemptSettled(ctx context.Context, comment *model.Comm
 // broadcast's copy to one of its sessions (writeBroadcast), or an Ask Rewrite side question to the
 // session that asked (sendRewriteSideQuestion). It starts a conversation with session, by author,
 // in mode delivery; a copy names its broadcast, its place in the order the sender listed the
-// sessions, and the broadcast's time, which every copy of one broadcast shares. attempt is what
-// attempt 1 carries beside its mode.
+// sessions, and the broadcast's time, which every copy of one broadcast shares. id is the post's,
+// which the transaction named to store.EnterPostAttemptWrite before its first write. attempt is
+// what attempt 1 carries beside its mode.
 type ownDirectPost struct {
+	id                      string
 	session, body, delivery string
 	author                  model.Actor
 	broadcastID             *string
@@ -195,7 +197,7 @@ func (s *server) queueDirectPost(
 ) (model.Comment, *model.Event, error) {
 	mentions := []model.Mention{mentionForTarget("session:"+post.session, post.delivery)}
 	comment := model.Comment{
-		ID: commentRowID(), DirectSessionID: &post.session, BroadcastID: post.broadcastID, BroadcastPosition: post.broadcastPosition,
+		ID: post.id, DirectSessionID: &post.session, BroadcastID: post.broadcastID, BroadcastPosition: post.broadcastPosition,
 		Author: post.author, Body: post.body, Mentions: mentions, Deliveries: []model.CommentDelivery{},
 	}
 	reads, err := readNewComment(ctx, tx, comment)
@@ -425,7 +427,7 @@ func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	direct, owner, _, found, err := s.directPostOwner(r.Context(), id)
+	direct, _, _, found, err := s.directPostOwner(r.Context(), id)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -442,9 +444,6 @@ func (s *server) answerDirectReply(w http.ResponseWriter, r *http.Request) {
 	reply := commentReplyInput{
 		Actor: input.Actor, Target: input.Target, Attempt: input.Attempt, Body: input.Body, Error: input.Error,
 		CommandOutcome: input.CommandOutcome, ReplyToBlock: input.ReplyToBlock, Quote: input.Quote, Occurrence: input.Occurrence,
-	}
-	if reply.Target == nil && owner != nil {
-		reply.Target = new("session:" + *owner)
 	}
 	s.answerCommentDelivery(w, r, reply, v2Query[commentRepliesV2Query](r).FollowUp, nil)
 }

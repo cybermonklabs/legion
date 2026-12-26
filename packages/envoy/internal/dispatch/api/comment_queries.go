@@ -739,9 +739,6 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 	kindColumn := slices.IndexFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == "mention" })
 	sides := make(map[string]commentSideRows)
 	for rows.Next() {
-		if kindColumn < 0 {
-			return nil, errors.New("read comment side tables: no column is named mention")
-		}
 		if err := addCommentSideRow(rows, kindColumn, len(fields), sides); err != nil {
 			return nil, err
 		}
@@ -750,6 +747,9 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 }
 
 func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]commentSideRows) error {
+	if kindColumn < 0 {
+		return errors.New("read comment side tables: no column is named mention")
+	}
 	var isMention bool
 	kind := make([]any, fields)
 	kind[kindColumn] = &isMention
@@ -760,7 +760,7 @@ func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]com
 		var commentID string
 		var mention model.Mention
 		if err := row.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
-			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
+			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
 			return err
 		}
 		side := sides[commentID]

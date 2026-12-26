@@ -54,7 +54,7 @@ type recipientFixture struct {
 	relay                                                             model.RelayFunc
 }
 
-func newRecipientFixture(t *testing.T) *recipientFixture {
+func newRecipientIssueFixture(t *testing.T) *recipientFixture {
 	t.Helper()
 	f := &recipientFixture{db: storetest.Open(t), broker: events.NewBroker(), interests: map[string][]string{}}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -150,6 +150,12 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	if _, err := f.db.Pool.Exec(t.Context(), `update issues set route = 'session:recipient' where key = $1`, f.issue); err != nil {
 		t.Fatal(err)
 	}
+	return f
+}
+
+func newRecipientFixture(t *testing.T) *recipientFixture {
+	t.Helper()
+	f := newRecipientIssueFixture(t)
 	projectDoc := f.write(t, "/api/v1/projects/RECIP/artifacts", map[string]any{"name": "guide.md", "content": "# Guide\n\nbefore\n"}, false)
 	f.projectDocument = projectDoc["artifact"].(map[string]any)["id"].(string)
 	f.ask = f.write(t, "/api/v1/issues/"+f.issue+"/asks", map[string]any{"question": "Which delivery should change?"}, false)["id"].(string)

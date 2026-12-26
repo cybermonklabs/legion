@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -36,7 +37,7 @@ func outboxFailedRoleComment(
 		`, commentID, target); err != nil {
 			t.Fatalf("create the mention of %s: %v", target, err)
 		}
-		if _, err := database.Pool.Exec(ctx, `
+		if _, err := storetest.ExecAttempts(ctx, database.Pool, `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, created_at)
 			values ($1, $2, 1, 'steer', $3, 'failed',
 			        'the listener did not answer within the send window', now() - interval '2 minutes')

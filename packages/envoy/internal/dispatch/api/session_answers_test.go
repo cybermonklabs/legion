@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -855,7 +856,7 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 		if err := f.database.Pool.QueryRow(context.Background(), statement, from).Scan(&id); err != nil {
 			t.Fatalf("write a message on no issue to %s: %v", toRole, err)
 		}
-		if _, err := f.database.Pool.Exec(context.Background(), `
+		if _, err := storetest.ExecAttempts(context.Background(), f.database.Pool, `
 			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
 			select id, 1, 'btw', $2, 'sent', author from messages where id = $1
 		`, id, answersSession); err != nil {

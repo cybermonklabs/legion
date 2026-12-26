@@ -43,9 +43,11 @@ func committedIntentNamesSession(ctx context.Context, tx pgx.Tx, attempt model.C
 	err := tx.QueryRow(ctx, `
 		select exists (
 			select 1 from delivery_intents
-			where post_kind = $1 and post_id = $2 and target = $3 and attempt = $4 and addressee = $5
+			where post_id = $2 and target = $3 and addressee = $5
+			  and ((post_kind = $1 and attempt = $4)
+			       or (post_kind in ('message', 'broadcast') and attempt = $6))
 		)
-	`, model.IntentPostComment, attempt.CommentID, attempt.Target, attempt.Attempt, session).Scan(&named)
+	`, model.IntentPostComment, attempt.CommentID, attempt.Target, attempt.Attempt, session, attempt.PostAttempt).Scan(&named)
 	return named, err
 }
 
@@ -96,9 +98,11 @@ func queueMentionAttempt(
 	}
 	return ledger.Queue(func(b *store.WriteBatch) error {
 		b.Queue("", `
-			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at,
-			                                urgency, connected_only, requested_by, queues_unknown_session, created_at)
-			values ($1, $2, 1, $3, null, null, 'pending', now(), $4, $5, $6, $7, coalesce($8::timestamptz, now()))
+			insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, session_id, resolve_error, state,
+			                                claimed_at, urgency, connected_only, requested_by, queues_unknown_session, created_at)
+			select $1, $2, reserved.comment_attempt, reserved.post_attempt, $3, null, null, 'pending', now(), $4, $5, $6::jsonb, $7,
+			       coalesce($8::timestamptz, now())
+			from public.reserve_post_attempt($1, $2) as reserved
 			returning `+inboxsql.CommentDeliveryColumns,
 			commentID, mention.Target, mention.Delivery, delivery.urgency, model.ConnectedOnlyColumn(delivery.connectedOnly), requester,
 			delivery.queuesUnknownSession, delivery.createdAt,

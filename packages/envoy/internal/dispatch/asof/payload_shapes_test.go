@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -242,6 +243,16 @@ func (s *shapeSeed) exec(sql string, args ...any) {
 	s.t.Helper()
 	if _, err := s.tx.Exec(context.Background(), sql, args...); err != nil {
 		s.t.Fatalf("seed (%s): %v", strings.Join(strings.Fields(sql), " "), err)
+	}
+}
+
+func (s *shapeSeed) history(seed func()) {
+	s.t.Helper()
+	if err := storetest.AttemptHistoryIn(context.Background(), s.tx, func(pgx.Tx) error {
+		seed()
+		return nil
+	}); err != nil {
+		s.t.Fatalf("seed the attempts: %v", err)
 	}
 }
 
@@ -795,10 +806,12 @@ func readCommentDelivery(s *shapeSeed) {
 	s.exec(`insert into comments (id, issue_key, artifact_id, author, body, created_at)
 		values ($1, $2, $3::uuid, $4, 'The present body', $5)`,
 		commentID, s.issue, s.artifact, presentActor, s.event.CreatedAt.Add(-time.Minute))
-	s.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, duplicate, created_at)
-		values ($1, $2, $3, $4, 'present-session', 'present-envelope', $5, 'The present error', $6, $7)`,
-		commentID, target, int(attempt), otherThan(deliveryModes, s.optionalString("delivery")),
-		otherThan(deliveryStates, s.optionalString("state")), !duplicate, s.event.CreatedAt.Add(-time.Second))
+	s.history(func() {
+		s.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, duplicate, created_at)
+			values ($1, $2, $3, $4, 'present-session', 'present-envelope', $5, 'The present error', $6, $7)`,
+			commentID, target, int(attempt), otherThan(deliveryModes, s.optionalString("delivery")),
+			otherThan(deliveryStates, s.optionalString("state")), !duplicate, s.event.CreatedAt.Add(-time.Second))
+	})
 	s.appendCaptured()
 	s.checkFields("comment_deliveries", []payloadField{
 		field("delivery", textValue, "delivery"),
@@ -814,11 +827,13 @@ func readMessageDelivery(s *shapeSeed) {
 	messageID := s.payloadString("message_id")
 	attempt, _ := s.payload["attempt"].(float64)
 	duplicate, _ := s.payload["duplicate"].(bool)
-	s.insertMessage(messageID, s.event.CreatedAt.Add(-time.Minute))
-	s.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, error, duplicate, created_at)
-		values ($1, $2, $3, 'present-session', 'present-envelope', $4, 'The present error', $5, $6)`,
-		messageID, int(attempt), otherThan(deliveryModes, s.optionalString("delivery")),
-		otherThan(deliveryStates, s.optionalString("state")), !duplicate, s.event.CreatedAt.Add(-time.Second))
+	s.history(func() {
+		s.insertMessage(messageID, s.event.CreatedAt.Add(-time.Minute))
+		s.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, error, duplicate, created_at)
+			values ($1, $2, $3, 'present-session', 'present-envelope', $4, 'The present error', $5, $6)`,
+			messageID, int(attempt), otherThan(deliveryModes, s.optionalString("delivery")),
+			otherThan(deliveryStates, s.optionalString("state")), !duplicate, s.event.CreatedAt.Add(-time.Second))
+	})
 	s.appendCaptured()
 	s.checkFields("comment_deliveries", []payloadField{
 		field("delivery", textValue, "delivery"),

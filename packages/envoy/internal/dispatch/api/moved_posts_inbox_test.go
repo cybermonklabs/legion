@@ -111,11 +111,11 @@ const (
 func TestTheAgentInboxCountsWhatTheConversationShows(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
-	execAll(t, database, "write the base's message to a role, its attempt and its owner's answer",
-		[]any{`insert into messages (id, author, body, target, created_at)
-		       values ($1, '{"kind":"user","id":"alice"}', 'A question for the planner.', 'role:planner', now() - interval '2 minutes')`, movedDirectRoot},
-		[]any{`insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		       values ($1, 1, 'btw', 's-role', 'sent')`, movedDirectRoot},
+	seedExec(t, database, "the base's message to a role", `insert into messages (id, author, body, target, created_at)
+		values ($1, '{"kind":"user","id":"alice"}', 'A question for the planner.', 'role:planner', now() - interval '2 minutes')`, movedDirectRoot)
+	seedAttempts(t, database, "its attempt", `insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+		values ($1, 1, 'btw', 's-role', 'sent')`, movedDirectRoot)
+	execAll(t, database, "write its owner's answer",
 		[]any{`insert into messages (id, author, body, in_reply_to, target, created_at)
 		       values ($1, '{"kind":"session","id":"s-role"}', 'The planner answers.', $2, 'role:planner', now() - interval '1 minute')`,
 			movedDirectReply, movedDirectRoot},

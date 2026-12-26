@@ -248,7 +248,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 			name: "comment",
 			open: func(t *testing.T) string {
 				comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "a comment a send waits on"}, "alice")
-				exec(t, seedPendingCommentAttempt, comment.ID)
+				seedAttempts(t, database, "a pending attempt", seedPendingCommentAttempt, comment.ID)
 				return comment.ID
 			},
 			read: func(t *testing.T, id string) pendingAttemptsRead {
@@ -353,9 +353,7 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 			open: func(t *testing.T) string {
 				t.Helper()
 				comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "a comment whose send moves"}, "alice")
-				if _, err := database.Pool.Exec(ctx, seedPendingCommentAttempt, comment.ID); err != nil {
-					t.Fatalf("seed the pending attempt of comment %s: %v", comment.ID, err)
-				}
+				seedAttempts(t, database, "a pending attempt", seedPendingCommentAttempt, comment.ID)
 				return comment.ID
 			},
 			route: "/api/v1/comments/",
@@ -365,9 +363,7 @@ func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.
 			open: func(t *testing.T) string {
 				t.Helper()
 				message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "a message whose send moves"}, "alice")
-				if _, err := database.Pool.Exec(ctx, seedPendingCommentAttempt, message.ID); err != nil {
-					t.Fatalf("seed the pending attempt of message %s: %v", message.ID, err)
-				}
+				seedAttempts(t, database, "a pending attempt", seedPendingCommentAttempt, message.ID)
 				return message.ID
 			},
 			route: "/api/v1/messages/",

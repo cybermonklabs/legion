@@ -45,6 +45,26 @@ func commentOwner(comment model.Comment) owner {
 	return owner{IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID, SessionID: comment.DirectSessionID}
 }
 
+type attemptWrites int
+
+const (
+	writesNoAttempts attemptWrites = iota
+	updatesAttempts
+	opensAttempts
+)
+
+func (writes attemptWrites) enter(ctx context.Context, tx pgx.Tx, post string) error {
+	var opened []string
+	switch writes {
+	case writesNoAttempts:
+		return nil
+	case opensAttempts:
+		opened = []string{post}
+	}
+	_, err := store.EnterPostAttemptWrite(ctx, tx, opened)
+	return err
+}
+
 func lockDirectPost(ctx context.Context, tx pgx.Tx, id string) error {
 	if err := store.ExecLockWait(ctx, tx, `select 1 from comments where id = $1 for no key update`, id); err != nil {
 		return fmt.Errorf("lock the direct post %s: %w", id, err)

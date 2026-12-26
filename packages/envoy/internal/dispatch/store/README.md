@@ -630,6 +630,37 @@ A trigger carries a write of one side to the other in the writer's transaction, 
 It returns at once while the transaction-local setting `dispatch.mirroring` is `on`, which the mirror and the copy set around their own writes, so a write the mirror makes fires no further mirror.
 A base write to a message the copy has not reached carries that message whole first (`mirror_carry_message`), so no comment-side foreign key fails.
 
+An attempt has two stable addresses: the comment's `(post,target,n)` and the legacy `(post,k)`.
+The literal target and its local number never follow a role's resolved session or the message's current target.
+`comment_deliveries.post_attempt` stores `k`; a unique index on `(comment_id,post_attempt)` prevents one legacy address from naming two comment attempts.
+`message_deliveries.comment_target` and `comment_attempt` record the independent full-address witness without changing its `(message_id,attempt)` primary key.
+`store.LegacyAttempt` and `store.CommentAttempt` resolve exact addresses from comment storage and return `pgx.ErrNoRows` for a missing or unassigned association.
+These aliases remain available to historical receipt readers after message storage is removed.
+
+`comments.attempt_import_target` and `attempt_import_through` freeze the original message's literal target and greatest exposed legacy number at the comment's insertion.
+A comment-first post starts at `(null,0)`, even when a moved-thread mirror later creates its message twin.
+Original attempts import with `n=k` within that range; new legacy aliases stay above it, and new attempts of the original target also stay above its reserved local range.
+An insert that loses a same-id race uses the winner's frozen metadata rather than its proposed range.
+Neither a mention change nor a later copy batch changes an assigned address.
+
+Comment-only alias backfill selects at most 32 distinct posts in UUID order per committed batch.
+Both sides of its join seek past the saved UUID before the result is converted to text, so selecting a small batch does not sort every remaining candidate or rescan earlier posts.
+Within each post, aliases follow `(created_at,target,attempt)` order while target-local numbers stay unchanged.
+
+A transaction that writes attempts enters through `store.EnterPostAttemptWrite`, after its owner locks and before it locks or changes a post, mention or attempt row.
+It names there, in one call, every post it opens an attempt of, so a broadcast and an alias batch name all of theirs; a transaction that changes delivery data alone names none.
+Once the mirror is armed, the call takes each named post's transaction advisory key `(x'50415454'::int, hashtext(post::text))` (`PATT`) in key order, and records the posts for the transaction.
+`public.reserve_post_attempt` reserves one pair, which its writer inserts before requesting another pair for the same post.
+`public.assign_comment_attempt_alias` preserves an existing local number while assigning its legacy alias; `public.import_post_attempt` materializes a fixed original pair without allocating.
+Reservation evidence is transaction-local, so a rollback preserves no returned identity.
+
+The triggers `comment_deliveries_attempt_pair` and `message_deliveries_attempt_pair` check every inserted attempt and every changed address, the mirror's and the copy's own writes among them.
+Once the mirror is armed, each refuses with `23514` an attempt whose address no reservation, fixed original pair or stored twin gives, and a change of an assigned address.
+A check reads the PATT hold and the exact reservation, not the mirror's echo guard alone, and never acquires PATT late.
+So a build whose writers do not reserve is refused each new attempt on an armed database, and release 1 rolls out only over a build whose writers do.
+The comment-side reservation, alias assignment and check read no message table, so the same address rules survive contraction.
+A test's fixture rows take their addresses through `storetest.AttemptHistory`, which writes them unarmed and then assigns them as the copy does.
+
 The functions that write the comment side from the message side make no twin until the arm, `mirror_carry_arm`, sets the one row of `mirror_carry_armed`, after every trigger migration.
 A writer whose trigger reads the row unarmed takes the arm's key, the advisory lock `(x'41524d44'::int, 0)` (`ARMD`), shared until its transaction ends, and reads the row again.
 The arm takes the key alone under a 500 ms `lock_timeout` before it sets the row, so it commits only after every transaction that wrote while unarmed, and every batch of the copy reads every write the mirror skipped.

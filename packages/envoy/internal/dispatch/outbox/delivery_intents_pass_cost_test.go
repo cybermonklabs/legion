@@ -100,27 +100,30 @@ func TestAPassThatCanSettleNothingWaitsRatherThanRunningAgainAtOnce(t *testing.T
 	// is not the one its intent carries, so the relay leaves the attempt where it is, sends
 	// nothing and records no next try.
 	message := uuid.NewString()
-	if _, err := rig.database.Pool.Exec(ctx, `
+	tx := beginPostAttemptFixture(t, rig.database, message)
+	if _, err := tx.Exec(ctx, `
 		insert into messages (id, issue_key, author, body, target) values ($1, $2, $3, $4, $5)
 	`, message, relayIssue, author, "A message another sender holds.", target); err != nil {
 		t.Fatalf("seed the message: %v", err)
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, claimed_at)
-		values ($1, 1, 'steer', $2, 'pending', $3, now())
-	`, message, session, author); err != nil {
+	k, n := reservePostAttemptFixture(t, tx, message, target, 1, 1)
+	if _, err := tx.Exec(ctx, `
+		insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, requested_by, claimed_at)
+		values ($1, $4, $5, $6, 'steer', $2, 'pending', $3, now())
+	`, message, session, author, k, target, n); err != nil {
 		t.Fatalf("seed the attempt the other sender holds: %v", err)
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `
+	if _, err := tx.Exec(ctx, `
 		insert into delivery_intents (
 			post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id,
 			claimed_at, next_attempt_at
 		)
-		values ('message', $1, $2, 1, $3, 'direct', 'steer', $4, now() - interval '5 minutes', now() - interval '1 minute')
-	`, message, target, session, message+":steer"); err != nil {
+		values ('message', $1, $2, $5, $3, 'direct', 'steer', $4, now() - interval '5 minutes', now() - interval '1 minute')
+	`, message, target, session, message+":steer", k); err != nil {
 		t.Fatalf("seed the due intent of that attempt: %v", err)
 	}
 
+	commitPostAttemptFixture(t, tx)
 	var armsMu sync.Mutex
 	var arms []time.Duration
 	armed := func() []time.Duration {

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -1083,6 +1084,9 @@ func (c mentionComment) settleAbandoned(kind mentionKind, key string) (state men
 		defer tx.Rollback(ctx)
 		owner := model.Event{IssueKey: event.IssueKey, ArtifactID: event.ArtifactID}
 		if err := deps.Broker.LockOwners(ctx, tx, owner); err != nil {
+			return err
+		}
+		if _, err := store.EnterPostAttemptWrite(ctx, tx, nil); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, `

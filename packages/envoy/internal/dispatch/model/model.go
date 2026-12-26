@@ -3480,6 +3480,8 @@ type CommentDelivery struct {
 	// CommandOutcome is what the attempt's session reported of the command line the post held:
 	// ran, refused or not_sent (SessionAnswerCommandOutcome).
 	CommandOutcome *SessionAnswerCommandOutcome `json:"command_outcome,omitempty"`
+	// PostAttempt retains the legacy address without exposing it on comment-shaped surfaces.
+	PostAttempt *int `json:"-"`
 }
 
 // CommentAcceptedEventPayload is `comment.accepted`: the session an attempt of a direct post went

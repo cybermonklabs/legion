@@ -25,34 +25,26 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// modelFile is the model this test replays, relative to the repository root.
 const modelFile = "packages/envoy/internal/dispatch/store/postmirror/post_mirror.qnt"
 
-// The model's message side and base build, as post_mirror.qnt names them.
 const (
 	sideMessage = "message"
 	sideComment = "comment"
 	buildBase   = "base"
 )
 
-// postIDs is the uuid each post of the model stands for: p1 a message on an issue, p2 a direct
-// message with attempts, d a release-1 direct post with no message side.
 var postIDs = map[string]string{
 	"p1": "00000000-0000-4000-8000-0000000000a1",
 	"p2": "00000000-0000-4000-8000-0000000000a2",
 	"d":  "00000000-0000-4000-8000-0000000000a3",
 }
 
-// pausePost is a message no action of the model writes, the oldest root the copy of messages
-// reads, so its batch reads it first: the copy pauses there (the wrapped mirror_thread_head), after
-// the batch's statement took its snapshot and before it read and locked any post of the model.
 const pausePost = "00000000-0000-4000-8000-0000000000a0"
 
-// pauseKey is the advisory key the paused copy waits on while the test holds it.
 const pauseKey = 73730001
 
-// attemptTarget is the target of every attempt of the model, p2's and d's.
 const attemptTarget = "session:s1"
+const secondAttemptTarget = "role:reviewer"
 
 const alice = `{"kind":"user","id":"alice"}`
 
@@ -65,14 +57,8 @@ const alice = `{"kind":"user","id":"alice"}`
 // writes an eligible window's vector, each copy action runs the copy in committed batches through
 // its steps (the copy of messages pausing in its batch's read, after its snapshot, so the model's
 // writes can commit while it runs), and the vector copy runs docs.CopyMovedEmbeddings.
-// After every step it compares each side of each post as committed (its row, attempts,
-// refs_grammar_owed mark and window) and the mirror's echoes with the model's state. The traces
-// must cover a write committed while the copy of messages runs and an embed of p1's message window
-// between the copy of messages and the park-and-twin step (embedBeforePark). Production change
-// that fails it: a mirror trigger that misses a write in either direction, a windows mirror that
-// carries no vector before the park-and-twin step, a copy that writes an older value over a write
-// that committed before it, a settle that leaves the twin's mark, a parked window left eligible,
-// or a trigger that mirrors a write the mirror made.
+// It compares each side's physical attempt identity and payload after every step and retains the
+// allocator's returned addresses independently, so matching wrong twins cannot agree with it.
 func TestTheMirrorAgreesWithItsModel(t *testing.T) {
 	opts := modelreplay.RunOptions{Main: modelFile, Seed: "0x51a7", Traces: 12, Samples: 12, Steps: 60}
 	t.Logf("Quint replay seed=%s, traces=%d, samples=%d, steps=%d", opts.Seed, opts.Traces, opts.Samples, opts.Steps)
@@ -83,8 +69,6 @@ func TestTheMirrorAgreesWithItsModel(t *testing.T) {
 	taken := map[string]int{}
 	writtenDuringCopy, embeddedBeforePark := 0, 0
 	var tally sync.Mutex
-	// Each trace replays on a database of its own, so the traces run side by side and the replay
-	// fits the target's 60 s deadline.
 	if !t.Run("traces", func(t *testing.T) {
 		for _, trace := range traces {
 			t.Run(trace.Name, func(t *testing.T) {
@@ -107,9 +91,8 @@ func TestTheMirrorAgreesWithItsModel(t *testing.T) {
 	}) {
 		return
 	}
-	// A replay that never took an action compares none of its SQL.
 	for _, action := range []string{"write", "fire", "commit", "drain", "embed", "copyStart", "copyEnd",
-		"copyWindows", "copyAttempts", "copyOwed", "copyVectors"} {
+		"copyWindows", "copyAttempts", "copyOwed", "copyVectors", "route"} {
 		if taken[action] == 0 {
 			t.Errorf("no trace of %d took %s: the replay compared none of it", len(traces), action)
 		}
@@ -126,18 +109,18 @@ func TestTheMirrorAgreesWithItsModel(t *testing.T) {
 	if embeddedBeforePark == 0 {
 		t.Errorf("no trace of %d embedded p1's message window after the copy of messages and before the park-and-twin step: the replay compared no twin the windows' mirror wrote before the park", len(traces))
 	}
+	if taken["unequal target-local address"] == 0 {
+		t.Errorf("no trace of %d retained a moved post's second target at local attempt 1 with a different legacy alias", len(traces))
+	}
+	for _, transition := range []string{"mention removed", "role session changed", "mentions restored"} {
+		if taken[transition] == 0 {
+			t.Errorf("no trace of %d took %s", len(traces), transition)
+		}
+	}
 	t.Logf("%d traces replayed, %d with a write committed during the copy, %d with p1's window embedded before the park; actions taken: %v",
 		len(traces), writtenDuringCopy, embeddedBeforePark, taken)
 }
 
-// openBeforeTheCopy is a database as a deployment leaves it when its release pass reaches the
-// copy: the base's rows written on the base's schema (the pause post; p1 on issue MOVED-1, owed by
-// refs_grammar_owed, with a pending window; p2 to session s1 with a pending attempt and an
-// embedded window), then every migration of this release, then release 1's direct post d with its
-// attempt. It holds the replay's two instruments: model_echo_probe, a row for each entry to the
-// mirror (mirror_enter, wrapped) made while the guard is already on, and the wrapped
-// mirror_thread_head, which holds the copy of messages at the pause post while the test holds
-// pauseKey.
 func openBeforeTheCopy(t *testing.T) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, "the post mirror model's database, before the copy", func(databaseURL string) error {
@@ -159,7 +142,7 @@ func openBeforeTheCopy(t *testing.T) *store.Store {
 		if err := execAll(ctx, database.Pool, instruments()); err != nil {
 			return fmt.Errorf("install the replay's instruments: %w", err)
 		}
-		return execAll(ctx, database.Pool, releaseOneRows())
+		return writeReleaseOneRows(ctx, database.Pool)
 	})
 }
 
@@ -186,6 +169,8 @@ func baseRows() []string {
 func instruments() []string {
 	return []string{
 		`create table model_echo_probe (xact xid8 not null default pg_current_xact_id())`,
+		`create table model_returned_addresses (post uuid not null, alias integer not null, target text not null, number integer not null,
+			primary key (post, alias))`,
 		`alter function mirror_enter() rename to model_mirror_enter`,
 		`create function mirror_enter() returns text language plpgsql as $$
 		declare
@@ -196,12 +181,6 @@ func instruments() []string {
 		  end if;
 		  return v_saved;
 		end $$`,
-		// The copy of messages names each message's thread head (mirror_thread_head) as it reads the
-		// message, before it locks it `for share`, so a batch that pauses in the pause post's call has
-		// its snapshot and holds no post of the model. The pause waits with no lock_timeout of its
-		// own: the batch's 500 ms would end it while the test writes, and the batch's next try would
-		// read the writes from a later snapshot; the function's setting ends with its call, so the
-		// batch's own bound stands.
 		`alter function mirror_thread_head(uuid) rename to model_mirror_thread_head`,
 		`create function mirror_thread_head(p_message uuid) returns uuid language plpgsql set lock_timeout = 0 as $$
 		begin
@@ -213,13 +192,34 @@ func instruments() []string {
 	}
 }
 
-func releaseOneRows() []string {
+func writeReleaseOneRows(ctx context.Context, pool *store.Pool) error {
 	d := postIDs["d"]
-	return []string{
-		`insert into comments (id, author, body, direct_session_id) values ('` + d + `', '` + alice + `', 'body-0', 's1')`,
-		`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, requested_by)
-			values ('` + d + `', '` + attemptTarget + `', 1, 'steer', 's1', 'env-d-1', 'sent', '` + alice + `')`,
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin release 1's rows: %w", err)
 	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if active, err := store.EnterPostAttemptWrite(ctx, tx, []string{d}); err != nil || !active {
+		return fmt.Errorf("enter release 1's attempt: active %t, %v", active, err)
+	}
+	for _, statement := range []string{
+		`insert into comments (id, author, body, direct_session_id) values ('` + d + `', '` + alice + `', 'body-0', 's1')`,
+		`with reserved as materialized (
+		   select post_attempt, comment_attempt from public.reserve_post_attempt('` + d + `', '` + attemptTarget + `')
+		 ), returned as (
+		   insert into model_returned_addresses (post, alias, target, number)
+		   select '` + d + `', post_attempt, '` + attemptTarget + `', comment_attempt from reserved
+		   returning alias, target, number
+		 )
+		 insert into comment_deliveries
+			(comment_id, target, attempt, post_attempt, delivery, session_id, envelope_id, state, requested_by)
+		 select '` + d + `', target, number, alias, 'steer', 's1', 'env-d-1', 'sent', '` + alice + `' from returned`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("%s: %w", statement, err)
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 func execAll(ctx context.Context, pool *store.Pool, statements []string) error {
@@ -231,29 +231,36 @@ func execAll(ctx context.Context, pool *store.Pool, statements []string) error {
 	return nil
 }
 
-// world is one trace's database and the transactions the model holds open: each build's writer
-// connection and its open transaction, the copy of messages while it runs, and the actions taken.
 type world struct {
-	t                 *testing.T
-	ctx               context.Context
-	database          *store.Store
-	writers           map[string]*pgx.Conn
-	open              map[string]pgx.Tx
-	holder            *pgx.Conn
-	copying           chan error
-	prev              modelreplay.State
-	taken             map[string]int
-	writtenDuringCopy bool
-	// embeddedBeforePark is the model's embedBeforePark witness reached: p1's comment and its
-	// window's vector stand after the copy of messages and before the park-and-twin step.
+	t                  *testing.T
+	ctx                context.Context
+	database           *store.Store
+	writers            map[string]*pgx.Conn
+	open               map[string]pgx.Tx
+	holder             *pgx.Conn
+	copying            chan error
+	prev               modelreplay.State
+	taken              map[string]int
+	writtenDuringCopy  bool
 	embeddedBeforePark bool
+	returned           map[attemptKey]attemptAddress
 }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	ctx := context.Background()
 	w := &world{t: t, ctx: ctx, database: openBeforeTheCopy(t),
-		writers: map[string]*pgx.Conn{}, open: map[string]pgx.Tx{}, taken: map[string]int{}}
+		writers: map[string]*pgx.Conn{}, open: map[string]pgx.Tx{}, taken: map[string]int{},
+		returned: map[attemptKey]attemptAddress{
+			{"p2", 1}: {attemptTarget, 1},
+		}}
+	var alias int
+	var address attemptAddress
+	if err := w.database.Pool.QueryRow(ctx, `select alias, target, number from model_returned_addresses where post = $1`, postIDs["d"]).
+		Scan(&alias, &address.Target, &address.Number); err != nil {
+		t.Fatalf("read the seed allocator's returned address: %v", err)
+	}
+	w.returned[attemptKey{"d", alias}] = address
 	connect := func(what string) *pgx.Conn {
 		conn, err := pgx.ConnectConfig(ctx, w.database.Pool.Config().ConnConfig)
 		if err != nil {
@@ -266,8 +273,6 @@ func newWorld(t *testing.T) *world {
 		w.writers[build] = connect("the " + build + " writer")
 	}
 	w.holder = connect("the holder of the copy's pause")
-	// A trace that fails mid-step leaves the copy of messages paused, and it may wait on an open
-	// writer's row: both are let go before the connections close.
 	t.Cleanup(func() {
 		for _, tx := range w.open {
 			_ = tx.Rollback(context.Background())
@@ -280,8 +285,6 @@ func newWorld(t *testing.T) *world {
 	return w
 }
 
-// step applies the action the model took to the database, then compares what the database
-// committed with the model's state after it.
 func (w *world) step(state modelreplay.State) error {
 	w.taken[state.Action]++
 	var err error
@@ -309,6 +312,8 @@ func (w *world) step(state modelreplay.State) error {
 		err = w.copyThrough("the copy of the owed marks and the rest of the copy", "")
 	case "copyVectors":
 		err = w.copyVectors()
+	case "route":
+		err = w.route()
 	default:
 		err = fmt.Errorf("unrecognized post mirror action %q", state.Action)
 	}
@@ -336,8 +341,6 @@ func (w *world) step(state modelreplay.State) error {
 	return nil
 }
 
-// write opens the build's transaction and sends its one statement, as the base writes the message
-// side and release 1 the comment side; the triggers mirror it in that transaction.
 func (w *world) write(state modelreplay.State) error {
 	build, err := pickString(state, "writer")
 	if err != nil {
@@ -355,12 +358,17 @@ func (w *world) write(state modelreplay.State) error {
 	if err != nil {
 		return err
 	}
+	target, err := pickString(state, "target")
+	if err != nil {
+		return err
+	}
 	body, err := varInt(w.prev, "nextBody")
 	if err != nil {
 		return err
 	}
 	w.taken[build+" "+kind]++
-	statement, args, err := writeStatement(build, kind, postIDs[post], attempt, body)
+	address := w.returned[attemptKey{post, attempt}]
+	statement, args, err := writeStatement(build, kind, postIDs[post], attempt, address, body)
 	if err != nil {
 		return err
 	}
@@ -372,10 +380,51 @@ func (w *world) write(state modelreplay.State) error {
 		return fmt.Errorf("begin %s's transaction: %w", build, err)
 	}
 	w.open[build] = tx
-	// A write the model takes beside another open transaction must not wait on it: Postgres
-	// serializes what the model runs side by side, and this bound names it instead of hanging.
 	if _, err := tx.Exec(w.ctx, `set local lock_timeout = '10s'`); err != nil {
 		return fmt.Errorf("bound %s's lock waits: %w", build, err)
+	}
+	var opened []string
+	if kind == "attempt" {
+		opened = []string{postIDs[post]}
+	}
+	if active, err := store.EnterPostAttemptWrite(w.ctx, tx, opened); err != nil || !active {
+		return fmt.Errorf("enter the %s %s of %s: active %t, %v", build, kind, post, active, err)
+	}
+	if kind == "attempt" {
+		if build == buildBase {
+			if _, err := tx.Exec(w.ctx, `do $$
+				declare v_saved text := public.mirror_enter();
+				begin
+				  perform public.mirror_carry_message('`+postIDs[post]+`');
+				  perform public.mirror_leave(v_saved);
+				end $$`); err != nil {
+				return fmt.Errorf("carry %s before the base's attempt: %w", post, err)
+			}
+		}
+		var alias, local int
+		if err := tx.QueryRow(w.ctx, `select post_attempt, comment_attempt from public.reserve_post_attempt($1, $2)`,
+			postIDs[post], target).Scan(&alias, &local); err != nil {
+			return fmt.Errorf("reserve %s's %s address: %w", build, post, err)
+		}
+		if alias != attempt {
+			return fmt.Errorf("%s reserved legacy alias %d, model %d", post, alias, attempt)
+		}
+		address = attemptAddress{target, local}
+		key := attemptKey{post, alias}
+		if previous, exists := w.returned[key]; exists {
+			return fmt.Errorf("allocator reused returned address %v: %v, new %v", key, previous, address)
+		}
+		w.returned[key] = address
+		statement, args = insertAttemptStatement(build, postIDs[post], alias, address)
+		if local == 1 {
+			if _, err := tx.Exec(w.ctx, `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+				values ($1, $2, 'steer', 's1') on conflict (comment_id, target) do nothing`, postIDs[post], target); err != nil {
+				return fmt.Errorf("write %s's new literal mention: %w", post, err)
+			}
+		}
+		if post == "p2" && target == secondAttemptTarget && local == 1 && alias != local {
+			w.taken["unequal target-local address"]++
+		}
 	}
 	tag, err := tx.Exec(w.ctx, statement, args...)
 	if err != nil {
@@ -387,12 +436,12 @@ func (w *world) write(state modelreplay.State) error {
 	return nil
 }
 
-// writeStatement is the statement of one write: the base's on messages and message_deliveries,
-// release 1's on comments and comment_deliveries.
-func writeStatement(build, kind, id string, attempt, body int) (string, []any, error) {
-	table, deliveries, key := "comments", "comment_deliveries", "comment_id = $1 and target = '"+attemptTarget+"'"
+func writeStatement(build, kind, id string, attempt int, address attemptAddress, body int) (string, []any, error) {
+	table, deliveries := "comments", "comment_deliveries"
+	key, args := "comment_id = $1 and target = $2 and attempt = $3", []any{id, address.Target, address.Number}
 	if build == buildBase {
-		table, deliveries, key = "messages", "message_deliveries", "message_id = $1"
+		table, deliveries = "messages", "message_deliveries"
+		key, args = "message_id = $1 and attempt = $2", []any{id, attempt}
 	}
 	switch kind {
 	case "edit":
@@ -400,25 +449,70 @@ func writeStatement(build, kind, id string, attempt, body int) (string, []any, e
 	case "delete":
 		return `update ` + table + ` set body = '', deleted_at = now(), deleted_by = author where id = $1`, []any{id}, nil
 	case "attempt":
-		if build == buildBase {
-			return `insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-				values ($1, $2, 'steer', 's1', 'pending', '` + alice + `')`, []any{id, attempt}, nil
-		}
-		return `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by)
-			values ($1, '` + attemptTarget + `', $2, 'steer', 's1', 'pending', '` + alice + `')`, []any{id, attempt}, nil
+		return "", nil, nil
 	case "settle":
-		return `update ` + deliveries + ` set state = 'sent', envelope_id = 'env-' || $2::int where ` + key + ` and attempt = $2::int`,
-			[]any{id, attempt}, nil
+		return `update ` + deliveries + ` set state = 'sent', envelope_id = 'env-' || attempt::text where ` + key, args, nil
 	case "take":
-		return `update ` + deliveries + ` set accepted_at = now(), accepted_as = 'user_turn' where ` + key + ` and attempt = $2`,
-			[]any{id, attempt}, nil
+		return `update ` + deliveries + ` set accepted_at = now(), accepted_as = 'user_turn' where ` + key, args, nil
 	case "withdraw":
-		return `update ` + deliveries + ` set withdrawn_at = now() where ` + key + ` and attempt = $2`, []any{id, attempt}, nil
+		return `update ` + deliveries + ` set withdrawn_at = now() where ` + key, args, nil
 	}
 	return "", nil, fmt.Errorf("unrecognized write %q", kind)
 }
 
-// commit commits the build's open transaction.
+func insertAttemptStatement(build, id string, alias int, address attemptAddress) (string, []any) {
+	if build == buildBase {
+		return `insert into message_deliveries
+			(message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, requested_by)
+			values ($1, $2, $3, $4, 'steer', 's1', 'pending', '` + alice + `')`,
+			[]any{id, alias, address.Target, address.Number}
+	}
+	return `insert into comment_deliveries
+		(comment_id, post_attempt, target, attempt, delivery, session_id, state, requested_by)
+		values ($1, $2, $3, $4, 'steer', 's1', 'pending', '` + alice + `')`,
+		[]any{id, alias, address.Target, address.Number}
+}
+
+func (w *world) route() error {
+	phase, err := varInt(w.prev, "routePhase")
+	if err != nil {
+		return err
+	}
+	err = w.inTransaction("the moved post's mention and session transition", func(tx pgx.Tx) error {
+		id := postIDs["p2"]
+		switch phase {
+		case 0:
+			tag, err := tx.Exec(w.ctx, `delete from comment_mentions where comment_id = $1 and target = $2`, id, secondAttemptTarget)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return fmt.Errorf("removed %d literal mentions, want 1", tag.RowsAffected())
+			}
+		case 1:
+			if _, err := tx.Exec(w.ctx, `update comment_deliveries set session_id = 's2' where comment_id = $1 and target = $2`,
+				id, secondAttemptTarget); err != nil {
+				return err
+			}
+		case 2:
+			if _, err := tx.Exec(w.ctx, `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+				values ($1, $2, 'steer', 's2')`, id, secondAttemptTarget); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(w.ctx, `update comment_deliveries set session_id = 's2' where comment_id = $1`, id); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unrecognized routing phase %d", phase)
+		}
+		return nil
+	})
+	if err == nil {
+		w.taken[[]string{"mention removed", "role session changed", "mentions restored"}[phase]]++
+	}
+	return err
+}
+
 func (w *world) commit(state modelreplay.State) error {
 	build, err := pickString(state, "committer")
 	if err != nil {
@@ -435,8 +529,6 @@ func (w *world) commit(state modelreplay.State) error {
 	return nil
 }
 
-// drain claims the post's refs_grammar_owed mark on one side, as a drain claims its batch (`for
-// update skip locked`), and settles it, the delete whose trigger settles the twin.
 func (w *world) drain(state modelreplay.State) error {
 	build, err := pickString(state, "drainer")
 	if err != nil {
@@ -464,8 +556,6 @@ func (w *world) drain(state modelreplay.State) error {
 	})
 }
 
-// embed writes the vector of the post's window on one side, as a scan writes a row it claimed due
-// and pending; a row that is parked or holds its vector is no claim.
 func (w *world) embed(state modelreplay.State) error {
 	build, err := pickString(state, "embedder")
 	if err != nil {
@@ -513,9 +603,6 @@ func (w *world) inTransaction(what string, write func(pgx.Tx) error) error {
 	return nil
 }
 
-// copyStart starts the copy of messages and waits until its batch, of the production size and so
-// over every post, holds at its pause: its statement has its snapshot and has read no post of the
-// model.
 func (w *world) copyStart() error {
 	if _, err := w.holder.Exec(w.ctx, `select pg_advisory_lock($1)`, pauseKey); err != nil {
 		return fmt.Errorf("hold the copy's pause: %w", err)
@@ -543,7 +630,6 @@ func (w *world) copyStart() error {
 	return nil
 }
 
-// copyEnd lets the copy of messages go on from its pause and waits for its last batch's commit.
 func (w *world) copyEnd() error {
 	if w.copying == nil {
 		return errors.New("the model ends a copy of messages that is not running")
@@ -559,8 +645,6 @@ func (w *world) copyEnd() error {
 	return nil
 }
 
-// copyThrough runs the copy's committed batches to the end of step, or where step is empty to the
-// copy's end, and marks the copy done there as its release pass does.
 func (w *world) copyThrough(what string, step store.MovedPostsCopyStep) error {
 	if _, err := store.CopyMovedPosts(w.ctx, w.database.Pool, store.MovedPostsCopy{StopAt: store.MovedPostsCopyStop{Step: step}}); err != nil {
 		return fmt.Errorf("run %s: %w", what, err)
@@ -573,7 +657,6 @@ func (w *world) copyThrough(what string, step store.MovedPostsCopyStep) error {
 	return nil
 }
 
-// copyVectors runs release 1's vector copy until it answers done.
 func (w *world) copyVectors() error {
 	for range 50 {
 		done, err := docs.CopyMovedEmbeddings(w.ctx, w.database.Pool)
@@ -589,7 +672,6 @@ func (w *world) copyVectors() error {
 
 func windowID(side, post string) string { return side + "/" + postIDs[post] + "#b1" }
 
-// The state of one side of one post, as the model's Side holds it.
 type (
 	rowState struct {
 		Stands, Deleted bool
@@ -598,21 +680,34 @@ type (
 	windowState struct{ Stands, Vector, Parked bool }
 	sideState   struct {
 		Row      rowState
-		Attempts map[int]string
+		Attempts map[int]attemptState
 		Owed     bool
 		Window   windowState
+	}
+	attemptAddress struct {
+		Target string
+		Number int
+	}
+	attemptState struct {
+		Address  attemptAddress
+		Assigned bool
+		State    string
+		Session  string
+	}
+	attemptKey struct {
+		Post  string
+		Alias int
 	}
 	sideKey struct{ Post, Side string }
 )
 
-// compare reads each side of each post as committed and the echo probe's rows, and fails where
-// either differs from the model's state.
 func (w *world) compare(state modelreplay.State) error {
 	model, err := modelSides(state)
 	if err != nil {
 		return err
 	}
 	var differences []string
+	actual := map[sideKey]sideState{}
 	for _, key := range slices.SortedFunc(maps.Keys(model), func(a, b sideKey) int {
 		return strings.Compare(a.Post+a.Side, b.Post+b.Side)
 	}) {
@@ -620,8 +715,72 @@ func (w *world) compare(state modelreplay.State) error {
 		if err != nil {
 			return err
 		}
+		actual[key] = got
 		if !reflect.DeepEqual(got, model[key]) {
 			differences = append(differences, fmt.Sprintf("%s %s side: Postgres %+v, model %+v", key.Post, key.Side, got, model[key]))
+		}
+		for alias, attempt := range got.Attempts {
+			if original, ok := w.returned[attemptKey{key.Post, alias}]; !ok || attempt.Address != original {
+				differences = append(differences, fmt.Sprintf("%s %s alias %d address %v differs from originating returned address %v",
+					key.Post, key.Side, alias, attempt.Address, original))
+			}
+		}
+	}
+	for post := range postIDs {
+		message, comment := actual[sideKey{post, sideMessage}], actual[sideKey{post, sideComment}]
+		if !message.Row.Stands {
+			continue
+		}
+		for alias, attempt := range message.Attempts {
+			if !attempt.Assigned {
+				continue
+			}
+			if twin, exists := comment.Attempts[alias]; !exists || twin != attempt {
+				differences = append(differences, fmt.Sprintf("%s legacy attempt %d has no exact physical comment twin: message %+v, comment %+v",
+					post, alias, attempt, twin))
+			}
+		}
+		for alias, attempt := range comment.Attempts {
+			if twin, exists := message.Attempts[alias]; !exists || twin != attempt {
+				differences = append(differences, fmt.Sprintf("%s comment address %v alias %d has no exact physical message witness: comment %+v, message %+v",
+					post, attempt.Address, alias, attempt, twin))
+			}
+		}
+	}
+	origins, err := modelOrigins(state)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(w.returned, origins) {
+		differences = append(differences, fmt.Sprintf("returned allocator addresses: Postgres %v, model %v", w.returned, origins))
+	}
+	phase, err := varInt(state, "routePhase")
+	if err != nil {
+		return err
+	}
+	wantMention := false
+	for _, attempt := range actual[sideKey{"p2", sideComment}].Attempts {
+		wantMention = wantMention || attempt.Address.Target == secondAttemptTarget
+	}
+	wantMention = wantMention && (phase == 0 || phase == 3)
+	var mentionSession string
+	err = w.database.Pool.QueryRow(w.ctx, `select coalesce(resolved_session_id, '') from comment_mentions
+		where comment_id = $1 and target = $2`, postIDs["p2"], secondAttemptTarget).Scan(&mentionSession)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		if wantMention {
+			differences = append(differences, "p2 has no current literal role mention")
+		}
+	case err != nil:
+		return fmt.Errorf("read p2's literal role mention: %w", err)
+	default:
+		wantSession := "s1"
+		if phase == 3 {
+			wantSession = "s2"
+		}
+		if !wantMention || mentionSession != wantSession {
+			differences = append(differences, fmt.Sprintf("p2 literal role mention session %q, wanted present=%t session=%q",
+				mentionSession, wantMention, wantSession))
 		}
 	}
 	echoes, err := varInt(state, "echoes")
@@ -643,11 +802,13 @@ func (w *world) compare(state modelreplay.State) error {
 
 func (w *world) readSide(key sideKey) (sideState, error) {
 	id := postIDs[key.Post]
-	table, deliveries, owner := "comments", "comment_deliveries", "comment_id = $1 and target = '"+attemptTarget+"'"
+	table, deliveries, owner := "comments", "comment_deliveries", "comment_id = $1"
+	identity := "post_attempt, target, attempt, post_attempt is not null"
 	if key.Side == sideMessage {
 		table, deliveries, owner = "messages", "message_deliveries", "message_id = $1"
+		identity = "attempt, coalesce(comment_target, ''), coalesce(comment_attempt, 0), comment_target is not null or comment_attempt is not null"
 	}
-	s := sideState{Attempts: map[int]string{}}
+	s := sideState{Attempts: map[int]attemptState{}}
 	var body string
 	err := w.database.Pool.QueryRow(w.ctx, `select body, deleted_at is not null from `+table+` where id = $1`, id).Scan(&body, &s.Row.Deleted)
 	switch {
@@ -661,19 +822,36 @@ func (w *world) readSide(key sideKey) (sideState, error) {
 		}
 	}
 	rows, err := w.database.Pool.Query(w.ctx, `
-		select attempt, case when withdrawn_at is not null then 'withdrawn' when accepted_at is not null then 'taken' else state end
+		select `+identity+`, case when withdrawn_at is not null then 'withdrawn' when accepted_at is not null then 'taken' else state end,
+		       coalesce(session_id, '')
 		from `+deliveries+` where `+owner, id)
 	if err != nil {
 		return s, fmt.Errorf("read %s's %s attempts: %w", key.Post, key.Side, err)
 	}
 	for rows.Next() {
-		var attempt int
-		var status string
-		if err := rows.Scan(&attempt, &status); err != nil {
+		var alias *int
+		var attempt attemptState
+		if err := rows.Scan(&alias, &attempt.Address.Target, &attempt.Address.Number, &attempt.Assigned, &attempt.State, &attempt.Session); err != nil {
 			rows.Close()
 			return s, fmt.Errorf("read %s's %s attempts: %w", key.Post, key.Side, err)
 		}
-		s.Attempts[attempt] = status
+		if alias == nil {
+			rows.Close()
+			return s, fmt.Errorf("%s's %s attempt has no legacy alias: %+v", key.Post, key.Side, attempt)
+		}
+		if !attempt.Assigned {
+			origin, ok := w.returned[attemptKey{key.Post, *alias}]
+			if !ok || key.Side != sideMessage {
+				rows.Close()
+				return s, fmt.Errorf("%s's %s unassigned attempt %d has no original evidence", key.Post, key.Side, *alias)
+			}
+			attempt.Address = origin
+		}
+		if _, exists := s.Attempts[*alias]; exists {
+			rows.Close()
+			return s, fmt.Errorf("%s's %s repeats legacy alias %d", key.Post, key.Side, *alias)
+		}
+		s.Attempts[*alias] = attempt
 	}
 	if err := rows.Err(); err != nil {
 		return s, fmt.Errorf("read %s's %s attempts: %w", key.Post, key.Side, err)
@@ -695,7 +873,6 @@ func (w *world) readSide(key sideKey) (sideState, error) {
 	return s, nil
 }
 
-// bodyVersion is the model's body of a row's text: n for "body-n", -1 for a deleted row's "".
 func bodyVersion(body string, deleted bool) (int, error) {
 	if deleted && body == "" {
 		return -1, nil
@@ -707,7 +884,6 @@ func bodyVersion(body string, deleted bool) (int, error) {
 	return strconv.Atoi(version)
 }
 
-// modelSides decodes the model's db: each (post, side) and its Side record.
 func modelSides(state modelreplay.State) (map[sideKey]sideState, error) {
 	db, ok := state.Vars["db"].(modelreplay.Map)
 	if !ok {
@@ -735,7 +911,7 @@ func modelSides(state modelreplay.State) (map[sideKey]sideState, error) {
 }
 
 func decodeSide(record modelreplay.Record) (sideState, error) {
-	s := sideState{Attempts: map[int]string{}}
+	s := sideState{Attempts: map[int]attemptState{}}
 	row, ok := record["row"].(modelreplay.Record)
 	if !ok {
 		return s, fmt.Errorf("expected a row record, got %v", record["row"])
@@ -775,16 +951,67 @@ func decodeSide(record modelreplay.Record) (sideState, error) {
 		if err != nil {
 			return s, fmt.Errorf("attempt number: %w", err)
 		}
-		status, ok := entry.Value.(string)
+		fields, ok := entry.Value.(modelreplay.Record)
 		if !ok {
-			return s, fmt.Errorf("expected an attempt state, got %v", entry.Value)
+			return s, fmt.Errorf("expected an attempt record, got %v", entry.Value)
 		}
-		s.Attempts[attempt] = status
+		address, err := decodeAddress(fields["address"])
+		if err != nil {
+			return s, err
+		}
+		assigned, assignedOK := fields["assigned"].(bool)
+		status, statusOK := fields["state"].(string)
+		session, sessionOK := fields["session"].(string)
+		if !assignedOK || !statusOK || !sessionOK {
+			return s, fmt.Errorf("invalid attempt record %v", fields)
+		}
+		s.Attempts[attempt] = attemptState{address, assigned, status, session}
 	}
 	if !s.Window.Stands {
 		s.Window = windowState{}
 	}
 	return s, nil
+}
+
+func decodeAddress(value modelreplay.Value) (attemptAddress, error) {
+	record, ok := value.(modelreplay.Record)
+	if !ok {
+		return attemptAddress{}, fmt.Errorf("expected an address record, got %v", value)
+	}
+	target, ok := record["target"].(string)
+	if !ok {
+		return attemptAddress{}, fmt.Errorf("expected a literal target, got %v", record["target"])
+	}
+	number, err := toInt(record["number"])
+	return attemptAddress{target, number}, err
+}
+
+func modelOrigins(state modelreplay.State) (map[attemptKey]attemptAddress, error) {
+	entries, ok := state.Vars["origins"].(modelreplay.Map)
+	if !ok {
+		return nil, fmt.Errorf("expected an origins map, got %v", state.Vars["origins"])
+	}
+	origins := map[attemptKey]attemptAddress{}
+	for _, entry := range entries {
+		tuple, ok := entry.Key.(modelreplay.Tuple)
+		if !ok || len(tuple) != 2 {
+			return nil, fmt.Errorf("expected a (post, alias) key, got %v", entry.Key)
+		}
+		post, ok := tuple[0].(string)
+		if !ok {
+			return nil, fmt.Errorf("expected an origin post, got %v", tuple[0])
+		}
+		alias, err := toInt(tuple[1])
+		if err != nil {
+			return nil, err
+		}
+		address, err := decodeAddress(entry.Value)
+		if err != nil {
+			return nil, err
+		}
+		origins[attemptKey{post, alias}] = address
+	}
+	return origins, nil
 }
 
 func pickString(state modelreplay.State, name string) (string, error) {

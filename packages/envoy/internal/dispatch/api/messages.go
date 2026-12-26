@@ -234,7 +234,12 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		return
 	}
 	accesslog.NoteDirectMessage(r.Context(), comment.ID, point.LiveView && hasLiveViewMessageSource(r))
-	WriteJSON(w, http.StatusCreated, newShapedMessage(messageOfComment(comment), wantsDisplayTrees(r)))
+	msg, err := messageOfComment(comment)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusCreated, newShapedMessage(msg, wantsDisplayTrees(r)))
 }
 
 func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, point messageRecovery, stored []byte) {
@@ -247,7 +252,12 @@ func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, poin
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeRefreshed(w, r, http.StatusCreated, stored, messageOfComment(comment))
+	msg, err := messageOfComment(comment)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.writeRefreshed(w, r, http.StatusCreated, stored, msg)
 }
 
 func (s *server) rereadMessage(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
@@ -260,7 +270,12 @@ func (s *server) rereadMessage(w http.ResponseWriter, r *http.Request, id string
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeRefreshed(w, r, status, stored, messageOfComment(comment))
+	msg, err := messageOfComment(comment)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.writeRefreshed(w, r, status, stored, msg)
 }
 
 func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
@@ -276,7 +291,12 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeRefreshed(w, r, status, stored, newShapedMessage(messageOfComment(reply), wantsDisplayTrees(r)))
+	msg, err := messageOfComment(reply)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	s.writeRefreshed(w, r, status, stored, newShapedMessage(msg, wantsDisplayTrees(r)))
 }
 
 func isSessionSwitchCommand(body string) bool {
@@ -371,27 +391,35 @@ func (s *server) readMessageThread(ctx context.Context, who model.Actor, id stri
 	if err != nil {
 		return messageRead{}, err
 	}
-	reads := s.shapeMessageThreads(ctx, []model.Comment{comment}, map[string][]model.Comment{comment.ID: replies}, trees)
+	reads, err := s.shapeMessageThreads(ctx, []model.Comment{comment}, map[string][]model.Comment{comment.ID: replies}, trees)
+	if err != nil {
+		return messageRead{}, err
+	}
 	messagesAtTheCut(ctx, reads, func(int) string { return "" }, trees)
 	return reads[0], nil
 }
 
-func (s *server) shapeMessageThreads(ctx context.Context, roots []model.Comment, replies map[string][]model.Comment, trees bool) []messageRead {
+func (s *server) shapeMessageThreads(ctx context.Context, roots []model.Comment, replies map[string][]model.Comment, trees bool) ([]messageRead, error) {
 	reader := s.readDisplayTrees(ctx, trees)
 	reads := make([]messageRead, len(roots))
 	for index, root := range roots {
 		read := &reads[index]
-		read.Message.Message = messageOfComment(root)
+		var err error
+		if read.Message.Message, err = messageOfComment(root); err != nil {
+			return nil, err
+		}
 		read.Message.shape(reader)
 		chain := replies[root.ID]
 		read.Replies = make([]shapedMessage, len(chain))
 		for reply, comment := range chain {
-			read.Replies[reply].Message = messageOfComment(comment)
+			if read.Replies[reply].Message, err = messageOfComment(comment); err != nil {
+				return nil, err
+			}
 			read.Replies[reply].shape(reader)
 		}
 	}
 	reader.resolve()
-	return reads
+	return reads, nil
 }
 
 func (s *server) messageThreadsOf(ctx context.Context, who model.Actor, roots []model.Comment, trees bool) ([]messageRead, error) {
@@ -420,7 +448,7 @@ func (s *server) messageThreadsOf(ctx context.Context, who model.Actor, roots []
 	for _, reply := range chained {
 		replies[*reply.ReplyTo] = append(replies[*reply.ReplyTo], reply)
 	}
-	return s.shapeMessageThreads(ctx, roots, replies, trees), nil
+	return s.shapeMessageThreads(ctx, roots, replies, trees)
 }
 
 const listIssueMessageRootsQuery = `
@@ -522,18 +550,28 @@ func (s *server) agentConversations(
 	}
 	reads := make([]agentConversationRead, len(listed))
 	for index, row := range listed {
+		message, err := agentConversationMessageOf(row.agentComment)
+		if err != nil {
+			return nil, 0, err
+		}
 		reads[index] = agentConversationRead{
-			Message: agentConversationMessageOf(row.agentComment), Replies: make([]agentConversationMessage, len(row.Replies)), Unread: row.Unread,
+			Message: message, Replies: make([]agentConversationMessage, len(row.Replies)), Unread: row.Unread,
 		}
 		for reply, comment := range row.Replies {
-			reads[index].Replies[reply] = agentConversationMessageOf(comment)
+			if reads[index].Replies[reply], err = agentConversationMessageOf(comment); err != nil {
+				return nil, 0, err
+			}
 		}
 	}
 	return reads, total, nil
 }
 
-func agentConversationMessageOf(post agentComment) agentConversationMessage {
-	return agentConversationMessage{shapedMessage: shapedMessageOf(post.shapedComment), SendRequestKey: post.SendRequestKey}
+func agentConversationMessageOf(post agentComment) (agentConversationMessage, error) {
+	message, err := shapedMessageOf(post.shapedComment)
+	if err != nil {
+		return agentConversationMessage{}, err
+	}
+	return agentConversationMessage{shapedMessage: message, SendRequestKey: post.SendRequestKey}, nil
 }
 
 func ownsSendRequestKey(who, author model.Actor) bool {

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -58,10 +59,10 @@ func ageIntent(t *testing.T, database *store.Store, id string, committed, create
 			       first_tried_at = case when $4::float8 < 0 then null else now() - make_interval(secs => $4::float8 * 3600) end,
 			       next_attempt_at = null
 			where id = $1
-			returning post_id, target, attempt
+			returning post_kind, post_id, target, attempt
 		)
 		update comment_deliveries d set created_at = now() - make_interval(secs => $3::float8 * 3600)
-		from intent where d.comment_id = intent.post_id and d.target = intent.target and d.attempt = intent.attempt`,
+		from intent where `+model.IntentAttemptSQL("intent", "d"),
 		id, committed, created, firstTried); err != nil {
 		t.Fatalf("age the delivery intent %s: %v", id, err)
 	}
@@ -332,17 +333,21 @@ func TestReleaseOneLeavesAMovedPostsAttemptToTheBaseWhileItIsLive(t *testing.T) 
 	outbox := New(rig.releaseOneDeps(t))
 	holdRow(t, rig.database, outbox.instance)
 	removed := earlierBuildLive(t, rig.database)
-	var carried string
-	if err := rig.database.Pool.QueryRow(ctx, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'A carried post.', 'session:'||$1)
-		returning id::text`, session).Scan(&carried); err != nil {
+	carried := uuid.NewString()
+	tx := beginPostAttemptFixture(t, rig.database, carried)
+	if _, err := tx.Exec(ctx, `
+		insert into messages (id, author, body, target)
+		values ($1, '{"kind":"user","id":"alice"}', 'A carried post.', 'session:'||$2)`, carried, session); err != nil {
 		t.Fatalf("write a base message: %v", err)
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at, requested_by)
-		values ($1, 1, 'steer', '', 'pending', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')`, carried); err != nil {
+	k, n := reservePostAttemptFixture(t, tx, carried, "session:"+session, 1, 1)
+	if _, err := tx.Exec(ctx, `
+		insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, created_at, requested_by)
+		values ($1, $2, $3, $4, 'steer', '', 'pending', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')`,
+		carried, k, "session:"+session, n); err != nil {
 		t.Fatalf("write its pending attempt: %v", err)
 	}
+	commitPostAttemptFixture(t, tx)
 	if _, lost, err := outbox.adoptOldBuildAttempts(ctx, heldHold{}, true); err != nil || lost {
 		t.Fatalf("the adoption: lost %t, %v", lost, err)
 	}
@@ -384,17 +389,21 @@ func TestReleaseOneTakesWhatItLeftAnEarlierBuildOnceItEnds(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
 		t.Fatalf("publish the base message's event: %v", err)
 	}
-	var post string
-	if err := rig.database.Pool.QueryRow(ctx, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'A carried post.', 'session:'||$1)
-		returning id::text`, carried).Scan(&post); err != nil {
+	post := uuid.NewString()
+	tx := beginPostAttemptFixture(t, rig.database, post)
+	if _, err := tx.Exec(ctx, `
+		insert into messages (id, author, body, target)
+		values ($1, '{"kind":"user","id":"alice"}', 'A carried post.', 'session:'||$2)`, post, carried); err != nil {
 		t.Fatalf("write a base message: %v", err)
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at, requested_by)
-		values ($1, 1, 'steer', '', 'pending', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')`, post); err != nil {
+	k, n := reservePostAttemptFixture(t, tx, post, "session:"+carried, 1, 1)
+	if _, err := tx.Exec(ctx, `
+		insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, created_at, requested_by)
+		values ($1, $2, $3, $4, 'steer', '', 'pending', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')`,
+		post, k, "session:"+carried, n); err != nil {
 		t.Fatalf("write its pending attempt: %v", err)
 	}
+	commitPostAttemptFixture(t, tx)
 	keys := map[string]string{message: model.MessageIdempotencyKey(message, "steer"), post: model.MessageIdempotencyKey(post, "steer")}
 
 	_, failed, fenced, pass := box.relayDueIntents(ctx, unfenced{}, true)
@@ -443,17 +452,21 @@ func TestWorkLeftToABaseThatEndsBeforeTheNextPassIsScheduledIsRetried(t *testing
 	if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
 		t.Fatalf("publish the base message's event: %v", err)
 	}
-	var post string
-	if err := rig.database.Pool.QueryRow(ctx, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'A carried post left across departure.', 'session:'||$1)
-		returning id::text`, carried).Scan(&post); err != nil {
+	post := uuid.NewString()
+	tx := beginPostAttemptFixture(t, rig.database, post)
+	if _, err := tx.Exec(ctx, `
+		insert into messages (id, author, body, target)
+		values ($1, '{"kind":"user","id":"alice"}', 'A carried post left across departure.', 'session:'||$2)`, post, carried); err != nil {
 		t.Fatalf("write a base message: %v", err)
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at, requested_by)
-		values ($1, 1, 'steer', '', 'pending', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')`, post); err != nil {
+	k, n := reservePostAttemptFixture(t, tx, post, "session:"+carried, 1, 1)
+	if _, err := tx.Exec(ctx, `
+		insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, created_at, requested_by)
+		values ($1, $2, $3, $4, 'steer', '', 'pending', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')`,
+		post, k, "session:"+carried, n); err != nil {
 		t.Fatalf("write its pending attempt: %v", err)
 	}
+	commitPostAttemptFixture(t, tx)
 	keys := map[string]string{
 		message: model.MessageIdempotencyKey(message, "steer"),
 		post:    model.MessageIdempotencyKey(post, "steer"),
@@ -603,9 +616,11 @@ func writeCommentTwin(t *testing.T, database *store.Store, id, claim, commit str
 	var twinID string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, created_at)
-		select 'comment', post_id, target, attempt, null, event_owner, 0, addressee, 'mention', delivery, connected_only,
-		       post_id::text || ':' || target || ':' || delivery, `+claim+`, `+commit+`
-		from delivery_intents where id = $1
+		select 'comment', i.post_id, i.target, d.attempt, null, i.event_owner, 0, i.addressee, 'mention', i.delivery, i.connected_only,
+		       i.post_id::text || ':' || i.target || ':' || i.delivery, i.`+claim+`, i.`+commit+`
+		from delivery_intents i
+		join comment_deliveries d on `+model.IntentAttemptSQL("i", "d")+`
+		where i.id = $1
 		returning id::text`, id).Scan(&twinID); err != nil {
 		t.Fatalf("write the attempt's comment-kind intent: %v", err)
 	}
@@ -828,11 +843,14 @@ func TestOnlyTheLatestAttemptOfAMovedPostIsSent(t *testing.T) {
 	outbox := New(rig.releaseOneDeps(t))
 	message := rig.baseDirectMessage(t, session, "A moved post a base Retry opened again.")
 	earlier := requireCommittedIntents(t, rig.database, message, 1)[0]
-	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-		values ($1, 2, 'btw', '', 'pending', '{"kind":"user","id":"alice"}')`, message); err != nil {
+	tx := beginPostAttemptFixture(t, rig.database, message)
+	k, n := reservePostAttemptFixture(t, tx, message, "session:"+session, 2, 2)
+	if _, err := tx.Exec(ctx, `
+		insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, requested_by)
+		values ($1, $2, $3, $4, 'btw', '', 'pending', '{"kind":"user","id":"alice"}')`, message, k, "session:"+session, n); err != nil {
 		t.Fatalf("open the later attempt: %v", err)
 	}
+	commitPostAttemptFixture(t, tx)
 	due, read := dueIntentOf(t, outbox, earlier.ID)
 	if !read {
 		t.Fatalf("the pass does not read the earlier attempt's intent")
@@ -890,17 +908,22 @@ func TestACarriedPostsAttemptFrameIsBuiltFromItsRow(t *testing.T) {
 		{"a carried direct message", "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			var carried string
-			if err := rig.database.Pool.QueryRow(ctx, `
-				insert into messages (issue_key, author, body, target) values (nullif($1, ''), '{"kind":"user","id":"alice"}', 'A carried post.', 'session:'||$2)
-				returning id::text`, row.issue, session).Scan(&carried); err != nil {
+			carried := uuid.NewString()
+			tx := beginPostAttemptFixture(t, rig.database, carried)
+			if _, err := tx.Exec(ctx, `
+				insert into messages (id, issue_key, author, body, target)
+				values ($1, nullif($2, ''), '{"kind":"user","id":"alice"}', 'A carried post.', 'session:'||$3)`,
+				carried, row.issue, session); err != nil {
 				t.Fatalf("write a base message: %v", err)
 			}
-			if _, err := rig.database.Pool.Exec(ctx, `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-				values ($1, 1, 'steer', $2, 'sent', '{"kind":"user","id":"alice"}')`, carried, session); err != nil {
+			k, n := reservePostAttemptFixture(t, tx, carried, "session:"+session, 1, 1)
+			if _, err := tx.Exec(ctx, `
+				insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, requested_by)
+				values ($1, $3, $4, $5, 'steer', $2, 'sent', '{"kind":"user","id":"alice"}')`,
+				carried, session, k, "session:"+session, n); err != nil {
 				t.Fatalf("write its sent attempt: %v", err)
 			}
+			commitPostAttemptFixture(t, tx)
 			retried := dispatchAs(t, rig.handler, "POST", "/api/v1/comments/"+carried+"/deliveries", map[string]any{"delivery": "steer"})
 			attempt := createdAttempt(t, "a release-1 Retry of the carried post", retried)
 			var intent model.DeliveryIntent

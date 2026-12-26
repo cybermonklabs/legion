@@ -13,6 +13,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -271,6 +272,9 @@ func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable u
 	defer tx.Rollback(ctx)
 	if err := s.deps.Events.LockOwners(ctx, tx, commentDeliveryReceipt(comment, comment.Author,
 		model.CommentDelivery{Target: undeliverable.target, Attempt: undeliverable.attempt})); err != nil {
+		return false, err
+	}
+	if _, err := store.EnterPostAttemptWrite(ctx, tx, nil); err != nil {
 		return false, err
 	}
 	failed, err := scanCommentDelivery(tx.QueryRow(ctx, `

@@ -228,6 +228,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/mergebot/mergebotstore/staging.go":            {"lockStagingStarts"},
 	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go": {"lockStagingPullRequests"},
 	"internal/dispatch/mergewindow/evaluator_state.go":               {"lockPostBudget"},
+	"internal/dispatch/outbox/intents_adoption.go":                   {"lockAdoptableAttempt"},
 	"internal/dispatch/prioritystore/rank.go":                        {"lockRankAllocation"},
 	"internal/dispatch/processes/processes.go":                       {"LockRegistry"},
 	"internal/dispatch/push/pushstore/subscriptions.go":              {"LockWaits", "lockPerson"},
@@ -266,7 +267,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"answerCommentDelivery":       {{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer}},
 		"claimCommentDeliveryAttempt": {{"where comment_id = $1 and target = $2 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/direct_post_take.go": {
-		"takeCommentDeliveryLocked": {{"where comment_id = $1 and attempt = $2 order by target = 'session:' || $3::text desc, target limit 1 for update", rowLockReadsItsAnswer}}},
+		"takeCommentDeliveryLocked": {{"where comment_id = $1 and attempt = $2 and target = $4 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/going.go": {
 		"appendGoingEvent": {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}},
 		"goingNextFrame":   {{"where r.id = $1::uuid for key share of r", rowLockReadsItsAnswer}}},
@@ -453,7 +454,7 @@ var Exemptions = map[string]map[string][]exemption{
 			{"where not exists (select from thread t where t.id = m.id)", lockInsideALargerStatement},
 			{"from embeddings e where e.kind in ('message', 'message_block')", lockInsideALargerStatement},
 			{"from messages m where m.target is not null", lockInsideALargerStatement},
-			{"from message_deliveries d join messages m on m.id = d.message_id", lockInsideALargerStatement},
+			{"from message_deliveries d where $1::uuid is null", lockInsideALargerStatement},
 			{"from message_block_state s where", lockInsideALargerStatement},
 			{"from message_blocks b where $1::uuid is null or (b.message_id, b.block_id)", lockInsideALargerStatement},
 			{"from message_block_refs r join messages m", lockInsideALargerStatement},
@@ -470,8 +471,10 @@ var Exemptions = map[string]map[string][]exemption{
 			{"from refs r join comments m on m.id::text = r.from_id", lockInsideALargerStatement},
 			{"from user_issue_state u where", lockInsideALargerStatement},
 			{"from word_questions q where q.answers like 'message:%'", lockInsideALargerStatement}},
-		"owedQueueSteps":         {{"where q.kind = 'message' and ($1::uuid is null or q.id > $1::uuid)", lockInsideALargerStatement}},
-		"tryCopyMovedPostsBatch": {{"select step, cursor, done from moved_posts_copy for update", rowLockReadsItsAnswer}}},
+		"owedQueueSteps": {{"where q.kind = 'message' and ($1::uuid is null or q.id > $1::uuid)", lockInsideALargerStatement}},
+		"tryCopyMovedPostsBatch": {
+			{"select step, cursor, done from moved_posts_copy for update", rowLockReadsItsAnswer},
+			{"order by d.comment_id, d.created_at, d.target, d.attempt for update of d", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/moved_posts_copy_rootless.go": {
 		"movedRootlessComments": {{"where not exists (select from thread t where t.id = m.id)", lockInsideALargerStatement}}},
 	"internal/dispatch/store/peoplestore/browser_principals.go": {

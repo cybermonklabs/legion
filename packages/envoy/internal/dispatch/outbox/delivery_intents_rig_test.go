@@ -190,13 +190,40 @@ func (rig *relayRig) directMessage(t *testing.T, session, body string) string {
 		map[string]any{"body": body, "delivery": "steer"}))
 }
 
-// baseDirectMessage writes alice's direct message of body to session, delivered steer, as the base
-// build's message route commits one, and answers its id: the messages row, its message.created
-// event, which names no owner, attempt 1 pending under the write's claim with no session named yet,
-// and that attempt's message-kind delivery intent under the message's key <id>:steer, carrying the
-// same claim, in one transaction. The mirror carries the message and its attempt to the comment
-// side. Release 1 writes no message, so a test of what it does beside the base writes the base's
-// message here.
+func beginPostAttemptFixture(t *testing.T, database *store.Store, post string) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the post attempt fixture: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	if active, err := store.EnterPostAttemptWrite(ctx, tx, []string{post}); err != nil || !active {
+		t.Fatalf("enter the post attempt fixture: active %t, %v", active, err)
+	}
+	return tx
+}
+
+func reservePostAttemptFixture(t *testing.T, tx pgx.Tx, post, target string, wantK, wantN int) (int, int) {
+	t.Helper()
+	var k, n int
+	if err := tx.QueryRow(context.Background(), `
+		select post_attempt, comment_attempt from public.reserve_post_attempt($1, $2)`, post, target).Scan(&k, &n); err != nil {
+		t.Fatalf("reserve the fixture's attempt for %s to %s: %v", post, target, err)
+	}
+	if k != wantK || n != wantN {
+		t.Fatalf("the fixture reserved (k=%d,n=%d) for %s to %s, want (k=%d,n=%d)", k, n, post, target, wantK, wantN)
+	}
+	return k, n
+}
+
+func commitPostAttemptFixture(t *testing.T, tx pgx.Tx) {
+	t.Helper()
+	if err := tx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit the post attempt fixture: %v", err)
+	}
+}
+
 func (rig *relayRig) baseDirectMessage(t *testing.T, session, body string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -206,11 +233,7 @@ func (rig *relayRig) baseDirectMessage(t *testing.T, session, body string) strin
 		t.Fatalf("encode the message's author: %v", err)
 	}
 	id, target := uuid.NewString(), "session:"+session
-	tx, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the base's message write: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	tx := beginPostAttemptFixture(t, rig.database, id)
 	var created model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue("", `insert into messages (id, author, body, target) values ($1, $2, $3, $4)`, id, author, body, target)
@@ -221,21 +244,20 @@ func (rig *relayRig) baseDirectMessage(t *testing.T, session, body string) strin
 	}); err != nil {
 		t.Fatalf("write the base's message and its event: %v", err)
 	}
+	k, n := reservePostAttemptFixture(t, tx, id, target, 1, 1)
 	if _, err := tx.Exec(ctx, `
 		with attempt as (
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
-			values ($1, 1, 'steer', '', 'pending', now(), $2)
+			insert into message_deliveries (message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, claimed_at, requested_by)
+			values ($1, $9, $3, $10, 'steer', '', 'pending', now(), $2)
 			returning claimed_at
 		)
 		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
-		select 'message', $1, $3, 1, $4, $5, $6, $7, 'direct', 'steer', false, $8, claimed_at from attempt`,
-		id, author, target, created.ID, "agent:"+session, created.Seq, session, model.MessageIdempotencyKey(id, "steer"),
+		select 'message', $1, $3, $9, $4, $5, $6, $7, 'direct', 'steer', false, $8, claimed_at from attempt`,
+		id, author, target, created.ID, "agent:"+session, created.Seq, session, model.MessageIdempotencyKey(id, "steer"), k, n,
 	); err != nil {
 		t.Fatalf("write the base's attempt 1 and its intent: %v", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the base's message: %v", err)
-	}
+	commitPostAttemptFixture(t, tx)
 	return id
 }
 

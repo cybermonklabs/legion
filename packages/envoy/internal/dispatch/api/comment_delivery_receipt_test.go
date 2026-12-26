@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -236,7 +237,7 @@ func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T
 	}))
 	settledCommentDeliveries(t, database, comment.ID)
 
-	if _, err := database.Pool.Exec(context.Background(), `
+	if _, err := storetest.ExecAttempts(context.Background(), database.Pool, `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at)
 		values ($1, 'session:s1', 2, 'steer', 's1', 'pending', now())
 	`, comment.ID); err != nil {

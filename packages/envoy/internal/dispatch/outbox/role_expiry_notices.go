@@ -251,7 +251,7 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	if err != nil || !held {
 		return nil, false, err
 	}
-	if err := attempts.lockOwner(ctx, deps, tx); err != nil {
+	if err := attempts.enterUpdate(ctx, deps, tx); err != nil {
 		return nil, false, err
 	}
 	end := store.KeptDeliveryExpiry{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
@@ -268,11 +268,14 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	return receipts, true, nil
 }
 
-func (attempts keptDeliveryAttempts) lockOwner(ctx context.Context, deps Deps, tx pgx.Tx) error {
-	if attempts.unowned {
-		return nil
+func (attempts keptDeliveryAttempts) enterUpdate(ctx context.Context, deps Deps, tx pgx.Tx) error {
+	if !attempts.unowned {
+		if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
+			return err
+		}
 	}
-	return deps.Broker.LockOwners(ctx, tx, attempts.owner)
+	_, err := store.EnterPostAttemptWrite(ctx, tx, nil)
+	return err
 }
 
 func (attempts keptDeliveryAttempts) failCarried(

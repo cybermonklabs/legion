@@ -40,7 +40,7 @@ const AskReplyChains = `
 // it.
 const CommentDeliveryColumns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, ` +
 	`resolve_error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at, urgency, ` +
-	`connected_only is not null, command_outcome`
+	`connected_only is not null, command_outcome, post_attempt`
 
 // CommentDeliveryColumnsOf is CommentDeliveryColumns over the comment_deliveries row a statement
 // names row, for a statement whose other tables share a column name with it.
@@ -49,7 +49,7 @@ func CommentDeliveryColumnsOf(row string) string {
 		row + `.envelope_id, ` + row + `.duplicate, ` + row + `.state, ` + row + `.error, ` + row + `.resolve_error, ` +
 		row + `.reply_id::text, ` + row + `.created_at, ` + row + `.requested_by, ` + row + `.accepted_at, ` +
 		row + `.accepted_as, ` + row + `.withdrawn_at, ` + row + `.urgency, ` + row + `.connected_only is not null, ` +
-		row + `.command_outcome`
+		row + `.command_outcome, ` + row + `.post_attempt`
 }
 
 // CommentMentionColumns is the comment_mentions select list that CommentSideTables unions
@@ -59,7 +59,7 @@ func CommentDeliveryColumnsOf(row string) string {
 // comment id, target, delivery and resolved session id by their places in this list.
 const CommentMentionColumns = `comment_id::text, target, null::integer, delivery, resolved_session_id, null::text, null::boolean, ` +
 	`null::text, null::text, null::text, null::text, null::timestamptz, null::jsonb, null::timestamptz, null::text, ` +
-	`null::timestamptz, null::text, null::boolean, null::text`
+	`null::timestamptz, null::text, null::boolean, null::text, null::integer`
 
 // CommentMentionAtCut keeps a mention written with its comment or added by an edit at or
 // before the cut ($2). A null cut keeps every mention.

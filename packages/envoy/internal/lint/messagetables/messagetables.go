@@ -101,6 +101,7 @@ var Exemptions = []Exemption{
 	{Package: "internal/dispatch/store", File: "moved_posts_copy.go", Holder: "movedThreadWalk", Reason: movedPostsCopyReason},
 	{Package: "internal/dispatch/store", File: "moved_posts_copy_rootless.go", Holder: "movedRootlessComments", Reason: movedPostsCopyReason},
 	{Package: "internal/dispatch/store", File: "moved_posts_copy.go", Holder: "owedQueueSteps", Reason: movedPostsCopyReason},
+	{Package: "internal/dispatch/store", File: "moved_posts_copy.go", Holder: "MarkMovedPostsCopyDone", Reason: "the copy verifies aliases, witnesses and physical twins before recording completion, and reads only the completion record after contraction"},
 	{Package: "internal/dispatch/asof", Holder: "shadows", Reason: "the list of the tables a past-time read shadows names each table the database holds while it holds it"},
 	{Package: "internal/dispatch/asof", Holder: "CutReadTables", Reason: "the list of the tables a past-time read reads under a predicate names each table the database holds while it holds it"},
 	{Package: "internal/lint/itemwriters", Holder: "itemRowTables", Reason: "a code rule's own list of the tables it holds writers of"},

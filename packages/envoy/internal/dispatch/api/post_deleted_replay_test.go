@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func keyedSessionRequest(t *testing.T, handler http.Handler, method, target string, body any, key string) *httptest.ResponseRecorder {
@@ -35,7 +36,7 @@ func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 	session := sessionActor()["id"].(string)
 	seedMention := func(t *testing.T, commentID string) {
 		t.Helper()
-		if _, err := database.Pool.Exec(context.Background(), `
+		if _, err := storetest.ExecAttempts(context.Background(), database.Pool, `
 			with mention as (
 				insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
 				values ($1, 'session:' || $2, 'steer', $2)

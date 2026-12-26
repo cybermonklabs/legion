@@ -388,7 +388,8 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts
 	}
 	sides := make(map[string]commentSideRows)
 	for _, record := range row.ReplySides {
-		if err := addCommentSideRow(record, commentSideKindColumn, commentSideFields, sides); err != nil {
+		fields := record.FieldCount()
+		if err := addCommentSideRow(record, fields-1, fields, sides); err != nil {
 			return askThreadParts{}, err
 		}
 	}
@@ -445,11 +446,6 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts
 	}
 	return parts, nil
 }
-
-const (
-	commentSideKindColumn = 19
-	commentSideFields     = 20
-)
 
 func (s *server) decodeInboxThreads(rows []inbox.ThreadRow) ([]displaymodel.MyReplyRow, []*meInboxPriorityRank, error) {
 	threads := make([]displaymodel.MyReplyRow, len(rows))

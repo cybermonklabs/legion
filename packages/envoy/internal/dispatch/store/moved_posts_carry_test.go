@@ -170,7 +170,7 @@ type movedQuerier interface {
 
 // compareMovedPairOn is compareMovedPair reading through q, so a test compares the rows a still
 // open transaction sees.
-func compareMovedPairOn(t *testing.T, ctx context.Context, q movedQuerier, catalog map[string]map[string]bool,
+func compareMovedPairOn(t testing.TB, ctx context.Context, q movedQuerier, catalog map[string]map[string]bool,
 	pair storetest.MovedPair, shapes storetest.MessageShapes) {
 	t.Helper()
 	columns, ok := catalog[pair.CommentTable]
@@ -235,7 +235,7 @@ func compareMovedPairOn(t *testing.T, ctx context.Context, q movedQuerier, catal
 	defer rows.Close()
 	for rows.Next() {
 		var (
-			key                []string
+			key                []*string
 			message, comment   bool
 			equal              = make([]bool, len(checks))
 			messageValues      = make([]*string, len(checks))
@@ -250,7 +250,11 @@ func compareMovedPairOn(t *testing.T, ctx context.Context, q movedQuerier, catal
 			t.Errorf("%s: read a compared row: %v", pair.Name(), err)
 			return
 		}
-		keyColumns, values = strings.Join(pair.MessageKey, ", "), strings.Join(key, ", ")
+		keyTexts := make([]string, len(key))
+		for index, value := range key {
+			keyTexts[index] = movedText(value)
+		}
+		keyColumns, values = strings.Join(pair.MessageKey, ", "), strings.Join(keyTexts, ", ")
 		shape := movedShapeOf(shapes, key, messageValues, commentValues)
 		switch {
 		case !comment:
@@ -296,8 +300,13 @@ func movedValue(alias, column string) string {
 
 // movedShapeOf is the shape of the seeded message a compared row names in its key or its values,
 // or a note that it names none.
-func movedShapeOf(shapes storetest.MessageShapes, key []string, values ...[]*string) string {
-	texts := slices.Clone(key)
+func movedShapeOf(shapes storetest.MessageShapes, key []*string, values ...[]*string) string {
+	texts := make([]string, 0, len(key))
+	for _, value := range key {
+		if value != nil {
+			texts = append(texts, *value)
+		}
+	}
 	for _, side := range values {
 		for _, value := range side {
 			if value != nil {
@@ -328,4 +337,113 @@ func movedRuleText(rule storetest.MovedRule) string {
 		return "derived by " + rule.Function
 	}
 	return "the same value"
+}
+
+type movedComparisonFailures struct {
+	testing.TB
+	messages []string
+}
+
+func (f *movedComparisonFailures) Errorf(format string, args ...any) {
+	f.messages = append(f.messages, fmt.Sprintf(format, args...))
+}
+
+func TestTheFullDeliveryComparisonRejectsMissingAndExchangedAddresses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, shapes := movedPostsBeforeTheCopy(t)
+	storetest.CopyMovedPosts(t, database)
+	id := shapes[storetest.ShapeTargetedAttempts][0]
+	execUnderTheGuard(t, ctx, database,
+		guardedStatement{"inject independent originating addresses", `set local session_replication_role = replica`, nil},
+		guardedStatement{"replace the message attempts with identical payloads", `
+			delete from message_deliveries where message_id = $1`, []any{id}},
+		guardedStatement{"replace the comment attempts with identical payloads", `
+			delete from comment_deliveries where comment_id = $1`, []any{id}},
+		guardedStatement{"record the originating legacy addresses", `
+			insert into message_deliveries
+			(message_id, attempt, comment_target, comment_attempt, delivery, session_id, state, created_at)
+			values ($1, 7, 'role:historical', 1, 'steer', 'same-session', 'sent', '2001-01-01'),
+			       ($1, 8, 'session:s-moved-two', 1, 'steer', 'same-session', 'sent', '2001-01-01')`, []any{id}},
+		guardedStatement{"record the originating comment addresses", `
+			insert into comment_deliveries
+			(comment_id, target, attempt, post_attempt, delivery, session_id, state, created_at)
+			values ($1, 'role:historical', 1, 7, 'steer', 'same-session', 'sent', '2001-01-01'),
+			       ($1, 'session:s-moved-two', 1, 8, 'steer', 'same-session', 'sent', '2001-01-01')`, []any{id}},
+		guardedStatement{"change current target presentation", `
+			update messages set target = 'session:s-moved-two' where id = $1`, []any{id}},
+	)
+	catalog := readMovedCatalog(t, database)
+	var pair storetest.MovedPair
+	for _, candidate := range storetest.MovedPairs {
+		if candidate.MessageTable == "message_deliveries" {
+			pair = candidate
+			break
+		}
+	}
+	if pair.MessageTable == "" {
+		t.Fatal("the comparison catalog has no delivery pair")
+	}
+	origin := queryOne[string](t, ctx, database, "the originating addresses retained by the proof", `
+		select string_agg(target || ':' || attempt || '=' || post_attempt, ',' order by post_attempt)
+		from comment_deliveries where comment_id = $1`, id)
+	if want := "role:historical:1=7,session:s-moved-two:1=8"; origin != want {
+		t.Fatalf("originating addresses = %q, want %q", origin, want)
+	}
+	baseline := &movedComparisonFailures{TB: t}
+	compareMovedPairOn(baseline, ctx, database.Pool, catalog, pair, shapes)
+	if len(baseline.messages) != 0 {
+		t.Fatalf("independently witnessed identical-payload attempts did not compare equal: %s", strings.Join(baseline.messages, "\n"))
+	}
+
+	for _, damage := range []struct {
+		name string
+		sql  []string
+	}{
+		{"missing alias", []string{`update comment_deliveries set post_attempt = null where comment_id = $1 and post_attempt = 7`}},
+		{"missing message twin", []string{`delete from message_deliveries where message_id = $1 and attempt = 7`}},
+		{"missing comment twin", []string{`delete from comment_deliveries where comment_id = $1 and post_attempt = 7`}},
+		{"missing witness", []string{`update message_deliveries set comment_target = null, comment_attempt = null where message_id = $1 and attempt = 7`}},
+		{"extra unmapped moved attempt", []string{`insert into comment_deliveries (comment_id, target, attempt, delivery, state)
+			values ($1, 'role:extra-unmapped', 1, 'steer', 'sent')`}},
+		{"moved comment attempt without message post", []string{
+			`insert into comments (id, issue_key, author, body, moved)
+				select '00000000-0000-4000-8000-000000000099', issue_key, author, 'Moved without message.', true
+				from comments where id = $1`,
+			`insert into comment_deliveries (comment_id, target, attempt, post_attempt, delivery, state)
+				select '00000000-0000-4000-8000-000000000099', 'role:orphan', 1, 1, 'steer', 'sent'
+				from comments where id = $1`,
+		}},
+		{"exchanged identical payloads", []string{
+			`update message_deliveries set comment_target = 'role:temporary-exchange' where message_id = $1 and attempt = 7`,
+			`update message_deliveries set comment_target = 'role:historical' where message_id = $1 and attempt = 8`,
+			`update message_deliveries set comment_target = 'session:s-moved-two' where message_id = $1 and attempt = 7`,
+		}},
+	} {
+		t.Run(damage.name, func(t *testing.T) {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin injected %s: %v", damage.name, err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+				t.Fatalf("permit injected storage damage: %v", err)
+			}
+			for _, statement := range damage.sql {
+				if _, err := tx.Exec(ctx, statement, id); err != nil {
+					t.Fatalf("inject %s: %v", damage.name, err)
+				}
+			}
+			failures := &movedComparisonFailures{TB: t}
+			compareMovedPairOn(failures, ctx, tx, catalog, pair, shapes)
+			if len(failures.messages) == 0 {
+				t.Errorf("full comparison accepted %s while retaining originating addresses %s", damage.name, origin)
+			}
+			for _, failure := range failures.messages {
+				if strings.Contains(failure, "read a compared row") || strings.Contains(failure, "compare the pair's rows:") {
+					t.Errorf("comparison failed to inspect %s: %s", damage.name, failure)
+				}
+			}
+		})
+	}
 }

@@ -186,6 +186,13 @@ func (w addressingWrites) route(t *testing.T, key, role string, by model.Actor) 
 	})
 }
 
+func seedAttempt(ctx context.Context, tx pgx.Tx, statement string, args ...any) error {
+	return storetest.AttemptHistoryIn(ctx, tx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, statement, args...)
+		return err
+	})
+}
+
 // targetMessage writes a message aimed at a role as the API's createStoredMessage stores it: the
 // row, the message.created event, and the message's first attempt, pending and naming no session
 // yet.
@@ -204,7 +211,7 @@ func (w addressingWrites) targetMessage(t *testing.T, key, role string, by model
 		`, message.IssueKey, author, message.Body, target).Scan(&message.ID, &message.CreatedAt); err != nil {
 			return model.Event{}, err
 		}
-		if _, err := tx.Exec(ctx, `
+		if err := seedAttempt(ctx, tx, `
 			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
 			values ($1, 1, 'steer', '', 'pending', $2)
 		`, message.ID, author); err != nil {
@@ -243,7 +250,7 @@ func (w addressingWrites) mentionRole(t *testing.T, key, role, reader string, by
 		`, comment.ID, target, reader); err != nil {
 			return model.Event{}, err
 		}
-		if _, err := tx.Exec(ctx, `
+		if err := seedAttempt(ctx, tx, `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at)
 			values ($1, $2, 1, 'steer', $3, 'pending', now())
 		`, comment.ID, target, reader); err != nil {
@@ -310,7 +317,7 @@ func (w addressingWrites) editAddingRoleMention(t *testing.T, key, commentID, me
 		`, commentID, target); err != nil {
 			return model.Event{}, err
 		}
-		if _, err := tx.Exec(ctx, `
+		if err := seedAttempt(ctx, tx, `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at)
 			values ($1, $2, 1, 'steer', 'pending', now())
 		`, commentID, target); err != nil {

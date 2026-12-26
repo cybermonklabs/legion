@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // keptRecord is one kept_delivery_expiries row as these tests read it: its key and its
@@ -84,9 +85,11 @@ func TestReleaseOnesPruneKeepsAQueuedAttemptsKeptRecord(t *testing.T) {
 		{2, "env-settled", "failed"},
 		{3, "env-recent", "failed"},
 	} {
-		keptExec(t, database, "write attempt "+attempt.envelope, `
+		if _, err := storetest.ExecAttempts(ctx, database.Pool, `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, envelope_id, state)
-			values ($1, $2, $3, 'aside', $4, $5)`, comment, "role:"+role, attempt.number, attempt.envelope, attempt.state)
+			values ($1, $2, $3, 'aside', $4, $5)`, comment, "role:"+role, attempt.number, attempt.envelope, attempt.state); err != nil {
+			t.Fatalf("write attempt %s: %v", attempt.envelope, err)
+		}
 	}
 	queued := keptRecord{envelope: "env-queued", role: role, kind: "comment", post: comment}
 	recent := keptRecord{envelope: "env-recent", role: role, kind: "comment", post: comment}

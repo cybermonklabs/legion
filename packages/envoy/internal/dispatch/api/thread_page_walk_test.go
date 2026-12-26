@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type threadPageJSON struct {
@@ -397,7 +398,7 @@ func seedPageMessage(t *testing.T, db *store.Store, key string, author model.Act
 		t.Fatalf("seed message: %v", err)
 	}
 	if target != nil {
-		if _, err := db.Pool.Exec(t.Context(), `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', '', 'failed')`, id); err != nil {
+		if _, err := storetest.ExecAttempts(t.Context(), db.Pool, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', '', 'failed')`, id); err != nil {
 			t.Fatalf("seed message %s's first attempt: %v", id, err)
 		}
 	}

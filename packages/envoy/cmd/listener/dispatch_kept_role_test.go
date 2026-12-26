@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -329,7 +330,7 @@ func outboxHeldRoleComment(t *testing.T, database *dispatchstore.Store, broker *
 	`, commentID, target); err != nil {
 		t.Fatalf("create the mention of %s: %v", target, err)
 	}
-	if _, err := database.Pool.Exec(ctx, `
+	if _, err := storetest.ExecAttempts(ctx, database.Pool, `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at, claimed_at)
 		values ($1, $2, 1, 'steer', $3, 'pending', now() - interval '2 minutes', now() - interval '2 minutes')
 	`, commentID, target, sessionID); err != nil {

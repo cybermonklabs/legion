@@ -284,7 +284,7 @@ func TestAnIntentPastItsBoundIsFailedAndNeverSent(t *testing.T) {
 	ageReleaseOneAttempts(t, roll.database, post)
 
 	var message string
-	releaseOneScan(t, roll.database, "write a base message whose intent is past its bound", `
+	releaseOneScanAttempts(t, roll.database, "write a base message whose intent is past its bound", `
 		with written as (
 			insert into messages (author, body, target, created_at)
 			values ('{"kind":"user","id":"alice"}', 'A base message past its intent''s bound.', 'session:' || $1, now() - make_interval(secs => $2) - interval '1 hour')

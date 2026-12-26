@@ -61,7 +61,7 @@ func TestTheBaseFailsAndDoublesNoReleaseOnePostWhileItHoldsThePublisher(t *testi
 	ageReleaseOneAttempts(t, roll.database, crowded...)
 	comment := releaseOneMention(t, base, held.issue, "A comment whose mention an edit removed.")
 	undeliverable := releaseOneSessionID()
-	releaseOneExec(t, roll.database, "write the attempt whose mention is gone", `
+	releaseOneExecAttempts(t, roll.database, "write the attempt whose mention is gone", `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
 		values ($1::uuid, 'session:' || $2, 1, 'steer', $2, 'pending', now() - interval '2 minutes')`, comment, undeliverable)
 

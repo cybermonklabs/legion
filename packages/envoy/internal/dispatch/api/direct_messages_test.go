@@ -490,7 +490,7 @@ func seedConversations(t *testing.T, database *store.Store, count int, issueKey 
 	`, count, issueKey, author, tag); err != nil {
 		t.Fatalf("seed %s roots: %v", tag, err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), `
+	if _, err := storetest.ExecAttempts(context.Background(), database.Pool, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
 		select id, 1, 'btw', 's1', 'sent' from messages where in_reply_to is null and body like $1 || ' question %'
 	`, tag); err != nil {
@@ -723,7 +723,7 @@ func TestADeliveredOnlyConversationIsListedAndCountsNothingUnread(t *testing.T) 
 	`, `{"kind":"user","id":"`+login+`"}`, issue.Key).Scan(&rootID); err != nil {
 		t.Fatalf("seed the role-targeted root: %v", err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), `
+	if _, err := storetest.ExecAttempts(context.Background(), database.Pool, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
 		values ($1::uuid, 1, 'aside', 's1', 'sent')
 	`, rootID); err != nil {

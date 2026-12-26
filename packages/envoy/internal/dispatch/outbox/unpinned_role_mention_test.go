@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -39,7 +40,7 @@ func TestACommentAnUnansweredRoleMentionNotYetPinnedReachesThatSessionOnce(t *te
 			SuppressRoute: true, SuppressedRoute: route,
 		},
 	})
-	if _, err := rig.database.Pool.Exec(ctx, `
+	if _, err := storetest.ExecAttempts(ctx, rig.database.Pool, `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at, claimed_at)
 		values ($1, $2, 1, 'steer', null, 'pending', now() + $3::interval, now() + $3::interval)
 	`, commentID, target, stagedAhead); err != nil {

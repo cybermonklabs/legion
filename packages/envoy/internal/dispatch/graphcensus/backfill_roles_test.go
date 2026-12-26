@@ -155,7 +155,7 @@ func TestTheBackfillGivesAMovedPostsSessionAndRoleTheirNodesWithTheMessageTables
 	`, "role:"+role).Scan(&message); err != nil {
 		t.Fatalf("write the message to the role: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `
+	if _, err := storetest.ExecAttempts(ctx, database.Pool, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1::uuid, 1, 'steer', $2, 'sent')
 	`, message, session); err != nil {
 		t.Fatalf("write the attempt that reached %s: %v", session, err)

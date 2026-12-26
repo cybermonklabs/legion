@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -271,7 +272,7 @@ func (rig *directPostRig) baseDirectMessage(t *testing.T, session, body string) 
 		`{"kind":"user","id":"alice"}`, body, "session:"+session).Scan(&id); err != nil {
 		t.Fatalf("write a base direct message to %s: %v", session, err)
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `
+	if _, err := storetest.ExecAttempts(ctx, rig.database.Pool, `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'steer', $2, 'sent')`, id, session); err != nil {
 		t.Fatalf("write the sent attempt of the base message %s: %v", id, err)
 	}
