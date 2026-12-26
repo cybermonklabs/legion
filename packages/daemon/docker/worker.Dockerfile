@@ -687,6 +687,17 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       /var/run/legion/state /var/run/legion/agent-secrets \
     && install -d -m 0700 -o 1000 -g 1000 /var/run/legion/watchman
 
+# Use the source package of the Git installed in runtime-base so both builds get Debian's updates.
+FROM runtime-base AS virtual-git
+WORKDIR /build/virtual-git
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get -o APT::Update::Error-Mode=any update \
+    && apt-get install -y --no-install-recommends build-essential dpkg-dev gettext \
+      libcurl4-gnutls-dev libexpat1-dev libpcre2-dev zlib1g-dev
+RUN --mount=type=bind,source=packages/daemon/docker/virtual-git,target=/tmp/virtual-git \
+    sh /tmp/virtual-git/build.sh /tmp/virtual-git/promised-cache-tree.patch /out \
+    && rm -rf /build/virtual-git /var/lib/apt/lists/*
+
 FROM tar-checked AS tar-stressed
 RUN --mount=type=bind,from=runtime-base,source=/var/lib/dpkg/status,target=/tmp/debian-status \
     --mount=type=bind,from=go,source=/out/legion-carry,target=/tmp/legion-carry \
@@ -788,6 +799,7 @@ COPY --from=toolchain /opt/language-servers/node_modules/typescript/ThirdPartyNo
 COPY --from=toolchain /opt/language-servers/node_modules/typescript-language-server/LICENSE /in/typescript-language-server-LICENSE
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/LICENSE.txt /in/pyright-LICENSE.txt
 COPY --from=toolchain /opt/language-servers/node_modules/pyright/dist/typeshed-fallback/LICENSE /in/pyright-typeshed-LICENSE
+COPY --from=virtual-git /out/opt/legion/virtual-git/source.txt /in/virtual-git-source
 RUN set -eu; mkdir -p /out; . /in/tags.env; \
     azure_cli_version=$(sed -n 's/^azure-cli==//p' /in/azure-cli/requirements.in); \
     : "${azure_cli_version:?azure-cli pin not read from /in/azure-cli/requirements.in}"; \
@@ -806,6 +818,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
     assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. The image ships only a chromium launcher and a download pin, not Chrome: a running pod fetches Chrome for Testing on first browser use. The downloaded browser's ABOUT and chrome://credits page stay with that runtime installation, not in these image notices. The CodeGraph plugin is patched (the patch is in /opt/omp-plugins/patches) and keeps its MIT license at /opt/omp-plugins/node_modules/@bopstack/pi-codegraph/LICENSE. npm packages installed unmodified carry their own license files beside them: the plugin's dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
       "Debian packages installed in the image, one per line, each with its terms in /usr/share/doc/<package>/copyright" /in/debian-packages \
+      "Git for virtual workspaces: source and license locations" /in/virtual-git-source \
       "GNU tar ${TAR_VERSION}, /usr/bin/tar, in place of the binary of the Debian package tar: where its source is, then the COPYING of that source" /in/tar-source \
       "libacl ${acl_version%-r*}, linked statically into /usr/bin/tar: the COPYING.LGPL of Alpine's acl-doc ${acl_version}" "$acl_license" \
       "musl ${musl_version%-r*}, linked statically into /usr/bin/tar (Alpine's musl-dev ${musl_version}), and the musl of /usr/local/bin/jj, the jj release's x86_64 musl build: COPYRIGHT of musl's ${musl_version%-r*} release, https://musl.libc.org/releases/musl-${musl_version%-r*}.tar.gz (the tar stage checks the archive against ARG MUSL_SHA256)" "$musl_license" \
@@ -1092,6 +1105,22 @@ RUN --mount=type=bind,source=packages/daemon/docker/kubectl/image-check/main.go,
     set -eu; scratch="$(mktemp -d)"; \
     GOCACHE="$scratch" GO111MODULE=off go run /tmp/kubectl-image-check.go; \
     rm -rf "$scratch"
+COPY --from=virtual-git /out/opt/legion/virtual-git /opt/legion/virtual-git
+RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/check.sh,target=/tmp/virtual-git-check.sh \
+    set -eu; \
+    git=/opt/legion/virtual-git/bin/git; \
+    sh /tmp/virtual-git-check.sh "$git"; \
+    test "$("$git" config --system --get core.packedGitWindowSize)" = 32m; \
+    unset GIT_EXEC_PATH; \
+    exec_path="$("$git" --exec-path)"; \
+    helper="$(realpath -e "$exec_path/git-remote-https")"; \
+    case "$helper" in \
+      /opt/legion/virtual-git/*) test -x "$helper" ;; \
+      *) echo "virtual workspace Git resolved its HTTPS helper outside its prefix: $helper" >&2; exit 1 ;; \
+    esac; \
+    printf 'capabilities\n\n' | "$git" remote-https fixture https://example.invalid > /tmp/virtual-git-capabilities; \
+    grep -Fx fetch /tmp/virtual-git-capabilities; \
+    rm /tmp/virtual-git-capabilities
 COPY --chmod=0755 packages/daemon/docker/gh /opt/legion/bin/gh
 COPY --chmod=0755 packages/daemon/docker/git /opt/legion/bin/git
 COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj

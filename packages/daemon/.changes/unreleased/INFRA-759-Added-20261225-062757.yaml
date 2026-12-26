@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The worker image includes a Git build for virtual workspaces at `/opt/legion/virtual-git/bin/git`.
+  It can commit one edit without fetching unchanged file contents that the server promises to supply.
+time: 2026-12-25T06:27:57Z
+custom:
+    Issue: INFRA-759
