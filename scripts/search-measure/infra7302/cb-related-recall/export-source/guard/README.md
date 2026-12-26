@@ -29,10 +29,24 @@ The supervisor is a dedicated Linux child subreaper with no prior children.
 The external timeout starts one new session and owned process group.
 The supervisor retains the timeout leader as an unreaped child while descendants remain, so that group identity cannot be reused before signaling ends.
 It discovers only its own descendant tree through procfs, including adopted orphans.
+Procfs child entries can be nonleader task IDs rather than process IDs.
+Discovery reads each task's `Pid`/`Tgid`, verifies the same-start task under `/proc/<tgid>/task/<tid>`, and pins the owning process leader through its pidfd before accepting thread coverage.
+Parent/group and thread-group identities must still match after acquisition; missing or contradictory evidence remains unverified.
+It neither treats a live nonleader thread as an exited process nor demands a separate process pidfd for each thread.
+Each thread group's children are enumerated once per breadth-first pass, across all its tasks, so children forked by nonleader threads are still discovered.
 A descendant that creates another session is signaled through its pidfd, not by an unverified process-group number.
+If pidfd acquisition fails, only an observed same-identity exit state, a changed start time, or both procfs absence and a signal-zero ESRCH probe verify that the original identity ended.
+ENOENT or ESRCH from `pidfd_open` alone does not prove exit.
+A verified ordinary exit-before-track remains eligible for normal completion.
+A still-live identity without a pidfd, or an identity whose liveness cannot be verified, refuses qualification with `ownership-unverified`.
+Unpinned identities remain in teardown accounting until their end is verified.
+The supervisor can also signal a verified direct child by its reserved numeric PID because it has no concurrent reaper; it never uses that path for a deeper descendant or a replacement identity.
 The lock remains held while descendants are discovered, signaled, reaped and finalized, including when the proxy and timeout finish before an orphan.
 A successful proxy exit with a surviving descendant is a failed attempt, not successful completion.
-TERM escalates to KILL after the fixed grace; a child that does not disappear keeps the lock held rather than being declared gone.
+TERM escalates to KILL after the fixed grace; KILL is repeated while children remain so a process forked during termination is not missed.
+A child that does not disappear keeps the lock held rather than being declared gone.
+A discovery failure during teardown is retained and retried, not treated as an empty child list.
+Receipt refusal finalization follows verified teardown; persistent inaccessible ownership evidence keeps the lock held instead of fabricating completion.
 External SIGKILL of the supervisor, inaccessible procfs, kernel failure, adversarial processes that transfer private file descriptors outside the tree and uninterruptible kernel I/O are not guarantees supplied by this user-space supervisor.
 
 Once per second, the directory observer walks only the new private run directory, without following symlinks.
@@ -55,6 +69,9 @@ A killed timeout can be `-9` in the raw wait record while its shell-compatible w
 A child or timeout raw nonzero status is not replaced with a guard-specific status.
 If the raw timeout exit is zero but the guard refuses the run, only the wrapper exit becomes `70`; raw zero remains recorded.
 A timeout that kills the recorder can leave the exporter raw exit unknown (`null`), never invented.
+The `ownership` object retains ended/raced identity evidence (`pid`, procfs `start`, parent/group, classification, exit basis, pidfd errno and supervision/teardown phase), unverified identities and errno categories, unresolved identities, adopted reap count and discovery/teardown errors.
+`supervisor_error` records the initiating exception type and errno separately from both raw wait statuses and the guard reason.
+`ownership.threads` records verified nonleader membership with task ID/start, owning TGID/start, parent/group, phase and `thread-covered-by-owned-pidfd` classification.
 
 Qualification requires observed timeout and exporter zero exits, no guard reason, the matching source identities, a complete adjacent receipt, exact corpus bytes/hash and an independent issue/pair/direction census.
 The bounded child performs the census before it exits.
@@ -74,19 +91,97 @@ Its threshold changes exist only on the explicit synthetic fixture route and can
 Admission thresholds and one-second sampling remain fixed; synthetic availability readings are labeled fixtures, not measurements.
 The outer real pod lock serializes the proof, while per-case private locks permit direct lock-lifetime observations without recursively acquiring the pod lock.
 
-Smallest complete synthetic proof:
+Complete synthetic proof — parent command, NOT RUN:
 
 ```bash
-flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --output /legion/scratch/tmp/a54-guard-proof
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --output /legion/scratch/tmp/a54-race-lifecycle-proof
 ```
 
 The expected proof exit is zero only if all cases pass.
 Expected artifacts include per-case argv/source manifests, raw child/timeout results, inherited limits, lock observations, rejected raced receipts and a final `results.json`.
 No accepted exporter matrix runs.
-The cases cover normal zero, failure 23, sampled directory crossing, directory raced success, TERM wall expiry 124, KILL wall expiry, AS allocation refusal, FSIZE signal, CORE suppression, an orphan in another session, unrelated-process survival, post-lock memory/disk refusal and raw-zero guard qualification controls.
+The 13 existing attempt cases and their assertions are retained: normal zero, failure 23, sampled directory crossing, directory raced success, a directory crossing with exporter and timeout zero exits, TERM wall expiry 124, KILL wall expiry, AS allocation refusal, FSIZE signal, CORE suppression, an orphan in another session, and post-lock memory/disk refusal.
+Eight ownership cases bring the complete inventory to 21:
+
+| Case | Required behavior |
+| --- | --- |
+| `pidfd-exit-before-track` | A real owned descendant passes the discovery/stat barrier, exits and is reaped before the real pidfd syscall; retain the syscall errno and verified-ended identity; preserve normal timeout/exporter/wrapper zeros and synthetic qualification. |
+| `pidfd-enoent-ended` | The same real exit barrier with explicit ENOENT injection; independently verify absence plus ESRCH; preserve normal zero qualification. |
+| `pidfd-enoent-live` | ENOENT on a real live descendant must record `live-without-pidfd`, refuse qualification, drain it and reject the matching receipt. |
+| `pidfd-permission-live` | EPERM on a real live descendant must retain the permission category and refuse rather than treat it as exit. |
+| `pidfd-enoent-unknown` | ENOENT plus an unavailable stat for a real live descendant must remain `liveness-or-identity-unknown`; a successful signal-zero existence probe must not be accepted as exit. |
+| `pidfd-facility-live` | ENOSYS on a real live descendant must retain the facility category and refuse. |
+| `pidfd-teardown-exit` | An injected supervisor exception enters teardown while the racer is armed; rediscovery releases/reaps that real child before injected ENOENT; retain teardown-phase ended evidence and finalize the original refusal. |
+| `pidfd-teardown-discovery-error` | Add one discovery exception after that teardown race; retain the exception, rediscover again and complete refusal/receipt finalization only after children end. |
+
+The ownership fixture blocks the supervisor's observer while it arms the real child, so discovery cannot acquire its pidfd before the barrier is ready.
+Fault injection and independent WNOWAIT observation of the real leader exit exist only in the proof process, not as production overrides.
+Each ownership case compares raw timeout exit with the independently observed real wait status and exporter exit with the retained recorder result; an unobserved exporter status must stay `null`.
+Each ownership case also publishes the real synthetic proxy server thread's native TID and deterministically includes it in the owned parent's discovered children, covering systems that enumerate tasks as children.
+The case requires that real nonleader thread to be covered by its verified owning-process pidfd before the separately armed racer can exit.
+All non-target process pidfd calls still use the real syscall; unexpected errors retain PID, errno, stat and `Pid`/`Tgid`/`PPid` in case-level `natural-pidfd-errors.json`.
+No natural live process capability failure is waived to reach the intended fault barrier.
+The zero-exit directory case retains an over-limit payload and a matching complete receipt, then requires a nonzero wrapper exit with both raw zero exits unchanged.
+It catches a directory crossing observed during teardown or in the final sample without requiring a long-running child.
+Every started case checks inherited limits in both the exporter and its descendant, the private curl route, proxy-only environment, final lock release, and the death of the proxy, exporter and recorded descendants.
+An unrelated process in another group must survive every case.
 The orphan case directly tests that the lock stays exclusive after the proxy/timeout exit while the adopted detached child ignores TERM.
+The raw-zero qualification controls separately reject directory-limit, wall-expiry, descendants-after-exit and observer-error reasons against the normal case's complete matching synthetic publication.
+The proof also checks manifest-only rendering, refusal of production threshold overrides and wrong-input exit 2.
 The wrong-input surface command is `.../lifecycle_proof.py --not-a-mode`; it must exit 2 without creating a destination or starting children.
 The proof's success pair is synthetic and can only set `synthetic_qualified`, never `qualified_corpus`.
+
+Smallest direct owned-process regression — parent command, NOT RUN:
+
+```bash
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --case pidfd-enoent-ended --output /legion/scratch/tmp/a54-race-direct-proof
+```
+
+The real syscall variant uses `--case pidfd-exit-before-track` with another fresh destination.
+`--ownership-only --output /legion/scratch/tmp/a54-race-ownership-proof` selects all eight ownership cases while retaining wrong-input, render-only, production-override, source-identity and unrelated-process controls.
+Only a complete invocation exercises all 13 existing cases and the normal case's four raw-zero qualification controls.
+No command may overwrite `/legion/scratch/tmp/a54-guard-proof` or `/legion/scratch/tmp/a54-guard-parent-proof`; their original failed attempt remains read-only evidence.
+
+### Selected thread-rejection evidence
+
+The two thread-rejection cases are separate selections, not additions to the default 21-case invocation.
+The accepted 21-case evidence remains bound to its original source hashes; changing this fixture does not reattest that run.
+Do not repeat the 21-case lifecycle or accepted 34-case exporter composite for this extension.
+
+| Selected case | Fault and required refusal |
+| --- | --- |
+| `thread-membership-rejected` | A real nonleader proxy thread's first membership-path stat in each live ownership call reports its real start plus one; all other fields and the second read remain real. Its owner is first pinned through the real pidfd syscall. The thread must remain unverified with no covered-thread record. |
+| `thread-owner-pin-rejected` | The real proxy owner's pidfd acquisition raises EPERM before its first pin, including the acquisition called inside `thread_owner`. There is no cached descriptor at arming, before/after the ownership call, or at any acquisition. Both the live owner and affected thread must retain unverified evidence. |
+
+The first discovery waits for the synthetic exporter to publish its complete matching pair and readiness marker, so it cannot refuse before the receipt or target thread exists.
+The proxy thread and every non-target procfs identity/pidfd remain real.
+Both cases reuse wall 8 seconds, KILL grace 0.3 seconds, one-second sampling, existing per-case 15-second proof wait plus 8-second termination wait, inherited limits, transport, process-death, lock and unrelated-process controls.
+They require nonzero/no qualification, matching rejected receipt, exact observed leader/exporter/raw-wrapper mapping and saved final outcome.
+
+Parent-only selected cases and controls — NOT RUN:
+
+```bash
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B -c 'import ast,pathlib; p=pathlib.Path("/legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py"); ast.parse(p.read_text(),filename=str(p))'
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --thread-rejection-only --output /legion/scratch/tmp/a54-v305-selected-proof
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --thread-rejection-control thread-membership-rejected --output /legion/scratch/tmp/a54-v305-membership-control
+flock /legion/scratch/tmp/pod.lock /usr/bin/python3 -B /legion/scratch/tmp/measure-branch/scripts/search-measure/infra7302/cb-related-recall/export-source/guard/lifecycle_proof.py --thread-rejection-control thread-owner-pin-rejected --output /legion/scratch/tmp/a54-v305-owner-pin-control
+```
+
+The syntax command and two-case selection are expected to exit 0.
+Each control is expected to exit 1 with `error_type: AssertionError` and exactly `thread-membership-rejection-bypassed` or `thread-owner-pin-rejection-bypassed`, respectively.
+Any other nonzero result does not establish fault sensitivity.
+The controls compile an in-memory copy of the current `thread_owner`, disabling only the first membership refusal or second owner-pin refusal condition for the targeted live call.
+They change no production file, fake no successful pidfd, and use the same case assertions.
+The membership fault affects only its first read, so bypassing that specific check reaches real successful pin/membership verification rather than merely failing a later duplicate check.
+The owner-pin control must detect incorrect thread coverage even if the owner's independently retained EPERM still refuses the run.
+All shared lifetime, raw-status, source-identity and unrelated-process checks run before the expected specific control assertion.
+
+Case-level `thread-rejection-fault.json` records real/altered membership observations, owner acquisition attempts and cache state, calls from inside `thread_owner`, actual returns and successful-open count.
+`thread-rejection-control.json` identifies the in-memory condition disabled by a control.
+`thread-rejection-check.json` records specific rejection/bypass detection and raw/lifetime observations before any expected assertion failure.
+Selected `results.json` records its explicit selection, `retained_21_reattested: false` and `accepted_exporter_matrix_executed: false`.
+Use a fresh destination for each command and retain complete stdout, stderr and real exit codes, including expected control exit 1.
+An individual new case can also be selected with `--case <thread-case> --output <fresh-destination>`.
 
 Source checks, separate from lifecycle execution and still serialized:
 

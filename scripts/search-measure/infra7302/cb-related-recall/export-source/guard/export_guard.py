@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import argparse
+from collections import deque
 import ctypes
 from dataclasses import asdict, dataclass
+import errno
 import fcntl
 import hashlib
 import json
@@ -302,13 +304,30 @@ def directory_size(root):
     return total
 
 
-def process_stat(pid):
+def read_process_stat(path):
     try:
-        raw = Path('/proc', str(pid), 'stat').read_text()
+        raw = path.read_text()
     except (FileNotFoundError, ProcessLookupError):
         return None
     fields = raw[raw.rfind(')') + 2:].split()
     return {'state': fields[0], 'ppid': int(fields[1]), 'pgid': int(fields[2]), 'start': int(fields[19])}
+
+
+def process_stat(pid):
+    return read_process_stat(Path('/proc', str(pid), 'stat'))
+
+
+def process_tgid(pid):
+    try:
+        lines = Path('/proc', str(pid), 'status').read_text().splitlines()
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    identity = {name: int(value.strip()) for line in lines
+                for name, separator, value in [line.partition(':')]
+                if separator and name in ('Pid', 'Tgid')}
+    if identity.get('Pid') != pid or identity.get('Tgid', 0) <= 0:
+        raise ValueError('procfs task identity is incomplete or inconsistent')
+    return identity['Tgid']
 
 
 def children_of(pid):
@@ -316,11 +335,15 @@ def children_of(pid):
     try:
         tasks = list(Path('/proc', str(pid), 'task').iterdir())
     except (FileNotFoundError, ProcessLookupError):
+        if pid == os.getpid():
+            raise
         return result
     for task in tasks:
         try:
             result.update(int(value) for value in (task / 'children').read_text().split())
         except (FileNotFoundError, ProcessLookupError):
+            if pid == os.getpid() and task.name == str(pid):
+                raise
             continue
     return result
 
@@ -345,59 +368,194 @@ class OwnedRun:
                                         start_new_session=True)
         self.leader = self.process.pid
         self.known = {}
+        self.pending = {}
+        self.ended = {}
+        self.unverified = {}
+        self.threads = {}
+        self.discovery_errors = []
+        self.teardown_errors = []
+        self.phase = 'supervision'
         self.adopted_reaped = 0
         self.group_signals = set()
         self.escaped_signals = set()
-        self.track(self.leader)
+        self.discovery_complete = False
+        try:
+            self.track(self.leader)
+        except (OSError, ValueError, RuntimeError) as error:
+            self.note_error('leader-track', error)
 
-    def track(self, pid):
+    def note_error(self, operation, error):
+        self.discovery_complete = False
+        entry = {'operation': operation, 'type': type(error).__name__,
+                 'errno': getattr(error, 'errno', None), 'phase': self.phase}
+        entries = self.teardown_errors if self.phase == 'teardown' else self.discovery_errors
+        if entry not in entries:
+            entries.append(entry)
+
+    def ended_basis(self, pid, before, after):
+        if after is None:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return 'procfs-absent-and-esrch'
+            except OSError:
+                pass
+        elif before is not None and after['start'] != before['start']:
+            return 'identity-replaced'
+        elif after['state'] in ('Z', 'X', 'x'):
+            return 'exited-unreaped'
+        return None
+
+    def note_ended(self, pid, before, basis, number=None):
+        entry = {'pid': pid, 'start': before['start'] if before else None,
+                 'ppid': before['ppid'] if before else None, 'pgid': before['pgid'] if before else None,
+                 'classification': 'verified-ended', 'basis': basis, 'errno': number, 'phase': self.phase}
+        self.ended.setdefault((pid, entry['start']), entry)
+
+    def note_pending(self, pid, before, after, number, tgid=None):
+        basis = self.ended_basis(pid, before, after)
+        if basis is not None:
+            self.note_ended(pid, before, basis, number)
+            if basis != 'exited-unreaped':
+                self.pending.pop(pid, None)
+                return
+        category = ('lookup' if number in (errno.ENOENT, errno.ESRCH) else
+                    'permission' if number in (errno.EPERM, errno.EACCES) else
+                    'facility' if number in (errno.ENOSYS, errno.EINVAL, errno.ENODEV) else
+                    'resource' if number in (errno.EMFILE, errno.ENFILE, errno.ENOMEM) else 'other')
+        entry = {'pid': pid, 'tgid': tgid, 'start': before['start'] if before else None,
+                 'ppid': before['ppid'] if before else None, 'pgid': before['pgid'] if before else None,
+                 'state': after['state'] if after else None, 'errno': number, 'error_category': category,
+                 'classification': 'verified-ended' if basis else
+                                   'live-without-pidfd' if after is not None else 'liveness-or-identity-unknown',
+                 'phase': self.phase, 'stat': before}
+        self.pending[pid] = entry
+        if basis is None:
+            self.unverified.setdefault((pid, entry['start']), {key: value for key, value in entry.items() if key != 'stat'})
+
+    def thread_owner(self, tid, before, tgid):
+        leader = process_stat(tgid)
+        member = read_process_stat(Path('/proc', str(tgid), 'task', str(tid), 'stat'))
+        if (leader is None or process_tgid(tgid) != tgid or member is None
+                or member['start'] != before['start'] or member['ppid'] != before['ppid']
+                or member['pgid'] != before['pgid']
+                or leader['ppid'] != before['ppid'] or leader['pgid'] != before['pgid']):
+            self.note_pending(tid, before, process_stat(tid), None, tgid)
+            return None
+        self.track(tgid, leader)
+        pinned = self.current(tgid)
+        member = read_process_stat(Path('/proc', str(tgid), 'task', str(tid), 'stat'))
+        if (tgid not in self.known or pinned is None or pinned['start'] != leader['start']
+                or process_tgid(tid) != tgid or member is None
+                or member['start'] != before['start'] or member['ppid'] != pinned['ppid']
+                or member['pgid'] != pinned['pgid']):
+            self.note_pending(tid, before, process_stat(tid), None, tgid)
+            return None
+        # A process pidfd covers its threads; opening a nonleader TID need not be supported.
+        self.threads.setdefault((tid, before['start']), {
+            'tid': tid, 'start': before['start'], 'tgid': tgid, 'tgid_start': pinned['start'],
+            'ppid': pinned['ppid'], 'pgid': pinned['pgid'],
+            'classification': 'thread-covered-by-owned-pidfd', 'phase': self.phase,
+        })
+        self.pending.pop(tid, None)
+        return tgid
+
+    def track(self, pid, before=None):
         if pid in self.known:
-            return
-        before = process_stat(pid)
+            if before is None or self.known[pid][0] == before['start']:
+                return pid
+            os.close(self.known.pop(pid)[1])
+        before = process_stat(pid) if before is None else before
         if before is None:
+            self.note_pending(pid, None, None, None)
             return
+        tgid = process_tgid(pid)
+        if tgid is None:
+            self.note_pending(pid, before, process_stat(pid), None)
+            return None
+        if tgid != pid:
+            return self.thread_owner(pid, before, tgid)
         try:
             descriptor = os.pidfd_open(pid, 0)
-        except ProcessLookupError:
+        except OSError as error:
+            # Neither ENOENT nor ESRCH alone establishes this identity's liveness.
+            self.note_pending(pid, before, process_stat(pid), error.errno, tgid)
             return
-        after = process_stat(pid)
-        if after is None or after['start'] != before['start']:
-            os.close(descriptor)
-            return
-        self.known[pid] = (after['start'], descriptor)
+        try:
+            after = process_stat(pid)
+            if after is None or after['start'] != before['start']:
+                self.note_pending(pid, before, after, None, tgid)
+                return
+            self.known[pid] = (after['start'], descriptor)
+            self.pending.pop(pid, None)
+            descriptor = None
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+        return pid
 
     def current(self, pid):
-        current = process_stat(pid)
         entry = self.known.get(pid)
-        return current if entry is not None and current is not None and current['start'] == entry[0] else None
+        expected = entry[0] if entry is not None else self.pending.get(pid, {}).get('start')
+        current = process_stat(pid)
+        return current if expected is not None and current is not None and current['start'] == expected else None
+
+    def reap_adopted(self, pid, current):
+        if (pid == self.leader or current is None or current['ppid'] != os.getpid()
+                or current['state'] not in ('Z', 'X', 'x') or process_tgid(pid) != pid):
+            return False
+        try:
+            waited, _status = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            return False
+        if waited:
+            self.adopted_reaped += 1
+        return bool(waited)
 
     def discover(self):
-        pending = [(pid, os.getpid()) for pid in children_of(os.getpid())]
+        self.discovery_complete = True
+        pending = deque((pid, os.getpid()) for pid in sorted(children_of(os.getpid())))
         visited = set()
+        traversed = set()
         while pending:
-            pid, parent = pending.pop()
+            pid, parent = pending.popleft()
             if pid in visited:
                 continue
             visited.add(pid)
             candidate = process_stat(pid)
-            if candidate is None or candidate['ppid'] != parent:
+            if candidate is None:
+                self.note_pending(pid, None, None, None)
                 continue
-            self.track(pid)
-            current = self.current(pid)
-            if current is not None and current['ppid'] == parent:
-                pending.extend((child, pid) for child in children_of(pid))
-        for pid in list(self.known):
-            current = self.current(pid)
-            if pid != self.leader and current is not None and current['ppid'] == os.getpid() and current['state'] == 'Z':
-                try:
-                    waited, _status = os.waitpid(pid, os.WNOHANG)
-                except ChildProcessError:
-                    waited = 0
-                if waited:
-                    self.adopted_reaped += 1
-                    current = None
-            if pid != self.leader and current is None:
-                os.close(self.known.pop(pid)[1])
+            if candidate['ppid'] != parent:
+                continue
+            owner = self.track(pid, candidate) or pid
+            current = self.current(owner)
+            if current is not None and current['ppid'] == parent and owner not in traversed:
+                traversed.add(owner)
+                pending.extend((child, owner) for child in sorted(children_of(owner)))
+        for pid in list(set(self.known) | set(self.pending)):
+            entry = self.known.get(pid)
+            waiting = self.pending.get(pid)
+            before = waiting['stat'] if waiting is not None else {'start': entry[0]}
+            current = process_stat(pid)
+            reaped = self.reap_adopted(pid, current)
+            basis = 'adopted-reaped' if reaped else self.ended_basis(pid, before, current)
+            if waiting is not None and basis is not None:
+                self.note_ended(pid, before, basis, waiting['errno'])
+            if pid != self.leader and basis is not None and (reaped or basis != 'exited-unreaped'):
+                if entry is not None:
+                    os.close(self.known.pop(pid)[1])
+                self.pending.pop(pid, None)
+
+    def remaining(self):
+        return (set(self.known) | set(self.pending)) - {self.leader}
+
+    def drained(self):
+        return (self.discovery_complete and not self.remaining()
+                and children_of(os.getpid()) <= {self.leader})
+
+    def ownership_failed(self):
+        return bool(self.unverified or self.discovery_errors)
 
     def raw_exit(self):
         ended = os.waitid(os.P_PID, self.leader, os.WEXITED | os.WNOHANG | os.WNOWAIT)
@@ -406,11 +564,10 @@ class OwnedRun:
         return ended.si_status if ended.si_code == os.CLD_EXITED else -ended.si_status
 
     def signal_owned(self, number, include_group=True):
-        # The unreaped leader reserves the process-group id until every owned descendant has ended.
-        leader = self.current(self.leader)
-        if leader is None or leader['pgid'] != self.leader:
-            raise RuntimeError('owned process-group identity lost')
-        if include_group and number not in self.group_signals:
+        # Popen owns the unreaped session leader until finish; its group id cannot be reused.
+        if self.process.returncode is not None:
+            raise RuntimeError('owned leader was reaped before signaling ended')
+        if include_group and (number == signal.SIGKILL or number not in self.group_signals):
             try:
                 os.killpg(self.leader, number)
             except ProcessLookupError:
@@ -419,18 +576,43 @@ class OwnedRun:
         for pid, (start, descriptor) in list(self.known.items()):
             current = self.current(pid)
             identity = (pid, start, number)
-            if current is not None and current['pgid'] != self.leader and identity not in self.escaped_signals:
+            if ((current is None or current['pgid'] != self.leader)
+                    and (number == signal.SIGKILL or identity not in self.escaped_signals)):
                 try:
                     signal.pidfd_send_signal(descriptor, number)
                 except ProcessLookupError:
                     pass
                 self.escaped_signals.add(identity)
+        for pid in list(self.pending):
+            current = self.current(pid)
+            if (current is None or current['ppid'] != os.getpid()
+                    or current['state'] in ('Z', 'X', 'x') or process_tgid(pid) != pid):
+                continue
+            # No concurrent reaper exists: an unreaped direct child reserves this numeric pid.
+            identity = (pid, current['start'], number)
+            if number == signal.SIGKILL or identity not in self.escaped_signals:
+                try:
+                    os.kill(pid, number)
+                except ProcessLookupError:
+                    pass
+                self.escaped_signals.add(identity)
+
+    def evidence(self):
+        return {'ended': list(self.ended.values()), 'unverified': list(self.unverified.values()),
+                'threads': list(self.threads.values()),
+                'pending': [{key: value for key, value in entry.items() if key != 'stat'}
+                            for entry in self.pending.values()],
+                'adopted_reaped': self.adopted_reaped, 'discovery_errors': self.discovery_errors,
+                'teardown_errors': self.teardown_errors}
 
     def finish(self):
+        if not self.drained():
+            raise RuntimeError('owned descendants remain before leader reap')
         raw = self.process.wait()
         for _start, descriptor in self.known.values():
             os.close(descriptor)
         self.known.clear()
+        self.pending.clear()
         return raw
 
 
@@ -463,7 +645,8 @@ def run_attempt(*, mode, envelope, root_parent, lock_path, proxy_prefix, exporte
     result = {'schema': 1, 'mode': mode, 'started': False, 'root': None, 'wrapper_exit': 75,
               'guard_reason': None, 'raw_timeout_returncode': None, 'raw_exporter_returncode': None,
               'admission': {}, 'qualified_corpus': False, 'synthetic_qualified': False,
-              'qualification_errors': [], 'owned_children_remaining': 0, 'lock_held_at_finalization': False}
+              'qualification_errors': [], 'owned_children_remaining': 0, 'lock_held_at_finalization': False,
+              'supervisor_error': None, 'ownership': {}}
     with lock_path.open('a+b') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -503,6 +686,7 @@ def run_attempt(*, mode, envelope, root_parent, lock_path, proxy_prefix, exporte
         for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             prior_handlers[number] = signal.signal(number, lambda caught, _frame: requested.append(caught) if not requested else None)
         owned = None
+        ownership = {}
         reason = None
         stop_at = None
         last_sample = None
@@ -533,35 +717,55 @@ def run_attempt(*, mode, envelope, root_parent, lock_path, proxy_prefix, exporte
                     reason = 'signal-' + signal.Signals(requested[0]).name
                 if reason is None and now - started_at >= envelope.wall_seconds:
                     reason = 'wall-expiry'
-                remaining = [pid for pid in owned.known if pid != owned.leader]
+                remaining = owned.remaining()
                 if raw is not None and remaining and reason is None:
                     reason = 'descendants-after-exit'
+                if reason is None and owned.ownership_failed():
+                    reason = 'ownership-unverified'
                 if reason is not None:
+                    owned.phase = 'teardown'
                     if stop_at is None:
                         stop_at = (started_at + envelope.wall_seconds if reason == 'wall-expiry' else now) + envelope.kill_seconds
                     number = signal.SIGKILL if now >= stop_at else signal.SIGTERM
                     owned.signal_owned(number, include_group=reason != 'wall-expiry' or raw is not None or now >= stop_at)
-                if raw is not None and not remaining and children_of(os.getpid()) <= {owned.leader}:
+                if raw is not None and owned.drained():
                     result['raw_timeout_returncode'] = owned.finish()
+                    ownership = owned.evidence()
                     owned = None
                     break
                 time.sleep(0.02)
-        except (OSError, ValueError, RuntimeError):
+        except (OSError, ValueError, RuntimeError) as error:
             reason = reason or 'supervisor-error'
+            result['supervisor_error'] = {'type': type(error).__name__, 'errno': getattr(error, 'errno', None)}
         finally:
             if owned is not None:
                 reason = reason or 'supervisor-error'
-                owned.discover()
-                owned.signal_owned(signal.SIGKILL)
+                owned.phase = 'teardown'
                 while True:
-                    owned.discover()
-                    owned.signal_owned(signal.SIGKILL)
-                    if owned.raw_exit() is not None and set(owned.known) <= {owned.leader} and children_of(os.getpid()) <= {owned.leader}:
-                        result['raw_timeout_returncode'] = owned.finish()
-                        break
+                    try:
+                        owned.discover()
+                    except (OSError, ValueError, RuntimeError) as error:
+                        owned.note_error('discover', error)
+                    try:
+                        owned.signal_owned(signal.SIGKILL)
+                    except (OSError, ValueError, RuntimeError) as error:
+                        owned.note_error('signal', error)
+                    try:
+                        if owned.raw_exit() is not None and owned.drained():
+                            result['raw_timeout_returncode'] = owned.finish()
+                            break
+                    except (OSError, ValueError, RuntimeError) as error:
+                        owned.note_error('finish', error)
                     time.sleep(0.02)
+                ownership = owned.evidence()
             if reason is None and requested:
                 reason = 'signal-' + signal.Signals(requested[0]).name
+        result['ownership'] = ownership
+        try:
+            result['owned_children_remaining'] = len(children_of(os.getpid()))
+        except OSError:
+            result['owned_children_remaining'] = None
+            reason = reason or 'ownership-unverified'
         result['guard_reason'] = reason
         result.update(directory_peak_sampled_bytes=peak, directory_samples=samples,
                       elapsed_seconds=round(time.monotonic() - started_at, 3), lock_held_at_finalization=True)
