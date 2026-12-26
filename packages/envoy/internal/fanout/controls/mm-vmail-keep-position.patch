@@ -1,0 +1,30 @@
+Control mm-vmail-keep-position of marks-v-mail (3): a fan-out that keeps the session's position past
+its keep: 30 seconds after its positions reader takes a position of its partition's sessions it puts
+that position again, unchanged, so the key's newest write never ages out and the marked session's
+position outlives the bucket's age. Fan-out puts into envoy_session_positions through a crossing
+that exists only in this control.
+No lower test watches a position's keep, so its lowest test is the case itself. It must fail
+TestMarksVMail3 at its position, which must age out at its keep:
+  packages/envoy/internal/fanout/markcheck/remote-case.sh Mail3 scaled
+
+--- a/packages/envoy/internal/fanout/store/readers.go
++++ b/packages/envoy/internal/fanout/store/readers.go
+@@ -803,6 +803,8 @@
+ 	}
+ 	before := p.position[m.key]
+ 	p.position[m.key] = next
++	key, data, client := m.key, m.data, p.r.owner.h.client
++	time.AfterFunc(30*time.Second, func() { _ = client.Connection().Publish("$KV."+native.PositionsBucket+"."+key, data) })
+ 	p.weighed = m.seq
+ 	if next.Repeats > before.Repeats {
+ 		p.deliveredAgain.Add(next.Repeats - before.Repeats)
+--- a/packages/envoy/internal/nativeaccounts/nativeaccounts.go
++++ b/packages/envoy/internal/nativeaccounts/nativeaccounts.go
+@@ -496,6 +496,7 @@
+ 			jetStreamAPI+"STREAM.INFO."+mailboxes,
+ 			jetStreamAPI+"STREAM.MSG.GET."+mailboxes,
+ 		),
++		from("KV_"+native.PositionsBucket, OneAnswer, "$KV."+native.PositionsBucket+".>"),
+ 		from(notifications, OneAnswer,
+ 			native.CopyFencePrefix+">",
+ 			native.RetirePrefix+">",

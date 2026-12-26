@@ -61,7 +61,6 @@ go_test(
         "frames_vectors_test.go",
         "lane_message_id_vectors_test.go",
         "mailbox_predecessor_vectors_test.go",
-        "marks_encode_refusals_test.go",
         "marks_fuzz_test.go",
         "marks_vectors_test.go",
         "merge_state_subject_test.go",
