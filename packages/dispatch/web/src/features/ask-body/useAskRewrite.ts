@@ -139,8 +139,11 @@ export function useAskRewrite({
       ? `/api/v1/asks/${ask.id}/rewrites/stream`
       : null;
   const streamed =
-    useModelDraft<{ readonly body: string } | null>(draftPath, () => readAgain(ask))?.body ||
-    undefined;
+    useModelDraft<{ readonly body: string } | null>(
+      draftPath,
+      () => readAgain(ask),
+      shownRewrite?.at
+    )?.body || undefined;
   const failed = shownRewrite?.state === "failed";
   const settled =
     (shownRewrite?.state === "rewritten" && !showingOriginal) || failed ? ask.question : undefined;

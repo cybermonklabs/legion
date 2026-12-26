@@ -328,6 +328,21 @@ function expectStationary(samples: readonly Sample[], applied: number): void {
     Math.abs(below.px),
     `what is below the question moves ${below.px} px of ${below.measure} in one frame`
   ).toBeLessThanOrEqual(STEP_PX);
+  expectMeasured(samples, 1, samples.length - 1);
+  const overRun = largestMove(samples, 1, samples.length - 1, ["options", "answer"]);
+  test.info().annotations.push({
+    description: `${overRun.px} px of ${overRun.measure} at ${overRun.at} ms`,
+    type: "largest one-frame move below the question over the whole run",
+  });
+  expect(
+    Math.abs(overRun.px),
+    `over the whole run, what is below the question moves ${overRun.px} px of ${overRun.measure} in one frame`
+  ).toBeLessThanOrEqual(STEP_PX);
+  const topOverRun = largestMove(samples, 1, samples.length - 1, ["question"]);
+  expect(
+    Math.abs(topOverRun.px),
+    `over the whole run, the question's top moves ${topOverRun.px} px in one frame`
+  ).toBeLessThanOrEqual(STEP_PX);
   const changes = heightChanges(samples, 1, samples.length - 1);
   test.info().annotations.push({
     description: changes.map((change) => change.steps.join(" ")).join(" | ") || "none",
