@@ -77,6 +77,9 @@ func (r *artifactMultipartReader) nextPart(memory int64, counts *artifactMultipa
 	for {
 		line, err := r.bufReader.ReadSlice('\n')
 		if err == io.EOF && r.isFinalBoundary(line) {
+			if err := counts.finish(); err != nil {
+				return nil, err
+			}
 			return nil, io.EOF
 		}
 		if err != nil {
@@ -101,6 +104,9 @@ func (r *artifactMultipartReader) nextPart(memory int64, counts *artifactMultipa
 			return part, nil
 		}
 		if r.isFinalBoundary(line) {
+			if err := counts.finish(); err != nil {
+				return nil, err
+			}
 			return nil, io.EOF
 		}
 		if expectNewPart {

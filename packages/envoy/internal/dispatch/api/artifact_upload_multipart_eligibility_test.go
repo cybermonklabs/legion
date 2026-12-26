@@ -449,13 +449,18 @@ func TestArtifactMultipartEligibilityHeaderLookahead(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name    string
-		headers string
-		eof     bool
-		status  int
+		name          string
+		headers       string
+		eof           bool
+		status        int
+		admittedAtEOF bool
+		earlierParts  int
 	}{
-		{name: "valid-header-at-eof", headers: "X-Valid: complete\r\n", eof: true, status: 400},
-		{name: "large-valid-header-at-eof", headers: "X-Valid: " + strings.Repeat("h", 8193) + "\r\n", eof: true, status: 400},
+		{name: "valid-header-at-eof", headers: "X-Valid: complete\r\n", eof: true, status: 400, admittedAtEOF: true},
+		{name: "large-valid-header-at-eof", headers: "X-Valid: " + strings.Repeat("h", 8193) + "\r\n", eof: true, status: 400, admittedAtEOF: true},
+		{name: "bare-next-header-at-eof", eof: true, status: 400, admittedAtEOF: true},
+		{name: "partial-next-header-at-eof", headers: "X:", eof: true, status: 400, admittedAtEOF: true},
+		{name: "bare-header-at-part-limit-eof", eof: true, status: 400, admittedAtEOF: true, earlierParts: 4},
 		{name: "over-count-complete-header-at-eof", headers: strings.Repeat("X-Count:\r\n", 9), eof: true, status: 413},
 		{name: "count-before-malformed-next-entry", headers: strings.Repeat("X-Count:\r\n", 9) + "!Bad: invalid\x00value\r\n", status: 413},
 		{name: "malformed-entry-before-count", headers: "!Bad: invalid\x00value\r\n" + strings.Repeat("X-Count:\r\n", 9), status: 400},
@@ -471,13 +476,20 @@ func TestArtifactMultipartEligibilityHeaderLookahead(t *testing.T) {
 				wrap = iotest.OneByteReader
 			}
 			t.Run(name, func(t *testing.T) {
-				body, contentType := artifactMultipartEligibilityBody(actor, artifactMultipartEligibilityPart{headers: row.headers})
+				parts := []artifactMultipartEligibilityPart{actor}
+				for range row.earlierParts {
+					parts = append(parts, artifactMultipartEligibilityText("metadata", ""))
+				}
+				parts = append(parts, artifactMultipartEligibilityPart{headers: row.headers})
+				body, contentType := artifactMultipartEligibilityBody(parts...)
 				if row.eof {
-					body = body[:bytes.LastIndex(body, []byte(row.headers))+len(row.headers)]
+					start := bytes.LastIndex(body, []byte("--artifact-eligibility\r\n"))
+					body = body[:start+len("--artifact-eligibility\r\n")+len(row.headers)]
 				}
 				got := compareArtifactMultipartEligibility(t, body, contentType, "", wrap)
-				if got.established != (row.status == 0) || row.status != 0 && got.status != row.status {
-					t.Errorf("ordinary result=%+v, want admission=%v refusal status=%d", got, row.status == 0, row.status)
+				admitted := row.status == 0 || row.admittedAtEOF
+				if got.established != admitted || row.status != 0 && got.status != row.status {
+					t.Errorf("ordinary result=%+v, want admission=%v refusal status=%d", got, admitted, row.status)
 				}
 			})
 		}

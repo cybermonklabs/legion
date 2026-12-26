@@ -170,5 +170,7 @@ func artifactMultipartHeaderKey(name []byte) (string, bool) {
 		}
 		return "", false
 	}
-	return textproto.CanonicalMIMEHeaderKey(string(name)), true
+	key := textproto.CanonicalMIMEHeaderKey(string(name))
+	copy(name, key)
+	return key, true
 }

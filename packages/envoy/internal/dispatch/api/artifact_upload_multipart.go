@@ -26,9 +26,6 @@ func readMultipartActor(r *http.Request, parameters map[string]string) (*apiErro
 	for {
 		part, err := reader.nextPart(memory, counts)
 		if err == io.EOF {
-			if err := counts.finish(); err != nil {
-				return nil, err
-			}
 			break
 		}
 		if err != nil {

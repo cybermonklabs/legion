@@ -21,6 +21,7 @@ Only the first value of each canonical header key is retained in the observer's 
 Each inspection drives one real `multipart.Reader.ReadForm(math.MaxInt64)` over a metadata-only stream with empty payloads and every actual unfolded header entry, synchronized synchronously through `iter.Pull` at each validated header and completed header block.
 That standard parser applies the process's effective part-count and header-count settings directly without parsing or mutating `GODEBUG`, importing runtime internals or substituting fixed defaults; call-stack-conditioned bisect settings keep standard Go behavior.
 Earlier ordinary syntax, decoding or byte failures stop and join the count parser before returning; retained metadata stays bounded by ordinary eligibility and the existing wire and deadline limits.
+The count parser receives its final delimiter only after the scanner recognizes the original final boundary; input that ends inside a part's headers ends the form as the standard parser ends it, with the earlier complete parts kept.
 
 The retained subset preserves the standard boundary scanner, LF compatibility, final-boundary handling, MIME-header syntax and unfolding, first duplicate values, public MIME canonicalization, filename normalization and quoted-printable decoding.
 The header subset omits the standard library's string interning cache and delegates count policy to the real standard parser.
