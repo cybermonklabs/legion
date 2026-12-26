@@ -380,14 +380,6 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 	if err != nil {
 		return 0, err
 	}
-	if step.Confirm != nil {
-		if err := step.Confirm(ctx, tx); err != nil {
-			return 0, err
-		}
-		if err := lockLease(ctx, tx, id, token); err != nil {
-			return 0, err
-		}
-	}
 	return sequence, tx.Commit(ctx)
 }
 
