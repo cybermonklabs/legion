@@ -632,6 +632,10 @@ function createdEventOf(artifactId: string, versionNumber: number) {
   };
 }
 
+// The real rename producer (artifact_rename.go) sends the WHOLE artifact plus its previous
+// name, so the payload carries versions even though no version was written. A reader that took
+// a version from this event would skip the rename once it had seen that version, and the old
+// title would stay on the row.
 function renameEventOf(artifactId: string) {
   return {
     actor: { id: "alice", kind: "user" },
@@ -640,7 +644,15 @@ function renameEventOf(artifactId: string) {
     id: 3,
     issue_key: null,
     notify: false,
-    payload: { artifact: { id: artifactId, slug: "renamed" } },
+    payload: {
+      artifact: {
+        id: artifactId,
+        name: "Renamed",
+        slug: "renamed",
+        versions: [{ created_at: "2026-01-01T00:05:00Z", number: 1 }],
+      },
+      previous_name: "Older 0",
+    },
     project: "CORE",
     seq: 3,
     type: "artifact.renamed",
@@ -766,7 +778,7 @@ test("the review's case: a read that failed is never remembered as carrying its 
         (query as PageQuery | undefined)?.after === undefined &&
         live.length > OLDER_THAN_A_PAGE
       ) {
-        throw new NetworkError("the read was refused");
+        throw new NetworkError("/api/v2/projects/{key}/artifacts", new Error("refused"));
       }
       return pageOf(live, query ?? {});
     }
@@ -984,32 +996,28 @@ test("the review's case: a removal and a late earlier response both reach the re
   );
 });
 
-test("the review's case: a document moved between owners is never skipped", async () => {
+test("the review's case: a rename after that version was read is still not skipped", async () => {
   const live = olderDocuments();
   const { pageOneReads, queryClient } = mountList(live);
   await screen.findAllByRole("link", { name: /Older / });
-  const before = pageOneReads();
-  // A move between owners carries no version of its own, so each telling must read.
-  const moved = {
-    actor: { id: "alice", kind: "user" },
-    artifact_id: "older-1",
-    created_at: "2026-02-03T00:00:00Z",
-    id: 11,
-    issue_key: "CORE-7",
-    notify: false,
-    payload: { artifact: { id: "older-1", issue_key: "CORE-7", slug: "older-1" } },
-    project: "CORE",
-    seq: 11,
-    type: "artifact.renamed",
-  };
-  for (let told = 0; told < 2; told += 1) {
-    await act(async () => {
-      refreshQueries(queryClient, eventRefreshTargets(moved as never, "alice"));
-      await afterFrameAndTasks();
-    });
-  }
+  // The reader first learns of version 1 of this document, which records that write.
+  await act(async () => {
+    refreshQueries(
+      queryClient,
+      eventRefreshTargets(versionEventOf("older-0", 1) as never, "alice")
+    );
+    await afterFrameAndTasks();
+  });
+  const afterVersion = pageOneReads();
+  // Another tab renames it. The producer's payload carries the SAME version 1 under the
+  // artifact, so a reader that took a version from a rename would skip this and keep the old
+  // title. A rename writes no version, so it must read.
+  await act(async () => {
+    refreshQueries(queryClient, eventRefreshTargets(renameEventOf("older-0") as never, "alice"));
+    await afterFrameAndTasks();
+  });
   expect(
-    pageOneReads() - before,
-    "a cross-owner move was skipped: it names no version, so each telling must read"
-  ).toBe(2);
+    pageOneReads() - afterVersion,
+    "the rename was skipped against the version already read, so the row keeps its old title"
+  ).toBe(1);
 });

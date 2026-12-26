@@ -1144,7 +1144,12 @@ function announcedVersion(payload: unknown): number | undefined {
 }
 
 export function documentWriteOf(event: DispatchEvent, artifact: string): DocumentWrite {
-  return { artifact, version: announcedVersion(event.payload) };
+  // Only an event that WRITES a version names one. A rename carries the whole artifact, versions
+  // and all (artifact_rename.go sends {artifact, previous_name}), so reading a version from it
+  // would let a rename be mistaken for a version the reader already holds and be skipped, which
+  // leaves the old title on the row for good.
+  const writesAVersion = event.type === "artifact.created" || event.type === "artifact.version";
+  return { artifact, version: writesAVersion ? announcedVersion(event.payload) : undefined };
 }
 
 function documentTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
@@ -1394,21 +1399,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     { queryKey: ["events", key] },
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
   ];
-  // A document that moves between owners leaves one list and joins another. This event names
-  // the issue it now belongs to, so without this the project's own document list keeps showing
-  // a row that has left it. The move names no version, so it is never deduplicated: it reads.
-  if (project !== undefined && event.artifact_id !== null && event.artifact_id !== undefined) {
-    const moved = event.artifact_id;
-    targets.push({
-      queryKey: projectDocumentsKey(project),
-      when: (_data, _query, client) => {
-        if (client !== undefined) {
-          void refreshProjectDocuments(client, project, documentWriteOf(event, moved));
-        }
-        return false;
-      },
-    });
-  }
   const approvalGateMoved = movesApprovalGate(event);
   if (movesInboxThreads(event, viewer)) {
     targets.push({ queryKey: myRepliesKey });

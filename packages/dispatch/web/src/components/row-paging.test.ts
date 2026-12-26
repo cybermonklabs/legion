@@ -599,6 +599,7 @@ test("a late settlement releases no newer request for the same cursor", () => {
     drawn: true,
     of: "CORE",
     query: "idle",
+    replaced: false,
     type: "observed",
   });
   state = second.state;
