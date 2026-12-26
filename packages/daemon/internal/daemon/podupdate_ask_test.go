@@ -69,7 +69,10 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 				t.Fatalf("the ask went as %#v, want %q on %s", got, askedText, topic)
 			}
 			other := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-			if key := published[0].key; key != record.UpdateAskKey(token, row.ID, row.CreatedAt) || !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(other, key) {
+			key := published[0].key
+			_, ownKey := record.CanonicalUpdateAskKey(token, key)
+			_, otherKey := record.CanonicalUpdateAskKey(other, key)
+			if key != record.UpdateAskKey(token, row.ID, row.CreatedAt) || !ownKey || otherKey {
 				t.Fatalf("the ask went under the key %q, want the %s's update-ask key of row %d, %q, which the implementer's claim does not read as its own",
 					key, role, row.ID, record.UpdateAskKey(token, row.ID, row.CreatedAt))
 			}
@@ -248,7 +251,9 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 			keys, row.ID, second.ID)
 	}
 	for _, key := range []string{keys[0], keys[3]} {
-		if !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(tester, key) {
+		_, ownKey := record.CanonicalUpdateAskKey(token, key)
+		_, otherKey := record.CanonicalUpdateAskKey(tester, key)
+		if !ownKey || otherKey {
 			t.Fatalf("the key %q is not the implementer's update-ask key alone", key)
 		}
 	}

@@ -13,11 +13,6 @@ func UpdateAskKey(token claim.Token, row int64, createdAt time.Time) string {
 	return updateAskKeyPrefix + string(token) + ":" + rowAt(row, createdAt)
 }
 
-func IsUpdateAskKey(token claim.Token, key string) bool {
-	_, ok := CanonicalUpdateAskKey(token, key)
-	return ok
-}
-
 func CanonicalUpdateAskKey(token claim.Token, key string) (string, bool) {
 	if token == "" {
 		return "", false

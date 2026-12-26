@@ -243,6 +243,11 @@ unset AGENT_SESSION_OMP_ID CODEX_THREAD_ID
 exec "$@"
 `
 
+// CodexRoleArgs prevents the worker checkout from supplying Bun startup configuration for a trusted role entrypoint.
+func CodexRoleArgs(entry string, args ...string) []string {
+	return append([]string{"--no-env-file", "--config=/dev/null", entry}, args...)
+}
+
 func (i CodexInstall) Argv(legion, base string, model CodexModel, prompt, tokenFile string, writableRoots ...string) []string {
 	var roots strings.Builder
 	for _, root := range writableRoots {
@@ -251,6 +256,10 @@ func (i CodexInstall) Argv(legion, base string, model CodexModel, prompt, tokenF
 	effort := ""
 	if model.effort != "" {
 		effort = "model_reasoning_effort = " + codexTOMLString(model.effort) + "\n"
+	}
+	roleArgs := CodexRoleArgs(i.RoleEntry)
+	for index, arg := range roleArgs {
+		roleArgs[index] = codexTOMLString(arg)
 	}
 	config := fmt.Sprintf(`model = %s
 %smodel_provider = "legion"
@@ -294,7 +303,8 @@ env_vars = [
   "PUBLIC_LEAK_CHECK", "LEGION_LEAK_CHECK_TAG", "LEGION_LEAK_CHECK_MANIFEST_SHA256", "LEGION_LEAK_CHECKER_MANIFEST_SHA256",
   "LEGION_LEAK_CHECKER_BYTECODE_SHA256", "LEGION_PRIVATE_NAME_RULES_FILE",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO",
-`, codexTOMLString(model.id), effort, codexTOMLString(prompt), roots.String(), codexTOMLString(base), codexTOMLString(tokenFile), codexTOMLString(i.Bun), codexTOMLString(i.RoleEntry))
+`, codexTOMLString(model.id), effort, codexTOMLString(prompt), roots.String(), codexTOMLString(base),
+		codexTOMLString(tokenFile), codexTOMLString(i.Bun), strings.Join(roleArgs, ", "))
 	return []string{"/bin/sh", "-c", codexStartup, "legion-codex", config, codexMarketplace, tokenFile, legion, "codex-bridge", "--", i.Binary, "app-server"}
 }
 
