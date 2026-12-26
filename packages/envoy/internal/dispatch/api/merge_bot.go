@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -23,6 +24,7 @@ type MergeBotRecords interface {
 	mergeBotStagingReads
 	mergeBotTreeCheckReads
 	mergeBotJournalReads
+	TargetReportBatches(context.Context, string, string) ([]mergebot.BuildTargetReportBatch, error)
 }
 
 type mergeBotGroupsV2 struct {

@@ -123,6 +123,7 @@ type Bot struct {
 	StagingGitHub StagingReads
 	Results       func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
 	OwnCI         OwnCIReader
+	GroupTargets  func(context.Context, Staging, int) (GroupTargetEvidence, error)
 	Log           *slog.Logger
 	Now           func() time.Time
 	Builder       StagingBuilder

@@ -636,6 +636,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"merge_bot_run_causes.verdict":   {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
 	"merge_bot_stagings.members":     {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
 	"merge_bot_stagings.tester":      {meets: "merge_bot_stagings_tester", literal: "'github'"},
+	"merge_bot_target_report_chunks": {
+		meets: "the report chunk CHECKs require a positive push, an index below the count, and nonempty bytes",
+		rows:  []map[string]string{{"push": "1", "chunk_index": "0", "chunk_count": "1", "data": "decode('7b7d', 'hex')"}},
+	},
 	"merge_group_cancel_calls": {
 		meets: "merge_group_cancel_calls_state_check, merge_group_cancel_calls_check, " +
 			"merge_group_cancel_calls_check1 and merge_group_cancel_calls_check2, an answered call and one still attempting",

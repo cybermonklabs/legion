@@ -1,0 +1,186 @@
+package api
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func TestMergeBotTargetReportsRouteAnswersAnEmptyCommit(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestHandlerWithStore(t)
+	answer := botDayJSON(t, handler, "target-reports", "alice", "repo=acme/widgets&commit=0123456789abcdef0123456789abcdef01234567")
+	batches, ok := answer["batches"].([]any)
+	if !ok || len(batches) != 0 {
+		t.Fatalf("reports for a commit with no build run = %#v; want an empty batches array", answer)
+	}
+}
+
+const targetReportFixtureLabel = "//pkg:example_test"
+
+func stageForTargetReports(t *testing.T, db *store.Store) mergebot.Staging {
+	t.Helper()
+	s := mergebot.Staging{
+		ID: uuid.MustParse("01940000-0000-7000-8000-000000000904"), Repo: "acme/widgets", Tester: mergebot.TesterBuild,
+		Group: uuid.Must(uuid.NewV7()), StartedMode: mergebot.ModeStage,
+		SHA: strings.Repeat("c", 40), BaseSHA: strings.Repeat("b", 40),
+		Members: []mergebot.Member{{Number: 17, Head: strings.Repeat("a", 40)}},
+	}
+	records := mergebotstore.New(db.Pool)
+	if ok, err := records.StartStaging(t.Context(), s, nil); err != nil || !ok {
+		t.Fatalf("start build staging: %t, %v", ok, err)
+	}
+	if ok, err := records.RecordStagingBuild(t.Context(), s.Repo, s.ID, s.SHA, strings.Repeat("d", 40), []string{s.SHA}); err != nil || !ok {
+		t.Fatalf("record staging build: %t, %v", ok, err)
+	}
+	sendTargetReportPush(t, db, s, 1, mergebot.PushFirst)
+	return s
+}
+
+func sendTargetReportPush(t *testing.T, db *store.Store, s mergebot.Staging, push int, reason string) {
+	t.Helper()
+	records := mergebotstore.New(db.Pool)
+	p := mergebot.StagingPush{N: push, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, push), Reason: reason}
+	if ok, err := records.IntendPush(t.Context(), s.Repo, s.ID, push-1, 0, p); err != nil || !ok {
+		t.Fatalf("intend staging push %d: %t, %v", push, ok, err)
+	}
+	if ok, err := records.MarkPushSent(t.Context(), s.Repo, s.ID, push); err != nil || !ok {
+		t.Fatalf("mark staging push %d sent: %t, %v", push, ok, err)
+	}
+}
+
+func targetReportMessages(t *testing.T, s mergebot.Staging, push int, missing bool) (string, []contracts.Envelope) {
+	t.Helper()
+	run := fmt.Sprintf("%s/%d", s.ID, push)
+	result, cases := "PASSED", `[{"name":"pkg.Example.ok","status":"PASSED"}]`
+	if missing {
+		result, cases = "", "[]"
+	}
+	body := []byte(fmt.Sprintf(`{"run":%q,"commit":%q,"reports":[{"target":"//pkg:example_test","result":%q,"cached":false,"external":false,"missing_output":%t,"cases":%s,"members":[{"number":17,"head":%q}]}],"selection":{"commit":%q,"base":%q,"reached":["//pkg:example_test"],"universe":["//pkg:example_test"],"not_selected":[],"members":[{"number":17,"head":%q}]}}`,
+		run, s.SHA, result, missing, cases, s.Members[0].Head, s.SHA, s.BaseSHA, s.Members[0].Head))
+	digest := fmt.Sprintf("%x", sha256.Sum256(body))
+	topic := contracts.GithubCIRepairSubject("acme", "widgets")
+	middle := len(body) / 2
+	var out []contracts.Envelope
+	for index, chunk := range [][]byte{body[:middle], body[middle:]} {
+		data, err := json.Marshal(map[string]any{"run": run, "digest": digest, "index": index, "count": 2, "data": chunk})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := fmt.Sprintf("build-target-reports:%s:%s:%s:%d", s.Repo, run, digest, index)
+		out = append(out, contracts.Envelope{EventID: uuid.NewString(), Source: "dispatch-repair", Topic: topic, SourceEventID: id, DedupeKey: id,
+			Payload: fmt.Sprintf(`{"repair":true,"kind":"build_target_reports","repo":%q,"head_sha":%q,"reason":"cold_start","body":%s}`, s.Repo, s.SHA, data)})
+	}
+	return digest, out
+}
+
+func recordAcceptedTargetRun(t *testing.T, db *store.Store, s mergebot.Staging, push int, digest string) {
+	t.Helper()
+	event := mergebot.BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", TargetReportsDigest: digest}
+	if err := mergebotstore.New(db.Pool).AppendBuildEvent(t.Context(), event); err != nil {
+		t.Fatalf("record accepted build result: %v", err)
+	}
+}
+
+func proveStagingTargetFixture(t *testing.T, db *store.Store, s mergebot.Staging, push int, target, testCase string) (bool, bool) {
+	t.Helper()
+	evidence, err := mergebotstore.New(db.Pool).GroupTargetReports(t.Context(), s, push)
+	if err != nil {
+		t.Fatalf("read staging target reports: %v", err)
+	}
+	if evidence == nil {
+		return false, false
+	}
+	return evidence.Proves(s.Members[0].Number, s.Members[0].Head, mergebot.GroupTargetCheck{Target: target, Test: testCase})
+}
+
+func TestMergeBotTargetReportsRouteServesAcceptedCIIntakeBatch(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	s := stageForTargetReports(t, db)
+	digest, items := targetReportMessages(t, s, 1, false)
+	var seq atomic.Uint64
+	applyCIEnvelopes(t, db.Pool, 1, &seq, items[1], items[0])
+	query := "repo=acme/widgets&commit=" + s.SHA
+	if got := botDayJSON(t, handler, "target-reports", "alice", query)["batches"].([]any); len(got) != 0 {
+		t.Fatalf("reports before acceptance = %v; want none", got)
+	}
+	recordAcceptedTargetRun(t, db, s, 1, digest)
+	answer := botDayJSON(t, handler, "target-reports", "alice", query)
+	batches := answer["batches"].([]any)
+	if len(batches) != 1 {
+		t.Fatalf("accepted batches = %v; want one", batches)
+	}
+	batch := batches[0].(map[string]any)
+	report := batch["reports"].([]any)[0].(map[string]any)
+	member := report["members"].([]any)[0].(map[string]any)
+	if batch["run"] != s.ID.String()+"/1" || batch["commit"] != s.SHA || report["target"] != targetReportFixtureLabel || report["result"] != "PASSED" || member["number"] != float64(17) || member["head"] != s.Members[0].Head {
+		t.Fatalf("unexpected accepted batch: %+v", batch)
+	}
+	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, "pkg.Example.ok"); !selected || !passed {
+		t.Fatalf("the accepted exact run gives selected=%t passed=%t; want both true", selected, passed)
+	}
+	unauthenticated := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/target-reports?"+query, nil, "")
+	if unauthenticated.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous reports response = %d; want 401", unauthenticated.Code)
+	}
+}
+
+func TestPartialBuildTargetReportBatchProvesNoCheck(t *testing.T) {
+	t.Parallel()
+	_, db := newTestHandlerWithStore(t)
+	s := stageForTargetReports(t, db)
+	digest, items := targetReportMessages(t, s, 1, false)
+	recordAcceptedTargetRun(t, db, s, 1, digest)
+	var seq atomic.Uint64
+	applyCIEnvelopes(t, db.Pool, 1, &seq, items[0])
+	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, ""); selected || passed {
+		t.Fatalf("a partial batch gives selected=%t passed=%t; want neither", selected, passed)
+	}
+	applyCIEnvelopes(t, db.Pool, 1, &seq, items[1])
+	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, ""); !selected || !passed {
+		t.Fatalf("the completed batch gives selected=%t passed=%t; want both true", selected, passed)
+	}
+}
+
+func TestOtherRunBuildTargetReportBatchProvesNoCheck(t *testing.T) {
+	t.Parallel()
+	_, db := newTestHandlerWithStore(t)
+	s := stageForTargetReports(t, db)
+	digest, items := targetReportMessages(t, s, 1, false)
+	recordAcceptedTargetRun(t, db, s, 1, digest)
+	var seq atomic.Uint64
+	applyCIEnvelopes(t, db.Pool, 1, &seq, items...)
+	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, ""); !selected || !passed {
+		t.Fatalf("the matching run gives selected=%t passed=%t; want both true", selected, passed)
+	}
+	sendTargetReportPush(t, db, s, 2, mergebot.PushRunsAgain)
+	otherDigest, _ := targetReportMessages(t, s, 2, false)
+	recordAcceptedTargetRun(t, db, s, 2, otherDigest)
+	if selected, passed := proveStagingTargetFixture(t, db, s, 2, targetReportFixtureLabel, ""); selected || passed {
+		t.Fatalf("the other run gives selected=%t passed=%t; want neither", selected, passed)
+	}
+}
+
+func TestMissingBuildTargetReportOutputProvesNoCheck(t *testing.T) {
+	t.Parallel()
+	_, db := newTestHandlerWithStore(t)
+	s := stageForTargetReports(t, db)
+	digest, items := targetReportMessages(t, s, 1, true)
+	recordAcceptedTargetRun(t, db, s, 1, digest)
+	var seq atomic.Uint64
+	applyCIEnvelopes(t, db.Pool, 1, &seq, items...)
+	if selected, passed := proveStagingTargetFixture(t, db, s, 1, targetReportFixtureLabel, ""); !selected || passed {
+		t.Fatalf("a reached target without XML gives selected=%t passed=%t; want selected only", selected, passed)
+	}
+}

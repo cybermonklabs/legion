@@ -21,12 +21,13 @@ import (
 // predecessor, which staged the commit this group names its base. The chain is not written yet,
 // so a deployment supplies this seam, and a nil one names no predecessor.
 type BuildTester struct {
-	Settings BuildSettings
-	Manager  BuildManager
-	Worker   BuildWorker
-	Bucket   BuildBucket
-	Journal  BuildJournal
-	Log      *slog.Logger
+	Settings             BuildSettings
+	Manager              BuildManager
+	Worker               BuildWorker
+	Bucket               BuildBucket
+	Journal              BuildJournal
+	Log                  *slog.Logger
+	PublishTargetReports func(ctx context.Context, repo, run, commit string, body []byte) error
 
 	MainRunsAt       func(context.Context, string, string) ([]BuildRunRef, error)
 	PredecessorRunAt func(context.Context, Staging) (BuildRunRef, error)
@@ -58,13 +59,14 @@ const (
 
 // BuildRead is a run's state after one step.
 type BuildRead struct {
-	State    BuildReadState
-	Moved    bool
-	Reason   string
-	Failures RunFailures
-	Evidence []BuildEvent
-	Cause    *Cause
-	Replayed bool
+	State         BuildReadState
+	Moved         bool
+	Reason        string
+	Failures      RunFailures
+	Evidence      []BuildEvent
+	TargetReports *BuildTargetReportBatch
+	Cause         *Cause
+	Replayed      bool
 }
 
 func replayResult(events []BuildEvent) (BuildRead, bool) {
@@ -245,8 +247,14 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	for i, j := range parts {
 		recorded = append(recorded, evidenceOf(j, evidence[i]))
 	}
+	reports := []BuildTargetReport{}
+	reportsComplete := true
 	for i, j := range parts {
-		planPart := p.Parts[slices.IndexFunc(p.Parts, func(pp buildPlanPart) bool { return pp.Part == j.part })]
+		partIndex := slices.IndexFunc(p.Parts, func(pp buildPlanPart) bool { return pp.Part == j.part })
+		if partIndex < 0 {
+			return t.abandon(ctx, s, push.N, jobs, fmt.Sprintf("part Job %s names part %d outside the plan", j.name, j.part))
+		}
+		planPart := p.Parts[partIndex]
 		if j.arch != planPart.Arch {
 			return t.abandon(ctx, s, push.N, jobs, fmt.Sprintf("part Job %s ran on %s, and the plan gives part %d to %s", j.name, j.arch, j.part, planPart.Arch))
 		}
@@ -260,11 +268,17 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		if len(outcome.failed) > 0 {
 			failures.Jobs = append(failures.Jobs, FailedJob{Name: j.name, Evidence: outcome.evidence})
 		}
+		reportsComplete = reportsComplete && outcome.reports != nil
+		reports = append(reports, outcome.reports...)
+	}
+	read := BuildRead{State: BuildPassed, Moved: moved, Evidence: recorded}
+	if reportsComplete {
+		read.TargetReports = buildTargetBatch(s, push.N, p.Targets, reports)
 	}
 	if len(failures.Jobs) > 0 {
-		return BuildRead{State: BuildFailed, Moved: moved, Failures: failures, Evidence: recorded}, nil
+		read.State, read.Failures = BuildFailed, failures
 	}
-	return BuildRead{State: BuildPassed, Moved: moved, Evidence: recorded}, nil
+	return read, nil
 }
 
 func (t *BuildTester) launch(ctx context.Context, s Staging, push int, req buildJobRequest, now time.Time) error {
@@ -497,13 +511,27 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 		return false, err
 	}
 	if result := map[BuildReadState]string{BuildPassed: "passed", BuildFailed: "failed", BuildNoResult: "none"}[read.State]; result != "" && !read.Replayed {
+		var reportsDigest string
+		if read.TargetReports != nil {
+			if t.PublishTargetReports == nil {
+				return false, errors.New("the build tester has no CI publisher for target reports")
+			}
+			body, err := json.Marshal(read.TargetReports)
+			if err != nil {
+				return false, err
+			}
+			reportsDigest = sha256Hex(body)
+			if err := t.PublishTargetReports(ctx, s.Repo, read.TargetReports.Run, read.TargetReports.Commit, body); err != nil {
+				return false, fmt.Errorf("publish build target reports: %w", err)
+			}
+		}
 		for _, e := range read.Evidence {
 			e.At = dbNow
 			if err := t.append(ctx, s, push.N, e); err != nil {
 				return false, err
 			}
 		}
-		e := BuildEvent{Kind: BuildResult, Result: result, Reason: read.Reason, At: dbNow}
+		e := BuildEvent{Kind: BuildResult, Result: result, Reason: read.Reason, At: dbNow, TargetReportsDigest: reportsDigest}
 		for _, job := range read.Failures.Jobs {
 			part := BuildFailedPart{Job: job.Name, File: job.Evidence.File}
 			if job.Evidence.DecodeError != nil {

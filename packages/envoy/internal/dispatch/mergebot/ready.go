@@ -28,6 +28,7 @@ type IssueResults struct {
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
 	CI                 *OwnCI
+	GroupTargets       []GroupTargetCheck
 }
 
 type StaleHead struct {
