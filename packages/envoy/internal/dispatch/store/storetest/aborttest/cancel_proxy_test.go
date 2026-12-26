@@ -16,12 +16,13 @@ import (
 func TestCancelProxyRelaysBackendKeyAndGrantedLockResult(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		body []byte
+		name        string
+		body        []byte
+		secretBytes int
 	}{
-		{"void", []byte{0, 1, 0, 0, 0, 0}},
-		{"binary true", []byte{0, 1, 0, 0, 0, 1, 1}},
-		{"text true", []byte{0, 1, 0, 0, 0, 1, 't'}},
+		{"void with protocol 3.0 key", []byte{0, 1, 0, 0, 0, 0}, 4},
+		{"binary true with protocol 3.2 key", []byte{0, 1, 0, 0, 0, 1, 1}, 32},
+		{"text true with maximum key", []byte{0, 1, 0, 0, 0, 1, 't'}, 256},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			proxy := &CancelProxy{stopped: make(chan struct{}), cleanup: t.Cleanup}
@@ -46,7 +47,13 @@ func TestCancelProxyRelaysBackendKeyAndGrantedLockResult(t *testing.T) {
 				testwait.ReceiveInCleanup(t, "the result relay to return", relayed)
 			}()
 
-			key := []byte{'K', 0, 0, 0, 12, 0, 0, 0x30, 0x39, 0, 0, 0, 7}
+			key := make([]byte, 9+row.secretBytes)
+			key[0] = 'K'
+			binary.BigEndian.PutUint32(key[1:5], uint32(len(key)-1))
+			binary.BigEndian.PutUint32(key[5:9], 12345)
+			for i := range row.secretBytes {
+				key[9+i] = byte(i)
+			}
 			grant := make([]byte, 5+len(row.body))
 			grant[0] = 'D'
 			binary.BigEndian.PutUint32(grant[1:5], uint32(4+len(row.body)))
@@ -89,8 +96,8 @@ func TestCancelProxyRelaysBackendKeyAndGrantedLockResult(t *testing.T) {
 }
 
 //nolint:paralleltest // TotalAlloc measures this process; concurrent tests would move the allocation bound.
-func TestCancelProxyRejectsOversizedBackendKeyBeforeReadingItsBody(t *testing.T) {
-	for _, length := range []uint32{33, 16 << 20} {
+func TestCancelProxyBoundsBackendKeyBeforeReadingItsBody(t *testing.T) {
+	for _, length := range []uint32{0, 7, 261, 16 << 20} {
 		t.Run(fmt.Sprintf("%d body bytes", length), func(t *testing.T) {
 			server, upstream := net.Pipe()
 			client, downstream := net.Pipe()
@@ -120,16 +127,16 @@ func TestCancelProxyRejectsOversizedBackendKeyBeforeReadingItsBody(t *testing.T)
 				t.Fatalf("read the relay's answer to the header without a body: %v", err)
 			}
 			if len(forwarded) != 0 {
-				t.Errorf("the oversized backend key header forwarded %v, want the connection refused", forwarded)
+				t.Errorf("the out-of-range backend key header forwarded %v, want the connection refused", forwarded)
 			}
-			testwait.Receive(t, "the oversized backend key header to end the relay", relayed)
+			testwait.Receive(t, "the out-of-range backend key header to end the relay", relayed)
 			var after runtime.MemStats
 			runtime.ReadMemStats(&after)
 			if headerOnly.bodyRead != 0 {
-				t.Errorf("the relay requested %d body bytes after an oversized backend key header with no body", headerOnly.bodyRead)
+				t.Errorf("the relay requested %d body bytes after an out-of-range backend key header with no body", headerOnly.bodyRead)
 			}
 			if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= 1<<20 {
-				t.Errorf("the oversized backend key header allocated %d bytes without a body, want less than 1 MiB", allocated)
+				t.Errorf("the out-of-range backend key header allocated %d bytes without a body, want less than 1 MiB", allocated)
 			}
 		})
 	}

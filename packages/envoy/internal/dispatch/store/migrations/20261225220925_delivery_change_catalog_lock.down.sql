@@ -1,7 +1,7 @@
 -- Run by hand with psql -v ON_ERROR_STOP=1 --single-transaction -f <this file>, only
 -- while no later migration has replaced either function. The function bodies are restored
 -- byte for byte, and the version is removed so the next migration run applies the up file again.
-CREATE OR REPLACE FUNCTION public.delivery_change_log(p_kind text, p_run_kind text, p_repo text, p_ref text, p_old timestamp with time zone, p_new timestamp with time zone) RETURNS void
+CREATE OR REPLACE FUNCTION public.delivery_change_log(p_kind pg_catalog.text, p_run_kind pg_catalog.text, p_repo pg_catalog.text, p_ref pg_catalog.text, p_old pg_catalog.timestamptz, p_new pg_catalog.timestamptz) RETURNS pg_catalog.void
     LANGUAGE plpgsql
     AS $$
 begin
@@ -11,7 +11,7 @@ begin
   perform pg_notify('delivery_changes', '');
 end $$;
 
-CREATE OR REPLACE FUNCTION public.delivery_changes_drain(p_batch integer) RETURNS bigint
+CREATE OR REPLACE FUNCTION public.delivery_changes_drain(p_batch pg_catalog.int4) RETURNS pg_catalog.int8
     LANGUAGE plpgsql
     AS $$
 declare

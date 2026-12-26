@@ -227,10 +227,10 @@ func (p *CancelProxy) relayResults(client, server net.Conn) {
 			return
 		}
 		length := int64(binary.BigEndian.Uint32(header[1:])) - 4
-		if length < 0 || header[0] == 'K' && length > 32 {
+		if length < 0 || header[0] == 'K' && (length < 8 || length > 4+256) {
 			return
 		}
-		if (header[0] == 'K' || header[0] == 'D') && length <= 32 {
+		if header[0] == 'K' || header[0] == 'D' && length <= 32 {
 			body := make([]byte, int(length))
 			if _, err := io.ReadFull(server, body); err != nil {
 				return
