@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -78,21 +77,6 @@ func TestARegistrationBehindAnotherSessionsLostStreamReadIsAnswered(t *testing.T
 			testwait.ReceiveInCleanup(t, "the canceled registration to return", answered)
 		}
 	})
-	overlap.Set(boundary.Add(-time.Nanosecond))
-	if armed := overlap.Armed(); !slices.Equal(armed, []time.Time{boundary}) {
-		t.Fatalf("stream-read overlap timers = %v, want only %s one nanosecond before the overlap ends", armed, boundary)
-	}
-	select {
-	case recorder := <-answered:
-		answered = nil
-		t.Fatalf("registration answered %d before the overlap clock reached 250 ms: %s", recorder.Code, recorder.Body.String())
-	default:
-	}
-	select {
-	case <-restarted:
-		t.Fatal("the restart returned while its first stream read was still lost")
-	default:
-	}
 	overlap.Set(boundary)
 	recorder := testwait.Receive(t, "the registration to answer after the overlap clock reaches 250 ms", answered)
 	answered = nil

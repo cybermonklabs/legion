@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   `bus.WithStreamReadOverlapClock` sets the clock of the 250 ms overlap between shared session-consumer stream reads.
-  The lost-stream-read registration test moves that clock instead of requiring an answer within one real second.
+  The registration test requires HTTP 200 while another read stays lost; a bus-level test queues the next read before advancing the overlap clock and checks its real request and answer at 250 ms.
   Without the option the overlap stays on the real clock, and each read's timeout stays on `WithClock`'s clock.
 custom:
   Issue: session-stream-read-overlap-clock
