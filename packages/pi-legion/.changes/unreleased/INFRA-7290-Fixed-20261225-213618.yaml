@@ -5,6 +5,8 @@ body: |-
   and invalid options receive the handler's refusal instead of the captured counted answer.
   Credential checks recognize backlink-hold issue selectors without hiding unknown
   request text on the hook or on other routes.
+  Recorded result-carry reasons reach the credential judge, while dry runs and typed
+  routing metadata remain outside its human-visible text.
 time: 2026-12-25T21:36:18Z
 custom:
   Issue: INFRA-7290
