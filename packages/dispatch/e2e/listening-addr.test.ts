@@ -29,9 +29,10 @@ function listeningAddr(log: string) {
   };
 }
 
-test("the listening address reads the text and the JSON line", () => {
+test("the listening address reads all three forms", () => {
   for (const [form, address] of [
     ["text", "127.0.0.1:17431"],
+    ["slog-json", "127.0.0.1:17431"],
     ["json", "127.0.0.1:17432"],
   ] as const) {
     const looked = listeningAddr(
@@ -48,6 +49,8 @@ test("no address is read from another message, a JSON line still being written o
     log,
     [
       'time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: listening soon" addr=127.0.0.1:1',
+      '{"time":"2026-12-18T17:50:20.86Z","level":"INFO","msg":"dispatch: listening soon","addr":"127.0.0.1:4"}',
+      '{"time":"2026-12-18T17:50:20.86Z","level":"INFO","msg":"dispatch: listening","addr":"127.0.0.1:5"',
       '{"time":"2026-12-18T17:51:17.021222846Z","severity":"INFO","message":"dispatch: listening again","addr":"127.0.0.1:2"}',
       '{"time":"2026-12-18T17:51:17.021222846Z","severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:3"',
     ].join("\n")

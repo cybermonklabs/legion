@@ -4,34 +4,29 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"net/http"
-	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const projectListFragment = `coalesce(open_asks.total, 0), p.gated_steps`
 
-// TestTheServedProcessChargesEachCaller holds production's wiring: the built binary gives its
-// router and its API one ledger on the registry /metrics serves (cmd/dispatch's main). A person's
-// request and the shared token's with no session each charge their line's db_ms to their kind, so
-// a scrape of /metrics shows the person counter and the address counter each at the sum of the
-// db_ms on that kind's lines, above 0.
-//
-// A line's db_ms is whole milliseconds, rounded down, and a fast runner answers the list's one
-// statement in under 1 ms, so each request is made to spend at least 2 ms in the database: the
-// test holds delivery_rank_project_revisions, a table the statement reads, in access exclusive
-// mode, and lets it go once the database's own clock shows the statement's backend waiting behind
-// it for 2 ms (heldListRequest). With the ledger's charge removed the counters stay at 0 while the
-// lines carry that time, and the test fails.
+// Whole-millisecond db_ms truncates fast statements to zero, so each request holds its list
+// statement behind an exclusive table lock until the database's clock confirms a 2 ms wait.
 func TestTheServedProcessChargesEachCaller(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -47,15 +42,22 @@ func TestTheServedProcessChargesEachCaller(t *testing.T) {
 		heldListRequest(t, database, process, caller.name, caller.header, caller.value)
 		sent++
 		testwait.Until(t, fmt.Sprintf("the access line for %s's request", caller.name), func() (withOutput[string], bool) {
-			seen := len(accesslogtest.Lines(process.Output.String()))
+			seen := len(process.logLines(logLine(accesslog.Message)))
 			return readWith(fmt.Sprintf("%d of %d access lines", seen, sent), process.Output), seen >= sent
 		})
-		if spent := chargedOnLines(t, process.Output.String())[caller.kind]; spent < 2 {
+		charged, err := chargedOnLines(process.serverLines())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spent := charged[caller.kind]; spent < 2 {
 			t.Fatalf("%s's request waited 2 ms behind the held table by the database's clock, and its %s lines carry %d ms of db_ms:\n%s",
 				caller.name, caller.kind, spent, process.Output.String())
 		}
 	}
-	charged := chargedOnLines(t, process.Output.String())
+	charged, err := chargedOnLines(process.serverLines())
+	if err != nil {
+		t.Fatal(err)
+	}
 	scraped := scrapeMetrics(t, process)
 	for _, kind := range []string{"person", "address"} {
 		want := fmt.Sprintf(`%s{caller_kind=%q} %d.%03d`, accesslog.CallerDatabaseSeconds, kind, charged[kind]/1000, charged[kind]%1000)
@@ -63,6 +65,135 @@ func TestTheServedProcessChargesEachCaller(t *testing.T) {
 			t.Errorf("/metrics does not carry %q, the %d ms on the %s lines:\n%s\nthe process's output:\n%s",
 				want, charged[kind], kind, metricLines(scraped, accesslog.CallerDatabaseSeconds), process.Output.String())
 		}
+	}
+}
+
+func TestChargedOnLinesReadsEveryServerLogForm(t *testing.T) {
+	t.Parallel()
+	for _, form := range []struct {
+		name    string
+		handler func(io.Writer) slog.Handler
+	}{
+		{"text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
+		{"slogJSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
+		{"Cloud", logging.NewCloudHandler},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			render := func(t *testing.T, message string, attrs ...slog.Attr) string {
+				t.Helper()
+				var written strings.Builder
+				record := slog.NewRecord(time.Date(2026, 12, 18, 17, 51, 17, 21_000_000, time.UTC), slog.LevelInfo, message, 0)
+				record.AddAttrs(attrs...)
+				if err := form.handler(&written).Handle(context.Background(), record); err != nil {
+					t.Fatal(err)
+				}
+				return written.String()
+			}
+			requestAttrs := func(kind string, milliseconds int64) []slog.Attr {
+				attrs := []slog.Attr{
+					slog.String("method", http.MethodGet),
+					slog.String("route", "/api/v1/projects"),
+					slog.String("path", "/api/v1/projects"),
+					slog.String("caller", "example-caller"),
+					slog.String("host", "127.0.0.1:8766"),
+					slog.String("address", "127.0.0.1"),
+					slog.String("peer", "127.0.0.1"),
+					slog.String("user_agent", "caller-share-reader"),
+					slog.Int("status", http.StatusOK),
+					slog.Int64("elapsed_ms", 43),
+					slog.Int64("bytes", 123),
+					slog.Int64("db_ms", milliseconds),
+					slog.Int64("db_calls", 2),
+					slog.Int64("db_wait_ms", 0),
+					slog.Int64("roster_wait_ms", 0),
+					slog.Int64("github_calls", 0),
+				}
+				if kind != "" {
+					attrs = append(attrs, slog.String("caller_kind", kind))
+				}
+				return attrs
+			}
+			process := func(t *testing.T, output string) *dispatchProcess {
+				t.Helper()
+				p := &dispatchProcess{Process: &cmdtest.Process{Output: &cmdtest.LockedBuffer{}}}
+				if _, err := io.WriteString(p.Output, output); err != nil {
+					t.Fatal(err)
+				}
+				return p
+			}
+			var output strings.Builder
+			for _, request := range []struct {
+				kind         string
+				milliseconds int64
+			}{
+				{accesslog.KindUser, 7},
+				{accesslog.KindUser, 11},
+				{accesslog.KindSession, 13},
+				{accesslog.KindSharedToken, 17},
+				{"", 19},
+				{accesslog.KindToken, 23},
+			} {
+				output.WriteString(render(t, accesslog.Message, requestAttrs(request.kind, request.milliseconds)...))
+			}
+			output.WriteString(render(t, "dispatch: request authenticated with a previous shared agent token",
+				slog.Int("entry", 2),
+				slog.String("address", "127.0.0.1"),
+				slog.String("user_agent", "caller-share-reader"),
+				slog.String("path", "/api/v1/projects"),
+			))
+			for _, nearMiss := range []struct {
+				message, kind string
+				milliseconds  int64
+			}{
+				{"dispatch: requests", accesslog.KindUser, 29},
+				{"not dispatch: request", accesslog.KindSession, 31},
+			} {
+				attrs := append(requestAttrs(nearMiss.kind, nearMiss.milliseconds), slog.String("detail", accesslog.Message))
+				output.WriteString(render(t, nearMiss.message, attrs...))
+			}
+			output.WriteString(strings.TrimSuffix(render(t, accesslog.Message, requestAttrs(accesslog.KindUser, 101)...), "\n"))
+			p := process(t, output.String())
+			if got := len(p.logLines(logLine(accesslog.Message))); got != 6 {
+				t.Errorf("read %d completed request lines, want 6", got)
+			}
+			want := map[string]int64{"person": 18, "session": 13, "address": 59}
+			if got, err := chargedOnLines(p.serverLines()); err != nil || !maps.Equal(got, want) {
+				t.Errorf("chargedOnLines = %v, %v; want %v", got, err, want)
+			}
+			for _, field := range []string{"status", "elapsed_ms", "bytes", "db_ms", "db_calls", "db_wait_ms", "roster_wait_ms"} {
+				for _, invalid := range []struct {
+					name    string
+					value   slog.Value
+					missing bool
+				}{
+					{name: "missing", missing: true},
+					{name: "not-an-integer", value: slog.StringValue("not-an-integer")},
+					{name: "negative", value: slog.Int64Value(-1)},
+					{name: "fractional", value: slog.Float64Value(1.5)},
+					{name: "overflow", value: slog.Uint64Value(1 << 63)},
+				} {
+					t.Run(field+"/"+invalid.name, func(t *testing.T) {
+						t.Parallel()
+						var attrs []slog.Attr
+						for _, attr := range requestAttrs(accesslog.KindUser, 7) {
+							if attr.Key == field {
+								if invalid.missing {
+									continue
+								}
+								attr.Value = invalid.value
+							}
+							attrs = append(attrs, attr)
+						}
+						line := render(t, accesslog.Message, attrs...)
+						got, err := chargedOnLines(process(t, line).serverLines())
+						if err == nil || !strings.Contains(err.Error(), field) {
+							t.Errorf("chargedOnLines = %v, %v; want a refusal naming %s for %q", got, err, field, line)
+						}
+					})
+				}
+			}
+		})
 	}
 }
 
@@ -142,24 +273,34 @@ func heldListRequest(t *testing.T, database *store.Store, process *dispatchProce
 	}
 }
 
-var callerKindField = regexp.MustCompile(` caller_kind=(\S+) `)
-
-func chargedOnLines(t *testing.T, output string) map[string]int64 {
-	t.Helper()
+func chargedOnLines(lines []logtest.Line) (map[string]int64, error) {
 	sums := map[string]int64{}
-	for _, line := range accesslogtest.Lines(output) {
-		kind := "address"
-		if match := callerKindField.FindStringSubmatch(line); match != nil {
-			switch match[1] {
-			case accesslog.KindUser:
-				kind = "person"
-			case accesslog.KindSession:
-				kind = "session"
+	for _, line := range lines {
+		if line.Message != accesslog.Message {
+			continue
+		}
+		var milliseconds int64
+		for _, name := range []string{"status", "elapsed_ms", "bytes", "db_ms", "db_calls", "db_wait_ms", "roster_wait_ms"} {
+			raw, found := line.Field(name)
+			value, err := strconv.ParseUint(raw, 10, 63)
+			if !found || err != nil {
+				return nil, fmt.Errorf("access-log line %q has no non-negative int64 %s: %q", line.Raw, name, raw)
+			}
+			if name == "db_ms" {
+				milliseconds = int64(value)
 			}
 		}
-		sums[kind] += accesslogtest.Timings(t, line)[0]
+		kind := "address"
+		callerKind, _ := line.Field("caller_kind")
+		switch callerKind {
+		case accesslog.KindUser:
+			kind = "person"
+		case accesslog.KindSession:
+			kind = "session"
+		}
+		sums[kind] += milliseconds
 	}
-	return sums
+	return sums, nil
 }
 
 func scrapeMetrics(t *testing.T, process *dispatchProcess) string {

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { dispatchListening } from "./harness-listeners";
 
-const captured = (form: "text" | "json") =>
+const captured = (form: "text" | "slog-json" | "json") =>
   readFileSync(new URL(`./fixtures/dispatch-listening/${form}.stderr`, import.meta.url), "utf8")
     .split("\n")
     .filter((line) => line !== "");
@@ -17,16 +17,17 @@ function reportedPort(lines: readonly string[]): number | undefined {
 }
 
 describe("the Dispatch server's listening report", () => {
-  test("the listening report reads the text and the JSON line", () => {
+  test("the listening report reads all three forms", () => {
     expect(reportedPort(captured("text"))).toBe(17431);
+    expect(reportedPort(captured("slog-json"))).toBe(17431);
     expect(reportedPort(captured("json"))).toBe(17432);
   });
 
-  test("it passes over another message and another address in either form", () => {
-    const listening = [...captured("text"), ...captured("json")].filter(
+  test("it passes over another message and another address in all three forms", () => {
+    const listening = [...captured("text"), ...captured("slog-json"), ...captured("json")].filter(
       (line) => reportedPort([line]) !== undefined
     );
-    expect(listening).toHaveLength(2);
+    expect(listening).toHaveLength(3);
     const nearMisses = [
       ...listening.flatMap((line) => [
         line.replace("dispatch: listening", "dispatch: listening soon"),
@@ -39,11 +40,16 @@ describe("the Dispatch server's listening report", () => {
   });
 
   test("it reads no port of a JSON line still being written, cut inside its address", () => {
-    const [listening = ""] = captured("json").filter((line) =>
-      line.includes("dispatch: listening")
-    );
-    const cut = listening.slice(0, listening.indexOf("17432") + 4);
-    expect(reportedPort([cut])).toBeUndefined();
-    expect(reportedPort([cut, listening])).toBe(17432);
+    for (const [form, port] of [
+      ["slog-json", 17431],
+      ["json", 17432],
+    ] as const) {
+      const [listening = ""] = captured(form).filter((line) =>
+        line.includes("dispatch: listening")
+      );
+      const cut = listening.slice(0, listening.indexOf(String(port)) + 4);
+      expect(reportedPort([cut]), form).toBeUndefined();
+      expect(reportedPort([cut, listening]), form).toBe(port);
+    }
   });
 });

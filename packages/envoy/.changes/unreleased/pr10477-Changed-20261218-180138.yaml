@@ -47,6 +47,8 @@ body: |-
   reader.
   Two-build fill checks match the exact message and batch value, and shutdown waits match the
   exact shutdown message, in all three forms, including the logs of older builds.
+  The live caller-charge check selects the complete request message and reads its caller kind
+  and timing fields through the shared parser instead of depending on text-field order.
 
   The route-cost report shares text-value decoding without narrowing the text records it accepts:
   repeated whitespace and reordered fields keep their measurements, and malformed fields on an

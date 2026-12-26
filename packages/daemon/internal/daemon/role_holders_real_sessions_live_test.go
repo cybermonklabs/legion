@@ -761,12 +761,6 @@ func rhrAccessLines(output string, since time.Time) []rhrAccess {
 	return out
 }
 
-// rhrAccessLines reads the request line in each form of testdata/scratch-dispatch-lines: slog's
-// text line, which the Dispatch this checkout builds writes, captured from a local start of a build
-// whose default handler is slog's text handler (text.stderr), and the JSON line of
-// logging.NewCloudHandler, captured from a local start of a build that installs it (json.stderr):
-// its time, method, route, path, caller and status. The listening line beside it is no request
-// line, and a read since a moment after the line leaves it out.
 func TestTheRoleHolderProofReadsTheHeadsRequestLine(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct {
@@ -777,6 +771,8 @@ func TestTheRoleHolderProofReadsTheHeadsRequestLine(t *testing.T) {
 	}{
 		{"text.stderr", time.Date(2026, 12, 18, 17, 50, 21, 603000000, time.UTC),
 			`status=200`, `msg="dispatch: request"`, `status=notastatus`, `msg="dispatch: requested"`},
+		{"slog-json.stderr", time.Date(2026, 12, 18, 17, 50, 21, 603000000, time.UTC),
+			`"status":200`, `"msg":"dispatch: request"`, `"status":"not a status"`, `"msg":"dispatch: requested"`},
 		{"json.stderr", time.Date(2026, 12, 18, 23, 34, 38, 894189908, time.UTC),
 			`"status":200`, `"message":"dispatch: request"`, `"status":"not a status"`, `"message":"dispatch: requested"`},
 	} {
