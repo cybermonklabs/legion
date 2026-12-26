@@ -1396,13 +1396,17 @@ for (const [place, words] of [
     ["in one update", [words]],
     ["one character more at each update", compositionSteps(words)],
   ] as const) {
-    // SLOW(>=2s): Opens a real spec in two pages, composes natively in one, reads both documents
-    test(`${words} composed ${name} ${place.name} leaves every composed character the typist's`, async ({
-      page,
-    }) => {
-      await createProject({ key: "CORE", name: "Core" });
-      await expectSelectionInput(page, place, words, updates);
-    });
+    const copies = name === "one character more at each update" ? 6 : 1;
+    for (let copy = 1; copy <= copies; copy += 1) {
+      const suffix = copies === 1 ? "" : ` (copy ${copy})`;
+      // SLOW(>=2s): Opens a real spec in two pages, composes natively in one, reads both documents
+      test(`${words} composed ${name} ${place.name} leaves every composed character the typist's${suffix}`, async ({
+        page,
+      }) => {
+        await createProject({ key: "CORE", name: "Core" });
+        await expectSelectionInput(page, place, words, updates);
+      });
+    }
   }
 }
 
