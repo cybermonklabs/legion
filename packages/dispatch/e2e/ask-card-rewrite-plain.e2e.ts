@@ -1,0 +1,527 @@
+/** @stack real */
+
+import {
+  badgeOf,
+  keptRewrite,
+  rewriteRule,
+  type Seeded,
+  type Surface,
+  seedProject,
+  seedSurface,
+} from "./ask-card";
+import { setModelRules } from "./fake-model-helpers";
+import { expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
+
+const VIEWPORT = { height: 900, width: 1440 };
+const STEP_PX = 16;
+const STILL_PX = 1;
+const AFTER_END_MS = 3_000;
+const DRAWING_MS = 9_000;
+const SIDE_MS = 300;
+const UNMEASURABLE_GAP_MS = 50;
+
+const PARAGRAPHS = [
+  "The flip audit compares each ledger row with its mirror before a move, and it stops the move when a row and its mirror disagree. Today it runs after the nightly export, so a move that starts while the export is still writing is checked against rows that are up to an hour old, and a stale row can pass the check.",
+  "Should the flip audit run before the ledger moves, or should the move go first and the audit check it after the export lets go of its lock? The second way keeps the export on time but lets a bad move stand until the audit reaches it, which on a busy night can be the next morning.",
+] as const;
+
+const REWRITTEN_PARAGRAPHS = [
+  "Before any ledger row moves, the flip audit compares that row with its mirror, and it stops the move when the two disagree. At present the audit runs only after the nightly export ends, so a move that starts while the export is still writing is checked against rows that can be as much as an hour old, and a stale row can then pass the check without anyone noticing it was never fresh.",
+  "So the choice is this: should the flip audit run before the ledger moves, or should the move go first and the audit check it once the export has let go of its lock? The second way keeps the export on its schedule, but it lets a bad move stand until the audit reaches that row, which on a busy night will not be before the next morning.",
+] as const;
+
+function rewritten(question: string): string {
+  let text = question;
+  let replaced = 0;
+  PARAGRAPHS.forEach((paragraph, index) => {
+    if (!text.includes(paragraph)) return;
+    text = text.replace(paragraph, () => REWRITTEN_PARAGRAPHS[index] ?? paragraph);
+    replaced += 1;
+  });
+  if (replaced === 0)
+    throw new Error(`the recorded question holds no seeded paragraph: ${JSON.stringify(text)}`);
+  return text;
+}
+
+async function seedCard(): Promise<Seeded> {
+  return seedSurface("reading pane", { question: PARAGRAPHS.join("\n\n") });
+}
+
+interface Opened {
+  readonly card: Locator;
+  readonly cardSelector: string;
+  readonly question: Locator;
+}
+
+async function openPlain(page: Page, surface: Surface, seeded: Seeded): Promise<Opened> {
+  const cardOf = `[data-ask-card="${seeded.askId}"]`;
+  if (surface === "reading pane") {
+    await page.goto(`/?item=${seeded.askId}`);
+    const cardSelector = `[data-testid="inbox-pane"] ${cardOf}`;
+    const card = page.locator(cardSelector);
+    await expect(card, "the reading pane draws the ask's card").toBeVisible();
+    return { card, cardSelector, question: card.locator("[data-ask-question]") };
+  }
+  await page.goto(`/issues/${seeded.issueKey}/conversation`);
+  const cardSelector = `[data-turn] ${cardOf}`;
+  const card = page.locator(cardSelector);
+  await expect(card, "the conversation tab draws the ask's card").toBeVisible();
+  return { card, cardSelector, question: card.locator("[data-ask-question]") };
+}
+
+async function placeBeforePress(page: Page, opened: Opened): Promise<void> {
+  const option = opened.card.locator("[data-ask-option]").first();
+  await option.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }));
+  await expect(option).toBeFocused();
+  const options = opened.card
+    .locator("fieldset")
+    .filter({ has: page.locator("[data-ask-option]") });
+  await options.evaluate((element) => element.scrollIntoView({ block: "center" }));
+  const top = await options.evaluate((element) => Math.round(element.getBoundingClientRect().top));
+  expect(top, "the options are in view").toBeGreaterThanOrEqual(0);
+  expect(top, "the options are in view").toBeLessThanOrEqual(VIEWPORT.height);
+  await expect(option).toBeFocused();
+}
+
+interface Sample {
+  readonly t: number;
+  readonly question: number | null;
+  readonly height: number | null;
+  readonly options: number | null;
+  readonly answer: number | null;
+  readonly scrollY: number;
+  readonly pane: number;
+  readonly asked: string;
+  readonly badge: string | null;
+  readonly wording: string | null;
+  readonly busy: string | null;
+  readonly live: string | null;
+  readonly focusKept: boolean;
+}
+
+declare global {
+  interface Window {
+    __plainSamples?: Sample[];
+  }
+}
+
+function startSampler(page: Page, opened: Opened): Promise<void> {
+  return page.evaluate(
+    ({ cardSelector }) => {
+      const samples: Sample[] = [];
+      window.__plainSamples = samples;
+      const focused = document.activeElement;
+      const tenths = (value: number) => Math.round(value * 10) / 10;
+      const sample = (t: number) => {
+        const card = document.querySelector(cardSelector);
+        const question = card?.querySelector("[data-ask-question]");
+        const options = [...(card?.querySelectorAll("fieldset") ?? [])].find(
+          (set) => set.querySelector("[data-ask-option]") !== null
+        );
+        const answer = card?.querySelector("[data-ask-answer]");
+        const pane = document.querySelector('[data-testid="inbox-pane-scroller"]');
+        const paneTop = pane?.scrollTop ?? 0;
+        const down = window.scrollY + paneTop;
+        const pageTop = (element: Element | null | undefined) =>
+          element == null ? null : tenths(element.getBoundingClientRect().top + down);
+        const box = question?.getBoundingClientRect();
+        samples.push({
+          answer: pageTop(answer),
+          asked: question?.textContent?.trim() ?? "",
+          badge: card?.querySelector("[data-ask-rewrite]")?.textContent ?? null,
+          busy: question?.getAttribute("aria-busy") ?? null,
+          focusKept: document.activeElement === focused,
+          height: box === undefined ? null : tenths(box.height),
+          live: question?.getAttribute("aria-live") ?? null,
+          options: pageTop(options),
+          pane: paneTop,
+          question: box === undefined ? null : tenths(box.top + down),
+          scrollY: window.scrollY,
+          t,
+          wording: question?.getAttribute("data-ask-wording") ?? null,
+        });
+        requestAnimationFrame(sample);
+      };
+      return new Promise<void>((resolve) =>
+        requestAnimationFrame((t) => {
+          sample(t);
+          requestAnimationFrame(() => resolve());
+        })
+      );
+    },
+    { cardSelector: opened.cardSelector }
+  );
+}
+
+async function samplesOf(page: Page): Promise<Sample[]> {
+  const samples = await page.evaluate(() => window.__plainSamples ?? []);
+  expect(samples.length, "the sampler recorded frames").toBeGreaterThan(30);
+  return samples;
+}
+
+type Measure = "question" | "options" | "answer" | "height";
+
+function oneMove(samples: readonly Sample[], index: number, measure: Measure): number | null {
+  const before = samples[index - 1];
+  const after = samples[index];
+  if (before === undefined || after === undefined) return null;
+  const from = before[measure];
+  const to = after[measure];
+  if (from === null || to === null) return null;
+  return Math.round((to - from) * 10) / 10;
+}
+
+function largestMove(
+  samples: readonly Sample[],
+  from: number,
+  to: number,
+  measures: readonly Measure[]
+): { at: number; measure: Measure; px: number } {
+  let largest = { at: 0, measure: measures[0] ?? "question", px: 0 };
+  for (let index = Math.max(from, 1); index <= to; index += 1) {
+    for (const measure of measures) {
+      const px = oneMove(samples, index, measure);
+      if (px !== null && Math.abs(px) > Math.abs(largest.px)) {
+        largest = { at: Math.round((samples[index]?.t ?? 0) - (samples[0]?.t ?? 0)), measure, px };
+      }
+    }
+  }
+  return largest;
+}
+
+function expectMeasured(samples: readonly Sample[], from: number, to: number): void {
+  const gaps: { at: number; ms: number }[] = [];
+  for (let index = from + 1; index <= to; index += 1) {
+    const ms = Math.round((samples[index]?.t ?? 0) - (samples[index - 1]?.t ?? 0));
+    if (ms > UNMEASURABLE_GAP_MS)
+      gaps.push({ at: Math.round((samples[index]?.t ?? 0) - (samples[0]?.t ?? 0)), ms });
+  }
+  test.info().annotations.push({
+    description: gaps.map((gap) => `${gap.ms} ms at ${gap.at} ms`).join(", ") || "none",
+    type: "gaps the reading missed",
+  });
+  expect(
+    gaps,
+    `the reading missed frames, so this run measures nothing: ${gaps
+      .map((gap) => `${gap.ms} ms at ${gap.at} ms`)
+      .join(", ")}`
+  ).toStrictEqual([]);
+}
+
+function firstWordsAt(samples: readonly Sample[]): number {
+  const baseline = samples[0]?.asked ?? "";
+  const index = samples.findIndex((sample) => sample.asked !== "" && sample.asked !== baseline);
+  expect(index, "a frame drew the draft's first words").toBeGreaterThan(0);
+  return index;
+}
+
+function savedWordingAt(samples: readonly Sample[], after: number): number {
+  const drawing = samples.findIndex(
+    (sample, index) => index >= after && sample.wording === "shown"
+  );
+  expect(drawing, "the card drew a wording of its own").toBeGreaterThanOrEqual(0);
+  const index = samples.findIndex((sample, at) => at > drawing && sample.wording === "saved");
+  expect(index, "a frame drew the saved wording in the card").toBeGreaterThan(0);
+  return index;
+}
+
+interface HeightRun {
+  readonly steps: number[];
+  readonly px: number;
+}
+
+function heightChanges(samples: readonly Sample[], from: number, to: number): HeightRun[] {
+  const runs: HeightRun[] = [];
+  let steps: number[] = [];
+  const close = () => {
+    if (steps.length > 0) runs.push({ px: steps.reduce((sum, step) => sum + step, 0), steps });
+    steps = [];
+  };
+  for (let index = Math.max(from, 1); index <= to; index += 1) {
+    const move = oneMove(samples, index, "height");
+    if (move !== null && Math.abs(move) > 0.5) steps.push(move);
+    else close();
+  }
+  close();
+  return runs;
+}
+
+function easesOut(steps: readonly number[]): boolean {
+  return steps.every(
+    (step, index) => index < 1 || Math.abs(step) <= Math.abs(steps[index - 1] ?? 0) + STILL_PX
+  );
+}
+
+function distinctLengths(samples: readonly Sample[], from: number, to: number): number {
+  const lengths = new Set<number>();
+  for (let index = from; index <= to; index += 1) {
+    const asked = samples[index]?.asked ?? "";
+    if (asked !== "") lengths.add(asked.length);
+  }
+  return lengths.size;
+}
+
+function sideBefore(samples: readonly Sample[], saved: number): number {
+  const until = (samples[saved]?.t ?? 0) - SIDE_MS;
+  let index = saved;
+  while (index > 0 && (samples[index]?.t ?? Number.POSITIVE_INFINITY) > until) index -= 1;
+  return index;
+}
+
+function sideAfter(samples: readonly Sample[], saved: number): number {
+  const until = (samples[saved]?.t ?? 0) + SIDE_MS;
+  let index = saved;
+  while (index + 1 < samples.length && (samples[index]?.t ?? Infinity) < until) index += 1;
+  return index;
+}
+
+function stationaryWindow(samples: readonly Sample[], applied: number): { lo: number; hi: number } {
+  const firstWords = firstWordsAt(samples);
+  const saved = savedWordingAt(samples, firstWords);
+  const lo = sideBefore(samples, saved);
+  const hi = sideAfter(samples, saved);
+  expect(
+    (samples[saved]?.t ?? 0) - (samples[lo]?.t ?? 0),
+    "the interval before the saved wording spans at least 300 ms"
+  ).toBeGreaterThanOrEqual(SIDE_MS);
+  expect(
+    (samples[hi]?.t ?? 0) - (samples[saved]?.t ?? 0),
+    "the interval after the saved wording spans at least 300 ms"
+  ).toBeGreaterThanOrEqual(SIDE_MS);
+  expect(applied, "the badge reached Rewritten within the window").toBeGreaterThanOrEqual(
+    firstWords
+  );
+  return { lo, hi };
+}
+
+function expectStationary(samples: readonly Sample[], applied: number): void {
+  const { lo, hi } = stationaryWindow(samples, applied);
+  expectMeasured(samples, lo, hi);
+  const top = largestMove(samples, lo + 1, hi, ["question"]);
+  test.info().annotations.push({
+    description: `${top.px} px of ${top.measure}, ${top.at} ms after sampling began`,
+    type: "largest move of the question's top in the interval",
+  });
+  expect(
+    Math.abs(top.px),
+    `the question's top moves ${top.px} px, ${top.at} ms after sampling began`
+  ).toBeLessThanOrEqual(STILL_PX);
+  const below = largestMove(samples, lo + 1, hi, ["options", "answer"]);
+  test.info().annotations.push({
+    description: `${below.px} px of ${below.measure}, ${below.at} ms after sampling began`,
+    type: "largest move below the question in the interval",
+  });
+  expect(
+    Math.abs(below.px),
+    `what is below the question moves ${below.px} px of ${below.measure} in one frame`
+  ).toBeLessThanOrEqual(STEP_PX);
+  const changes = heightChanges(samples, lo + 1, hi);
+  test.info().annotations.push({
+    description: changes.map((change) => change.steps.join(" ")).join(" | ") || "none",
+    type: "steps of each change of the question's height",
+  });
+  for (const change of changes)
+    expect(easesOut(change.steps), `the steps ${change.steps.join(", ")} never grow`).toBe(true);
+  const grew = distinctLengths(samples, firstWordsAt(samples), hi);
+  test.info().annotations.push({
+    description: `${grew} distinct text lengths`,
+    type: "distinct text lengths of the draft",
+  });
+  expect(
+    grew,
+    "the card drew the rewrite's words as they streamed, not only at the end"
+  ).toBeGreaterThan(2);
+  const drawing = samples[firstWordsAt(samples)];
+  expect(drawing?.live, "the draft's region is a polite live region").toBe("polite");
+  expect(drawing?.busy, "the draft's region is busy while the words come").toBe("true");
+  expect(samples[hi]?.busy ?? null, "the region is not busy once the text settles").toBeNull();
+  const lost = samples.findIndex((sample, index) => index <= hi && !sample.focusKept);
+  expect(lost, "the focus stays on the reader's option through the draft and the end").toBe(-1);
+}
+
+function lastIndexBy(samples: readonly Sample[], until: number): number {
+  let index = 0;
+  while (index + 1 < samples.length && (samples[index + 1]?.t ?? Infinity) <= until) index += 1;
+  expect(samples[samples.length - 1]?.t ?? 0, "the sampler ran past the window").toBeGreaterThan(
+    until
+  );
+  return index;
+}
+
+async function pressRewrite(page: Page, askId: string): Promise<void> {
+  const answered = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `/api/v1/asks/${askId}/rewrites`
+  );
+  await page.keyboard.press("r");
+  expect((await answered).status()).toBe(202);
+}
+
+function countStreams(page: Page, askId: string): () => number {
+  let reads = 0;
+  page.on("request", (request) => {
+    if (
+      request.method() === "GET" &&
+      new URL(request.url()).pathname === `/api/v1/asks/${askId}/rewrites/stream`
+    )
+      reads += 1;
+  });
+  return () => reads;
+}
+
+// Row 4: the per-frame rule over a made-up sample sequence, with no browser (1 case).
+function drawnSamples(move: number): Sample[] {
+  const frames = 360;
+  const saved = 120;
+  return Array.from({ length: frames }, (_, index) => {
+    const after = index >= saved;
+    const moved = after ? move : 0;
+    return {
+      answer: 600 + moved,
+      asked: index < 10 ? "ask" : `ask ${"word ".repeat(Math.min(index, 40))}`,
+      badge: index >= saved - 5 ? "Rewritten" : "Rewriting…",
+      busy: after ? null : "true",
+      focusKept: true,
+      height: 300 - (index >= saved + 1 ? 4 : 0) + (index >= saved + 20 ? 6 : 0),
+      live: "polite",
+      options: 400 + moved,
+      pane: 0,
+      question: 200,
+      scrollY: 0,
+      t: index * 16.7,
+      wording: after ? "saved" : "shown",
+    };
+  });
+}
+
+function shrunkSamples(): Sample[] {
+  const samples = drawnSamples(0);
+  const shrink = 130;
+  return samples.map((sample, index) =>
+    index >= shrink ? { ...sample, question: (sample.question ?? 0) - 24 } : sample
+  );
+}
+
+function jumpedSamples(jump: number): Sample[] {
+  const samples = drawnSamples(0);
+  const at = 130;
+  return samples.map((sample, index) =>
+    index >= at
+      ? { ...sample, answer: (sample.answer ?? 0) + jump, options: (sample.options ?? 0) + jump }
+      : sample
+  );
+}
+
+function stalledSamples(gap: number): Sample[] {
+  const samples = drawnSamples(0);
+  const at = 130;
+  return samples.map((sample, index) => (index >= at ? { ...sample, t: sample.t + gap } : sample));
+}
+
+test("the per-frame rule passes a smooth draft and fails a shrink or a jump", () => {
+  expect(() => expectStationary(drawnSamples(0), 115)).not.toThrow();
+  expect(() => expectStationary(shrunkSamples(), 115)).toThrow(/question's top moves/);
+  expect(() => expectStationary(jumpedSamples(24), 115)).toThrow(/below the question moves/);
+  expect(() => expectStationary(stalledSamples(133), 115)).toThrow(/measures nothing/);
+});
+
+for (const surface of ["reading pane", "conversation"] as const) {
+  // SLOW(>=2s): a rewrite in 50 ms pieces, and every frame to 3 s after it applies.
+  test(`a plain card keeps its question in place through a Rewrite: ${surface}`, async ({
+    browser,
+  }) => {
+    await seedProject();
+    const seeded = await seedCard();
+    const reply = await keptRewrite(seeded.askId, rewritten);
+    await setModelRules([rewriteRule(reply, { chunkMs: 50, delayMs: 1_000 })]);
+    const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+    try {
+      const page = await alice.newPage();
+      const opened = await openPlain(page, surface, seeded);
+      await placeBeforePress(page, opened);
+      await startSampler(page, opened);
+      await pressRewrite(page, seeded.askId);
+      await expect(badgeOf(opened.card)).toHaveText("Rewritten", { timeout: 30_000 });
+      await page.waitForTimeout(AFTER_END_MS + 200);
+
+      const samples = await samplesOf(page);
+      const applied = samples.findIndex((sample) => sample.badge === "Rewritten");
+      lastIndexBy(samples, (samples[applied]?.t ?? 0) + AFTER_END_MS);
+      expectStationary(samples, applied);
+      for (const [index, paragraph] of REWRITTEN_PARAGRAPHS.entries()) {
+        if (PARAGRAPHS[index] !== undefined) await expect(opened.question).toContainText(paragraph);
+      }
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+// SLOW(>=2s): a card is opened and nothing is pressed, and every frame is read for 9 s.
+test("a plain card with no Rewrite draws its question once and never moves", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedCard();
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const opened = await openPlain(page, "reading pane", seeded);
+    await placeBeforePress(page, opened);
+    await startSampler(page, opened);
+    await page.waitForTimeout(DRAWING_MS);
+    const samples = await samplesOf(page);
+    const last = lastIndexBy(samples, (samples[0]?.t ?? 0) + DRAWING_MS - 500);
+    expectMeasured(samples, 0, last);
+    const largest = largestMove(samples, 1, last, ["question"]);
+    test.info().annotations.push({
+      description: `${largest.px} px of ${largest.measure}, ${largest.at} ms after the card was drawn`,
+      type: "largest one-frame move with no Rewrite",
+    });
+    expect(
+      Math.abs(largest.px),
+      `with no Rewrite, the question moves ${largest.px} px in one frame, ${largest.at} ms after the card was drawn`
+    ).toBeLessThanOrEqual(STILL_PX);
+    expect(distinctLengths(samples, 0, last), "the question's text is drawn once").toBe(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a rewrite in 50 ms pieces, and the stream requests one press opens.
+test("a plain card opens one draft stream per press", async ({ browser }) => {
+  await seedProject();
+  const seeded = await seedCard();
+  const reply = await keptRewrite(seeded.askId, rewritten);
+  await setModelRules([rewriteRule(reply, { chunkMs: 50, delayMs: 1_000 })]);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const streams = countStreams(page, seeded.askId);
+    const opened = await openPlain(page, "reading pane", seeded);
+    await placeBeforePress(page, opened);
+    await pressRewrite(page, seeded.askId);
+    await expect(opened.question).toContainText(REWRITTEN_PARAGRAPHS[0].slice(0, 60), {
+      timeout: 30_000,
+    });
+    const grew = await page.evaluate(
+      ({ askId, words }) =>
+        [...document.querySelectorAll(`[data-ask-card="${askId}"] [data-ask-question]`)].some(
+          (question) => (question.textContent ?? "").includes(words)
+        ),
+      { askId: seeded.askId, words: REWRITTEN_PARAGRAPHS[0].slice(0, 20) }
+    );
+    await expect(badgeOf(opened.card)).toHaveText("Rewritten", { timeout: 30_000 });
+    const count = streams();
+    test.info().annotations.push({
+      description: `${count} stream requests for one press`,
+      type: "one stream per press",
+    });
+    expect(grew, "the card drew the draft's words before the end").toBe(true);
+    expect(count, "a press opens one draft stream").toBe(1);
+  } finally {
+    await alice.close();
+  }
+});
