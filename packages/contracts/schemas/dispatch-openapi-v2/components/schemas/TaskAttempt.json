@@ -47,6 +47,10 @@
       },
       "type": "array"
     },
+    "legacy_review_id": {
+      "format": "int64",
+      "type": "integer"
+    },
     "pass_stands": {
       "type": "boolean"
     },

@@ -30,8 +30,6 @@ func (read *preparedCommitEvidenceRead) TraceQueryStart(ctx context.Context, _ *
 		branches, ok := data.Args[3].([]string)
 		messages, messagesOK := data.Args[4].([]string)
 		if ok && slices.Contains(branches, read.issue) && messagesOK && len(messages) == 0 {
-			// The final attribution sees the weak body mention but no longer sees
-			// the branch match that made the earlier commit read unnecessary.
 			data.Args[3] = []string{}
 			read.mutated = true
 		}

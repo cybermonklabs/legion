@@ -398,9 +398,6 @@ func importedPreparedInputs(input *dispatch.TaskWorkflowImport, task legacyTaskD
 			edges = append(edges, edge)
 		}
 	}
-	// A joined work head can differ from the only reported result of a legacy
-	// task. The prepared-pull check proves that head without inventing a report.
-	// Each saved result head must still name a current imported result.
 	for key, head := range heads {
 		if seen[key] || strings.HasPrefix(key, "work:") {
 			continue
@@ -429,8 +426,6 @@ func preparedImportResult(a *dispatch.TaskImportAttempt) bool {
 		r.Verdict != "pass" || !preparedCommit(r.Commit) || pull == nil || pull.Repository == "" || pull.Number <= 0 {
 		return false
 	}
-	// Keep the older approval pending. Dispatch decides whether the exact review
-	// and its input attempts still stand when it commits the import.
 	return slices.ContainsFunc(a.Launches, func(l dispatch.TaskImportLaunch) bool {
 		p := l.Placement
 		return l.Number == r.Launch && l.Session == r.Session && p != nil &&
@@ -438,31 +433,49 @@ func preparedImportResult(a *dispatch.TaskImportAttempt) bool {
 	})
 }
 
-func (w *workflowRuntime) verifyImportedPreparedPlacements(ctx context.Context, issue string, input dispatch.TaskWorkflowImport) error {
-	if !slices.ContainsFunc(input.Attempts, func(a dispatch.TaskImportAttempt) bool { return a.PreparedPlacement != nil }) {
+func importedTaskNeedsReadback(a dispatch.TaskImportAttempt) bool {
+	return a.PreparedPlacement != nil || a.LegacyReviewID != 0 ||
+		slices.ContainsFunc(a.Launches, func(l dispatch.TaskImportLaunch) bool { return l.Placement != nil })
+}
+
+func (w *workflowRuntime) verifyImportedTaskEvidence(ctx context.Context, issue string, input dispatch.TaskWorkflowImport) error {
+	if !slices.ContainsFunc(input.Attempts, importedTaskNeedsReadback) {
 		return nil
 	}
 	reader, ok := w.dispatch.(dispatch.TaskIssueClient)
 	if !ok {
-		return fmt.Errorf("verify prepared task import of %s: prepared_placement_missing", issue)
+		return fmt.Errorf("verify task import of %s: import_readback_missing", issue)
 	}
 	snapshot, err := reader.WorkflowSnapshot(ctx, issue)
 	if err != nil {
 		return err
 	}
-	if snapshot.Issue != issue || input.Plan == nil || snapshot.Plan == nil || snapshot.Plan.ID != input.Plan.ID {
-		return fmt.Errorf("verify prepared task import of %s: prepared_placement_missing", issue)
+	if snapshot.Issue != issue || input.Plan == nil {
+		return fmt.Errorf("verify task import of %s: import_readback_missing", issue)
 	}
 	for _, want := range input.Attempts {
-		if want.PreparedPlacement == nil {
+		if !importedTaskNeedsReadback(want) {
 			continue
 		}
 		actual, found := taskAttemptOf(snapshot, want.ID)
-		if !found || !actual.Current || actual.Task != want.Task || actual.TeamRun != want.TeamRun ||
-			actual.PlanID != input.Plan.ID || actual.PreparedPlacement == nil || *actual.PreparedPlacement != *want.PreparedPlacement ||
-			actual.Definition.PullRequest != want.PreparedPlacement.PullRequest ||
-			!strings.EqualFold(actual.Definition.Repository, want.PreparedPlacement.Repository) {
+		if !found || actual.Task != want.Task || actual.TeamRun != want.TeamRun || actual.PlanID != input.Plan.ID {
+			return fmt.Errorf("verify task import of %s attempt %s: imported_attempt_missing", issue, want.ID)
+		}
+		if want.LegacyReviewID != 0 && actual.LegacyReviewID != want.LegacyReviewID {
+			return fmt.Errorf("verify task import of %s attempt %s: legacy_review_missing", issue, want.ID)
+		}
+		if p := want.PreparedPlacement; p != nil &&
+			(snapshot.Plan == nil || snapshot.Plan.ID != input.Plan.ID || !actual.Current ||
+				actual.PreparedPlacement == nil || *actual.PreparedPlacement != *p ||
+				actual.Definition.PullRequest != p.PullRequest || !strings.EqualFold(actual.Definition.Repository, p.Repository)) {
 			return fmt.Errorf("verify prepared task import of %s attempt %s: prepared_placement_missing", issue, want.ID)
+		}
+		for _, launch := range want.Launches {
+			if launch.Placement != nil && !slices.ContainsFunc(actual.Launches, func(got dispatch.WorkflowLaunch) bool {
+				return got.Number == launch.Number && got.Placement != nil && *got.Placement == *launch.Placement
+			}) {
+				return fmt.Errorf("verify task import of %s attempt %s launch %d: launch_placement_missing", issue, want.ID, launch.Number)
+			}
 		}
 	}
 	return nil

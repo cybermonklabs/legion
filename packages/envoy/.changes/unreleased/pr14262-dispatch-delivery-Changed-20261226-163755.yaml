@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  Dispatch supplies pull request evidence for Legion's workflow cutover and retains delivery for work already in flight, including a merged implementer branch that has been deleted.
+custom:
+  Issue: "14262"

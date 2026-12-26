@@ -312,7 +312,12 @@ test("the implementer of a SHA-256 repository whose branch went after its pull r
       env,
       jj,
       report,
-      pullRequest: { ...MERGED, head: SHA256_STANDING },
+      step: {
+        workspace: env.LEGION_WORKSPACE,
+        bookmark: "legion/LEGION-208",
+        phase: "implementing",
+        pullRequest: { ...MERGED, head: SHA256_STANDING },
+      },
     })
   ).resolves.toEqual({ commit: SHA256_STANDING, report });
   expect(calls).toHaveLength(3);
@@ -632,13 +637,31 @@ const MERGED: NonNullable<StepCopy["pullRequest"]> = {
 const taskStep = (pullRequest: StepCopy["pullRequest"]): StepCopy =>
   taskReportStepCopy(env, "implementing", undefined, pullRequest);
 
-test("a task's deleted branch uses its own merged pull request", async () => {
+test("a task's deleted branch uses its own merged pull request, not the issue's or another task's", async () => {
   const workspace = "/state/workspaces/acme/widgets/legion-208";
   const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };
   const branch = `legion/${ISSUE}.b`;
   const remote = `remote_bookmarks(exact:${JSON.stringify(branch)}, exact:"origin")`;
+  const claim = "legion-legion-legion-208-implementer-2";
+  const record = {
+    phase: "planning" as const,
+    pullRequest: { ...MERGED, head: TIP },
+    tasks: [
+      {
+        agent: "implementer",
+        claim: "other",
+        state: "running",
+        phase: "implementing",
+        branch: `legion/${ISSUE}`,
+        pullRequest: { ...MERGED, head: HEAD },
+      },
+      { agent: "implementer-2", claim, state: "running", phase: "implementing", branch },
+    ],
+  };
+  const legacy = stepCopy(pane, record, claim);
+  expect(legacy).toEqual({ workspace: `${workspace}.b`, bookmark: branch, phase: "implementing" });
   for (const pullRequest of [MERGED, undefined]) {
-    const step = taskReportStepCopy(pane, "implementing", branch, pullRequest);
+    const step = taskReportStepCopy(pane, legacy.phase, legacy.bookmark, pullRequest);
     expect(step.pullRequest).toEqual(pullRequest);
     const calls: string[][] = [];
     const jj: JjRunner = async (args, cwd) => {

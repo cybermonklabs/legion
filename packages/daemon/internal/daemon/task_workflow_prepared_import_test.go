@@ -107,22 +107,25 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 					var found bool
 					snapshot = dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Revision: 1, Plan: &input.Plan.WorkflowPlan}
 					for _, a := range input.Attempts {
+						actual := dispatch.WorkflowAttempt{
+							ID: a.ID, Task: a.Task, TeamRun: a.TeamRun, PlanID: input.Plan.ID, Current: a.Current,
+							PreparedPlacement: a.PreparedPlacement, LegacyReviewID: a.LegacyReviewID,
+						}
+						for _, launch := range a.Launches {
+							actual.Launches = append(actual.Launches, launch.WorkflowLaunch)
+						}
 						if a.Task == "d" && a.Current && a.ID != "" && a.PreparedPlacement != nil && a.PreparedPlacement.Repository == repo &&
 							a.PreparedPlacement.PullRequest == 47 && a.PreparedPlacement.Revision == head && len(a.Launches) == 0 && a.Report == nil {
 							found = true
-							definition := dispatch.WorkflowTask{ID: "d", Repository: repo, PullRequest: 47}
+							actual.Definition = dispatch.WorkflowTask{ID: "d", Repository: repo, PullRequest: 47}
 							if tc.stripDefinition {
-								definition.PullRequest = 0
+								actual.Definition.PullRequest = 0
 							}
 							if tc.strip {
-								a.PreparedPlacement = nil
+								actual.PreparedPlacement = nil
 							}
-							snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{
-								ID: a.ID, Task: a.Task, TeamRun: a.TeamRun, PlanID: input.Plan.ID, Current: a.Current,
-								PreparedPlacement: a.PreparedPlacement,
-								Definition:        definition,
-							})
 						}
+						snapshot.Attempts = append(snapshot.Attempts, actual)
 					}
 					if !found {
 						t.Error("prepared pull authority was not frozen on a native attempt without a fictitious launch or report")
@@ -498,7 +501,6 @@ func seedPreparedTaskImport(t *testing.T, st *store.Store, issue, repo, branch, 
 	}
 	exec(`insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
 		values ($1, 'LEGION', $2::uuid, 1, $3::jsonb, $4::jsonb)`, issue, importID, defs, legacy)
-	// The import was staged before recovery put the normalized map in the durable plan.
 	exec(`update plan_tasks set joined_inputs = jsonb_build_object('a', $2::text)
 		where issue = $1 and generation = 1 and task = 'd'`, issue, inputHead)
 }

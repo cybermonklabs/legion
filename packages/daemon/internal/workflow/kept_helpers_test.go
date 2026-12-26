@@ -1009,8 +1009,6 @@ func (r *waitRig) pullRequestMerges(key string, number int, merge, head string) 
 	r.recordMerge(key, number, merge, head, r.now)
 }
 
-// recordMerge records a merge of the pull request of key, as the merger's report does, and settles
-// the issue on it. The daemon reads no merge event.
 func (r *waitRig) recordMerge(key string, number int, merge, head string, at time.Time) {
 	r.t.Helper()
 	if _, err := r.pool.Exec(r.t.Context(), `update pull_requests set state = 'merged', merge_sha = $3, head_sha = $4, merged_at = $5
@@ -1215,8 +1213,6 @@ func (r *retroRig) mark(t *testing.T) int64 {
 
 func (row runRetroRow) open() bool { return row.openedAt != nil && row.ended == nil }
 
-// takeMergeIssue records the merge of an issue's own pull request and takes it through the engine,
-// as the merger's report does. The daemon reads no merge event.
 func takeMergeIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, repo string, number int, mergeSHA, headSHA string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `update pull_requests set state = 'merged', merge_sha = $3, head_sha = coalesce(nullif($4, ''), head_sha), merged_at = now()

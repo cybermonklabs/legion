@@ -298,11 +298,9 @@ const legionTaskView = z.object({
       position: z.number().int().positive().optional(),
     })
     .optional(),
-  /** Served to a caller below entry state-pull-request-fields-removed alone, and filled for none. */
   pullRequest: legionPullRequestView
     .extend({ state: nonEmptyString.optional(), mergeState: nonEmptyString.optional() })
     .optional(),
-  /** Served to a caller below entry state-pull-request-fields-removed alone, and filled for none. */
   mergeWait: legionMergeWaitView
     .extend({ mergeState: nonEmptyString.optional(), toldState: nonEmptyString.optional() })
     .optional(),
@@ -663,7 +661,6 @@ const legionIssue = z.object({
   lingerUntil: timestamp.optional(),
   ancestry: z.array(issueKey).optional(),
   waits: z.array(legionWaitView).optional(),
-  /** Served to a caller below entry state-pull-request-fields-removed alone, and filled for none. */
   submittedReviews: z.array(legionSubmittedReview).optional(),
   architect: legionClaimView.optional(),
   priority: dispatchPriority,
@@ -676,9 +673,7 @@ const legionIssue = z.object({
       z.object({ role: stepRole.optional(), claim: legionClaimView.optional() })
     )
     .optional(),
-  /** Served to a caller below entry state-pull-request-fields-removed alone, and filled for none. */
   pullRequest: legionPullRequestView.optional(),
-  /** Served to a caller below entry state-pull-request-fields-removed alone, and filled for none. */
   pullRequests: z.array(legionSetPullRequestView).optional(),
   designGate: legionGateView.optional(),
   gatedSteps: z.array(legionGatedStepView).optional(),
@@ -688,7 +683,6 @@ const legionIssue = z.object({
   waitingOn: legionWaitingOn.optional(),
   check: legionCheckView.optional(),
   productionChecks: z.array(legionCheckView).optional(),
-  /** Served to a caller below entry state-pull-request-fields-removed alone, and filled for none. */
   mergeWait: legionMergeWaitView.optional(),
   memoryGroup: z.enum(["memory", "none"]).optional(),
   memoryDrawMode: z.enum(["off", "on", "random"]).optional(),
@@ -705,7 +699,6 @@ const legionIssue = z.object({
   quietHours: z.number().nonnegative().optional(),
   assignments: z.array(legionAssignment).optional(),
   podHold: legionPodHold.optional(),
-  /** Served to a caller below entry state-pull-request-fields-removed alone, and filled for none. */
   closeWait: legionCloseWait.optional(),
   goal: z.object({ openedAt: timestamp.optional(), nextCheckAt: timestamp.optional() }).optional(),
   branchRefused: legionBranchRefused.optional(),

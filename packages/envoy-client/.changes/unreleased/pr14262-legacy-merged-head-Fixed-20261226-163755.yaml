@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Read Dispatch's recorded merge for a legacy implementer's exact branch and head so the work can complete after the remote branch is deleted.
+custom:
+  Issue: "14262"

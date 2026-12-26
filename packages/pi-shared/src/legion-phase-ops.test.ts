@@ -752,17 +752,24 @@ test("a bound retro retries the same rating after Dispatch loses the reply", asy
   expect(routes).toEqual([]);
 });
 
-test("a bound merger reports the exact completed pull to Dispatch and replays it unchanged", async () => {
-  const { ops, routes, lookups } = runtime({ ...implementer, role: "merger", sessionID: "ses_merger" });
+async function assertProtectedMergerReplay(length: number) {
+  const { ops, routes, lookups } = runtime({
+    ...implementer,
+    role: "merger",
+    sessionID: "ses_merger",
+  });
   const run = "00000000-0000-4000-8000-000000000181";
   const binding = "00000000-0000-4000-8000-000000000182";
-  const head = "a".repeat(40);
-  const merge = "b".repeat(40);
+  const head = "a".repeat(length);
+  const merge = "b".repeat(length);
   const input = {
     op: "handoff_complete",
     summary: "The assigned pull merged.",
     task_report: { run, launch: 3, binding_id: binding, phase: "step" },
-    merged_pull_request: { repo: "acme/widgets", number: 70, head, merge_commit: merge },
+    report: JSON.stringify({
+      head,
+      pull_request: { repository: "acme/widgets", number: 70, merge_commit: merge },
+    }),
   };
   const facts = {
     summary: input.summary,
@@ -780,11 +787,18 @@ test("a bound merger reports the exact completed pull to Dispatch and replays it
     status: "accepted",
   };
   const sent: string[] = [];
+  const applied: string[] = [];
   const fetchReport = (async (url, init) => {
     expect(init?.method).toBe("PUT");
-    expect(new URL(url.toString()).pathname).toBe(`/api/v2/issues/${ops.claim.issue}/runs/${run}/report`);
+    expect(new URL(url.toString()).pathname).toBe(
+      `/api/v2/issues/${ops.claim.issue}/runs/${run}/report`
+    );
     sent.push(String(init?.body));
-    if (sent.length === 1) throw new Error("lost response");
+    if (applied.length === 0) {
+      applied.push(sent[0]);
+      throw new Error("lost response");
+    }
+    expect(sent.at(-1)).toBe(applied[0]);
     return Response.json(receipt);
   }) as typeof fetch;
   const bound = {
@@ -794,20 +808,30 @@ test("a bound merger reports the exact completed pull to Dispatch and replays it
       new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
   };
 
-  await expect(
-    executePhaseOp({ ...bound, claim: implementer }, input)
-  ).rejects.toThrow("task_report only reports a regular task");
+  await expect(executePhaseOp(bound, { ...input, merged_pull_request: {} })).rejects.toThrow(
+    'handoff_complete does not accept field "merged_pull_request"'
+  );
+  await expect(executePhaseOp({ ...bound, claim: implementer }, input)).rejects.toThrow(
+    "Only a bound merger can report a pull request's merge commit."
+  );
   await expect(executePhaseOp(bound, { ...input, verdict: "pass" })).rejects.toThrow(
-    "A merger task report carries only summary, task_report and merged_pull_request."
+    "A merger reports its protected merge with summary, task_report and report."
   );
   expect(sent).toEqual([]);
   await expect(executePhaseOp(bound, input)).rejects.toThrow("did not confirm the task report");
   await expect(executePhaseOp(bound, input)).resolves.toEqual(receipt);
   expect(sent).toEqual([sent[0], sent[0]]);
+  expect(applied).toEqual([sent[0]]);
   expect(JSON.parse(sent[0] ?? "")).toEqual({ launch: 3, binding_id: binding, ...facts });
   expect(lookups).toEqual([]);
   expect(routes).toEqual([]);
-});
+}
+
+test("a bound merger reports the exact completed pull to Dispatch and replays it unchanged", () =>
+  assertProtectedMergerReplay(40)
+);
+
+test.each([40, 64])("a merger reports %i-character GitHub commits", assertProtectedMergerReplay);
 
 test("a bound report cannot be submitted as a production check, retro or merge", async () => {
   const { ops, routes } = runtime({ ...implementer, role: "tester" });
@@ -1197,38 +1221,61 @@ test("handoff_complete refuses a report that is not one JSON object, or is longe
 
 test("handoff_complete posts the merged head an implementer stands on once GitHub deleted its branch, from the pull request the issue's record holds", async () => {
   const head = "d".repeat(40);
-  const pullRequest = { repo: "acme/widgets", number: 1247, head, state: "merged" };
-  const issues = daemonFixture("state.json").issues as Record<string, Record<string, unknown>>;
-  const tasks = issues["LEGION-208"].tasks as Record<string, unknown>[];
-  const { ops, posted } = runtime(
-    implementer,
-    stateAtPhase("implementing", {
-      pullRequest,
-      tasks: tasks.map((task) => ({ ...task, pullRequest })),
-    }),
-    { completionPhases: { [implementer.claimToken]: "implementing" } }
-  );
+  const { ops, posted, routes } = runtime(implementer, stateAtPhase("implementing"), {
+    completionPhases: { [implementer.claimToken]: "implementing" },
+  });
+  const pull = {
+    repository: "acme/widgets",
+    head_repository: "acme/widgets",
+    original_branch: "legion/LEGION-208",
+    number: 1247,
+    head,
+    state: "merged",
+  };
+  let pulls = [
+    { ...pull, original_branch: "legion/LEGION-209" },
+    { ...pull, head_repository: "fork/widgets" },
+  ];
+  const reads: string[] = [];
+  const fetchWorkflow = (async (url, init) => {
+    expect(init?.method).toBe("GET");
+    reads.push(new URL(url.toString()).pathname);
+    return Response.json({ issue: implementer.issue, pull_requests: pulls });
+  }) as typeof fetch;
   const jj: JjRunner = async (args) => (args[2] === "@-" ? head : "");
   const report = JSON.stringify({ schemaVersion: 1, issue: "LEGION-208", head });
   const env = {
     LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
     LEGION_ISSUE: "LEGION-208",
   };
-  await executePhaseOp(
-    {
-      ...ops,
-      env,
-      handoffReport: (issue, role, given) =>
-        findHandoffReport({
-          ...issue,
-          role,
-          env,
-          jj,
-          ...(given === undefined ? {} : { report: given }),
-        }),
-    },
-    { op: "handoff_complete", summary: "Done.", report }
+  const legacy: PhaseOpRuntime = {
+    ...ops,
+    env,
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchWorkflow),
+    handoffReport: (issue, role, given) =>
+      findHandoffReport({
+        ...issue,
+        role,
+        env,
+        jj,
+        ...(given === undefined ? {} : { report: given }),
+      }),
+  };
+  const input = { op: "handoff_complete", summary: "Done.", report };
+  await expect(executePhaseOp(legacy, input)).rejects.toThrow("is not on legion/LEGION-208@origin");
+  expect(posted).toEqual([]);
+  pulls.push(pull);
+  await expect(executePhaseOp(legacy, input)).resolves.toEqual(
+    daemonFixture("handoff-complete.json")
   );
+  expect(reads).toEqual(
+    Array.of(
+      `/api/v2/issues/${implementer.issue}/workflow`,
+      `/api/v2/issues/${implementer.issue}/workflow`
+    )
+  );
+  expect(routes).not.toContain("/legion/v1/state");
   expect(posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     summary: "Done.",
@@ -1236,6 +1283,68 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
     commit: head,
     report,
   });
+});
+
+test("handoff_complete posts the merged head from task_report.pull_request after the implementer's branch deletion", async () => {
+  const head = "d".repeat(40);
+  const run = "00000000-0000-4000-8000-000000000181";
+  const binding = "00000000-0000-4000-8000-000000000182";
+  const report = JSON.stringify({ head });
+  const { ops, routes } = runtime();
+  const env = { ...ops.env, DISPATCH_STATE_DIR: reportState() };
+  const sent: unknown[] = [];
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000183",
+    issue: implementer.issue,
+    run,
+    launch: 1,
+    session: implementer.sessionID,
+    summary: "Done.",
+    commit: head,
+    body: report,
+    status: "accepted",
+  };
+  const fetchReport = (async (url, init) => {
+    expect(init?.method).toBe("PUT");
+    expect(new URL(url.toString()).pathname).toBe(
+      `/api/v2/issues/${implementer.issue}/runs/${run}/report`
+    );
+    sent.push(JSON.parse(String(init?.body)));
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const native: PhaseOpRuntime = {
+    ...ops,
+    env,
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+    handoffReport: (issue, role, given) =>
+      findHandoffReport({
+        ...issue,
+        role,
+        env,
+        jj: async (args) => (args[2] === "@-" ? head : ""),
+        ...(given === undefined ? {} : { report: given }),
+      }),
+  };
+  const task = { run, launch: 1, binding_id: binding, phase: "implementing" };
+  const completion = { op: "handoff_complete", summary: "Done.", report };
+  await expect(
+    executePhaseOp(native, {
+      ...completion,
+      task_report: { ...task, pull_request: { state: "merged", head: "a".repeat(40) } },
+    })
+  ).rejects.toThrow("the pull request on legion/LEGION-208 merged at");
+  expect(sent).toEqual([]);
+  await expect(
+    executePhaseOp(native, {
+      ...completion,
+      task_report: { ...task, pull_request: { state: "merged", head } },
+    })
+  ).resolves.toEqual(receipt);
+  expect(sent).toEqual([
+    { launch: 1, binding_id: binding, summary: "Done.", commit: head, body: report },
+  ]);
+  expect(routes).toEqual([]);
 });
 
 test("the retro's completion sends plan_rating and plan_reason as planRating and planReason", async () => {

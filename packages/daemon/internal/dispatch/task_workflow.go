@@ -249,6 +249,7 @@ type WorkflowAttempt struct {
 	Inputs            []WorkflowInput   `json:"inputs"`
 	Launches          []WorkflowLaunch  `json:"launches"`
 	PreparedPlacement *report.Placement `json:"prepared_placement,omitempty"`
+	LegacyReviewID    int64             `json:"legacy_review_id,omitempty"`
 	Report            *report.Receipt   `json:"report,omitempty"`
 	Decision          string            `json:"decision,omitempty"`
 	CheckSerial       int64             `json:"check_serial,omitempty"`

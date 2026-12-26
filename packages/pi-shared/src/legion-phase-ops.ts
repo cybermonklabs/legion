@@ -135,9 +135,12 @@ const reportPullRequest = z.object({
     .strictObject({
       repository: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
       number: z.number().int().positive(),
+      merge_commit: z.string().regex(COMMIT_ID_PATTERN).optional(),
     })
     .optional(),
 });
+
+const reportedMerge = z.object({ head: z.string().regex(COMMIT_ID_PATTERN) });
 
 function returnTo(op: "handoff_complete" | "request_backward_move") {
   const error = `${op}'s return_to is a whole number of 1 or more: the place of a step of your task, 1 for its first`;
@@ -415,6 +418,7 @@ export function legionToolDescription(host: {
     "Copy `task_report` unchanged from the `Task report identity:` line of your current task. " +
     "Omit it if your task has no such line. Never reuse it from another task, even in the same session. " +
     "When you open a pull request for a bound task, include `pull_request` in the JSON `report` with `repository` as owner/name and `number` as the pull request number. " +
+    "A bound merger reporting a confirmed protected merge sends `report` with `head` and `pull_request` containing `repository`, `number` and `merge_commit`. Omit `verdict`, `return_to` and `failed_tasks`. " +
     "If a report answer is lost, repeat the same call. To correct a returned report, use the identity from the return notice, including `after_receipt`. " +
     "With `task_report`, Dispatch returns a receipt for that run. `accepted` means Dispatch recorded the report. `applied` means the daemon acted on it. `returned` gives the reason it did not apply. " +
     "Without `task_report`, the daemon writes a handoff in Dispatch and hands it to the next step. " +
@@ -757,7 +761,10 @@ async function completeTaskReport(
   const { phase } = task;
   const { role, sessionID } = runtime.claim;
   const retro = role === "retro" && phase === "step";
-  const merged = args.merged_pull_request;
+  const body = JSON.parse(args.report ?? "{}");
+  const pull = reportPullRequest.safeParse(body);
+  const pullRequest = pull.success ? pull.data.pull_request : undefined;
+  const hasMerge = body.pull_request?.merge_commit !== undefined;
   const merger = role === "merger" && phase === "step";
   if (
     (phase !== "planning" &&
@@ -780,11 +787,14 @@ async function completeTaskReport(
   ) {
     throw new Error("A retro task report carries no verdict, handoff report or failed_tasks.");
   }
+  if (hasMerge && !merger) {
+    throw new Error("Only a bound merger can report a pull request's merge commit.");
+  }
   if (
-    merged !== undefined &&
-    (args.verdict !== undefined || args.report !== undefined || args.failed_tasks !== undefined)
+    hasMerge &&
+    (args.verdict !== undefined || args.return_to !== undefined || args.failed_tasks !== undefined)
   ) {
-    throw new Error("A merger task report carries only summary, task_report and merged_pull_request.");
+    throw new Error("A merger reports its protected merge with summary, task_report and report.");
   }
   const issue = task.issue ?? runtime.claim.issue;
   const identity: TaskReportIdentity = [
@@ -803,15 +813,17 @@ async function completeTaskReport(
     ...(task.after_receipt === undefined ? {} : { after_receipt: task.after_receipt }),
     summary: args.summary,
   };
-  if (pending === undefined && merged !== undefined) {
+  if (pending === undefined && hasMerge) {
+    const merge = reportedMerge.safeParse(body);
+    if (!merge.success || pullRequest?.merge_commit === undefined) {
+      throw new Error(
+        "A merger's report must name the pull request and the full head and merge commit IDs."
+      );
+    }
     pending = store.save(identity, {
       ...submission,
-      commit: merged.head,
-      pull_request: {
-        repository: merged.repo,
-        number: merged.number,
-        merge_commit: merged.merge_commit,
-      },
+      commit: merge.data.head,
+      pull_request: pullRequest,
     });
   } else if (pending === undefined && retro) {
     const { plan_rating: rating, plan_reason: reason } = args;
@@ -834,8 +846,6 @@ async function completeTaskReport(
       role,
       args.report
     );
-    const pull = reportPullRequest.safeParse(JSON.parse(args.report ?? "{}"));
-    const pullRequest = pull.success ? pull.data.pull_request : undefined;
     pending = store.save(identity, {
       ...submission,
       ...(args.verdict === undefined ? {} : { verdict: args.verdict }),
@@ -933,8 +943,20 @@ async function completeHandoff(
       ...rating,
     });
   }
+  const repository = record.repo;
+  const mergedPullForBranch =
+    runtime.dispatch === undefined || repository === undefined
+      ? {}
+      : {
+          mergedPullForBranch: async (branch: string, head: string) =>
+            (await runtime.dispatch?.())?.mergedWorkflowPull(claim.issue, repository, branch, head),
+        };
   const report = await runtime.handoffReport(
-    record.tasks === undefined ? record : { ...record, step: claimStep(runtime, record) },
+    {
+      ...record,
+      ...(record.tasks === undefined ? {} : { step: claimStep(runtime, record) }),
+      ...mergedPullForBranch,
+    },
     claim.role,
     args.report
   );

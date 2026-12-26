@@ -594,6 +594,7 @@ func (b *joinedUpgradeBoard) workflow(project, issue string, imported joinedImpo
 			if saved.Task == definition.ID && saved.Current {
 				attempt.ID, attempt.TeamRun, attempt.Report = saved.ID, saved.TeamRun, saved.Report
 				attempt.Inputs = saved.Inputs
+				attempt.LegacyReviewID = saved.LegacyReviewID
 				for _, launch := range saved.Launches {
 					attempt.Launches = append(attempt.Launches, launch.WorkflowLaunch)
 				}
@@ -622,6 +623,19 @@ func (b *joinedUpgradeBoard) workflow(project, issue string, imported joinedImpo
 			view.Attempts = append(view.Attempts, joinedAttemptRead{WorkflowAttempt: attempt, PreparedPlacement: prepared})
 		}
 		view.Tasks = append(view.Tasks, slot)
+	}
+	for _, saved := range input.Attempts {
+		if slices.ContainsFunc(view.Attempts, func(attempt joinedAttemptRead) bool { return attempt.ID == saved.ID }) {
+			continue
+		}
+		read := dispatch.WorkflowAttempt{
+			ID: saved.ID, Task: saved.Task, PlanID: view.Plan.ID, TeamRun: saved.TeamRun, Current: saved.Current,
+			LegacyReviewID: saved.LegacyReviewID,
+		}
+		for _, launch := range saved.Launches {
+			read.Launches = append(read.Launches, launch.WorkflowLaunch)
+		}
+		view.Attempts = append(view.Attempts, joinedAttemptRead{WorkflowAttempt: read})
 	}
 	return view
 }

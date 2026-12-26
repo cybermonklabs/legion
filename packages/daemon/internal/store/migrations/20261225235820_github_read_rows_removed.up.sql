@@ -71,6 +71,14 @@
 --   add constraint submitted_reviews_head_check check (head ~ '^([0-9a-f]{40}|[0-9a-f]{64})$') not valid;
 -- create unique index if not exists submitted_reviews_review on submitted_reviews (lower(repo), review_id) where review_id is not null;
 -- create index if not exists submitted_reviews_issue on submitted_reviews (issue);
+-- create or replace trigger review_assignments_tree_fence after insert or update or delete on review_assignments
+--   for each row execute function legion_tree_fence('issue', 'issue');
+-- create or replace trigger review_assignments_truncate_fence before truncate on review_assignments
+--   for each statement execute function legion_tree_fence();
+-- create or replace trigger submitted_reviews_tree_fence after insert or update or delete on submitted_reviews
+--   for each row execute function legion_tree_fence('issue', 'issue');
+-- create or replace trigger submitted_reviews_truncate_fence before truncate on submitted_reviews
+--   for each statement execute function legion_tree_fence();
 -- create table if not exists blocker_merge_reads (
 --   project text not null,
 --   issue text not null,

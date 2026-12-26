@@ -81,7 +81,7 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 		if receipt.ID != stage.ID || receipt.Plan != planID {
 			return fmt.Errorf("Dispatch returned another import receipt for %s", issue)
 		}
-		if err := w.verifyImportedPreparedPlacements(ctx, issue, input); err != nil {
+		if err := w.verifyImportedTaskEvidence(ctx, issue, input); err != nil {
 			return err
 		}
 		receiptBody, err = json.Marshal(receipt)

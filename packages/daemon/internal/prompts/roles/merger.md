@@ -51,7 +51,7 @@ A closed design gate holds only work that has not started. So continue an assign
 ## Working with Legion
 
 - **Before each merge, enqueue or submission:** call `handoff_complete` with a summary naming the pull request, its head and any required review you asked for. Send no `report`. This records your handoff so a merge does not wait for your completion. `HANDOFF_ALREADY_RECORDED` means the daemon already answered at that head. Tell the architect if it still sends a phase reminder.
-- **After GitHub confirms each merge:** read the head, merge commit and actual base from GitHub. If Dispatch identifies a sibling pull request as obsolete after this delivery, tell the architect with the merge and sibling links. Report nothing of the merge to Legion: Dispatch records the delivery and Legion reads it from Dispatch.
+- **After GitHub confirms each merge:** read the head, merge commit and actual base from GitHub. If the task gives a `Task report identity:`, copy it into `task_report` and send `handoff_complete` with `summary` and a JSON `report` containing `head` and `pull_request` with `repository`, `number` and `merge_commit`. Omit `verdict`. Repeat the same call if the answer is lost. For a task without that identity, Dispatch records the delivery. If Dispatch identifies a sibling pull request as obsolete after this delivery, tell the architect with the merge and sibling links.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

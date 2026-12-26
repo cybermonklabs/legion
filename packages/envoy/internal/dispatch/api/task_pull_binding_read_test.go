@@ -213,6 +213,47 @@ func TestUnplannedWorkflowKeepsOnlyItsAttributedProtectedDelivery(t *testing.T) 
 	}
 }
 
+func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	const repository, branch = "acme/widgets", "legion/work"
+	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repository)
+	team := activateTaskTeam(t, rig)
+	other := rig.routeTour.issue(t)
+	recordMerge(t, rig.database, repository, 73, rig.issue.Key, "main")
+	recordMerge(t, rig.database, repository, 74, other.Key, "main")
+	verifyFixturePullRepository(t, rig.database, repository, 73)
+	verifyFixturePullRepository(t, rig.database, repository, 74)
+	reads := serveOriginalPull(t, rig, http.StatusInternalServerError, "")
+	check := func(stage string) {
+		t.Helper()
+		got := readOriginalPullWorkflow(t, rig)
+		if len(got.PullRequests) != 1 {
+			t.Fatalf("%s import: got pull requests %+v, want only this issue's merge", stage, got.PullRequests)
+		}
+		pull := got.PullRequests[0]
+		if pull.Repository != repository || pull.Number != 73 || pull.Head != headCommit ||
+			pull.Merge != baseMergeCommit || pull.HeadRepository != repository || pull.OriginalBranch != branch {
+			t.Fatalf("%s import: no exact recorded merge for this issue's branch: %+v", stage, pull)
+		}
+	}
+	check("before")
+	importID, planID := uuid.NewString(), uuid.NewString()
+	worker := rig.worker(t, "session-legacy-implementer")
+	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1,
+			"tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false}}},
+		"attempts": []map[string]any{{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true,
+			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
+				"agent_key": "legion-example-implementer",
+				"placement": map[string]any{"workspace": "issue", "place_key": branch, "repository": repository}}}}},
+	}), importID, planID, 1)
+	check("after")
+	if reads.Load() != 0 {
+		t.Fatalf("reading the stored merge used the provider %d times", reads.Load())
+	}
+}
+
 func TestOpeningPullDefaultChecksUseTheSingleBoundSubject(t *testing.T) {
 	t.Parallel()
 	rig := newTaskWorkflowRig(t)

@@ -308,21 +308,27 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 				wantStatus(t, "refuse a report that names different merge facts",
 					f.call(t, http.MethodPut, path, worker, wrong), http.StatusBadRequest)
 			}
-			receipted := decodeBody[struct {
-				report.Receipt
-				Pull struct {
-					MergeCommit string `json:"merge_commit"`
-				} `json:"pull_request"`
-			}](t, wantStatus(t, "record the bound merger's exact report",
+			receipted := decodeBody[report.Receipt](t, wantStatus(t, "record the bound merger's exact report",
 				f.call(t, http.MethodPut, path, worker, exact), http.StatusOK))
 			if receipted.ID == "" || !receipted.ForLaunch(f.issue.Key, attempt, 1, worker.Token) ||
-				receipted.Status != report.Accepted || receipted.Commit != taskWorkflowHead || receipted.Pull.MergeCommit != merge {
+				receipted.Status != report.Accepted || receipted.Commit != taskWorkflowHead ||
+				receipted.PullRequest == nil || receipted.PullRequest.MergeCommit != merge {
 				t.Fatalf("the merger did not receive its exact typed receipt: %+v", receipted)
 			}
 			replay := decodeBody[report.Receipt](t, wantStatus(t, "recover the same merger receipt",
 				f.call(t, http.MethodPut, path, worker, exact), http.StatusOK))
-			if replay.ID != receipted.ID {
-				t.Fatalf("replay receipt %s, want %s", replay.ID, receipted.ID)
+			if replay.ID != receipted.ID || !replay.Facts.SameAs(receipted.Facts) {
+				t.Fatalf("replayed merger report %+v, want original receipt %+v", replay, receipted)
+			}
+			var applied int
+			if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from workflow_run_reports
+				where issue_key = $1 and run_id = $2::uuid and launch = 1`, f.issue.Key, attempt).Scan(&applied); err != nil || applied != 1 {
+				t.Fatalf("the exact merger replay left %d reports for the bound launch, want 1: %v", applied, err)
+			}
+			var events int
+			if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from events
+				where issue_key = $1 and type = $2 and payload->>'run' = $3`, f.issue.Key, report.Event, attempt).Scan(&events); err != nil || events != 1 {
+				t.Fatalf("the exact merger replay published %d report events for the bound attempt, want 1: %v", events, err)
 			}
 			wantStatus(t, "refuse changed merge facts for an existing receipt", f.call(t, http.MethodPut, path,
 				worker, submission(taskWorkflowHead, lifecycleNextHead, settlementPull)), http.StatusConflict)

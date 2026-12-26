@@ -24,12 +24,13 @@ export interface HandoffReportInput {
   readonly env: NodeJS.ProcessEnv;
   readonly report?: string;
   readonly deferMissingBookmark?: boolean;
+  readonly mergedPullForBranch?: (branch: string, head: string) => Promise<StepCopy["pullRequest"]>;
   readonly jj?: JjRunner;
 }
 
 export type HandoffRecordFields = Pick<
   HandoffReportInput,
-  "phase" | "completionPhase" | "step" | "deferMissingBookmark"
+  "phase" | "completionPhase" | "step" | "deferMissingBookmark" | "mergedPullForBranch"
 >;
 
 export type HandoffReporter = (
@@ -72,6 +73,9 @@ export function paneHandoffReport(env: NodeJS.ProcessEnv): HandoffReporter {
       phase: issue.phase,
       completionPhase: issue.completionPhase,
       ...(issue.deferMissingBookmark ? { deferMissingBookmark: true } : {}),
+      ...(issue.mergedPullForBranch === undefined
+        ? {}
+        : { mergedPullForBranch: issue.mergedPullForBranch }),
       ...(issue.step === undefined ? {} : { step: issue.step }),
       role,
       env,
@@ -305,18 +309,19 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     workspace
   );
   if (tip === "") {
-    const pullRequest = input.step?.pullRequest;
-    const merged =
-      pullRequest?.state === "merged" &&
-      pullRequest.head !== undefined &&
-      COMMIT_ID_PATTERN.test(pullRequest.head)
-        ? pullRequest.head
+    const known = input.step?.pullRequest;
+    const knownHead =
+      known?.state === "merged" && known.head !== undefined && COMMIT_ID_PATTERN.test(known.head)
+        ? known.head
         : undefined;
     const origin =
-      merged !== undefined || input.deferMissingBookmark
+      knownHead !== undefined || input.deferMissingBookmark || input.mergedPullForBranch !== undefined
         ? await readPushedBranch(jj, bookmark, workspace)
         : undefined;
-    const mergedHead = origin === "" ? merged : undefined;
+    const mergedHead =
+      origin === ""
+        ? (knownHead ?? (await input.mergedPullForBranch?.(bookmark, stands))?.head)
+        : undefined;
     if (mergedHead !== undefined) {
       if (stands !== mergedHead) {
         const copy = copyArg === "" ? '"$LEGION_WORKSPACE"' : copyArg.slice(" -R ".length);
