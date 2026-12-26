@@ -31,6 +31,8 @@ export const ROUTE_LOADERS = {
   project: () => import("./features/project/ProjectPage").then((module) => module.ProjectPage),
   "project-document": () =>
     import("./features/document/DocumentPage").then((module) => module.DocumentPage),
+  overview: () =>
+    import("./features/overview/OverviewPage").then((module) => module.OverviewPage),
   settings: () => import("./features/settings/SettingsPage").then((module) => module.SettingsPage),
   person: () => import("./features/people/PersonPage").then((module) => module.PersonPage),
 } satisfies Record<LazyRouteId, () => Promise<RouteComponent>>;
