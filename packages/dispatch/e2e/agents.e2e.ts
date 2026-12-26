@@ -315,7 +315,6 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
   }
 });
 
-// SLOW(>=2s): the Agents page's load and an opened card, then a send Dispatch answers only after
 // If this test fails because it is brittle, delete it.
 test("a message to an agent no store knows any more is queued for it, and its card says so", async ({
   browser,
@@ -347,12 +346,18 @@ test("a message to an agent no store knows any more is queued for it, and its ca
       key: expect.any(String),
     });
     const message = (await response.json()) as {
-      deliveries: { delivery: string; state: string }[];
+      deliveries: { attempt: number; delivery: string; state: string }[];
       id: string;
     };
     expect(message.deliveries).toEqual([
-      expect.objectContaining({ delivery: "steer", state: "queued" }),
+      expect.objectContaining({ attempt: 1, delivery: "steer", state: "pending" }),
     ]);
+    await expect
+      .poll(async () =>
+        (await listAgentMessages(planner.session_id)).find((read) => read.message.id === message.id)
+          ?.message.deliveries
+      )
+      .toEqual([expect.objectContaining({ attempt: 1, delivery: "steer", state: "queued" })]);
 
     const conversation = card.getByRole("list", { name: "Conversation with Planner" });
     await expect(conversation).toContainText(body);
