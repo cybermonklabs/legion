@@ -1,15 +1,16 @@
 /** @stack real: synthetic video, a generated test tone and undecodable media */
 import { readFile, writeFile } from "node:fs/promises";
 
-import { unplayable } from "../web/src/features/artifacts/file-words";
+import { readFailed, unplayable } from "../web/src/features/artifacts/file-words";
 import { createIssue, createProject, uploadIssueFile } from "./api";
 import { filePage, uploadFixture } from "./file-kinds";
-import { expect, test } from "./test";
+import { expect, type Page, test } from "./test";
+import { expectQueriesSettled, watchLoad } from "./traffic";
 import { withAlice } from "./users";
 
-function testTone(): Buffer {
+function testTone(seconds = 0.5): Buffer {
   const rate = 8_000;
-  const samples = rate / 2;
+  const samples = rate * seconds;
   const wav = Buffer.alloc(44 + samples * 2);
   wav.write("RIFF", 0);
   wav.writeUInt32LE(wav.length - 8, 4);
@@ -30,6 +31,14 @@ function testTone(): Buffer {
     );
   }
   return wav;
+}
+
+async function focusAfterStale(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const previous = Date.now.bind(Date);
+    Date.now = () => previous() + 31_000;
+    window.dispatchEvent(new Event("visibilitychange"));
+  });
 }
 
 // This checks the same tone without the Dispatch viewer, in the same browser image.
@@ -69,20 +78,24 @@ test("a video can be sought and played @firefox", async ({ browser }) => {
     expect(
       Math.abs((await video.evaluate((element: HTMLVideoElement) => element.duration)) - 1)
     ).toBeLessThanOrEqual(0.1);
-    await video.evaluate((element: HTMLVideoElement) => {
-      element.currentTime = 0.8;
-    });
-    await expect
-      .poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime))
-      .toBeGreaterThan(0.7);
     await video.evaluate(async (element: HTMLVideoElement) => {
-      element.currentTime = 0;
+      const seeked = new Promise<void>((resolve) =>
+        element.addEventListener("seeked", () => resolve(), { once: true })
+      );
+      element.currentTime = 0.8;
+      await seeked;
+    });
+    expect(await video.evaluate((element: HTMLVideoElement) => element.seeking)).toBe(false);
+    expect(
+      await video.evaluate((element: HTMLVideoElement) => element.currentTime)
+    ).toBeGreaterThan(0.7);
+    await video.evaluate(async (element: HTMLVideoElement) => {
       element.muted = true;
       await element.play();
     });
     await expect
       .poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime))
-      .toBeGreaterThan(0.3);
+      .toBeGreaterThan(0.9);
   });
 });
 
@@ -213,5 +226,121 @@ test("switching media versions releases the previous object @firefox @webkit", a
       .poll(() => page.evaluate(() => Reflect.get(window, "revokedMediaUrls") as string[]))
       .toContain(firstUrl);
     expect(created[0]).toMatch(/^blob:/);
+  });
+});
+
+// SLOW(>=2s): plays a synthetic tone through an authenticated version reread.
+test("a successful reread keeps the same playing media @firefox @webkit", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Media reread" });
+  const file = await uploadIssueFile(issue.key, {
+    name: "long.wav",
+    contentType: "audio/wav",
+    bytes: new Uint8Array(testTone(20)),
+  });
+  await withAlice(browser, async (page) => {
+    const path = `/api/v1/artifacts/${encodeURIComponent(file.artifact.id)}/versions/1`;
+    let reads = 0;
+    await page.route(`**${path}`, async (route) => {
+      reads += 1;
+      await route.continue();
+    });
+    const traffic = await watchLoad(page);
+    await page.goto(filePage(issue.key, file.artifact.slug));
+    const audio = page.getByRole("region", { name: "long.wav version 1" }).locator("audio");
+    await expect(audio).toHaveAttribute("data-file-view-drawn", "");
+    await audio.evaluate(async (element: HTMLAudioElement) => {
+      element.muted = true;
+      element.currentTime = 0.5;
+      await element.play();
+      Reflect.set(window, "originalMediaElement", element);
+    });
+    const url = await audio.getAttribute("src");
+    const before = await audio.evaluate((element: HTMLAudioElement) => element.currentTime);
+    const refreshed = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === path && response.status() === 200
+    );
+    await focusAfterStale(page);
+    await refreshed;
+    await expectQueriesSettled(page, traffic, async () => {});
+    expect(reads).toBeGreaterThanOrEqual(2);
+    expect(
+      await page.evaluate(
+        () => document.querySelector("audio") === Reflect.get(window, "originalMediaElement")
+      )
+    ).toBe(true);
+    expect(await audio.getAttribute("src")).toBe(url);
+    await expect(audio).toHaveJSProperty("paused", false);
+    await expect
+      .poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime))
+      .toBeGreaterThan(before);
+  });
+});
+
+// SLOW(>=2s): loads a synthetic file, refuses its reread and then allows recovery.
+test("a refused reread stops and releases cached media @firefox @webkit", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Media access changes" });
+  const file = await uploadIssueFile(issue.key, {
+    name: "long.wav",
+    contentType: "audio/wav",
+    bytes: new Uint8Array(testTone(20)),
+  });
+  await withAlice(browser, async (page) => {
+    const path = `/api/v1/artifacts/${encodeURIComponent(file.artifact.id)}/versions/1`;
+    let refused = false;
+    let reads = 0;
+    await page.addInitScript(() => {
+      const revoked: string[] = [];
+      Reflect.set(window, "revokedMediaUrls", revoked);
+      const original = URL.revokeObjectURL.bind(URL);
+      URL.revokeObjectURL = (url) => {
+        revoked.push(url);
+        original(url);
+      };
+    });
+    await page.route(`**${path}`, async (route) => {
+      reads += 1;
+      if (refused) {
+        await route.fulfill({
+          status: 403,
+          contentType: "application/json",
+          body: JSON.stringify({ code: "FORBIDDEN" }),
+        });
+      } else {
+        await route.continue();
+      }
+    });
+    const traffic = await watchLoad(page);
+    await page.goto(filePage(issue.key, file.artifact.slug));
+    const view = page.getByRole("region", { name: "long.wav version 1" });
+    const audio = view.locator("audio");
+    await expect(audio).toHaveAttribute("data-file-view-drawn", "");
+    await audio.evaluate(async (element: HTMLAudioElement) => {
+      element.muted = true;
+      await element.play();
+    });
+    const url = await audio.getAttribute("src");
+    refused = true;
+    const refusal = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === path && response.status() === 403
+    );
+    await focusAfterStale(page);
+    await refusal;
+    await expect(view.getByText(readFailed(403), { exact: true })).toBeVisible();
+    await expect(view.locator("audio")).toHaveCount(0);
+    await expect
+      .poll(() => page.evaluate(() => Reflect.get(window, "revokedMediaUrls") as string[]))
+      .toContain(url);
+    refused = false;
+    const recovery = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === path && response.status() === 200
+    );
+    await focusAfterStale(page);
+    await recovery;
+    await expectQueriesSettled(page, traffic, async () => {
+      await expect(view.locator("audio")).toHaveAttribute("data-file-view-drawn", "");
+    });
+    expect(reads).toBeGreaterThanOrEqual(3);
   });
 });
