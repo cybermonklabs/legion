@@ -1070,6 +1070,10 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
 			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
 		}
+		if summary.Status == record.DoneStatus && summary.CancelledCloseSeq > 0 && summary.Parent != "" {
+			_, err := a.engine.Apply(ctx, tx, summary)
+			return err
+		}
 		if summary.Status != "todo" {
 			return nil
 		}

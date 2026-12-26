@@ -896,6 +896,7 @@ type Issue struct {
 	CreatedAt              time.Time       `json:"created_at"`
 	UpdatedAt              time.Time       `json:"updated_at"`
 	ClosedAt               *time.Time      `json:"closed_at"`
+	CancelledCloseSeq      int64           `json:"cancelled_close_seq,omitempty"`
 	PrimaryArtifactID      string          `json:"primary_artifact_id"`
 	VerificationArtifactID string          `json:"verification_artifact_id"`
 	PlanArtifactID         string          `json:"plan_artifact_id"`

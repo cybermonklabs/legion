@@ -41,6 +41,15 @@ func (e *Engine) leaveCancelledChild(ctx context.Context, tx pgx.Tx, issue recor
 	if err := e.endSlotBinding(ctx, tx, &left); err != nil {
 		return err
 	}
+	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, left.Key)
+	if err != nil {
+		return err
+	}
+	for _, check := range checks {
+		if err := e.markCheckClosed(ctx, tx, &check, record.CheckNotRun, ""); err != nil {
+			return err
+		}
+	}
 	stored, err := storedWaitOf(left)
 	if err != nil {
 		return err

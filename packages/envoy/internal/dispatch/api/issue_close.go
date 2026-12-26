@@ -176,6 +176,13 @@ func (c *issueCloseRequest) needsManagingParent() bool {
 	return c != nil && c.parentOnly
 }
 
+func (c *issueCloseRequest) authorize(ctx context.Context, q queryer, writer issueWriter, key, project string, parent *string, held issueCloseRecord, found bool) error {
+	if !c.parentOnly || found && held.Actor == c.actor && provesManagingCloseSession(writer, project) {
+		return nil
+	}
+	return authorizeManagingParentClose(ctx, q, writer, key, project, parent)
+}
+
 func (c *issueCloseRequest) mark(actor model.Actor) *model.IssueCloseMark {
 	if c == nil {
 		return &model.IssueCloseMark{Disposition: model.IssueCloseOrdinary, Actor: actor}
@@ -186,9 +193,12 @@ func (c *issueCloseRequest) mark(actor model.Actor) *model.IssueCloseMark {
 	return &model.IssueCloseMark{Disposition: model.IssueCloseVerified, RequestID: &c.requestID, Actor: actor}
 }
 
-func (c *issueCloseRequest) judge(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error) {
+func (c *issueCloseRequest) judge(ctx context.Context, tx pgx.Tx, before model.Issue, writer issueWriter) (bool, error) {
 	held, found, err := readCloseRecord(ctx, tx, before.Key, c.requestID)
 	if err != nil {
+		return false, err
+	}
+	if err := c.authorize(ctx, tx, writer, before.Key, before.Project, before.Parent, held, found); err != nil {
 		return false, err
 	}
 	if found {

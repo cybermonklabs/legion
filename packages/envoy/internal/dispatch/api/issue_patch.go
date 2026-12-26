@@ -457,12 +457,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		s.afterIssueLoad(ctx, key)
 	}
 	if call.close != nil {
-		if call.close.needsManagingParent() {
-			if err := authorizeManagingParentClose(ctx, tx, call.writer, key, before.Project, before.Parent); err != nil {
-				return issueWriteResult{}, err
-			}
-		}
-		answered, err := call.close.judge(ctx, tx, before)
+		answered, err := call.close.judge(ctx, tx, before, call.writer)
 		if err != nil {
 			return issueWriteResult{}, err
 		}

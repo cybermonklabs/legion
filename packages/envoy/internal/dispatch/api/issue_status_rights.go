@@ -97,12 +97,16 @@ func readChildStatusScope(ctx context.Context, q queryer, key string, parent *st
 	return scope, nil
 }
 
+func provesManagingCloseSession(writer issueWriter, project string) bool {
+	return writer.actor.Proven && credentialProvesSession(writer.actor) && writer.credential != nil &&
+		writer.credential.Session == writer.actor.ID && (writer.callerProject == "" || writer.callerProject == project)
+}
+
 func authorizeManagingParentClose(ctx context.Context, q queryer, writer issueWriter, key, project string, parent *string) error {
 	refuse := func() error {
 		return errorf(apicode.CloseCallerForbidden, "closing %s on behalf of its parent requires the current managing parent's proven architect session", key)
 	}
-	if parent == nil || !writer.actor.Proven || !credentialProvesSession(writer.actor) || writer.credential == nil ||
-		writer.credential.Session != writer.actor.ID || (writer.callerProject != "" && writer.callerProject != project) {
+	if parent == nil || !provesManagingCloseSession(writer, project) {
 		return refuse()
 	}
 	scope, err := readChildStatusScope(ctx, q, key, parent, nil, writer.actor.ID)

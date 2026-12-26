@@ -110,16 +110,16 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	request.parentOnly = request.reason != "" || (!writer.provesProjectDaemon(project) && !writer.credential.IsPerson())
-	if request.parentOnly {
-		if err := authorizeManagingParentClose(ctx, pool, writer, key, project, parent); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
-	if held, found, err := readCloseRecord(ctx, pool, key, request.requestID); err != nil {
+	held, found, err := readCloseRecord(ctx, pool, key, request.requestID)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	} else if found {
+	}
+	if err := request.authorize(ctx, pool, writer, key, project, parent, held, found); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if found {
 		if err := request.refuseChangedRequest(held); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
