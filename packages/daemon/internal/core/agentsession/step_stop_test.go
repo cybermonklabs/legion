@@ -321,6 +321,168 @@ func TestTwoStopsEachSettledOnce(t *testing.T) {
 	})
 }
 
+func TestStopCompletionsKeepPriorSettlementBelowTheRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		event   Event
+		stops   []Stop
+		waiting []int64
+		want    []Stop
+		pending []int64
+		effects []Effect
+	}{
+		{
+			name:    "retry returns prior input after request",
+			event:   RetryStops{},
+			stops:   []Stop{{Seq: 7, Asked: true, Settled: []int64{9}}},
+			want:    []Stop{{Seq: 7, Asked: true, Completing: true}},
+			pending: []int64{9},
+			effects: []Effect{CompleteStop{Request: 7}},
+		},
+		{
+			name:    "retry preserves boundary and duplicate inputs",
+			event:   RetryStops{},
+			stops:   []Stop{{Seq: 7, Asked: true, Settled: []int64{3, 7, 9, 3}}},
+			waiting: []int64{1, 7, 3, 9},
+			want:    []Stop{{Seq: 7, Asked: true, Completing: true, Settled: []int64{3, 3, 1, 3}}},
+			pending: []int64{7, 9, 7, 9},
+			effects: []Effect{CompleteStop{Request: 7, Settled: []int64{3, 3, 1, 3}}},
+		},
+		{
+			name:    "recovery returns prior input after request",
+			event:   Recovered{},
+			stops:   []Stop{{Seq: 7, Asked: true, Completing: true, Settled: []int64{9}}},
+			want:    []Stop{{Seq: 7, Asked: true, Completing: true}},
+			pending: []int64{9},
+			effects: []Effect{CompleteStop{Request: 7}},
+		},
+		{
+			name:    "recovery repeats only prior settlement",
+			event:   Recovered{},
+			stops:   []Stop{{Seq: 7, Asked: true, Completing: true, Settled: []int64{3, 7, 9, 3}}},
+			waiting: []int64{1, 7, 3, 9},
+			want:    []Stop{{Seq: 7, Asked: true, Completing: true, Settled: []int64{3, 3}}},
+			pending: []int64{1, 7, 3, 9, 7, 9},
+			effects: []Effect{CompleteStop{Request: 7, Settled: []int64{3, 3}}},
+		},
+		{
+			name:  "retry returns inputs for a later stop",
+			event: RetryStops{},
+			stops: []Stop{
+				{Seq: 7, Asked: true, Settled: []int64{9, 3}},
+				{Seq: 11, Asked: true, Settled: []int64{14, 5}},
+			},
+			waiting: []int64{7, 9, 3, 11},
+			want: []Stop{
+				{Seq: 7, Asked: true, Completing: true, Settled: []int64{3, 3}},
+				{Seq: 11, Asked: true, Completing: true, Settled: []int64{5, 9, 7, 9}},
+			},
+			pending: []int64{14, 11},
+			effects: []Effect{
+				CompleteStop{Request: 7, Settled: []int64{3, 3}},
+				CompleteStop{Request: 11, Settled: []int64{5, 9, 7, 9}},
+			},
+		},
+		{
+			name:  "recovery returns inputs in stop order",
+			event: Recovered{},
+			stops: []Stop{
+				{Seq: 7, Asked: true, Completing: true, Settled: []int64{9, 3}},
+				{Seq: 11, Asked: true, Completing: true, Settled: []int64{14, 5}},
+			},
+			waiting: []int64{7, 9, 3, 11},
+			want: []Stop{
+				{Seq: 7, Asked: true, Completing: true, Settled: []int64{3}},
+				{Seq: 11, Asked: true, Completing: true, Settled: []int64{5}},
+			},
+			pending: []int64{7, 9, 3, 11, 9, 14},
+			effects: []Effect{
+				CompleteStop{Request: 7, Settled: []int64{3}},
+				CompleteStop{Request: 11, Settled: []int64{5}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := Init(StateVersion, EncodeState(State{Seq: 20, Stops: tc.stops, Waiting: tc.waiting}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := EncodeState(s)
+			inputs := func(st State) map[int64]int {
+				counts := map[int64]int{}
+				for _, q := range st.Waiting {
+					counts[q]++
+				}
+				for _, stop := range st.Stops {
+					for _, q := range stop.Settled {
+						counts[q]++
+					}
+				}
+				return counts
+			}
+			got, effects := Step(s, tc.event)
+			wantEffects(t, tc.name, effects, tc.effects)
+			if !reflect.DeepEqual(got.Stops, tc.want) || !reflect.DeepEqual(got.Waiting, tc.pending) {
+				t.Fatalf("stops %+v, waiting %v; want stops %+v, waiting %v", got.Stops, got.Waiting, tc.want, tc.pending)
+			}
+			if !reflect.DeepEqual(inputs(s), inputs(got)) {
+				t.Fatalf("input multiplicities changed: before %v, after %v", inputs(s), inputs(got))
+			}
+			if !reflect.DeepEqual(EncodeState(s), before) {
+				t.Fatal("completion mutated the input state")
+			}
+			_, repeated := Step(got, RetryStops{})
+			wantEffects(t, "a second retry", repeated, nil)
+		})
+	}
+}
+
+func TestBlockedStatesEmitNoWork(t *testing.T) {
+	for _, hold := range []bool{false, true} {
+		for _, tc := range []struct {
+			name  string
+			state State
+			event Event
+		}{
+			{
+				name:  "recording a plan while idle",
+				state: State{Seq: 10, Calls: []Call{{ID: "c", Placement: PlaceExecutor, Status: Planning}}},
+				event: ToolPlanned{Seq: 11, Call: "c"},
+			},
+			{
+				name:  "recovering a planned call while idle",
+				state: State{Seq: 10, Calls: []Call{{ID: "c", Placement: PlaceExecutor, Status: Planned}}},
+				event: Recovered{},
+			},
+			{
+				name:  "recovering a cancelled model call",
+				state: State{Seq: 10, Phase: Running, Calling: true, Cancel: Cancelled},
+				event: Recovered{},
+			},
+		} {
+			mode := "stop"
+			if hold {
+				mode = "hold"
+			}
+			t.Run(mode+"/"+tc.name, func(t *testing.T) {
+				if hold {
+					tc.state.Held = []string{"root"}
+				} else {
+					tc.state.Stops = []Stop{{Seq: 7}}
+				}
+				s, err := Init(StateVersion, EncodeState(tc.state))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, effects := Step(s, tc.event)
+				if hasEffect[RunTool](effects) || hasEffect[CallModel](effects) || hasEffect[Compact](effects) {
+					t.Fatalf("work emitted while blocked: %#v", effects)
+				}
+			})
+		}
+	}
+}
+
 // Recovered emits the stop work still owed: a completion not yet written, and a request for
 // evidence that a later holder must make again.
 func TestRecoveredReEmitsStopWork(t *testing.T) {
