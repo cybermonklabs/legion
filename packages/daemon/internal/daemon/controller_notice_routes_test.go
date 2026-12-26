@@ -111,6 +111,56 @@ func TestTheOutboxFinishesLateBoardWakesWithoutPublishingThem(t *testing.T) {
 	}
 }
 
+func TestTheOutboxFinishesLateBoardWakesDuringProjectRelease(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	clock := time.Now().UTC()
+	var logged bytes.Buffer
+	runner, listener := routedOutbox(t, &logged, func() time.Time { return clock })
+	runner.release = releasedMark(t)
+
+	queue := func(issue, payload string) int64 {
+		t.Helper()
+		var id int64
+		if err := runner.pool.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('controller_notice', $1, $2::jsonb, 0, $3, '') returning id`,
+			issue, payload, clock).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	const legacy = `{"kind":"todo","legacyBoardWake":true}`
+	if _, err := record.DecodeOutboxPayload(record.OutboxRow{Kind: record.OutboxKindControllerNotice, Payload: []byte(legacy)}); err == nil || !strings.Contains(err.Error(), `unknown field "legacyBoardWake"`) {
+		t.Fatalf("strict board-wake decode returned %v; want rejection of the legacy field", err)
+	}
+	valid := queue("LEGION-2804", `{"kind":"todo"}`)
+	obsolete := queue("LEGION-2805", legacy)
+	nonBoard := queue("LEGION-2806", `{"kind":"workspace-kept","reason":"the operator kept this workspace"}`)
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	queuedReason := func(id int64) *string {
+		t.Helper()
+		var reason *string
+		if err := runner.pool.QueryRow(ctx, `select (select last_error from outbox where id = $1)`, id).Scan(&reason); err != nil {
+			t.Fatal(err)
+		}
+		return reason
+	}
+	for _, id := range []int64{valid, obsolete} {
+		if reason := queuedReason(id); reason != nil {
+			t.Errorf("retired controller row %d did not finish during release: %s", id, *reason)
+		}
+	}
+	if reason := queuedReason(nonBoard); reason == nil {
+		t.Error("the non-board workspace copy was removed during release")
+	} else if !strings.Contains(*reason, errProjectReleased.Error()) {
+		t.Errorf("non-board workspace copy last error = %q, want a project-release hold", *reason)
+	}
+	if attempts := listener.attemptedTopics(); len(attempts) != 0 {
+		t.Errorf("attempted controller publications during release: %v", attempts)
+	}
+}
 func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

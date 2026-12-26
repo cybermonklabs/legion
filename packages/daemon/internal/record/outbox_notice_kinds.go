@@ -112,15 +112,19 @@ const AgentDecisionNotice NoticeKind = "agent-decision"
 // kind adds it here.
 func RetiredControllerNoticeKind(kind NoticeKind) bool {
 	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice || kind == "parked-decision" ||
-		kind == TickNotice || kind == TriageNotice || kind == TodoNotice || kind == SlotFreeNotice ||
-		kind == TreeStalledNotice || kind == "worker-died" ||
-		kind == ProjectPausedNotice || kind == ProjectResumedNotice ||
+		RetiredBoardWakeKind(kind) ||
 		kind == ArchitectStalledNotice || kind == IntakeGaveUpNotice || kind == ProviderErrorsNotice ||
 		kind == MemoryGuardKillNotice || kind == CoreObligationControllerNotice || kind == ClaimWriteRefusedNotice ||
 		kind == PodWaitHeldNotice || kind == UpdateStalledNotice || kind == WorkspaceKeptNotice ||
 		kind == WorkspaceTakenNotice || kind == WorkspaceNoReaderNotice || kind == ClosedCheckFailedNotice ||
 		kind == MergeUnreadNotice || kind == ProductionCheckHeldNotice || kind == "session-store-fault" ||
 		kind == "worker-stalled" || kind == CoreObligationAlertNotice
+}
+
+func RetiredBoardWakeKind(kind NoticeKind) bool {
+	return kind == TickNotice || kind == TriageNotice || kind == TodoNotice || kind == SlotFreeNotice ||
+		kind == TreeStalledNotice || kind == "worker-died" ||
+		kind == ProjectPausedNotice || kind == ProjectResumedNotice
 }
 
 // A retired kind whose words reach no other reader: the row the released route wrote was their
