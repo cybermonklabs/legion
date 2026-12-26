@@ -919,6 +919,12 @@ function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null;
 }
 
+function withoutAttributionInputs(payload: unknown): unknown {
+  if (!isObject(payload) || !("body_inputs" in payload)) return payload;
+  const { body_inputs: _inputs, ...shown } = payload;
+  return shown;
+}
+
 function withWholeBody(event: DispatchEvent, body: string | undefined): DispatchEvent {
   if (body === undefined || !isObject(event.payload)) return event;
   const { body_truncated: _cut, payload_omitted: _omitted, ...carried } = event.payload;
@@ -1480,8 +1486,12 @@ export function renderDispatchPayload(
 /** What the card of an envelope that brings no Dispatch event shows of its message: the payload,
  *  as the JSON it holds or else as its text, unless it is the summary itself; and the summary
  *  (`unknown` for an envelope that gives none), unless the payload's text begins with it, as a
- *  summary that is the text's head cut with `…` does. */
-export function envelopeMessage(envelope: Pick<InboundEnvelope, "payload" | "payload_summary">): {
+ *  summary that is the text's head cut with `…` does. A GitHub message omits the payload's
+ *  top-level `body_inputs`; an envelope that gives no source keeps every payload field. */
+export function envelopeMessage(
+  envelope: Pick<InboundEnvelope, "payload" | "payload_summary"> &
+    Partial<Pick<InboundEnvelope, "source">>
+): {
   readonly summary?: string;
   readonly message?: unknown;
 } {
@@ -1492,6 +1502,7 @@ export function envelopeMessage(envelope: Pick<InboundEnvelope, "payload" | "pay
     } catch {
       message = envelope.payload;
     }
+    if (envelope.source === "github") message = withoutAttributionInputs(message);
   }
   const summaryIsHead =
     typeof message === "string" &&
@@ -1510,13 +1521,29 @@ export function envelopeMessage(envelope: Pick<InboundEnvelope, "payload" | "pay
 /** The first session the envelope's summary or payload names that is not its sender
  *  (`source_session`), not the session that reads it, and not one the event's own payload names
  *  (`payloadSessions`, from `dispatchPayloadSessions`); undefined when it names no such session.
- *  The card notes it beside the sender. */
+ *  The card notes it beside the sender. A GitHub payload is scanned without its top-level
+ *  `body_inputs`; an envelope that gives no source is scanned whole. `message`, when given,
+ *  is the parsed message from `envelopeMessage`, reused instead of parsing the payload again. */
 export function foreignSessionNamed(
-  envelope: Pick<InboundEnvelope, "payload" | "payload_summary" | "source_session">,
+  envelope: Pick<InboundEnvelope, "payload" | "payload_summary" | "source_session"> &
+    Partial<Pick<InboundEnvelope, "source">>,
   sessionID: string,
-  payloadSessions: readonly string[]
+  payloadSessions: readonly string[],
+  message?: unknown
 ): string | undefined {
-  for (const part of [envelope.payload_summary ?? "", envelope.payload ?? ""]) {
+  let scannedPayload = envelope.payload ?? "";
+  if (envelope.source === "github" && envelope.payload !== undefined) {
+    let parsed = message;
+    if (parsed === undefined) {
+      try {
+        parsed = parseFrameJSON(envelope.payload);
+      } catch {
+        parsed = envelope.payload;
+      }
+    }
+    scannedPayload = JSON.stringify(withoutAttributionInputs(parsed ?? envelope.payload));
+  }
+  for (const part of [envelope.payload_summary ?? "", scannedPayload]) {
     for (const match of part.matchAll(FOREIGN_SESSION_ID)) {
       if (
         match[0] !== envelope.source_session &&
@@ -1572,7 +1599,13 @@ export function inboundCardRecord(
   const { sessionID } = context;
   const event = dispatch?.kind === "event" ? dispatch : undefined;
   const inReplyTo = event === undefined ? envelope.in_reply_to : event.inReplyTo;
-  const foreignSession = foreignSessionNamed(envelope, sessionID, event?.payloadSessions ?? []);
+  const message = dispatch === undefined ? envelopeMessage(envelope) : undefined;
+  const foreignSession = foreignSessionNamed(
+    envelope,
+    sessionID,
+    event?.payloadSessions ?? [],
+    message?.message
+  );
   const role = envelope.sender?.roles?.[0];
   const wantsNoReply = envelope.expects_reply === false;
   const reply = wantsNoReply ? undefined : (event?.reply ?? replyWith(envelope));
@@ -1607,7 +1640,7 @@ export function inboundCardRecord(
           },
         }),
     ...(dispatch === undefined
-      ? envelopeMessage(envelope)
+      ? message
       : event !== undefined
         ? { dispatch: event.card }
         : context.skipNothing

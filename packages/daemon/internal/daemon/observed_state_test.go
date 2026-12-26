@@ -257,21 +257,21 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	for _, c := range []supervise.Claim{
 		observedClaim(t, "LEGION-300", "LEGION-300", claim.RoleArchitect, supervise.StateIdle),
 		observedClaim(t, "LEGION-300", "LEGION-300", claim.RoleImplementer, supervise.StateWorking),
-		observedClaim(t, "LEGION-300", "LEGION-300", claim.RolePlanner, supervise.StateRetired),
+		observedClaim(t, "LEGION-300", "LEGION-300", claim.RolePlanner, supervise.StateQueued),
 		observedClaim(t, "LEGION-301", "LEGION-300", claim.RolePlanner, supervise.StateLaunching),
 		observedClaim(t, "LEGION-302", "LEGION-300", claim.RoleTester, supervise.StateWorking),
 		observedClaim(t, "LEGION-303", "LEGION-300", claim.RoleImplementer, supervise.StateIdle),
 		observedClaim(t, "LEGION-303", "LEGION-300", claim.RoleReviewer, supervise.StateReady),
 		observedClaim(t, "LEGION-150", "LEGION-150", claim.RoleArchitect, supervise.StateIdle),
-		observedClaim(t, "LEGION-190", "LEGION-190", claim.RoleArchitect, supervise.StateSuspended),
+		observedClaim(t, "LEGION-190", "LEGION-190", claim.RoleArchitect, supervise.StateQueued),
 		observedClaim(t, "LEGION-175", "LEGION-170", claim.RoleImplementer, supervise.StateWorking),
 		observedClaim(t, "LEGION-175", "LEGION-170", claim.RolePlanner, supervise.StateFailed),
-		observedClaim(t, "LEGION-306", "LEGION-300", claim.RoleImplementer, supervise.StateSuspended),
+		observedClaim(t, "LEGION-306", "LEGION-300", claim.RoleImplementer, supervise.StateQueued),
 		observedClaim(t, "LEGION-7", "LEGION-7", claim.RoleArchitect, supervise.StateLaunching),
 		observedClaim(t, "LEGION-8", "LEGION-8", claim.RoleImplementer, supervise.StateWorking),
 		{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 1, State: supervise.StateReady},
 	} {
-		if err := r.claims.PutClaim(ctx, c); err != nil {
+		if _, err := r.claims.PutClaim(ctx, c); err != nil {
 			t.Fatalf("write the claim %s: %v", c.Token, err)
 		}
 	}

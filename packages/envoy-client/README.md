@@ -97,6 +97,9 @@ block with recognized routing and delivery fields. The renderer includes `to` on
 message to the reader, formats sender identity and reply metadata, renders structured payloads
 once as `message`, and marks unknown sources or fields with `unrecognised`.
 
+A GitHub card omits the payload's top-level `body_inputs` attribution metadata from its message
+and foreign-session scan. The returned envelope keeps that metadata for intake.
+
 A payload the TOON encoder cannot lay out is shown as the text its sender sent, under `message`:
 one nested deeper than the encoder's recursion reaches, and one whose layout passes the card's
 bound, as an array chain 1,400 levels deep does from a 3 KB frame. A Dispatch event is shown under

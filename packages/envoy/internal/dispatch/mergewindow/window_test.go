@@ -503,13 +503,19 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 			successful := func(p *mergewindow.PullRequest) { p.SuccessfulChecks = []string{"ci-ok"} }
 			s := window(
 				pull(1, issueAt("ACME", 25), layerOf(5, "main"), queueUnread),
-				pull(2, issueAt("ACME", 36), layerOf(5, "b1"), queueUnread),
+				pull(2, issueAt("ACME", 36), layerOf(5, "b1")),
 				pull(11, issueAt("ACME", 26), atHead("h2"), successful),
 				pull(12, issueAt("ACME", 26), successful),
 			)
 			s.BotHeadChecks = true
 			heads := mergewindow.Evaluate(s, answer(s, edge{"h2", "h12"})).Heads
 			requireKind(t, heads, 2, mergewindow.Free, freeTitle(11))
+
+			s.PullRequests[1].Unread = []string{mergewindow.UnreadQueue}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{"h2", "h12"})).Heads, 2)
+			if v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, "the queue of #2") || h.Conclusion != "failure" {
+				t.Fatalf("#2, its own queue place unread at the head it shares = kind %d, %q, %s; want Not judged on its queue place and a failing check", v.Kind, v.Unread, h.Conclusion)
+			}
 		})
 		t.Run("only the subject's queue place decides", func(t *testing.T) {
 			successful := func(p *mergewindow.PullRequest) { p.SuccessfulChecks = []string{"ci-ok"} }

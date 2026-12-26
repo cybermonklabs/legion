@@ -79,12 +79,50 @@ func (s *Service) serveDispatchFollows(ctx context.Context, req *bus.ServiceRequ
 	return answer, true
 }
 
+const followsReadsInFlight = 32
+
 type followsCandidate struct {
 	sid, cid string
 	topics   map[string]string
 }
 
 func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, request listenerwire.CatchupDispatchFollowsRequest) (*listenerwire.CatchupDispatchFollowsPage, error) {
+	readAll := func(count int, read func(context.Context, int) error) error {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var (
+			wg     sync.WaitGroup
+			once   sync.Once
+			failed error
+		)
+		slots := make(chan struct{}, followsReadsInFlight)
+	start:
+		for i := range count {
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				break start
+			}
+			if ctx.Err() != nil {
+				<-slots
+				break
+			}
+			wg.Go(func() {
+				defer func() { <-slots }()
+				if err := read(ctx, i); err != nil {
+					once.Do(func() {
+						failed = err
+						cancel()
+					})
+				}
+			})
+		}
+		wg.Wait()
+		if failed != nil {
+			return failed
+		}
+		return ctx.Err()
+	}
 	filters := map[string]string{}
 	for _, form := range request.Forms {
 		for at := strings.IndexByte(form, '.'); at >= 0; {
@@ -109,6 +147,7 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 	}
 	filters[keyPrefix()+listenerwire.CatchupPatternIndexKeyToken+".>"] = ""
 	candidates := map[string]*followsCandidate{}
+	var ordered []*followsCandidate
 	for filter, topic := range filters {
 		list := func() (bus.StreamStatus, error) { return conn.StreamStatus(ctx, contextRecordsStream, filter) }
 		var listing bus.StreamStatus
@@ -121,14 +160,23 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 		if err != nil {
 			return nil, fmt.Errorf("list %s: %w", filter, err)
 		}
+		subjects := make([]string, 0, len(listing.Subjects))
 		for subject := range listing.Subjects {
-			msg, read, err := s.readKey(ctx, conn, contextRecordsStream, subject, ReadMissEnumeration)
-			if err != nil {
-				return nil, err
-			}
-			if read != keyFound {
+			subjects = append(subjects, subject)
+		}
+		reads := make([]keyHeld, len(subjects))
+		if err := readAll(len(subjects), func(ctx context.Context, i int) error {
+			msg, read, err := s.readKey(ctx, conn, contextRecordsStream, subjects[i], ReadMissEnumeration)
+			reads[i] = keyHeld{msg: msg, held: read == keyFound}
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		for i, subject := range subjects {
+			if !reads[i].held {
 				continue
 			}
+			msg := reads[i].msg
 			key := strings.TrimPrefix(subject, keyPrefix())
 			var sid, cid, matched string
 			if topic == "" {
@@ -156,18 +204,30 @@ func (s *Service) dispatchFollowers(ctx context.Context, conn *bus.Client, reque
 			if candidate == nil {
 				candidate = &followsCandidate{sid: sid, cid: cid, topics: map[string]string{}}
 				candidates[ckey] = candidate
+				ordered = append(ordered, candidate)
 			}
 			digest, _ := native.TopicDigest(matched)
 			candidate.topics[digest] = matched
 		}
 	}
-	sessions := map[string]map[string]bool{}
-	for _, candidate := range candidates {
+	heads := make([]head, len(ordered))
+	if err := readAll(len(ordered), func(ctx context.Context, i int) error {
+		candidate := ordered[i]
 		h, follows, err := s.followingHead(ctx, conn, candidate.sid, candidate.cid)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if !follows {
+		if follows {
+			heads[i] = h
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	sessions := map[string]map[string]bool{}
+	for i, candidate := range ordered {
+		h := heads[i]
+		if h.value == nil {
 			continue
 		}
 		for digest, topic := range candidate.topics {
@@ -226,12 +286,18 @@ func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid 
 		if h.value == nil {
 			return h, false, nil
 		}
-		epoch, err := s.currentHeadEpoch(ctx, conn)
-		if err != nil {
-			return head{}, false, err
+		h.decodedValue = h.value
+		var opening evidenceOpening
+		opening.read(ctx, conn)
+		if opening.failure != nil {
+			return head{}, false, opening.failure
 		}
+		if opening.epochErr != nil {
+			return head{}, false, opening.epochErr
+		}
+		epoch := opening.epoch
 		_, subject, _ := headSubjects(sid, cid)
-		landed, _, err := s.headLanded(ctx, conn, h, subject, epoch)
+		landed, proof, err := s.headLanded(ctx, conn, h, subject, epoch)
 		if err != nil {
 			return head{}, false, err
 		}
@@ -252,7 +318,8 @@ func (s *Service) followingHead(ctx context.Context, conn *bus.Client, sid, cid 
 			}
 			return head{}, false, err
 		}
-		c, stale, err := s.classifyHead(ctx, conn, h, s.now(), "")
+		opening.landed = &proof
+		c, stale, err := s.classifyHeadWithOpening(ctx, conn, h, s.now(), "", &opening)
 		if err != nil {
 			return head{}, false, err
 		}

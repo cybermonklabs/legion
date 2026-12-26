@@ -529,6 +529,60 @@ func (c *Cluster) streamApplied(account, stream string, commit *uint64) error {
 	return fmt.Errorf("no running member leads stream %s", stream)
 }
 
+// AwaitStreamRestored waits for every expected live copy of stream in account to finish restoring.
+// When every member runs, the leader must also report every configured copy current and online.
+func (c *Cluster) AwaitStreamRestored(t testing.TB, js natsgo.JetStreamContext, account, stream string) {
+	t.Helper()
+	running := 0
+	for _, server := range c.Servers {
+		if server.natsServer() != nil {
+			running++
+		}
+	}
+	if running > 0 && running == len(c.Servers) {
+		AwaitSettledStream(t, js, stream)
+	}
+	untilErr(t, boundOf(t), fmt.Sprintf("every live copy of stream %s to finish restoring", stream), func() (error, bool) {
+		err := c.streamRestored(account, stream, func(srv *natsserver.Server) bool {
+			return srv.JetStreamIsStreamCurrent(account, stream)
+		})
+		return err, err == nil
+	})
+}
+
+func (c *Cluster) streamRestored(account, stream string, current func(*natsserver.Server) bool) error {
+	running, hosts, copies := 0, 0, 0
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		running++
+		detail, hosted, err := ownStream(srv, account, stream)
+		if err != nil {
+			return fmt.Errorf("read stream %s on member %s: %w", stream, c.Name(i), err)
+		}
+		if !hosted {
+			continue
+		}
+		hosts++
+		if detail.Config == nil {
+			return fmt.Errorf("member %s reports no configuration for stream %s", c.Name(i), stream)
+		}
+		copies = max(copies, max(1, detail.Config.Replicas))
+		if !current(srv) {
+			return fmt.Errorf("member %s hosts stream %s but is not current", c.Name(i), stream)
+		}
+	}
+	if hosts == 0 {
+		return fmt.Errorf("no running member hosts stream %s", stream)
+	}
+	if expected := min(copies, running); hosts != expected {
+		return fmt.Errorf("%d running members host stream %s, want %d live copies of %d configured", hosts, stream, expected, copies)
+	}
+	return nil
+}
+
 func (c *Cluster) metaApplied(commit *uint64) error {
 	if *commit == 0 {
 		leader := c.MetaLeader()
@@ -592,7 +646,7 @@ func (c *Cluster) streamStored(account, stream string, copies int, seq uint64) e
 }
 
 func ownStream(srv *natsserver.Server, account, stream string) (natsserver.StreamDetail, bool, error) {
-	info, err := srv.Jsz(&natsserver.JSzOptions{Account: account, Streams: true})
+	info, err := srv.Jsz(&natsserver.JSzOptions{Account: account, Streams: true, Config: true})
 	if err != nil {
 		return natsserver.StreamDetail{}, false, err
 	}

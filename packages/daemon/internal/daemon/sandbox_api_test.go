@@ -45,20 +45,6 @@ type issueSandboxAPI struct {
 	projected             map[string]string
 	projectSecretsOnWrite bool
 	starting              map[string]startingPod
-	hold                  func(resource string, event kubeEvent) bool
-	release               <-chan struct{}
-}
-
-func (a *issueSandboxAPI) holdWatches(release <-chan struct{}, hold func(resource string, event kubeEvent) bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.hold, a.release = hold, release
-}
-
-func heldReleaseRecord(resource string, event kubeEvent) bool {
-	meta, _ := event.Object["metadata"].(map[string]any)
-	annotations, _ := meta["annotations"].(map[string]any)
-	return resource == "sandboxes" && event.Type == "MODIFIED" && annotations[secretsReleased] != nil
 }
 
 type kubeEvent struct {
@@ -1131,16 +1117,6 @@ func (a *issueSandboxAPI) watch(w http.ResponseWriter, r *http.Request, kind kub
 		case event := <-events:
 			if !kubeSelected(event.Object, selector) {
 				continue
-			}
-			a.mu.Lock()
-			hold, release := a.hold, a.release
-			a.mu.Unlock()
-			if hold != nil && hold(kind.resource, event) {
-				select {
-				case <-release:
-				case <-r.Context().Done():
-					return
-				}
 			}
 			if !write(event) {
 				return

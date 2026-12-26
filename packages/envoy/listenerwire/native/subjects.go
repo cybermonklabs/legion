@@ -18,11 +18,25 @@ func ValidSubjectToken(token string) bool {
 }
 
 func ValidNativeSessionID(sid string) bool {
-	return len(sid) <= NativeSessionIDMaxBytes && sessionIDPattern.MatchString(sid)
+	return len(sid) <= NativeSessionIDMaxBytes && validSessionID(sid)
 }
 
 func ValidLegacySessionID(sid string) bool {
-	return len(sid) <= LegacySessionIDMaxBytes && sessionIDPattern.MatchString(sid)
+	return len(sid) <= LegacySessionIDMaxBytes && validSessionID(sid)
+}
+
+func validSessionID(sid string) bool {
+	if sid == "" {
+		return false
+	}
+	for i := range len(sid) {
+		c := sid[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '/' || c == '_' || c == '=' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func checkNativeSessionID(sid string) error {
