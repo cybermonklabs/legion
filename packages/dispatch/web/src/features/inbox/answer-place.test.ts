@@ -73,7 +73,8 @@ function column(contentHeight = 1000, withTurn = true) {
     },
   });
   scroller.getBoundingClientRect = () => ({ top: 100, bottom: 700 }) as DOMRect;
-  header.getBoundingClientRect = () => ({ bottom: 250 + headerGrowth + shift() }) as DOMRect;
+  header.getBoundingClientRect = () =>
+    ({ bottom: 250 + headerGrowth + shift(), height: 150 + headerGrowth }) as DOMRect;
   content.getBoundingClientRect = () =>
     ({ bottom: 100 + contentHeight + growth + formGrowth + heightOf(below) + shift() }) as DOMRect;
   form.getBoundingClientRect = () =>
@@ -292,6 +293,27 @@ test("a reply concurrent with question growth holds the full movement", () => {
     c.grow(80);
     c.settleHeader();
     expect(c.scroll()).toBe(104);
+  } finally {
+    c.stop();
+  }
+});
+
+test("a question that grows as the reader stops acting scrolls nothing, and a reply is still held", async () => {
+  const c = column();
+  const readerActs = () => window.dispatchEvent(new Event("wheel"));
+  const readerStops = async () => {
+    for (let frame = 0; frame < 3; frame += 1) await nextFrame();
+  };
+  try {
+    readerActs();
+    c.growHeader(24);
+    await readerStops();
+    expect(c.scroll()).toBe(0);
+    c.settleHeader();
+    readerActs();
+    c.grow(80);
+    await readerStops();
+    expect(c.scroll()).toBe(80);
   } finally {
     c.stop();
   }
