@@ -18,8 +18,8 @@ body: |-
     A launch refused while preparing a new Claude Code profile keeps the old session.
     New log line: `supervise: the claim is admitted; its launch waits out the window after a
     refused claim write and is made at the window's end`.
-    Two store migrations add the fields: `20261225083748_claims_launch_from` and
-    `20261225083749_claims_start_fence`.
+    Two store migrations add the fields: `20261226171121_claims_launch_from` and
+    `20261226171138_claims_start_fence`.
     Before you start an older daemon, stop every daemon on the database and run the rollback
     SQL in each migration's header. It drops the fields and removes the migration version.
     An older daemon can leave stale launch data if you skip this step.

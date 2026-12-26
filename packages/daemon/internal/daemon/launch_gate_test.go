@@ -312,7 +312,7 @@ func TestTheGateOverAClosedIssuesCheckerWakeReadsInOneTransaction(t *testing.T) 
 	}
 }
 
-const launchFromMigration = 20261225083748
+const launchFromMigration = 20261226171121
 
 // A checker's wake that the release before the upgrade parked, written before a launch's origin was
 // stored, keeps that release's decision at the first boot on this release: the boot launches it
