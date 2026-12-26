@@ -630,15 +630,7 @@ func (task PlanTask) ProducesWork() bool {
 }
 
 func (w *TaskWorkflow) SeparatelyMerges(task PlanTask) bool {
-	if task.Merges != nil {
-		return *task.Merges
-	}
-	if !task.ProducesWork() {
-		return false
-	}
-	return !slices.ContainsFunc(w.Plan.Tasks, func(other PlanTask) bool {
-		return other.ProducesWork() && slices.Contains(taskNeeds(other), task.ID)
-	})
+	return w.Plan.SeparatelyMerges(task)
 }
 
 func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {

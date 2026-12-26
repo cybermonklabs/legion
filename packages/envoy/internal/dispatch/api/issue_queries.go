@@ -561,7 +561,7 @@ func pageBlockersOf(issueKeyIn string) string {
 			where l.kind = 'blocked_by' and ` + issueKeyIn + `
 		), page_targets as materialized (
 			select t.key, t.status, t.parent_key,
-			       t_delivery.integrations, t_delivery.qualified, t_delivery.owed
+			       t_delivery.integrations, t_delivery.qualified, t_delivery.owed, t_delivery.close_disposition
 			from issues t` + store.IssueBlockerDeliveryJoin("t") + `
 			where t.key = any(array(select target_key from page_links))
 		)

@@ -49,6 +49,30 @@ func setDeliveryHeadState(t *testing.T, database *store.Store, number int, baseR
 		where repo = $1 and number = $2`, protectedDeliveryRepo, number, baseRef, state, merge)
 }
 
+// recordCloseDisposition stamps the close mark on the issue's newest issue.closed event, where
+// the fact reads it at the issue's current close sequence. Dispatch's close writes that mark
+// itself — verified for a close whose checks it ran, cancelled for a reasoned close short of
+// delivery, and ordinary for a status change that no close request made — and this tree closes an
+// issue without it, so the test writes the mark the close would leave.
+func recordCloseDisposition(t *testing.T, database *store.Store, issue, disposition string) {
+	t.Helper()
+	seedExec(t, database, "the close of "+issue+" recorded "+disposition, `
+		update events set payload = jsonb_set(payload, '{close}', jsonb_build_object('disposition', $2::text))
+		where issue_key = $1 and type = 'issue.closed'
+		  and seq = (select max(e.seq) from events e where e.issue_key = $1 and e.type = 'issue.closed')`,
+		issue, disposition)
+}
+
+// closeTestIssue closes the issue through the status write every caller uses, and answers nothing
+// but the failure of a close that Dispatch refused.
+func closeTestIssue(t *testing.T, handler http.Handler, issue string) {
+	t.Helper()
+	closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, "alice")
+	if closed.Code != http.StatusOK {
+		t.Fatalf("close %s: status=%d body=%s", issue, closed.Code, closed.Body.String())
+	}
+}
+
 // protectedDeliveryCounts answers the three delivery members of the fact issue_unmet_blockers
 // judges the issue by, read through the join the product writes (store.IssueBlockerDeliveryJoin).
 func protectedDeliveryCounts(t *testing.T, database *store.Store, issue string) (integrations, qualified, owed int64) {
@@ -245,14 +269,42 @@ func TestABlockerDoneWithNoMergeAndNoVerifiedCloseStillBlocks(t *testing.T) {
 	writeMergeWindowRepository(t, database, "main")
 	requireListedEligibility(t, handler, "with "+blocker+" open and merging nothing", dependent, false, []string{blocker})
 
-	closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+blocker, map[string]any{"status": "done"}, "alice")
-	if closed.Code != http.StatusOK {
-		t.Fatalf("close %s, which has no pull request: status=%d body=%s", blocker, closed.Code, closed.Body.String())
-	}
+	closeTestIssue(t, handler, blocker)
+	recordCloseDisposition(t, database, blocker, "ordinary")
 	integrations, qualified, owed := protectedDeliveryCounts(t, database, blocker)
 	t.Logf("with no pull request and a close that checked nothing: %s reads integrations=%d qualified=%d owed=%d",
 		blocker, integrations, qualified, owed)
 	requireListedEligibility(t, handler, "with "+blocker+" done by a close that verified nothing", dependent, false, []string{blocker})
+
+	recordCloseDisposition(t, database, blocker, "cancelled")
+	requireListedEligibility(t, handler, "with the close of "+blocker+" recorded cancelled", dependent, false, []string{blocker})
+}
+
+// R40 ends a wait on an issue that merges nothing at its verified close, and the close that
+// counts is the one at the issue's current close sequence: a reopen leaves the verified close
+// behind it, and the close that ends the next wait is the next one Dispatch records.
+func TestAVerifiedCloseMeetsAWaiterUntilTheIssueReopens(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	keys := createListedIssues(t, handler, "CORE", 2)
+	blocker, dependent := keys[0], keys[1]
+	setBlockerLinks(t, handler, dependent, blocker)
+	writeMergeWindowRepository(t, database, "main")
+
+	closeTestIssue(t, handler, blocker)
+	recordCloseDisposition(t, database, blocker, "verified")
+	requireListedEligibility(t, handler, "with the close of "+blocker+" recorded verified", dependent, true, []string{})
+
+	reopened := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+blocker,
+		map[string]any{"status": "in_progress"}, "alice")
+	if reopened.Code != http.StatusOK {
+		t.Fatalf("reopen %s after its verified close: status=%d body=%s", blocker, reopened.Code, reopened.Body.String())
+	}
+	requireListedEligibility(t, handler, "with "+blocker+" reopened after its verified close", dependent, false, []string{blocker})
+
+	closeTestIssue(t, handler, blocker)
+	recordCloseDisposition(t, database, blocker, "ordinary")
+	requireListedEligibility(t, handler, "with the second close of "+blocker+" recorded ordinary", dependent, false, []string{blocker})
 }
 
 // R40 ends a whole-issue wait only after **all** planned merges reach their protected bases. A
