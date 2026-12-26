@@ -118,7 +118,9 @@ type Decision struct {
 // about one writer may move its answer for another, and the decision takes each writer's answer
 // as it stood when that writer was asked, in record order. It does not copy the answers: it asks
 // each question when it first needs the answer, not before, and remembers that answer for the
-// rest of the decision. The unit a decision reports is the unit of the record it reused.
+// rest of the decision. The unit a decision reports is the unit of the record it reused. A Trust
+// or an Answers that is a non-nil interface holding a nil pointer is the caller's error: Decide
+// calls its methods as they are, and one that cannot take a nil receiver panics.
 func Decide(req Request) Decision {
 	snap := snapshotOf(req)
 	decision := Decision{Unit: snap.unit}

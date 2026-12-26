@@ -41,6 +41,9 @@ func partNamed(name string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("the test %s is named for the part %q, which is no index", name, index)
 	}
+	if strconv.Itoa(at) != index {
+		return 0, fmt.Errorf("the test %s is named for the part %q, which is not how part %d prints", name, index, at)
+	}
 	return at, nil
 }
 
@@ -132,8 +135,9 @@ func TestThePartsHoldTheWholeBound(t *testing.T) {
 // TestEveryPartOfTheBoundHasATest reads this file for the test of each partition, so a part that
 // is deleted or never written fails here instead of leaving its requests undecided by every test
 // that runs. A test runs the part its name gives, so this check over the names is a check over
-// the parts that run: each test of a part holds one statement, the call exhaustivePart with its
-// own testing.T, and no other function of the file calls exhaustivePart at all.
+// the parts that run: each test of a part is a plain function, since go test runs no method, named
+// for its part exactly as the part's number prints, holding one statement, the call exhaustivePart
+// with its own testing.T; no two tests run one part, and no other function calls exhaustivePart.
 func TestEveryPartOfTheBoundHasATest(t *testing.T) {
 	t.Parallel()
 	const name = "exhaustive_test.go"
@@ -147,6 +151,12 @@ func TestEveryPartOfTheBoundHasATest(t *testing.T) {
 		if !isFunction {
 			continue
 		}
+		if function.Recv != nil {
+			if strings.HasPrefix(function.Name.Name, partPrefix) || callsThePart(function) {
+				t.Errorf("%s is a method, which go test never runs, so the part it is named for runs in no test", function.Name.Name)
+			}
+			continue
+		}
 		at, err := partNamed(function.Name.Name)
 		if err != nil {
 			if callsThePart(function) {
@@ -157,6 +167,9 @@ func TestEveryPartOfTheBoundHasATest(t *testing.T) {
 		if !bodyIsThePartCall(function) {
 			t.Errorf("the body of %s is not the one call exhaustivePart(t), so the part it runs is not the part it is named for", function.Name.Name)
 			continue
+		}
+		if tested[at] {
+			t.Errorf("%s runs part %d, which another test of %s runs already", function.Name.Name, at, name)
 		}
 		tested[at] = true
 	}

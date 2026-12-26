@@ -94,8 +94,8 @@ func loses(t *testing.T) {
 // TestEveryWalkThatLosesAPartHasATest reads this file for the test of each degraded walk, so a
 // control that is deleted or never written fails here instead of running in no shard. A test
 // runs the walk held under its own name, so this check over the names is a check over the walks
-// that run: each control has a test of its name whose body is the one call loses with its own
-// testing.T, and no other function of the file calls loses at all.
+// that run: each control has a plain function of its name, since go test runs no method, whose
+// body is the one call loses with its own testing.T, and no other function calls loses at all.
 func TestEveryWalkThatLosesAPartHasATest(t *testing.T) {
 	t.Parallel()
 	file, err := parser.ParseFile(token.NewFileSet(), "counts_test.go", nil, parser.SkipObjectResolution)
@@ -110,6 +110,9 @@ func TestEveryWalkThatLosesAPartHasATest(t *testing.T) {
 		}
 		_, control := walksThatLoseAPart[function.Name.Name]
 		switch {
+		case function.Recv != nil && (control || callsTheWalk(function)):
+			t.Errorf("%s is a method, which go test never runs, so the walk held under its name runs in no test", function.Name.Name)
+		case function.Recv != nil:
 		case control && !bodyIsTheWalkCall(function):
 			t.Errorf("the body of %s is not the one call loses(t), so the walk it runs is not the walk held under its name", function.Name.Name)
 		case !control && callsTheWalk(function):
