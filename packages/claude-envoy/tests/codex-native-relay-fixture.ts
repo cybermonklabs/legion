@@ -1348,6 +1348,7 @@ globalThis.fetch = (url, options) => {
     const gate = join(root, "queue-stage")
     const adds = join(root, "private-queue-adds")
     const capacityGate = join(root, "before-capacity-add")
+    const competing = join(root, "competing-retry")
     const queueProbe = async (fault?: "before" | "reply" | "refusal" | "capacity") => {
       const path = join(root, `queue-probe-${fault ?? "observe"}.ts`)
       await writeFile(path, `
@@ -1358,7 +1359,10 @@ let refusedAdd = false
 Ws.prototype.send = function (data, ...args) {
   if (this.url === "ws://localhost/" && typeof data === "string") {
     const packet = JSON.parse(data)
-    if (refusedAdd && packet.method === "initialized") process.kill(process.pid, "SIGSTOP")
+    if (refusedAdd && packet.method === "initialized") {
+      writeFileSync(${JSON.stringify(competing)}, "stopped before recording second attempt")
+      process.kill(process.pid, "SIGSTOP")
+    }
     if (${JSON.stringify(fault)} === "before" && packet.method === "initialized") {
       writeFileSync(${JSON.stringify(gate)}, "before")
       process.kill(process.pid, "SIGSTOP")
@@ -1714,6 +1718,10 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
       await until("Envoy to observe the failed queue attempt", () =>
         envoy.stderr().includes(unsent ? "EISDIR" : "Codex refused the relay delivery"),
       )
+      if (refused) {
+        await until("the competing Envoy sweep to reach the refusal fence", () => Bun.file(competing).exists())
+        expect((await readManagedCodexHandoff(source(), inbox, entry))?.admission).toBe("prepared")
+      }
       await envoy.stop()
       if (unsent) {
         expect(await Bun.file(adds).exists()).toBe(false)
