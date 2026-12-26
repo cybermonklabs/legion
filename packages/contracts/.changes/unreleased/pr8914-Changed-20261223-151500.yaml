@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Daemon API entry pod-update-busy-past-bound: `issues/pod-update` answers 503
+  Daemon API entry 20261223151242, pod-update-busy-past-bound: `issues/pod-update` answers 503
   `POD_UPDATE_BUSY` once one 30 s bound passes, which its wait for a sweep's walk, its wait for an
   operation of the issue in flight and its reads under that walk's turn share, and no round has
   opened then; a release of the project begun during its wait answers 409 `PROJECT_RELEASED`, and

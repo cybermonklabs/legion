@@ -3,7 +3,7 @@ body: |-
   The `legion` tool's `replace_pod` text says when the daemon answers `POD_UPDATE_BUSY`: once the
   request's wait for a sweep of the update rounds, for an operation on the issue's pod, or for a
   read it makes under the sweep's turn passes 30 seconds in all (daemon API entry
-  pod-update-busy-past-bound).
+  20261223151242, pod-update-busy-past-bound).
 time: 2026-12-23T15:15:00Z
 custom:
     Issue: pr8914
