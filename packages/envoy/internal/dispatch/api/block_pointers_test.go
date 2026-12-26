@@ -547,7 +547,6 @@ func insertLiveBlocks(database *store.Store, documentService docs.API, artifactI
 	return ledger.Commit(ctx)
 }
 
-// not allow, refused against the block index (refuseBlockPointers), and one naming a part of an
 func testALiveRoomWriteRefusesABlockPointerItMayNotHold(t *testing.T) {
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue, paragraph := pointerSpec(t, handler)

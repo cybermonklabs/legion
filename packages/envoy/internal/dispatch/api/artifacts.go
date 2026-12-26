@@ -201,8 +201,6 @@ func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 // issueUploadRoute is the upload to an issue, which refuseUploadToAClosedIssue guards.
 const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 
-// refuseUploadToAClosedIssue answers an upload to an issue that is closed, or missing, with the
-// answers. A request whose run withinGoingRun refused and left to its key (goingRunRefused) goes on
 func (s *server) refuseUploadToAClosedIssue(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, refused := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); refused {
@@ -591,8 +589,6 @@ func fileUploadPreconditionBody(r *http.Request, kind, name, named string, stand
 	return body, status
 }
 
-// refuseFileBase answers an upload of a file or an image of the given kind that names base, the
-// by storeArtifact and, before its object, by refuseUploadBeforeItsObject, so a first upload
 func (s *server) refuseFileBase(w http.ResponseWriter, r *http.Request, kind, name string, base *model.EditPrecondition, standing model.Version) bool {
 	if base == nil {
 		return false
@@ -863,7 +859,6 @@ func (s *server) storeArtifact(
 	var documentChanges model.ReferenceChanges
 	var indexedBlocks graphstore.Uncaused
 	var repaired bool
-	// held to it before its object is written too (refuseUploadBeforeItsObject).
 	if (created || converted) && input.precondition != nil {
 		s.writeUploadNoTokenError(w, r, input.name)
 		return
@@ -877,7 +872,6 @@ func (s *server) storeArtifact(
 		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
 		repaired = written.Repaired
 	} else {
-		// since one naming a token was refused above, so refuseFileBase passes it.
 		var standing model.Version
 		if count := len(artifact.Versions); count > 0 {
 			standing = artifact.Versions[count-1]
@@ -2242,7 +2236,6 @@ func parseArtifactID(id string) (string, error) {
 	return parsed.String(), nil
 }
 
-// of a document hidden from its request's caller (withinSeenDocument).
 func artifactNotFound() error {
 	return errorf(apicode.ArtifactNotFound, "artifact not found")
 }
@@ -2571,7 +2564,6 @@ func scanArtifactOrNotFound(row pgx.Row, extra ...any) (model.Artifact, error) {
 	return artifact, nil
 }
 
-// answers (withinSeenDocument).
 func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
 	return loadArtifactRowByIDWith(ctx, q, id, "")
 }
@@ -2815,7 +2807,6 @@ func readRetiredDocumentRefusal(ctx context.Context, q queryer, artifact model.A
 	})
 }
 
-// refuseRetiredUnderOwnerLock is retiredDocumentRefusal's answer for artifact, named name by a
 func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.Artifact, name string) error {
 	var retired bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from artifact_retirements r where r.artifact_id = $1)`, artifact.ID).Scan(&retired); err != nil {
@@ -2827,7 +2818,6 @@ func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.
 	return readRetiredDocumentRefusal(ctx, tx, artifact, name)
 }
 
-// refuseDeletedUnderOwnerLock is the refusal of a write of new text to the document artifactID
 func refuseDeletedUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	_, err := liveArtifact(loadArtifactRowByID(ctx, tx, artifactID))
 	return err
@@ -2857,7 +2847,6 @@ func createRoleNameRefusal(name, slug, role string) error {
 		name, slug, role)
 }
 
-// The places that refuse an upload ask it before they compare kinds (refuseUploadBeforeItsObject,
 func fileUnderRoleNameRefusal(target artifactTarget, kind, name string, found *model.Artifact, minted string) error {
 	if target.IssueKey == nil || kind == "doc" {
 		return nil

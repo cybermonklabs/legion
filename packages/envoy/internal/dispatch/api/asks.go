@@ -581,7 +581,6 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	return ask, true
 }
 
-// session's, as refusePersonPodDecision refuses it the person's own decisions. A reword of another
 func actsAsPerson(r *http.Request, holdsPerson bool) bool {
 	return holdsPerson && !personPodRequest(r)
 }
@@ -678,7 +677,6 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 	if err != nil {
 		return model.Ask{}, previous, nil, err
 	}
-	// An edit of an ask's words made for a run (store.WithRun, which withinGoingRun puts on a
 	var askNode graphstore.Uncaused
 	if askWordsChanged(previous, ask) {
 		askNode, err = graphstore.PlanChangedForRun(ctx, editedAt, actor, func() (graphstore.Node, error) {
@@ -939,7 +937,6 @@ type issueAskRow struct {
 	Thread    *askThread          `json:"thread,omitempty"`
 }
 
-// no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
 		return

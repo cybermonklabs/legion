@@ -34,31 +34,29 @@ const IssuePatchApplicationName = "dispatch-issue-patch"
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
 type updateIssueInput struct {
-	Title         *string               `json:"title"`
-	Status        *string               `json:"status"`
-	Rank          *rankInput            `json:"rank"`
-	Labels        *[]string             `json:"labels"`
-	LabelsAdd     *[]string             `json:"labels_add"`
-	ExpectedSeq   *int64                `json:"expected_sequence"`
-	Priority      json.RawMessage       `json:"priority"`
-	Route         *string               `json:"route"`
-	ExternalLinks *[]model.ExternalLink `json:"external_links"`
-	Assignee      json.RawMessage       `json:"assignee"`
-	Parent        json.RawMessage       `json:"parent"`
-	Needs         json.RawMessage       `json:"needs"`
-	BlockedBy     json.RawMessage       `json:"blocked_by"`
-	waits         issueWaitsInput
-	NeedsAdd      *[]string `json:"needs_add"`
-	NeedsRemove   *[]string `json:"needs_remove"`
-	// may change at most one relation (refuseAdvancesRevision).
-	Advances         *[]string       `json:"advances"`
-	AdvancesRevision *int64          `json:"advances_revision"`
-	Components       json.RawMessage `json:"components"`
-	Repo             json.RawMessage `json:"repo"`
-	DueDate          json.RawMessage `json:"due_date"`
-	Actor            *model.Actor    `json:"actor"`
-	// while a child of another project is open (refuseOpenForeignChildren). The Legion daemon's
-	RefuseOpenForeignChildren bool `json:"refuse_open_foreign_children"`
+	Title                     *string               `json:"title"`
+	Status                    *string               `json:"status"`
+	Rank                      *rankInput            `json:"rank"`
+	Labels                    *[]string             `json:"labels"`
+	LabelsAdd                 *[]string             `json:"labels_add"`
+	ExpectedSeq               *int64                `json:"expected_sequence"`
+	Priority                  json.RawMessage       `json:"priority"`
+	Route                     *string               `json:"route"`
+	ExternalLinks             *[]model.ExternalLink `json:"external_links"`
+	Assignee                  json.RawMessage       `json:"assignee"`
+	Parent                    json.RawMessage       `json:"parent"`
+	Needs                     json.RawMessage       `json:"needs"`
+	BlockedBy                 json.RawMessage       `json:"blocked_by"`
+	waits                     issueWaitsInput
+	NeedsAdd                  *[]string       `json:"needs_add"`
+	NeedsRemove               *[]string       `json:"needs_remove"`
+	Advances                  *[]string       `json:"advances"`
+	AdvancesRevision          *int64          `json:"advances_revision"`
+	Components                json.RawMessage `json:"components"`
+	Repo                      json.RawMessage `json:"repo"`
+	DueDate                   json.RawMessage `json:"due_date"`
+	Actor                     *model.Actor    `json:"actor"`
+	RefuseOpenForeignChildren bool            `json:"refuse_open_foreign_children"`
 }
 
 func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +130,6 @@ type issueWriteFence struct {
 	own      map[int64]bool
 }
 
-// refuseForeignEvents is the fence of one step, which holds the named issue's owner lock: 409
 func (fence *issueWriteFence) refuseForeignEvents(ctx context.Context, tx pgx.Tx, named string) error {
 	rows, err := tx.Query(ctx, `select id from events where issue_key = $1 and seq > $2 order by id`, named, fence.sequence)
 	if err != nil {
@@ -293,7 +290,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	closes := input.Status != nil && status == "done"
 	p0 := p0Write{priority: priority, namesPriority: priorityProvided, parent: parent, namesParent: parentProvided}
-	// through (refuseP0BeforeSettlement). A close that moves the issue between equal neighbours while
 	if closes {
 		if err := s.probeEqualMove(ctx, call); err != nil {
 			return issueWriteResult{}, err
@@ -881,7 +877,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			payload.ThreadLogins = movedLogins(nil, movedAssignees...)
 		}
 	}
-	// An issue's own field write made for a run (store.WithRun, which withinGoingRun puts on a
 	var issueNode graphstore.Uncaused
 	if len(changedFields) > 0 {
 		issueNode, err = graphstore.PlanChangedForRun(ctx, time.Now().UTC(), actor, func() (graphstore.Node, error) {
@@ -1220,7 +1215,6 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 	return true
 }
 
-// refuseTakenExternalLinks refuses links at the first of them, in the request's order, that the
 func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
 	if len(links) == 0 {
 		return nil
@@ -1259,7 +1253,6 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, links 
 	return nil
 }
 
-// transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
 func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
 	urls := make([]string, len(links))
 	kinds := make([]string, len(links))

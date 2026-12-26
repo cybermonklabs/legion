@@ -32,7 +32,6 @@ func ownAdvances(entries []model.IssueAdvance) []string {
 	return ids
 }
 
-// refuseAdvancesRevision is the revision rule of a PATCH carrying `advances`, decided against
 func refuseAdvancesRevision(held []string, revision int64, carried *int64, ids []string) error {
 	if carried != nil {
 		if *carried != revision {

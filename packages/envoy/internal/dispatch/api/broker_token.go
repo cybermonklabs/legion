@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// limited-token gate inside it (refuseLimitedToken), which verifies no broker-issued token
 func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); !presented {
@@ -161,8 +160,6 @@ var daemonTokenScopes = []string{model.ScopeLegionStatus}
 
 var issueCreateScopes = []string{model.ScopeIssueCreate}
 
-// (model.Credential.Cut), and refuseLimitedToken answers it 403 READ_ONLY_TOKEN on every route
-// refuseLimitedToken answers it 403 RESULTS_ONLY_TOKEN on every route that states neither
 func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
@@ -194,7 +191,6 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		kept.set(keptUntil)
 	}
 
-	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
 	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
 	var scopes []string
 	switch {
@@ -214,7 +210,6 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	actor := model.Actor{
 		Kind: "session",
 		ID:   caller.Session,
-		// its run, and an approve-only token as one, which are what refuseLimitedToken reads and
 		Credential: &model.Credential{
 			Scopes:        scopes,
 			Session:       caller.Session,
@@ -245,7 +240,6 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if caller.Service != "" {
 		actor.Service = &caller.Service
 	}
-	// refused it (withinProjectScope). A named token naming none (the shared public-session
 	if oneProject {
 		project := caller.Projects[0]
 		actor.Project = &project

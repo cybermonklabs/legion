@@ -20,9 +20,7 @@ type asOfKind int
 const (
 	asOfUnset asOfKind = iota
 	asOfAnswers
-	// kind, refuseLimitedToken refuses a read-only token that carries a cut with 403
 	asOfNoHistory
-	// (refuseLimitedToken), and the as_of gate runs the row with no cut on its reads (asOfGate),
 	asOfCaller
 	asOfMemberReads
 )
@@ -99,7 +97,6 @@ func asOfAbsentDescription(name string) string {
 		" header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null."
 }
 
-// read-only token that carries a cut (asOfGate, refuseLimitedToken).
 const asOfCallerDescription = "This route describes the caller now and keeps no history. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", except from a read-only token that carries a cut, whose as_of Dispatch does not read. " +
 	"It answers a read-only token that carries a cut, and its cut member names that cut. " +
@@ -113,12 +110,10 @@ const asOfMemberReadsDescription = "This route keeps no history of its own and a
 	"A read-only token that carries a cut reaches each single read named, which answers it as its own route answers that token: " +
 	"at the cut where that route answers as_of, otherwise 403 " + contracts.DispatchAsOfTokenNotServed + " in that member's body."
 
-// refuseLimitedToken).
 const asOfNoHistoryDescription = "This route keeps no history and answers the present only. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ", and a read-only token that carries a cut with 403 " +
 	contracts.DispatchAsOfTokenNotServed + "."
 
-// history (asOfNoHistory), says of as_of and of a read-only token (asOfGate, refuseLimitedToken).
 const asOfNoHistoryWriteDescription = "This route keeps no history and answers the present only. " +
 	"It refuses as_of with 400 " + contracts.DispatchAsOfNotServed + ". " +
 	"As a GET that writes, it refuses every read-only token with 403 " + contracts.DispatchReadOnlyToken + ", a token that carries a cut too."
@@ -173,10 +168,7 @@ func asOfPostHistoryAtACut(post string) string {
 const asOfCommentListAtACut = "At a cut the route lists the comments that existed then, each with its body, its edited_at and its resolution at the cut. " +
 	"The answer goes out under an ETag over the cut and its own bytes. " + asOfDeletedCommentAtACut
 
-// present only, and refuseThreadPageAtCut refuses it at a cut before the list reads anything.
 const asOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400 " + contracts.DispatchAsOfNotServed + " whatever its value, because a page of threads is answered at the present only."
-
-// Read, in its own row file: the one field the read-only gate and the as_of gate read (refuseLimitedToken,
 
 var readNoHistory = readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory}
 
@@ -192,7 +184,6 @@ func declaredRead(name string) readEntry {
 	return v2AsOf(route.Read)
 }
 
-// (refuseLimitedToken). The decoder still refuses as_of with 400 QUERY_KEY_UNKNOWN on a route
 func v2AsOf(entry readEntry) readEntry {
 	if entry.AsOf != asOfCaller && entry.AsOf != asOfMemberReads {
 		entry.AsOf, entry.AtACut = asOfNoHistory, ""

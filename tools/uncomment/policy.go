@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path"
 	"path/filepath"
@@ -59,6 +61,96 @@ func goFixture(path string) bool {
 	const api = "packages/daemon/internal/api/"
 	name, ok := strings.CutPrefix(path, api)
 	return ok && (name == "version.go" || strings.HasPrefix(name, "contract_") && !strings.HasSuffix(name, "_test.go"))
+}
+
+func packageDocPriority(name string, f *ast.File, comment string) int {
+	if comment == "" {
+		return 0
+	}
+	isTest := strings.HasSuffix(name, "_test.go")
+	file := filepath.Base(name)
+	if file == "doc.go" {
+		return 4
+	}
+	if !isTest && f.Name.Name == "main" {
+		for _, decl := range f.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "main" {
+				return 3
+			}
+		}
+		if strings.HasPrefix(comment, "Command ") {
+			return 2
+		}
+	}
+	if rest, ok := strings.CutPrefix(comment, "Package "); ok {
+		for word := range strings.FieldsSeq(rest) {
+			if strings.TrimSuffix(word, ".") == f.Name.Name {
+				return 2
+			}
+			break
+		}
+	}
+	if stem, _ := strings.CutSuffix(file, ".go"); !isTest && f.Name.Name != "main" && stem == f.Name.Name {
+		return 1
+	}
+	return 0
+}
+
+func packageDocSelector(cwd string, root *os.Root) func(name, pkg string) (bool, error) {
+	type packageDoc struct {
+		path     string
+		priority int
+	}
+	directories := make(map[string]map[string]packageDoc)
+	return func(name, pkg string) (bool, error) {
+		dir := filepath.Dir(name)
+		docs, ok := directories[dir]
+		if !ok {
+			list, err := command(cwd, nil, "git", "--literal-pathspecs", "ls-files", "-z", "--deduplicate", "--", dir)
+			if err != nil {
+				return false, err
+			}
+			testOnly := true
+			for file := range bytes.SplitSeq(list, []byte{0}) {
+				sibling := string(file)
+				if filepath.Dir(sibling) == dir && strings.HasSuffix(sibling, ".go") && !strings.HasSuffix(sibling, "_test.go") {
+					testOnly = false
+					break
+				}
+			}
+			docs = make(map[string]packageDoc)
+			fset := token.NewFileSet()
+			for file := range bytes.SplitSeq(list, []byte{0}) {
+				sibling := string(file)
+				if filepath.Dir(sibling) != dir || !strings.HasSuffix(sibling, ".go") || (!testOnly && strings.HasSuffix(sibling, "_test.go")) {
+					continue
+				}
+				src, err := root.ReadFile(sibling)
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return false, err
+				}
+				f, err := parser.ParseFile(fset, sibling, src, parser.PackageClauseOnly|parser.ParseComments)
+				if err != nil {
+					return false, err
+				}
+				comment := f.Doc.Text()
+				if f.Name.Name == "main" && comment != "" && !strings.HasSuffix(sibling, "_test.go") && filepath.Base(sibling) != "doc.go" {
+					f, err = parser.ParseFile(fset, sibling, src, parser.SkipObjectResolution|parser.ParseComments)
+					if err != nil {
+						return false, err
+					}
+				}
+				if priority := packageDocPriority(sibling, f, comment); priority > docs[f.Name.Name].priority {
+					docs[f.Name.Name] = packageDoc{path: sibling, priority: priority}
+				}
+			}
+			directories[dir] = docs
+		}
+		return docs[pkg].path == name, nil
+	}
 }
 
 func generatedBrokerDocs(path string) bool {

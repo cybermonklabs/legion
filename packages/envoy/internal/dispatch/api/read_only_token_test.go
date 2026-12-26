@@ -1,4 +1,3 @@
-// 403 AS_OF_TOKEN_NOT_SERVED (refuseLimitedToken, as_of_token_test.go). GET /ws/doc/{room}
 package api
 
 import (

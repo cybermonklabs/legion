@@ -128,7 +128,6 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 			settled = &written
 		}
 	}
-	// A delete made for a run (store.WithRun, which withinGoingRun puts on a request naming its
 	commentNode, err := planCommentChangedForRun(r.Context(), tx, comment, deletedAt, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

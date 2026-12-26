@@ -732,7 +732,6 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 		if ask.State == "answered" && ask.Answer != nil {
 			warnLoneCRActSession(r, actor, body.Actor)
-			// person's own answer is no 200 (refusePersonPodDecision).
 			if refusePersonPodDecision(w, r, "an answer") {
 				return
 			}
@@ -784,7 +783,6 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
 			warnLoneCRActSession(r, actor, body.Actor)
-			// repeat of the person's own decline is no 200 (refusePersonPodDecision).
 			if refusePersonPodDecision(w, r, "a decline") {
 				return
 			}

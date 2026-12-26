@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// refuseParameterAtCut answers 400 AS_OF_NOT_SERVED, naming parameter, for a request at a cut
 func refuseParameterAtCut(w http.ResponseWriter, r *http.Request, parameter, reason string) bool {
 	if _, atCut := asof.CutFrom(r.Context()); !atCut || !r.URL.Query().Has(parameter) {
 		return false
@@ -24,8 +23,6 @@ func refuseParameterAtCut(w http.ResponseWriter, r *http.Request, parameter, rea
 	return true
 }
 
-// refuseListingFilterAtCut refuses a listing at a cut that sends a filter the records at the cut
-// cannot evaluate (refuseParameterAtCut): route_status reads the route roster now, and pinned
 func refuseListingFilterAtCut(w http.ResponseWriter, r *http.Request) bool {
 	return refuseParameterAtCut(w, r, "route_status",
 		"the route roster keeps no history, so a listing at a past time cannot filter by route_status") ||
@@ -33,7 +30,6 @@ func refuseListingFilterAtCut(w http.ResponseWriter, r *http.Request) bool {
 			"the pins of a person keeps no history, so a listing at a past time cannot filter by pinned")
 }
 
-// refuseThreadPageAtCut refuses a page of threads at a cut (refuseParameterAtCut): order names
 func refuseThreadPageAtCut(w http.ResponseWriter, r *http.Request) bool {
 	return refuseParameterAtCut(w, r, "order",
 		"a page of threads is answered at the present only, so a list at a past time answers no page")

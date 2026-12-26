@@ -110,7 +110,6 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 		return
 	}
-	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
 	if covers, scoped := s.callerProject(r); scoped && project != "" {
 		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, project)
 		if err != nil {
@@ -440,7 +439,6 @@ func writeGoingRequestNotFound(w http.ResponseWriter, r *http.Request) {
 	writeError(w, r, apicode.GoingRequestNotFound, "no answer run of that id is yours to read")
 }
 
-// test of a run's owner the stream and a write made for a run (withinGoingRun) both apply. It is
 func goingRunIsTheCallers(author, caller model.Actor) bool {
 	return graphstore.NamesCredential(author) && author.SameCredential(caller)
 }

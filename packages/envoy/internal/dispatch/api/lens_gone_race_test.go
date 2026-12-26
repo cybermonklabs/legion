@@ -77,7 +77,6 @@ func lensTarget(lens lensInvoked) stateTarget {
 	return stateTarget{kind: graphstore.KindLens, address: lens.Address, end: storedEnd{kind: graphstore.KindLens, id: lens.ID}}
 }
 
-// issue's owner lock, so it reads the lens again once the gone has committed (refuseGoneParents)
 func TestAFindingOrARiskWrittenWhileItsLensIsTakenGoneIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

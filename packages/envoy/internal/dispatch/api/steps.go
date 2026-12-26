@@ -347,7 +347,6 @@ func (s *server) requireStepWriter(w http.ResponseWriter, r *http.Request, suppl
 	return actor, key, false, true
 }
 
-// refuseAllButTheAssignee refuses a person's acceptance (requireStepWriter) of the issue key unless
 func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
 	var assignee *string
 	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
