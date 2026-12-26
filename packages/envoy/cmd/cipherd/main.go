@@ -1789,7 +1789,7 @@ func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 // all mints no secret of that type. The google-service-account, anthropic-federation and userdata
 // minters are pointers: a method value would otherwise copy the credentials each caches away from
 // the minter every later mint reads. The Slack login minter is a pointer too: it tracks background
-// stores on its instance. The other three are copied, and each Retry and the GitHub App listing
+// stores on its instance. The other four are copied, and each Retry and the GitHub App listing
 // cache they hold are pointers, so minters given one Retry still draw from its one budget and
 // read one cache. The GitHub App minter's KMS is a pointer too, so every copy reuses the one token
 // KMS keeps for each App. The github-installations minter takes no setting and calls no endpoint:

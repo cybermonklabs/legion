@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
@@ -135,6 +137,69 @@ func TestGoogleSessionExpiresAtEarlierBound(t *testing.T) {
 				t.Fatalf("exp = %v, release expiry = %d, want both %d", exp, got.Expires.Unix(), row.want)
 			}
 		})
+	}
+}
+
+// Control: accept a person of any domain, or drop the domain comparison. The owner is the local
+// part alone, so a person outside the broker's sign-in domain would otherwise assert the subject
+// of the person of that local part inside it.
+func TestGoogleSessionRefusesAPersonOutsideTheSignInDomain(t *testing.T) {
+	minter, request, kms, _ := googleSessionFixture(t)
+	for _, person := range []string{"ada@other.example", "ada@EXAMPLE.COM", "ada@sub.example.com", "ada"} {
+		t.Run(person, func(t *testing.T) {
+			request.Person = person
+			assertGoogleSessionRefusal(t, minter, request, kms, "refused")
+		})
+	}
+	request.Person = "ada@example.com"
+	if _, err := minter.Mint(t.Context(), request); err != nil {
+		t.Fatalf("a person inside the sign-in domain: %v", err)
+	}
+}
+
+// Controls: drop the expiry bound, and a grant that has ended signs. Drop the check for a grant
+// with no end, and that grant is still refused, but as one with no time left.
+func TestGoogleSessionRefusesAGrantWithNoTimeLeft(t *testing.T) {
+	minter, request, kms, _ := googleSessionFixture(t)
+	now := time.Unix(1_800_000_000, 500_000_000)
+	for _, row := range []struct {
+		name, want string
+		grantEnd   time.Time
+	}{
+		{"no end", "names no end", time.Time{}},
+		{"ended", "no time left", now.Add(-time.Minute)},
+		{"ends this second", "no time left", time.Unix(now.Unix(), 0)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			request.GrantEnd = row.grantEnd
+			before := len(kms.Asked())
+			result, err := minter.Mint(t.Context(), request)
+			if result.Value != "" || secrets.MintErrorClass(err) != "refused" || len(kms.Asked()) != before {
+				t.Fatalf("mint returned token %t, class %s (%v) and %d signatures; want no token, class refused and none", result.Value != "", secrets.MintErrorClass(err), err, len(kms.Asked())-before)
+			}
+			if !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("refusal %q does not say %q, so it misstates why the grant cannot sign", err, row.want)
+			}
+		})
+	}
+	request.GrantEnd = now.Add(time.Second)
+	if _, err := minter.Mint(t.Context(), request); err != nil {
+		t.Fatalf("a grant with a second left: %v", err)
+	}
+}
+
+// Control: wrap the signer's failure as an App's JSON Web Token again. The encoder is shared with
+// the GitHub App minters, and no App signs a Google session assertion, so this refusal must say
+// which credential failed to sign.
+func TestGoogleSessionNamesItsOwnCredentialWhenCloudKMSRefuses(t *testing.T) {
+	minter, request, kms, _ := googleSessionFixture(t)
+	kms.Refuse(codes.PermissionDenied)
+	result, err := minter.Mint(t.Context(), request)
+	if result.Value != "" || err == nil {
+		t.Fatalf("mint returned token %t and error %v; want no token and the refusal", result.Value != "", err)
+	}
+	if strings.Contains(err.Error(), "app JWT") || !strings.Contains(err.Error(), "Google session JWT with Cloud KMS") {
+		t.Fatalf("refusal %q; want it to name the Google session assertion and no App's token", err)
 	}
 }
 

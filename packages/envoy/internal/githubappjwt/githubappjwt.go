@@ -81,7 +81,7 @@ func SignClaimsWith(ctx context.Context, header, claims any, s Signer) (string, 
 		"." + base64.RawURLEncoding.EncodeToString(claimsJSON)
 	signature, err := s.SignRS256(ctx, sha256.Sum256([]byte(signing)))
 	if err != nil {
-		return "", fmt.Errorf("sign app JWT: %w", err)
+		return "", fmt.Errorf("sign JWT: %w", err)
 	}
 	return signing + "." + base64.RawURLEncoding.EncodeToString(signature), nil
 }

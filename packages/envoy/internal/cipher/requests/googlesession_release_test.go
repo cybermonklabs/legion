@@ -89,6 +89,16 @@ func TestGoogleSessionCreateAndRelease(t *testing.T) {
 				if err != nil || unproved.State != "denied" || unproved.GrantID != nil || checks != 0 || len(kms.Asked()) != 0 {
 					t.Fatalf("Create without verified VM actor returned state %s and error %v, with %d checks and %d signatures", unproved.State, err, checks, len(kms.Asked()))
 				}
+				otherID, otherKey := insertEnrollment(t, m.Store, "session", "other-service-vm", new("ada@example.com"), new("other-service"), nil)
+				if _, err := m.Store.Pool.Exec(t.Context(), `update launcher_credentials set subject=$2, host=$3
+					where id = (select launcher_credential_id from enrollments where id=$1)`, otherID,
+					google.PersonSubject("ada@example.com", account, "other-key"), "acme-dev/us-central1-a/example-box"); err != nil {
+					t.Fatal(err)
+				}
+				other, err := m.Create(t.Context(), fixturePrincipal(t, m, otherID), signRequestFor(t, m, otherKey, 300, name), "Caller-Supplied")
+				if err != nil || other.State != "denied" || other.GrantID != nil || checks != 0 || len(kms.Asked()) != 0 {
+					t.Fatalf("Create under a service the VM's account is not listed for returned state %s and error %v, with %d checks and %d signatures", other.State, err, checks, len(kms.Asked()))
+				}
 			}
 			minter.KeyVersions[name] = strings.TrimSuffix(version, "1") + "2"
 			mismatched, err := m.Create(t.Context(), principal, signRequestFor(t, m, requester, 300, name), "Caller-Supplied")
@@ -143,6 +153,34 @@ func TestGoogleSessionCreateAndRelease(t *testing.T) {
 				if err != nil || approved.GrantID == "" {
 					t.Fatalf("the owner's approval returned grant %q with error %v, want the verified VM's grant", approved.GrantID, err)
 				}
+			}
+		})
+	}
+}
+
+// The session row above proves a grant is denied; this names what denied it, and the positive row
+// proves the same call answers the service and account of its own valid listing. Controls: drop
+// `listing.Service == *e.Service`, and the negative row answers the listing's service; drop it and
+// answer `*e.Service` instead, and the row answers the enrollment's. Either way it stops being the
+// empty pair that leaves the policy serving this session nothing.
+func TestGoogleSessionRuntimeAnswersOnlyForTheServiceItsPrincipalIsListedFor(t *testing.T) {
+	t.Parallel()
+	const account = "fleet@acme-dev.iam.gserviceaccount.com"
+	registry := registryOf(t, nil, []google.GoogleEntry{{Account: account, Service: fixtureService, CloudProject: "acme-dev", Instance: "example-box"}})
+	m := &Machine{Subjects: registry, Exchange: registry.Policy()}
+	subject := google.PersonSubject("ada@example.com", account, "key")
+	host := "acme-dev/us-central1-a/example-box"
+	for _, row := range []struct{ name, service, wantService, wantAccount string }{
+		{"the service its account is listed for", fixtureService, fixtureService, "dev-box-acme-dev"},
+		{"a service its account is not listed for", "other-service", "", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service := row.service
+			e := enrollmentRow{Kind: "session", Subject: &subject, Service: &service, Host: &host}
+			gotService, gotAccount := m.googleSessionRuntime(e)
+			if gotService != row.wantService || gotAccount != row.wantAccount {
+				t.Fatalf("googleSessionRuntime under %s = %q, %q; want %q, %q", row.service, gotService, gotAccount, row.wantService, row.wantAccount)
 			}
 		})
 	}
