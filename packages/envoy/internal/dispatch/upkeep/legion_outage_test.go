@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
@@ -30,7 +29,7 @@ import (
 func TestLegionOutageWritesAreUpkept(t *testing.T) {
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
-			f := openFixture(t, dropped)
+			f := openCoverageFixture(t, dropped)
 			f.api(t)
 			send := outageWriter(t, f)
 			w, _ := f.worker(t)
@@ -102,9 +101,7 @@ func TestLegionOutageWritesAreUpkept(t *testing.T) {
 				if mismatches := outageCountMismatches(t, f.Pool); len(mismatches) != 0 {
 					t.Fatalf("outage counts differ from their sources: %v", mismatches)
 				}
-				report, err := embedqueue.Coverage(t.Context(), f.Store, "")
-				must(t, err)
-				compareCoverage(t, fmt.Sprintf("after outage effect %d", join.effect), report, sourceCoverage(t, f, ""))
+				requireDirectCoverage(t, f, fmt.Sprintf("after outage effect %d", join.effect), "")
 			}
 
 			for _, item := range want {

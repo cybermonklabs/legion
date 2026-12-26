@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -15,10 +16,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 var coveragePaths = []string{"/api/v1/search/coverage", "/api/v2/search-coverage"}
+
+func openCoverageFixture(t *testing.T, dropped bool) *fixture {
+	t.Helper()
+	f := openFixture(t, dropped)
+	f.Store = storetest.WithCoverageClock(t, f.Store)
+	return f
+}
 
 func sourceCoverage(t *testing.T, f *fixture, id string) map[string]model.SearchCoverageCounts {
 	t.Helper()
@@ -60,12 +69,28 @@ func compareCoverage(t *testing.T, marker string, report model.SearchCoverage, s
 		}
 	}
 	for kind, actual := range got {
-		want := source[kind]
-		a, b := actual.OldestLackingSeconds, want.OldestLackingSeconds
-		actual.OldestLackingSeconds, want.OldestLackingSeconds = nil, nil
-		if actual != want || (a == nil) != (b == nil) || a != nil && b != nil && max(*a-*b, *b-*a) > 2 {
-			t.Errorf("%s %s: counts %+v age %v, source %+v age %v", marker, kind, actual, ageText(a), want, ageText(b))
+		compareCoverageCounts(t, marker+" "+kind, actual, source[kind])
+	}
+	var total model.SearchCoverageCounts
+	for _, kind := range []string{"issue", "document_block", "comment_block", "message_block", "ask_part"} {
+		n := source[kind]
+		total.Items += n.Items
+		total.Current += n.Current
+		total.Lacking += n.Lacking
+		total.Failed += n.Failed
+		if n.OldestLackingSeconds != nil && (total.OldestLackingSeconds == nil || *n.OldestLackingSeconds > *total.OldestLackingSeconds) {
+			total.OldestLackingSeconds = n.OldestLackingSeconds
 		}
+	}
+	compareCoverageCounts(t, marker+" total", report.Total, total)
+}
+
+func compareCoverageCounts(t *testing.T, marker string, actual, want model.SearchCoverageCounts) {
+	t.Helper()
+	a, b := actual.OldestLackingSeconds, want.OldestLackingSeconds
+	actual.OldestLackingSeconds, want.OldestLackingSeconds = nil, nil
+	if actual != want || (a == nil) != (b == nil) || a != nil && b != nil && *a != *b {
+		t.Errorf("%s: counts %+v age %v, source %+v age %v", marker, actual, ageText(a), want, ageText(b))
 	}
 }
 
@@ -78,18 +103,39 @@ func ageText(n *int64) string {
 
 func requireCoverageRoutes(t *testing.T, f *fixture, identity string) {
 	t.Helper()
-	for _, path := range coveragePaths {
-		var report model.SearchCoverage
-		must(t, json.Unmarshal(f.request(t, http.MethodGet, path, nil, http.StatusOK), &report))
-		if identity == "" && report.Identity != nil || identity != "" && (report.Identity == nil || *report.Identity != identity) {
-			t.Fatalf("%s named identity %v, want %q", path, report.Identity, identity)
+	storetest.WithCoverageComparison(t, f.Store, true, func(time.Time) {
+		gate, err := upkeep.ReadGate(t.Context(), f.Pool)
+		must(t, err)
+		if !gate.On {
+			t.Fatal("the source oracle requires the upkeep coverage path to remain active")
 		}
-		compareCoverage(t, path, report, sourceCoverage(t, f, identity))
-	}
+		for _, path := range coveragePaths {
+			var report model.SearchCoverage
+			must(t, json.Unmarshal(f.request(t, http.MethodGet, path, nil, http.StatusOK), &report))
+			if identity == "" && report.Identity != nil || identity != "" && (report.Identity == nil || *report.Identity != identity) {
+				t.Fatalf("%s named identity %v, want %q", path, report.Identity, identity)
+			}
+			compareCoverage(t, path, report, sourceCoverage(t, f, identity))
+		}
+	})
+}
+
+func requireDirectCoverage(t *testing.T, f *fixture, marker, identity string) {
+	t.Helper()
+	storetest.WithCoverageComparison(t, f.Store, true, func(time.Time) {
+		gate, err := upkeep.ReadGate(t.Context(), f.Pool)
+		must(t, err)
+		if !gate.On {
+			t.Fatal("the source oracle requires the upkeep coverage path to remain active")
+		}
+		report, err := embedqueue.Coverage(t.Context(), f.Store, identity)
+		must(t, err)
+		compareCoverage(t, marker, report, sourceCoverage(t, f, identity))
+	})
 }
 
 func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
-	f := openFixture(t, true)
+	f := openCoverageFixture(t, true)
 	dev := embed.NewDev()
 	f.api(t, func(input *api.DepsInput) { input.Embedder = dev })
 	w, _ := f.worker(t)
@@ -103,9 +149,7 @@ func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
 	const first, second = "plain#1", "plain#2"
 	assert := func(label string) {
 		t.Helper()
-		report, err := embedqueue.Coverage(t.Context(), f.Store, dev.Identity())
-		must(t, err)
-		compareCoverage(t, label, report, sourceCoverage(t, f, dev.Identity()))
+		requireDirectCoverage(t, f, label, dev.Identity())
 	}
 
 	exec(t, f.Pool, `delete from embeddings where kind='issue' and id=$1`, issue.Key)
@@ -138,7 +182,7 @@ func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
 }
 
 func TestAKeywordBacklogLeavesBothRoutesAnswering(t *testing.T) {
-	f := openFixture(t, true)
+	f := openCoverageFixture(t, true)
 	f.api(t)
 	w, _ := f.worker(t)
 	must(t, w.Activate(t.Context()))
@@ -154,7 +198,7 @@ func TestTheOldestLackingOfAWindowStoredUnderAnotherModel(t *testing.T) {
 	dev := embed.NewDev()
 	for _, id := range []string{dev.Identity(), ""} {
 		t.Run(fmt.Sprintf("identity=%q", id), func(t *testing.T) {
-			f := openFixture(t, true)
+			f := openCoverageFixture(t, true)
 			f.api(t, func(input *api.DepsInput) {
 				if id != "" {
 					input.Embedder = dev

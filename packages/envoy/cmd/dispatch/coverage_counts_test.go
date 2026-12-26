@@ -58,7 +58,7 @@ func readCoverageOracles(t *testing.T) coverageOracles {
 
 func coverageDatabase(t *testing.T) *store.Store {
 	t.Helper()
-	database := storetest.Open(t)
+	database := storetest.WithCoverageClock(t, storetest.Open(t))
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee) values ('COV', 'Coverage', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank)
@@ -195,6 +195,7 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 		notIndexed[kind.Kind] = kind.Items
 	}
 	var differences []string
+	var total model.SearchCoverageCounts
 	for rows.Next() {
 		var kind string
 		var indexed bool
@@ -210,12 +211,22 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 			delete(notIndexed, kind)
 			continue
 		}
+		if oldest != nil {
+			*oldest = max(*oldest, 0)
+		}
+		want := model.SearchCoverageCounts{Items: items, Current: current, Lacking: items - current - failed, Failed: failed, OldestLackingSeconds: oldest}
+		total.Items += want.Items
+		total.Current += want.Current
+		total.Lacking += want.Lacking
+		total.Failed += want.Failed
+		if oldest != nil && (total.OldestLackingSeconds == nil || *oldest > *total.OldestLackingSeconds) {
+			total.OldestLackingSeconds = oldest
+		}
 		got, ok := kinds[kind]
-		ages := got.OldestLackingSeconds == nil && oldest == nil ||
-			got.OldestLackingSeconds != nil && oldest != nil && max(*got.OldestLackingSeconds-max(*oldest, 0), max(*oldest, 0)-*got.OldestLackingSeconds) <= 2
-		if !ok || got.Items != items || got.Current != current || got.Failed != failed || got.Lacking != items-current-failed || !ages {
-			differences = append(differences, fmt.Sprintf("%s: the route answers items %d, current %d, lacking %d, failed %d, oldest %s; %s items %d, current %d, failed %d, oldest %s",
-				kind, got.Items, got.Current, got.Lacking, got.Failed, coverageAge(got.OldestLackingSeconds), side, items, current, failed, coverageAge(oldest)))
+		if !ok {
+			differences = append(differences, fmt.Sprintf("%s: %s returned an unknown indexed kind", kind, side))
+		} else if difference := coverageCountsDifference(kind, side, got, want); difference != "" {
+			differences = append(differences, difference)
 		}
 		delete(kinds, kind)
 	}
@@ -231,7 +242,19 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 	for kind, counted := range notIndexed {
 		differences = append(differences, fmt.Sprintf("%s: the route counts %d, %s no row", kind, counted, side))
 	}
+	if difference := coverageCountsDifference("total", side, report.Total, total); difference != "" {
+		differences = append(differences, difference)
+	}
 	return differences
+}
+
+func coverageCountsDifference(kind, side string, got, want model.SearchCoverageCounts) string {
+	a, b := got.OldestLackingSeconds, want.OldestLackingSeconds
+	got.OldestLackingSeconds, want.OldestLackingSeconds = nil, nil
+	if got == want && (a == nil && b == nil || a != nil && b != nil && *a == *b) {
+		return ""
+	}
+	return fmt.Sprintf("%s: the route answers %+v, oldest %s; %s %+v, oldest %s", kind, got, coverageAge(a), side, want, coverageAge(b))
 }
 
 func coverageAge(seconds *int64) string {
@@ -262,7 +285,7 @@ func upkeepCoverageSource(t *testing.T) string {
 }
 
 func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
-	database := storetest.Open(t)
+	database := storetest.WithCoverageClock(t, storetest.Open(t))
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {
 		t.Fatal(err)
@@ -293,27 +316,37 @@ func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
 	testwait.Receive(t, "the search upkeep worker to stop", done)
 	takeUpkeepLaneHold(t, database)
 
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process := startDispatchProcess(t, storetest.CoverageClockDSN(t, database))
 	process.waitHealthy(t)
 	oracle := upkeepCoverageSource(t)
 	assert := func() {
 		t.Helper()
-		for _, path := range upkeepCoveragePaths {
-			data := process.call(t, http.MethodGet, path, "", http.StatusOK)
-			var report model.SearchCoverage
-			if err := json.Unmarshal(data, &report); err != nil {
-				t.Fatal(err)
+		storetest.WithCoverageComparison(t, database, true, func(time.Time) {
+			gate, err := upkeep.ReadGate(ctx, database.Pool)
+			if err != nil || !gate.On {
+				t.Fatalf("the stopped-upkeep comparison needs the upkeep coverage path: gate=%+v, %v", gate, err)
 			}
-			tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-			if err != nil {
-				t.Fatal(err)
+			for _, path := range upkeepCoveragePaths {
+				data := process.call(t, http.MethodGet, path, "", http.StatusOK)
+				var report model.SearchCoverage
+				if err := json.Unmarshal(data, &report); err != nil {
+					t.Fatal(err)
+				}
+				if report.Identity != nil {
+					t.Fatalf("%s named identity %v, want no embedder", path, report.Identity)
+				}
+				tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tx.Rollback(context.Background()) }()
+				differences := statementDifference(t, tx, "upkeep source", oracle, "", report)
+				_ = tx.Rollback(ctx)
+				if len(differences) != 0 {
+					t.Errorf("%s:\n%s", path, strings.Join(differences, "\n"))
+				}
 			}
-			differences := statementDifference(t, tx, "upkeep source", oracle, "", report)
-			_ = tx.Rollback(ctx)
-			if len(differences) != 0 {
-				t.Errorf("%s:\n%s", path, strings.Join(differences, "\n"))
-			}
-		}
+		})
 	}
 	process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"COV","name":"Coverage"}`, http.StatusCreated)
 	created := process.call(t, http.MethodPost, "/api/v1/issues",
@@ -333,10 +366,88 @@ func TestTheCoverageRoutesAreExactWhileTheUpkeepIsStopped(t *testing.T) {
 	}
 }
 
+func TestTheCoverageRoutesReadTheHeldEpochAndReleaseIt(t *testing.T) {
+	t.Parallel()
+	database := coverageDatabase(t)
+	process := startDispatchProcess(t, storetest.CoverageClockDSN(t, database))
+	process.waitHealthy(t)
+	process.awaitLog(t, coverageFilledLine)
+	const pending = "2001-02-03 04:05:06Z"
+	pendingWrite, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pendingWrite.Rollback(context.Background()) }()
+	if _, err := pendingWrite.Exec(t.Context(), `update issues set created_at = $1::timestamptz`, pending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pendingWrite.Exec(t.Context(), `update embeddings set pending_since = $1::timestamptz`, pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := pendingWrite.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	oracles := readCoverageOracles(t)
+	var held time.Time
+	storetest.WithCoverageComparison(t, database, false, func(epoch time.Time) {
+		gate, err := upkeep.ReadGate(t.Context(), database.Pool)
+		if err != nil || gate.On {
+			t.Fatalf("the held-epoch comparison needs the kept coverage path: gate=%+v, %v", gate, err)
+		}
+		held = epoch
+		epoch = epoch.Add(-10 * time.Second)
+		if _, err := database.Pool.Exec(t.Context(), `update test_coverage_clock.epoch set at = $1 where id`, epoch); err != nil {
+			t.Fatalf("hold the clock behind PostgreSQL's: %v", err)
+		}
+		var now time.Time
+		var schema string
+		var want int64
+		if err := database.Pool.QueryRow(t.Context(), `select now(), current_schema(),
+			floor(extract(epoch from $1::timestamptz - $2::timestamptz))::bigint`, epoch, pending).Scan(&now, &schema, &want); err != nil {
+			t.Fatal(err)
+		}
+		if !now.Equal(epoch) || schema != "public" || want <= 0 {
+			t.Fatalf("oracle clock=%s, schema=%q, age=%d; want held epoch %s, public and a nonzero age", now, schema, want, epoch)
+		}
+		for _, path := range upkeepCoveragePaths {
+			var report model.SearchCoverage
+			if err := json.Unmarshal(process.call(t, http.MethodGet, path, "", http.StatusOK), &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.Identity != nil {
+				t.Fatalf("%s named identity %v, want no embedder", path, report.Identity)
+			}
+			if age := report.Total.OldestLackingSeconds; age == nil || *age != want {
+				t.Fatalf("%s oldest age=%s, want held epoch minus known pending time: %d", path, coverageAge(age), want)
+			}
+			if difference := coverageDifference(t, database, oracles, report); difference != "" {
+				t.Errorf("%s:\n%s", path, difference)
+			}
+		}
+	})
+	var realClock bool
+	if err := database.Pool.QueryRow(t.Context(), `select now() = pg_catalog.now()
+		and (select at is null from test_coverage_clock.epoch where id) and now() > $1`, held).Scan(&realClock); err != nil || !realClock {
+		t.Fatalf("released comparison did not restore real PostgreSQL time: real=%t, %v", realClock, err)
+	}
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(t.Context(), `lock table issues, embeddings, search_coverage_counts in row exclusive mode nowait`); err != nil {
+		t.Fatalf("released comparison still blocks coverage writers: %v", err)
+	}
+}
+
 func requireCoverageIsMains(t *testing.T, server coverageServer, database *store.Store) {
 	t.Helper()
 	oracles := readCoverageOracles(t)
-	testwait.Until(t, "the route's kept counts to match both of main's statements", func() (string, bool) {
+	storetest.WithCoverageComparison(t, database, false, func(time.Time) {
+		gate, err := upkeep.ReadGate(t.Context(), database.Pool)
+		if err != nil || gate.On {
+			t.Fatalf("main's oracle needs the kept coverage path: gate=%+v, %v", gate, err)
+		}
 		answer := server.coverage(t)
 		if answer.status != http.StatusOK {
 			t.Fatalf("the coverage route answers %s, want 200 with the kept counts", answer)
@@ -345,8 +456,9 @@ func requireCoverageIsMains(t *testing.T, server coverageServer, database *store
 		if err := json.Unmarshal(answer.body, &report); err != nil {
 			t.Fatalf("read the coverage route's answer: %v\n%s", err, answer.body)
 		}
-		difference := coverageDifference(t, database, oracles, report)
-		return difference, difference == ""
+		if difference := coverageDifference(t, database, oracles, report); difference != "" {
+			t.Errorf("the route differs from main's statements:\n%s", difference)
+		}
 	})
 }
 
@@ -378,7 +490,7 @@ func TestTheServerFillsTheCoverageCountsAfterItListens(t *testing.T) {
 			t.Parallel()
 			database := coverageDatabase(t)
 			hold := coverageHold(t, database, "components")
-			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), run.options)
+			process := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), run.options)
 			server := coverageServer{process, run.host}
 			requireHeld(t, hold, "fill")
 			requireHealthy(t, process)
@@ -400,7 +512,7 @@ func TestAFillCutOffByAStopFillsAgainAtTheNextStart(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
 	hold := coverageHold(t, database, "components")
-	first := startDispatchProcess(t, database.Pool.Config().ConnString())
+	first := startDispatchProcess(t, storetest.CoverageClockDSN(t, database))
 	first.waitHealthy(t)
 	requireHeld(t, hold, "fill")
 	first.Terminate(t)
@@ -410,7 +522,7 @@ func TestAFillCutOffByAStopFillsAgainAtTheNextStart(t *testing.T) {
 	}
 	endHold(t, hold)
 
-	second := startDispatchProcess(t, database.Pool.Config().ConnString())
+	second := startDispatchProcess(t, storetest.CoverageClockDSN(t, database))
 	second.waitHealthy(t)
 	second.awaitLog(t, coverageFilledLine)
 	if !filled(t, database) {
@@ -426,7 +538,7 @@ func TestAFilledStartListensBeforeItsRecountEnds(t *testing.T) {
 		t.Fatalf("fill the counts before the start: %v", err)
 	}
 	hold := coverageHold(t, database, "components")
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process := startDispatchProcess(t, storetest.CoverageClockDSN(t, database))
 	server := coverageServer{dispatchProcess: process}
 	process.waitHealthy(t)
 	requireHeld(t, hold, "recount")
@@ -468,7 +580,7 @@ func TestAFailedFillKeepsServingAndRefusesUntilAFillEnds(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
 	hold := coverageHold(t, database, "components")
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+	process := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), dispatchOptions{Env: map[string]string{
 		"DISPATCH_TEST_COVERAGE_FILL_FAILURES": "1",
 		"DISPATCH_TEST_COVERAGE_FILL_BACKOFF":  coverageFillTestBackoff.String(),
 	}})
@@ -487,7 +599,7 @@ func TestAFillPastItsTimeoutIsAFailedFill(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
 	hold := coverageHold(t, database, "components")
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+	process := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), dispatchOptions{Env: map[string]string{
 		"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT": "1s",
 		"DISPATCH_TEST_COVERAGE_FILL_BACKOFF": coverageFillTestBackoff.String(),
 	}})
@@ -506,7 +618,7 @@ func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := coverageDatabase(t)
-	process := startDispatchProcess(t, database.Pool.Config().ConnString())
+	process := startDispatchProcess(t, storetest.CoverageClockDSN(t, database))
 	process.waitHealthy(t)
 	process.awaitLog(t, coverageFilledLine)
 	conn, err := database.Pool.Acquire(ctx)
@@ -530,7 +642,7 @@ func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 func TestTheCoverageRouteAnswersItsTimeoutAt503(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+	process := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), dispatchOptions{Env: map[string]string{
 		"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT": "200ms",
 	}})
 	process.waitHealthy(t)

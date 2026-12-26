@@ -376,7 +376,7 @@ func TestTheRegistrationTriggerReadsTheRowOfItsOwnStatement(t *testing.T) {
 func TestMarksDoNotPileUpWhileTheGateIsOff(t *testing.T) {
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
-			f := openFixture(t, dropped)
+			f := openCoverageFixture(t, dropped)
 			f.api(t)
 			w, hold := f.worker(t)
 			must(t, w.Activate(t.Context()))
@@ -463,7 +463,7 @@ func TestAKeywordMarkSurvivesEveryDeleteOfThisIssueWithoutTheKeptTriggers(t *tes
 func keywordMarkSurvivesEveryDelete(t *testing.T, dropped bool) {
 	t.Helper()
 	t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
-		f := openFixture(t, dropped)
+		f := openCoverageFixture(t, dropped)
 		f.api(t)
 		w, _ := f.worker(t)
 		exec(t, f.Pool, `insert into search_upkeep_marks(source) values ('keyword')`)

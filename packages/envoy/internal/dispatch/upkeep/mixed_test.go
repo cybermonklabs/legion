@@ -36,7 +36,7 @@ import (
 func TestAMixedRunKeepsEveryItemAndCount(t *testing.T) {
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
-			f := openFixture(t, dropped)
+			f := openCoverageFixture(t, dropped)
 			reimport := serveArchitecture(t, f)
 			w, _ := f.worker(t)
 			must(t, w.Activate(t.Context()))
@@ -57,7 +57,7 @@ func TestAMixedRunKeepsEveryItemAndCount(t *testing.T) {
 func TestAMixedRunAcrossAStoppedWorkerKeepsEveryItemAndCount(t *testing.T) {
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
-			f := openFixture(t, dropped)
+			f := openCoverageFixture(t, dropped)
 			reimport := serveArchitecture(t, f)
 			w, hold := f.worker(t)
 			must(t, w.Activate(t.Context()))
@@ -241,14 +241,12 @@ func (f *fixture) requireRunKept(t *testing.T, w *upkeep.TestWorker, windows map
 	drain(t, w, f)
 	requireItemState(t, f, windows)
 	requireHeadCounts(t, f)
-	report, err := embedqueue.Coverage(t.Context(), f.Store, identity)
-	must(t, err)
-	compareCoverage(t, "after the mixed run", report, sourceCoverage(t, f, identity))
+	requireDirectCoverage(t, f, "after the mixed run", identity)
 	requireNoMarkLeft(t, f)
 }
 
 func TestTheKeptTriggersDroppedBetweenTwoWritesLoseNothing(t *testing.T) {
-	f := openFixture(t, false)
+	f := openCoverageFixture(t, false)
 	f.api(t)
 	database := storetest.SecondProcess(t, f.Store)
 	second := &fixture{Store: database}

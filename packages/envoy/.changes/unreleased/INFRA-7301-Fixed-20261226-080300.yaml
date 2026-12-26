@@ -1,0 +1,5 @@
+kind: Fixed
+body: Coverage route comparisons hold source writers and the database age clock still across HTTP and oracle reads, check exact ages and all indexed totals, and retain the real subprocess route.
+time: 2026-12-26T08:03:00Z
+custom:
+  Issue: INFRA-7301

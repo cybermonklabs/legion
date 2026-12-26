@@ -40,12 +40,20 @@ const upkeepIssueTextHash = `encode(sha256(convert_to(issue_embedding_text(i.tit
 const releaseBeforeProcesses = `server_processes
 	where not exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)`
 
+func newUpkeepCoverageBuilds(t *testing.T) *twoBuilds {
+	t.Helper()
+	b := newTwoBuilds(t)
+	b.database = storetest.WithCoverageClock(t, b.database)
+	return b
+}
+
 func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *testing.T) {
 	previous := openPreviousBuild(t)
 	db := storetest.OpenFrom(t, "upkeep previous schema "+previous.dir, func(url string) error {
 		migrateInOrder(t, url, laneStep{previous.executable(), "boot"})
 		return nil
 	})
+	db = storetest.WithCoverageClock(t, db)
 	if upkeepSQLBool(t, db, `select to_regclass('embedding_queue') is not null`) {
 		t.Skip("this lane uses the head as both builds; the case requires the schema from before upkeep")
 	}
@@ -113,7 +121,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 }
 
 func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
-	b := newTwoBuilds(t)
+	b := newUpkeepCoverageBuilds(t)
 	if _, current := twoBuildCurrentSource(t); b.build.commit == current {
 		t.Skip("this lane uses the head as both builds; the case needs the release before's queue protocol")
 	}
@@ -236,7 +244,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 }
 
 func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
-	b := newTwoBuilds(t)
+	b := newUpkeepCoverageBuilds(t)
 	if _, current := twoBuildCurrentSource(t); b.build.commit == current {
 		t.Skip("this lane uses the head as both builds; the case needs the release before's queue protocol")
 	}
@@ -287,7 +295,7 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 }
 
 func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
-	b := newTwoBuilds(t)
+	b := newUpkeepCoverageBuilds(t)
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	head := b.startCurrent(t, upkeepBlockIndexWake())
@@ -361,7 +369,7 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 }
 
 func TestAWindowTheReleaseBeforeStoredKeepsItsWriteTime(t *testing.T) {
-	b := newTwoBuilds(t)
+	b := newUpkeepCoverageBuilds(t)
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	head := b.startCurrent(t, nil)
@@ -422,7 +430,7 @@ func TestAWindowTheReleaseBeforeStoredKeepsItsWriteTime(t *testing.T) {
 }
 
 func TestTheReleaseBeforesScannerAndTheHeadsHoldStoreEachResultOnce(t *testing.T) {
-	b := newTwoBuilds(t)
+	b := newUpkeepCoverageBuilds(t)
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	recordUpkeepStores(t, db)
@@ -450,7 +458,7 @@ func TestTheReleaseBeforesScannerAndTheHeadsHoldStoreEachResultOnce(t *testing.T
 }
 
 func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testing.T) {
-	b := newTwoBuilds(t)
+	b := newUpkeepCoverageBuilds(t)
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	recordUpkeepStores(t, db)
@@ -588,7 +596,7 @@ func TestAColdStartOnTheDroppedSchemaEmbedsASeededQueueOnlyItem(t *testing.T) {
 
 func testSeededColdStart(t *testing.T, dropped bool) {
 	t.Helper()
-	db := storetest.Open(t)
+	db := storetest.WithCoverageClock(t, storetest.Open(t))
 	if dropped {
 		upkeepExec(t, db, kepttriggers.DropSQL)
 	}
@@ -620,7 +628,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 		create trigger test_hold_upkeep_fill before delete on search_upkeep_counts
 		for each statement execute function test_hold_upkeep_fill()`)
 	fillPID, releaseFill := holdUpkeepSessionLock(t, db, "hashtext($1)", "test-upkeep-fill")
-	p := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{"DISPATCH_TEST_EMBEDDER_OFF": "1"}})
+	p := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, db), dispatchOptions{Env: map[string]string{"DISPATCH_TEST_EMBEDDER_OFF": "1"}})
 	defer func() {
 		if t.Failed() {
 			t.Logf("Dispatch output:\n%s", p.Output.String())
@@ -663,7 +671,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), p)
 	stop(t, p)
 	env, _ := upkeepModel(t, "")
-	p = startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{Env: env})
+	p = startDispatchProcessWith(t, storetest.CoverageClockDSN(t, db), dispatchOptions{Env: env})
 	p.waitHealthy(t)
 	upkeepWaitFor(t, db, "the first vector for the seeded window", `select exists(select from embeddings where kind=$1 and id=$2 and embedding is not null)
 		and not exists(select from embedding_queue where kind=$1 and id=$2)`, kind, window)
@@ -1106,21 +1114,27 @@ func upkeepAgent() http.Header {
 
 func assertUpkeepRoutes(t *testing.T, db *store.Store, source string, ps ...*dispatchProcess) {
 	t.Helper()
-	tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	upkeepRequire(t, err)
-	defer tx.Rollback(t.Context())
-	for _, p := range ps {
-		for _, path := range upkeepCoveragePaths {
-			report := readUpkeepCoverage(t, p, path)
-			identity := ""
-			if report.Identity != nil {
-				identity = *report.Identity
-			}
-			if difference := statementDifference(t, tx, "source", source, identity, report); len(difference) != 0 {
-				t.Errorf("%s: %s", path, strings.Join(difference, "; "))
+	storetest.WithCoverageComparison(t, db, source == upkeepCoverageSource(t), func(time.Time) {
+		gate, err := upkeep.ReadGate(t.Context(), db.Pool)
+		if err != nil || gate.On != (source == upkeepCoverageSource(t)) {
+			t.Fatalf("the selected oracle and protected coverage path disagree: gate=%+v, %v", gate, err)
+		}
+		tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		upkeepRequire(t, err)
+		defer tx.Rollback(t.Context())
+		for _, p := range ps {
+			for _, path := range upkeepCoveragePaths {
+				report := readUpkeepCoverage(t, p, path)
+				identity := ""
+				if report.Identity != nil {
+					identity = *report.Identity
+				}
+				if difference := statementDifference(t, tx, "source", source, identity, report); len(difference) != 0 {
+					t.Errorf("%s: %s", path, strings.Join(difference, "; "))
+				}
 			}
 		}
-	}
+	})
 }
 
 func upkeepModel(t *testing.T, reject string) (map[string]string, *atomic.Int64) {

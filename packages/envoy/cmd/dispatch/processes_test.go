@@ -96,8 +96,12 @@ func databaseURLOf(t *testing.T, database *store.Store) string {
 	if config.Password != "" {
 		credential = url.UserPassword(config.User, config.Password).String()
 	}
-	return testdb.WithConnectDeadline(t, fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
+	dsn := testdb.WithConnectDeadline(t, fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
 		credential, config.Host, config.Port, config.Database))
+	if path := config.RuntimeParams["search_path"]; path != "" {
+		dsn += "&search_path=" + url.QueryEscape(path)
+	}
+	return dsn
 }
 
 func (p *dispatchPair) other(one *dispatchProcess) *dispatchProcess {

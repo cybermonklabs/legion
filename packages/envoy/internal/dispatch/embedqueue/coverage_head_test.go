@@ -240,9 +240,11 @@ func TestStartingTheWorkerKeepsAnItemsWait(t *testing.T) {
 	addVersion(t, db.Pool, spec, 2, body)
 	issue := func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.Issue }
 	requireHeadAge(t, db, at, configuredIdentity, issue)
+	requireHeadAnswer(t, db, "the changed mark followed by the same primary text", true)
 	start()
 	waitForHeadCoverage(t, db)
 	requireHeadAge(t, db, at, configuredIdentity, issue)
+	requireHeadAnswer(t, db, "the same wait after the worker drained", true)
 }
 
 func TestTheHeadRecountRepairsCountsAndWindowAges(t *testing.T) {
