@@ -156,7 +156,7 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   saying nothing about it.
 - **The Go-side gate covers `scopeCanMatch` and the scope relation around it, not the compiler
   loop.** `expected-claims-bridge.txt` lists the entity and scope relations, the `GoScopeKeeps`
-  lemmas, `RetainsExactlyGo.cedar` and the five `wp_scopeCanMatch` triples: one translated
+  lemmas, `RetainsExactlyGo.cedar` and the six `wp_scopeCanMatch` triples: one translated
   function and the facts that tie its Boolean to Cedar's `canMatch`. The loop in `compile` that
   builds the per-key views, the row loop above it, and the error paths are outside every claim
   that gate checks.
