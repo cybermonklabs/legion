@@ -21,6 +21,7 @@ import {
 } from "../verification-filter/VerificationFilterBody";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
+import { useCoverageTrees, useIssueCoverageRead } from "../../issue/coverage-owner";
 
 export function ViewVerificationSlot({
   acts,
@@ -77,7 +78,8 @@ export function useVerificationReads(issueKey: string): {
   documentId: string | undefined;
   reads: VerificationReads;
 } {
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
+  useCoverageTrees();
+  const coverage = useQuery({ ...useIssueCoverageRead(issueKey), ...EVENT_FRESH });
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
   const checks = useMemo(() => results.data?.checks ?? [], [results.data]);
   const documentId = checks.length === 0 ? undefined : results.data?.verification_artifact_id;

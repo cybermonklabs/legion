@@ -20,6 +20,7 @@ import { HeaderSlot } from "./slots/header";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
 import { ViewRowSlot } from "./slots/view-row";
+import { IssueCoverageOwner } from "../issue/coverage-owner";
 
 /** The new issue page's root, drawn at an issue's address for a reader who chose it. Everything
  *  it draws, a refused address included, is inside the element that carries `data-issue-page`,
@@ -31,6 +32,7 @@ export function IssueOutlinePage(): ReactNode {
   const route = parseIssuePath(pathname, search);
   return (
     <FollowingReaderActsProvider>
+      <IssueCoverageOwner>
       <div data-issue-page="">
         {route === undefined ? (
           <NotFoundPage />
@@ -40,6 +42,7 @@ export function IssueOutlinePage(): ReactNode {
           <IssueOutline key={route.key} route={route} />
         )}
       </div>
+      </IssueCoverageOwner>
     </FollowingReaderActsProvider>
   );
 }

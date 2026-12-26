@@ -66,6 +66,8 @@ import { SpecToolbar } from "./SpecToolbar";
 import { useIssueDetail } from "./useIssueDetail";
 import { useIssuePriority } from "./useIssuePriority";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
+import { useIssueCoverageRead } from "./coverage-owner";
+import { IssueCoverageOwner } from "./coverage-owner";
 
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 
@@ -86,7 +88,9 @@ export function IssuePage(): ReactNode {
   }
   return (
     <FollowingReaderActsProvider>
+      <IssueCoverageOwner>
       <IssueDetail key={route.key} route={route} />
+      </IssueCoverageOwner>
     </FollowingReaderActsProvider>
   );
 }
@@ -229,7 +233,7 @@ function SpecDocument({
 }: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
   issueKey: string;
 }): ReactNode {
-  const coverage = useQuery(issueCoverageQuery(issueKey, false));
+  const coverage = useQuery(useIssueCoverageRead(issueKey));
   const requirements =
     coverage.isError || coverage.data === undefined
       ? undefined

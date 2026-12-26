@@ -149,17 +149,12 @@ export const issueArtifactsQuery = (key: string | undefined) =>
     },
   });
 
-/** The coverage read a page already holds, else the plain one. Both shapes send the same URL and
- *  differ by a request header, so a page mounting one of each reads the issue's coverage twice. */
-export function heldCoverageQuery(client: QueryClient, key: string) {
-  const held = client.getQueryData(issueCoverageQuery(key).queryKey);
-  return held === undefined ? issueCoverageQuery(key, false) : issueCoverageQuery(key);
-}
-
+// One key for an issue's coverage, whatever shape the page asks for: the two shapes send the same
+// address and differ by the `Dispatch-Trees` header, so a second key is a second read of one URL.
 export const issueCoverageQuery = (key: string, trees = true) =>
   queryOptions({
-    queryKey: trees ? ["issue", key, "coverage"] : ["issue", key, "coverage", "plain"],
-    queryFn: () => (trees ? api.getIssueCoverage(key) : api.getIssueCoverage(key, false)),
+    queryKey: ["issue", key, "coverage"],
+    queryFn: () => api.getIssueCoverage(key, trees),
   });
 
 export const issueResultsQuery = (key: string) =>
