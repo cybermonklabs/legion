@@ -167,8 +167,10 @@ type ownWorktreeCodegraph struct {
 	// 0 for a joiner that never built. The exit is the index process's, never a loop's.
 	BuildExit  int `json:"build_exit"`
 	BuildTries int `json:"build_tries"`
-	// Each action's own log, read from the copy, keyed by the action.
-	Logs map[string]string `json:"logs"`
+	// Each action's own log, read from the copy, keyed by the file's name, and each invocation's
+	// own status reading, keyed by its token.
+	Logs     map[string]string `json:"logs"`
+	Statuses map[string]string `json:"statuses"`
 	// Whether the warm-up's lease was held when the joiner reached its query, and the lease and the
 	// warm-up's build record as they stood then: they say whether a build of the issue copy was in
 	// flight beside the joiner's read.
@@ -978,11 +980,16 @@ func (p *ownWorktreeRun) codegraph(id string) ownWorktreeCodegraph {
 	}
 	q := ownWorktreeCodegraphReading(id, result.Output, kept(status), runsText)
 	q.Lease, q.Build = kept(ownWorktreeCodegraphLease), kept(ownWorktreeCodegraphBuild)
-	// Each invocation's own logs, named by its token, so an invocation keeps its own: a name made
-	// of the generation and the pid is one that two invocations of one process share, and the
-	// second overwrote the first. The map is keyed by the file's name for the same reason.
+	// Each invocation's own logs and its own status, named by its token, so an invocation keeps
+	// both: a name made of the generation and the pid is one that two invocations of one process
+	// share, and the second overwrote the first. Every invocation's status is kept with the arm's
+	// evidence, not only the judged one's, so the copy's record survives the copy.
 	q.Logs = map[string]string{}
+	q.Statuses = map[string]string{}
 	for _, ran := range q.Runs {
+		if _, read := q.Statuses[ran.Invocation]; !read {
+			q.Statuses[ran.Invocation] = kept("codegraph-" + ran.Invocation + "-status.json")
+		}
 		name := fmt.Sprintf("codegraph-%s-%s.log", ran.Invocation, ran.Action)
 		if _, read := q.Logs[name]; !read {
 			q.Logs[name] = kept(name)
