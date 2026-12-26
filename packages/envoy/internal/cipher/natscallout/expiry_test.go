@@ -49,10 +49,13 @@ func TestALongerHorizonParsesOnlyWithAnotherSummedTermLowered(t *testing.T) {
 func TestASettingThatDoesNotParseRefusesAndNamesWhy(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct{ value, says string }{
-		"a missing term":                 {"horizon=6s freshness=0s skew=0s quantum=1s authtimeout=2s jitter=3s", "scheduling"},
-		"a repeated term":                {requiredSetting + " horizon=5s", "more than once"},
-		"an unknown key":                 {requiredSetting + " expiry=5s", "expiry"},
-		"a term that is no duration":     {"horizon=six " + requiredSetting, "horizon"},
+		"a missing term":  {"horizon=6s freshness=0s skew=0s quantum=1s authtimeout=2s jitter=3s", "scheduling"},
+		"a repeated term": {requiredSetting + " horizon=5s", "more than once"},
+		"an unknown key":  {requiredSetting + " expiry=5s", "expiry"},
+		// Only the malformed duration is wrong here: naming a term twice would
+		// satisfy a "horizon" assertion through the repeated-term refusal instead.
+		"a term that is no duration": {"horizon=six freshness=0s skew=0s quantum=1s authtimeout=2s scheduling=1s jitter=3s",
+			"no Go duration"},
 		"a term with no separator":       {"horizon " + requiredSetting, "separated"},
 		"an empty value":                 {"", "horizon"},
 		"a negative term":                {"horizon=6s freshness=0s skew=-1s quantum=1s authtimeout=2s scheduling=1s jitter=3s", "negative"},
@@ -130,23 +133,38 @@ func TestForTakesTheEarliestOfItsFiveTimes(t *testing.T) {
 	far := issued.Add(time.Hour)
 	// The request arrived, the introspection was sent 200ms later and the expiry is set at 500ms.
 	clock := clockAt(issued, budget.AuthTimeout, 200*time.Millisecond, 500*time.Millisecond)
+	// The same request answered 1.1 seconds after its introspection was sent,
+	// so the send and the reply fall in different whole seconds.
+	slowReply := clockAt(issued, budget.AuthTimeout, 200*time.Millisecond, 1300*time.Millisecond)
+	// A row with no clock of its own runs on the shared one above.
 	for name, row := range map[string]struct {
 		answer oauthwire.Introspection
+		clock  *ServerClock
 		jitter time.Duration
 		want   time.Time
 	}{
 		// The send is at issued+200ms, so the horizon ends at issued+6.2s.
-		"the answer's send plus the horizon": {liveAnswer(far, far, 8*time.Second), 0, issued.Add(6 * time.Second)},
-		// The send plus a 3-second validity ends at issued+3.2s.
-		"the answer's send plus its validity": {liveAnswer(far, far, 3*time.Second), 0, issued.Add(3 * time.Second)},
-		"the token's expiry":                  {liveAnswer(issued.Add(2*time.Second), far, 8*time.Second), 0, issued.Add(2 * time.Second)},
-		"the person's not-held deadline":      {liveAnswer(far, issued.Add(time.Second), 8*time.Second), 0, issued.Add(time.Second)},
+		"the answer's send plus the horizon": {liveAnswer(far, far, 8*time.Second), nil, 0, issued.Add(6 * time.Second)},
+		// The send is at issued+200ms and the reply at issued+1.3s, so the two
+		// anchors give different whole seconds: the send plus a 3-second
+		// validity truncates to issued+3s, the reply plus it to issued+4s.
+		"the answer's send plus its validity, never its reply": {liveAnswer(far, far, 3*time.Second), &slowReply, 0,
+			issued.Add(3 * time.Second)},
+		"the token's expiry":             {liveAnswer(issued.Add(2*time.Second), far, 8*time.Second), nil, 0, issued.Add(2 * time.Second)},
+		"the person's not-held deadline": {liveAnswer(far, issued.Add(time.Second), 8*time.Second), nil, 0, issued.Add(time.Second)},
 		// The reply is at issued+500ms, so the horizon less a 3-second jitter ends at issued+3.5s.
-		"the reply plus the horizon less the jitter": {liveAnswer(far, far, 8*time.Second), 3 * time.Second, issued.Add(3 * time.Second)},
+		"the reply plus the horizon less the jitter": {liveAnswer(far, far, 8*time.Second), nil, 3 * time.Second, issued.Add(3 * time.Second)},
+		// The ordinary answer outside IAP: no not-held deadline at all. Its
+		// expiry is the send plus the horizon, not the epoch.
+		"an answer with no not-held deadline": {liveAnswer(far, time.Time{}, 8*time.Second), nil, 0, issued.Add(6 * time.Second)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			got, err := budget.For(row.answer, clock, row.jitter)
+			rowClock := clock
+			if row.clock != nil {
+				rowClock = *row.clock
+			}
+			got, err := budget.For(row.answer, rowClock, row.jitter)
 			require.NoError(t, err)
 			require.True(t, row.want.Equal(got), "the expiry is %s, want %s", got, row.want)
 			require.Zero(t, got.Nanosecond(), "an expiry is a whole second")
