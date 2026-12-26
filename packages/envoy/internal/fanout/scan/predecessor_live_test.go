@@ -5,6 +5,7 @@ package scan_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -21,12 +22,12 @@ import (
 )
 
 // Driving source and commit steps separately leaves no state batch in flight at the writer hold.
-func (w *world) mailboxOwner(t *testing.T, member int, holder string, ttl time.Duration, now clock.Clock) (*scan.Partition, *natsgo.Conn, *testnats.Proxy) {
+func (w *world) mailboxOwner(t *testing.T, member int, holder string, ttl time.Duration, now clock.Clock, logger *slog.Logger) (*scan.Partition, *natsgo.Conn, *testnats.Proxy) {
 	t.Helper()
 	conn, proxy := w.rig.ConnectFanout(t, member, func(o *natsgo.Options) error { o.AllowReconnect = true; return nil }, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(10*time.Millisecond))
 	proxy.SetLatency(90 * time.Millisecond)
 	cfg := w.config(holder)
-	cfg.TTL, cfg.Clock = ttl, now
+	cfg.TTL, cfg.Clock, cfg.Logger = ttl, now, logger
 	cfg.CheckpointEvery = time.Second
 	cfg.FenceRefreshEvery, cfg.Authority.PassEvery = time.Hour, time.Hour
 	owner, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 0)
@@ -79,7 +80,7 @@ func copyMailboxThrough(t *testing.T, owner *scan.Partition, source uint64) {
 func TestTheScanMailboxChainSurvivesTakeoverAndInPlaceRestore(t *testing.T) {
 	w := startWorld(t, 1, snapshotWorld)
 	sid := w.sessionIn(t, "ses_predecessor", 0)
-	a, aConn, _ := w.mailboxOwner(t, 0, "replica-a", 0, nil)
+	a, aConn, _ := w.mailboxOwner(t, 0, "replica-a", 0, nil, nil)
 	copyMailboxThrough(t, a, w.register(t, sid, ctxN(1), alpha))
 	first := w.directMail(t, sid)
 	copyMailboxThrough(t, a, first)
@@ -88,7 +89,7 @@ func TestTheScanMailboxChainSurvivesTakeoverAndInPlaceRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	aConn.Close()
-	b, conn, proxy := w.mailboxOwner(t, 1, "replica-b", 0, nil)
+	b, conn, proxy := w.mailboxOwner(t, 1, "replica-b", 0, nil, nil)
 	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(native.MailboxStream), fanouttest.LastRead(mailbox), 1)
 	lost := proxy.LoseAnswers(mailbox, native.HeaderPublicationDigest+": ", 1, 0)
 	second := w.directMail(t, sid)
@@ -147,27 +148,27 @@ func TestTheScanMailboxChainSurvivesTakeoverAndInPlaceRestore(t *testing.T) {
 func TestTheScanMailboxPassesAnExpiredDuplicateAfterTakeover(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	sid := w.sessionIn(t, "ses_expired", 0)
-	a, conn, _ := w.mailboxOwner(t, 0, "replica-a", 0, nil)
+	a, conn, _ := w.mailboxOwner(t, 0, "replica-a", 0, nil, nil)
 	copyMailboxThrough(t, a, w.register(t, sid, ctxN(1), alpha))
 	if err := a.Drain(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	conn.Close()
-	b, _, proxy := w.mailboxOwner(t, 1, "replica-b", time.Second, nil)
+	b, _, proxy := w.mailboxOwner(t, 1, "replica-b", time.Second, nil, nil)
 	fanouttest.RequireExpiredMailboxExit(t, w.ops, proxy, mailboxOf(t, sid, ctxN(1)), func() uint64 { return w.directMail(t, sid) }, mailboxThrough(b))
 }
 
 func TestTheScanMailboxPassesAnExpiredReadBackAfterTakeover(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	sid := w.sessionIn(t, "ses_expired_readback", 0)
-	a, conn, _ := w.mailboxOwner(t, 0, "replica-a", 0, nil)
+	a, conn, _ := w.mailboxOwner(t, 0, "replica-a", 0, nil, nil)
 	copyMailboxThrough(t, a, w.register(t, sid, ctxN(1), alpha))
 	if err := a.Drain(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	conn.Close()
 	now := clocktest.Held()
-	b, _, proxy := w.mailboxOwner(t, 1, "replica-b", 2*time.Second, clocktest.WithNow(clock.Real(), now.Now))
+	b, _, proxy := w.mailboxOwner(t, 1, "replica-b", 2*time.Second, clocktest.WithNow(clock.Real(), now.Now), nil)
 	if b.Term() <= a.Term() {
 		t.Fatalf("B's term %d did not succeed A's term %d", b.Term(), a.Term())
 	}

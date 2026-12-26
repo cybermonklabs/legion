@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Fan-out recovery tests establish owner-written recovery points with observed mailbox
+  coverage before taking restore snapshots. The late-head boundary test attaches a new
+  source epoch after activation and verifies copying continues while the boundary waits.
+time: 2026-12-26T06:08:00Z
+custom:
+  Issue: INFRA-8633

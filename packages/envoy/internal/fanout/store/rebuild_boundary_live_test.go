@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -298,7 +300,11 @@ func TestTheNextOwnerKeepsTheStoredBoundaryAndOwedMarkers(t *testing.T) {
 // registration before rebuild_complete.
 func TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile(t *testing.T) {
 	r := startRestoreRig(t)
-	o := confirmingOwnerIn(t, r.world)
+	fake := fixturePointClock(t)
+	o := confirmingOwnerOf(t, r.world, func(cfg scan.Config) scan.Config {
+		cfg.Clock = fake
+		return cfg
+	})
 	ctx := testnats.Context(t)
 	o.decideThrough(t, o.c.Register(restoreTopic))
 	c2 := o.heads.Context(o.c.SID, testScope.Scope, testScope.ReadOnly, project, "OTHER")
@@ -312,20 +318,28 @@ func TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile(t *t
 	if err := o.owner.CommitStep(ctx); err != nil {
 		t.Fatalf("commit through s1: %v", err)
 	}
+	covered := max(r.lastOn(t, native.MailboxStream, mailboxOf(t, o.c.SID, o.c.Ctx)), r.lastOn(t, native.MailboxStream, mailboxOf(t, c2.SID, c2.Ctx)))
+	point := awaitFixturePoint(t, r, fake, s1, covered)
 	o.owner.Close()
-	before := r.lastSeq(t, store.ContextRecordsStream)
-	pauseHeadsSource(t, r, true)
+	c2HeadKey, err := native.ContextHeadKeySubject(c2.SID, c2.Ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := r.lastOn(t, store.ContextRecordsStream, c2HeadKey)
+	o.heads.DetachEpoch()
 	registered := make(chan uint64, 1)
 	go func() { registered <- c2.Register(restoreTopic) }()
 	testwait.Until(t, "c2's new registration to wait in the bucket", func() (uint64, bool) {
-		last := r.lastSeq(t, store.ContextRecordsStream)
+		last := r.lastOn(t, store.ContextRecordsStream, c2HeadKey)
 		return last, last > before
 	})
 	snap := r.snapshot(t, native.MailboxStream)
 	s2 := r.publish(t, restoreTopic, bus.Stream)
-	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
+	link := r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
 
-	p, _ := activateStepwise(t, r, holderA, 0)
+	var logs logtest.Recorder
+	p := activateEndRows(t, r, holderA, 0, slog.New(&logs))
+	point.requireSelected(t, &logs, protocol.Position{StreamID: r.streamID(t, bus.Stream), Seq: s1}, link.RestoredThrough)
 	testwait.Until(t, "A's rebuild to reach the stream's tail and wait for its boundary", func() (error, bool) {
 		done, err := p.RebuildStep(ctx)
 		if done {
@@ -341,8 +355,14 @@ func TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile(t *t
 	r.requireLog(t, c1Mailbox,
 		native.MarkerRegistration, copyAt(notifications, s1),
 		"gap "+native.GapKindStreamReplaced, copyAt(notifications, s2))
-	pauseHeadsSource(t, r, false)
+	o.heads.AttachNextEpoch()
 	<-registered
+	landed, err := r.ops.Leader(bus.Stream).LastBySubject(ctx, bus.Stream, c2Subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("c2's sourced head after attaching the next epoch: revision=%d origin=%q",
+		fanouttest.SourcedRevision(t, landed.Header), nats.Header(landed.Header).Get("Nats-Stream-Source"))
 	testwait.Until(t, "A's rebuild to pass its boundary", func() (bool, bool) {
 		done, err := p.RebuildStep(ctx)
 		if err != nil && !errors.Is(err, store.ErrUndecided) {
@@ -351,6 +371,15 @@ func TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile(t *t
 		return done, done
 	})
 	offerFrom(t, r, p, p.Seen()+1)
+	t.Logf("A's recovered session %s held=%t", o.c.SID, p.HeldSession(o.c.SID))
+	for _, record := range logs.Records() {
+		if record.Level >= slog.LevelWarn {
+			record.Attrs(func(attr slog.Attr) bool {
+				t.Logf("%s: %s=%v", record.Message, attr.Key, attr.Value)
+				return true
+			})
+		}
+	}
 	r.requireLog(t, c1Mailbox,
 		native.MarkerRegistration, copyAt(notifications, s1),
 		"gap "+native.GapKindStreamReplaced, copyAt(notifications, s2), native.MarkerRegistration, native.MarkerRebuildComplete)
@@ -701,12 +730,14 @@ func TestARegistrationAboveTheReachedSourceGetsItsMarkerBeforeRebuildCompleteInP
 // stored once, the end-phase marker and rebuild_complete.
 func TestARebuildAfterAMailboxRestoreStoresARegistrationsOwnMarkerAgainAsANewMessage(t *testing.T) {
 	r := startRestoreRig(t)
-	a, aw := r.owner(t, 0, holderA)
+	a, aw, at := fixturePointOwner(t, r)
 	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1, c2, c3 := ctxN(1), ctxN(2), ctxN(3)
 	kept, lost := mailboxOf(t, sid(0), c2), mailboxOf(t, sid(0), c3)
 	r.register(t, aArm, c1, restoreTopic)
 	s1 := r.processNew(t, aArm, restoreTopic)
+	commitRecoveryPoint(t, r, a, aw, s1)
+	point := requireFixturePoint(t, r, 0, at, s1, r.copyIn(t, mailboxOf(t, sid(0), c1), r.streamID(t, bus.Stream), s1).Sequence)
 	r.register(t, aArm, c2, restoreTopic)
 	keptSeqs := registrationMarkerSeqs(t, r, kept)
 	if len(keptSeqs) != 1 {
@@ -714,14 +745,25 @@ func TestARebuildAfterAMailboxRestoreStoresARegistrationsOwnMarkerAgainAsANewMes
 	}
 	snap := r.snapshot(t, native.MailboxStream)
 	r.register(t, aArm, c3, restoreTopic)
-	r.commit(t, a, aw, aArm.decided[len(aArm.decided)-1])
+	last := aArm.decided[len(aArm.decided)-1]
+	commitRecoveryPoint(t, r, a, aw, last)
+	checkpoint := requireFixtureCheckpoint(t, r, 0, last, r.lastOn(t, native.MailboxStream, lost))
+	point.requireOnly(t, r, 0)
 	link := r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
+	if *checkpoint.CoveredCopySeq <= link.RestoredThrough {
+		t.Fatalf("c3's checkpoint covers %d, want it above the restored mailbox tail %d", *checkpoint.CoveredCopySeq, link.RestoredThrough)
+	}
 
-	_, bw := r.owner(t, 1, holderB)
+	var logs logtest.Recorder
+	cfg := config(0, holderB)
+	cfg.Logger = slog.New(&logs)
+	b, _, _ := r.acquire(t, 1, cfg)
+	bw := writerOf(t, b, 0)
 	rec, bArm := r.recoverAndRebuild(t, bw, aArm.State())
 	if rec.After.Seq > s1 {
 		t.Fatalf("the rebuild starts after %+v, want at or before s1 at %d, the source of the restored stream's newest copy", rec.After, s1)
 	}
+	point.requireRecovery(t, rec, &logs, link.RestoredThrough)
 	requireOwnMarkersStoredAnew(t, r, bArm, link.RestoredThrough, kept, keptSeqs[0], lost)
 	r.requireLog(t, kept, native.MarkerRegistration, "gap "+native.GapKindStreamReplaced, native.MarkerRegistration, native.MarkerRegistration, native.MarkerRebuildComplete)
 	r.requireLog(t, lost, "gap "+native.GapKindStreamReplaced, native.MarkerRegistration, native.MarkerRegistration, native.MarkerRebuildComplete)
@@ -762,12 +804,14 @@ func requireOwnMarkersStoredAnew(t *testing.T, r *restoreRig, arm *partitionArm,
 // end-phase marker.
 func TestARebuildAfterARestoreOfBothStreamsStoresAKeptOwnMarkerAgainAsANewMessage(t *testing.T) {
 	r := startRestoreRig(t)
-	a, aw := r.owner(t, 0, holderA)
+	a, aw, at := fixturePointOwner(t, r)
 	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
 	c1, c2, c3 := ctxN(1), ctxN(2), ctxN(3)
 	kept, lost := mailboxOf(t, sid(0), c2), mailboxOf(t, sid(0), c3)
 	r.register(t, aArm, c1, restoreTopic)
-	r.processNew(t, aArm, restoreTopic)
+	s1 := r.processNew(t, aArm, restoreTopic)
+	commitRecoveryPoint(t, r, a, aw, s1)
+	point := requireFixturePoint(t, r, 0, at, s1, r.copyIn(t, mailboxOf(t, sid(0), c1), r.streamID(t, bus.Stream), s1).Sequence)
 	r.register(t, aArm, c2, restoreTopic)
 	keptSeqs := registrationMarkerSeqs(t, r, kept)
 	if len(keptSeqs) != 1 {
@@ -775,14 +819,25 @@ func TestARebuildAfterARestoreOfBothStreamsStoresAKeptOwnMarkerAgainAsANewMessag
 	}
 	mailboxSnap := r.snapshot(t, native.MailboxStream)
 	r.register(t, aArm, c3, restoreTopic)
-	r.commit(t, a, aw, aArm.decided[len(aArm.decided)-1])
+	last := aArm.decided[len(aArm.decided)-1]
+	commitRecoveryPoint(t, r, a, aw, last)
+	checkpoint := requireFixtureCheckpoint(t, r, 0, last, r.lastOn(t, native.MailboxStream, lost))
+	point.requireOnly(t, r, 0)
 	notificationsSnap := r.snapshot(t, bus.Stream)
 	const recovery = "restore-both-1"
 	r.restore(t, bus.Stream, notificationsSnap, "notifications-restored", recovery)
 	link := r.restore(t, native.MailboxStream, mailboxSnap, "mailboxes-restored", recovery)
+	if *checkpoint.CoveredCopySeq <= link.RestoredThrough {
+		t.Fatalf("c3's checkpoint covers %d, want it above the restored mailbox tail %d", *checkpoint.CoveredCopySeq, link.RestoredThrough)
+	}
 
-	_, bw := r.owner(t, 1, holderB)
-	_, bArm := r.recoverAndRebuild(t, bw, aArm.State())
+	var logs logtest.Recorder
+	cfg := config(0, holderB)
+	cfg.Logger = slog.New(&logs)
+	b, _, _ := r.acquire(t, 1, cfg)
+	bw := writerOf(t, b, 0)
+	rec, bArm := r.recoverAndRebuild(t, bw, aArm.State())
+	point.requireRecovery(t, rec, &logs, link.RestoredThrough)
 	requireOwnMarkersStoredAnew(t, r, bArm, link.RestoredThrough, kept, keptSeqs[0], lost)
 }
 
@@ -1077,5 +1132,136 @@ func requireRebuildCompletes(t *testing.T, r *restoreRig, mailbox string, recove
 	}
 	for _, id := range recoveryIDs {
 		r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.MarkerRebuildComplete, RecoveryID: id})
+	}
+}
+
+func fixturePointClock(t *testing.T) *clocktest.Fake {
+	t.Helper()
+	fake := clocktest.Held()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(stop)
+		<-stopped
+	})
+	go func() {
+		defer close(stopped)
+		ticks := time.NewTicker(5 * time.Millisecond)
+		defer ticks.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticks.C:
+				fake.Advance(0)
+			}
+		}
+	}()
+	return fake
+}
+
+func fixturePointOwner(t *testing.T, r *restoreRig) (*store.Owner, *store.CopyWriter, time.Time) {
+	t.Helper()
+	fake := &pointClock{at: time.Now()}
+	cfg := config(0, holderA)
+	cfg.Clock = fake.clock()
+	owner, _, _ := r.acquire(t, 0, cfg)
+	return owner, writerOf(t, owner, 0), fake.now()
+}
+
+type fixtureRecoveryPoint struct {
+	key     string
+	after   protocol.Position
+	covered uint64
+}
+
+func requireFixtureCheckpoint(t *testing.T, r *restoreRig, partition uint32, after, covered uint64) listenerwire.FanoutCheckpoint {
+	t.Helper()
+	checkpoint, ok := r.checkpoint(t, partition)
+	source := r.streamID(t, bus.Stream)
+	mailboxes, err := r.ops.Leader(native.MailboxStream).StreamStatus(testnats.Context(t), native.MailboxStream, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || checkpoint.SourceStreamID != source || checkpoint.SourceSeq != after ||
+		checkpoint.MailboxStreamID != mailboxes.ID || checkpoint.CoveredCopySeq == nil || *checkpoint.CoveredCopySeq != covered ||
+		covered == 0 || covered < mailboxes.FirstSequence || covered > mailboxes.LastSequence {
+		t.Fatalf("partition %d's checkpoint is %+v, want %s/%d covering retained %s/%d through %d", partition, checkpoint, source, after, mailboxes.ID, covered, mailboxes.LastSequence)
+	}
+	return checkpoint
+}
+
+func requireFixturePoint(t *testing.T, r *restoreRig, partition uint32, at time.Time, after, covered uint64) fixtureRecoveryPoint {
+	t.Helper()
+	checkpoint := requireFixtureCheckpoint(t, r, partition, after, covered)
+	key := pointKeyOf(partition, checkpoint.MailboxStreamID, checkpoint.SourceStreamID, covered, at)
+	point := testwait.Until(t, "the owner's recovery point at "+key, func() (storedPoint, bool) {
+		value, ok := r.points(t, partition)[key]
+		return value, ok
+	})
+	if point.Start != after || point.Floor != 0 {
+		t.Fatalf("the owner's point %s is %+v, want source start %d and no open-copy floor", key, point, after)
+	}
+	return fixtureRecoveryPoint{key: key, after: protocol.Position{StreamID: checkpoint.SourceStreamID, Seq: after}, covered: covered}
+}
+
+func awaitFixturePoint(t *testing.T, r *restoreRig, fake *clocktest.Fake, after, covered uint64) fixtureRecoveryPoint {
+	t.Helper()
+	requireFixtureCheckpoint(t, r, 1, after, covered)
+	at := fake.Now().Truncate(time.Minute).Add(time.Minute + time.Second)
+	fake.Set(at)
+	return requireFixturePoint(t, r, 1, at, after, covered)
+}
+
+func (p fixtureRecoveryPoint) requireOnly(t *testing.T, r *restoreRig, partition uint32) {
+	t.Helper()
+	points := r.points(t, partition)
+	if point, ok := points[p.key]; !ok || len(points) != 1 || point.Start != p.after.Seq {
+		t.Fatalf("partition %d holds points %+v, want only %s starting after %+v", partition, points, p.key, p.after)
+	}
+}
+
+func (p fixtureRecoveryPoint) requireRecovery(t *testing.T, recovery *store.Recovery, logs *logtest.Recorder, through uint64) {
+	t.Helper()
+	after, linked := recovery.Chain.Map(p.after.StreamID, p.after.Seq)
+	want := protocol.Position{StreamID: recovery.Chain.Identity, Seq: after}
+	if !linked || recovery.After != want {
+		t.Fatalf("the rebuild starts after %+v, want point %s mapped from %+v to %+v (linked %t)", recovery.After, p.key, p.after, want, linked)
+	}
+	recovery.LogStart(nil)
+	p.requireSelected(t, logs, want, through)
+}
+
+func (p fixtureRecoveryPoint) requireSelected(t *testing.T, logs *logtest.Recorder, after protocol.Position, through uint64) {
+	t.Helper()
+	type selection struct {
+		point   string
+		after   protocol.Position
+		through uint64
+	}
+	got := testwait.Until(t, "the recovered owner's selected point "+p.key, func() (selection, bool) {
+		for _, record := range logs.Records() {
+			var selected selection
+			found := false
+			record.Attrs(func(attr slog.Attr) bool {
+				switch attr.Key {
+				case "point":
+					selected.point = attr.Value.String()
+				case "source_stream_id":
+					selected.after.StreamID = attr.Value.String()
+				case "source_start":
+					selected.after.Seq, found = attr.Value.Uint64(), true
+				case "restored_through":
+					selected.through = attr.Value.Uint64()
+				}
+				return true
+			})
+			if found {
+				return selected, true
+			}
+		}
+		return selection{}, false
+	})
+	if got.point != stateSubject(p.key) || got.after != after || got.through != through || p.covered > through {
+		t.Fatalf("the recovered owner selected %+v, want point %s after %+v with coverage %d at or below restored tail %d", got, stateSubject(p.key), after, p.covered, through)
 	}
 }
