@@ -48,6 +48,10 @@ inputs:
       secret and a Dependabot run's store holds none, so both run uncached either way.
     required: false
     default: "false"
+  restore-repository-cache:
+    description: Restore the shared repository cache. Disable this when the job restores its own repository cache.
+    required: false
+    default: "true"
   bazel-diff:
     description: >-
       Install the pinned bazel-diff binary alongside Bazel.
@@ -157,6 +161,7 @@ runs:
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel, downloader config $downloader_config"
 
     - name: Restore Bazel repository cache
+      if: inputs.restore-repository-cache == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/repository-cache
@@ -201,6 +206,8 @@ runs:
           echo "::error::setup-bazel: this job gets no unprivileged user namespace, so Bazel cannot run linux-sandbox and block-network would block nothing" >&2
           exit 1
         fi
+        sudo -n mkdir -p /mnt/legion-bazel-sandbox
+        sudo -n mount -t tmpfs -o "size=50%,nosuid,nodev,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs /mnt/legion-bazel-sandbox
         bash "$GITHUB_ACTION_PATH/sandbox-rc.sh" "$BAZEL_WORKSPACE/.github/actions/setup-bazel/sandbox.bazelrc" >> "$HOME/.bazelrc"
         # linux-sandbox mounts all but an action's own directories read-only. A test that runs go
         # writes the build and module caches export-go-env passes it (.bazelrc's GOCACHE and

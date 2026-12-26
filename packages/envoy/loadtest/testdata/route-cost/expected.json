@@ -1,0 +1,97 @@
+[
+  {
+    "route": "GET /api/v1/issues/{key}/events",
+    "count": 23,
+    "not_modified": 0,
+    "other_non_2xx": 2,
+    "p95_ms": 20476,
+    "ended_after_window": 2,
+    "outside_window": 2,
+    "statuses": {
+      "200": 21,
+      "499": 2
+    }
+  },
+  {
+    "route": "GET /api/v1/inbox",
+    "count": 23,
+    "not_modified": 0,
+    "other_non_2xx": 23,
+    "p95_ms": 30021,
+    "ended_after_window": 2,
+    "outside_window": 2,
+    "statuses": {
+      "499": 23
+    }
+  },
+  {
+    "route": "GET /api/v1/references?to=",
+    "count": 23,
+    "not_modified": 0,
+    "other_non_2xx": 23,
+    "p95_ms": 30036,
+    "ended_after_window": 2,
+    "outside_window": 2,
+    "statuses": {
+      "499": 23
+    }
+  },
+  {
+    "route": "GET /api/v1/search",
+    "count": 23,
+    "not_modified": 0,
+    "other_non_2xx": 23,
+    "p95_ms": 30020,
+    "ended_after_window": 2,
+    "outside_window": 2,
+    "statuses": {
+      "499": 23
+    }
+  },
+  {
+    "route": "GET /api/v1/issues/{key}/comments",
+    "count": 23,
+    "not_modified": 0,
+    "other_non_2xx": 2,
+    "p95_ms": 20477,
+    "ended_after_window": 2,
+    "outside_window": 2,
+    "statuses": {
+      "200": 21,
+      "499": 2
+    }
+  },
+  {
+    "route": "GET-IF /api/v1/issues/{key}/events",
+    "count": 23,
+    "not_modified": 0,
+    "other_non_2xx": 23,
+    "p95_ms": 30047,
+    "ended_after_window": 2,
+    "outside_window": 23,
+    "statuses": {
+      "499": 23
+    },
+    "unvalidated": {
+      "in_window": 0,
+      "outside_window": 3
+    }
+  },
+  {
+    "route": "GET-IF /api/v1/issues/{key}/comments",
+    "count": 23,
+    "not_modified": 21,
+    "other_non_2xx": 2,
+    "p95_ms": 20452,
+    "ended_after_window": 2,
+    "outside_window": 23,
+    "statuses": {
+      "304": 21,
+      "499": 2
+    },
+    "unvalidated": {
+      "in_window": 0,
+      "outside_window": 3
+    }
+  }
+]
