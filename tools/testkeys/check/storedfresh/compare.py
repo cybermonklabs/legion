@@ -515,8 +515,21 @@ for index, commit in enumerate(COMMITS):
             sources = [p for p in pkgs if index > 0 and not p.endswith(".test")]
             must = {p for p in sources if moved(p, 2)}
             changed = {p for p in sources if moved(p, 2, 3)}
-            upper = changed | {p for p, v in pkgs.items() if changed & set(v[1])}
-            own = {plain(p) for p, v in pkgs.items() if not v[0].startswith("/")}
+            # A dependant names what it imports by import path: a dep list holds `<path>`, never
+            # the `<path> [<path>.test]` variant of the same source. A commit that changes only a
+            # package's test files leaves the changed set holding that variant alone, so the
+            # relation is read on plain import paths; on the decorated name it finds no dependant
+            # at all (internal/dispatch/store race at 8b32ef72e32: 1 changed package, 50 packages
+            # whose dep list names store, 49 of them read as outside).
+            changed_plain = {plain(p) for p in changed}
+            upper = changed | {p for p, v in pkgs.items() if changed_plain & {plain(d) for d in v[1]}}
+            # What the commit's own file lists say each run must analyse, never what a run did. A
+            # package of the checkout with no file this build compiles or embeds has no source to
+            # parse or type-check: a directory whose only Go files are external test files lists
+            # its own import path with no files at all, and the package a run analyses is the
+            # external test one, `<path>_test [<path>.test]`, which the list names with its files.
+            # A directory with both kinds lists both, and both are expected.
+            own = {plain(p) for p, v in pkgs.items() if not v[0].startswith("/") and v[2]}
             lower_plain = {plain(p) for p in changed}
             upper_plain = {plain(p) for p in upper}
             analysed = set(kept_trace[0])

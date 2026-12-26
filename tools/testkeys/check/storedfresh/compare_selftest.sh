@@ -324,6 +324,62 @@ printf '%s  ./.gen/g.go\n' "$(sum g)" >>"$W/digests/$C2.digests.tsv"
 parsed g.go "$(sum g)"
 expect "a parsed file under a dot-directory of the root" FAIL "['.gen']" "$W"
 
+# What each run must analyse comes from the commit's own file lists. A directory whose only Go
+# files are external test files lists its import path with no file at all, so no run can parse or
+# type-check it; the package a run analyses is `<path>_test [<path>.test]`, which the list names
+# with its files. These four worlds hold both shapes, and a fifth shows the test-variant
+# dependants.
+external_only() { # the xonly directory: only external test files, at both commits
+	local c
+	for c in "$C1" "$C2"; do
+		printf '%s/xonly\tpackages/envoy/xonly\t\t\t\n' "$PKG" >>"$W/meta/$c.$SLUG.plain.deps"
+		printf '%s/xonly_test [%s/xonly.test]\tpackages/envoy/xonly\t\tx_test.go|\t\n' "$PKG" "$PKG" \
+			>>"$W/meta/$c.$SLUG.plain.deps"
+	done
+}
+
+build "$W"
+external_only
+for c in "$C1" "$C2"; do
+	printf 'check\t%s/xonly_test [%s/xonly.test]\tbodies\n' "$PKG" "$PKG" >>"$W/results/$c/$SLUG.plain.fresh.trace"
+done
+expect "a directory whose only Go files are external test files" PASS "c-stored-equals-fresh: PASS" "$W"
+
+build "$W"
+external_only
+expect "the external test package of such a directory, which no run analysed" FAIL "fixture/xonly_test" "$W"
+
+build "$W"
+for c in "$C1" "$C2"; do
+	printf '%s/both\tpackages/envoy/both\t\tb2.go|\t\n' "$PKG" >>"$W/meta/$c.$SLUG.plain.deps"
+	printf '%s/both_test [%s/both.test]\tpackages/envoy/both\t\tb2_test.go|\t\n' "$PKG" "$PKG" \
+		>>"$W/meta/$c.$SLUG.plain.deps"
+	printf 'check\t%s/both_test [%s/both.test]\tbodies\n' "$PKG" "$PKG" >>"$W/results/$c/$SLUG.plain.fresh.trace"
+done
+expect "a directory with both kinds, whose own package no run analysed" FAIL "fixture/both'" "$W"
+
+# A dep list names an import path, never the `[<path>.test]` variant of the same source. A commit
+# that changes only a package's test files leaves the changed set holding that variant alone, and
+# a dependant of the package is still a dependant.
+test_variant() { # the fixture's test variant, and `other` importing the fixture
+	local c
+	for c in "$C1" "$C2"; do
+		printf '%s\tpackages/envoy/fixture\t\ta.go|\t\n%s [%s.test]\tpackages/envoy/fixture\t\ta.go|a_test.go|\t\n%s/other\tpackages/envoy/other\t%s\tb.go|data.txt|\t\n%s/spare\tpackages/envoy/spare\t\tc.go|\t\n' \
+			"$PKG" "$PKG" "$PKG" "$PKG" "$PKG" "$PKG" >"$W/meta/$c.$SLUG.plain.deps"
+	done
+	printf 'packages/envoy/fixture/a_test.go\n' >"$W/meta/$C2.changed-files"
+}
+
+build "$W"
+test_variant
+printf 'check\t%s [%s.test]\tbodies\ncheck\t%s/other\tbodies\n' "$PKG" "$PKG" "$PKG" >"$W/results/$C2/$SLUG.plain.kept.trace"
+expect "a commit that changes only test files, and a dependant of that package" PASS "c-stored-equals-fresh: PASS" "$W"
+
+build "$W"
+test_variant
+printf 'check\t%s [%s.test]\tbodies\ncheck\t%s/spare\tbodies\n' "$PKG" "$PKG" "$PKG" >"$W/results/$C2/$SLUG.plain.kept.trace"
+expect "the same commit, with a package that depends on nothing changed" FAIL "outside the changed ones" "$W"
+
 echo
 echo "compare.py self-test: $pass of $((pass + fail)) cases as wanted"
 exit $((fail > 0))
