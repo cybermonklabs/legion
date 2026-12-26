@@ -118,6 +118,7 @@ The three share one module, which pins their dependency versions, and one image;
   A shared session group is read and changed only when its complete membership is visible; owner-authorized membership reads prevent row security from admitting a visible subset as the whole group.
   Operational settings, compatibility markers and pending changes deny direct request SQL; declared owner operations read settings, while owner-run triggers maintain pending changes and staging prefixes without granting callers a privileged writer.
   Session-group member protection follows the canonical session row, independently of the owner operation that must inspect complete membership.
+  A verified no-op rechecks complete membership and named-source visibility after waits without acquiring the change-log lock.
   Settings and delivery answers project hidden references on caller-local values; raw job identities remain unchanged until matching and grouping finish.
   Title selection uses the projected display fields so a query cannot match a hidden reference.
 
@@ -256,6 +257,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+
+- `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
+  The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.
+  The public package defines its own input type and converts it by value at the parser boundary.
+  The parser version binds a body's carried inputs to the rules that read them; a reader accepts no inputs from another version.
 
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.

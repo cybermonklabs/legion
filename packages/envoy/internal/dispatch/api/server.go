@@ -501,11 +501,10 @@ type Deps struct {
 	// PARENT_STATUS_CONFLICT, and a reopen moves the closed issues above it to in_progress
 	// (parent_status_rule.go). The zero value holds in no project.
 	ParentStatusRule ParentStatusRule
-	// Telemetry reads the event store's views: the Legion board's numbers and each project's
-	// Delivery and Pipeline numbers (cmd/dispatch: DISPATCH_CLICKHOUSE_READ_USER beside
-	// DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a deployment with no ClickHouse or no read
-	// user, shows current state alone and says "telemetry not configured" where the numbers would be
-	// (telemetryStatusOf).
+	// Telemetry reads the event store's views: the Legion board's numbers (cmd/dispatch:
+	// DISPATCH_CLICKHOUSE_READ_USER beside DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a
+	// deployment with no ClickHouse or no read user, shows current state alone and says "telemetry
+	// not configured" where the numbers would be (telemetryStatusOf).
 	Telemetry *telemetry.Reader
 	// Logger is where the server writes the lines it writes through log: each request's access-log
 	// line and the one debug line of a request its client closed (accesslog.HandlerOn), and every
@@ -1055,15 +1054,6 @@ type server struct {
 	serverSessionsState
 }
 
-// warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of
-// production job names and optional apply step.
-type warnedProductionRun struct {
-	repo      string
-	runID     int64
-	jobNames  string
-	applyStep string
-}
-
 // queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
 // serves both the plain-read and in-transaction paths. A loader that reads
 // several statements at once queues them in one batch on it (loadArtifactDetails,
@@ -1498,6 +1488,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
 		deps.Notices.OnConnected(s.socketAccess.Invalidate)
 	}
+	if deps.Store != nil {
+		s.startSocketAccessRefresh(lifetime)
+	}
 	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
 	// the server's own seam, with the write's transaction dropped: the setting that sets it names
 	// the post alone, and the seam's other callers are this package's tests, which read the
@@ -1878,9 +1871,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // approve-only token 403 APPROVE_ONLY_TOKEN there too. The socket is admitted by whichever
 // credential optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so
 // its check resolves that same credential again (callerStillResolves), and a broker-issued token
-// asks the broker as the document socket's check does (brokerTokenStillLive). What the socket
-// relays is held to no viewer yet, so the sight gate refuses it to a restricted member at the
-// upgrade and admits every full member (holdUntilPrivate).
+// asks the broker as the document socket's check does (brokerTokenStillLive).
 //
 // The upgrade's time on authentication is marked just inside whileCallerResolves, so no check,
 // which resolves on a copy of the request taken outside it, adds to it, and is observed when the
@@ -1893,9 +1884,15 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // Every live socket's first check waits for the upgrade's own resolution of its caller
 // (awaitLiveUpgrade, serveLiveSocket), so no check joins and cancels the read the upgrade waits on.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(liveSocketRoute, apiRoute{},
-		s.trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewerOf, s.writeAuthenticationError,
-			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
+	viewed := func(w http.ResponseWriter, r *http.Request) {
+		r, _, _, err := s.liveSocketViewerOf(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		s.refuseUnstorableParameters(liveSocketPattern, serve)(w, r)
+	}
+	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(liveSocketRoute, apiRoute{}, s.trackTransactions(viewed)))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
 		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares)
 }

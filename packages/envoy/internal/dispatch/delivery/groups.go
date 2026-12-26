@@ -165,15 +165,6 @@ func getSessionGroup(ctx context.Context, q store.Queryer, id string) (SessionGr
 	return group, err
 }
 
-// SessionGroupExists reports only a group whose complete membership the caller can read.
-func SessionGroupExists(ctx context.Context, q store.Queryer, id string) (bool, error) {
-	_, err := getSessionGroup(sessionGroupContext(ctx), q, id)
-	if errors.Is(err, ErrSessionGroupNotFound) {
-		return false, nil
-	}
-	return err == nil, err
-}
-
 func refuseUnseenGroupSessions(ctx context.Context, tx pgx.Tx, sessions []string) error {
 	var hidden bool
 	err := store.AsOwnerIn(ctx, tx, OwnerManagesSessionGroups, func(q store.Queryer) error {
@@ -470,9 +461,14 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 		return SessionGroup{}, ErrSessionGroupEmpty
 	}
 	if !setsName && len(removed) == 0 && len(added) == 0 {
-		return writeSessionGroup(ctx, tx, func() (SessionGroup, error) {
-			return lockCurrentSessionGroup(ctx, tx, id, slices.Concat(update.Add, update.Remove))
-		})
+		fresh, err := lockCurrentSessionGroup(ctx, tx, id, slices.Concat(update.Add, update.Remove))
+		if err != nil {
+			return SessionGroup{}, err
+		}
+		if fresh.Name != current.Name || !slices.Equal(fresh.Sessions, current.Sessions) {
+			return SessionGroup{}, ErrSessionGroupNotFound
+		}
+		return fresh, nil
 	}
 	if err := refuseHeldSessions(ctx, tx, &id, added); err != nil {
 		return SessionGroup{}, err

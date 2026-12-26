@@ -4,16 +4,22 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type groupsTimeline struct {
@@ -68,17 +74,20 @@ func seedGroupsTimeline(t *testing.T, database *store.Store, firstSessions []str
 	recordSessionTitles(t, database, merged.Add(-time.Hour), titles)
 }
 
-func readGroupsTimeline(t *testing.T, handler http.Handler, query string) groupsTimeline {
+func readGroupsTimeline(t *testing.T, database *store.Store, query string) groupsTimeline {
 	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?"+query, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET timeline?%s: status = %d, body = %s", query, response.Code, response.Body.String())
-	}
-	var body groupsTimeline
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode timeline?%s: %v", query, err)
-	}
-	return body
+	return decodeDeliveryBody[groupsTimeline](t, database, deliveryLiveTimeline, query)
+}
+
+func readRelationshipDeliveryView(t *testing.T, handler http.Handler, view DeliveryLiveView, login string) json.RawMessage {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	testcleanup.Add(t, server.Close)
+	address := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/live?" + url.Values{contracts.LiveSocketWebBuildParam: {"dev"}}.Encode()
+	client := openLiveSocketAt(t, gws.DefaultDialer, address, asUser(login)).read()
+	defer client.conn.Close()
+	client.send(t, deliverySubscribe("delivery", view))
+	return client.snapshot(t, "delivery").Body
 }
 
 func (body groupsTimeline) parentAgents() map[string]string {
@@ -95,14 +104,14 @@ func (body groupsTimeline) parentAgents() map[string]string {
 
 func TestTimelineShowsAGroupAsTheParentAgentOfItsSessionsPRs(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	seedGroupsTimeline(t, database, []string{"s1", "s2", "s3", ""}, map[int]bool{2: true}, map[string]string{
 		"s1": "Planner one", "s2": "Planner two", "s3": "Reviewer",
 	})
-	group := createSessionGroup(t, handler, "Planners", "s1", "s2")
+	group := createSessionGroup(t, database, "Planners", "s1", "s2")
 	value := "group:" + group.ID
 
-	body := readGroupsTimeline(t, handler, groupsWindow)
+	body := readGroupsTimeline(t, database, groupsWindow)
 	wantAgents := map[string]string{
 		"acme/widgets#1": value, "acme/widgets#2": value, "acme/widgets#3": "Reviewer", "acme/widgets#4": "<null>",
 	}
@@ -129,7 +138,7 @@ func TestTimelineShowsAGroupAsTheParentAgentOfItsSessionsPRs(t *testing.T) {
 		t.Errorf("session_pr_counts = %v, want %v", body.SessionPRCounts, want)
 	}
 
-	filtered := readGroupsTimeline(t, handler, groupsWindow+"&parent_agent="+value)
+	filtered := readGroupsTimeline(t, database, groupsWindow+"&parent_agent="+value)
 	if got := deliveryPRIDsOf(filtered); !reflect.DeepEqual(got, []string{"acme/widgets#1", "acme/widgets#2"}) {
 		t.Errorf("parent_agent=%s prs = %v, want #1 and #2", value, got)
 	}
@@ -138,28 +147,14 @@ func TestTimelineShowsAGroupAsTheParentAgentOfItsSessionsPRs(t *testing.T) {
 	}
 }
 
-func TestDeletingAGroupRestoresItsSessionsOwnValues(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	seedGroupsTimeline(t, database, []string{"s1", "s2"}, nil, map[string]string{"s1": "Planner one", "s2": "Planner two"})
-	group := createSessionGroup(t, handler, "Planners", "s1", "s2")
-	if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/delivery/session-groups/"+group.ID, nil, "alice"); response.Code != http.StatusNoContent {
-		t.Fatalf("delete: status = %d, body = %s", response.Code, response.Body.String())
-	}
-	want := map[string]string{"acme/widgets#1": "Planner one", "acme/widgets#2": "Planner two"}
-	if got := readGroupsTimeline(t, handler, groupsWindow).parentAgents(); !reflect.DeepEqual(got, want) {
-		t.Errorf("parent_agent by PR after delete = %v, want %v", got, want)
-	}
-}
-
 func TestALaterSessionTakingAGroupsNameStandsApart(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	seedGroupsTimeline(t, database, []string{"s1", "s5"}, nil, map[string]string{"s1": "Planner", "s5": "Builder"})
-	group := createSessionGroup(t, handler, "Planner", "s1")
+	group := createSessionGroup(t, database, "Planner", "s1")
 	recordSessionTitles(t, database, time.Date(2024, 3, 1, 13, 0, 0, 0, time.UTC), map[string]string{"s5": "Planner"})
 
-	body := readGroupsTimeline(t, handler, groupsWindow)
+	body := readGroupsTimeline(t, database, groupsWindow)
 	value := "group:" + group.ID
 	want := map[string]string{"acme/widgets#1": value, "acme/widgets#2": "Planner (s5)"}
 	if got := body.parentAgents(); !reflect.DeepEqual(got, want) {
@@ -172,21 +167,17 @@ func TestALaterSessionTakingAGroupsNameStandsApart(t *testing.T) {
 
 func TestGroupedMeasuresMatchTheTimelines(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	seedGroupsTimeline(t, database, []string{"s1", "s2", "s3"}, map[int]bool{2: true}, map[string]string{"s1": "One", "s2": "Two", "s3": "Three"})
-	group := createSessionGroup(t, handler, "Planners", "s1", "s2")
+	group := createSessionGroup(t, database, "Planners", "s1", "s2")
 	query := groupsWindow + "&parent_agent=group:" + group.ID
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?"+query, nil, "alice")
-	var timeline struct {
+	timeline := decodeDeliveryBody[struct {
 		Measures deliveryMeasuresResponse `json:"measures"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &timeline); err != nil {
-		t.Fatalf("decode timeline: %v", err)
-	}
-	got, want := timeline.Measures, getDeliveryMeasures(t, handler, query)
+	}](t, database, deliveryLiveTimeline, query)
+	got, want := timeline.Measures, getDeliveryMeasures(t, database, query)
 	got.ComputedAt, want.ComputedAt = time.Time{}, time.Time{}
 	if !reflect.DeepEqual(got, want) {
-		t.Errorf("timeline measures = %+v, want the measures route's %+v", got, want)
+		t.Errorf("timeline measures = %+v, want the measures view's %+v", got, want)
 	}
 	if math.Abs(want.Measures.ReworkShare-0.5) > 1e-9 {
 		t.Errorf("measures rework_share = %v, want 0.5 over the group's two pull requests", want.Measures.ReworkShare)
@@ -218,7 +209,7 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 			when 1 then array['timeline-visible', 'timeline-hidden']
 			when 2 then array['timeline-hidden', 'timeline-visible'] end
 		where repo = 'acme/widgets' and number in (1, 2)`)
-	group := createSessionGroup(t, rig.handler, "Mixed crew", "timeline-visible", "timeline-hidden")
+	group := createSessionGroup(t, rig.database, "Mixed crew", "timeline-visible", "timeline-hidden")
 	hiddenIssue := rig.issue(t, privateTestProject, "Hidden delivery attribution", map[string]any{"priority": 2})
 	visibleIssue := rig.issue(t, brokerTestProject, "Visible inherited delivery", map[string]any{"parent": hiddenIssue})
 	seedExec(t, rig.database, "hidden pull-request attribution", `
@@ -230,24 +221,26 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 	seedMember(t, rig.database, rig.deps, "bob", "full", "")
 	seedMember(t, rig.database, rig.deps, "limited-timeline@example.com", "restricted", brokerTestProject)
 	seedMember(t, rig.database, rig.deps, "limited-timeline@example.com", "restricted", "ACME")
+	from := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
+	view := timelineRange(from, from.Add(24*time.Hour), "")
+	filteredView := view
+	query := "parent_agent=group:" + group.ID
+	filteredView.Query = &query
 	for _, person := range []string{"bob", "limited-timeline@example.com"} {
-		response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/delivery/timeline?"+groupsWindow, nil, person)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET timeline as %s: %d %s", person, response.Code, response.Body)
-		}
+		response := readRelationshipDeliveryView(t, rig.handler, view, person)
 		var body groupsTimeline
-		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		if err := json.Unmarshal(response, &body); err != nil {
 			t.Fatalf("decode timeline as %s: %v", person, err)
 		}
 		if len(body.SessionGroups) != 0 {
 			t.Errorf("%s reads hidden mixed group %+v; want none", person, body.SessionGroups)
 		}
-		if strings.Contains(response.Body.String(), "Mixed crew") || strings.Contains(response.Body.String(), group.ID) {
-			t.Errorf("%s timeline discloses hidden group %s: %s", person, group.ID, response.Body)
+		if strings.Contains(string(response), "Mixed crew") || strings.Contains(string(response), group.ID) {
+			t.Errorf("%s timeline discloses hidden group %s: %s", person, group.ID, response)
 		}
 		for _, hidden := range []string{"timeline-hidden", "Hidden planner", hiddenIssue, "Private delivery payload", "acme/widgets#3"} {
-			if strings.Contains(response.Body.String(), hidden) {
-				t.Errorf("%s timeline discloses hidden nested identity %q: %s", person, hidden, response.Body)
+			if strings.Contains(string(response), hidden) {
+				t.Errorf("%s timeline discloses hidden nested identity %q: %s", person, hidden, response)
 			}
 		}
 		for _, pr := range body.PRs {
@@ -281,19 +274,20 @@ func TestDeliveryTimelineHidesGroupsWithHiddenMembers(t *testing.T) {
 		if got := body.FacetCounts["session"]["timeline-hidden"]; got != 0 {
 			t.Errorf("%s session facet counts the hidden session %d times", person, got)
 		}
-		filtered := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/delivery/timeline?"+groupsWindow+"&parent_agent=group:"+group.ID, nil, person)
-		if filtered.Code != http.StatusOK {
-			t.Fatalf("GET filtered timeline as %s: %d %s", person, filtered.Code, filtered.Body)
-		}
+		filtered := readRelationshipDeliveryView(t, rig.handler, filteredView, person)
 		var selected groupsTimeline
-		if err := json.Unmarshal(filtered.Body.Bytes(), &selected); err != nil {
+		if err := json.Unmarshal(filtered, &selected); err != nil {
 			t.Fatalf("decode filtered timeline as %s: %v", person, err)
 		}
 		if len(selected.PRs) != 0 {
 			t.Errorf("%s parent_agent=group:%s selected %+v; want no PRs", person, group.ID, selected.PRs)
 		}
 	}
-	inside := readGroupsTimeline(t, rig.handler, groupsWindow)
+	authorized := readRelationshipDeliveryView(t, rig.handler, view, brokerTestPerson)
+	var inside groupsTimeline
+	if err := json.Unmarshal(authorized, &inside); err != nil {
+		t.Fatalf("decode authorized timeline: %v", err)
+	}
 	if len(inside.SessionGroups) != 1 || inside.SessionGroups[0].ID != group.ID {
 		t.Fatalf("authorized timeline reader session_groups = %+v; want %s", inside.SessionGroups, group.ID)
 	}
@@ -312,7 +306,7 @@ func TestSessionGroupSocketReadUsesItsReader(t *testing.T) {
 	seedExec(t, rig.database, "a hidden socket group member", `
 		insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ('socket-hidden-session', $1, true, 'alice')`, privateTestProject)
-	createSessionGroup(t, rig.handler, "Socket private crew", "socket-hidden-session")
+	createSessionGroup(t, rig.database, "Socket private crew", "socket-hidden-session")
 	rig.makePrivate(t)
 	requests := storetest.Request(t, rig.database)
 	for _, viewer := range []*model.Viewer{

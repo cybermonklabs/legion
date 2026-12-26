@@ -2,6 +2,8 @@ package delivery
 
 import (
 	"context"
+	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -9,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var groupTestActor = model.Actor{Kind: "user", ID: "alice"}
@@ -104,6 +108,115 @@ func TestEachRenameOfAGroupAheadOfTheClockHoldsALaterUpdatedAt(t *testing.T) {
 		want := ahead.Add(time.Duration(step+1) * time.Microsecond)
 		if renamed.Name != name || !renamed.UpdatedAt.Equal(want) {
 			t.Fatalf("rename %d answered %q at %s, want %q at %s, one microsecond past the version before it", step+1, renamed.Name, renamed.UpdatedAt, name, want)
+		}
+	}
+}
+
+func TestSessionGroupNoopRechecksAdmissionAfterASourceWait(t *testing.T) {
+	t.Parallel()
+	for _, open := range []bool{true, false} {
+		for _, namedOnly := range []bool{false, true} {
+			name := "retained-member"
+			if namedOnly {
+				name = "named-nonmember"
+			}
+			if open {
+				name += "/full"
+			} else {
+				name += "/limited"
+			}
+			t.Run(name, func(t *testing.T) {
+				database := storetest.Open(t)
+				ctx, pool := t.Context(), database.Pool
+				const reader = "group-reader@example.com"
+				for _, statement := range []string{
+					`insert into people (email, member_kind) values ($1, 'full')`,
+					`insert into projects (key, name, default_assignee) values
+						('GROUPPUB', 'Visible group work', $1), ('GROUPPRIV', 'Hidden group work', $1)`,
+				} {
+					if _, err := pool.Exec(ctx, statement, reader); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, use := range []store.SessionUse{
+					{Session: "steady", Person: reader, Project: "GROUPPUB", Broker: true},
+					{Session: "moving", Person: reader},
+				} {
+					if _, err := store.RecordSessionUse(ctx, pool, use); err != nil {
+						t.Fatal(err)
+					}
+				}
+				members := []string{"steady", "moving"}
+				update := SessionGroupUpdate{Add: []string{"steady"}}
+				if namedOnly {
+					members = []string{"steady"}
+					update.Remove = []string{"moving"}
+				}
+				group := createCommittedGroup(t, ctx, pool, "Unchanged crew", members...)
+				gate, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer gate.Rollback(context.Background())
+				if _, err := gate.Exec(ctx, `select id from agent_sessions where id = 'moving' for update`); err != nil {
+					t.Fatal(err)
+				}
+				requests := storetest.Request(t, database).Pool
+				requestCtx := store.WithOwnerRules(store.WithViewer(ctx, store.Viewer{
+					Person: reader, Sees: []string{"GROUPPUB"}, Open: open,
+				}), t.Name(), []store.OwnerRule{OwnerManagesSessionGroups})
+				tx, err := requests.Begin(requestCtx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(context.Background())
+				edit := goTimed(func() error {
+					_, err := UpdateSessionGroup(requestCtx, tx, group.ID, update, groupTestActor)
+					return errors.Join(err, tx.Rollback(context.Background()))
+				})
+				if answer, early := storetest.WaitForQueuedBehind(t, gate, tx.Conn().PgConn().PID(), edit); early {
+					t.Fatalf("no-op answered before waiting for its held source: %v", answer.err)
+				}
+				storetest.WaitForStatementBehind(t, database, gate, `select id from agent_sessions
+		where id = any($1::text[]) order by id for share`)
+				settled, err := store.RecordSessionUse(ctx, gate, store.SessionUse{
+					Session: "moving", Person: reader, Project: "GROUPPRIV", Broker: true,
+				})
+				if err != nil || !settled {
+					t.Fatalf("place the waited-for source: settled=%t error=%v", settled, err)
+				}
+				if err := gate.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := testwait.Receive(t, "the no-op to refuse its newly hidden source", edit).err; !errors.Is(err, ErrSessionGroupNotFound) {
+					t.Fatalf("no-op after source protection changed: %v, want ErrSessionGroupNotFound", err)
+				}
+				var project string
+				if err := pool.QueryRow(ctx, `select project_key from agent_sessions where id = 'moving'`).Scan(&project); err != nil || project != "GROUPPRIV" {
+					t.Fatalf("canonical source placement=%q error=%v, want GROUPPRIV", project, err)
+				}
+				if !namedOnly {
+					if err := pool.QueryRow(ctx, `select project_key from delivery_session_group_members where session_id = 'moving'`).Scan(&project); err != nil || project != "GROUPPRIV" {
+						t.Fatalf("member placement=%q error=%v, want GROUPPRIV", project, err)
+					}
+				}
+				stored, err := getSessionGroup(ctx, pool, group.ID)
+				if err != nil || !reflect.DeepEqual(stored, group) {
+					t.Fatalf("refused no-op changed the group: got=%+v want=%+v error=%v", stored, group, err)
+				}
+				allowedCtx := store.WithViewer(requestCtx, store.Viewer{
+					Person: reader, Sees: []string{"GROUPPUB", "GROUPPRIV"}, Open: open,
+				})
+				if err := pgx.BeginFunc(allowedCtx, requests, func(tx pgx.Tx) error {
+					allowed, err := UpdateSessionGroup(allowedCtx, tx, group.ID, update, groupTestActor)
+					if err == nil && !reflect.DeepEqual(allowed, group) {
+						return errors.New("authorized no-op changed the group's metadata or membership")
+					}
+					return err
+				}); err != nil {
+					t.Fatalf("authorized no-op after source protection changed: %v", err)
+				}
+			})
 		}
 	}
 }

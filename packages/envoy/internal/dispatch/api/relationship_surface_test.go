@@ -174,8 +174,7 @@ func TestRepositoryGraphWorkflowRoutesHoldTheHiddenViewer(t *testing.T) {
 						normalized.Code = response.Code
 						normalized.Body.WriteString(f.asEmpty(response.Body.String()))
 						drive := readRowDrives[name]
-						volatile := append(slices.Clone(drive.volatile), allPublicVolatile[name]...)
-						positive = positive || allPublicDifference(normalized, empty, volatile) != ""
+						positive = positive || allPublicDifference(normalized, empty, drive.volatile) != ""
 					}
 				}
 			}
@@ -347,7 +346,7 @@ func TestRelationshipSurfaceKeepsEveryPublicCaller(t *testing.T) {
 			names = append(names, name)
 		}
 		writer := world.brokerSend("the relationship writing credential", world.writer)
-		for _, name := range sendOrder(t, names, drives) {
+		for _, name := range names {
 			t.Run(name, func(t *testing.T) {
 				drive := drives[name]
 				target := world.fill(t, drive.target)
@@ -358,7 +357,7 @@ func TestRelationshipSurfaceKeepsEveryPublicCaller(t *testing.T) {
 				if baseline.Code != max(http.StatusOK, drive.status) {
 					t.Fatalf("owner control %s answered %d %s, want %d", name, baseline.Code, baseline.Body.String(), max(http.StatusOK, drive.status))
 				}
-				if difference := allPublicDifference(request, baseline, append(slices.Clone(drive.volatile), allPublicVolatile[name]...)); difference != "" {
+				if difference := allPublicDifference(request, baseline, drive.volatile); difference != "" {
 					t.Error(difference)
 				}
 			})

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func deliveryPrivacyViewerContext(t *testing.T, allowed bool, project, hidden string) context.Context {
@@ -31,6 +33,15 @@ func deliveryPrivacyViewerContext(t *testing.T, allowed bool, project, hidden st
 		slices.Sort(viewer.Sees)
 	}
 	return withHeldViewer(t.Context(), viewer)
+}
+
+func decodeDeliveryPrivacyBody[T any](t *testing.T, raw json.RawMessage) T {
+	t.Helper()
+	var body T
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("decode delivery answer: %v, body=%s", err, raw)
+	}
+	return body
 }
 
 func TestDeliverySettingsAndFreshnessProjectReconcileErrorsForEveryHTTPReader(t *testing.T) {
@@ -116,54 +127,62 @@ func TestDeliverySettingsAndFreshnessProjectReconcileErrorsForEveryHTTPReader(t 
 		CompletedAt: new(started.Add(10 * time.Minute)), Conclusion: new(delivery.DeliveryRunConclusionSuccess),
 		HeadBranch: new("main"), Event: new("push"),
 	}, []pipelineFixtureJob{{name: settings.ProductionJobNames[0], conclusion: "success", start: started, end: started.Add(10 * time.Minute)}})
-	type probe struct{ target, kind string }
-	probes := map[string]probe{}
-	window := "?from=2026-10-01T00:00:00Z&to=2026-10-03T00:00:00Z"
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		probes[prefix+"/settings/delivery"] = probe{prefix + "/settings/delivery", "settings"}
-		probes[prefix+"/delivery/timeline"] = probe{prefix + "/delivery/timeline" + window, "timeline"}
-		probes[prefix+"/delivery/measures"] = probe{prefix + "/delivery/measures" + window, "measures"}
-		probes[prefix+"/delivery/pipeline"] = probe{prefix + "/delivery/pipeline?at=2026-10-02T12:00:00Z", "pipeline"}
+	type probe struct {
+		name, target, kind string
+		view               DeliveryLiveView
 	}
-	probes["/api/v1/delivery/runs/{id}"] = probe{"/api/v1/delivery/runs/941", "run"}
-	probes["/api/v2/deploy-runs/{id}"] = probe{"/api/v2/deploy-runs/941", "run"}
+	probes := []probe{
+		{name: "/api/v1/settings/delivery", target: "/api/v1/settings/delivery", kind: "settings"},
+		{name: "/api/v2/settings/delivery", target: "/api/v2/settings/delivery", kind: "settings"},
+		{name: "live timeline", kind: deliveryLiveTimeline, view: timelineRange(at.Add(-36*time.Hour), at.Add(12*time.Hour), "")},
+		{name: "live measures", kind: deliveryLiveMeasures, view: measuresRange(at.Add(-36*time.Hour), at.Add(12*time.Hour), "")},
+		{name: "live pipeline", kind: deliveryLivePipeline, view: livePipelineView(&at)},
+	}
 	mounted := map[string]bool{}
 	for _, route := range (&server{deps: f.deps}).routes() {
 		if route.Method != http.MethodGet || !slices.Contains(route.OwnerRules, delivery.OwnerReadsDeliverySettings) {
 			continue
 		}
-		if _, exists := probes[route.Pattern]; !exists {
-			t.Fatalf("settings/freshness reader has no behavior probe: %s %s", route.Method, route.Pattern)
+		if !slices.ContainsFunc(probes, func(p probe) bool { return p.target == route.Pattern }) {
+			t.Fatalf("settings reader has no behavior probe: %s %s", route.Method, route.Pattern)
 		}
 		mounted[route.Pattern] = true
 	}
-	if len(mounted) != len(probes) {
-		t.Fatalf("mounted settings readers = %v, want all %d behavior probes", mounted, len(probes))
+	for _, target := range []string{"/api/v1/settings/delivery", "/api/v2/settings/delivery"} {
+		if !mounted[target] {
+			t.Errorf("settings reader is not mounted: %s", target)
+		}
 	}
-	for pattern, p := range probes {
-		t.Run(pattern, func(t *testing.T) {
+	for _, p := range probes {
+		t.Run(p.name, func(t *testing.T) {
 			var unchanged map[string]any
-			for _, login := range []string{accessFull, accessOwner, accessFull} {
-				response := f.send(t, http.MethodGet, p.target, nil, login)
-				wantStatus(t, "mounted settings reader as "+login, response, http.StatusOK)
-				answer := decodeBody[map[string]any](t, response)
+			for _, login := range []string{accessFull, accessOwner, accessFull, accessRestricted, accessOwner, accessRestricted} {
+				var raw json.RawMessage
+				if p.kind == "settings" {
+					response := f.send(t, http.MethodGet, p.target, nil, login)
+					wantStatus(t, "mounted settings reader as "+login, response, http.StatusOK)
+					raw = response.Body.Bytes()
+				} else {
+					raw = readRelationshipDeliveryView(t, f.handler, p.view, login)
+				}
+				answer := decodeDeliveryPrivacyBody[map[string]any](t, raw)
 				want := wantRedacted
 				if login == accessOwner {
 					want = wantError
-				} else if strings.Contains(response.Body.String(), hidden) {
-					t.Errorf("hidden issue identity entered %s as %s: %s", pattern, login, response.Body)
+				} else if strings.Contains(string(raw), hidden) {
+					t.Errorf("hidden issue identity entered %s as %s: %s", p.name, login, raw)
 				}
 				switch p.kind {
 				case "settings":
 					assertDeliveryPrivacyKeys(t, answer, "deploy_repo", "deploy_workflow_path", "production_job_names", "production_apply_step_name", "pr_checks_workflow_path", "population_authors", "excluded_repos", "staging_e2e_job_name", "staging_apply_job_name", "pr_checks_rollup_job_name", "last_event_at", "last_reconcile_at", "last_error", "updated_by", "updated_at")
 					assertDeliveryPrivacyError(t, answer, want)
-					got := decodeBody[delivery.DeliverySettings](t, response)
+					got := decodeDeliveryPrivacyBody[delivery.DeliverySettings](t, raw)
 					got.LastError = stored.LastError
 					assertDeliveryPrivacySettings(t, got, stored)
-				case "timeline":
-					body := decodeBody[deliveryTimelineWithMeasures](t, response)
+				case deliveryLiveTimeline:
+					body := decodeDeliveryPrivacyBody[deliveryTimelineWithMeasures](t, raw)
 					if len(body.PRs) != 1 || body.PRs[0].ID != "acme/widgets#41" || len(body.Runs) != 1 || body.Runs[0].ID != 941 {
-						t.Fatalf("timeline lost seeded public content: %s", response.Body)
+						t.Fatalf("timeline lost seeded public content: %s", raw)
 					}
 					assertDeliveryPrivacyFreshness(t, answer["freshness"], want, stored)
 					embedded, ok := answer["measures"].(map[string]any)
@@ -171,20 +190,14 @@ func TestDeliverySettingsAndFreshnessProjectReconcileErrorsForEveryHTTPReader(t 
 						t.Fatalf("timeline dropped its embedded measures response: %#v", answer)
 					}
 					assertDeliveryPrivacyFreshness(t, embedded["freshness"], want, stored)
-				case "measures":
+				case deliveryLiveMeasures:
 					assertDeliveryPrivacyFreshness(t, answer["freshness"], want, stored)
-				case "pipeline":
-					body := decodeBody[deliveryPipelineResponse](t, response)
+				case deliveryLivePipeline:
+					body := decodeDeliveryPrivacyBody[deliveryPipelineResponse](t, raw)
 					if body.ProductionApply.Job != "widgets-release / widgets-release" || len(body.Days) != 7 {
-						t.Fatalf("pipeline lost configured public semantics: %s", response.Body)
+						t.Fatalf("pipeline lost configured public semantics: %s", raw)
 					}
 					assertDeliveryPrivacyFreshness(t, answer["freshness"], want, stored)
-				case "run":
-					assertDeliveryPrivacyKeys(t, answer, "id", "url", "jobs")
-					body := decodeBody[delivery.DeliveryRunDetailView](t, response)
-					if body.ID != 941 || len(body.Jobs) != 1 || body.Jobs[0].Name != "widgets-release / widgets-release" {
-						t.Fatalf("run detail lost seeded public content: %s", response.Body)
-					}
 				}
 				if unchanged == nil {
 					unchanged = answer
@@ -193,44 +206,16 @@ func TestDeliverySettingsAndFreshnessProjectReconcileErrorsForEveryHTTPReader(t 
 				}
 			}
 			if p.kind == "settings" {
-				for _, login := range []string{accessRestricted, accessOwner, accessRestricted} {
-					response := f.send(t, http.MethodGet, p.target, nil, login)
-					wantStatus(t, "limited reader keeps operational settings access", response, http.StatusOK)
-					want := wantRedacted
-					if login == accessOwner {
-						want = wantError
-					}
-					answer := decodeBody[map[string]any](t, response)
-					assertDeliveryPrivacyError(t, answer, want)
-					if !reflect.DeepEqual(answer, unchanged) {
-						t.Errorf("settings changed for %s beyond hidden error text: %#v", login, answer)
-					}
-				}
+				anonymous := dispatchRequest(t, f.handler, http.MethodGet, p.target, nil, "")
+				wantStatus(t, "anonymous settings consumer", anonymous, http.StatusUnauthorized)
 			}
-			if p.kind == "timeline" || p.kind == "measures" || p.kind == "pipeline" {
-				for _, login := range []string{accessRestricted, accessOwner, accessRestricted} {
-					response := f.send(t, http.MethodGet, p.target, nil, login)
-					wantStatus(t, "limited freshness consumer "+p.kind, response, http.StatusOK)
-					want := wantRedacted
-					if login == accessOwner {
-						want = wantError
-					} else if strings.Contains(response.Body.String(), hidden) {
-						t.Errorf("hidden issue identity entered %s as %s: %s", pattern, login, response.Body)
-					}
-					answer := decodeBody[map[string]any](t, response)
-					assertDeliveryPrivacyFreshness(t, answer["freshness"], want, stored)
-					if p.kind == "timeline" {
-						embedded, ok := answer["measures"].(map[string]any)
-						if !ok {
-							t.Fatalf("timeline dropped embedded measures for %s: %#v", login, answer)
-						}
-						assertDeliveryPrivacyFreshness(t, embedded["freshness"], want, stored)
-					}
-				}
-			}
-			anonymous := dispatchRequest(t, f.handler, http.MethodGet, p.target, nil, "")
-			wantStatus(t, "anonymous settings consumer", anonymous, http.StatusUnauthorized)
 		})
+	}
+	liveServer := httptest.NewServer(f.handler)
+	testcleanup.Add(t, liveServer.Close)
+	rig := &liveSocketRig{url: "ws" + strings.TrimPrefix(liveServer.URL, "http") + "/ws/live"}
+	if status := rig.refusedBuild(t, "dev", nil); status != http.StatusUnauthorized {
+		t.Errorf("anonymous live delivery upgrade = %d, want 401", status)
 	}
 	after, err := delivery.GetSettings(t.Context(), f.database.Pool)
 	if err != nil {
@@ -294,6 +279,8 @@ func TestDeliverySettingsProjectOnlyHiddenReferencesWithoutMutatingSharedValues(
 	f := newAccessFixture(t, testServerOptions{})
 	visible, hidden := f.project(t, "CONFIGOPEN"), f.project(t, "CONFIGHIDE")
 	f.makePrivate(t, "CONFIGHIDE")
+	wantStatus(t, "list limited settings reader on the visible project", f.send(t, http.MethodPut,
+		"/api/v2/projects/CONFIGOPEN/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK)
 	settings := pipelineSettings()
 	settings.DeployRepo = "acme/" + hidden
 	settings.DeployWorkflowPath = ".github/workflows/" + hidden + ".yml"
@@ -342,7 +329,7 @@ func TestDeliverySettingsProjectOnlyHiddenReferencesWithoutMutatingSharedValues(
 	want.UpdatedBy.Act.Session = "delegated-"
 	want.UpdatedBy.Act.TokenName = "token name"
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		for _, login := range []string{accessFull, accessOwner, accessFull} {
+		for _, login := range []string{accessFull, accessOwner, accessFull, accessRestricted, accessOwner, accessRestricted} {
 			response := f.send(t, http.MethodGet, prefix+"/settings/delivery", nil, login)
 			wantStatus(t, "settings with copied config and actor text", response, http.StatusOK)
 			expected := want
@@ -381,21 +368,45 @@ func TestDeliverySettingsPrivacyKeepsMissingAndInvalidHTTPAnswers(t *testing.T) 
 		if strings.TrimSpace(response.Body.String()) != "null" {
 			t.Errorf("unconfigured settings = %s, want null", response.Body)
 		}
-		for _, suffix := range []string{"/delivery/timeline", "/delivery/measures", "/delivery/pipeline"} {
-			missing := f.send(t, http.MethodGet, prefix+suffix, nil, accessFull)
-			wantStatus(t, "unconfigured delivery consumer", missing, http.StatusNotFound)
-			if got := gateRefusalOf(missing).Code; got != "DELIVERY_NOT_CONFIGURED" {
-				t.Errorf("unconfigured %s refusal = %s, want DELIVERY_NOT_CONFIGURED", suffix, got)
+		anonymous := dispatchRequest(t, f.handler, http.MethodGet, prefix+"/settings/delivery", nil, "")
+		wantStatus(t, "anonymous unconfigured settings reader", anonymous, http.StatusUnauthorized)
+	}
+	liveServer := httptest.NewServer(f.handler)
+	testcleanup.Add(t, liveServer.Close)
+	rig := &liveSocketRig{url: "ws" + strings.TrimPrefix(liveServer.URL, "http") + "/ws/live", database: f.database}
+	at := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
+	for _, login := range []string{accessFull, accessOwner, accessFull, accessRestricted, accessOwner, accessRestricted} {
+		client := rig.dialBuild(t, "dev", asUser(login))
+		func() {
+			defer client.conn.Close()
+			for _, view := range []DeliveryLiveView{
+				timelineRange(at.Add(-24*time.Hour), at, ""),
+				measuresRange(at.Add(-24*time.Hour), at, ""),
+				livePipelineView(&at),
+			} {
+				client.send(t, deliverySubscribe(view.Kind, view))
+				client.refusal(t, view.Kind, "DELIVERY_NOT_CONFIGURED")
 			}
-		}
-		run := "/delivery/runs/941"
-		if prefix == "/api/v2" {
-			run = "/deploy-runs/941"
-		}
-		wantStatus(t, "unconfigured run detail", f.send(t, http.MethodGet, prefix+run, nil, accessFull), http.StatusNotFound)
-		for _, target := range []string{prefix + "/delivery/timeline?from=wrong", prefix + "/delivery/measures?to=wrong", prefix + "/delivery/pipeline?at=wrong", prefix + strings.TrimSuffix(run, "941") + "wrong"} {
-			wantStatus(t, "invalid delivery reader input", f.send(t, http.MethodGet, target, nil, accessFull), http.StatusBadRequest)
-		}
+			for _, test := range []struct {
+				name, code string
+				view       DeliveryLiveView
+			}{
+				{name: "timeline from", code: "INVALID_QUERY", view: DeliveryLiveView{Kind: deliveryLiveTimeline, Window: &DeliveryLiveWindow{From: new("wrong"), To: new("2026-10-02T12:00:00Z")}}},
+				{name: "measures to", code: "INVALID_QUERY", view: DeliveryLiveView{Kind: deliveryLiveMeasures, Window: &DeliveryLiveWindow{From: new("2026-10-01T12:00:00Z"), To: new("wrong")}}},
+				{name: "pipeline at", code: "INVALID_QUERY", view: DeliveryLiveView{Kind: deliveryLivePipeline, At: new("wrong")}},
+				{name: "timeline window", code: "INVALID_FRAME", view: DeliveryLiveView{Kind: deliveryLiveTimeline}},
+				{name: "measures window", code: "INVALID_FRAME", view: DeliveryLiveView{Kind: deliveryLiveMeasures}},
+				{name: "pipeline window", code: "INVALID_FRAME", view: DeliveryLiveView{Kind: deliveryLivePipeline, Window: &DeliveryLiveWindow{Preset: new(7)}}},
+				{name: "timeline query", code: "INVALID_QUERY", view: DeliveryLiveView{Kind: deliveryLiveTimeline, Window: &DeliveryLiveWindow{Preset: new(7)}, Query: new("q=%")}},
+				{name: "measures query", code: "INVALID_QUERY", view: DeliveryLiveView{Kind: deliveryLiveMeasures, Window: &DeliveryLiveWindow{Preset: new(7)}, Query: new("q=%")}},
+			} {
+				client.send(t, deliverySubscribe(test.name, test.view))
+				client.refusal(t, test.name, test.code)
+			}
+		}()
+	}
+	if status := rig.refusedBuild(t, "dev", nil); status != http.StatusUnauthorized {
+		t.Errorf("anonymous unconfigured live delivery upgrade = %d, want 401", status)
 	}
 	requests := storetest.Request(t, f.database)
 	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Person: accessFull, Open: true}),
@@ -427,6 +438,8 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 	f := newAccessFixture(t, testServerOptions{clock: clocktest.New(at)})
 	visible, hidden := f.project(t, "CARDOPEN"), f.project(t, "CARDHIDE")
 	f.makePrivate(t, "CARDHIDE")
+	wantStatus(t, "list limited pipeline reader on the visible project", f.send(t, http.MethodPut,
+		"/api/v2/projects/CARDOPEN/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK)
 	settings := pipelineSettings()
 	settings.ProductionJobNames = []string{"release " + hidden + " " + visible + " gate"}
 	settings.StagingE2EJobName = new("e2e " + hidden + " run")
@@ -461,96 +474,94 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 			{name: "  unchanged  lint  ", conclusion: "failure", start: checksAt, end: checksAt.Add(time.Minute)},
 		})
 	}
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		var unchanged map[string]any
-		for _, login := range []string{accessFull, accessOwner, accessFull} {
-			response := f.send(t, http.MethodGet, prefix+"/delivery/pipeline?at=2026-10-02T12:00:00Z", nil, login)
-			wantStatus(t, "pipeline configured job identities as "+login, response, http.StatusOK)
-			answer := decodeBody[map[string]any](t, response)
-			assertDeliveryPrivacyKeys(t, answer, "days", "computed_at", "pr_checks", "staging_e2e", "staging_apply", "production_apply", "merge_to_production", "opened_to_merge", "targets", "freshness")
-			body := decodeBody[deliveryPipelineResponse](t, response)
-			if body.PRChecks.Run.Total.N != 50 || body.PRChecks.Run.Total.Failure != 50 ||
-				len(body.PRChecks.FailingJobs) != 3 || len(body.PRChecks.SlowestJobs) != 4 {
-				t.Fatalf("raw rollup exclusion or job grouping changed: %+v", body.PRChecks)
+	view := livePipelineView(&at)
+	var unchanged map[string]any
+	for _, login := range []string{accessFull, accessOwner, accessFull, accessRestricted, accessOwner, accessRestricted} {
+		response := readRelationshipDeliveryView(t, f.handler, view, login)
+		answer := decodeDeliveryPrivacyBody[map[string]any](t, response)
+		assertDeliveryPrivacyKeys(t, answer, "days", "computed_at", "pr_checks", "staging_e2e", "staging_apply", "production_apply", "merge_to_production", "opened_to_merge", "targets", "freshness")
+		body := decodeDeliveryPrivacyBody[deliveryPipelineResponse](t, response)
+		if body.PRChecks.Run.Total.N != 50 || body.PRChecks.Run.Total.Failure != 50 ||
+			len(body.PRChecks.FailingJobs) != 3 || len(body.PRChecks.SlowestJobs) != 4 {
+			t.Fatalf("raw rollup exclusion or job grouping changed: %+v", body.PRChecks)
+		}
+		for _, job := range body.PRChecks.FailingJobs {
+			if job.Failures != 50 || job.Results != 50 || strings.HasPrefix(job.Name, "rollup ") {
+				t.Errorf("rollup entered failing jobs or projected labels merged distinct groups: %+v", job)
 			}
-			for _, job := range body.PRChecks.FailingJobs {
-				if job.Failures != 50 || job.Results != 50 || strings.HasPrefix(job.Name, "rollup ") {
-					t.Errorf("rollup entered failing jobs or projected labels merged distinct groups: %+v", job)
-				}
+		}
+		checks, ok := answer["pr_checks"].(map[string]any)
+		if !ok {
+			t.Fatalf("pipeline dropped PR-check answers: %#v", answer)
+		}
+		for _, jobs := range []struct {
+			field string
+			want  []string
+		}{
+			{"slowest_jobs", []string{*settings.PRChecksRollupJobName, "build " + hidden + " unit", "build unit", "  unchanged  lint  "}},
+			{"failing_jobs", []string{"  unchanged  lint  ", "build " + hidden + " unit", "build unit"}},
+		} {
+			rows, ok := checks[jobs.field].([]any)
+			if !ok || len(rows) != len(jobs.want) {
+				t.Fatalf("%s lost raw job groups: %#v", jobs.field, checks[jobs.field])
 			}
-			checks, ok := answer["pr_checks"].(map[string]any)
-			if !ok {
-				t.Fatalf("pipeline dropped PR-check answers: %#v", answer)
-			}
-			for _, jobs := range []struct {
-				field string
-				want  []string
-			}{
-				{"slowest_jobs", []string{*settings.PRChecksRollupJobName, "build " + hidden + " unit", "build unit", "  unchanged  lint  "}},
-				{"failing_jobs", []string{"  unchanged  lint  ", "build " + hidden + " unit", "build unit"}},
-			} {
-				rows, ok := checks[jobs.field].([]any)
-				if !ok || len(rows) != len(jobs.want) {
-					t.Fatalf("%s lost raw job groups: %#v", jobs.field, checks[jobs.field])
-				}
-				for i, row := range rows {
-					value, ok := row.(map[string]any)
-					if !ok {
-						t.Fatalf("%s row = %#v, want a complete job object", jobs.field, row)
-					}
-					want := jobs.want[i]
-					if login != accessOwner {
-						switch want {
-						case *settings.PRChecksRollupJobName:
-							want = "rollup result"
-						case "build " + hidden + " unit":
-							want = "build unit"
-						}
-					}
-					if value["name"] != want {
-						t.Errorf("%s as %s: %s[%d].name = %#v, want %q", prefix, login, jobs.field, i, value["name"], want)
-					}
-					value["name"] = "<reader-specific job name>"
-				}
-			}
-			freshness, ok := answer["freshness"].(map[string]any)
-			if !ok || freshness["last_error"] != "  unchanged  diagnostic  " {
-				t.Fatalf("unrelated diagnostic changed: %#v", answer["freshness"])
-			}
-			for _, card := range []struct {
-				key, shown, complete string
-				minutes              float64
-			}{
-				{"production_apply", "release " + visible + " gate", settings.ProductionJobNames[0], 10},
-				{"staging_e2e", "e2e run", *settings.StagingE2EJobName, 20},
-				{"staging_apply", "  unchanged  staging  ", *settings.StagingApplyJobName, 30},
-			} {
-				value, ok := answer[card.key].(map[string]any)
+			for i, row := range rows {
+				value, ok := row.(map[string]any)
 				if !ok {
-					t.Fatalf("pipeline dropped configured card %s: %#v", card.key, answer)
+					t.Fatalf("%s row = %#v, want a complete job object", jobs.field, row)
 				}
-				assertDeliveryPrivacyKeys(t, value, "job", "days", "total")
-				want := card.shown
-				if login == accessOwner {
-					want = card.complete
+				want := jobs.want[i]
+				if login != accessOwner {
+					switch want {
+					case *settings.PRChecksRollupJobName:
+						want = "rollup result"
+					case "build " + hidden + " unit":
+						want = "build unit"
+					}
 				}
-				if value["job"] != want {
-					t.Errorf("%s as %s: %s.job = %#v, want %q", prefix, login, card.key, value["job"], want)
+				if value["name"] != want {
+					t.Errorf("pipeline as %s: %s[%d].name = %#v, want %q", login, jobs.field, i, value["name"], want)
 				}
-				total, ok := value["total"].(map[string]any)
-				if !ok || total["n"] != float64(1) || total["success"] != float64(1) || total["median_minutes"] != card.minutes {
-					t.Errorf("%s as %s lost the unredacted job's timing for %s: %#v", prefix, login, card.key, value["total"])
-				}
-				value["job"] = "<reader-specific job name>"
+				value["name"] = "<reader-specific job name>"
 			}
-			if login != accessOwner && strings.Contains(response.Body.String(), hidden) {
-				t.Errorf("pipeline leaked hidden configured identity: %s", response.Body)
+		}
+		freshness, ok := answer["freshness"].(map[string]any)
+		if !ok || freshness["last_error"] != "  unchanged  diagnostic  " {
+			t.Fatalf("unrelated diagnostic changed: %#v", answer["freshness"])
+		}
+		for _, card := range []struct {
+			key, shown, complete string
+			minutes              float64
+		}{
+			{"production_apply", "release " + visible + " gate", settings.ProductionJobNames[0], 10},
+			{"staging_e2e", "e2e run", *settings.StagingE2EJobName, 20},
+			{"staging_apply", "  unchanged  staging  ", *settings.StagingApplyJobName, 30},
+		} {
+			value, ok := answer[card.key].(map[string]any)
+			if !ok {
+				t.Fatalf("pipeline dropped configured card %s: %#v", card.key, answer)
 			}
-			if unchanged == nil {
-				unchanged = answer
-			} else if !reflect.DeepEqual(answer, unchanged) {
-				t.Errorf("pipeline response changed beyond the hidden job identity for %s: got %#v, want %#v", login, answer, unchanged)
+			assertDeliveryPrivacyKeys(t, value, "job", "days", "total")
+			want := card.shown
+			if login == accessOwner {
+				want = card.complete
 			}
+			if value["job"] != want {
+				t.Errorf("pipeline as %s: %s.job = %#v, want %q", login, card.key, value["job"], want)
+			}
+			total, ok := value["total"].(map[string]any)
+			if !ok || total["n"] != float64(1) || total["success"] != float64(1) || total["median_minutes"] != card.minutes {
+				t.Errorf("pipeline as %s lost the unredacted job's timing for %s: %#v", login, card.key, value["total"])
+			}
+			value["job"] = "<reader-specific job name>"
+		}
+		if login != accessOwner && strings.Contains(string(response), hidden) {
+			t.Errorf("pipeline leaked hidden configured identity: %s", response)
+		}
+		if unchanged == nil {
+			unchanged = answer
+		} else if !reflect.DeepEqual(answer, unchanged) {
+			t.Errorf("pipeline response changed beyond the hidden job identity for %s: got %#v, want %#v", login, answer, unchanged)
 		}
 	}
 	served := directServer(f.deps)
@@ -604,29 +615,26 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 	seedExec(t, f.database, "attribute the newest check runs", `
 		update delivery_runs set pr_number = case run_id when 1000 then 46 else 45 end
 		where repo = $1 and run_id in (1000, 1001)`, settings.DeployRepo)
-	wantStatus(t, "list limited pipeline reader on the visible project", f.send(t, http.MethodPut,
-		"/api/v2/projects/CARDOPEN/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK)
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		for _, login := range []string{accessFull, accessRestricted, accessOwner, accessFull} {
-			response := f.send(t, http.MethodGet, prefix+"/delivery/pipeline?at=2026-10-02T12:00:00Z", nil, login)
-			wantStatus(t, "pipeline attributed check runs as "+login, response, http.StatusOK)
-			answer := decodeBody[deliveryPipelineResponse](t, response)
-			wantCount, wantURL := 49, "https://github.com/acme/widgets/actions/runs/1001"
-			if login == accessOwner {
-				wantCount, wantURL = 50, "https://github.com/acme/widgets/actions/runs/1000"
+	attributedAt := at.Add(time.Second)
+	attributedView := livePipelineView(&attributedAt)
+	for _, login := range []string{accessFull, accessRestricted, accessOwner, accessFull, accessRestricted} {
+		response := readRelationshipDeliveryView(t, f.handler, attributedView, login)
+		answer := decodeDeliveryPrivacyBody[deliveryPipelineResponse](t, response)
+		wantCount, wantURL := 49, "https://github.com/acme/widgets/actions/runs/1001"
+		if login == accessOwner {
+			wantCount, wantURL = 50, "https://github.com/acme/widgets/actions/runs/1000"
+		}
+		if answer.PRChecks.Run.Total.N != wantCount || answer.PRChecks.Run.Total.Failure != wantCount ||
+			len(answer.PRChecks.FailingJobs) != 3 {
+			t.Fatalf("pipeline attributed population as %s = %+v, want %d failures in three raw job groups", login, answer.PRChecks, wantCount)
+		}
+		for _, job := range answer.PRChecks.FailingJobs {
+			if job.Results != wantCount || job.Failures != wantCount || job.LastRunURL != wantURL {
+				t.Errorf("pipeline attributed failing job as %s = %+v, want %d results/failures at %s", login, job, wantCount, wantURL)
 			}
-			if answer.PRChecks.Run.Total.N != wantCount || answer.PRChecks.Run.Total.Failure != wantCount ||
-				len(answer.PRChecks.FailingJobs) != 3 {
-				t.Fatalf("pipeline attributed population as %s = %+v, want %d failures in three raw job groups", login, answer.PRChecks, wantCount)
-			}
-			for _, job := range answer.PRChecks.FailingJobs {
-				if job.Results != wantCount || job.Failures != wantCount || job.LastRunURL != wantURL {
-					t.Errorf("pipeline attributed failing job as %s = %+v, want %d results/failures at %s", login, job, wantCount, wantURL)
-				}
-			}
-			if answer.ProductionApply.Total.N != 1 {
-				t.Errorf("filtering an attributed PR-check run changed repository-only deploy timing: %+v", answer.ProductionApply)
-			}
+		}
+		if answer.ProductionApply.Total.N != 1 {
+			t.Errorf("filtering an attributed PR-check run changed repository-only deploy timing: %+v", answer.ProductionApply)
 		}
 	}
 	unprojected, err := served.readPipelinePopulation(t.Context(), rawSettings, at)
@@ -659,10 +667,11 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 	seedExec(t, f.database, "retarget the newest check run's pull request", `
 		update pull_request_heads set issue_key = $3 where repo = $1 and number = $2`,
 		settings.DeployRepo, 46, visible)
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		response := f.send(t, http.MethodGet, prefix+"/delivery/pipeline?at=2026-10-02T12:00:00Z", nil, accessFull)
-		wantStatus(t, "pipeline follows current pull request attribution", response, http.StatusOK)
-		answer := decodeBody[deliveryPipelineResponse](t, response)
+	retargetedAt := at.Add(2 * time.Second)
+	retargetedView := livePipelineView(&retargetedAt)
+	for _, login := range []string{accessFull, accessRestricted, accessOwner, accessFull, accessRestricted} {
+		response := readRelationshipDeliveryView(t, f.handler, retargetedView, login)
+		answer := decodeDeliveryPrivacyBody[deliveryPipelineResponse](t, response)
 		if answer.PRChecks.Run.Total.N != 50 {
 			t.Fatalf("retargeted visible check run remained hidden: %+v", answer.PRChecks)
 		}
@@ -681,6 +690,8 @@ func TestDeliveryTimelineAndMeasuresMatchProductionBeforeProjectingJobNames(t *t
 	f := newAccessFixture(t, testServerOptions{clock: clocktest.New(at)})
 	visible, hidden := f.project(t, "JOBOPEN"), f.project(t, "JOBHIDE")
 	f.makePrivate(t, "JOBHIDE")
+	wantStatus(t, "list limited production reader on the visible project", f.send(t, http.MethodPut,
+		"/api/v2/projects/JOBOPEN/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK)
 	settings := pipelineSettings()
 	settings.ProductionJobNames = []string{"production " + hidden + " " + visible + " apply"}
 	settings.ProductionApplyStepName = new("apply " + hidden + " step")
@@ -712,64 +723,61 @@ func TestDeliveryTimelineAndMeasuresMatchProductionBeforeProjectingJobNames(t *t
 		{name: failedName, conclusion: "failure", start: failedStarted, end: failedStarted.Add(5 * time.Minute)},
 		{name: "  unchanged  failure  ", conclusion: "failure", start: failedStarted.Add(time.Minute), end: failedStarted.Add(10 * time.Minute)},
 	})
-	window := "?from=2026-10-02T00:00:00Z&to=2026-10-03T00:00:00Z"
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		var unchangedTimeline, unchangedMeasures map[string]any
-		for _, login := range []string{accessFull, accessOwner, accessFull} {
-			response := f.send(t, http.MethodGet, prefix+"/delivery/timeline"+window, nil, login)
-			wantStatus(t, "timeline production matching as "+login, response, http.StatusOK)
-			body := decodeBody[deliveryTimelineWithMeasures](t, response)
-			if len(body.Runs) != 2 || body.Runs[0].ID != 943 || body.Runs[1].ID != 944 {
-				t.Fatalf("timeline lost seeded production runs: %s", response.Body)
+	timeline := timelineRange(at.Add(-12*time.Hour), at.Add(12*time.Hour), "")
+	measures := measuresRange(at.Add(-12*time.Hour), at.Add(12*time.Hour), "")
+	var unchangedTimeline, unchangedMeasures map[string]any
+	for _, login := range []string{accessFull, accessOwner, accessFull, accessRestricted, accessOwner, accessRestricted} {
+		response := readRelationshipDeliveryView(t, f.handler, timeline, login)
+		body := decodeDeliveryPrivacyBody[deliveryTimelineWithMeasures](t, response)
+		if len(body.Runs) != 2 || body.Runs[0].ID != 943 || body.Runs[1].ID != 944 {
+			t.Fatalf("timeline lost seeded production runs: %s", response)
+		}
+		for i, want := range []delivery.DeliveryJobConclusion{delivery.DeliveryJobConclusionSuccess, delivery.DeliveryJobConclusionFailure} {
+			production := body.Runs[i].Production
+			if production == nil || production.Conclusion == nil || *production.Conclusion != want {
+				t.Fatalf("timeline matched projected instead of raw production name as %s: %+v", login, body.Runs[i])
 			}
-			for i, want := range []delivery.DeliveryJobConclusion{delivery.DeliveryJobConclusionSuccess, delivery.DeliveryJobConclusionFailure} {
-				production := body.Runs[i].Production
-				if production == nil || production.Conclusion == nil || *production.Conclusion != want {
-					t.Fatalf("timeline matched projected instead of raw production name as %s: %+v", login, body.Runs[i])
-				}
-			}
-			assertDeliveryPrivacyProductionMeasures(t, body.Measures)
-			failed := body.Runs[1]
-			wantNames := []string{settings.ProductionJobNames[0], failedName, "  unchanged  failure  "}
-			wantRoot := failedName
-			if login != accessOwner {
-				wantNames[0], wantNames[1] = "production "+visible+" apply", "unit check"
-				wantRoot = "unit check"
-			}
-			names := make([]string, len(failed.FailedJobs))
-			for i, job := range failed.FailedJobs {
-				names[i] = job.Name
-			}
-			if !slices.Equal(names, wantNames) || failed.RootFailingJob == nil || failed.RootFailingJob.Name != wantRoot {
-				t.Errorf("raw failed/root job selection changed for %s: failed=%+v root=%+v, want names=%v root=%q", login, failed.FailedJobs, failed.RootFailingJob, wantNames, wantRoot)
-			}
-			if login != accessOwner && strings.Contains(response.Body.String(), hidden) {
-				t.Errorf("timeline leaked hidden job identity: %s", response.Body)
-			}
-			answer := decodeBody[map[string]any](t, response)
-			runs, ok := answer["runs"].([]any)
-			if !ok {
-				t.Fatalf("timeline dropped runs: %#v", answer)
-			}
-			run := runs[1].(map[string]any)
-			for _, row := range run["failed_jobs"].([]any) {
-				row.(map[string]any)["name"] = "<reader-specific job name>"
-			}
-			run["root_failing_job"].(map[string]any)["name"] = "<reader-specific job name>"
-			if unchangedTimeline == nil {
-				unchangedTimeline = answer
-			} else if !reflect.DeepEqual(answer, unchangedTimeline) {
-				t.Errorf("timeline shape, timing or metrics changed beyond projected job names as %s: got %#v, want %#v", login, answer, unchangedTimeline)
-			}
-			measured := f.send(t, http.MethodGet, prefix+"/delivery/measures"+window, nil, login)
-			wantStatus(t, "standalone measures production matching as "+login, measured, http.StatusOK)
-			assertDeliveryPrivacyProductionMeasures(t, decodeBody[deliveryMeasuresResponse](t, measured))
-			measureAnswer := decodeBody[map[string]any](t, measured)
-			if unchangedMeasures == nil {
-				unchangedMeasures = measureAnswer
-			} else if !reflect.DeepEqual(measureAnswer, unchangedMeasures) {
-				t.Errorf("standalone measures changed for %s: got %#v, want %#v", login, measureAnswer, unchangedMeasures)
-			}
+		}
+		assertDeliveryPrivacyProductionMeasures(t, body.Measures)
+		failed := body.Runs[1]
+		wantNames := []string{settings.ProductionJobNames[0], failedName, "  unchanged  failure  "}
+		wantRoot := failedName
+		if login != accessOwner {
+			wantNames[0], wantNames[1] = "production "+visible+" apply", "unit check"
+			wantRoot = "unit check"
+		}
+		names := make([]string, len(failed.FailedJobs))
+		for i, job := range failed.FailedJobs {
+			names[i] = job.Name
+		}
+		if !slices.Equal(names, wantNames) || failed.RootFailingJob == nil || failed.RootFailingJob.Name != wantRoot {
+			t.Errorf("raw failed/root job selection changed for %s: failed=%+v root=%+v, want names=%v root=%q", login, failed.FailedJobs, failed.RootFailingJob, wantNames, wantRoot)
+		}
+		if login != accessOwner && strings.Contains(string(response), hidden) {
+			t.Errorf("timeline leaked hidden job identity: %s", response)
+		}
+		answer := decodeDeliveryPrivacyBody[map[string]any](t, response)
+		runs, ok := answer["runs"].([]any)
+		if !ok {
+			t.Fatalf("timeline dropped runs: %#v", answer)
+		}
+		run := runs[1].(map[string]any)
+		for _, row := range run["failed_jobs"].([]any) {
+			row.(map[string]any)["name"] = "<reader-specific job name>"
+		}
+		run["root_failing_job"].(map[string]any)["name"] = "<reader-specific job name>"
+		if unchangedTimeline == nil {
+			unchangedTimeline = answer
+		} else if !reflect.DeepEqual(answer, unchangedTimeline) {
+			t.Errorf("timeline shape, timing or metrics changed beyond projected job names as %s: got %#v, want %#v", login, answer, unchangedTimeline)
+		}
+		measured := readRelationshipDeliveryView(t, f.handler, measures, login)
+		assertDeliveryPrivacyProductionMeasures(t, decodeDeliveryPrivacyBody[deliveryMeasuresResponse](t, measured))
+		measureAnswer := decodeDeliveryPrivacyBody[map[string]any](t, measured)
+		if unchangedMeasures == nil {
+			unchangedMeasures = measureAnswer
+		} else if !reflect.DeepEqual(measureAnswer, unchangedMeasures) {
+			t.Errorf("standalone measures changed for %s: got %#v, want %#v", login, measureAnswer, unchangedMeasures)
 		}
 	}
 	served := directServer(f.deps)
@@ -817,6 +825,8 @@ func TestDeliveryTitleSelectionProjectsOnlyCallerLocalDisplayFields(t *testing.T
 	f := newAccessFixture(t, testServerOptions{clock: clocktest.New(at)})
 	visible, hidden := f.project(t, "QUERYOPEN"), f.project(t, "QUERYHIDE")
 	f.makePrivate(t, "QUERYHIDE")
+	wantStatus(t, "list limited title reader on the visible project", f.send(t, http.MethodPut,
+		"/api/v2/projects/QUERYOPEN/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK)
 	title := "Visible " + hidden + " plain marker"
 	wantStatus(t, "visible issue copied title", f.send(t, http.MethodPatch, "/api/v1/issues/"+visible,
 		map[string]any{"title": title}, accessOwner), http.StatusOK)
@@ -831,35 +841,32 @@ func TestDeliveryTitleSelectionProjectsOnlyCallerLocalDisplayFields(t *testing.T
 	}); err != nil {
 		t.Fatal(err)
 	}
-	window := "?from=2026-10-02T00:00:00Z&to=2026-10-03T00:00:00Z"
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		for _, query := range []string{hidden, "plain", visible} {
-			for _, login := range []string{accessFull, accessOwner, accessFull} {
-				timeline := f.send(t, http.MethodGet, prefix+"/delivery/timeline"+window+"&q="+query, nil, login)
-				wantStatus(t, "privacy-safe timeline title selection", timeline, http.StatusOK)
-				body := decodeBody[deliveryTimelineWithMeasures](t, timeline)
-				count := 1
-				if query == hidden && login != accessOwner || query == visible {
-					count = 0
+	for _, query := range []string{hidden, "plain", visible} {
+		timeline := timelineRange(at.Add(-12*time.Hour), at.Add(12*time.Hour), "q="+query)
+		measures := measuresRange(at.Add(-12*time.Hour), at.Add(12*time.Hour), "q="+query)
+		for _, login := range []string{accessFull, accessOwner, accessFull, accessRestricted, accessOwner, accessRestricted} {
+			response := readRelationshipDeliveryView(t, f.handler, timeline, login)
+			body := decodeDeliveryPrivacyBody[deliveryTimelineWithMeasures](t, response)
+			count := 1
+			if query == hidden && login != accessOwner || query == visible {
+				count = 0
+			}
+			if len(body.PRs) != count || body.FacetCounts["repo"][settings.DeployRepo] != count {
+				t.Errorf("timeline q=%s as %s selected hidden raw title: prs=%+v facets=%v, want %d", query, login, body.PRs, body.FacetCounts, count)
+			}
+			if count == 1 {
+				want := "Visible plain marker"
+				if login == accessOwner {
+					want = title
 				}
-				if len(body.PRs) != count || body.FacetCounts["repo"][settings.DeployRepo] != count {
-					t.Errorf("%s q=%s as %s selected hidden raw title: prs=%+v facets=%v, want %d", prefix, query, login, body.PRs, body.FacetCounts, count)
+				if body.PRs[0].Title != want || body.PRs[0].IssueTitle == nil || *body.PRs[0].IssueTitle != want || body.IssueTitles[visible] != want {
+					t.Errorf("selected display title = %+v map=%v, want %q", body.PRs[0], body.IssueTitles, want)
 				}
-				if count == 1 {
-					want := "Visible plain marker"
-					if login == accessOwner {
-						want = title
-					}
-					if body.PRs[0].Title != want || body.PRs[0].IssueTitle == nil || *body.PRs[0].IssueTitle != want || body.IssueTitles[visible] != want {
-						t.Errorf("selected display title = %+v map=%v, want %q", body.PRs[0], body.IssueTitles, want)
-					}
-				}
-				measured := f.send(t, http.MethodGet, prefix+"/delivery/measures"+window+"&q="+query, nil, login)
-				wantStatus(t, "privacy-safe standalone measures title selection", measured, http.StatusOK)
-				spread := decodeBody[deliveryMeasuresResponse](t, measured).Measures.LeadTime.OpenedToMerge
-				if count == 0 && spread.MedianMinutes != nil || count == 1 && (spread.MedianMinutes == nil || *spread.MedianMinutes != 60) {
-					t.Errorf("%s measures q=%s as %s matched hidden raw title: %+v, want count %d", prefix, query, login, spread, count)
-				}
+			}
+			measured := readRelationshipDeliveryView(t, f.handler, measures, login)
+			spread := decodeDeliveryPrivacyBody[deliveryMeasuresResponse](t, measured).Measures.LeadTime.OpenedToMerge
+			if count == 0 && spread.MedianMinutes != nil || count == 1 && (spread.MedianMinutes == nil || *spread.MedianMinutes != 60) {
+				t.Errorf("measures q=%s as %s matched hidden raw title: %+v, want count %d", query, login, spread, count)
 			}
 		}
 	}

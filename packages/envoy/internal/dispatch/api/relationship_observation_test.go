@@ -10,12 +10,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type relationshipSQLObservation struct {
@@ -64,7 +66,7 @@ func relationshipObservedRequest(request *http.Request, observation *relationshi
 }
 
 type relationshipOwnerReads struct {
-	role, settings, groups, group, issueKeys string
+	role, settings, groups, issueKeys string
 }
 
 type relationshipOwnerStatement struct {
@@ -124,19 +126,15 @@ func relationshipDeclaredOwnerReads(t *testing.T, database *store.Store) relatio
 		_, err := delivery.ListSessionGroups(ctx, q)
 		return err
 	})
-	reads.group = capture(delivery.OwnerManagesSessionGroups, func(q store.Queryer) error {
-		_, err := delivery.SessionGroupExists(ctx, q, "00000000-0000-4000-8000-000000000001")
-		return err
-	})
 	filterCtx := withHeldViewer(ctx, model.Viewer{Person: "owner-capture", Sees: []string{}, Open: true, AnyPrivate: true})
 	reads.issueKeys = capture(store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
 		_, err := seenIssueKeys(filterCtx, q, []string{"CAPTURE-1"})
 		return err
 	})
-	distinct := []string{reads.settings, reads.groups, reads.group, reads.issueKeys}
+	distinct := []string{reads.settings, reads.groups, reads.issueKeys}
 	slices.Sort(distinct)
-	if len(slices.Compact(distinct)) != 4 {
-		t.Fatal("settings, session-group listing, session-group lookup and issue-key filtering do not have distinct statements")
+	if len(slices.Compact(distinct)) != 3 {
+		t.Fatal("settings, session-group listing and issue-key filtering do not have distinct statements")
 	}
 	return reads
 }
@@ -158,7 +156,7 @@ func (o *relationshipSQLObservation) declaredError(route apiRoute, reads relatio
 	if len(o.baselines) != len(o.states) {
 		return fmt.Errorf("%s has %d actual SQL states but %d authoritative viewer baselines", name, len(o.states), len(o.baselines))
 	}
-	if reads.role == "" || reads.role == store.RequestRole || reads.settings == "" || reads.groups == "" || reads.group == "" || reads.issueKeys == "" {
+	if reads.role == "" || reads.role == store.RequestRole || reads.settings == "" || reads.groups == "" || reads.issueKeys == "" {
 		return fmt.Errorf("%s has no bounded owner-read fixture", name)
 	}
 	effectiveRules := append(slices.Clone(everyRouteOwnerRules), route.OwnerRules...)
@@ -193,8 +191,6 @@ func (o *relationshipSQLObservation) declaredError(route apiRoute, reads relatio
 		case reads.groups:
 			rule = delivery.OwnerManagesSessionGroups
 			groupsAt = index
-		case reads.group:
-			rule = delivery.OwnerManagesSessionGroups
 		case reads.issueKeys:
 			rule = store.OwnerFiltersIssueKeys
 			singleCall = false
@@ -265,31 +261,11 @@ func TestRelationshipDeclaredOwnerReadsRejectLaterOwnerSQL(t *testing.T) {
 	if route.Pattern == "" {
 		t.Fatal("the settings owner-boundary control has no mounted settings GET")
 	}
-	var groupRoute apiRoute
-	for _, mounted := range served.routes() {
-		if mounted.Method == http.MethodGet && mounted.Pattern == "/api/v2/delivery/timeline" {
-			groupRoute = mounted
-		}
-	}
-	if groupRoute.Pattern == "" || !slices.Contains(groupRoute.OwnerRules, delivery.OwnerReadsDeliverySettings) ||
-		!slices.Contains(groupRoute.OwnerRules, delivery.OwnerManagesSessionGroups) {
-		t.Fatal("the timeline owner-boundary control does not declare both settings and session-group reads")
-	}
 	observation := &relationshipSQLObservation{}
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, relationshipObservedRequest(newDispatchRequest(t, route.Method, route.Pattern, nil, "bob"), observation))
 	wantStatus(t, "the mounted owner-boundary settings read", response, http.StatusOK)
 	observation.requireDeclared(t, route, reads, "bob", false)
-	timelineObservation := &relationshipSQLObservation{}
-	timelineResponse := httptest.NewRecorder()
-	handler.ServeHTTP(timelineResponse, relationshipObservedRequest(newDispatchRequest(t, groupRoute.Method, groupRoute.Pattern, nil, "bob"), timelineObservation))
-	wantStatus(t, "the mounted owner-boundary timeline read", timelineResponse, http.StatusOK)
-	timelineObservation.requireDeclared(t, groupRoute, reads, "bob", false)
-	settingsOnly := groupRoute
-	settingsOnly.OwnerRules = []store.OwnerRule{delivery.OwnerReadsDeliverySettings}
-	if err := timelineObservation.declaredError(settingsOnly, reads, "bob", false); err == nil || !strings.Contains(err.Error(), "does not declare owner rule") {
-		t.Fatalf("settings-only authority accepted a session-group read: %v", err)
-	}
 	wrongOwner := reads
 	wrongOwner.role = store.RequestRole + "_not_the_fixture_owner"
 	if err := observation.declaredError(route, wrongOwner, "bob", false); err == nil || !strings.Contains(err.Error(), "ran caller SQL") {
@@ -305,6 +281,29 @@ func TestRelationshipDeclaredOwnerReadsRejectLaterOwnerSQL(t *testing.T) {
 	baseCtx = withHeldViewer(baseCtx, model.Viewer{Person: "bob", Sees: []string{"PUB"}, Open: true, AnyPrivate: true})
 	baseCtx = store.WithOwnerRules(baseCtx, relationshipRouteName(route), effectiveRules)
 	baseCtx = context.WithValue(baseCtx, mountKey{}, &mount{version: route.Version, route: &route, name: relationshipRouteName(route)})
+	liveRoute := apiRoute{Method: http.MethodGet, Pattern: liveSocketPattern, OwnerRules: []store.OwnerRule{
+		delivery.OwnerReadsDeliverySettings, delivery.OwnerManagesSessionGroups,
+	}}
+	liveObservation := &relationshipSQLObservation{}
+	liveCtx := context.WithValue(baseCtx, mountKey{}, &mount{route: &liveRoute, name: relationshipRouteName(liveRoute)})
+	liveCtx = store.WithRequestViewerObserverForTest(poolguard.WithTransactionTracking(liveCtx), liveObservation.observe)
+	settings, err := delivery.GetSettings(liveCtx, served.deps.Store.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if _, err := served.readDeliveryRows(liveCtx, settings, now.Add(-time.Hour), now, nil, true, true); err != nil {
+		t.Fatalf("the live delivery reader, given no group rule by its caller: %v", err)
+	}
+	liveObservation.requireDeclared(t, liveRoute, reads, "bob", false)
+	settingsOnly := liveRoute
+	settingsOnly.OwnerRules = []store.OwnerRule{delivery.OwnerReadsDeliverySettings}
+	if err := liveObservation.declaredError(settingsOnly, reads, "bob", false); err == nil {
+		t.Fatal("settings-only authority accepted a session-group read")
+	}
+	if _, err := delivery.ListSessionGroups(liveCtx, served.deps.Store.Pool); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		t.Fatalf("a group read beside the live reader's own returned %v, want ErrOwnerRuleNotDeclared", err)
+	}
 	readHidden := func(ctx context.Context, q store.Queryer) int {
 		t.Helper()
 		var count int
@@ -385,25 +384,14 @@ func TestRelationshipDeclaredOwnerReadsRejectLaterOwnerSQL(t *testing.T) {
 	if afterRefusal != beforeRefusal {
 		t.Fatalf("undeclared issue-key filtering sent %d SQL statements, want none", afterRefusal-beforeRefusal)
 	}
-	for _, read := range []func(context.Context, store.Queryer) error{
-		func(ctx context.Context, q store.Queryer) error {
-			_, err := delivery.ListSessionGroups(ctx, q)
-			return err
-		},
-		func(ctx context.Context, q store.Queryer) error {
-			_, err := delivery.SessionGroupExists(ctx, q, "00000000-0000-4000-8000-000000000001")
-			return err
-		},
-	} {
-		if err := read(undeclared, served.deps.Store.Pool); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
-			t.Fatalf("the group read without its route declaration returned %v, want ErrOwnerRuleNotDeclared", err)
-		}
+	if _, err := delivery.ListSessionGroups(undeclared, served.deps.Store.Pool); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		t.Fatalf("the group read without its route declaration returned %v, want ErrOwnerRuleNotDeclared", err)
 	}
 }
 
 func TestRelationshipDeclaredGroupReadsRestoreRequestRole(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	_, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	if !served.deps.Store.Pool.IsRequest() {
 		t.Fatal("the group owner-boundary server does not run its routes on a request pool")
 	}
@@ -416,8 +404,8 @@ func TestRelationshipDeclaredGroupReadsRestoreRequestRole(t *testing.T) {
 			insert into agent_sessions (id, project_key, placed_by_broker, person)
 			values ($1, $2, true, 'alice')`, row.session, row.project)
 	}
-	visible := createSessionGroup(t, handler, "Owner-boundary visible crew", "owner-group-visible-session")
-	mixed := createSessionGroup(t, handler, "Owner-boundary mixed crew", "owner-group-hidden-session")
+	visible := createSessionGroup(t, database, "Owner-boundary visible crew", "owner-group-visible-session")
+	mixed := createSessionGroup(t, database, "Owner-boundary mixed crew", "owner-group-hidden-session")
 	seedExec(t, database, "a mixed group's visible session", `
 		insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ('owner-group-mixed-visible', 'PUB', true, 'alice')`)
@@ -425,42 +413,7 @@ func TestRelationshipDeclaredGroupReadsRestoreRequestRole(t *testing.T) {
 		insert into delivery_session_group_members (session_id, group_id)
 		values ('owner-group-mixed-visible', $1::uuid)`, mixed.ID)
 	hideOwnerDeliveryProject(t, database, deps, true)
-	reads := relationshipDeclaredOwnerReads(t, database)
-	var route apiRoute
-	for _, mounted := range served.routes() {
-		if mounted.Method == http.MethodGet && mounted.Pattern == "/api/v2/delivery/timeline" {
-			route = mounted
-		}
-	}
-	if route.Pattern == "" || !slices.Contains(route.OwnerRules, delivery.OwnerManagesSessionGroups) {
-		t.Fatal("the mounted timeline does not declare its complete session-group reader")
-	}
-	var lookupRoute apiRoute
-	for _, mounted := range served.routes() {
-		if mounted.Method == http.MethodPatch && mounted.Pattern == "/api/v2/session-groups/{id}" {
-			lookupRoute = mounted
-		}
-	}
-	if lookupRoute.Pattern == "" {
-		t.Fatal("the group owner-boundary control has no mounted group PATCH")
-	}
-	lookupObservation := &relationshipSQLObservation{}
-	lookupResponse := httptest.NewRecorder()
-	lookupRequest := newDispatchRequest(t, lookupRoute.Method, "/api/v2/session-groups/"+visible.ID, map[string]any{}, "bob")
-	handler.ServeHTTP(lookupResponse, relationshipObservedRequest(lookupRequest, lookupObservation))
-	wantStatus(t, "the mounted complete group lookup", lookupResponse, http.StatusOK)
-	lookupObservation.requireDeclared(t, lookupRoute, reads, "bob", false)
-	lookupObservation.mu.Lock()
-	lookups := 0
-	for _, state := range lookupObservation.states {
-		if state.SQL == reads.group {
-			lookups++
-		}
-	}
-	lookupObservation.mu.Unlock()
-	if lookups != 1 {
-		t.Fatalf("the mounted group PATCH made %d pool-level complete group lookups, want one", lookups)
-	}
+	route := apiRoute{Method: http.MethodGet, Pattern: liveSocketPattern, OwnerRules: []store.OwnerRule{delivery.OwnerManagesSessionGroups}}
 	viewer := store.Viewer{
 		Person: "bob", Session: "owner-group-reader", Sees: []string{"PUB"}, HeldTo: "PUB", Open: true,
 	}
@@ -508,14 +461,6 @@ func TestRelationshipDeclaredGroupReadsRestoreRequestRole(t *testing.T) {
 		if !foundVisible || foundMixed != wantMixed {
 			t.Fatalf("complete groups as %s lost a visible group or returned incomplete membership: %+v", person, groups)
 		}
-		for _, probe := range []struct {
-			id   string
-			want bool
-		}{{visible.ID, true}, {mixed.ID, wantMixed}, {"00000000-0000-4000-8000-000000000001", false}} {
-			if found, err := delivery.SessionGroupExists(ctx, q, probe.id); err != nil || found != probe.want {
-				t.Fatalf("session group %s as %s exists=%t (%v), want %t", probe.id, person, found, err, probe.want)
-			}
-		}
 	}
 	requireRaw(served.deps.Store.Pool)
 	requireGroups(served.deps.Store.Pool, "bob", false)
@@ -530,20 +475,9 @@ func TestRelationshipDeclaredGroupReadsRestoreRequestRole(t *testing.T) {
 	requireGroups(tx, "bob", false)
 	assertSnapshotSettings(t, ctx, tx, "PUB", "bob", "owner-group-reader", "PUB", true)
 	requireRaw(tx)
-	for _, read := range []func(context.Context, store.Queryer) error{
-		func(ctx context.Context, q store.Queryer) error {
-			_, err := delivery.ListSessionGroups(ctx, q)
-			return err
-		},
-		func(ctx context.Context, q store.Queryer) error {
-			_, err := delivery.SessionGroupExists(ctx, q, visible.ID)
-			return err
-		},
-	} {
-		undeclared := store.WithOwnerRules(ctx, relationshipRouteName(route), nil)
-		if err := read(undeclared, tx); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
-			t.Fatalf("a same-transaction group read without its declaration returned %v, want ErrOwnerRuleNotDeclared", err)
-		}
+	undeclared := store.WithOwnerRules(ctx, relationshipRouteName(route), nil)
+	if _, err := delivery.ListSessionGroups(undeclared, tx); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		t.Fatalf("a same-transaction group read without its declaration returned %v, want ErrOwnerRuleNotDeclared", err)
 	}
 	assertSnapshotSettings(t, ctx, tx, "PUB", "bob", "owner-group-reader", "PUB", true)
 	requireRaw(tx)
@@ -553,7 +487,4 @@ func TestRelationshipDeclaredGroupReadsRestoreRequestRole(t *testing.T) {
 	requireRaw(served.deps.Store.Pool)
 	ctx = store.WithViewer(ctx, store.Viewer{Person: "alice", Sees: []string{"PRIV", "PUB"}, Open: true})
 	requireGroups(served.deps.Store.Pool, "alice", true)
-	if reads.groups == "" || reads.group == "" {
-		t.Fatal("the complete group operations provided no exact owner SQL")
-	}
 }
