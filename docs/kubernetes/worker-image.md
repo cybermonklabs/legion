@@ -276,7 +276,7 @@ It carries:
   the Go toolchain at `go.work`'s version — `go` and `gofmt`, the tree at `/opt/go` (its `GOROOT`, which `go` finds by resolving the `/usr/local/bin/go` symlink;
   the image sets no `GOROOT`), with the warm module cache of the daemon, Envoy and tools modules `go.work` binds, which the second paragraph after this list places;
   the AWS CLI v2's `aws`;
-  the Google Cloud SDK 594.0.0's `gcloud` and `bq`, the SDK at `/opt/google-cloud-sdk` with `gsutil` left inside it and off `PATH`;
+  the Google Cloud SDK 594.0.0's `gcloud` and `bq` and its `gke-gcloud-auth-plugin`, the SDK at `/opt/google-cloud-sdk` with `gsutil` left inside it and off `PATH`;
   azure-cli 2.93.0's `az`, a virtual environment at `/opt/azure-cli` on a CPython 3.13 that uv installs beside it, so the tree runs in any image that copies it whole;
   mikefarah's `yq` 4, the YAML processor, fetched rather than installed from apt because Debian's `yq` is a different program (kislyuk's Python wrapper over `jq`, 3.4.3 in trixie);
   and `kubectl` 1.35, the minor version of the API server of the production cluster the workers run on, which Kubernetes' version skew policy requires within one minor of kubectl (a deployment whose cluster runs another minor layers its own `kubectl` on the image:
@@ -412,10 +412,7 @@ It reaches nothing else: every other HTTPS request the CLI makes keeps the compi
 A caller keeps the compiled-in roots with `AGENT_BROWSER_USE_SYSTEM_CA=0` (or `false`, or `no`) or with `--use-system-ca false`, which outranks the variable.
 The variable outranks the `useSystemCa` of `~/.agent-browser/config.json`, so under the wrapper that setting has no effect.
 
-`/usr/local/bin/kubectl` is the client; `/opt/legion/bin/kubectl`, earlier on `PATH`, is a wrapper for one case.
-A `kubectl --request-timeout` call loses client-go's in-cluster fallback and dials `localhost:8080` (kubernetes/kubernetes#93474), so for an otherwise unconfigured such call the wrapper points the client at the pod's own cluster.
-It selects a read-only kubeconfig for `https://kubernetes.default.svc:443` with the projected service-account token, only for a built-in API command (or `create -f` or a built-in `create` subcommand) that gives `--request-timeout`, no connection flag and no unknown flag, with no `$HOME/.kube/config`, `.kubeconfig` or `kuberc`, no `KUBECONFIG`, `KUBERNETES_MASTER` or non-`off` `KUBERC`, and the service-account token and CA present under `KUBERNETES_SERVICE_PORT=443`.
-Any explicit server, token, context, user, certificate or kubeconfig, any `config` subcommand, any unknown flag or plugin, and the direct `/usr/local/bin/kubectl`, bypass it, so the wrapper never sends the projected token to a caller-named server and writes no kubeconfig.
+With no kubeconfig, `kubectl --request-timeout` dials `localhost:8080` ([kubernetes/kubernetes#93474](https://github.com/kubernetes/kubernetes/issues/93474)), so use `timeout`.
 
 It runs as user `legion` (uid 1000, declared numerically so `runAsNonRoot` can verify it from the image alone) with `HOME=/home/legion`, which must be writable (OMP writes logs and `models.db` under `~/.omp/profiles/legion`;
 every session is a row in the session database).

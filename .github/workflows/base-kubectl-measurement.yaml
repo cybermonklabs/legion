@@ -1,0 +1,76 @@
+name: Base kubectl medium-target measurement
+on:
+  push:
+    branches: [infra-5857/base-kubectl-measurement]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  measure:
+    name: Generate build files and test reached medium targets
+    cache-mode: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel # zizmor: ignore[self-repository] -- keep the local-action form used by this commit's CI and supported by its pinned actionlint.
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Generate Go build files
+        env:
+          OUT: ${{ runner.temp }}/base-kubectl-evidence
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          git rev-parse HEAD 'HEAD^{tree}' > "$OUT/source.txt"
+          bazel run --jobs=2 --local_resources=cpu=2 --local_resources=memory=4096 //:gazelle 2>&1 | tee "$OUT/gazelle.log"
+          git diff --binary > "$OUT/gazelle.patch"
+          git diff --name-status > "$OUT/generated-paths.txt"
+          git diff --exit-code -- . ':!**/BUILD.bazel' ':!BUILD.bazel'
+      - name: Run reached public test targets
+        env:
+          OUT: ${{ runner.temp }}/base-kubectl-evidence
+        run: |
+          set -euo pipefail
+          bazel test --config=ci --jobs=2 --local_test_jobs=1 \
+            --local_resources=cpu=2 --local_resources=memory=4096 \
+            --build_event_json_file="$OUT/medium-bep.json" \
+            --execution_log_compact_file="$OUT/medium-exec.binpb.zst" \
+            //:gazelle_test \
+            //packages/daemon/internal/launcher:launcher_test \
+            //packages/daemon/internal/launcher:launcher_test_shard_{2..8} \
+            //packages/daemon/internal/launcher:launcher_test_shards_test \
+            //packages/daemon/internal/leakguard:leakguard_test \
+            //packages/daemon/internal/leakguard:leakguard_test_shard_{2..3} \
+            //packages/daemon/internal/leakguard:leakguard_test_shards_test \
+            //packages/daemon/internal/leakguard:leakguard_prepush_step_test \
+            //packages/daemon/internal/leakguard:leakguard_prepush_session_test \
+            //packages/daemon/internal/leakguard:leakguard_prepush_bound_test \
+            2>&1 | tee "$OUT/medium.log"
+      - name: Preserve test reports
+        if: always()
+        env:
+          OUT: ${{ runner.temp }}/base-kubectl-evidence
+        run: |
+          set -euo pipefail
+          logs=$(bazel info --config=ci bazel-testlogs)
+          tar -czhf "$OUT/testlogs.tar.gz" -C "$logs" packages/daemon/internal/launcher packages/daemon/internal/leakguard
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: base-kubectl-evidence
+          path: ${{ runner.temp }}/base-kubectl-evidence/
+          retention-days: 14
+          if-no-files-found: error
