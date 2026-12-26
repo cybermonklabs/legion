@@ -408,6 +408,7 @@ function PaintedBody({
       data-markdown-fallback={isFallback || undefined}
       data-markdown-pending={isPending || undefined}
       data-markdown-source={isSource || undefined}
+      data-markdown-body={editor === undefined ? undefined : ""}
       {...{ elementtiming: elementTiming }}
       ref={blockRoot}
     >

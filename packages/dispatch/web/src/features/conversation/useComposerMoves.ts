@@ -18,7 +18,7 @@ interface ComposerMovesInput extends SentDraft {
   readonly keepNothing: () => void;
   readonly lastFocusedFieldRef: RefObject<HTMLElement | null>;
   readonly onCancelReply: ((draft: SentDraft) => void) | undefined;
-  readonly onClose: (byReader: boolean) => void;
+  readonly onClose: (byReader: boolean, emptyEscape?: boolean) => void;
   readonly outline: { readonly target?: ReactNode; readonly end: () => void } | undefined;
   readonly sendingNow: () => boolean;
   readonly setConfirmingDiscard: (confirming: boolean) => void;
@@ -51,7 +51,7 @@ export function useComposerMoves({
     if (outline?.target !== undefined) setCancels((count) => count + 1);
     outline?.end();
   };
-  const closeOrAsk = () => {
+  const closeOrAsk = (trigger?: "escape") => {
     if (host !== undefined && sendingNow()) return;
     if (confirmingDiscard && host !== undefined) {
       host.onDiscard();
@@ -59,7 +59,8 @@ export function useComposerMoves({
     }
     const draft = host === undefined ? body : withoutOpeningSeeds(body, hostSeedsRef.current);
     if ((!hasUnsavedInput(draft, replacement, askOptions) && !hasOffer()) || confirmingDiscard) {
-      onClose(true);
+      if (trigger === "escape" && !confirmingDiscard) onClose(true, true);
+      else onClose(true);
       return;
     }
     const active = document.activeElement;

@@ -24,11 +24,12 @@ import { hasFocusVisibleRing, textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText } from "../../theme/shell-classes";
 import { colorForLogin } from "../doc/connection";
 import { DocumentRefPicker } from "../doc/DocumentRefPicker";
-import { DocumentReferences, useReferenceClick } from "../doc/document-references";
+import { DocumentReferences } from "../doc/document-references";
 import { createDoc, type EditorHandle } from "../doc/editor";
 import { EDITOR_BOXES } from "../doc/editor-attributes";
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema } from "../doc/schema";
+import { useLinkOpener } from "../refs/link-open";
 import { MarkdownBody, markFirstTextBlock } from "../refs/MarkdownBody";
 import { ReadTogether } from "../refs/reference-reads-together";
 import { watchPicturePath } from "../refs/reference-target";
@@ -67,22 +68,22 @@ function descriptionPaint(titles: ReferenceTitles | undefined): PaintMarkdown {
       serializer.serializeFragment(tree.content, undefined, bodyFragment);
       beforeAttach?.(bodyFragment);
     } else {
-      const slots: [HTMLElement, EditorReferenceTarget][] = [];
+      const slots: [HTMLElement, EditorReferenceTarget, boolean][] = [];
       bodyFragment = serializeWithTitles(
         tree,
         serializer,
         renderSpec,
         titles,
         document,
-        (target) => {
+        (target, inLink) => {
           const slot = document.createElement("span");
-          slots.push([slot, target]);
+          slots.push([slot, target, inLink]);
           return slot;
         }
       );
       beforeAttach?.(bodyFragment);
-      for (const [slot, target] of slots) {
-        slot.replaceWith(drawReferenceTitle(document, target, titles.statusMark));
+      for (const [slot, target, inLink] of slots) {
+        slot.replaceWith(drawReferenceTitle(document, target, titles.statusMark, inLink));
       }
     }
     element.replaceChildren(bodyFragment);
@@ -230,7 +231,7 @@ export function PriorityDescription({
   const { createEditor } = useContext(DocumentRuntime);
   const login = useQuery(whoAmIQuery()).data?.login;
   const queryClient = useQueryClient();
-  const followReference = useReferenceClick();
+  const openLink = useLinkOpener();
   const why = useId();
 
   const none = description.trim() === "";
@@ -275,6 +276,7 @@ export function PriorityDescription({
         blockSchema: compiledBlockSchema,
         heatMapMode: "hidden",
         onAskBlockHosts: () => {},
+        openLink,
         proofMarks: false,
         user: { color: colorForLogin(login), name: login },
         watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
@@ -322,7 +324,7 @@ export function PriorityDescription({
       ydoc?.destroy();
       setEditor(undefined);
     };
-  }, [createEditor, drawn, login, queryClient]);
+  }, [createEditor, drawn, login, openLink, queryClient]);
 
   useLayoutEffect(() => {
     editor?.reveal();
@@ -399,7 +401,7 @@ export function PriorityDescription({
         </p>
       )}
       {drawn ? (
-        // biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: dispatch:// link clicks bubble here, as they do on a document; the editor handles the keyboard's activation of its own links.
+        // biome-ignore lint/a11y/noStaticElementInteractions: leaving the editor ends the edit; the wrapper only observes blur.
         <div
           className={`dispatch-doc dispatch-description rounded-md px-2 py-1 has-focus-visible:ring-2 ${boxed ? `border ${borderDefault}` : "-mx-2"} ${hasFocusVisibleRing}`}
           data-read-only={!writes}
@@ -411,7 +413,6 @@ export function PriorityDescription({
               return;
             if (held.current !== undefined) rest(held.current, latest.current, setFailure);
           }}
-          onClick={followReference}
         >
           <div ref={root} />
           {editor !== undefined ? null : none ? (

@@ -274,7 +274,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
   const navigation = useMemo(
     () => ({
       activeSession,
-      open: (sessionId: string, source: HTMLAnchorElement) => {
+      open: (sessionId: string, source: HTMLElement) => {
         if (shown) {
           const sourcePane = area.current?.contains(source)
             ? source.closest(`[${PANE_ATTRIBUTE}]`)?.getAttribute(PANE_ATTRIBUTE)

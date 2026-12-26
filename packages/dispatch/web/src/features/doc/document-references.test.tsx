@@ -2,7 +2,6 @@ import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import type { OfferedReference } from "@legion/proof-editor";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -183,6 +182,7 @@ test("the live editor is told to draw a bare key's, a #id's and a bare reference
       href: "dispatch://CORE-2",
       label: "CORE-2, In progress, Fix the thing",
       length: undefined,
+      path: "/issues/CORE-2",
       status: "in_progress",
       title: "CORE-2",
     });
@@ -209,9 +209,10 @@ test("an issue target carries its status and its name, its title the key, and fo
 
     await waitFor(() =>
       expect(editors[0]?.references?.targets.get("dispatch://CORE-1/plan")).toEqual({
-        href: "dispatch://CORE-1",
+        href: "dispatch://CORE-1/plan",
         label: "CORE-1, Testing, Ship the release",
         length: undefined,
+        path: "/issues/CORE-1/plan",
         status: "testing",
         title: "CORE-1",
       })
@@ -219,6 +220,7 @@ test("an issue target carries its status and its name, its title the key, and fo
     expect(editors[0]?.references?.targets.get("dispatch://CORE-1/artifact/design")).toEqual({
       href: "dispatch://CORE-1/artifact/design",
       length: undefined,
+      path: "/issues/CORE-1/artifacts/design",
       title: "design.md",
     });
 
@@ -230,6 +232,7 @@ test("an issue target carries its status and its name, its title the key, and fo
         href: "dispatch://CORE-2",
         label: "CORE-2, Done, Fix the thing",
         length: undefined,
+        path: "/issues/CORE-2",
         status: "done",
         title: "CORE-2",
       })
@@ -256,6 +259,7 @@ test("a #id the author left a hyphen on draws its title over the id alone", asyn
       expect(editors[0]?.references?.targets.get("#q2-")).toEqual({
         href: "dispatch://CORE-1/ask/ask-1",
         length: 3,
+        path: "/issues/CORE-1/asks/ask-1",
         title: "Which way round?",
       })
     );
@@ -919,46 +923,30 @@ test("a gone block's post read joins the page's last request, however late the b
   }
 });
 
-test("a click on a reference in a past version opens what it names", async () => {
+test("the past version's editor opens a reference in-app", async () => {
   await warmMarkdownRenderer();
-  const user = userEvent.setup();
   const { editors, view } = renderVersion();
 
   try {
     await waitFor(() => expect(editors).toHaveLength(1));
-    const root = editors[0]?.root;
-    if (root === undefined) throw new Error("editor root missing");
-    act(() => {
-      root.innerHTML =
-        '<p><a class="dispatch-reference" role="link" aria-label="CORE-2, In progress, Fix the thing" data-dispatch-href="dispatch://CORE-2">CORE-2</a></p>';
-    });
-    const anchor = root.querySelector("a");
-    if (anchor === null) throw new Error("anchor missing");
-
-    await user.click(anchor);
+    const openLink = editors[0]?.options.openLink;
+    if (openLink === undefined) throw new Error("editor received no link opener");
+    act(() => openLink("dispatch://CORE-2", { newTab: false }));
     expect(within(view.container).getByTestId("current-route").textContent).toBe("/issues/CORE-2");
   } finally {
     view.unmount();
   }
 });
 
-test("a click on a person in a document opens nothing and keeps the reader's place", async () => {
-  const user = userEvent.setup();
+test("the past version's editor keeps the reader's place for a person reference", async () => {
   const at = "/projects/CORE/documents/design?v=2#b-one";
   const { editors, view } = renderVersion(TEXT, at);
 
   try {
     await waitFor(() => expect(editors).toHaveLength(1));
-    const root = editors[0]?.root;
-    if (root === undefined) throw new Error("editor root missing");
-    act(() => {
-      root.innerHTML =
-        '<p><a data-dispatch-href="dispatch://person/alice@example.com" href="">alice@example.com</a></p>';
-    });
-    const anchor = root.querySelector("a");
-    if (anchor === null) throw new Error("anchor missing");
-
-    await user.click(anchor);
+    const openLink = editors[0]?.options.openLink;
+    if (openLink === undefined) throw new Error("editor received no link opener");
+    act(() => openLink("dispatch://person/alice@example.com", { newTab: false }));
     expect(within(view.container).getByTestId("current-location").textContent).toBe(at);
   } finally {
     view.unmount();

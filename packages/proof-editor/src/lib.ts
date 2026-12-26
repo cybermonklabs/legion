@@ -12,6 +12,7 @@ import {
 } from "@milkdown/core";
 import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { clipboard } from "@milkdown/plugin-clipboard";
 import {
@@ -53,7 +54,6 @@ import {
   heatmapPlugin,
 } from "proof-sdk-upstream/src/editor/plugins/heatmap-decorations";
 import { markPopoverPlugin } from "proof-sdk-upstream/src/editor/plugins/mark-popover";
-import { markdownLinkClickPlugin } from "proof-sdk-upstream/src/editor/plugins/markdown-link-click";
 import {
   applyRemoteMarks as applyRemoteMarksMutation,
   marksPlugins,
@@ -96,6 +96,7 @@ import {
   dispatchActionBarPlugin,
   setAccess,
 } from "./dispatch-action-bar";
+import { dispatchLinkOpenPlugin, type OpenLink } from "./dispatch-link-open";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
 import { dispatchMarkHandler } from "./dispatch-marks";
@@ -161,11 +162,13 @@ import {
   readThePage,
 } from "./progressive-build";
 import { proofMarkHandler } from "./proof-mark-writer";
+import { quotePosition } from "./quote-anchor";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
 import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
   remarkRecordMark,
   removeRecordMark,
+  resolveRecordMarkRange,
   retypeMark as retypeRecordMark,
 } from "./record-mark-retype";
 import {
@@ -223,6 +226,7 @@ export type {
 } from "./block-schema";
 export type { CodeHighlighter, CodeToken } from "./code-highlighting";
 export type { ProofEditorAccess } from "./dispatch-action-bar";
+export type { OpenLink } from "./dispatch-link-open";
 export type {
   MarkAction,
   PopoverActionKind,
@@ -315,6 +319,7 @@ export interface CreateProofEditorOptions {
   drawMermaid?: MermaidDrawer;
   highlightCode?: CodeHighlighter;
   drawLinkPreview?: LinkPreviewDrawer;
+  openLink?: OpenLink;
   beforeBuild?: (view: EditorView) => void;
   onBatch?: (building: readonly string[]) => (() => void) | undefined;
   betweenBatches?: (batchesDone: number) => Promise<void>;
@@ -345,6 +350,12 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   ): RemarkOutcome;
   commentOnSelection(): boolean;
   defineSelection(): boolean;
+  focusComment(anchor: {
+    mark_id?: string;
+    occurrence?: number;
+    placement?: RecordMarkPlacement;
+    quote: string;
+  }): void;
   focusMark(markId: string, options?: { reveal?: boolean }): boolean;
   focusBlock(blockId: string, options?: { reveal?: boolean }): boolean;
   setActiveMarks(markIds: readonly string[]): void;
@@ -563,6 +574,7 @@ async function theConstruction(
     .use(agentCursorPlugin)
     .use(suggestionsPlugins);
 
+  if (opts.openLink !== undefined) builder.use(dispatchLinkOpenPlugin(opts.openLink));
   const marginMode = Boolean(opts.onMarkClick || opts.onMarkHover);
   if (marginMode) {
     builder.use(
@@ -590,7 +602,6 @@ async function theConstruction(
     .use(scrollerNamesPlugin(opts.scrollerLabels))
     .use(firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText))
     .use(linkPreviewsPlugin(opts.drawLinkPreview))
-    .use(markdownLinkClickPlugin)
     .use(marksPlugins)
     .use(tableKeyboardPlugin)
     .use(wholeTextInputPlugin)
@@ -777,6 +788,28 @@ async function theConstruction(
     defineSelection(): boolean {
       if (view.isDestroyed) return false;
       return defineSelection(view);
+    },
+    focusComment({ mark_id: markId, occurrence, placement, quote }) {
+      if (view.isDestroyed) return;
+      const { state } = view;
+      const marked =
+        markId === undefined
+          ? undefined
+          : resolveRecordMarkRange(state, markId, quote, placement ?? null);
+      const position =
+        marked !== undefined && !("refused" in marked)
+          ? marked.from
+          : occurrence === undefined
+            ? undefined
+            : quotePosition(state.doc, { occurrence, quote });
+      if (position !== undefined) {
+        view.dispatch(state.tr.setSelection(TextSelection.near(state.doc.resolve(position))));
+      }
+      if (!view.editable) {
+        if (!view.dom.hasAttribute("tabindex")) view.dom.tabIndex = -1;
+        view.dom.focus({ preventScroll: true });
+      }
+      view.focus();
     },
     focusMark(markId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
       const escaped = cssEscapeAttrValue(markId);

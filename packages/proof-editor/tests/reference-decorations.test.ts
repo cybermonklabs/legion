@@ -89,10 +89,13 @@ function resolve(
 }
 
 function titles(view: EditorView): Array<{ href: string | undefined; text: string }> {
-  return Array.from(view.dom.querySelectorAll<HTMLElement>("a.dispatch-reference"), (link) => ({
-    href: link.dataset.dispatchHref,
-    text: link.textContent ?? "",
-  }));
+  return Array.from(
+    view.dom.querySelectorAll<HTMLElement>(".dispatch-reference[data-dispatch-href]"),
+    (title) => {
+      expect(title.closest("a")).not.toBeNull();
+      return { href: title.dataset.dispatchHref, text: title.textContent ?? "" };
+    }
+  );
 }
 
 function hidden(view: EditorView): string[] {
@@ -484,9 +487,9 @@ test("a party's link whose words are all under one formatting is a mention drawn
         "@New name",
       ]);
       expect(hidden(view)).toEqual(["@Old", "@Old", "@Old"]);
-      expect(view.dom.querySelector("strong a.dispatch-reference")).not.toBeNull();
-      expect(view.dom.querySelector("em a.dispatch-reference")).not.toBeNull();
-      expect(view.dom.querySelector("del a.dispatch-reference")).not.toBeNull();
+      expect(view.dom.querySelector("a strong .dispatch-reference")).not.toBeNull();
+      expect(view.dom.querySelector("a em .dispatch-reference")).not.toBeNull();
+      expect(view.dom.querySelector("a del .dispatch-reference")).not.toBeNull();
     }
   );
 });
@@ -783,7 +786,7 @@ test("a text drawn with its titles before its editor is built reads as the edito
         targets: new Map(Object.entries(resolved)),
       },
       document,
-      (target) => drawReferenceTitle(document, target, statusMark)
+      (target, inLink) => drawReferenceTitle(document, target, statusMark, inLink)
     );
 
     const editor = seenText(view.dom);

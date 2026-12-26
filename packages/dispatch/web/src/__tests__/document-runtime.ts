@@ -259,6 +259,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       setAccess(access: FakeEditor["access"]) {
         editor.access = access;
       },
+      focusComment: () => root.focus({ preventScroll: true }),
       view: {
         dispatch() {},
         dom: root,

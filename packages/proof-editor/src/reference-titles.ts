@@ -21,6 +21,7 @@ export interface OfferedReference {
 
 export interface ReferenceTarget {
   readonly href?: string;
+  readonly path?: string;
   readonly title: string;
   readonly status?: string;
   readonly label?: string;
@@ -174,14 +175,16 @@ export function titleEnd(from: number, to: number, target: ReferenceTarget): num
 export function drawReferenceTitle(
   document: Document,
   target: ReferenceTarget,
-  statusMark: ReferenceTitles["statusMark"]
+  statusMark: ReferenceTitles["statusMark"],
+  inLink = false
 ): HTMLElement {
   const { href, label, status, title } = target;
-  const drawn = document.createElement(href === undefined ? "span" : "a");
+  const drawn = document.createElement(href === undefined || inLink ? "span" : "a");
   drawn.className = REFERENCE_TITLE_CLASS;
   if (href !== undefined) {
-    drawn.setAttribute("role", "link");
+    if (!inLink) drawn.setAttribute("role", "link");
     drawn.dataset.dispatchHref = href;
+    if (!inLink && target.path !== undefined) drawn.setAttribute("href", target.path);
   }
   if (label !== undefined) {
     drawn.setAttribute("aria-label", label);
@@ -217,7 +220,7 @@ export function serializeWithTitles(
   renderSpec: RenderSpecWithAttrs,
   titles: ReferenceTitles,
   document: Document,
-  title: (target: ReferenceTarget) => Node
+  title: (target: ReferenceTarget, inLink: boolean) => Node
 ): DocumentFragment {
   const inMarks = (inner: Node, marks: readonly Mark[], inline: boolean): Node => {
     let outer = inner;
@@ -269,7 +272,9 @@ export function serializeWithTitles(
         if (candidate.start > at) {
           content.appendChild(serializer.serializeFragment(node.content.cut(at, candidate.start)));
         }
-        content.appendChild(inMarks(title(target), candidate.marks, true));
+        const link = linkOf(node.childAfter(candidate.start).node?.marks ?? []);
+        const marks = link?.addToSet(candidate.marks) ?? candidate.marks;
+        content.appendChild(inMarks(title(target, link !== undefined), marks, true));
         const hidden = document.createElement("span");
         hidden.className = REFERENCE_TEXT_CLASS;
         hidden.appendChild(serializer.serializeFragment(node.content.cut(candidate.start, end)));

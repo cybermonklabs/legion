@@ -146,12 +146,24 @@ function revealedRanges(
   return ranges.sort().join(" ");
 }
 
+export function referenceAt(state: EditorState, pos: number): ReferenceTarget | undefined {
+  const value = referencesKey.getState(state);
+  if (value?.references == null) return undefined;
+  for (const candidate of value.candidates.find(pos, pos)) {
+    const target = titleOf(value.references, candidate.spec as CandidateSpec);
+    if (target && pos <= titleEnd(candidate.from, candidate.to, target)) return target;
+  }
+  return undefined;
+}
+
 function titleWidget(
   target: ReferenceTarget,
-  statusMark: EditorReferences["statusMark"]
+  statusMark: EditorReferences["statusMark"],
+  inLink: boolean
 ): (view: EditorView) => HTMLElement {
   return (view) => {
-    const drawn = drawReferenceTitle(view.dom.ownerDocument, target, statusMark);
+    const drawn = drawReferenceTitle(view.dom.ownerDocument, target, statusMark, inLink);
+    if (view.editable && drawn.hasAttribute("href")) drawn.tabIndex = -1;
     drawn.addEventListener("mousedown", (event) => event.preventDefault());
     return drawn;
   };
@@ -174,15 +186,23 @@ function drawnDecorations(
     if (!target) continue;
     const to = titleEnd(candidate.from, candidate.to, target);
     if (to <= candidate.from || shown.has(`${candidate.from}:${to}`)) continue;
+    const link = doc
+      .resolve(candidate.from)
+      .nodeAfter?.marks.find((mark) => mark.type.name === "link");
+    const marks = link?.addToSet(spec.marks) ?? spec.marks;
     decorations.push(
       Decoration.inline(candidate.from, to, { class: REFERENCE_TEXT_CLASS }),
-      Decoration.widget(candidate.from, titleWidget(target, references.statusMark), {
-        ignoreSelection: true,
-        key: JSON.stringify([target, spec.marks]),
-        marks: spec.marks,
-        side: 1,
-        stopEvent: () => true,
-      })
+      Decoration.widget(
+        candidate.from,
+        titleWidget(target, references.statusMark, link !== undefined),
+        {
+          ignoreSelection: true,
+          key: JSON.stringify([target, marks]),
+          marks,
+          side: 1,
+          stopEvent: () => true,
+        }
+      )
     );
   }
   return DecorationSet.create(doc, decorations);
@@ -200,6 +220,7 @@ function sameTargets(
       if (target !== other) return false;
     } else if (
       target.href !== other.href ||
+      target.path !== other.path ||
       target.title !== other.title ||
       target.status !== other.status ||
       target.label !== other.label ||

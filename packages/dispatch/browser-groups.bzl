@@ -712,6 +712,18 @@ BROWSER_REAL_GROUPS = [
             "e2e/search-tiers.e2e.ts",
         ],
     },
+    {
+        "seconds": 35,
+        "specs": [
+            "e2e/comment-focus.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 60,
+        "specs": [
+            "e2e/links.e2e.ts",
+        ],
+    },
 ]
 
 BROWSER_STUB_GROUPS = [

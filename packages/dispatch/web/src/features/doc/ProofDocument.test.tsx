@@ -427,7 +427,6 @@ test("ProofDocument highlights a routed search term again after route and docume
 });
 
 test("ProofDocument opens a hover card for a dispatch:// link in the live editor and navigates in-app", async () => {
-  const user = userEvent.setup();
   const issue: IssueDetails = {
     route_status: null,
     route_holder: null,
@@ -499,7 +498,9 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     });
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 
-    await user.click(anchor);
+    const openLink = editors[0]?.options.openLink;
+    if (openLink === undefined) throw new Error("editor received no link opener");
+    act(() => openLink("dispatch://CORE-1", { newTab: false, source: anchor }));
     expect(within(view.container).getByTestId("current-route").textContent).toBe("/issues/CORE-1");
   } finally {
     getIssue.mockRestore();
@@ -508,22 +509,15 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
 });
 
 test("ProofDocument opens an explicit link to a long-named document in-app", async () => {
-  const user = userEvent.setup();
   const slug = "a".repeat(2683);
   const { editors, sync, view } = renderProofDocument();
 
   try {
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
-    const root = editors[0]?.root;
-    if (root === undefined) throw new Error("editor root missing");
-    act(() => {
-      root.innerHTML = `<p><a href="" data-dispatch-href="dispatch://CORE-1/artifact/${slug}">design</a></p>`;
-    });
-    const anchor = root.querySelector("a");
-    if (anchor === null) throw new Error("anchor missing");
-
-    await user.click(anchor);
+    const openLink = editors[0]?.options.openLink;
+    if (openLink === undefined) throw new Error("editor received no link opener");
+    act(() => openLink(`dispatch://CORE-1/artifact/${slug}`, { newTab: false }));
     expect(within(view.container).getByTestId("current-route").textContent).toBe(
       `/issues/CORE-1/artifacts/${slug}`
     );
