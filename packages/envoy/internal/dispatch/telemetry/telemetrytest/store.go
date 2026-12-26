@@ -67,6 +67,7 @@ type Options struct {
 
 	replicaNative [2]string
 	prebuilt      bool
+	checkpoint    bool
 }
 
 const serverMemoryCap = "<max_server_memory_usage>858993459</max_server_memory_usage>"
@@ -97,6 +98,7 @@ func EnvOptions() Options {
 		ReaderImage:      os.Getenv("TELEMETRY_READER_IMAGE"),
 		replicaNative:    [2]string{os.Getenv("TELEMETRY_REPLICA_NATIVE_1"), os.Getenv("TELEMETRY_REPLICA_NATIVE_2")},
 		prebuilt:         os.Getenv("TELEMETRY_CLICKHOUSE_STATE") != "",
+		checkpoint:       os.Getenv("TELEMETRY_CLICKHOUSE_CHECKPOINT") == "1",
 	}
 }
 
@@ -199,6 +201,12 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	if len(servers) != replicas {
 		t.Fatalf("the store's servers are %d, want %d: %v", len(servers), replicas, servers)
 	}
+	if options.checkpoint {
+		if !options.prebuilt || started.ID != "" || options.KeepStore || replicas != 1 {
+			t.Fatal("a checkpoint lease needs one managed ClickHouse restored from the declared fixture")
+		}
+		restartCheckpoint(t, clickHouse)
+	}
 	conn, err := nats.Connect(natsURL)
 	if err != nil {
 		t.Fatalf("connect to the store's NATS at %s: %v", natsURL, err)
@@ -213,7 +221,7 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
 	admin := telemetry.NewClient(clickHouse, Admin)
-	if options.prebuilt && started.ID == "" && (options.KeepStore || !prebuiltLeased.Swap(true)) {
+	if options.prebuilt && started.ID == "" && (options.checkpoint || options.KeepStore || !prebuiltLeased.Swap(true)) {
 		prebuiltLeased.Store(true)
 		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
 			ready, err := PrebuiltStoreReady(ctx, admin)
@@ -401,9 +409,13 @@ func (s *Store) Migrate(t testing.TB) []int {
 
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
+	started := time.Now()
 	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
+	}
+	if os.Getenv("TASK42_PHASES") == "1" {
+		fmt.Fprintf(os.Stderr, "TASK42_MIGRATIONS case=%s applied=%d elapsed=%s\n", t.Name(), len(applied), time.Since(started))
 	}
 	return applied
 }
