@@ -68,7 +68,7 @@ title: Legacy CI reconcile
   The pass records a `tester` or `architect` check run only from the App named by `DISPATCH_VERDICT_APP_ID`.
   Unset or blank, it records neither.
   `DISPATCH_REVIEWER_APP_ID` is ignored and warns when set.
-  Only a suite whose App can hold a head (`contracts.GithubSuiteCanHold`, A fork's workflow run waiting for approval, above) is recorded, as the listener records only those: another App's suite is no CI result, and written into a settled record it would re-arm it, so the head would be published a second time once the App's run completes its suite, as the merge window's App completes its own when it posts `merge-window`.
+  Only a suite whose App can hold a head (`contracts.GithubSuiteCanHold`) is recorded, as the listener records only those: another App's suite is no CI result, and written into a settled record it would re-arm it, so the head would be published a second time once the App's run completes its suite, as the merge window's App completes its own when it posts `merge-window`.
   The App is the suite object's own `app.id` as GitHub answers it; the suite rule leaves out no check run, so a check run is recorded whatever its App but for the verdict runs the verdict App rules here leave out (`contracts.ReviewerVerdictDecision`).
   Like the listener, Dispatch excludes the verdict App's check suites and excludes `legion-verdict` check runs from every App.
   If `DISPATCH_VERDICT_APP_ID` is unset or blank, the pass records no `tester` or `architect` runs and leaves out no App's suites by name.
