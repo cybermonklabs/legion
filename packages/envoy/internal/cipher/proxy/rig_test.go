@@ -543,6 +543,22 @@ func (c *logCapture) callsAtLeast(t *testing.T, n int) []logLine {
 	})
 }
 
+func (c *logCapture) callOf(t *testing.T, reply *http.Response) logLine {
+	t.Helper()
+	id := reply.Header.Get(answer.Header)
+	if id == "" {
+		t.Fatalf("the answer carries no %s", answer.Header)
+	}
+	return testwait.Until(t, fmt.Sprintf("the proxy to write the %q line of answer %s", callMessage, id), func() (logLine, bool) {
+		for _, line := range c.calls() {
+			if line.fields["answer_id"] == id {
+				return line, true
+			}
+		}
+		return logLine{}, false
+	})
+}
+
 // rig is one row's whole world: the proxy, what it dials, what it may resolve, the stand-in
 // service behind the bound host, two tunnel services, and the log.
 type rig struct {

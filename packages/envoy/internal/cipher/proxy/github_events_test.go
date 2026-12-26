@@ -77,7 +77,7 @@ func TestAnEventSubscriptionByPullRequestURLGoesToItsOwnersInstallation(t *testi
 	grants := newSubscriptionGrants(fake)
 	rr := newRoutedRigOn(t, fake, grants, routedStand(), appGrant(routedApp, "acme", "beta"))
 	held := rr.holder(routedApp, "acme")
-	for i, row := range []struct {
+	for _, row := range []struct {
 		resource, account, repository string
 		installation                  int64
 	}{
@@ -93,7 +93,7 @@ func TestAnEventSubscriptionByPullRequestURLGoesToItsOwnersInstallation(t *testi
 		if made.Installation != row.installation {
 			t.Errorf("the create for %s reached the stand under installation %d; want %d", row.resource, made.Installation, row.installation)
 		}
-		checkAccountLine(t, "the create for "+row.resource, rr.logs.callsAtLeast(t, i+1)[i], routedApp, requests.GitHubSlot(row.account), row.account, "resource_url", row.installation)
+		checkAccountLine(t, "the create for "+row.resource, rr.logs.callOf(t, answer), routedApp, requests.GitHubSlot(row.account), row.account, "resource_url", row.installation)
 		id := subscriptionID(t, made)
 		want := requests.EventSubscription{ID: id, Secret: routedApp, Slot: requests.GitHubSlot(row.account), Account: row.account, Repository: row.repository, Installation: row.installation}
 		got := grants.recorded()[id]
@@ -146,7 +146,7 @@ func TestAnEventStreamByTheCreatedIDGoesToTheSameInstallation(t *testing.T) {
 		if calls := rr.standCalls(sent); len(calls) != 1 || calls[0].Installation != 7002 {
 			t.Errorf("%s %s reached the stand as %+v; want one call under beta's installation 7002", row.method, row.path, calls)
 		}
-		checkAccountLine(t, row.method+" "+row.path, callLineOf(t, rr.rig, map[string]any{"method": row.method, "path": row.path}), routedApp, requests.GitHubSlot("beta"), "beta", "subscription", 7002)
+		checkAccountLine(t, row.method+" "+row.path, rr.logs.callOf(t, answer), routedApp, requests.GitHubSlot("beta"), "beta", "subscription", 7002)
 	}
 	callLineOf(t, rr.rig, map[string]any{"method": http.MethodPost, "path": "/event-subscriptions"})
 }
@@ -231,7 +231,11 @@ func TestRecordedSubscriptionRejectsConflictingRepositoryHint(t *testing.T) {
 		t.Fatalf("matching hint answered %d %q; want 200", answer.StatusCode, body)
 	}
 	callLineOf(t, rr.rig, map[string]any{"method": http.MethodPost, "path": "/event-subscriptions"})
-	checkAccountLine(t, "matching hint", callLineOf(t, rr.rig, map[string]any{"path": path}), routedApp, requests.GitHubSlot("beta"), "beta", "subscription", 7002)
+	if calls := rr.standCalls(1); len(calls) != 1 || calls[0].Method != http.MethodGet || calls[0].Path != path ||
+		calls[0].Installation != 7002 || calls[0].EventSubscription != id {
+		t.Errorf("matching hint reached the stand as %+v; want one GET %s for subscription %s under installation 7002", calls, path, id)
+	}
+	checkAccountLine(t, "matching hint", rr.logs.callOf(t, answer), routedApp, requests.GitHubSlot("beta"), "beta", "subscription", 7002)
 }
 
 func TestRecordedSubscriptionRejectsReplacedInstallation(t *testing.T) {
@@ -297,7 +301,7 @@ func TestAnUnknownSubscriptionWithOneInstallationGoesToIt(t *testing.T) {
 		t.Fatalf("the stream of an unrecorded subscription answered %d %q; want 200 and the stream", answer.StatusCode, body)
 	}
 	callLineOf(t, rr.rig, map[string]any{"method": http.MethodPost, "path": "/event-subscriptions"})
-	checkAccountLine(t, "the unrecorded stream", callLineOf(t, rr.rig, map[string]any{"path": "/event-subscriptions/" + id + "/events"}), routedApp, requests.GitHubSlot("acme"), "acme", "only-installation", 7001)
+	checkAccountLine(t, "the unrecorded stream", rr.logs.callOf(t, answer), routedApp, requests.GitHubSlot("acme"), "acme", "only-installation", 7001)
 }
 
 // TestTheSubscriptionListNamesItsRepositoryOrHasOneInstallation: the list of subscriptions names
