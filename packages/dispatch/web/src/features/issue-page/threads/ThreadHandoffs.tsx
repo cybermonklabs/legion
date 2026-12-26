@@ -1,14 +1,16 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError } from "../../../api/client";
-import { handoffsQuery } from "../../../api/queries";
+import { handoffHistoryQuery } from "../../../api/queries";
 import { Timestamp } from "../../../components/list/age";
 import { HandoffFields, handoffQuery } from "../../conversation/HandoffFields";
 import { AgentName } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
 import { THREADS_WORDS } from "../page-words";
+import { ShowNext } from "./ShowNext";
+import { THREADS_PAGE } from "./thread-reads";
 
 export const HANDOFF_PARAM = "handoff";
 
@@ -32,25 +34,38 @@ export function HandoffLinks({
 }
 
 function HandoffVersions({ issueKey }: { readonly issueKey: string }): ReactNode {
-  const handoffs = useQuery(handoffsQuery(issueKey));
-  if (handoffs.data === undefined) return <HandoffsUnread read={handoffs} />;
-  if (handoffs.data.length === 0) return <p>{THREADS_WORDS.handoffs_empty}</p>;
+  const history = useInfiniteQuery(handoffHistoryQuery(issueKey, THREADS_PAGE));
+  if (history.data === undefined) return <HandoffsUnread read={history} />;
+  const versions = history.data.pages.flatMap((page) => page.handoffs ?? []);
+  const remaining = history.data.pages.at(-1)?.remaining ?? 0;
+  if (versions.length === 0) return <p>{THREADS_WORDS.handoffs_empty}</p>;
   return (
-    <ul className="space-y-2">
-      {handoffs.data.map((handoff) => (
-        <li key={handoff.id}>
-          <Link
-            className="underline"
-            to={{
-              pathname: buildIssuePath({ key: issueKey, kind: "threads" }),
-              search: new URLSearchParams({ [HANDOFF_PARAM]: handoff.id }).toString(),
-            }}
-          >
-            {handoffTitle(handoff.phase, handoff.version)}
-          </Link>
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul className="space-y-2">
+        {versions.map((handoff) => (
+          <li key={handoff.id}>
+            <Link
+              className="underline"
+              to={{
+                pathname: buildIssuePath({ key: issueKey, kind: "threads" }),
+                search: new URLSearchParams({ [HANDOFF_PARAM]: handoff.id }).toString(),
+              }}
+            >
+              {handoffTitle(handoff.phase, handoff.version)}
+            </Link>
+          </li>
+        ))}
+      </ul>
+      {history.isFetchNextPageError ? (
+        <p role="status">{THREADS_WORDS.handoffs_page_failed}</p>
+      ) : null}
+      <ShowNext
+        busy={history.isFetchingNextPage}
+        held={history.isFetching && !history.isFetchingNextPage}
+        left={remaining}
+        onShow={() => void history.fetchNextPage({ cancelRefetch: false })}
+      />
+    </>
   );
 }
 

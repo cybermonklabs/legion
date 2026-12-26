@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -43,6 +45,62 @@ func handoffIDs(handoffs []model.HandoffSummary) []string {
 		ids[index] = handoff.ID
 	}
 	return ids
+}
+
+func TestHandoffPagesWalkEveryVersionAcrossEqualTimes(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Paged handoff history", "")
+	target := "/api/v1/issues/" + issue.Key + "/handoffs"
+	at := fixtureTime(1)
+	var want []string
+	var oldest string
+	for i := range 58 {
+		written := recordedHandoff(t, handler, issue.Key, "implement", "{}")
+		stamp := at
+		if i == 0 {
+			stamp, oldest = fixtureTime(0), written.ID
+		} else {
+			want = append(want, written.ID)
+		}
+		if _, err := database.Pool.Exec(t.Context(), `update handoffs set created_at = $2 where id = $1`, written.ID, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	slices.Sort(want)
+	slices.Reverse(want)
+	legacy := sessionRequest(t, handler, http.MethodGet, target, nil)
+	all := decodeBody[[]model.HandoffSummary](t, legacy)
+	if len(all) != 58 {
+		t.Fatalf("legacy history contains %d versions, want 58", len(all))
+	}
+	want = append(want, oldest)
+
+	type answer struct {
+		Handoffs  []model.HandoffSummary `json:"handoffs"`
+		Before    *string                `json:"before"`
+		Remaining int                    `json:"remaining"`
+	}
+	query := url.Values{"order": {"activity"}}
+	for start := 0; start < len(want); start += 20 {
+		r := sessionRequest(t, handler, http.MethodGet, target+"?"+query.Encode(), nil)
+		page := decodeBody[answer](t, r)
+		end := min(start+20, len(want))
+		if r.Code != http.StatusOK || !slices.Equal(handoffIDs(page.Handoffs), want[start:end]) || page.Remaining != len(want)-end {
+			t.Fatalf("page at %d: %d, versions %v, remaining %d", start, r.Code, handoffIDs(page.Handoffs), page.Remaining)
+		}
+		if end == len(want) {
+			if page.Before != nil {
+				t.Fatalf("last page has a cursor: %q", *page.Before)
+			}
+			continue
+		}
+		cursor := at.Format(walkTimeLayout) + "," + want[end-1]
+		if page.Before == nil || *page.Before != cursor {
+			t.Fatalf("page at %d: before %q, want %q", start, deref(page.Before), cursor)
+		}
+		query.Set("before", *page.Before)
+	}
 }
 
 func fortyKilobyteHandoff() string {

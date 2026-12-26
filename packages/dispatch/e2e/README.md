@@ -1191,8 +1191,10 @@ Three clockless checks run in the regular `chromium` project:
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts` on an issue larger than the largest in
 production, at 1440 px and 390 px. Threads draws its first screen within 10 s of the press and its
 largest record within 10 s of opening it. Every thread is reachable with Show the next 20, and no
-long task exceeds 500 ms from the first press on. If the comments read fails, the list reports the
-failure and still draws asks, messages and handoffs.
+long task exceeds 500 ms from the first press on. Handoffs reads and draws its 58 versions in pages
+of 20, with a remaining count and an address for each version. A version on the last page opens
+and returns to the list on both widths. If the comments read fails, the list reports the failure
+and still draws asks, messages and handoffs.
 
 `chromium-alone` also runs `e2e/deep-documents.e2e.ts`, one row for each of the five deep corpus
 documents (the chained and nested lists, the 100-deep quotes and the 32-deep typed blocks).

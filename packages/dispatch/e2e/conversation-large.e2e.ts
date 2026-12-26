@@ -24,6 +24,7 @@ import {
   expect,
   type Locator,
   type Page,
+  type Request,
   type Response,
   test,
 } from "./test";
@@ -302,21 +303,61 @@ function byKind(seed: LargeConversation, ids: readonly string[]): string {
   }).join(", ");
 }
 
-function handoffLinks(page: Page): Locator {
-  return threadsView(page)
-    .locator("details", { has: page.locator("summary", { hasText: /^Handoffs$/ }) })
-    .getByRole("link");
-}
-
 async function drawnHandoffs(page: Page, seed: LargeConversation): Promise<string[]> {
-  await threadsView(page)
-    .locator("summary", { hasText: /^Handoffs$/ })
-    .click();
-  await expect(handoffLinks(page)).toHaveCount(seed.handoffs.length);
-  const hrefs = await handoffLinks(page).evaluateAll((links) =>
-    links.map((link) => link.getAttribute("href") ?? "")
-  );
-  return hrefs.map((href) => new URL(href, page.url()).searchParams.get("handoff") ?? href);
+  const history = threadsView(page).locator("details", {
+    has: page.locator("summary", { hasText: /^Handoffs$/ }),
+  });
+  const links = history.getByRole("link");
+  const next = history.getByRole("button", { name: /^Show the next 20/ });
+  const path = `/api/v1/issues/${encodeURIComponent(seed.key)}/handoffs`;
+  const reads: URL[] = [];
+  const watch = (request: Request) => {
+    const url = new URL(request.url());
+    if (request.method() === "GET" && url.pathname === path) reads.push(url);
+  };
+  page.on("request", watch);
+  try {
+    let before: string | null = null;
+    const ids: string[] = [];
+    for (let offset = 0; offset < seed.handoffs.length; offset += THREADS_PAGE) {
+      const response = page.waitForResponse((read) => new URL(read.url()).pathname === path);
+      if (offset === 0) await history.locator("summary").click();
+      else await next.click();
+      const read = await response;
+      const url = new URL(read.url());
+      expect(read.status()).toBe(200);
+      expect(url.searchParams.get("order")).toBe("activity");
+      expect(url.searchParams.get("before")).toBe(before);
+      const answer = (await read.json()) as {
+        handoffs: { id: string }[];
+        before: string | null;
+        remaining: number;
+      };
+      const drawn = Math.min(offset + THREADS_PAGE, seed.handoffs.length);
+      expect(answer.handoffs).toHaveLength(drawn - offset);
+      expect(answer.remaining).toBe(seed.handoffs.length - drawn);
+      ids.push(...answer.handoffs.map(({ id }) => id));
+      await expect(links).toHaveCount(drawn);
+      if (answer.remaining > 0) {
+        expect(answer.before).toBeTruthy();
+        await expect(next).toHaveText(`Show the next 20 · ${answer.remaining} left`);
+      } else {
+        expect(answer.before).toBeNull();
+        await expect(next).toHaveCount(0);
+      }
+      before = answer.before;
+    }
+    expect(reads).toHaveLength(Math.ceil(seed.handoffs.length / THREADS_PAGE));
+    const hrefs = await links.evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute("href"))
+    );
+    expect(
+      hrefs.map((href) => new URL(href ?? "", page.url()).searchParams.get("handoff"))
+    ).toEqual(ids);
+    return ids;
+  } finally {
+    page.off("request", watch);
+  }
 }
 
 async function longTasksFrom(
@@ -368,6 +409,21 @@ async function drawsEveryThreadInBounds(
     await expect
       .soft(threadRows(page), "the list let a row go after it drew every thread")
       .toHaveCount(walked.length);
+    const handoff = handoffs.at(-1);
+    if (handoff === undefined) throw new Error("the history did not draw its last handoff");
+    const link = threadsView(page).locator(`a[href$="?handoff=${handoff}"]`);
+    await link.click();
+    await expect(page).toHaveURL(`${threadsPath(seed.key)}?handoff=${handoff}`);
+    const record = threadsView(page).locator(`[data-thread-handoff="${handoff}"]`);
+    await expect(record.getByRole("heading")).toBeFocused();
+    if (options.viewport?.width === PHONE.viewport.width) {
+      await expect(link).toHaveCount(0);
+      await threadsView(page).getByRole("button", { name: "Back to the list" }).click();
+    } else {
+      await page.keyboard.press("Escape");
+    }
+    await expect(page).toHaveURL(threadsPath(seed.key));
+    await expect(link).toBeVisible();
     const openedAt = await pressAndWatch(
       threadRow(page, seed.largest.id).getByRole("link"),
       {

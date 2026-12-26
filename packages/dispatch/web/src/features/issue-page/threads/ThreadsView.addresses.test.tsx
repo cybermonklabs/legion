@@ -338,9 +338,11 @@ describe("handoffs on the issue tab", () => {
 
   function answerHandoffs() {
     return [
-      spyOn(api, "listHandoffs").mockResolvedValue(
-        handoffs.map(({ body: _body, ...summary }): HandoffSummary => summary)
-      ),
+      spyOn(api, "listHandoffHistory").mockResolvedValue({
+        handoffs: handoffs.map(({ body: _body, ...summary }): HandoffSummary => summary),
+        before: null,
+        remaining: 0,
+      }),
       spyOn(api, "getHandoff").mockImplementation(async (id) => {
         const found = handoffs.find((one) => one.id === id);
         if (found === undefined) throw new Error(`no handoff ${id}`);
@@ -355,6 +357,7 @@ describe("handoffs on the issue tab", () => {
     const user = userEvent.setup();
     try {
       await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      expect(spies[0]).not.toHaveBeenCalled();
       await user.click(screen.getByText(THREADS_WORDS.handoffs, { exact: true }));
       const first = await screen.findByRole("link", {
         name: `implement ${THREADS_WORDS.handoff_version} 1`,
@@ -363,6 +366,7 @@ describe("handoffs on the issue tab", () => {
         screen.getByRole("link", { name: `implement ${THREADS_WORDS.handoff_version} 2` })
       ).toBeTruthy();
       expect(first).toHaveAttribute("href", `${threadsAt()}?handoff=${NOBODY}`);
+      expect(spies[0]).toHaveBeenCalledTimes(1);
       await user.click(first);
       await waitFor(() =>
         expect(
@@ -370,6 +374,13 @@ describe("handoffs on the issue tab", () => {
           "the main column draws no summary of the version pressed"
         ).toHaveTextContent("First pass")
       );
+      expect(main()?.querySelector(`[data-thread-handoff="${NOBODY}"] time`)).toHaveAttribute(
+        "datetime",
+        "2026-11-27T09:00:00Z"
+      );
+      expect(
+        screen.getByRole("heading", { name: `implement ${THREADS_WORDS.handoff_version} 1` })
+      ).toHaveFocus();
       expect(drawn.address()).toBe(threadsAt());
       expect(drawn.search(), "the handoff opened at another address").toBe(`?handoff=${NOBODY}`);
       expect(rows().length, "the list left with the handoff open").toBe(20);
@@ -381,6 +392,26 @@ describe("handoffs on the issue tab", () => {
       );
       expect(main()).toHaveTextContent(EMPTY_STATE_LINES.threads_none_open);
       expect(drawn.search(), "Escape left the handoff's address").toBe("");
+    } finally {
+      drawn.done();
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  test("a saved address opens an older handoff without reading its history", async () => {
+    const spies = answerHandoffs();
+    const drawn = drawAt(`${threadsAt()}?handoff=${NOBODY}`, { issueTab: true });
+    try {
+      const heading = await screen.findByRole("heading", {
+        name: `implement ${THREADS_WORDS.handoff_version} 1`,
+      });
+      await waitFor(() => expect(heading).toHaveFocus());
+      expect(main()?.querySelector(`[data-thread-handoff="${NOBODY}"] time`)).toHaveAttribute(
+        "datetime",
+        "2026-11-27T09:00:00Z"
+      );
+      expect(drawn.search()).toBe(`?handoff=${NOBODY}`);
+      expect(spies[0]).not.toHaveBeenCalled();
     } finally {
       drawn.done();
       for (const spy of spies) spy.mockRestore();

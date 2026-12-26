@@ -1972,8 +1972,26 @@ export class DispatchApiClient {
     return answer;
   }
 
-  listHandoffs(key: string) {
-    return this.read("/api/v1/issues/{key}/handoffs", { key });
+  async listHandoffs(key: string) {
+    const answer = await this.read("/api/v1/issues/{key}/handoffs", { key });
+    if (!Array.isArray(answer)) throw notOfferedYetError();
+    return answer;
+  }
+
+  async listHandoffHistory(
+    key: string,
+    before: string | null,
+    limit: number,
+    signal?: AbortSignal
+  ) {
+    const answer = await this.read(
+      "/api/v1/issues/{key}/handoffs",
+      { key },
+      { before: before ?? undefined, limit, order: "activity" },
+      { signal }
+    );
+    if (Array.isArray(answer)) throw notOfferedYetError();
+    return answer;
   }
 
   listSteps(key: string) {

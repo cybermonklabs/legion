@@ -2250,6 +2250,20 @@ test("API client lists an issue's handoffs and reads one handoff by id", async (
   ]);
 });
 
+test("Handoffs history sends the opaque cursor and leaves the legacy reader intact", async () => {
+  const before = "2026-10-26T00:00:00.123456Z,0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5c";
+  const answer = { handoffs: [], before: null, remaining: 0 };
+  const stub = stubFetch(() => Response.json(answer));
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.listHandoffHistory("CORE-1", before, 20)).toEqual(answer);
+  const request = new URL(stub.requests[0]?.path ?? "", "https://dispatch.example");
+  expect(request.pathname).toBe("/api/v1/issues/CORE-1/handoffs");
+  expect(request.searchParams.get("before")).toBe(before);
+  expect(request.searchParams.get("limit")).toBe("20");
+  expect(request.searchParams.get("order")).toBe("activity");
+});
+
 test("API client keeps only small idempotent /me/ writes alive during navigation", async () => {
   const stub = stubFetch();
   const api = createApiClient(stub.fetch);
