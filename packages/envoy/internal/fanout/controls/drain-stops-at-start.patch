@@ -4,26 +4,13 @@ It must fail TestADrainCatchesUpBeforeItsSessionLeavesTheHold:
 
 --- a/packages/envoy/internal/fanout/scan/hold.go
 +++ b/packages/envoy/internal/fanout/scan/hold.go
-@@ -417,13 +417,15 @@
- 			return err
- 		}
- 		d = &sessionDrain{core: core, next: start.Seq}
+@@ -818,2 +818,3 @@
+ 		d = &sessionDrain{core: core, next: start.Seq, start: start}
 +		drainLimits[d] = p.liveThrough()
  		p.readHeld(d, start.Seq)
- 		h.drain = d
- 	}
- 	if err := p.storeDrain(ctx, h); err != nil {
- 		return err
- 	}
+@@ -836 +837 @@
 -	through := p.liveThrough()
-+	// Control drain-stops-at-start: the drain stops at the live position it had when it started.
 +	through := min(p.liveThrough(), drainLimits[d])
- 	for len(h.causes) == 0 && len(d.queue) < p.batch() && d.next <= through {
- 		if d.held != nil {
- 			done, err := p.drainResolve(ctx, d)
-@@ -743,3 +745,5 @@
- 	}
- 	return nil
- }
+@@ -1250,0 +1252,2 @@
 +
 +var drainLimits = map[*sessionDrain]uint64{}

@@ -101,7 +101,7 @@ func (p *Partition) resume(read Read) (Result, error) {
 // registered reports whether st takes copies of a source at seq: its record in force registers it,
 // and seq is above its cut.
 func registered(st ContextState, seq uint64) bool {
-	return st.Status == listenerwire.FanoutContextStatusRegistered && seq > st.Cut
+	return st.Status == listenerwire.FanoutContextStatusRegistered && !st.Unhydrated && !st.LivePending && seq > st.Cut
 }
 
 // follows reports whether one of topics holds subject (TopicHolds).

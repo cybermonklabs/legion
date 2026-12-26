@@ -5,7 +5,7 @@ It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRet
 --- a/packages/envoy/internal/fanout/scan/routed.go
 +++ b/packages/envoy/internal/fanout/scan/routed.go
 @@ -241,10 +241,7 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
- 		if !p.core.RetirementOwed(w.Session, w.Context, w.Revision) {
+ 		if !p.currentRetirementOwed(w) {
  			continue
  		}
 -		if _, pending := p.pending[w.Session]; pending {

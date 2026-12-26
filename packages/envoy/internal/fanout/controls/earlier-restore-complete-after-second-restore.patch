@@ -6,13 +6,6 @@ It must fail TestASecondRestoreBeforeTheBoundaryReplacesTheOpenRebuild:
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -486,7 +486,8 @@
- 				rec.held = held
- 			}
- 		}
+@@ -549 +549 @@
 -		rec.Restores = append(rec.Restores, links[:min(len(links), 1)]...)
-+		// Control earlier-restore-complete-after-second-restore: every restore on the stream's path owes its rebuild_complete.
 +		rec.Restores = append(rec.Restores, links...)
- 		rec.Gaps = append(rec.Gaps, gap)
- 		after = min(after, start)
- 	}

@@ -5,12 +5,6 @@ It must fail TestACopyToASessionAbsent60SecondsWakesItOnce:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1869,7 +1869,7 @@
- 			}
- 			o.writes = append(o.writes, w)
- 		case protocol.WriteWake:
+@@ -1916 +1916 @@
 -			o.wakes = append(o.wakes, w)
-+			// Control wake-dropped: the owner builds no wake the core decided, as before wakes were sent.
- 		}
- 	}
- 	return o
++			continue

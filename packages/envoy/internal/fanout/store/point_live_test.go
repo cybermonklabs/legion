@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -59,6 +60,17 @@ type storedPoint struct {
 	TTL   string
 	Start uint64 `json:"source_start"`
 	Floor uint64 `json:"open_copy_floor_seq"`
+}
+
+// pointSubjects are the subjects of partition's recovery points in envoy_fanout's stream, in
+// ascending order, listed at its leader.
+func (w *world) pointSubjects(t *testing.T, partition uint32) []string {
+	t.Helper()
+	status, err := w.ops.Leader(stateStream).StreamStatus(testnats.Context(t), stateStream, stateSubject("point."+listenerwire.PartitionToken(partition)+".>"))
+	if err != nil {
+		t.Fatalf("list partition %d's recovery points: %v", partition, err)
+	}
+	return slices.Sorted(maps.Keys(status.Subjects))
 }
 
 // points are partition's recovery points, by key, read at envoy_fanout's leader.
@@ -188,8 +200,11 @@ func TestTheCheckpointCoversThePartitionsNewestWriteAndAHeldSessionMovesNoPoints
 	}
 	covers := func(cp listenerwire.FanoutCheckpoint, want uint64, what string) {
 		t.Helper()
-		if cp.CoveredCopySeq == nil || *cp.CoveredCopySeq != want {
-			t.Fatalf("%s: partition 1's checkpoint covers %v, want %s at %d", what, cp.CoveredCopySeq, what, want)
+		if cp.CoveredCopySeq == nil {
+			t.Fatalf("%s: partition 1's checkpoint covers no sequence, want %s at %d", what, what, want)
+		}
+		if *cp.CoveredCopySeq != want {
+			t.Fatalf("%s: partition 1's checkpoint covers %d, want %s at %d", what, *cp.CoveredCopySeq, what, want)
 		}
 	}
 	point := func(covered uint64, minute time.Time, want storedPoint) {

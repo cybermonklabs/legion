@@ -143,8 +143,9 @@ type CopyWriter struct {
 	rebuilt  []string
 	// tips are the newest messages stored or confirmed on each mailbox subject since its latest
 	// term marker, including a marker after an in-place restore (tipOf).
-	tips       map[string]mailboxTip
-	unanswered map[string][]string
+	tips        map[string]mailboxTip
+	unanswered  map[string][]string
+	contextHeld map[string]map[string]uint64
 
 	newestIdentity string
 	newest         uint64
@@ -466,6 +467,9 @@ func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error)
 		return 0, err
 	}
 	if seq, ok := w.held[mw.id]; ok {
+		return seq, nil
+	}
+	if seq, ok := w.contextHeld[mw.mailbox][mw.id]; ok {
 		return seq, nil
 	}
 	nonce, recorded := w.owner.nonceFor(mw.id)

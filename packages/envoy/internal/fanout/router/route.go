@@ -402,6 +402,9 @@ func (r *Router) restoreView(ctx context.Context, states map[string][]byte) erro
 		if err != nil {
 			return fmt.Errorf("router: the context %s/%s: %w", sid, ctxID, err)
 		}
+		if hydrated, err := r.heads.HydrateTopics(ctx, sid, ctxID, st); err == nil {
+			st = hydrated
+		}
 		r.contexts[protocol.ContextKey{Session: sid, Context: ctxID}] = st
 	}
 	return nil
@@ -946,7 +949,7 @@ func (r *Router) concerns(ctx context.Context, src protocol.Source) ([]uint32, e
 			if st.Status != listenerwire.FanoutContextStatusRegistered {
 				continue
 			}
-			if slices.ContainsFunc(st.Topics, func(topic string) bool { return protocol.TopicHolds(topic, src.Subject) }) {
+			if len(st.Topics) != len(st.Follows) || slices.ContainsFunc(st.Topics, func(topic string) bool { return protocol.TopicHolds(topic, src.Subject) }) {
 				out = append(out, native.FanoutPartition(key.Session, r.cfg.Partitions))
 			}
 		}
@@ -959,17 +962,13 @@ func (r *Router) concerns(ctx context.Context, src protocol.Source) ([]uint32, e
 // follow applies src, a message on a context's head subject, to the index of contexts by the
 // rule in force (protocol.ApplyHead), read through the head-record adapter. A message that is no
 // record, and a head the adapter refuses, change nothing, as the owner's core applies nothing of
-// them; a head whose reads the bucket does not answer yet holds the source, read again each retry
-// interval until it answers or the router stops.
+// them. An unavailable topic text leaves its partition a conservative candidate, without copy
+// authority; only source authentication waits for a read that can decide it.
 func (r *Router) follow(ctx context.Context, src protocol.Source, cls protocol.Classification) error {
 	key := protocol.ContextKey{Session: cls.Session, Context: cls.Context}
 	before, known := r.contexts[key]
-	var current *protocol.ContextState
-	if known {
-		current = &before
-	}
 	for {
-		rec, err := r.heads.Record(ctx, src, current)
+		rec, err := r.heads.Head(ctx, src)
 		switch {
 		case errors.Is(err, store.ErrHeadRefused):
 			r.log.Warn("the head-record adapter refused a sourced head; the index applies nothing of it", "seq", src.Seq, "subject", src.Subject, "error", err)
@@ -978,7 +977,7 @@ func (r *Router) follow(ctx context.Context, src protocol.Source, cls protocol.C
 			if stop := r.stopped(ctx); stop != nil {
 				return stop
 			}
-			r.log.Warn("the head-record adapter could not read what a head needs; the router reads it again", "seq", src.Seq, "subject", src.Subject, "error", err)
+			r.log.Warn("the head source metadata could not be authenticated; the router reads it again", "seq", src.Seq, "subject", src.Subject, "error", err)
 			if err := r.clock.Sleep(ctx, r.cfg.retryEvery()); err != nil {
 				return err
 			}
@@ -987,6 +986,9 @@ func (r *Router) follow(ctx context.Context, src protocol.Source, cls protocol.C
 			return nil
 		}
 		if st, applied := protocol.ApplyHead(before, known, *rec, src.Seq); known || applied {
+			if hydrated, err := r.heads.HydrateTopics(ctx, cls.Session, cls.Context, st); err == nil {
+				st = hydrated
+			}
 			r.contexts[key] = st
 			if value, ok := store.ContextStateValue(st, time.Time{}); ok {
 				encoded, err := listenerwire.EncodeFanout(value)

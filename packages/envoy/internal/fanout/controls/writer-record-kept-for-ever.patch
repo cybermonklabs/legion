@@ -1,0 +1,16 @@
+Control writer-record-kept-for-ever: a settled writer range remains in its context key after
+four days instead of being dropped on the next key write.
+It must fail TestADrainRecordsItsRangeInItsContextsStateUntilFourDaysAfterItSettles:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestADrainRecordsItsRangeInItsContextsStateUntilFourDaysAfterItSettles$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/state.go
++++ b/packages/envoy/internal/fanout/scan/state.go
+@@ -252,7 +252,7 @@
+ 	if r.settledAt.IsZero() && p.writerSettled(r, key, through) {
+ 		r.settledAt = now
+ 	}
+-	if !r.settledAt.IsZero() && now.Sub(r.settledAt) >= writerKept {
++	if false && !r.settledAt.IsZero() && now.Sub(r.settledAt) >= writerKept {
+ 		delete(p.writers, key)
+ 		return
+ 	}

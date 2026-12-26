@@ -6,7 +6,7 @@ It must fail TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint:
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
 @@ -355,7 +355,12 @@
- 	}, state); err != nil {
+ 	if err := p.quarantineHydration(); err != nil {
  		return nil, err
  	}
 -	p.seen, p.settled = rec.After.Seq, rec.After.Seq

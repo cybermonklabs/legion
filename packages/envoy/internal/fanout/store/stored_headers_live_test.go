@@ -11,12 +11,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -61,6 +63,10 @@ func rowPurge() []string {
 	return append(rowStateBatch(), "KV-Operation", "Nats-Rollup", "Nats-TTL")
 }
 
+func rowPoint() []string {
+	return append(rowStateBatch(), "Nats-TTL")
+}
+
 func rowWitnessed() []string {
 	return append(rowStateBatch(), "Envoy-Checkpoint-Stored-Seq", "Envoy-Checkpoint-Stream-Id")
 }
@@ -90,6 +96,7 @@ var rowLongest = map[string]int{
 	"Nats-Expected-Last-Subject-Sequence": 20,
 	"Envoy-Checkpoint-Stored-Seq":         20,
 	"Envoy-Authority-Validation":          20,
+	"Nats-TTL":                            7,
 }
 
 // rowKind is one record kind a row sizes: the header lines its row counts, and the value of each
@@ -306,9 +313,10 @@ func rowsAtTheSameValues(kind rowKind, r storedRecord) int {
 // its write fixes or no longer than the row's longest, the block holds those lines and nothing
 // more, and one write of each kind stores every line its row counts, so the row is that write's.
 // The writes: partition 0's owner key and checkpoint as the owner key's creation stores them, its
-// three fences' installs, its owner key's activation, a renewal of its liveness key, a copy's nonce
-// key and the purge marker its settling checkpoint stores, a context state and an authority state
-// in a state batch, as the scanning arm writes them, a witnessed checkpoint, one authority pass (its
+// three fences' installs, its owner key's activation, a recovery point in a committed state batch
+// and one stored alone at a checkpoint tick a minute later, a renewal of its liveness key, a copy's
+// nonce key and the purge marker its settling checkpoint stores, a context state and an authority
+// state in a state batch, as the scanning arm writes them, a witnessed checkpoint, one authority pass (its
 // copy and validation record in ENVOY_CONTROL, its pass record, a key's authority record, the index
 // and their validation records in ENVOY_NOTIFICATIONS), a retirement request, and the router slot's
 // owner key, checkpoint, liveness key, copy fence and a context view. Each record is read whole at
@@ -349,6 +357,7 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 		"envoy_fanout authority state":           {rowStateEntry(), entry(ownerSubject)},
 		"envoy_fanout context state":             {rowStateEntry(), entry(ownerSubject)},
 		"envoy_fanout nonce key":                 {rowStateBatch(), batch(ownerSubject)},
+		"envoy_fanout recovery point":            {rowPoint(), batch(ownerSubject)},
 		"envoy_fanout purge marker":              {rowPurge(), purge},
 		"envoy_fanout router owner key":          {rowOwnerKeyBatch(), ownerKey},
 		"envoy_fanout router checkpoint":         {rowWitnessed(), witnessed(routerSubject)},
@@ -377,6 +386,8 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 
 	cfg := config(p, holderA)
 	cfg.LivenessEvery = testLivenessEvery
+	tick := &headerClock{}
+	cfg.Clock = tick
 	c, _, _ := w.contender(t, 0, cfg)
 	takeKey(t, c)
 	last("envoy_fanout owner key", "the state batch that creates it", stateStream, ownerSubject)
@@ -395,6 +406,20 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 	src := w.storedSource(t, w.source(t, p))
 	w.advanceTo(t, owner, src.Seq-1)
 	last("envoy_fanout checkpoint", "a committed state batch", stateStream, stateSubject(listenerwire.CheckpointKey(p)))
+	points := w.pointSubjects(t, p)
+	if len(points) != 1 {
+		t.Fatalf("the owner's first committed state batch stored the recovery points %q, want one", points)
+	}
+	last("envoy_fanout recovery point", "a committed state batch", stateStream, points[0])
+	tick.offset.Add(int64(time.Minute))
+	if err := owner.Checkpoint(ctx); err != nil {
+		t.Fatalf("the checkpoint tick of the owner with nothing pending: %v", err)
+	}
+	ticked := slices.DeleteFunc(w.pointSubjects(t, p), func(s string) bool { return s == points[0] })
+	if len(ticked) != 1 {
+		t.Fatalf("the owner's tick a minute later stored the recovery points %q beside %s, want one", ticked, points[0])
+	}
+	last("envoy_fanout recovery point", "the checkpoint tick with nothing pending", stateStream, ticked[0])
 	write := copyTo(src, sid(p), ctxN(1))
 	copyID := copyIDOf(t, digestOf(t, "", native.PositionPublicationID(src.StreamID, src.Seq), src.Subject), write.Mailbox)
 	w.roleCopy(t, w.roleService(t, 1), native.FanoutMsgIDPrefix+copyID)
@@ -514,6 +539,53 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 		t.Errorf("stored header blocks differ from the lines their rows count:\n%s", strings.Join(faults, "\n"))
 	}
 }
+
+type headerClock struct {
+	offset atomic.Int64
+}
+
+func (c *headerClock) Now() time.Time { return time.Now().Add(time.Duration(c.offset.Load())) }
+
+func (c *headerClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+
+func (c *headerClock) NewTimer(d time.Duration) clock.Timer {
+	return headerTimer{Timer: clock.Real().NewTimer(d), clock: c}
+}
+
+func (c *headerClock) NewTimerAt(at time.Time) clock.Timer {
+	return c.NewTimer(at.Sub(c.Now()))
+}
+
+func (c *headerClock) AfterFunc(d time.Duration, f func()) clock.Timer {
+	return headerTimer{Timer: clock.Real().AfterFunc(d, f), clock: c}
+}
+
+func (c *headerClock) Sleep(ctx context.Context, d time.Duration) error {
+	return clock.Real().Sleep(ctx, d)
+}
+
+func (c *headerClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, d)
+}
+
+func (c *headerClock) WithTimeoutCause(ctx context.Context, d time.Duration, cause error) (context.Context, context.CancelFunc) {
+	return context.WithTimeoutCause(ctx, d, cause)
+}
+
+func (c *headerClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, at.Sub(c.Now()))
+}
+
+func (c *headerClock) WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc) {
+	return context.WithTimeoutCause(ctx, at.Sub(c.Now()), cause)
+}
+
+type headerTimer struct {
+	clock.Timer
+	clock *headerClock
+}
+
+func (t headerTimer) ResetAt(at time.Time) bool { return t.Timer.Reset(at.Sub(t.clock.Now())) }
 
 // testLivenessEvery is the owners' liveness renewal interval in this test, short so a renewal comes
 // within its run.

@@ -4,7 +4,7 @@ It must fail TestTheHoldSurvivesARestartAndATakeover:
 
 --- a/packages/envoy/internal/fanout/scan/hold.go
 +++ b/packages/envoy/internal/fanout/scan/hold.go
-@@ -659,7 +659,8 @@
+@@ -1110,6 +1110,7 @@
  		return
  	}
  	seq := m.position.Seq
@@ -13,4 +13,3 @@ It must fail TestTheHoldSurvivesARestartAndATakeover:
 +	value.HoldStreamID, value.HoldSeq = m.position.StreamID, &seq
  }
  
- func (p *Partition) dropJoined(through uint64) {

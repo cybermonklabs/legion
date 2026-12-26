@@ -4,13 +4,6 @@ It must fail TestHoldPositionAnswersTheSessionsLowestHeldSource:
 
 --- a/packages/envoy/internal/fanout/scan/hold.go
 +++ b/packages/envoy/internal/fanout/scan/hold.go
-@@ -680,7 +680,8 @@
- 		h = newSessionHold()
- 		p.holds[sid] = h
- 	}
+@@ -1167 +1167 @@
 -	h.mark(ctx, protocol.Position{StreamID: value.HoldStreamID, Seq: *value.HoldSeq}, value.HoldAt)
-+	// Control hold-position-in-memory-only: an activation reads no stored hold position.
 +	return unresolved
- 	if unresolved {
- 		h.values[ctx] = value
- 	}

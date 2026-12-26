@@ -246,6 +246,7 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 		return err
 	}
 	p.presenceAt = p.presence.Applied()
+	owed = p.liveAbsence(now, owed)
 	again, err := p.owner.ResolveRetirements(ctx, now)
 	if err != nil {
 		if stop := p.stopped(ctx); stop != nil {
@@ -256,7 +257,7 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 	requests := append(append(p.retirements, owed...), again...)
 	p.retirements = nil
 	for _, w := range requests {
-		if !p.core.RetirementOwed(w.Session, w.Context, w.Revision) {
+		if !p.currentRetirementOwed(w) {
 			continue
 		}
 		if _, pending := p.pending[w.Session]; pending {

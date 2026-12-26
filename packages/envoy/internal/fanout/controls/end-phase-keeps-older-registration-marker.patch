@@ -1,0 +1,17 @@
+Control end-phase-keeps-older-registration-marker: a replaced context's boundary metadata keeps
+an older stored registration's marker fields even when a newer unresolved registration replaced it
+at or below the restore boundary.
+It must fail TestAStoredOlderRegistrationIsNotTheMarkerOfAnUnresolvedBoundaryRegistration:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAStoredOlderRegistrationIsNotTheMarkerOfAnUnresolvedBoundaryRegistration$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -412,7 +412,7 @@
+ 	if head.Registration.Identity.Revision != nil {
+ 		rev = *head.Registration.Identity.Revision
+ 	}
+-	if b.marker != nil && (head.Registration.Identity.Origin != b.marker.RegistrationOrigin || rev != b.marker.RegistrationRevision) {
++	if false && b.marker != nil && (head.Registration.Identity.Origin != b.marker.RegistrationOrigin || rev != b.marker.RegistrationRevision) {
+ 		b.marker = nil
+ 	}
+ 	return nil

@@ -86,8 +86,13 @@
 // (protocol.HoldCauses) and the context it names (Partition.HoldSession, Partition.EndHoldCause):
 // unavailable stands on a context whose head the owner cannot resolve, from that head on, until
 // the head resolves, a registration that replaces the context commits after it, or it resolves
-// unknown. While a cause stands, the owner decides every source as ever and stores none of the
-// session's copies and markers, and puts none of the session's heads in force, so the session's
+// unknown; hydration stands on a saved registered context whose authority or topic text could not
+// yet be verified from the bucket: it begins unpositioned at activation, positions at the first
+// real source above the checkpoint, keeps the durable replay baseline intact while CurrentState and
+// CurrentContext reconstruct live heads through the checkpoint, and clears once hydration verifies
+// or ordered replay supersedes the context. While a cause stands, the owner decides every source
+// as ever and stores none of the session's copies and markers, and puts none of the session's
+// heads into the replay baseline, so the session's
 // state stays as it was at the hold position; the session's queued writes not stored yet leave the
 // queue and enter the hold. Each context a cause began on records the hold position, the earliest
 // source the hold holds back, and its start in its value in envoy_fanout (hold_stream_id,
@@ -839,6 +844,29 @@ func (a *Arm) Drain(ctx context.Context) error {
 		p := owned[partition]
 		errs = append(errs, p.Drain(ctx))
 		a.mu.Lock()
+		a.ended.add(p.Counts())
+		a.mu.Unlock()
+	}
+	return errors.Join(errs...)
+}
+
+// Release relinquishes every partition after Run returns, without committing held progress.
+func (a *Arm) Release(ctx context.Context) error {
+	if a.running.Load() {
+		return errors.New("scan: the arm releases only once Run has returned")
+	}
+	a.mu.Lock()
+	owned := maps.Clone(a.owned)
+	a.mu.Unlock()
+	for _, p := range owned {
+		p.Close()
+	}
+	var errs []error
+	for _, partition := range slices.Sorted(maps.Keys(owned)) {
+		p := owned[partition]
+		errs = append(errs, p.Release(ctx))
+		a.mu.Lock()
+		delete(a.owned, partition)
 		a.ended.add(p.Counts())
 		a.mu.Unlock()
 	}

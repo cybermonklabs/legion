@@ -43,6 +43,7 @@ go_test(
         "lag_live_test.go",
         "moveback_live_test.go",
         "ops_live_test.go",
+        "rebuild_end_rows_live_test.go",
         "resolver_live_test.go",
         "rig_live_test.go",
         "wake_live_test.go",

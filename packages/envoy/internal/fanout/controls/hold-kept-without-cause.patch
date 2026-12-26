@@ -4,12 +4,10 @@ It must fail TestHoldCausesAreReDerivedAtActivation:
 
 --- a/packages/envoy/internal/fanout/scan/hold.go
 +++ b/packages/envoy/internal/fanout/scan/hold.go
-@@ -731,6 +731,8 @@
- 				return err
- 			}
+@@ -1237,5 +1237,6 @@
  			if resolved {
-+				// Control hold-kept-without-cause: a stored hold whose context resolves keeps standing.
 +				h.causes[key] = &holdCause{position: mark.position}
- 				return nil
+ 				derived = true
+ 				continue
  			}
  			h.causes[key] = &holdCause{position: mark.position, head: &src, checkAt: p.clock.Now().Add(p.retryEvery())}

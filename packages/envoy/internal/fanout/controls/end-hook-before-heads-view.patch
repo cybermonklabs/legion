@@ -14,6 +14,6 @@ It must fail TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing:
 +			return false, err
 +		}
 +	}
- 	state := p.core.State()
+ 	state := p.CurrentState()
  	held, registered := false, false
  	for _, key := range slices.SortedFunc(maps.Keys(state.Contexts), compareContextKeys) {
