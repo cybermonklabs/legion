@@ -55,17 +55,9 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 /** The parser, pinned: shfmt, the release the shfmt row of .github/ci-tools.yaml names (or its
  *  shfmt-aarch64 row on arm64). Under Bazel the shfmt tool of bazel/tools/defs.bzl names it in
  *  LEGION_TEST_SHFMT, held to the row's sha256 by the repository that fetched it; anywhere else
- *  .github/scripts/fetch-ci-tool.sh fetches it once per directory and holds it to that sha256. */
+ *  scripts/fetch-ci-tool.sh fetches it once per directory and holds it to that sha256. */
 const declaredShfmt = "LEGION_TEST_SHFMT";
-const fetchCiTool = join(
-  import.meta.dir,
-  "..",
-  "..",
-  "..",
-  ".github",
-  "scripts",
-  "fetch-ci-tool.sh"
-);
+const fetchCiTool = join(import.meta.dir, "..", "..", "fetch-ci-tool.sh");
 
 /** What the scan found. */
 export interface SourceScan {
@@ -176,7 +168,35 @@ function copy(shell: Shell): Shell {
   return { ...shell, vars: new Map(shell.vars), functions: new Map(shell.functions) };
 }
 
-const json = (value: unknown): string => JSON.stringify(value) ?? "null";
+/** The text of a value, kept with an object once made: the walk compares bindings by their text
+ *  far more often than it makes one, and it replaces a binding, a value or a list of words, never
+ *  changing one that a shell holds. */
+const texts = new WeakMap<object, string>();
+const json = (value: unknown): string => {
+  if (typeof value !== "object" || value === null) return JSON.stringify(value) ?? "null";
+  let text = texts.get(value);
+  if (text === undefined) {
+    text = JSON.stringify(value);
+    texts.set(value, text);
+  }
+  return text;
+};
+/** Whether two bindings, or their absence, are the same by their text. */
+const same = (a: Binding | undefined, b: Binding | undefined): boolean =>
+  a === b || json(a ?? null) === json(b ?? null);
+
+/** What `read` answers for a syntax node, kept with the node, whose tree never changes. */
+function once<T>(read: (node: Node) => T): (node: Node) => T {
+  const known = new WeakMap<Node, { answer: T }>();
+  return (node) => {
+    let kept = known.get(node);
+    if (kept === undefined) {
+      kept = { answer: read(node) };
+      known.set(node, kept);
+    }
+    return kept.answer;
+  };
+}
 
 /** The values `value` may be, or `undefined` where it is unknown. */
 function scalars(value: Value): readonly Scalar[] | undefined {
@@ -230,7 +250,7 @@ function merge(shell: Shell, branches: readonly Shell[]): void {
 
 function mergeBindings(name: string, bindings: readonly (Binding | undefined)[]): Binding {
   const first = bindings[0];
-  if (first !== undefined && bindings.every((binding) => json(binding) === json(first)))
+  if (first !== undefined && bindings.every((binding) => same(binding, first)))
     return first;
   if (bindings.some((binding) => binding === undefined))
     return unknown(`$${name} is bound on only some of the paths before here`);
@@ -314,7 +334,7 @@ export function fetchShfmtIn(directory: string | undefined): void {
 }
 
 /** The shfmt binary: the one LEGION_TEST_SHFMT names where it is set and not empty, else the one
- *  .github/scripts/fetch-ci-tool.sh fetches into the caller's directory (fetchShfmtIn) or into a
+ *  scripts/fetch-ci-tool.sh fetches into the caller's directory (fetchShfmtIn) or into a
  *  directory of the scan's own, which the process's exit removes. It is fetched again where that
  *  directory has changed or the binary is gone, as the next file of a bun process finds once the
  *  first file's afterAll has removed its directory.
@@ -649,12 +669,12 @@ function runStmt(walk: Walk, file: string, text: string, stmt: Node, shell: Shel
 /** Every substitution in the words of `stmt`, its redirections and heredocs among them, but not in
  *  the statements it holds, which run where the walk reaches them, and not in the values a plain
  *  assignment gives, which run in order (`runCall`). */
-function ownSubstitutions(stmt: Node): Node[][] {
+const ownSubstitutions = once((stmt): readonly (readonly Node[])[] => {
   const cmd = get(stmt, "Cmd");
   const plainAssignments = cmd?.Type === "CallExpr" && list(cmd, "Args").length === 0;
   if (!plainAssignments) return substitutionsIn(stmt, stmt);
   return [...list(stmt, "Redirs").flatMap((redir) => substitutionsIn(redir, stmt))];
-}
+});
 
 /** Every substitution under `node`, not descending into a statement other than `own` or into a
  *  function's definition. */
@@ -807,7 +827,7 @@ function runLoop(
     merge(next, [head, inside]);
     if (turn > 0)
       for (const [name, binding] of next.vars)
-        if (json(binding) !== json(head.vars.get(name) ?? null))
+        if (!same(binding, head.vars.get(name)))
           next.vars.set(name, unknown(`$${name} changes on each turn of a loop before here`));
     if (stateOf(next) === stateOf(head)) break;
     head = next;
@@ -825,7 +845,9 @@ function runLoop(
 
 function stateOf(shell: Shell): string {
   return json([
-    [...shell.vars].sort(([a], [b]) => (a < b ? -1 : 1)),
+    [...shell.vars]
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([name, binding]) => [name, json(binding)]),
     shell.cwdChanged,
     shell.positional ?? null,
     shell.forgotten ?? null,
@@ -1618,7 +1640,7 @@ function callFunction(walk: Walk, func: Func, shell: Shell, args: readonly Word[
     reads: [...frame.reads].map((name) => [name, json(entryVars.get(name) ?? null)]),
     funcs: [...frame.funcs].map((name) => [name, json(idsOf(entryFunctions.get(name)))]),
     vars: [...changed]
-      .filter((name) => json(entryVars.get(name) ?? null) !== json(shell.vars.get(name) ?? null))
+      .filter((name) => !same(entryVars.get(name), shell.vars.get(name)))
       .map((name) => [name, shell.vars.get(name) ?? null]),
     functions: [...changedFunctions]
       .filter(
@@ -1635,7 +1657,7 @@ const idsOf = (runs: readonly (Func | null)[] | undefined): (string | null)[] | 
   runs === undefined ? null : runs.map((run) => run?.id ?? null);
 
 /** The names a function body declares `local`, which its return gives back to the caller. */
-function localNames(body: Node): Set<string> {
+const localNames = once((body): ReadonlySet<string> => {
   const names = new Set<string>();
   const visit = (node: unknown): void => {
     if (Array.isArray(node)) {
@@ -1658,7 +1680,7 @@ function localNames(body: Node): Set<string> {
   };
   visit(body);
   return names;
-}
+});
 
 function refuse(walk: Walk, file: string, text: string, stmt: Node, why: string): void {
   const start = get(stmt, "Pos")?.Offset;

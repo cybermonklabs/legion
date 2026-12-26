@@ -332,6 +332,19 @@ const nodes = (node: ShellNode | undefined, key: string): ShellNode[] =>
 const child = (node: ShellNode | undefined, key: string): ShellNode | undefined =>
   node?.[key] as ShellNode | undefined;
 const value = (node: ShellNode | undefined): string => (node?.Value as string | undefined) ?? "";
+/** What `read` answers for a syntax node, kept with the node: no reader changes a tree, and
+ *  readWrites asks for the same readings of every word again in each of its rounds. */
+function once<T>(read: (node: ShellNode) => T): (node: ShellNode) => T {
+  const known = new WeakMap<ShellNode, { answer: T }>();
+  return (node) => {
+    let kept = known.get(node);
+    if (kept === undefined) {
+      kept = { answer: read(node) };
+      known.set(node, kept);
+    }
+    return kept.answer;
+  };
+}
 const lineOf = (node: ShellNode): number => (child(node, "Pos")?.Line as number | undefined) ?? 0;
 const sourceOf = (text: Buffer, node: ShellNode): string =>
   text
@@ -536,8 +549,13 @@ function ansiC(text: string): string {
 }
 
 /** The tokens of `word` before expansion. */
-function tokens(word: ShellNode, quoted = false): Token[] {
-  return nodes(word, "Parts").flatMap((part): Token[] => {
+function tokens(word: ShellNode, quoted = false): readonly Token[] {
+  return quoted ? quotedTokens(word) : plainTokens(word);
+}
+const plainTokens = once((word) => readTokens(word, false));
+const quotedTokens = once((word) => readTokens(word, true));
+function readTokens(word: ShellNode, quoted: boolean): readonly Token[] {
+  return nodes(word, "Parts").flatMap((part): readonly Token[] => {
     if (part.Type === "Lit") {
       const raw = value(part);
       const found: Token[] = [];
@@ -632,11 +650,19 @@ function holdsEquals(word: ShellNode): boolean {
 /** The texts a word can make, as bash makes them: each `${x…word}` as the variable or as its
  *  word, and each brace expansion expanded. Undefined past mostTexts. A word that holds no `=`
  *  (holdsEquals) is its one unexpanded text, as it gives no setting in any text. */
-function texts(word: ShellNode, quoted = false): Token[][] | undefined {
+function texts(word: ShellNode, quoted = false): readonly (readonly Token[])[] | undefined {
+  return quoted ? quotedTexts(word) : plainTexts(word);
+}
+const plainTexts = once((word) => readTexts(word, false));
+const quotedTexts = once((word) => readTexts(word, true));
+function readTexts(
+  word: ShellNode,
+  quoted: boolean
+): readonly (readonly Token[])[] | undefined {
   if (!holdsEquals(word)) return [tokens(word, quoted)];
   let made: Token[][] = [[]];
   for (const token of tokens(word, quoted)) {
-    let options: Token[][] = [[token]];
+    let options: (readonly Token[])[] = [[token]];
     const alternate =
       "expansion" in token ? child(child(token.expansion, "Exp"), "Word") : undefined;
     if (alternate !== undefined) {
@@ -657,12 +683,14 @@ function texts(word: ShellNode, quoted = false): Token[][] | undefined {
 
 /** The literal text of a word that holds no expansion, or undefined. */
 function literalWord(word: ShellNode | undefined): string | undefined {
-  if (word === undefined) return undefined;
+  return word === undefined ? undefined : literalText(word);
+}
+const literalText = once((word): string | undefined => {
   const found = tokens(word);
   return found.every((token) => "char" in token)
     ? found.map((token) => ("char" in token ? token.char : "")).join("")
     : undefined;
-}
+});
 
 const identifierChar = (token: Token | undefined): boolean =>
   token !== undefined && "char" in token && /[A-Za-z0-9_]/.test(token.char);
@@ -1165,14 +1193,14 @@ function taintOfWord(reading: Reading, unit: Unit, word: ShellNode, scope: strin
 
 /** Each expansion of a word, those in quotes and in a `${x…word}`'s word included, but not those
  *  in the commands of a substitution, which are words of their own. */
-function expansionsIn(word: ShellNode): ShellNode[] {
-  return nodes(word, "Parts").flatMap((part): ShellNode[] => {
+const expansionsIn = once((word): readonly ShellNode[] =>
+  nodes(word, "Parts").flatMap((part): readonly ShellNode[] => {
     if (part.Type === "Lit" || part.Type === "SglQuoted") return [];
     if (part.Type === "DblQuoted") return expansionsIn(part);
     const alternate = child(child(part, "Exp"), "Word");
     return [part, ...(alternate === undefined ? [] : expansionsIn(alternate))];
-  });
-}
+  })
+);
 
 /** Every word of the simple commands and assignments under `node`. */
 function wordsOf(node: ShellNode): ShellNode[] {
