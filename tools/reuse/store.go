@@ -375,8 +375,7 @@ func (d dir) Add(_ context.Context, rec Record) error {
 	if err != nil {
 		return err
 	}
-	err = writeNew(path, data)
-	if !errors.Is(err, os.ErrExist) {
+	if err := writeNew(path, data); !errors.Is(err, os.ErrExist) {
 		return err
 	}
 	if stored(path, rec.ID) {
