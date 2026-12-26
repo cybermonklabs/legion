@@ -431,7 +431,10 @@ def bep_integer(value, name, minimum, maximum, quoted=False):
 
 
 def read_bep_event(line):
-    event = json.loads(line)
+    try:
+        event = json.loads(line)
+    except RecursionError as error:
+        raise ValueError("BEP event exceeds the JSON decoder nesting limit") from error
     if not isinstance(event, dict):
         raise ValueError("BEP event must be an object")
     identity = event.get("id", {})
@@ -440,6 +443,9 @@ def read_bep_event(line):
     for name in ("started", "configured", "completed", "buildMetadata", "finished", "testSummary", "testResult"):
         if name in event and not isinstance(event[name], dict):
             raise ValueError(f"BEP {name} must be an object")
+    if "buildFinished" in identity or "finished" in event:
+        if identity != {"buildFinished": {}} or "finished" not in event:
+            raise ValueError("BEP buildFinished identity and finished payload must match")
     children = event.get("children", [])
     if not isinstance(children, list) or any(not isinstance(child, dict) for child in children):
         raise ValueError("BEP children must be an array of objects")
@@ -526,6 +532,7 @@ def collect(args):
     results = {}
     metadata = {}
     finished_code = None
+    finished_count = 0
     last_message = False
     bep_malformed = False
     exit_code = None
@@ -600,19 +607,24 @@ def collect(args):
                 if "buildMetadata" in event:
                     metadata.update(event["buildMetadata"].get("metadata", {}))
                 if "finished" in event:
-                    finished_code = event["finished"]["exitCode"].get("code", 0) if "exitCode" in event["finished"] else None
+                    finished_count += 1
+                    if finished_count > 1:
+                        errors.append("duplicate BEP buildFinished event")
+                    else:
+                        finished_code = event["finished"]["exitCode"].get("code", 0) if "exitCode" in event["finished"] else None
                 if "testSummary" in identity:
-                    label = identity["testSummary"]["label"]
+                    summary_id = identity["testSummary"]
+                    label = summary_id["label"]
                     if label in summaries:
                         errors.append(f"duplicate summary for {label}")
-                    summaries[label] = event.get("testSummary", {})
+                    summaries[label] = (summary_id.get("configuration", {}).get("id"), event.get("testSummary", {}))
                 if "testResult" in identity:
                     result_id = identity["testResult"]
                     label = result_id["label"]
                     results.setdefault(label, []).append((result_id, event.get("testResult", {})))
     except OSError as error:
         errors.append(f"missing BEP: {error}")
-    finished = finished_code == 0
+    finished = finished_count == 1 and finished_code == 0
     if not finished or not last_message or bep_malformed:
         errors.append("BEP has no successful, complete buildFinished stream")
     if termination != "exited":
@@ -631,7 +643,7 @@ def collect(args):
     for label in (summaries.keys() | results.keys()) - requested:
         errors.append(f"unrequested test result: {label}")
     for label in request["labels"]:
-        summary = summaries.get(label, {})
+        summary_configuration, summary = summaries.get(label, (None, {}))
         attempts = results.get(label, [])
         if summary.get("overallStatus") != "PASSED":
             errors.append(f"{label}: missing or non-passing test summary")
@@ -640,6 +652,8 @@ def collect(args):
         package, target = label[2:].split(":")
         seen = set()
         for identity, result in attempts:
+            if summary_configuration and identity.get("configuration", {}).get("id") != summary_configuration:
+                errors.append(f"{label}: test result conflicts with summary configuration")
             numbers = tuple(identity.get(key) for key in ("run", "shard", "attempt"))
             if not all(type(number) is int and 1 <= number <= INT32_MAX for number in numbers) or numbers in seen:
                 errors.append(f"{label}: invalid or duplicate run/shard/attempt")
@@ -710,7 +724,12 @@ def collect(args):
                     errors.append(f"{label} run/shard/attempt {numbers}: {error}")
         runs = summary.get("runCount", 1)
         shards = max(1, summary.get("shardCount", 0))
-        coordinates = {(run, shard) for run, shard, _ in seen}
+        coordinates = {}
+        for run, shard, attempt in seen:
+            count, highest = coordinates.get((run, shard), (0, 0))
+            coordinates[(run, shard)] = (count + 1, max(highest, attempt))
+        if any(count != highest for count, highest in coordinates.values()):
+            errors.append(f"{label}: noncontiguous test attempts for a run/shard")
         if (
             runs < 1 or len(coordinates) != runs * shards
             or any(run > runs or shard > shards for run, shard in coordinates)

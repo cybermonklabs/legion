@@ -67,8 +67,8 @@ class TestTargetProof(unittest.TestCase):
         self.workflow = self.root / "workflow"
         self.tested = self.root / "tested"
         self.output = self.root / "evidence"
-        shutil.copytree(self.seeds / "workflow", self.workflow)
-        shutil.copytree(self.seeds / "tested", self.tested)
+        shutil.copytree(self.seeds / "workflow", self.workflow, copy_function=shutil.copyfile)
+        shutil.copytree(self.seeds / "tested", self.tested, copy_function=shutil.copyfile)
 
     @classmethod
     def repository(cls, path, content):
@@ -87,7 +87,7 @@ class TestTargetProof(unittest.TestCase):
 
     def command(self, *args, succeeds=True, memory_limit=None, timeout=None):
         result = subprocess.run(
-            [sys.executable, "-B", str(HELPER), *map(str, args)], text=True, capture_output=True,
+            [sys.executable, "-S", "-B", str(HELPER), *map(str, args)], text=True, capture_output=True,
             preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit)))
             if memory_limit is not None else None,
             timeout=timeout,
@@ -375,11 +375,27 @@ class TestTargetProof(unittest.TestCase):
             no_last[-1].pop("lastMessage")
             no_exit = json.loads(json.dumps(events))
             no_exit[-1]["finished"].pop("exitCode")
+            wrong_finish_id = json.loads(json.dumps(events))
+            wrong_finish_id[-1]["id"] = {"progress": {"opaqueCount": 1}}
+            unmatched_finish_id = json.loads(json.dumps(events[-1]))
+            unmatched_finish_id.pop("finished")
+            unmatched_finish_id.pop("lastMessage")
+            duplicate_finish = json.loads(json.dumps(events[-1]))
+            duplicate_finish.pop("lastMessage")
+            failed_finish = json.loads(json.dumps(duplicate_finish))
+            failed_finish["finished"]["exitCode"]["code"] = 3
+            decoder_depth = b'{"message":' + b"[" * 100_000 + b"0" + b"]" * 100_000 + b"}\n"
             variants = (
                 ("missing-last-message", no_last, b""),
                 ("missing-finish", events[:-1], b""),
                 ("finish-without-exit", no_exit, b""),
                 ("truncated-json-after-finish", events, b'{"unfinished":'),
+                ("finish-under-progress-id", wrong_finish_id, b""),
+                ("unmatched-finish-id", [*events[:-1], unmatched_finish_id, events[-1]], b""),
+                ("duplicate-finish", [*events[:-1], duplicate_finish, events[-1]], b""),
+                ("failed-then-successful-finish", [*events[:-1], failed_finish, events[-1]], b""),
+                ("decoder-depth-before-finish", events[:-1], decoder_depth),
+                ("decoder-depth-after-finish", events, decoder_depth),
             )
             for name, prefix, suffix in variants:
                 with self.subTest(evidence=mode, name=name):
@@ -590,7 +606,7 @@ class TestTargetProof(unittest.TestCase):
 
     def test_complete_multi_label_run_and_shard_requests_publish_all_cases(self):
         labels = (LABEL, "//example:second_test")
-        coordinates = ((1, 1, 1), (1, 2, 1), (2, 1, 1), (2, 2, 1))
+        coordinates = ((1, 1, 1), (1, 2, 1), (2, 1, 1), (2, 2, 2), (2, 2, 1))
         for mode in ("target-exit", "go-cases"):
             with self.subTest(evidence=mode):
                 self.request_fixture(mode, labels=labels, coordinates=coordinates)
@@ -598,17 +614,17 @@ class TestTargetProof(unittest.TestCase):
                 proof = json.loads((self.output / "proof.json").read_text())
                 self.assertEqual(proof["errors"], [])
                 self.assertEqual(proof["unverified_reports"], [])
-                self.assertEqual(proof["cases"], {label: 8 for label in labels})
+                self.assertEqual(proof["cases"], {label: 10 for label in labels})
                 for label in labels:
                     records = proof["report_evidence"][label]
-                    self.assertEqual(len(records), 4)
+                    self.assertEqual(len(records), 5)
                     self.assertEqual({(row["run"], row["shard"], row["attempt"]) for row in records}, set(coordinates))
                     for record in records:
                         self.assertEqual(record["cases"], 2)
                         self.assertEqual(record["nested_case_completeness"], "verified" if mode == "go-cases" else "reported")
                         self.assertEqual(record["provenance"], "go_test2json_and_xml" if mode == "go-cases" else "test_xml")
                         destination = self.output / "test-reports" / "example" / label.split(":")[1] / (
-                            f"run-{record['run']}-shard-{record['shard']}-attempt-1"
+                            f"run-{record['run']}-shard-{record['shard']}-attempt-{record['attempt']}"
                         )
                         self.assertEqual((destination / "test.xml").read_bytes(), (GO_XML if mode == "go-cases" else XML).encode())
                         self.assertEqual((destination / "test.log").read_bytes(),
@@ -635,6 +651,39 @@ class TestTargetProof(unittest.TestCase):
                     self.collect(succeeds=False)
                     proof = self.assert_refusal(files)
                     self.assertTrue(any("invalid or duplicate run/shard/attempt" in error for error in proof["errors"]))
+
+    def test_missing_first_and_gapped_attempt_histories_withdraw_all_cases(self):
+        for mode in ("target-exit", "go-cases"):
+            events, files = self.request_fixture(mode, coordinates=((1, 1, 1), (1, 1, 2), (1, 2, 1)))
+            for name, shard, attempt, replacement in (
+                ("missing-first-in-one-shard", 2, 1, 2),
+                ("gap-in-one-shard", 1, 2, 2147483647),
+            ):
+                with self.subTest(evidence=mode, history=name):
+                    changed = json.loads(json.dumps(events))
+                    for event in changed:
+                        identities = [event["id"]["testResult"]] if "testResult" in event else []
+                        identities.extend(child["testResult"] for child in event.get("children", []) if "testResult" in child)
+                        for identity in identities:
+                            if (identity["shard"], identity["attempt"]) == (shard, attempt):
+                                identity["attempt"] = replacement
+                    self.save_events(changed)
+                    self.collect(succeeds=False)
+                    proof = self.assert_refusal(files)
+                    self.assertEqual(len(proof["report_evidence"][LABEL]), 3)
+                    self.assertTrue(any("noncontiguous test attempts" in error for error in proof["errors"]))
+
+    def test_summary_configuration_conflicts_withdraw_all_cases(self):
+        for mode in ("target-exit", "go-cases"):
+            with self.subTest(evidence=mode):
+                events, files = self.request_fixture(mode)
+                summary_id = next(event["id"]["testSummary"] for event in events if "testSummary" in event)
+                summary_id["configuration"] = {"id": "wrong-config"}
+                self.save_events(events)
+                self.collect(succeeds=False)
+                proof = self.assert_refusal(files)
+                self.assertEqual(len(proof["report_evidence"][LABEL]), 1)
+                self.assertTrue(any("summary configuration" in error for error in proof["errors"]))
 
     def test_out_of_range_run_and_shard_coordinates_withdraw_all_cases(self):
         for mode in ("target-exit", "go-cases"):
@@ -872,19 +921,22 @@ class TestTargetProof(unittest.TestCase):
     def test_bep_integer_encodings_finite_durations_and_omitted_defaults_pass(self):
         for mode in ("target-exit", "go-cases"):
             events, files = self.request_fixture(mode)
-            for name, milliseconds, duration, shard_count in (
-                ("integer-milliseconds", 1500, None, 0),
-                ("string-milliseconds", "1500", None, None),
-                ("exponent-integer-strings", "15e2", None, 0),
-                ("duration-seconds", None, "1.5s", None),
-                ("duration-nanoseconds", None, "0.000000001s", 0),
-                ("maximum-milliseconds", "9223372036854775807", None, None),
-                ("maximum-duration", None, "315576000000.999999999s", 0),
-                ("both-duration-forms", "1500", "1.5s", None),
+            for name, milliseconds, duration, shard_count, summary_configuration in (
+                ("integer-milliseconds", 1500, None, 0, {"id": "fixture-config"}),
+                ("string-milliseconds", "1500", None, None, None),
+                ("exponent-integer-strings", "15e2", None, 0, {}),
+                ("duration-seconds", None, "1.5s", None, {"id": ""}),
+                ("duration-nanoseconds", None, "0.000000001s", 0, None),
+                ("maximum-milliseconds", "9223372036854775807", None, None, None),
+                ("maximum-duration", None, "315576000000.999999999s", 0, None),
+                ("both-duration-forms", "1500", "1.5s", None, None),
             ):
                 with self.subTest(evidence=mode, encoding=name):
                     changed = json.loads(json.dumps(events))
                     summary = next(event["testSummary"] for event in changed if "testSummary" in event)
+                    if summary_configuration is not None:
+                        summary_id = next(event["id"]["testSummary"] for event in changed if "testSummary" in event)
+                        summary_id["configuration"] = summary_configuration
                     summary.pop("runCount")
                     if shard_count is None:
                         summary.pop("shardCount")
@@ -909,6 +961,10 @@ class TestTargetProof(unittest.TestCase):
                             else size if name == "integer-milliseconds" else str(size)
                         )
                     changed[-1]["finished"]["exitCode"].pop("code")
+                    if name == "integer-milliseconds":
+                        changed[-1].pop("lastMessage")
+                        changed[-1]["children"] = [{"buildToolLogs": {}}]
+                        changed.append({"id": {"buildToolLogs": {}}, "buildToolLogs": {}, "lastMessage": True})
                     self.save_events(changed)
                     self.collect()
                     proof = json.loads((self.output / "proof.json").read_text())

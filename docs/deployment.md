@@ -1097,11 +1097,14 @@ The evidence collector runs after failures and step timeouts, and artifact uploa
 For a valid request, `proof.json` lists the commits, labels, evidence level, report provenance, reported case counts and refusal reasons.
 If request validation fails, `inputs.json` retains the raw request and the validation step reports the refusal.
 Every requested label needs a passing summary, every declared run and shard needs its result, and every attempt needs its XML and log.
+Attempts for each observed run and shard start at 1 and are contiguous; different runs or shards may have different retry counts.
+An explicit summary configuration must match its results; an omitted or default summary configuration remains supported.
+The stream needs one `buildFinished` identity with a matching successful terminal payload; later tool-log events may close the stream.
 Missing, incompatible, aborted, incomplete, remote or unrequested results fail the whole request.
 Only after every label, declared attempt, run, shard and report passes validation does the collector publish case counts and mode-appropriate completeness.
 Any refusal leaves `cases` empty, per-report case counts null and completeness unknown, with no certified Go-event references.
 Every available confined XML and log is then retained as an UNVERIFIED diagnostic, including reports copied before a later label or attempt failed; its bytes prove no attempt or case ran.
-An unreadable XML encoding, malformed BEP event or invalid consumed BEP scalar is a refusal, not permission to omit the proof or the remaining available diagnostics.
+An unreadable XML encoding, malformed BEP event, decoder recursion failure or invalid consumed BEP scalar is a refusal, not permission to omit the proof or the remaining available diagnostics.
 Run and shard coverage is checked against the observed attempts, without allocating the declared run/shard product.
 `proof.json` distinguishes an observed client exit (`termination: exited`, with `exit_code`) from interruption; neither a failed client nor an incomplete event stream certifies cases.
 The default `evidence=target-exit` proves target exit only.
