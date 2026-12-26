@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/catchup/served.go
++++ b/packages/envoy/internal/catchup/served.go
+@@ -65,6 +65,7 @@
+ 	if err := s.holdStores(ctx); err != nil {
+ 		return err
+ 	}
++	s.setServing(servingStartWait, true, "")
+ 	err := s.writeServed(ctx)
+ 	if err != nil && ctx.Err() == nil {
+ 		s.logger.Warn("catch-up's store of its served marker failed; it tries again", "error", err)

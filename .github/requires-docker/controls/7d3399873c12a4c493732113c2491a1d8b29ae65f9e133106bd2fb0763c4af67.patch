@@ -1,0 +1,10 @@
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -78,6 +78,7 @@
+ 		jsAPI+"CONSUMER.MSG.NEXT."+native.MailboxStream+".*",
+ 		jsAPI+"CONSUMER.DELETE."+native.MailboxStream+".*",
+ 		fanoutReadinessDirectGet,
++		jsAPI + "DIRECT.GET." + kvStream + topology.FanoutStateBucket + ".>",
+ 	)
+ 	return built(Permissions{Publish: publish, Subscribe: []string{inboxes}})
+ }

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/testnats/catchup_callout.go
++++ b/packages/envoy/internal/testnats/catchup_callout.go
+@@ -281,7 +281,7 @@
+ 	case request.User == natscred.CatchupAnswerUser && sending && c.sendingLife.Load() > 0:
+ 		expires = c.expiry(mode, request.IssuedAt, tokenExpiry, time.Duration(c.sendingLife.Load()))
+ 	case request.User == natscred.CatchupAnswerUser:
+-		expires = c.answerExpiry(mode, request.IssuedAt, tokenExpiry)
++		expires = time.Time{}
+ 	default:
+ 		expires = tokenExpiry
+ 		c.mu.Lock()

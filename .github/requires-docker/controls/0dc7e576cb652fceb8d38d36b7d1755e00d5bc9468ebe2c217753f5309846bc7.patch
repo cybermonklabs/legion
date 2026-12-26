@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/readiness/read.go
++++ b/packages/envoy/internal/fanout/readiness/read.go
+@@ -86,7 +86,7 @@
+ 	if body.Partitions < 1 {
+ 		return notOwned("fan-out's readiness entry at %d carries no partition count", entry.Sequence)
+ 	}
+-	if body.Partitions > native.FanoutMaxPartitions {
++	if body.Partitions >= native.FanoutMaxPartitions {
+ 		return notOwned("fan-out's readiness entry at %d carries %d partitions, above the %d of native.FanoutMaxPartitions", entry.Sequence, body.Partitions, native.FanoutMaxPartitions)
+ 	}
+ 	if len(body.OwnerPhases) == 0 {

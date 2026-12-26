@@ -1,0 +1,104 @@
+name: requires-docker controls
+
+on:
+  push:
+    branches: ['scratch/INFRA-8632-requires-docker']
+
+env:
+  LABELS_DIR: .github/requires-docker
+  LEGION_TEST_IMAGES: //bazel/images:ci_nats_2_15_4_alpine
+  LEGION_TEST_NATS_IMAGE_2_15_4: ghcr.io/cybermonklabs/legion/ci:nats-2.15.4-alpine-fa092d22
+
+permissions:
+  contents: read
+
+concurrency:
+  group: requires-docker-controls-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  controls:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          sparse-checkout: ${{ env.LABELS_DIR }}
+          persist-credentials: false
+
+      - name: Preserve control inputs
+        run: |
+          set -euo pipefail
+          cp -R "$LABELS_DIR" "$RUNNER_TEMP/docker-input"
+          head=$(tr -d '[:space:]' < "$RUNNER_TEMP/docker-input/head")
+          if [[ ! "$head" =~ ^[a-f0-9]{40}$ ]]; then
+            printf '::error::The head input must contain a full commit SHA: %s\n' "$head" >&2
+            exit 1
+          fi
+          printf 'TESTED_SHA=%s\n' "$head" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check the commit under test
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$TESTED_SHA" ]]
+          printf 'Controls at %s, from scratch commit %s, run %s\n' "$TESTED_SHA" "$GITHUB_SHA" "$GITHUB_RUN_ID"
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          set -euo pipefail
+          settings=$(bash bazel/tools/test-docker.sh start)
+          if [[ -z "$settings" ]]; then
+            echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+
+      - name: Load the pinned hub image into test Docker
+        run: |
+          set -euo pipefail
+          export DOCKER_HOST="${LEGION_TEST_DOCKER_HOST:?Missing isolated test Docker}"
+          docker version
+          bazel run --config=ci //bazel/images:ci_nats_2_15_4_alpine
+          docker image inspect "$LEGION_TEST_NATS_IMAGE_2_15_4"
+
+      - name: Run six mutation controls
+        env:
+          TESTCONTAINERS_RYUK_DISABLED: 'true'
+        run: |
+          set -euo pipefail
+          export DOCKER_HOST="${LEGION_TEST_DOCKER_HOST:?Missing isolated test Docker}"
+          printf 'Controls at %s, run %s\n' "$TESTED_SHA" "$GITHUB_RUN_ID"
+          cat "$RUNNER_TEMP/docker-input/controls/docker.tsv"
+          bash "$RUNNER_TEMP/docker-input/controls/run.sh" "$RUNNER_TEMP/docker-input/controls" "$PWD" "$RUNNER_TEMP/docker-controls"
+
+      - name: Stop isolated test Docker
+        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        run: bash bazel/tools/test-docker.sh stop
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: docker-controls
+          path: ${{ runner.temp }}/docker-controls/
+          retention-days: 14
+          if-no-files-found: error
