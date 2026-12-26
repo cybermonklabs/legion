@@ -24,8 +24,9 @@ import {
   threadsPath,
   threadsView,
 } from "./issue-page-threads";
+import { pressOnceTheShellListens } from "./keyboard";
 import { tenAtATime } from "./scale-seed";
-import { expect, type Page, test } from "./test";
+import { expect, type Page, type Request, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
@@ -424,139 +425,225 @@ function handoffHistory(page: Page) {
   });
 }
 
-test("a new handoff during phone review keeps all revealed versions and Back restores the opener", async ({
-  browser,
-}) => {
-  test.setTimeout(120_000);
-  await createProject({ key: "HIST", name: "Handoff history" });
-  const issue = await createIssue({ project: "HIST", title: "Live handoff history" });
-  const author = { id: "history-writer", kind: "session" } as const;
-  const written = await tenAtATime(58, (index) =>
-    createHandoff(issue.key, "implement", { summary: `Version from write ${index}` }, author)
-  );
-  const context = await asUser(browser, "alice", { viewport: { width: 390, height: 844 } });
-  try {
-    const page = await context.newPage();
-    const path = threadsPath(issue.key);
-    await page.goto(path);
-    const history = handoffHistory(page);
-    await history.locator("summary").click();
-    const links = history.locator("a");
-    const next = history.getByRole("button", { name: /^Show the next 20/ });
-    await expect(links).toHaveCount(20);
-    await next.click();
-    await expect(links).toHaveCount(40);
-    await expect(next).toHaveText("Show the next 20 · 18 left");
-    const revealed = await links.evaluateAll((nodes) =>
-      nodes.map((node) => node.getAttribute("href"))
+for (const total of [58, 70] as const) {
+  test(`a new handoff during phone review keeps all revealed versions and Back restores the opener (${total}+1)`, async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const project = total === 58 ? "HIST" : "HNEW";
+    await createProject({ key: project, name: "Handoff history" });
+    const issue = await createIssue({ project, title: "Live handoff history" });
+    const author = { id: "history-writer", kind: "session" } as const;
+    const written = await tenAtATime(total, (index) =>
+      createHandoff(issue.key, "implement", { summary: `Version from write ${index}` }, author)
     );
-    const href = revealed.at(-1);
-    if (href == null) throw new Error("the fortieth handoff has no address");
-    const opener = history.locator(`a[href="${href}"]`);
-    await opener.evaluate((link) => link.scrollIntoView({ block: "center", behavior: "instant" }));
-    const originalTop = await opener.evaluate((link) => link.getBoundingClientRect().top);
-    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
-    const original = await opener.elementHandle();
-    if (original === null) throw new Error("the fortieth handoff is absent");
-    await opener.click();
-    await expect(page).toHaveURL(href);
-    await expect(threadsView(page).locator("[data-thread-handoff] h2")).toBeFocused();
-    await expect(opener).toBeHidden();
-
-    const nextRead = page.waitForResponse((response) => {
-      const url = new URL(response.url());
-      return (
-        url.pathname === `/api/v1/issues/${issue.key}/handoffs` && url.searchParams.has("before")
+    const context = await asUser(browser, "alice", { viewport: { width: 390, height: 844 } });
+    try {
+      const page = await context.newPage();
+      const path = threadsPath(issue.key);
+      await page.goto(path);
+      const history = handoffHistory(page);
+      await history.locator("summary").click();
+      const links = history.locator("a");
+      const next = history.getByRole("button", { name: /^Show the next 20/ });
+      await expect(links).toHaveCount(20);
+      await next.click();
+      await expect(links).toHaveCount(40);
+      await expect(next).toHaveText(`Show the next 20 · ${total - 40} left`);
+      const revealed = await links.evaluateAll((nodes) =>
+        nodes.map((node) => node.getAttribute("href"))
       );
-    });
-    const added = await createHandoff(
-      issue.key,
-      "implement",
-      { summary: "Arrives in review" },
-      author
-    );
-    expect((await nextRead).status()).toBe(200);
-    await expect(links).toHaveCount(41);
-    expect(
-      new Set(await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href"))))
-    ).toEqual(new Set([...revealed, `${path}?handoff=${added.id}`]));
+      const href = revealed.at(-1);
+      if (href == null) throw new Error("the fortieth handoff has no address");
+      const opener = history.locator(`a[href="${href}"]`);
+      await opener.evaluate((link) =>
+        link.scrollIntoView({ block: "center", behavior: "instant" })
+      );
+      const originalTop = await opener.evaluate((link) => link.getBoundingClientRect().top);
+      expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+      const original = await opener.elementHandle();
+      if (original === null) throw new Error("the fortieth handoff is absent");
+      await opener.click();
+      await expect(page).toHaveURL(href);
+      await expect(threadsView(page).locator("[data-thread-handoff] h2")).toBeFocused();
+      await expect(opener).toBeHidden();
 
-    await threadsView(page).getByRole("button", { name: "Back to the list" }).click();
-    await expect(page).toHaveURL(path);
-    await expect(opener).toBeFocused();
-    expect(await original.evaluate((link) => link.isConnected)).toBe(true);
-    await expect
-      .poll(async () =>
-        Math.abs((await opener.evaluate((link) => link.getBoundingClientRect().top)) - originalTop)
-      )
-      .toBeLessThanOrEqual(2);
-    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
-    await expect(next).toHaveText("Show the next 20 · 18 left");
-    await next.click();
-    await expect(links).toHaveCount(59);
-    expect(
-      new Set(await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href"))))
-    ).toEqual(new Set([...written, added].map(({ id }) => `${path}?handoff=${id}`)));
-    await expect(next).toHaveCount(0);
-  } finally {
-    await context.close();
-  }
-});
+      const nextRead = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          url.pathname === `/api/v1/issues/${issue.key}/handoffs` && url.searchParams.has("before")
+        );
+      });
+      const added = await createHandoff(
+        issue.key,
+        "implement",
+        { summary: "Arrives in review" },
+        author
+      );
+      const refreshed = await nextRead;
+      expect(refreshed.status()).toBe(200);
+      const pageTwo = (await refreshed.json()) as { handoffs: { id: string }[]; remaining: number };
+      expect(pageTwo.handoffs).toHaveLength(20);
+      expect(pageTwo.remaining).toBe(total + 1 - 40);
+      expect(pageTwo.handoffs.map(({ id }) => `${path}?handoff=${id}`)).not.toContain(href);
+      await expect(links).toHaveCount(41);
+      expect(
+        new Set(await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href"))))
+      ).toEqual(new Set([...revealed, `${path}?handoff=${added.id}`]));
 
-test("a late handoff response cannot replace or focus the newer selection", async ({ browser }) => {
-  await createProject({ key: "WAIT", name: "Handoff selection" });
-  const issue = await createIssue({ project: "WAIT", title: "Two handoffs" });
-  const author = { id: "selection-writer", kind: "session" } as const;
-  const first = await createHandoff(issue.key, "implement", { summary: "First response" }, author);
-  const second = await createHandoff(
-    issue.key,
-    "implement",
-    { summary: "Second response" },
-    author
-  );
-  const context = await asUser(browser, "alice", { viewport: { width: 1440, height: 900 } });
-  const held = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  try {
-    const page = await context.newPage();
-    const firstRead = `/api/v1/handoffs/${first.id}`;
-    await page.route(
-      (url) => url.pathname === firstRead,
-      async (route) => {
-        const read = await route.fetch();
-        held.resolve();
-        await release.promise;
-        await route.fulfill({ response: read });
+      await threadsView(page).getByRole("button", { name: "Back to the list" }).click();
+      await expect(page).toHaveURL(path);
+      await expect(opener).toBeFocused();
+      expect(await original.evaluate((link) => link.isConnected)).toBe(true);
+      await expect
+        .poll(async () =>
+          Math.abs(
+            (await opener.evaluate((link) => link.getBoundingClientRect().top)) - originalTop
+          )
+        )
+        .toBeLessThanOrEqual(2);
+      expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+      await expect(next).toHaveText(`Show the next 20 · ${total - 40} left`);
+      await opener.press("Enter");
+      await expect(page).toHaveURL(href);
+      await expect(threadsView(page).locator("[data-thread-handoff] h2")).toBeFocused();
+      await threadsView(page).getByRole("button", { name: "Back to the list" }).click();
+      await expect(opener).toBeFocused();
+
+      const asked: URL[] = [];
+      const notePage = (request: Request) => {
+        const url = new URL(request.url());
+        if (request.method() === "GET" && url.pathname === `/api/v1/issues/${issue.key}/handoffs`)
+          asked.push(url);
+      };
+      page.on("request", notePage);
+      await next.click();
+      await expect(links).toHaveCount(Math.min(total + 1, 61));
+      const afterPress = await links.evaluateAll((nodes) =>
+        nodes.map((node) => node.getAttribute("href"))
+      );
+      expect(new Set(afterPress).size).toBe(afterPress.length);
+      expect(afterPress.slice(0, 41)).toEqual([`${path}?handoff=${added.id}`, ...revealed]);
+      expect(asked.length).toBeGreaterThan(0);
+      for (const request of asked) {
+        expect(request.searchParams.get("order")).toBe("activity");
+        expect(request.searchParams.get("limit")).toBe("20");
+        expect(request.searchParams.has("before")).toBe(true);
       }
-    );
-    const path = threadsPath(issue.key);
-    await page.goto(path);
-    const history = handoffHistory(page);
-    await history.locator("summary").click();
-    await history.getByRole("link", { name: "implement handoff, version 1" }).click();
-    await heldRead(held.promise, "version one's detail");
-    await expect(page).toHaveURL(`${path}?handoff=${first.id}`);
-    await expect(threadsView(page).getByText("Loading handoffs…", { exact: true })).toBeVisible();
+      page.off("request", notePage);
+      if (total === 70) {
+        await expect(next).toHaveText("Show the next 20 · 10 left");
+        await next.click();
+        await expect(links).toHaveCount(71);
+      }
+      expect(
+        new Set(await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href"))))
+      ).toEqual(new Set([...written, added].map(({ id }) => `${path}?handoff=${id}`)));
+      await expect(next).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
+}
 
-    await history.getByRole("link", { name: "implement handoff, version 2" }).click();
-    const record = threadsView(page).locator(`[data-thread-handoff="${second.id}"]`);
-    const heading = record.getByRole("heading");
-    await expect(heading).toBeFocused();
-    await expect(record.locator('[data-handoff-field="summary"]')).toHaveText("Second response");
-    const late = page.waitForResponse((response) => new URL(response.url()).pathname === firstRead);
-    release.resolve();
-    await (await late).finished();
-    await page.evaluate(() => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      return promise;
-    });
-    await expect(page).toHaveURL(`${path}?handoff=${second.id}`);
-    await expect(heading).toBeFocused();
-    await expect(record.locator('[data-handoff-field="summary"]')).toHaveText("Second response");
-    await expect(threadsView(page).locator(`[data-thread-handoff="${first.id}"]`)).toHaveCount(0);
-  } finally {
-    release.resolve();
-    await context.close();
-  }
-});
+for (const crossesIssue of [false, true]) {
+  test(
+    crossesIssue
+      ? "a late handoff response cannot replace the selection in another issue"
+      : "a late handoff response cannot replace or focus the newer selection",
+    async ({ browser }) => {
+      const project = crossesIssue ? "FAR" : "WAIT";
+      await createProject({ key: project, name: "Handoff selection" });
+      const issue = await createIssue({ project, title: "First handoff issue" });
+      const destination = crossesIssue
+        ? await createIssue({ project, title: "Other handoff issue" })
+        : issue;
+      const author = { id: "selection-writer", kind: "session" } as const;
+      const first = await createHandoff(
+        issue.key,
+        "implement",
+        { summary: "First response" },
+        author
+      );
+      const second = await createHandoff(
+        destination.key,
+        "implement",
+        { summary: "Second response" },
+        author
+      );
+      const context = await asUser(browser, "alice", { viewport: { width: 1440, height: 900 } });
+      const held = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      try {
+        const page = await context.newPage();
+        const firstRead = `/api/v1/handoffs/${first.id}`;
+        await page.route(
+          (url) => url.pathname === firstRead,
+          async (route) => {
+            const read = await route.fetch();
+            held.resolve();
+            await release.promise;
+            await route.fulfill({ response: read });
+          }
+        );
+        const path = threadsPath(issue.key);
+        await page.goto(path);
+        const history = handoffHistory(page);
+        await history.locator("summary").click();
+        await history.getByRole("link", { name: "implement handoff, version 1" }).click();
+        await heldRead(held.promise, "version one's detail");
+        await expect(page).toHaveURL(`${path}?handoff=${first.id}`);
+        await expect(
+          threadsView(page).getByText("Loading handoffs…", { exact: true })
+        ).toBeVisible();
+
+        if (crossesIssue) {
+          await pressOnceTheShellListens(page, "/");
+          const search = page.getByRole("dialog", { name: "Search" });
+          await search.getByRole("combobox", { name: "Search" }).fill(destination.key);
+          await search.locator(`[id="search-option-issue-${destination.key}"]`).click();
+          await expect(page).toHaveURL(`/issues/${destination.key}`);
+          await page.getByRole("tab", { name: /^Threads(?: |$)/ }).click();
+          await handoffHistory(page).locator("summary").click();
+        }
+        await handoffHistory(page)
+          .getByRole("link", { name: `implement handoff, version ${crossesIssue ? 1 : 2}` })
+          .click();
+        const record = threadsView(page).locator(`[data-thread-handoff="${second.id}"]`);
+        const heading = record.getByRole("heading");
+        await expect(heading).toBeFocused();
+        const summary = record
+          .locator('[data-handoff-field="summary"]')
+          .getByText("Second response", { exact: true });
+        await expect(summary).toBeVisible();
+        await heading.evaluate((node) => {
+          document.addEventListener("focusin", (event) => {
+            if (event.target !== node) node.dataset.focusLeftAfterOpen = "true";
+          });
+        });
+        const late = page.waitForResponse(
+          (response) => new URL(response.url()).pathname === firstRead
+        );
+        release.resolve();
+        const answered = await late;
+        expect(await answered.finished()).toBeNull();
+        expect(await answered.json()).toMatchObject({ id: first.id });
+        await page.evaluate(() => {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          return promise;
+        });
+        await expect(page).toHaveURL(`${threadsPath(destination.key)}?handoff=${second.id}`);
+        await expect(heading).toBeFocused();
+        await expect(heading).not.toHaveAttribute("data-focus-left-after-open", "true");
+        await expect(summary).toBeVisible();
+        await expect(threadsView(page).locator(`[data-thread-handoff="${first.id}"]`)).toHaveCount(
+          0
+        );
+      } finally {
+        release.resolve();
+        await context.close();
+      }
+    }
+  );
+}
