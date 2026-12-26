@@ -1,9 +1,8 @@
 package bus
 
 import (
-	"errors"
+	"context"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -45,27 +44,16 @@ func TestASelectionStoreRequestOnAConnectionNoClientOwnsEndsAtTheDrop(t *testing
 		t.Fatal("a connection no client made has an owning client")
 	}
 	store := consumernames.NewKVStore(ConnRequester{Conn: conn})
-	report := watchDropReport(t, conn)
-	ctx := testwait.Context(t)
+	var callerEnd error
 	proxy.FreezeServerReplies()
-	answered := make(chan jetStreamPlaceAnswer, 1)
-	go func() {
+	answers := testnats.AnswerOn(t, conn, func(ctx context.Context) error {
 		_, _, err := store.Read(ctx, "ses-lost")
-		answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
-	}()
-	awaitJetStreamPlaceSend(t, answered, arrived, "the read's stream message get to reach the server while its reply is frozen")
-	cut := time.Now()
-	proxy.Cut()
-	got := testwait.Receive(t, "the read's answer after the cut", answered)
-	afterReport := report.since(t, got.at)
-	t.Logf("answer %s after the cut and %s after nats.go reported the drop: %v", got.at.Sub(cut), afterReport, got.err)
-	if !errors.Is(got.err, ErrRequestLostWithConnection) {
-		t.Fatalf("the read answered %v, want ErrRequestLostWithConnection", got.err)
-	}
-	if ctx.Err() != nil {
-		t.Fatalf("the caller ended before it read the connection loss: %v", ctx.Err())
-	}
-	if conn.IsConnected() {
-		t.Error("the loss answered only after the connection was back, want it still down")
+		callerEnd = ctx.Err()
+		return err
+	}, nil)
+	awaitJetStreamPlaceSend(t, answers, arrived, "the read's stream message get to reach the server while its reply is frozen")
+	requireJetStreamPlaceLoss(t, proxy, "the read", answers)
+	if callerEnd != nil {
+		t.Fatalf("the caller ended before it read the connection loss: %v", callerEnd)
 	}
 }

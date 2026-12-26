@@ -42,12 +42,9 @@ func TestALegacyJetStreamReadNamesItsContextEndDuringAHeldHandshake(t *testing.T
 	releaseUntilConnected(t, hold, conn)
 }
 
-const jetStreamPlaceWait = 10 * time.Second
-
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // the rows bound the bus's answer to 100 ms after nats.go reports the drop.
 func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, subject string
 		call          func(context.Context, nats.JetStreamContext) error
@@ -68,23 +65,17 @@ func TestALegacyJetStreamWrapperRequestEndsAtTheDrop(t *testing.T) {
 		for _, refusals := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/refusals=%t", row.name, refusals), func(t *testing.T) {
 				client, proxy, arrived := jetStreamPlaceClient(t, row.subject)
-				js, err := JetStreamOn(client.Connection(), nats.MaxWait(jetStreamPlaceWait))
+				js, err := JetStreamOn(client.Connection(), nats.MaxWait(ownWait(t)))
 				if err != nil {
 					t.Fatal(err)
 				}
 				if refusals {
 					js = client.readsOwnRefusals(client.Connection(), js)
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
-				defer cancel()
 				proxy.FreezeServerReplies()
-				answered := make(chan jetStreamPlaceAnswer, 1)
-				go func() {
-					err := row.call(ctx, js)
-					answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
-				}()
-				awaitJetStreamPlaceSend(t, answered, arrived, "the request to reach the server while its reply is frozen")
-				requireJetStreamPlaceLoss(t, client, proxy, answered)
+				answers := answerOnOwnWait(t, client.Connection(), func(ctx context.Context) error { return row.call(ctx, js) })
+				awaitJetStreamPlaceSend(t, answers, arrived, "the request to reach the server while its reply is frozen")
+				requireJetStreamPlaceLoss(t, proxy, "the request", answers)
 			})
 		}
 	}
@@ -170,19 +161,17 @@ func TestAFirstWatchedRequestWhoseWatchIsTakenAfterTheDropIsLostAtTheDrop(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx := testwait.Context(t)
 			proxy.FreezeServerReplies()
-			answered := make(chan jetStreamPlaceAnswer, 1)
 			hold.armed.Store(true)
-			go func() {
+			answered := testnats.AnswerOn(t, conn, func(ctx context.Context) error {
 				_, err := js.Publish(subject, []byte("stored"), nats.Context(ctx))
-				answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
-			}()
+				return err
+			}, nil)
 			awaitJetStreamPlaceSend(t, answered, arrived, "the publish to reach the server while its reply is frozen")
 			dropUnderTheHold(t, client, proxy, hold)
 			got := testwait.Receive(t, "the publish's answer", answered)
-			if !errors.Is(got.err, ErrRequestLostWithConnection) {
-				t.Fatalf("the connection's first watched request answered %v, want ErrRequestLostWithConnection", got.err)
+			if !errors.Is(got.Err, ErrRequestLostWithConnection) {
+				t.Fatalf("the connection's first watched request answered %v, want ErrRequestLostWithConnection", got.Err)
 			}
 			if conn.IsConnected() {
 				t.Error("the loss answered only after the connection was back, want it still down")
@@ -252,9 +241,8 @@ func TestACallBoundedOnWhoseWatchIsTakenAfterTheDropIsLostAtTheDrop(t *testing.T
 }
 
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // each row bounds the bus's answer to 100 ms after nats.go reports the drop.
 func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
+	t.Parallel()
 	forwardClient := func(t *testing.T) (*Client, *testnats.Proxy, *testnats.ReplyHold) {
 		t.Helper()
 		hold := testnats.StartReplyHold(t, testnats.URL(t))
@@ -273,39 +261,36 @@ func TestARoleLaneForwardEndsAtTheDrop(t *testing.T) {
 		client, proxy, hold := forwardClient(t)
 		held := hold.HoldFlush(subject)
 		proxy.FreezeServerReplies()
-		answered := make(chan jetStreamPlaceAnswer, 1)
-		go func() {
-			forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-publish", jetStreamPlaceWait, Keep{})
+		window := ownWait(t)
+		var forward *PendingForward
+		answers := testnats.AnswerOn(t, client.Connection(), func(context.Context) error {
+			var err error
+			forward, err = client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-publish", window, Keep{})
+			return err
+		}, func() {
 			if forward != nil {
-				defer func() { _, _ = forward.Wait() }()
+				_, _ = forward.Wait()
 			}
-			answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
-		}()
-		awaitJetStreamPlaceSend(t, answered, held.Withheld(), "the PONG of the forward's pending flush to be withheld")
-		requireJetStreamPlaceLoss(t, client, proxy, answered)
+		})
+		awaitJetStreamPlaceSend(t, answers, held.Withheld(), "the PONG of the forward's pending flush to be withheld")
+		requireJetStreamPlaceLoss(t, proxy, "the forward's publish", answers)
 	})
 	t.Run("wait", func(t *testing.T) {
 		subject := contracts.LegacyAgentSubject("ses_forward_wait")
 		client, proxy, hold := forwardClient(t)
 		held := hold.Hold(subject)
-		forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-wait", jetStreamPlaceWait, Keep{})
+		forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{Topic: subject}, "held-forward-wait", ownWait(t), Keep{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		testwait.Receive(t, "the stream acknowledgement to be withheld", held.Withheld())
 		proxy.FreezeServerReplies()
-		answered := make(chan jetStreamPlaceAnswer, 1)
-		go func() {
+		answers := testnats.AnswerOn(t, client.Connection(), func(context.Context) error {
 			_, err := forward.Wait()
-			answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
-		}()
-		requireJetStreamPlaceLoss(t, client, proxy, answered)
+			return err
+		}, nil)
+		requireJetStreamPlaceLoss(t, proxy, "the forward's wait", answers)
 	})
-}
-
-type jetStreamPlaceAnswer struct {
-	err error
-	at  time.Time
 }
 
 func jetStreamPlaceClient(t *testing.T, subject string) (*Client, *testnats.Proxy, <-chan struct{}) {
@@ -345,32 +330,30 @@ func jetStreamPlaceArrivals(t *testing.T, uri, subject string) <-chan struct{} {
 	return arrived
 }
 
-func awaitJetStreamPlaceSend(t *testing.T, answers <-chan jetStreamPlaceAnswer, arrived <-chan struct{}, what string) {
+func awaitJetStreamPlaceSend(t *testing.T, answers <-chan testnats.LostAnswer, arrived <-chan struct{}, what string) {
 	t.Helper()
 	select {
 	case <-arrived:
 	case got := <-answers:
-		t.Fatalf("the call answered %v before %s", got.err, what)
+		t.Fatalf("the call answered %v before %s", got.Err, what)
 	case <-testwait.Context(t).Done():
 		t.Fatalf("gave up waiting for %s", what)
 	}
 }
 
-func requireJetStreamPlaceLoss(t *testing.T, client *Client, proxy *testnats.Proxy, answered <-chan jetStreamPlaceAnswer) {
+func answerOnOwnWait(t *testing.T, conn *nats.Conn, call func(context.Context) error) <-chan testnats.LostAnswer {
 	t.Helper()
-	report := watchDropReport(t, client.Connection())
-	cut := time.Now()
+	own := ownWait(t)
+	return testnats.AnswerOn(t, conn, func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, own)
+		defer cancel()
+		return call(ctx)
+	}, nil)
+}
+
+func requireJetStreamPlaceLoss(t *testing.T, proxy *testnats.Proxy, what string, answers <-chan testnats.LostAnswer) {
+	t.Helper()
 	proxy.Cut()
-	got := testwait.Receive(t, "the request's answer after the cut", answered)
-	afterReport := report.since(t, got.at)
-	t.Logf("answer %s after the cut and %s after nats.go reported the drop: %v", got.at.Sub(cut), afterReport, got.err)
-	if !errors.Is(got.err, ErrRequestLostWithConnection) {
-		t.Fatalf("the request answered %v, want ErrRequestLostWithConnection", got.err)
-	}
-	if afterReport > 100*time.Millisecond {
-		t.Errorf("the loss answered %s after nats.go reported the drop, want within 100 ms", afterReport)
-	}
-	if client.Connection().IsConnected() {
-		t.Error("the loss answered only after the connection was back, want it still down")
-	}
+	answer := testwait.Receive(t, what+", whose connection was cut under it, to answer while the proxy refuses every reconnect", answers)
+	testnats.RequireLostAnswer(t, what, answer, ErrRequestLostWithConnection)
 }

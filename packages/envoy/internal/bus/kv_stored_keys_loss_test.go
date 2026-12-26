@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -52,29 +51,24 @@ func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 			kv, conn, proxy, uri := row.handle(t)
 			arrived := jetStreamPlaceArrivals(t, uri, subject)
 			report := watchDropReport(t, conn)
-			ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
-			defer cancel()
 			proxy.FreezeServerReplies()
-			answered := make(chan jetStreamPlaceAnswer, 1)
-			go func() {
+			var answeredAt time.Time
+			var callerEnd error
+			answers := answerOnOwnWait(t, conn, func(ctx context.Context) error {
 				_, err := kv.StoredKeys(ctx, ">", 0)
-				answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
-			}()
-			awaitJetStreamPlaceSend(t, answered, arrived, "the page's STREAM.INFO to reach the server while its reply is frozen")
+				callerEnd = ctx.Err()
+				answeredAt = time.Now()
+				return err
+			})
+			awaitJetStreamPlaceSend(t, answers, arrived, "the page's STREAM.INFO to reach the server while its reply is frozen")
 			cut := time.Now()
 			proxy.Cut()
-			got := testwait.Receive(t, "the page's answer after the cut", answered)
-			afterReport := report.since(t, got.at)
-			t.Logf("answer %s after the cut and %s after nats.go reported the drop: %v", got.at.Sub(cut), afterReport, got.err)
-			if !errors.Is(got.err, ErrRequestLostWithConnection) {
-				t.Fatalf("the page answered %v, want ErrRequestLostWithConnection", got.err)
+			answer := testwait.Receive(t, "the page, whose connection was cut under it, to answer while the proxy refuses every reconnect", answers)
+			testnats.RequireLostAnswer(t, "the page", answer, ErrRequestLostWithConnection)
+			if callerEnd != nil {
+				t.Fatalf("the caller ended before it read the connection loss: %v", callerEnd)
 			}
-			if ctx.Err() != nil {
-				t.Fatalf("the caller ended before it read the connection loss: %v", ctx.Err())
-			}
-			if conn.IsConnected() {
-				t.Error("the loss answered only after the connection was back, want it still down")
-			}
+			t.Logf("the page's answer at the drop: %s after the cut, %s after nats.go reported the drop: %v", answeredAt.Sub(cut), report.since(t, answeredAt), answer.Err)
 		})
 	}
 }

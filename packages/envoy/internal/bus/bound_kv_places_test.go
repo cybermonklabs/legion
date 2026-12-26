@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -23,7 +22,7 @@ const (
 func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *testnats.Proxy, KeyValue) {
 	t.Helper()
 	client, proxy := jetStreamPlaceProxied(t)
-	js, err := JetStreamOn(client.Connection(), nats.MaxWait(jetStreamPlaceWait))
+	js, err := JetStreamOn(client.Connection(), nats.MaxWait(ownWait(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,9 +41,8 @@ func kvPlaceClient(t *testing.T, config func(*nats.KeyValueConfig)) (*Client, *t
 }
 
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // the rows bound the bus's answer to 100 ms after nats.go reports the drop.
 func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
+	t.Parallel()
 	stream := "KV_" + kvPlaceBucket
 	keySubject := "$KV." + kvPlaceBucket + "." + kvPlaceKey
 	value := []byte("value")
@@ -97,60 +95,42 @@ func TestAKeyValueCallEndsAtTheDrop(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			client, proxy, kv := kvPlaceClient(t, nil)
 			arrived := jetStreamPlaceArrivals(t, testnats.URL(t), row.subject)
-			ctx, cancel := context.WithTimeout(context.Background(), jetStreamPlaceWait)
-			defer cancel()
 			proxy.FreezeServerReplies()
-			answered := make(chan jetStreamPlaceAnswer, 1)
-			go func() {
-				err := row.call(ctx, kv)
-				answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
-			}()
-			awaitJetStreamPlaceSend(t, answered, arrived, "the call's request to reach the server while its reply is frozen")
-			requireJetStreamPlaceLoss(t, client, proxy, answered)
+			answers := answerOnOwnWait(t, client.Connection(), func(ctx context.Context) error { return row.call(ctx, kv) })
+			awaitJetStreamPlaceSend(t, answers, arrived, "the call's request to reach the server while its reply is frozen")
+			requireJetStreamPlaceLoss(t, proxy, "the call", answers)
 		})
 	}
 	t.Run("tooLarge's read of the largest value", func(t *testing.T) {
 		client, proxy, kv := kvPlaceClient(t, func(cfg *nats.KeyValueConfig) { cfg.MaxValueSize = 64 })
 		read := proxy.Withhold(jsAPI("STREAM.INFO", stream), "")
 		t.Cleanup(read.Release)
-		answered := make(chan jetStreamPlaceAnswer, 1)
-		go func() {
+		answers := testnats.AnswerOn(t, client.Connection(), func(context.Context) error {
 			_, err := kv.Put(kvPlaceKey, bytes.Repeat([]byte("v"), 128))
-			answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
-		}()
-		awaitJetStreamPlaceSend(t, answered, read.Held(), "the read of the bucket's largest value to be withheld")
-		report := watchDropReport(t, client.Connection())
-		cut := time.Now()
+			return err
+		}, nil)
+		awaitJetStreamPlaceSend(t, answers, read.Held(), "the read of the bucket's largest value to be withheld")
 		proxy.Cut()
-		got := testwait.Receive(t, "the refused write's answer after the cut", answered)
-		afterReport := report.since(t, got.at)
-		t.Logf("answer %s after the cut and %s after nats.go reported the drop: %v", got.at.Sub(cut), afterReport, got.err)
-		if !errors.Is(got.err, ErrTooLarge) || strings.Contains(got.err.Error(), "bytes with its headers") {
-			t.Fatalf("the write the stream refused for its size answered %v, want ErrTooLarge without the limit its lost read would have named", got.err)
-		}
-		if afterReport > 100*time.Millisecond {
-			t.Errorf("the refusal answered %s after nats.go reported the drop, want within 100 ms", afterReport)
-		}
-		if client.Connection().IsConnected() {
-			t.Error("the refusal answered only after the connection was back, want it still down")
+		got := testwait.Receive(t, "the refused write, whose connection was cut under it, to answer while the proxy refuses every reconnect", answers)
+		testnats.RequireLostAnswer(t, "the write the stream refused for its size", got, ErrTooLarge)
+		if strings.Contains(got.Err.Error(), "bytes with its headers") {
+			t.Fatalf("the write the stream refused for its size answered %v, want ErrTooLarge without the limit its lost read would have named", got.Err)
 		}
 	})
 }
 
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // the row bounds the bus's answer to 100 ms after nats.go reports the drop.
 func TestAKeyValueOpenEndsAtTheDrop(t *testing.T) {
+	t.Parallel()
 	client, proxy, kv := kvPlaceClient(t, nil)
 	arrived := jetStreamPlaceArrivals(t, testnats.URL(t), jsAPI("STREAM.INFO", "KV_"+kvPlaceBucket))
 	proxy.FreezeServerReplies()
-	answered := make(chan jetStreamPlaceAnswer, 1)
-	go func() {
+	answers := testnats.AnswerOn(t, client.Connection(), func(context.Context) error {
 		_, err := WrapKeyValue(client.Connection(), kv.Legacy())
-		answered <- jetStreamPlaceAnswer{err: err, at: time.Now()}
-	}()
-	awaitJetStreamPlaceSend(t, answered, arrived, "the open's STREAM.INFO to reach the server while its reply is frozen")
-	requireJetStreamPlaceLoss(t, client, proxy, answered)
+		return err
+	}, nil)
+	awaitJetStreamPlaceSend(t, answers, arrived, "the open's STREAM.INFO to reach the server while its reply is frozen")
+	requireJetStreamPlaceLoss(t, proxy, "the open", answers)
 }
 
 func TestBoundedOnAnswersAsBeforeUnderANestedWatch(t *testing.T) {

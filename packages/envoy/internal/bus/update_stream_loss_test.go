@@ -39,7 +39,7 @@ func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *
 	}
 	t.Cleanup(client.Close)
 	conn := client.Connection()
-	js, err := JetStreamOn(conn, nats.MaxWait(jetStreamPlaceWait))
+	js, err := JetStreamOn(conn, testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
