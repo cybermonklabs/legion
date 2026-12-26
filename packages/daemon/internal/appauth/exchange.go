@@ -19,6 +19,9 @@ import (
 
 type accessTokensBody struct {
 	Permissions map[string]string `json:"permissions"`
+	// Repositories names the one repository a narrowed write lease may reach. GitHub reads an
+	// absent field as the installation's whole set, so it is omitted for an owner-wide lease.
+	Repositories []string `json:"repositories,omitempty"`
 }
 
 type mintedToken struct {
@@ -52,8 +55,8 @@ func askedFor(permissions map[string]string) string {
 
 const TokenMintCaller = "token_mint"
 
-func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string, permissions map[string]string) (Lease, error) {
-	encoded, err := json.Marshal(accessTokensBody{Permissions: permissions})
+func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string, permissions map[string]string, repositories ...string) (Lease, error) {
+	encoded, err := json.Marshal(accessTokensBody{Permissions: permissions, Repositories: repositories})
 	if err != nil {
 		return Lease{}, err
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -256,6 +257,20 @@ func (m *Manager) Token(ctx context.Context, role AppRole, owner string) (Lease,
 	return m.lease(ctx, request)
 }
 
+// RepositoryWriteTokens mints a write lease limited to the named repository.
+type RepositoryWriteTokens interface {
+	RepositoryWriteToken(context.Context, AppRole, ghrepo.Repository) (Lease, error)
+}
+
+// RepositoryWriteToken does not use an owner-wide lease, even when one is cached: the lease it
+// mints names the repository in its exchange, and its cache key carries that repository.
+func (m *Manager) RepositoryWriteToken(ctx context.Context, role AppRole, repo ghrepo.Repository) (Lease, error) {
+	if repo.IsZero() {
+		return Lease{}, errors.New("a repository-scoped GitHub write token requires the claim's repository")
+	}
+	return m.lease(ctx, mintRequest{role: role, owner: repo.Owner(), permissions: writePermissions[role], repository: repo})
+}
+
 func (m *Manager) ReadToken(ctx context.Context, role AppRole, owner string) (Lease, error) {
 	return m.lease(ctx, mintRequest{role: role, owner: owner, read: true, permissions: readPermissions})
 }
@@ -302,6 +317,9 @@ type scope struct {
 	role      AppRole
 	owner     string
 	leaseRole string
+	// repository keys a lease narrowed to one repository apart from the owner-wide lease of the
+	// same role and owner, so neither is ever served in place of the other.
+	repository string
 }
 
 func leaseScope(read bool, role AppRole, owner string) scope {
@@ -314,11 +332,15 @@ type mintRequest struct {
 	read        bool
 	permissions map[string]string
 	leaseRole   string
+	repository  ghrepo.Repository
 }
 
 func (r mintRequest) scope() scope {
 	key := leaseScope(r.read, r.role, r.owner)
 	key.leaseRole = r.leaseRole
+	if !r.repository.IsZero() {
+		key.repository = strings.ToLower(r.repository.String())
+	}
 	return key
 }
 
