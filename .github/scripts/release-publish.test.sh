@@ -300,11 +300,13 @@ def publish_steps(name):
 
 
 def combined_publication():
-    jobs = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]
+    jobs = yaml.safe_load((workflows / "release-ordered.yaml").read_text())["jobs"]
     assert "worker_publish" not in jobs, "npm and the worker still wait on separate runners"
     publish = jobs["publish"]
     assert publish["uses"] == "./.github/workflows/worker-image.yaml"
-    assert set(publish["needs"]) == {"worker_image", "legion_build", "pi_envoy_build", "pi_legion_build", "claude_envoy_build"}
+    assert set(publish["needs"]) == {
+        "source", "worker_image", "legion_build", "pi_envoy_build", "pi_legion_build", "claude_envoy_build",
+    }
     assert "!cancelled()" in publish["if"], "a failed build must not skip unrelated npm publications"
     worker = yaml.safe_load((workflows / "worker-image.yaml").read_text())["jobs"]["publish"]
     assert worker["environment"]["name"] == "release"
@@ -459,7 +461,7 @@ esac
 
 def writer_archive():
     """Each Listener arch builds merge-bot-check, and the legion-envoy release publishes and checksums its archive."""
-    job = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]["envoy_image_build"]
+    job = yaml.safe_load((workflows / "release-ordered.yaml").read_text())["jobs"]["envoy_image_build"]
     rows = job["strategy"]["matrix"]["include"]
     arches = sorted(row["arch"] for row in rows)
     assert arches == ["amd64", "arm64"], arches

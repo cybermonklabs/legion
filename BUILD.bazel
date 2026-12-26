@@ -21,18 +21,10 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/check-release-credentials.sh",
     data = [
-        ".github/actions/private-names-packed-plugin/action.yml",
-        ".github/actions/private-names-release-notes/action.yml",
+        ":workflows",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
-        ".github/workflows/aws-provider.yaml",
-        ".github/workflows/dispatch-ci-inputs.yaml",
-        ".github/workflows/dispatch-grant-backfill.yaml",
-        ".github/workflows/release.yaml",
-        ".github/workflows/release-envoy-infra.yaml",
-        ".github/workflows/release-envoy-listener.yaml",
-        ".github/workflows/worker-image.yaml",
-    ],
+    ] + glob([".github/actions/**/action.y*ml"]),
     tools = ["pyyaml"],
 )
 
@@ -413,6 +405,7 @@ tool_harness_test(
     src = ".github/scripts/release-plan.test.sh",
     data = [
         ".github/scripts/release-bump.sh",
+        ".github/scripts/release-current-source.sh",
         ".github/scripts/release-plan.sh",
     ],
     tools = [
@@ -420,6 +413,20 @@ tool_harness_test(
         "git",
         "jq",
     ],
+)
+
+# keep
+tool_harness_test(
+    name = "worker_inputs_test",
+    size = "small",
+    src = ".github/scripts/worker-inputs.test.sh",
+    data = [
+        ".dockerignore",
+        ".github/scripts/worker-inputs.py",
+        "//packages/daemon:docker/worker.Dockerfile",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
 )
 
 # keep
@@ -433,9 +440,9 @@ tool_harness_test(
         ".github/scripts/release-create.sh",
         ".github/scripts/release-publish-npm.sh",
         ".github/scripts/release-push.sh",
-        ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-infra.yaml",
         ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release-ordered.yaml",
         ".github/workflows/worker-image.yaml",
     ],
     tools = [

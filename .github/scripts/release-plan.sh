@@ -15,10 +15,12 @@ fi
 
 bump_args=()
 npm_packages=()
+worker_inputs=false
 while [ "$#" -gt 0 ]; do
   case $1 in
     --npm) npm_packages+=("${2:?npm package name}"); shift 2 ;;
     --patch-path) bump_args+=("$1" "${2:?patch path}"); shift 2 ;;
+    --worker-inputs) worker_inputs=true; shift ;;
     --) shift; break ;;
     *) echo "Unknown option $1 before -- in release-plan.sh" >&2; exit 2 ;;
   esac
@@ -34,7 +36,11 @@ semver="^$number\\.$number\\.$number$"
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-tags=$(git tag --merged HEAD --sort=-version:refname --list "$prefix*")
+if $worker_inputs; then
+  tags=$(git tag --sort=-version:refname --list "$prefix*")
+else
+  tags=$(git tag --merged HEAD --sort=-version:refname --list "$prefix*")
+fi
 base='' previous=0.0.0
 while IFS= read -r tag; do
   candidate=${tag#"$prefix"}
@@ -53,6 +59,17 @@ while IFS= read -r tag; do
     exit 1
   fi
 done <<< "$tags"
+if $worker_inputs && [ -n "$base" ]; then
+  if git merge-base --is-ancestor "$base" HEAD; then
+    :
+  elif git merge-base --is-ancestor HEAD "$base"; then
+    printf 'skip=true\nversion=\nprevious=%s\nnotes=false\n' "$previous"
+    exit 0
+  else
+    printf 'The public worker release %s diverges from %s.\n' "$base" "$(git rev-parse HEAD)" >&2
+    exit 1
+  fi
+fi
 
 unreleased="$package/.changes/unreleased"
 mkdir -p "$work/.changes/unreleased"
@@ -84,6 +101,17 @@ if [ -s "$work/fragments" ] || [ "$#" -gt 0 ]; then
       version=$(printf '%s\n' "$version" "$bumped" | sort -V | tail -n 1)
     fi
   fi
+fi
+if $worker_inputs && [ -z "$version" ]; then
+  changed=changed=true
+  if [ -n "$base" ]; then
+    changed=$(python3 "$root/worker-inputs.py" "$base" HEAD) || changed=changed=true
+  fi
+  case "$changed" in
+    changed=false) ;;
+    changed=true) version=${previous%.*}.$((${previous##*.} + 1)) ;;
+    *) printf 'Unknown worker input comparison result: %s\n' "$changed" >&2; exit 1 ;;
+  esac
 fi
 if [ -z "$version" ]; then
   printf 'skip=true\nversion=\nprevious=%s\nnotes=false\n' "$previous"

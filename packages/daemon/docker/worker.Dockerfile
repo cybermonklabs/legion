@@ -328,6 +328,9 @@ RUN mkdir -p /out \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-carry ./moves/cmd/legion-carry \
         github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier)
 
+FROM go-source AS go-carry
+RUN CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
+
 FROM go-source AS go
 ARG LEGION_REVISION
 ARG LEGION_CONTRACT_ORDER
@@ -345,7 +348,10 @@ RUN test -n "$LEGION_REVISION" \
     && CGO_ENABLED=0 go build -ldflags "-X main.revision=${LEGION_REVISION}" -o /out/legion-harness ./cmd/legion-harness \
     && CGO_ENABLED=0 go build -o /out/legion-toolwrap ./cmd/legion-toolwrap \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/agent-secrets ./cmd/cipher \
-    && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
+    && /out/legiond version --contract-range > /out/contract-range
+
+FROM scratch AS worker-contract
+COPY --from=go /out/contract-range /contract-range
 
 FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS toolchain
 ARG UV_VERSION
@@ -689,7 +695,7 @@ RUN install -d -m 0755 /etc/apt/keyrings \
 
 FROM tar-checked AS tar-stressed
 RUN --mount=type=bind,from=runtime-base,source=/var/lib/dpkg/status,target=/tmp/debian-status \
-    --mount=type=bind,from=go,source=/out/legion-carry,target=/tmp/legion-carry \
+    --mount=type=bind,from=go-carry,source=/out/legion-carry,target=/tmp/legion-carry \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-stress.sh,target=/tmp/tar/tar-stress.sh \
     OPENAT2_ENOSYS=/out/openat2-enosys sh /tmp/tar/tar-stress.sh /out/tar 2000 2 tar-stage-stress \
     && touch /out/stress-passed
@@ -918,7 +924,7 @@ RUN --mount=type=bind,from=tar-checked,source=/out/openat2-enosys,target=/tmp/ta
     echo "tar-control: $(cat /out/marker)"; \
     rm -rf "$scratch"
 
-FROM runtime-base AS runtime
+FROM runtime-base AS worker-base
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/lib/postgresql/18/lib/pg_textsearch.so /usr/lib/postgresql/18/lib/
 COPY --from=textsearch-build --chown=0:0 --chmod=0644 /install/usr/share/postgresql/18/extension/pg_textsearch.control /install/usr/share/postgresql/18/extension/pg_textsearch--*.sql /usr/share/postgresql/18/extension/
@@ -1072,6 +1078,8 @@ RUN --mount=type=bind,from=webkit-check,source=/out,target=/tmp/webkit-check \
       "webkit: Playwright "*) ;; \
       *) echo "the webkit-check stage's marker does not start with 'webkit: Playwright '" >&2; exit 1 ;; \
     esac
+
+FROM worker-base AS runtime
 COPY --from=notices /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=plugin /out/pi-envoy /opt/legion/pi-envoy
 COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
@@ -1081,7 +1089,7 @@ COPY --from=go /out/legiond /opt/legion/bin/legiond
 COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
 COPY --from=go /out/legion-toolwrap /opt/legion/bin/legion-toolwrap
 COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
-COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
+COPY --from=go-carry /out/legion-carry /opt/legion/bin/legion-carry
 COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
 USER root
 RUN install -d -m 0755 /opt/legion/lib/kubectl-incluster

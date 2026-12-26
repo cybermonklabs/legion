@@ -1,0 +1,5 @@
+kind: Changed
+body: Worker releases skip unchanged build inputs and reuse cached layers. Worker image labels report the compiled daemon API range.
+time: 2026-12-26T21:05:49.554076777Z
+custom:
+    Issue: INFRA-10139

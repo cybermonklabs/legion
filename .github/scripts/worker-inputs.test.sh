@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+root=$(cd -- "$scripts/../.." && pwd)
+work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/worker-inputs.XXXXXX")
+if [[ -z ${TEST_TMPDIR:-} ]]; then
+  trap 'rm -rf -- "$work"' EXIT
+fi
+mkdir -- "$work/repo"
+cd -- "$work/repo"
+git init -q
+
+dockerfile=packages/daemon/docker/worker.Dockerfile
+mkdir -p -- "${dockerfile%/*}"
+cp -- "$root/$dockerfile" "$dockerfile"
+cp -- "$root/.dockerignore" .dockerignore
+
+write() {
+  mkdir -p -- "$(dirname -- "$1")"
+  printf '%s\n' "$2" > "$1"
+}
+
+commit() {
+  git add -Af
+  git -c user.name='Worker fixture' -c user.email=worker-fixture@example.invalid \
+    -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -qm "$1"
+}
+
+expect() {
+  local wanted=$1 description=$2 output status=0
+  output=$(python3 "$scripts/worker-inputs.py" "$3" "$4" 2>"$work/diagnostic") || status=$?
+  if [[ $wanted == unknown ]]; then
+    if [[ $status == 1 && -z $output ]]; then
+      printf 'ok - %s\n' "$description"
+      return
+    fi
+  elif [[ $status == 0 && $output == "changed=$wanted" ]]; then
+    printf 'ok - %s\n' "$description"
+    return
+  fi
+  printf 'FAIL - %s: wanted %s, got status %s and stdout %q\n' "$description" "$wanted" "$status" "$output" >&2
+  cat "$work/diagnostic" >&2
+  exit 1
+}
+
+role=packages/daemon/internal/prompts/roles/tester.md
+plugin=packages/pi-legion/src/tools.ts
+tool=packages/daemon/docker/webkit-launch.mjs
+write "$role" base
+write "$plugin" base
+write "$tool" base
+write docs/site/package.json '{}'
+write packages/proof-editor/proof-sdk-fixture.tgz base
+commit 'published worker'
+published=$(git rev-parse HEAD)
+
+expect false 'same commit' "$published" "$published"
+write "$role" updated
+expect false 'worktree edit outside both revisions' "$published" HEAD
+commit 'change a role prompt'
+missed=$(git rev-parse HEAD)
+expect true 'role prompt' "$published" "$missed"
+
+write README.md updated
+commit 'unrelated successor'
+expect false 'unrelated immediate successor' "$missed" HEAD
+expect true 'role change survives an unpublished predecessor' "$published" HEAD
+
+write "$plugin" updated
+commit 'change an embedded plugin'
+expect true 'embedded Pi Legion plugin' HEAD^ HEAD
+
+write packages/pi-legion/.changes/unreleased/new-version.yaml 'kind: Fixed'
+commit 'change the planned version of the embedded plugin'
+expect true 'embedded plugin version inputs outside the Docker context' HEAD^ HEAD
+
+chmod +x "$tool"
+git update-index --chmod=+x "$tool"
+commit 'change only the tool file mode'
+expect true 'worker tool executable bit' HEAD^ HEAD
+
+write packages/daemon/.changes/unreleased/fixture.yaml ignored
+write packages/daemon/internal/api/testdata/fixture.txt ignored
+write packages/daemon/internal/api/fixture_test.go ignored
+write docs/worker-notes.md ignored
+commit 'touch excluded leaves in copied directories'
+expect false 'changelog, test data, Go test and docs' HEAD^ HEAD
+
+write docs/site/package.json '{"fixture": true}'
+commit 'change the re-included workspace manifest'
+expect true 'negated ignore rule restores the site manifest' HEAD^ HEAD
+
+write packages/proof-editor/proof-sdk-fixture.tgz updated
+commit 'change a wildcard source'
+expect true 'wildcard COPY' HEAD^ HEAD
+
+for entry in \
+  .github/actions/worker-notice-sources/action.yml \
+  bazel/images/worker_notice_sources.bzl \
+  .bazelversion \
+  scripts/daemon-contract-order.sh; do
+  write "$entry" updated
+  commit "change $entry"
+  expect true "external build input $entry" HEAD^ HEAD
+done
+
+cat >> "$dockerfile" <<'DOCKERFILE'
+COPY fixture/new-copy.txt /tmp/
+ADD ["fixture/new-add.txt", "/tmp/"]
+COPY --from=plugin-deps /opt/omp-plugins/package.json /tmp/stage-package.json
+RUN --network=none \
+    --mount=src=fixture/new-mount.txt,dst=/mnt/mounted \
+    cat /mnt/mounted
+DOCKERFILE
+for source in new-copy new-add new-mount; do
+  write "fixture/$source.txt" base
+done
+commit 'introduce new explicit and mounted sources'
+expect true 'Dockerfile change' HEAD^ HEAD
+
+for source in new-copy new-add new-mount; do
+  write "fixture/$source.txt" updated
+  commit "change $source alone"
+  expect true "new Dockerfile source $source" HEAD^ HEAD
+done
+
+write opt/omp-plugins/package.json updated
+commit 'add a repository path used only by another Docker build stage'
+expect false 'build stage COPY does not read the repository path' HEAD^ HEAD
+
+printf '%s\n' 'packages/daemon/internal/api/fixture*' '!packages/daemon/internal/api/fixture_test.go' > "$dockerfile.dockerignore"
+commit 'add a Dockerfile-specific ignore file'
+expect true 'Dockerfile-specific ignore change' HEAD^ HEAD
+write packages/daemon/internal/api/fixture-notes.md ignored
+commit 'change a file ignored only by the Dockerfile-specific ignore file'
+expect false 'Dockerfile-specific ignore excludes a copied descendant' HEAD^ HEAD
+write packages/daemon/internal/api/fixture_test.go included
+commit 'change an input restored by the Dockerfile-specific ignore file'
+expect true 'Dockerfile-specific ignore replaces the root rules' HEAD^ HEAD
+
+git rm -q -- fixture/new-copy.txt
+commit 'delete a Dockerfile input'
+expect true 'deleted Dockerfile input' HEAD^ HEAD
+
+expect unknown 'missing commit' no-such-ref HEAD
+printf '%s\n' 'RUN --mount=type=bind,source=$DYNAMIC_PATH,target=/mnt cat /mnt' >> "$dockerfile"
+commit 'introduce a dynamic source'
+expect unknown 'unsupported dynamic bind source' HEAD HEAD

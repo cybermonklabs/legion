@@ -82,19 +82,19 @@ line_of() {
 
 SHA=3d3c42e5aac5ba805825da76410c181273ba90b1
 RELEASE=.github/workflows/release.yaml
+ORDERED=.github/workflows/release-ordered.yaml
 LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
 BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
 
-# write_green <workflows dir>: workflows in a shape every rule passes, not a copy of the
-# real files. release.yaml: a build job (install, setup-bun, a `go build` behind `&&`,
+# write_green <workflows dir>: release-ordered.yaml exercises a build job (install, setup-bun, a `go build` behind `&&`,
 # install-changie, release-plan.sh, upload, tripwire) with an `if:` of its own, two
 # credentialed publish jobs (setup-node, `npm publish` of the handed tarball, the tag push and a
 # GitHub release) whose `if:` calls `always()` and tests the result of the build whose outputs it
 # reads, a plain job that checks out and runs no dependency code, and push-only reusable workflow
 # calls. pi_legion_publish needing pi_envoy_publish and testing its result is a generic rule-5
 # shape, a chain of skippable jobs, which the if-two-needs-one-result and if-steps-less-job cases
-# below mutate; the real release.yaml publishes every package from one job. The listener: a docker
+# below mutate. The listener: a docker
 # build job (contents: read, a build-push to an OCI archive, upload, tripwire), a docker_push job
 # on main (`packages: write`, download, login, skopeo) and release_publish with
 # `docker buildx imagetools create`. Infra: a build job (install-pulumi, `pulumi
@@ -113,9 +113,47 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions: {}
+jobs:
+  prepare_worker:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: .github/scripts/release-push.sh no-credential
+  release:
+    needs: prepare_worker
+    if: always() && !cancelled()
+    uses: ./.github/workflows/release-ordered.yaml
+    cache-mode: write
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    secrets:
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+YAML
+  cat > "$dir/release-ordered.yaml" <<'YAML'
+name: Order package releases
+on:
+  workflow_call:
+    secrets:
+      PRIVATE_NAME_TERMS:
+        required: true
+      DEPLOY_KEY:
+        required: true
+permissions: {}
 concurrency:
   group: ${{ github.event_name == 'push' && 'release-production' || format('release-test-{0}', github.run_id) }}
   cancel-in-progress: false
+  queue: max
 jobs:
   pi_envoy_build:
     runs-on: ubuntu-24.04
@@ -244,7 +282,7 @@ jobs:
         with:
           persist-credentials: false
       - run: echo hello
-  worker_image:
+  publish:
     needs: [pi_legion_publish]
     if: always() && github.event_name == 'push' && needs.pi_legion_publish.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
@@ -276,7 +314,7 @@ jobs:
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" "$RUNNER_TEMP/notes/release-notes.md"
-  listener:
+  envoy_publish:
     if: github.event_name == 'push'
     uses: ./.github/workflows/release-envoy-listener.yaml
     secrets:
@@ -288,7 +326,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-  infra:
+  infra_publish:
     if: github.event_name == 'push'
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
@@ -568,7 +606,7 @@ YAML
 }
 
 add_publish_step() {
-  mutate "$1/$RELEASE" $'      - name: Publish to npm\n' "$2"$'      - name: Publish to npm\n' 1
+  mutate "$1/$ORDERED" $'      - name: Publish to npm\n' "$2"$'      - name: Publish to npm\n' 1
 }
 
 # add_run_step <root> <name> <run lines>: add_publish_step of a step of the credentialed publish job
@@ -584,7 +622,7 @@ run_check "$root"
 if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 8 credentialed job(s) and 5 build job(s) across 6 workflows keep credentials out of jobs that run dependency code')"
+  "$(contains "$out" 'check-release-credentials: 8 credentialed job(s) and 6 build job(s) across 7 workflows keep credentials out of jobs that run dependency code')"
 
 echo "case: the Dispatch archive builder cannot receive a credential"
 root=$(fixture dispatch-input-builder-credential)
@@ -612,34 +650,34 @@ check "names the job and the scope at its permissions" \
 
 echo "case: the notes names job runs bun beside the term list"
 root=$(fixture names-job-bun)
-mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - run: bun install --frozen-lockfile\n      - name: Check the entries name nothing private\n'
+mutate "$root/$ORDERED" $'      - name: Check the entries name nothing private\n' $'      - run: bun install --frozen-lockfile\n      - name: Check the entries name nothing private\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job's secret, beside the dependency code" \
-  "$(contains "$out" "^::error::$RELEASE:[0-9]*: job 'notes_names' runs dependency code (step 3 runs 'bun'), but its text names secrets.PRIVATE_NAME_TERMS")"
+  "$(contains "$out" "^::error::$ORDERED:[0-9]*: job 'notes_names' runs dependency code (step 3 runs 'bun'), but its text names secrets.PRIVATE_NAME_TERMS")"
 check "and the missing tripwire" \
-  "$(contains "$out" "^::error::$RELEASE:[0-9]*: job 'notes_names' runs dependency code (step 3 runs 'bun'), so its last step must be the tripwire")"
+  "$(contains "$out" "^::error::$ORDERED:[0-9]*: job 'notes_names' runs dependency code (step 3 runs 'bun'), so its last step must be the tripwire")"
 
 echo "case: the notes names job's checkout keeps its credential"
 root=$(fixture names-job-persist)
-mutate "$root/$RELEASE" $'          sparse-checkout: .github\n          persist-credentials: false\n' $'          sparse-checkout: .github\n          persist-credentials: true\n'
+mutate "$root/$ORDERED" $'          sparse-checkout: .github\n          persist-credentials: false\n' $'          sparse-checkout: .github\n          persist-credentials: true\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the checkout" "$(contains "$out" "^::error::$RELEASE:[0-9]*: .*persist-credentials")"
+check "names the checkout" "$(contains "$out" "^::error::$ORDERED:[0-9]*: .*persist-credentials")"
 
 echo "case: a names job uses only the allow-listed actions, through its local composite actions too"
 third_party=$'      - uses: some-org/any-js-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n'
 root=$(fixture names-third-party)
-mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' "$third_party"$'      - name: Check the entries name nothing private\n'
+mutate "$root/$ORDERED" $'      - name: Check the entries name nothing private\n' "$third_party"$'      - name: Check the entries name nothing private\n'
 run_check "$root"
 check "a third-party action beside the term list: exits 1" "$(is "$status" 1)"
 check "names the job and the action" \
-  "$(contains "$out" "^::error::$RELEASE:[0-9]*: job 'notes_names' holds the deployment's term list (secrets.PRIVATE_NAME_TERMS), but step 'some-org/any-js-action@[0-9a-f]*' uses 'some-org/any-js-action@[0-9a-f]*' which is not on the checker's allow-list")"
+  "$(contains "$out" "^::error::$ORDERED:[0-9]*: job 'notes_names' holds the deployment's term list (secrets.PRIVATE_NAME_TERMS), but step 'some-org/any-js-action@[0-9a-f]*' uses 'some-org/any-js-action@[0-9a-f]*' which is not on the checker's allow-list")"
 root=$(fixture names-composite-third-party)
 mkdir -p "$root/.github/actions/wrap"
 printf 'name: wrap\nruns:\n  using: composite\n  steps:\n    - uses: some-org/any-js-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n' \
   > "$root/.github/actions/wrap/action.yml"
-mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/wrap\n      - name: Check the entries name nothing private\n'
+mutate "$root/$ORDERED" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/wrap\n      - name: Check the entries name nothing private\n'
 run_check "$root"
 check "a local composite action that brings one in: exits 1" "$(is "$status" 1)"
 check "names the action it brings in" \
@@ -648,7 +686,7 @@ root=$(fixture names-composite-allowed)
 mkdir -p "$root/.github/actions/wrap"
 printf 'name: wrap\nruns:\n  using: composite\n  steps:\n    - uses: actions/download-artifact@3d3c42e5aac5ba805825da76410c181273ba90b1\n' \
   > "$root/.github/actions/wrap/action.yml"
-mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/wrap\n      - name: Check the entries name nothing private\n'
+mutate "$root/$ORDERED" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/wrap\n      - name: Check the entries name nothing private\n'
 run_check "$root"
 check "a local composite action that uses only allow-listed actions passes" "$(is "$status" 0)"
 
@@ -656,8 +694,8 @@ echo "case: a step that starts publishing a build's output waits for the names j
 gated_fixture() {
   local dir
   dir=$(fixture "$1")
-  mutate "$dir/$RELEASE" $'  notes_names:\n    runs-on:' $'  notes_names:\n    needs: pi_envoy_build\n    runs-on:'
-  mutate "$dir/$RELEASE" $'  pi_envoy_publish:\n    needs: pi_envoy_build\n' $'  pi_envoy_publish:\n    needs: [pi_envoy_build, notes_names]\n'
+  mutate "$dir/$ORDERED" $'  notes_names:\n    runs-on:' $'  notes_names:\n    needs: pi_envoy_build\n    runs-on:'
+  mutate "$dir/$ORDERED" $'  pi_envoy_publish:\n    needs: pi_envoy_build\n' $'  pi_envoy_publish:\n    needs: [pi_envoy_build, notes_names]\n'
   echo "$dir"
 }
 root=$(gated_fixture names-gate-missing)
@@ -665,7 +703,7 @@ add_publish_step "$root" $'      - name: Download the tarball\n        if: needs
 run_check "$root"
 check "a step that tests the build's result and not the names job's: exits 1" "$(is "$status" 1)"
 check "names the job, the step and the names job at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "^        if: needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs"): job 'pi_envoy_publish' step 'Download the tarball' tests needs.pi_envoy_build.result == 'success' but not needs.notes_names.result == 'success'")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" "^        if: needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs"): job 'pi_envoy_publish' step 'Download the tarball' tests needs.pi_envoy_build.result == 'success' but not needs.notes_names.result == 'success'")"
 root=$(gated_fixture names-gate-present)
 add_publish_step "$root" $'      - name: Download the tarball\n        if: needs.pi_envoy_build.result == \'success\' && needs.notes_names.result == \'success\'\n        run: echo download\n'
 run_check "$root"
@@ -685,7 +723,7 @@ add_publish_step "$root" $'      - name: Install the publish dependencies\n     
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job, the step and the command at the step's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Install the publish dependencies$'): job 'pi_envoy_publish' holds a credential, but step 'Install the publish dependencies' runs 'bun'")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^      - name: Install the publish dependencies$'): job 'pi_envoy_publish' holds a credential, but step 'Install the publish dependencies' runs 'bun'")"
 
 echo "case: go behind && in a credentialed job"
 root=$(fixture go-after-and)
@@ -781,38 +819,38 @@ check "names the allow-list" \
 
 echo "case: a credentialed job without cache-mode"
 root=$(fixture no-cache-mode)
-mutate "$root/$RELEASE" $'    cache-mode: none\n' '' 1
+mutate "$root/$ORDERED" $'    cache-mode: none\n' '' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  pi_envoy_publish:$'): job 'pi_envoy_publish' holds a credential, so it must set 'cache-mode: none'")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^  pi_envoy_publish:$'): job 'pi_envoy_publish' holds a credential, so it must set 'cache-mode: none'")"
 
 echo "case: a credentialed job with cache-mode: read"
 root=$(fixture cache-mode-read)
-mutate "$root/$RELEASE" $'    cache-mode: none\n' $'    cache-mode: read\n' 1
+mutate "$root/$ORDERED" $'    cache-mode: none\n' $'    cache-mode: read\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the value" "$(contains "$out" "job 'pi_envoy_publish' holds a credential, so it must set 'cache-mode: none' to restore no cache (found \"read\")")"
 
 echo "case: a checkout without persist-credentials"
 root=$(fixture checkout-no-persist)
-mutate "$root/$RELEASE" $'          persist-credentials: false\n' '' 1
+mutate "$root/$ORDERED" $'          persist-credentials: false\n' '' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the step at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - uses: actions/checkout@'): job 'pi_envoy_build' step 'actions/checkout@$SHA' must set 'persist-credentials: false', the boolean, so no token is left in the checkout (it is not set)")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^      - uses: actions/checkout@'): job 'pi_envoy_build' step 'actions/checkout@$SHA' must set 'persist-credentials: false', the boolean, so no token is left in the checkout (it is not set)")"
 
 echo "case: a checkout with the string \"false\""
 root=$(fixture checkout-persist-string)
-mutate "$root/$RELEASE" $'          persist-credentials: false\n' $'          persist-credentials: "false"\n' 1
+mutate "$root/$ORDERED" $'          persist-credentials: false\n' $'          persist-credentials: "false"\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the string at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'persist-credentials: "false"'): job 'pi_envoy_build' step 'actions/checkout@$SHA' must set 'persist-credentials: false', the boolean.*(found \"false\", a string)")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" 'persist-credentials: "false"'): job 'pi_envoy_build' step 'actions/checkout@$SHA' must set 'persist-credentials: false', the boolean.*(found \"false\", a string)")"
 
 echo "case: a checkout with persist-credentials: true"
 root=$(fixture checkout-persist-true)
-mutate "$root/$RELEASE" $'          persist-credentials: false\n' $'          persist-credentials: true\n' 1
+mutate "$root/$ORDERED" $'          persist-credentials: false\n' $'          persist-credentials: true\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the value" "$(contains "$out" "must set 'persist-credentials: false', the boolean.*(found true)")"
@@ -826,11 +864,11 @@ check "names the value" "$(contains "$out" "must set 'persist-credentials: false
 for cmd in '$GITHUB_WORKSPACE/.github/scripts/release-push.sh' './release-push.sh' 'release-push.sh'; do
   echo "case: a step runs $cmd before its job's checkout"
   root=$(fixture "release-push-before-checkout-$(printf %s "$cmd" | tr -c '[:alnum:]' -)")
-  mutate "$root/$RELEASE" "      - uses: actions/checkout@$SHA"$'\n' $'      - name: Read the tag\n        run: '"$cmd"$' tagged pi-envoy-v\n'"      - uses: actions/checkout@$SHA"$'\n' 2
+  mutate "$root/$ORDERED" "      - uses: actions/checkout@$SHA"$'\n' $'      - name: Read the tag\n        run: '"$cmd"$' tagged pi-envoy-v\n'"      - uses: actions/checkout@$SHA"$'\n' 2
   run_check "$root"
   check "exits 1" "$(is "$status" 1)"
   check "names the job and the step at its line" \
-    "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Read the tag$'): job 'pi_envoy_publish' step 'Read the tag' runs .github/scripts/release-push.sh, but no actions/checkout before it puts the script in the workspace, so the step would exit 127 and the job would carry on\$")"
+    "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^      - name: Read the tag$'): job 'pi_envoy_publish' step 'Read the tag' runs .github/scripts/release-push.sh, but no actions/checkout before it puts the script in the workspace, so the step would exit 127 and the job would carry on\$")"
   check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
 done
 
@@ -842,26 +880,26 @@ check "exits 0" "$(is "$status" 0)"
 
 echo "case: two steps run release-push.sh before their job's checkout"
 root=$(fixture two-release-push-before-checkout)
-mutate "$root/$RELEASE" "      - uses: actions/checkout@$SHA"$'\n' $'      - name: Read the tag\n        run: ./release-push.sh tagged pi-envoy-v\n      - name: Read the other tag\n        run: release-push.sh tagged pi-legion-v\n'"      - uses: actions/checkout@$SHA"$'\n' 2
+mutate "$root/$ORDERED" "      - uses: actions/checkout@$SHA"$'\n' $'      - name: Read the tag\n        run: ./release-push.sh tagged pi-envoy-v\n      - name: Read the other tag\n        run: release-push.sh tagged pi-legion-v\n'"      - uses: actions/checkout@$SHA"$'\n' 2
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the first step at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Read the tag$'): job 'pi_envoy_publish' step 'Read the tag' runs .github/scripts/release-push.sh, but no actions/checkout")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^      - name: Read the tag$'): job 'pi_envoy_publish' step 'Read the tag' runs .github/scripts/release-push.sh, but no actions/checkout")"
 check "names the second step at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Read the other tag$'): job 'pi_envoy_publish' step 'Read the other tag' runs .github/scripts/release-push.sh, but no actions/checkout")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^      - name: Read the other tag$'): job 'pi_envoy_publish' step 'Read the other tag' runs .github/scripts/release-push.sh, but no actions/checkout")"
 check "reports both" "$(contains "$out" '^2 release credential problem(s)$')"
 
 echo "case: the deploy key as a checkout's ssh-key"
 root=$(fixture ssh-key)
-mutate "$root/$RELEASE" $'          persist-credentials: false\n' $'          persist-credentials: false\n          ssh-key: ${{ secrets.DEPLOY_KEY }}\n' 2
+mutate "$root/$ORDERED" $'          persist-credentials: false\n' $'          persist-credentials: false\n          ssh-key: ${{ secrets.DEPLOY_KEY }}\n' 2
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the site at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'ssh-key:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'actions/checkout@$SHA' with.ssh-key; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls only the checkout's release-push.sh push-pin\$")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" 'ssh-key:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'actions/checkout@$SHA' with.ssh-key; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls only the checkout's release-push.sh push-pin\$")"
 
 echo "case: the deploy key in a job-level env"
 root=$(fixture job-env-key)
-mutate "$root/$RELEASE" $'    cache-mode: none\n' $'    cache-mode: none\n    env:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n' 1
+mutate "$root/$ORDERED" $'    cache-mode: none\n' $'    cache-mode: none\n    env:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the site" "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at env.DEPLOY_KEY;")"
@@ -875,7 +913,7 @@ check "names the step" "$(contains "$out" "job 'pi_envoy_publish' names secrets.
 
 echo "case: the deploy key under another env key of the pin step"
 root=$(fixture other-env-key)
-mutate "$root/$RELEASE" $'          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG:' $'          OTHER_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG:' 1
+mutate "$root/$ORDERED" $'          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG:' $'          OTHER_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG:' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the key" "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Advance pin' env.OTHER_KEY;")"
@@ -906,7 +944,7 @@ check "a retired command in place of push-pin refuses the key" \
 
 echo "case: the deploy key named by index, secrets['DEPLOY_KEY']"
 root=$(fixture deploy-key-index-syntax)
-mutate "$root/$RELEASE" $'        run: bun install --frozen-lockfile\n' $'        env:\n          KEY: ${{ secrets[\'DEPLOY_KEY\'] }}\n        run: bun install --frozen-lockfile\n' 1
+mutate "$root/$ORDERED" $'        run: bun install --frozen-lockfile\n' $'        env:\n          KEY: ${{ secrets[\'DEPLOY_KEY\'] }}\n        run: bun install --frozen-lockfile\n' 1
 add_publish_step "$root" $'      - name: Create GitHub release\n        env:\n          KEY: ${{ secrets["DEPLOY_KEY"] }}\n        run: .github/scripts/release-push.sh release "$TAG" "Pi Envoy v1" "tarball/$FILE"\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
@@ -915,51 +953,51 @@ check "names the step of the credentialed job" "$(contains "$out" "job 'pi_envoy
 
 echo "case: a build job holding id-token: write"
 root=$(fixture build-id-token)
-mutate "$root/$RELEASE" $'    permissions:\n      contents: read\n' $'    permissions:\n      contents: read\n      id-token: write\n' 1
+mutate "$root/$ORDERED" $'    permissions:\n      contents: read\n' $'    permissions:\n      contents: read\n      id-token: write\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the scope at the permissions line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    permissions:$'): job 'pi_envoy_build' runs dependency code (step './.github/actions/setup-bun' uses './.github/actions/setup-bun'), but holds 'id-token: write'")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    permissions:$'): job 'pi_envoy_build' runs dependency code (step './.github/actions/setup-bun' uses './.github/actions/setup-bun'), but holds 'id-token: write'")"
 
 echo "case: a build job holding actions: write"
 root=$(fixture build-actions-write)
-mutate "$root/$RELEASE" $'    permissions:\n      contents: read\n' $'    permissions:\n      contents: read\n      actions: write\n' 1
+mutate "$root/$ORDERED" $'    permissions:\n      contents: read\n' $'    permissions:\n      contents: read\n      actions: write\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the scope at the permissions line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    permissions:$'): job 'pi_envoy_build' runs dependency code (step './.github/actions/setup-bun' uses './.github/actions/setup-bun'), but holds 'actions: write'")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    permissions:$'): job 'pi_envoy_build' runs dependency code (step './.github/actions/setup-bun' uses './.github/actions/setup-bun'), but holds 'actions: write'")"
 
 echo "case: a build job holding packages: write"
 # The token of a job that runs bun install pushes to every package the repository may write, so it
 # may hold packages: write no more than any other write scope: only a push job that runs no
 # dependency code holds it.
 root=$(fixture build-packages-write)
-mutate "$root/$RELEASE" $'    permissions:\n      contents: read\n' $'    permissions:\n      contents: read\n      packages: write\n' 1
+mutate "$root/$ORDERED" $'    permissions:\n      contents: read\n' $'    permissions:\n      contents: read\n      packages: write\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the scope at the permissions line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    permissions:$'): job 'pi_envoy_build' runs dependency code (step './.github/actions/setup-bun' uses './.github/actions/setup-bun'), but holds 'packages: write'")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    permissions:$'): job 'pi_envoy_build' runs dependency code (step './.github/actions/setup-bun' uses './.github/actions/setup-bun'), but holds 'packages: write'")"
 
 echo "case: a build job naming the deploy key"
 root=$(fixture build-deploy-key)
-mutate "$root/$RELEASE" $'        run: bun install --frozen-lockfile\n' $'        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n        run: bun install --frozen-lockfile\n' 1
+mutate "$root/$ORDERED" $'        run: bun install --frozen-lockfile\n' $'        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n        run: bun install --frozen-lockfile\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the text" "$(contains "$out" "job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.DEPLOY_KEY")"
 
 echo "case: a build job with no permissions block under a workflow granting contents: write"
 root=$(fixture build-inherits-write)
-mutate "$root/$RELEASE" $'permissions: {}\n' $'permissions:\n  contents: write\n'
-mutate "$root/$RELEASE" $'    permissions:\n      contents: read\n' '' 1
+mutate "$root/$ORDERED" $'permissions: {}\n' $'permissions:\n  contents: write\n'
+mutate "$root/$ORDERED" $'    permissions:\n      contents: read\n' '' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the inherited scope at the workflow's permissions line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^permissions:$'): job 'pi_envoy_build' runs dependency code (.*), but holds 'contents: write' through the workflow's permissions, having none of its own")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^permissions:$'): job 'pi_envoy_build' runs dependency code (.*), but holds 'contents: write' through the workflow's permissions, having none of its own")"
 
 echo "case: a build job with no permissions block in a workflow with none"
 root=$(fixture build-no-permissions-anywhere)
-mutate "$root/$RELEASE" $'permissions: {}\n' ''
-mutate "$root/$RELEASE" $'    permissions:\n      contents: read\n' '' 1
+mutate "$root/$ORDERED" $'permissions: {}\n' ''
+mutate "$root/$ORDERED" $'    permissions:\n      contents: read\n' '' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job, whose token is whatever the repository grants a job that declares no permissions" \
@@ -969,24 +1007,24 @@ tripwire=$'      - name: Check this job holds no credential (tripwire)\n        
 
 echo "case: a build job whose tripwire is not its last step"
 root=$(fixture tripwire-moved)
-mutate "$root/$RELEASE" "$tripwire" ''
-mutate "$root/$RELEASE" $'      - uses: actions/upload-artifact@' "$tripwire"$'      - uses: actions/upload-artifact@' 1
+mutate "$root/$ORDERED" "$tripwire" ''
+mutate "$root/$ORDERED" $'      - uses: actions/upload-artifact@' "$tripwire"$'      - uses: actions/upload-artifact@' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the last step at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - uses: actions/upload-artifact@'): job 'pi_envoy_build' runs dependency code (.*), so its last step must be the tripwire 'run: .github/scripts/release-push.sh no-credential'")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^      - uses: actions/upload-artifact@'): job 'pi_envoy_build' runs dependency code (.*), so its last step must be the tripwire 'run: .github/scripts/release-push.sh no-credential'")"
 
 echo "case: a tripwire step with an if"
 root=$(fixture tripwire-if)
-mutate "$root/$RELEASE" $'        run: .github/scripts/release-push.sh no-credential\n' $'        if: always()\n        run: .github/scripts/release-push.sh no-credential\n'
+mutate "$root/$ORDERED" $'        run: .github/scripts/release-push.sh no-credential\n' $'        if: always()\n        run: .github/scripts/release-push.sh no-credential\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the if at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^        if: always()$'): job 'pi_envoy_build' runs dependency code (.*), so its tripwire step must carry no 'if:'")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^        if: always()$'): job 'pi_envoy_build' runs dependency code (.*), so its tripwire step must carry no 'if:'")"
 
 echo "case: a build job with no tripwire"
 root=$(fixture no-tripwire)
-mutate "$root/$RELEASE" "$tripwire" ''
+mutate "$root/$ORDERED" "$tripwire" ''
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "wants the tripwire last" "$(contains "$out" "job 'pi_envoy_build' runs dependency code (.*), so its last step must be the tripwire")"
@@ -1001,19 +1039,125 @@ check "forbids CI completion as a production trigger" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^on:$'): producer may only declare these triggers: push, workflow_dispatch$")"
 check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
 
-echo "case: cancel a running production release"
+echo "case: a production release cannot replace a pending source or cancel a running one"
+queue_diagnostic='production concurrency must use release-production with cancel-in-progress: false and queue: max'
 root=$(fixture cancel-true)
-mutate "$root/$RELEASE" $'  cancel-in-progress: false\n' $'  cancel-in-progress: true\n'
+mutate "$root/$ORDERED" $'  cancel-in-progress: false\n' $'  cancel-in-progress: true\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "refuses cancellation of production" "$(contains "$out" 'production concurrency must use release-production with cancel-in-progress: false and the default queue')"
+check "refuses cancellation of production" "$(contains "$out" "$queue_diagnostic")"
+for queue in default single; do
+  root=$(fixture "queue-$queue")
+  replacement=
+  if [ "$queue" = single ]; then replacement=$'  queue: single\n'; fi
+  mutate "$root/$ORDERED" $'  queue: max\n' "$replacement"
+  run_check "$root"
+  check "rejects the $queue queue" "$(is "$status" 1)"
+  check "requires the ordered queue to retain pending releases" "$(contains "$out" "$queue_diagnostic")"
+done
 
-echo "case: stop a newer arrival from replacing a waiting release"
-root=$(fixture queue-max)
-mutate "$root/$RELEASE" $'  cancel-in-progress: false\n' $'  cancel-in-progress: false\n  queue: max\n'
+root=$(fixture ordered-native-trigger)
+mutate "$root/$ORDERED" $'  workflow_call:\n' $'  push:\n    branches: [main]\n  workflow_call:\n'
 run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "keeps the newest waiter in the default production queue" "$(contains "$out" 'production concurrency must use release-production with cancel-in-progress: false and the default queue')"
+check "rejects a direct push to the ordered workflow" "$(is "$status" 1)"
+check "names the reusable-only trigger" "$(contains "$out" "^::error::$ORDERED:[0-9]*: producer may only declare these triggers: workflow_call$")"
+
+echo "case: the caller cannot lock production before worker preparation"
+root=$(fixture caller-lock)
+mutate "$root/$RELEASE" $'permissions: {}\njobs:\n' $'permissions: {}\nconcurrency: release-production\njobs:\n'
+run_check "$root"
+check "rejects a caller lock" "$(is "$status" 1)"
+check "names the lock on the caller" "$(contains "$out" "^::error::$RELEASE:[0-9]*: only release-ordered.yaml may hold the release queue")"
+
+root=$(fixture prepare-lock)
+mutate "$root/$RELEASE" $'  prepare_worker:\n' $'  prepare_worker:\n    concurrency: release-production\n'
+run_check "$root"
+check "rejects a preparation lock" "$(is "$status" 1)"
+check "names the lock on preparation" "$(contains "$out" "job 'prepare_worker' must not hold a concurrency slot")"
+
+echo "case: worker preparation has only repository read access and no release secrets"
+root=$(fixture prepare-write)
+mutate "$root/$RELEASE" $'      contents: read\n' $'      contents: write\n'
+run_check "$root"
+check "rejects write permission for preparation" "$(is "$status" 1)"
+check "names the read-only scope" "$(contains "$out" "job 'prepare_worker' must grant contents: read only")"
+
+root=$(fixture prepare-secret)
+mutate "$root/$RELEASE" $'  prepare_worker:\n' $'  prepare_worker:\n    env:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
+run_check "$root"
+check "rejects a release secret in preparation" "$(is "$status" 1)"
+check "names the secret boundary" "$(contains "$out" "job 'prepare_worker' may hold no secret but GITHUB_TOKEN")"
+
+echo "case: the release call must run after preparation even when it is skipped or fails"
+root=$(fixture caller-no-prepare)
+mutate "$root/$RELEASE" $'    needs: prepare_worker\n' ''
+run_check "$root"
+check "rejects a caller without the preparation dependency" "$(is "$status" 1)"
+check "names the missing dependency" "$(contains "$out" "job 'release' must need prepare_worker")"
+
+root=$(fixture caller-push-only)
+mutate "$root/$RELEASE" "if: always() && !cancelled()" "if: always() && !cancelled() && github.event_name == 'push'"
+run_check "$root"
+check "rejects a caller that skips manual releases" "$(is "$status" 1)"
+check "names the exact caller condition" "$(contains "$out" "job 'release' must use only these conditions")"
+
+echo "case: the caller grants exactly the ordered workflow's scopes and two named secrets"
+root=$(fixture ordered-call-no-actions-read)
+mutate "$root/$RELEASE" $'      actions: read\n' ''
+run_check "$root"
+check "rejects a caller that omits artifact read" "$(is "$status" 1)"
+check "names the caller with the wrong scope" "$(contains "$out" "job 'release' must call the ordered workflow with only its allowed scopes")"
+
+root=$(fixture ordered-call-inherit)
+mutate "$root/$RELEASE" $'    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n' $'    secrets: inherit\n'
+run_check "$root"
+check "rejects inherited secrets on the ordered call" "$(is "$status" 1)"
+check "names the exact secret contract" "$(contains "$out" "job 'release' must pass exactly the ordered release secrets by name")"
+
+root=$(fixture ordered-declaration-extra)
+mutate "$root/$ORDERED" $'      DEPLOY_KEY:\n        required: true\n' $'      DEPLOY_KEY:\n        required: true\n      UNRELATED:\n        required: false\n'
+run_check "$root"
+check "rejects an unrelated secret declaration" "$(is "$status" 1)"
+check "names the required ordered release secrets" "$(contains "$out" 'the ordered workflow must require its named release secrets')"
+
+echo "case: only the release caller can enter the ordered workflow"
+root=$(fixture ordered-call-other-caller)
+cat > "$root/.github/workflows/development.yaml" <<'YAML'
+name: Development
+on: workflow_dispatch
+jobs:
+  release:
+    uses: ./.github/workflows/release-ordered.yaml
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    secrets:
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+YAML
+run_check "$root"
+check "rejects the ordered call from a second workflow" "$(is "$status" 1)"
+check "names the unauthorized caller" "$(contains "$out" "development\\.yaml:[0-9]*: job 'release' must call the ordered workflow only from release.yaml")"
+
+root=$(fixture ordered-extra-edge)
+cat >> "$root/$ORDERED" <<'YAML'
+  another_publish:
+    uses: ./.github/workflows/unrelated.yaml
+    secrets: inherit
+YAML
+run_check "$root"
+check "rejects a new reusable call that inherits ordered secrets" "$(is "$status" 1)"
+check "names the unauthorized ordered call" "$(contains "$out" "job 'another_publish' is not an allowed reusable call in release-ordered.yaml")"
+
+root=$(fixture ordered-qualified-edge)
+mutate "$root/$RELEASE" 'uses: ./.github/workflows/release-ordered.yaml' \
+  'uses: example/project/.github/workflows/release-ordered.yaml@main'
+run_check "$root"
+check "rejects a repository-qualified ordered call" "$(is "$status" 1)"
+check "names the required local call" "$(contains "$out" "job 'release' must call ./$ORDERED directly")"
 
 echo "case: start the infrastructure publisher on its own"
 root=$(fixture infra-push)
@@ -1032,33 +1176,33 @@ check "names the signer trigger restriction" "$(contains "$out" 'producer may on
 listener_secrets=$'    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
 echo "case: the production workflow inherits too many secrets in the Listener call"
 root=$(fixture signer-secret)
-mutate "$root/$RELEASE" "$listener_secrets" $'    secrets: inherit\n'
+mutate "$root/$ORDERED" "$listener_secrets" $'    secrets: inherit\n'
 run_check "$root"
 check "rejects inherited publishing secrets" "$(is "$status" 1)"
-check "names the exact secret contract" "$(contains "$out" "job 'listener' must pass exactly the Listener release secrets by name")"
+check "names the exact secret contract" "$(contains "$out" "job 'envoy_publish' must pass exactly the Listener release secrets by name")"
 
 echo "case: the production workflow does not pass the Listener release secrets"
 root=$(fixture signer-missing-secrets)
-mutate "$root/$RELEASE" "$listener_secrets" ''
+mutate "$root/$ORDERED" "$listener_secrets" ''
 run_check "$root"
 check "rejects a caller that does not pass the release secrets" "$(is "$status" 1)"
-check "names the exact secret contract" "$(contains "$out" "job 'listener' must pass exactly the Listener release secrets by name")"
+check "names the exact secret contract" "$(contains "$out" "job 'envoy_publish' must pass exactly the Listener release secrets by name")"
 
 echo "case: the called Listener workflow has no artifact-read allowance"
 root=$(fixture listener-no-artifact-read)
-mutate "$root/$RELEASE" "$listener_secrets"$'    permissions:\n      actions: read\n' \
+mutate "$root/$ORDERED" "$listener_secrets"$'    permissions:\n      actions: read\n' \
   "$listener_secrets"$'    permissions:\n'
 run_check "$root"
 check "rejects the insufficient Listener caller scope" "$(is "$status" 1)"
-check "names the caller with the wrong scope" "$(contains "$out" "job 'listener' must call the signer from its production workflow with only its allowed scopes")"
+check "names the caller with the wrong scope" "$(contains "$out" "job 'envoy_publish' must call the signer from its production workflow with only its allowed scopes")"
 
 echo "case: the worker publisher call adds an unrelated release secret"
 root=$(fixture worker-extra-secret)
-mutate "$root/$RELEASE" $'      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n  notes_names:' \
+mutate "$root/$ORDERED" $'      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n  notes_names:' \
   $'      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n  notes_names:'
 run_check "$root"
 check "rejects an unrelated worker secret" "$(is "$status" 1)"
-check "names the exact worker secret contract" "$(contains "$out" "job 'worker_image' must pass exactly the worker release secrets by name")"
+check "names the exact worker secret contract" "$(contains "$out" "job 'publish' must pass exactly the worker release secrets by name")"
 
 echo "case: another workflow calls the production signer"
 root=$(fixture signer-other-caller)
@@ -1074,8 +1218,30 @@ jobs:
       id-token: write
 YAML
 run_check "$root"
-check "rejects a signer call outside release.yaml" "$(is "$status" 1)"
+check "rejects a signer call from an unauthorized workflow" "$(is "$status" 1)"
 check "names the non-production caller" "$(contains "$out" "development\\.yaml:[0-9][0-9]*: job 'sign' must call the signer")"
+
+root=$(fixture aws-provider-signer)
+cat > "$root/.github/workflows/aws-provider.yaml" <<'YAML'
+name: AWS provider
+on:
+  push:
+    branches: [main]
+jobs:
+  publish:
+    uses: ./.github/workflows/release-envoy-infra.yaml
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+YAML
+run_check "$root"
+check "the AWS provider can call the infrastructure signer" "$(is "$status" 0)"
+mutate "$root/.github/workflows/aws-provider.yaml" '  publish:' '  another_publish:'
+run_check "$root"
+check "rejects the infrastructure signer from a different AWS provider job" "$(is "$status" 1)"
+check "names the unauthorized signer call" "$(contains "$out" "job 'another_publish' must call the signer")"
 
 echo "case: the test image publisher, which holds packages: write, runs bun"
 root=$(fixture test-image-publisher-bun)
@@ -1087,7 +1253,7 @@ check "names the step at its line" \
 
 echo "case: a manually dispatched worker build holds a registry write token"
 root=$(fixture test-image-build-token)
-mutate "$root/$RELEASE" $'  test_worker:\n    if: github.event_name == \'workflow_dispatch\'\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n' \
+mutate "$root/$ORDERED" $'  test_worker:\n    if: github.event_name == \'workflow_dispatch\'\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n' \
   $'  test_worker:\n    if: github.event_name == \'workflow_dispatch\'\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n      packages: write\n'
 run_check "$root"
 check "rejects write scope in the branch build" "$(is "$status" 1)"
@@ -1098,116 +1264,116 @@ legion_if=$'    if: always() && needs.pi_legion_build.result == \'success\' && n
 
 echo "case: a publish job's if: reads the build's outputs behind an implicit success() (the bug's shape)"
 root=$(fixture if-implicit-success)
-mutate "$root/$RELEASE" "$envoy_if" $'    if: needs.pi_envoy_build.outputs.skip != \'true\'\n'
+mutate "$root/$ORDERED" "$envoy_if" $'    if: needs.pi_envoy_build.outputs.skip != \'true\'\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job, the missing always() and the skippable ancestor at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: needs.pi_envoy_build.outputs.skip'): job 'pi_envoy_publish' has an if: that calls no always(), but job 'pi_envoy_build' upstream of it through needs carries an if: of its own; GitHub's implicit success() is then false whenever any job upstream was skipped, whatever this if: says, so the if: must call always() and test needs.<job>.result for each job it reads")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    if: needs.pi_envoy_build.outputs.skip'): job 'pi_envoy_publish' has an if: that calls no always(), but job 'pi_envoy_build' upstream of it through needs carries an if: of its own; GitHub's implicit success() is then false whenever any job upstream was skipped, whatever this if: says, so the if: must call always() and test needs.<job>.result for each job it reads")"
 check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
 
 echo "case: a publish job's if: calls success() explicitly"
 root=$(fixture if-explicit-success)
-mutate "$root/$RELEASE" "$envoy_if" $'    if: success() && needs.pi_envoy_build.outputs.skip != \'true\'\n'
+mutate "$root/$ORDERED" "$envoy_if" $'    if: success() && needs.pi_envoy_build.outputs.skip != \'true\'\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "the explicit success() is the implicit one: names the job at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: success()'): job 'pi_envoy_publish' has an if: that calls no always(), but job 'pi_envoy_build' upstream of it through needs carries an if: of its own")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    if: success()'): job 'pi_envoy_publish' has an if: that calls no always(), but job 'pi_envoy_build' upstream of it through needs carries an if: of its own")"
 
 echo "case: a publish job's if: tests the build's result, without always()"
 root=$(fixture if-result-no-always)
-mutate "$root/$RELEASE" "$envoy_if" $'    if: needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
+mutate "$root/$ORDERED" "$envoy_if" $'    if: needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "the result test decides nothing behind the implicit success(): names the job at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: needs.pi_envoy_build.result'): job 'pi_envoy_publish' has an if: that calls no always(), but job 'pi_envoy_build' upstream of it through needs carries an if: of its own")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    if: needs.pi_envoy_build.result'): job 'pi_envoy_publish' has an if: that calls no always(), but job 'pi_envoy_build' upstream of it through needs carries an if: of its own")"
 
 echo "case: a publish job's if: tests the build's result only, reading no outputs"
 root=$(fixture if-result-only)
-mutate "$root/$RELEASE" "$envoy_if" $'    if: needs.pi_envoy_build.result == \'success\'\n'
+mutate "$root/$ORDERED" "$envoy_if" $'    if: needs.pi_envoy_build.result == \'success\'\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: needs.pi_envoy_build.result'): job 'pi_envoy_publish' has an if: that calls no always(), but job 'pi_envoy_build' upstream of it through needs carries an if: of its own")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    if: needs.pi_envoy_build.result'): job 'pi_envoy_publish' has an if: that calls no always(), but job 'pi_envoy_build' upstream of it through needs carries an if: of its own")"
 
 echo "case: a publish job's if: calls always() and reads the build's outputs without testing its result"
 root=$(fixture if-always-no-result)
-mutate "$root/$RELEASE" "$envoy_if" $'    if: always() && needs.pi_envoy_build.outputs.skip != \'true\'\n'
+mutate "$root/$ORDERED" "$envoy_if" $'    if: always() && needs.pi_envoy_build.outputs.skip != \'true\'\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the outputs read and the result not tested at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: always() && needs.pi_envoy_build.outputs'): job 'pi_envoy_publish' calls always() in its if: and reads needs.pi_envoy_build.outputs, but does not test needs.pi_envoy_build.result; always() turns GitHub's own gating off, so a failed or skipped job is read through its empty outputs")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    if: always() && needs.pi_envoy_build.outputs'): job 'pi_envoy_publish' calls always() in its if: and reads needs.pi_envoy_build.outputs, but does not test needs.pi_envoy_build.result; always() turns GitHub's own gating off, so a failed or skipped job is read through its empty outputs")"
 check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
 
 echo "case: an if: over two needs that tests one result and reads the other's outputs (the release note's shape)"
 root=$(fixture if-two-needs-one-result)
-mutate "$root/$RELEASE" "$legion_if" $'    if: always() && needs.pi_envoy_publish.result == \'success\' && needs.pi_legion_build.outputs.skip != \'true\'\n'
+mutate "$root/$ORDERED" "$legion_if" $'    if: always() && needs.pi_envoy_publish.result == \'success\' && needs.pi_legion_build.outputs.skip != \'true\'\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names only the job whose outputs are read untested, not the one whose result is tested" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: always() && needs.pi_envoy_publish.result'): job 'pi_legion_publish' calls always() in its if: and reads needs.pi_legion_build.outputs, but does not test needs.pi_legion_build.result; always() turns")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    if: always() && needs.pi_envoy_publish.result'): job 'pi_legion_publish' calls always() in its if: and reads needs.pi_legion_build.outputs, but does not test needs.pi_legion_build.result; always() turns")"
 
 echo "case: a steps-less job's if: reads a skippable job's outputs behind an implicit success()"
 root=$(fixture if-steps-less-job)
-mutate "$root/$RELEASE" $'    if: always() && github.event_name == \'push\' && needs.pi_legion_publish.result == \'success\'\n' \
+mutate "$root/$ORDERED" $'    if: always() && github.event_name == \'push\' && needs.pi_legion_publish.result == \'success\'\n' \
   $'    if: needs.pi_legion_publish.outputs.version != \'\' && github.event_name == \'push\'\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job and every skippable ancestor, at any distance, at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: needs.pi_legion_publish.outputs.version'): job 'worker_image' has an if: that calls no always(), but jobs 'pi_envoy_build', 'pi_envoy_publish', 'pi_legion_publish' upstream of it through needs carry an if: of their own")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    if: needs.pi_legion_publish.outputs.version'): job 'publish' has an if: that calls no always(), but jobs 'pi_envoy_build', 'pi_envoy_publish', 'pi_legion_publish' upstream of it through needs carry an if: of their own")"
 
 echo "case: the build named by index, needs['pi_envoy_build'], behind always()"
 root=$(fixture if-index-no-result)
-mutate "$root/$RELEASE" "$envoy_if" $'    if: always() && needs[\'pi_envoy_build\'].outputs.skip != \'true\'\n'
+mutate "$root/$ORDERED" "$envoy_if" $'    if: always() && needs[\'pi_envoy_build\'].outputs.skip != \'true\'\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job read by index as by dot" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: always() && needs\['): job 'pi_envoy_publish' calls always() in its if: and reads needs.pi_envoy_build.outputs, but does not test needs.pi_envoy_build.result;")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    if: always() && needs\['): job 'pi_envoy_publish' calls always() in its if: and reads needs.pi_envoy_build.outputs, but does not test needs.pi_envoy_build.result;")"
 root=$(fixture if-index-with-result)
-mutate "$root/$RELEASE" "$envoy_if" $'    if: always() && needs[\'pi_envoy_build\'].result == \'success\' && needs[\'pi_envoy_build\'].outputs.skip != \'true\'\n'
+mutate "$root/$ORDERED" "$envoy_if" $'    if: always() && needs[\'pi_envoy_build\'].result == \'success\' && needs[\'pi_envoy_build\'].outputs.skip != \'true\'\n'
 run_check "$root"
 check "exits 0: the result tested by index is the result read by dot" "$(is "$status" 0)"
 
 echo "case: a boolean if: true"
 root=$(fixture if-boolean)
-mutate "$root/$RELEASE" "$envoy_if" $'    if: true\n'
+mutate "$root/$ORDERED" "$envoy_if" $'    if: true\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "a boolean calls no always(): names the job at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: true$'): job 'pi_envoy_publish' has an if: that calls no always(), but job 'pi_envoy_build' upstream of it through needs carries an if: of its own")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    if: true$'): job 'pi_envoy_publish' has an if: that calls no always(), but job 'pi_envoy_build' upstream of it through needs carries an if: of its own")"
 
 echo "case: a folded if: >- carrying the bug (the production shape)"
 root=$(fixture if-folded)
-mutate "$root/$RELEASE" "$envoy_if" $'    if: >-\n      needs.pi_envoy_build.result == \'success\' &&\n      needs.pi_envoy_build.outputs.skip != \'true\'\n'
+mutate "$root/$ORDERED" "$envoy_if" $'    if: >-\n      needs.pi_envoy_build.result == \'success\' &&\n      needs.pi_envoy_build.outputs.skip != \'true\'\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job at the if: >- line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: >-$'): job 'pi_envoy_publish' has an if: that calls no always(), but job 'pi_envoy_build' upstream of it through needs carries an if: of its own")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    if: >-$'): job 'pi_envoy_publish' has an if: that calls no always(), but job 'pi_envoy_build' upstream of it through needs carries an if: of its own")"
 
 echo "case: Always() and the needs context in another casing"
 root=$(fixture if-casing)
-mutate "$root/$RELEASE" "$envoy_if" $'    if: Always() && NEEDS.pi_envoy_build.Result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
+mutate "$root/$ORDERED" "$envoy_if" $'    if: Always() && NEEDS.pi_envoy_build.Result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
 run_check "$root"
 check "exits 0: the function and the context are case-insensitive" "$(is "$status" 0)"
 
 echo "case: 'always()' in a string literal is text (a YAML double-quoted scalar, since a plain one cannot start with a quote)"
 root=$(fixture if-quoted-always)
-mutate "$root/$RELEASE" "$envoy_if" $'    if: "\'always()\' == needs.pi_envoy_build.outputs.skip"\n'
+mutate "$root/$ORDERED" "$envoy_if" $'    if: "\'always()\' == needs.pi_envoy_build.outputs.skip"\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "the quoted always() calls nothing: names the job at the if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "^    if: \"'always()' == "): job 'pi_envoy_publish' has an if: that calls no always(), but job 'pi_envoy_build' upstream of it through needs carries an if: of its own")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" "^    if: \"'always()' == "): job 'pi_envoy_publish' has an if: that calls no always(), but job 'pi_envoy_build' upstream of it through needs carries an if: of its own")"
 
 echo "case: the build's outputs read inside fromJSON(…), behind always()"
 root=$(fixture if-fromjson)
-mutate "$root/$RELEASE" "$envoy_if" $'    if: always() && fromJSON(needs.pi_envoy_build.outputs.skip) != true\n'
+mutate "$root/$ORDERED" "$envoy_if" $'    if: always() && fromJSON(needs.pi_envoy_build.outputs.skip) != true\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the outputs read inside the call" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: always() && fromJSON('): job 'pi_envoy_publish' calls always() in its if: and reads needs.pi_envoy_build.outputs, but does not test needs.pi_envoy_build.result;")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    if: always() && fromJSON('): job 'pi_envoy_publish' calls always() in its if: and reads needs.pi_envoy_build.outputs, but does not test needs.pi_envoy_build.result;")"
 
 echo "case: two jobs needing each other (one needs: a string, one a list), each with an if: reading the other's outputs"
 root=$(fixture if-needs-cycle)
-cat >> "$root/$RELEASE" <<'YAML'
+cat >> "$root/$ORDERED" <<'YAML'
   cyc_a:
     needs: cyc_b
     if: needs.cyc_b.outputs.x != ''
@@ -1228,9 +1394,9 @@ YAML
 run_check "$root"
 check "exits 1, the walk having ended" "$(is "$status" 1)"
 check "names cyc_a, whose string needs names cyc_b, at its if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: needs.cyc_b.outputs.x'): job 'cyc_a' has an if: that calls no always(), but job 'cyc_b' upstream of it through needs carries an if: of its own")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    if: needs.cyc_b.outputs.x'): job 'cyc_a' has an if: that calls no always(), but job 'cyc_b' upstream of it through needs carries an if: of its own")"
 check "names cyc_b, whose list needs names cyc_a, at its if's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    if: needs.cyc_a.outputs.x'): job 'cyc_b' has an if: that calls no always(), but job 'cyc_a' upstream of it through needs carries an if: of its own")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    if: needs.cyc_a.outputs.x'): job 'cyc_b' has an if: that calls no always(), but job 'cyc_a' upstream of it through needs carries an if: of its own")"
 check "reports those two problems only: each job once" "$(contains "$out" '^2 release credential problem(s)$')"
 
 echo "case: a step-level if: reading the build's outputs behind an implicit success()"
@@ -1248,19 +1414,19 @@ check "names the file" "$(contains "$out" "^::error::$INFRA is missing$")"
 
 echo "case: a workflow that cannot be parsed as YAML"
 root=$(fixture bad-yaml)
-printf 'name: CI\non: [push\n' > "$root/$RELEASE"
+printf 'name: CI\non: [push\n' > "$root/$ORDERED"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the file, without a traceback" "$(contains "$out" "^::error::$RELEASE is not valid YAML")"
+check "names the file, without a traceback" "$(contains "$out" "^::error::$ORDERED is not valid YAML")"
 check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
 echo "case: a build job holding another secret and the whole secrets context"
 root=$(fixture build-other-secrets)
-mutate "$root/$RELEASE" $'        run: bun install --frozen-lockfile\n' $'        env:\n          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}\n          ALL: ${{ toJSON(secrets) }}\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: bun install --frozen-lockfile\n' 1
+mutate "$root/$ORDERED" $'        run: bun install --frozen-lockfile\n' $'        env:\n          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}\n          ALL: ${{ toJSON(secrets) }}\n          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: bun install --frozen-lockfile\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the secret at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'NPM_TOKEN:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.NPM_TOKEN; a build job holds no secret but GITHUB_TOKEN")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" 'NPM_TOKEN:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.NPM_TOKEN; a build job holds no secret but GITHUB_TOKEN")"
 check "names the whole secrets context" \
   "$(contains "$out" "job 'pi_envoy_build' runs dependency code (.*), but its text names \${{ toJSON(secrets) }}; a build job holds no secret but GITHUB_TOKEN")"
 check "the same step's secrets.GITHUB_TOKEN, which a build job may hold, is not named" \
@@ -1272,31 +1438,31 @@ names_step=$'      - name: Check the packed plugin names nothing private\n'"$ter
 bare_step=$'      - name: Check the packed plugin names nothing private\n'"$terms_env"$'        run: .github/scripts/check-private-names.sh packages/claude-envoy/dist packages/claude-envoy/legion\n'
 terms_refused="job 'changes' runs dependency code (.*), but its text names secrets.PRIVATE_NAME_TERMS; a build job holds no secret but GITHUB_TOKEN"
 root=$(fixture terms-names-job)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$names_step"
+mutate "$root/$ORDERED" $'      - run: echo hello\n' "$names_step"
 run_check "$root"
 check "the check behind \$GITHUB_WORKSPACE, with the list in its step: exits 0" "$(is "$status" 0)"
 check "names no problem in that job" "$(is "$(contains "$out" "job 'changes'")" false)"
 
 root=$(fixture terms-names-job-other-script)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$names_step"$'      - name: Check the plugin names\n        run: .github/scripts/check-plugin-names.sh\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' "$names_step"$'      - name: Check the plugin names\n        run: .github/scripts/check-plugin-names.sh\n'
 run_check "$root"
 check "another scripts/ path in the same job: exits 1" "$(is "$status" 1)"
 check "refuses the list in what is now a build job" "$(contains "$out" "$terms_refused")"
 
 root=$(fixture terms-same-name-elsewhere)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "${names_step/.github\/scripts\/check-private-names.sh/packages\/x\/scripts\/check-private-names.sh}"
+mutate "$root/$ORDERED" $'      - run: echo hello\n' "${names_step/.github\/scripts\/check-private-names.sh/packages\/x\/scripts\/check-private-names.sh}"
 run_check "$root"
 check "a script of the same name under another scripts/ directory: exits 1" "$(is "$status" 1)"
 check "refuses the list" "$(contains "$out" "$terms_refused")"
 
 root=$(fixture terms-comment-only)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - name: Install\n'"$terms_env"$'        run: bun install --frozen-lockfile # .github/scripts/check-private-names.sh\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' $'      - name: Install\n'"$terms_env"$'        run: bun install --frozen-lockfile # .github/scripts/check-private-names.sh\n'
 run_check "$root"
 check "the path in a comment only: exits 1" "$(is "$status" 1)"
 check "refuses the list" "$(contains "$out" "$terms_refused")"
 
 root=$(fixture terms-argument-only)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - name: Install\n'"$terms_env"$'        run: ./scripts/build.sh .github/scripts/check-private-names.sh\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' $'      - name: Install\n'"$terms_env"$'        run: ./scripts/build.sh .github/scripts/check-private-names.sh\n'
 run_check "$root"
 check "the path as another command's argument only: exits 1" "$(is "$status" 1)"
 check "refuses the list" "$(contains "$out" "$terms_refused")"
@@ -1307,12 +1473,12 @@ echo "case: check-private-names.sh is no dependency code only behind \$GITHUB_WO
 # $GITHUB_WORKSPACE, in either spelling, is the checkout's own wherever the shell stands.
 anchored_step=$'      - name: Check the packed plugin names nothing private\n'"$terms_env"$'        run: |\n          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" packages/claude-envoy/dist\n'
 root=$(fixture terms-anchored-braces)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "${anchored_step/\$GITHUB_WORKSPACE/\$\{GITHUB_WORKSPACE\}}"
+mutate "$root/$ORDERED" $'      - run: echo hello\n' "${anchored_step/\$GITHUB_WORKSPACE/\$\{GITHUB_WORKSPACE\}}"
 run_check "$root"
 check "the path behind \${GITHUB_WORKSPACE}: exits 0" "$(is "$status" 0)"
 
 root=$(fixture terms-anchored-elsewhere)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "${anchored_step/        run:/        working-directory: packages/other
+mutate "$root/$ORDERED" $'      - run: echo hello\n' "${anchored_step/        run:/        working-directory: packages/other
         run:}"
 run_check "$root"
 check "the anchored path from another working-directory: exits 0" "$(is "$status" 0)"
@@ -1320,25 +1486,25 @@ check "the anchored path from another working-directory: exits 0" "$(is "$status
 # The two cd steps are written out whole: in a ${var/pattern/replacement}, Bash 5.2 reads an "&"
 # in the replacement as the matched text.
 root=$(fixture terms-anchored-after-cd)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - name: Check after a cd\n'"$terms_env"$'        run: |\n          cd packages/other && "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" ../claude-envoy/dist\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' $'      - name: Check after a cd\n'"$terms_env"$'        run: |\n          cd packages/other && "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" ../claude-envoy/dist\n'
 run_check "$root"
 check "the anchored path after a cd in the run: exits 0" "$(is "$status" 0)"
 check "names no problem in that job" "$(is "$(contains "$out" "job 'changes'")" false)"
 
 root=$(fixture terms-bare-at-root)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$bare_step"
+mutate "$root/$ORDERED" $'      - run: echo hello\n' "$bare_step"
 run_check "$root"
 check "the bare path, with no working-directory: exits 1" "$(is "$status" 1)"
 check "refuses the list" "$(contains "$out" "$terms_refused")"
 
 root=$(fixture terms-dot-slash-at-root)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "${bare_step/        run: /        run: ./}"
+mutate "$root/$ORDERED" $'      - run: echo hello\n' "${bare_step/        run: /        run: ./}"
 run_check "$root"
 check "the ./ path, with no working-directory: exits 1" "$(is "$status" 1)"
 check "refuses the list" "$(contains "$out" "$terms_refused")"
 
 root=$(fixture terms-cd-in-step)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - name: Check after a cd\n'"$terms_env"$'        run: cd packages/other && .github/scripts/check-private-names.sh ../claude-envoy/dist\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' $'      - name: Check after a cd\n'"$terms_env"$'        run: cd packages/other && .github/scripts/check-private-names.sh ../claude-envoy/dist\n'
 run_check "$root"
 check "a cd and then the bare path, in a step: exits 1" "$(is "$status" 1)"
 check "refuses the list" "$(contains "$out" "$terms_refused")"
@@ -1346,21 +1512,21 @@ check "names the step and the script it runs" \
   "$(contains "$out" "step 'Check after a cd' runs '.github/scripts/check-private-names.sh'")"
 
 root=$(fixture terms-step-working-directory)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "${bare_step/        run:/        working-directory: packages/other
+mutate "$root/$ORDERED" $'      - run: echo hello\n' "${bare_step/        run:/        working-directory: packages/other
         run:}"
 run_check "$root"
 check "the bare path under the step's working-directory: exits 1" "$(is "$status" 1)"
 check "refuses the list" "$(contains "$out" "$terms_refused")"
 
 root=$(fixture terms-job-working-directory)
-mutate "$root/$RELEASE" $'  changes:\n    runs-on: ubuntu-24.04\n' $'  changes:\n    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        working-directory: packages/other\n'
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$bare_step"
+mutate "$root/$ORDERED" $'  changes:\n    runs-on: ubuntu-24.04\n' $'  changes:\n    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        working-directory: packages/other\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' "$bare_step"
 run_check "$root"
 check "the bare path under the job's default working-directory: exits 1" "$(is "$status" 1)"
 check "refuses the list" "$(contains "$out" "$terms_refused")"
 
 root=$(fixture terms-parent-path)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "${bare_step/.github\/scripts\/check-private-names.sh/..\/.github\/scripts\/check-private-names.sh}"
+mutate "$root/$ORDERED" $'      - run: echo hello\n' "${bare_step/.github\/scripts\/check-private-names.sh/..\/.github\/scripts\/check-private-names.sh}"
 run_check "$root"
 check "the path behind ../: exits 1" "$(is "$status" 1)"
 check "refuses the list" "$(contains "$out" "$terms_refused")"
@@ -1376,34 +1542,34 @@ uses_step=$'      - uses: ./.github/actions/scan\n        with:\n          terms
 root=$(fixture terms-action-check)
 # shellcheck disable=SC2016 # the step's own shell expands $GITHUB_WORKSPACE, not this one
 action scan '"$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh" packages/claude-envoy/dist'
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"
+mutate "$root/$ORDERED" $'      - run: echo hello\n' "$uses_step"
 run_check "$root"
 check "an action whose step runs the checkout's check-private-names.sh: exits 0" "$(is "$status" 0)"
 
 root=$(fixture terms-action-bun)
 action scan 'bun install --frozen-lockfile'
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"
+mutate "$root/$ORDERED" $'      - run: echo hello\n' "$uses_step"
 run_check "$root"
 check "an action whose step runs bun: exits 1" "$(is "$status" 1)"
 check "names the action's step" \
   "$(contains "$out" "job 'changes' runs dependency code (step './.github/actions/scan' uses './.github/actions/scan', whose step 'Scan' runs 'bun'), but its text names secrets.PRIVATE_NAME_TERMS")"
 
 root=$(fixture terms-action-missing)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"
+mutate "$root/$ORDERED" $'      - run: echo hello\n' "$uses_step"
 run_check "$root"
 check "an action the check cannot read: exits 1" "$(is "$status" 1)"
 check "refuses the list" "$(contains "$out" "$terms_refused")"
 
 root=$(fixture terms-action-bare)
 action scan '.github/scripts/check-private-names.sh packages/claude-envoy/dist'
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"
+mutate "$root/$ORDERED" $'      - run: echo hello\n' "$uses_step"
 run_check "$root"
 check "an action whose step runs the bare path: exits 1" "$(is "$status" 1)"
 check "refuses the list" "$(contains "$out" "$terms_refused")"
 
 root=$(fixture terms-action-cd)
 action scan 'cd packages/other && .github/scripts/check-private-names.sh packages/claude-envoy/dist'
-mutate "$root/$RELEASE" $'      - run: echo hello\n' "$uses_step"
+mutate "$root/$ORDERED" $'      - run: echo hello\n' "$uses_step"
 run_check "$root"
 check "an action whose step runs a cd and then the bare path: exits 1" "$(is "$status" 1)"
 check "names the action's step and the script it runs" \
@@ -1468,7 +1634,7 @@ diamond() {
 root=$(fixture walk-diamond)
 diamond "$root"
 record_reads "$root"
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/d01\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' $'      - uses: ./.github/actions/d01\n'
 run_check "$root"
 reads=$(reads_of "$root")
 check "a plain job's step: exits 0" "$(is "$status" 0)"
@@ -1477,7 +1643,7 @@ check "one walk reads each of the 13 actions once (read: $reads)" "$(is "$reads"
 root=$(fixture walk-diamond-names)
 diamond "$root"
 record_reads "$root"
-mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/d01\n      - name: Check the entries name nothing private\n'
+mutate "$root/$ORDERED" $'      - name: Check the entries name nothing private\n' $'      - uses: ./.github/actions/d01\n      - name: Check the entries name nothing private\n'
 run_check "$root"
 reads=$(reads_of "$root")
 check "a names job's step: exits 0" "$(is "$status" 0)"
@@ -1491,7 +1657,7 @@ printf 'name: outside\nruns:\n  using: composite\n  steps:\n    - shell: bash\n 
 
 root=$(fixture outside-dotdot)
 record_reads "$root"
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./../beside-checkout\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' $'      - uses: ./../beside-checkout\n'
 run_check "$root"
 reads=$(reads_of "$root")
 check "./../ in a plain job's step: exits 1" "$(is "$status" 1)"
@@ -1503,7 +1669,7 @@ root=$(fixture outside-symlink)
 record_reads "$root"
 mkdir -p "$root/.github/actions"
 ln -s "$work/beside-checkout" "$root/.github/actions/beside"
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/beside\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' $'      - uses: ./.github/actions/beside\n'
 run_check "$root"
 reads=$(reads_of "$root")
 check "a symbolic link in the checkout to a folder outside it: exits 1" "$(is "$status" 1)"
@@ -1515,7 +1681,7 @@ root=$(fixture outside-action-file)
 record_reads "$root"
 mkdir -p "$root/.github/actions/linked"
 ln -s "$work/beside-checkout/action.yml" "$root/.github/actions/linked/action.yml"
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/linked\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' $'      - uses: ./.github/actions/linked\n'
 run_check "$root"
 reads=$(reads_of "$root")
 check "a symbolic link for action.yml to a file outside the checkout: exits 1" "$(is "$status" 1)"
@@ -1525,7 +1691,7 @@ check "never reads its action.yml (read: $reads)" "$(is "$reads" 0)"
 
 root=$(fixture outside-names)
 record_reads "$root"
-mutate "$root/$RELEASE" $'      - name: Check the entries name nothing private\n' $'      - uses: ./../beside-checkout\n      - name: Check the entries name nothing private\n'
+mutate "$root/$ORDERED" $'      - name: Check the entries name nothing private\n' $'      - uses: ./../beside-checkout\n      - name: Check the entries name nothing private\n'
 run_check "$root"
 reads=$(reads_of "$root")
 check "./../ in a names job's step: exits 1" "$(is "$status" 1)"
@@ -1537,7 +1703,7 @@ echo "case: a symbolic link that loops, or a chain of links too long to follow, 
 root=$(fixture loop-symlink)
 mkdir -p "$root/.github/actions"
 ln -s loop "$root/.github/actions/loop"
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/loop\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' $'      - uses: ./.github/actions/loop\n'
 run_check "$root"
 check "a symbolic link that loops: exits 1" "$(is "$status" 1)"
 check "names it as an action with no action.yml" \
@@ -1552,7 +1718,7 @@ import os, sys
 for i in range(1, 1501):
     os.symlink(f"c{i + 1}", os.path.join(sys.argv[1], f"c{i}"))
 ' "$root/.github/actions"
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/c1\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' $'      - uses: ./.github/actions/c1\n'
 run_check "$root"
 check "a chain of 1500 symbolic links: exits 1" "$(is "$status" 1)"
 check "names it as an action with no action.yml" \
@@ -1569,7 +1735,7 @@ printf 'name: inside\nruns:\n  using: composite\n  steps:\n    - shell: bash\n  
   > "$root/tools/evil/action.yml"
 ln -s ../../tools/inner "$root/.github/actions/hop"
 ln -s "$work/beside-checkout" "$root/.github/actions/evil"
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/hop/../evil\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' $'      - uses: ./.github/actions/hop/../evil\n'
 run_check "$root"
 reads=$(reads_of "$root")
 check "a .. after a link into the checkout, and a link outside it: exits 1" "$(is "$status" 1)"
@@ -1583,7 +1749,7 @@ record_reads "$root"
 mkdir -p "$root/.github/actions"
 ln -s loop "$root/.github/actions/loop"
 ln -s "$work/beside-checkout" "$root/.github/actions/evil"
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: ./.github/actions/loop/../evil\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' $'      - uses: ./.github/actions/loop/../evil\n'
 run_check "$root"
 reads=$(reads_of "$root")
 check "a looping link followed by .. and a link outside the checkout: exits 1" "$(is "$status" 1)"
@@ -1594,7 +1760,7 @@ check "reports it, not a traceback" "$(is "$(contains "$out" "Traceback")" false
 
 echo "case: a uses: path holding a NUL byte is refused as an action with no action.yml, not a crash"
 root=$(fixture nul-uses)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - uses: "./.github/actions/x\\0y"\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' $'      - uses: "./.github/actions/x\\0y"\n'
 run_check "$root"
 check "a uses: path holding a NUL byte: exits 1" "$(is "$status" 1)"
 check "names it as an action with no action.yml" \
@@ -1603,12 +1769,12 @@ check "reports it, not a traceback" "$(is "$(contains "$out" "Traceback")" false
 
 echo "case: the term list in a build job's verify-build step is refused, as any secret but GITHUB_TOKEN is"
 root=$(fixture terms-in-build-job)
-mutate "$root/$RELEASE" $'        run: bun install --frozen-lockfile\n' \
+mutate "$root/$ORDERED" $'        run: bun install --frozen-lockfile\n' \
   $'        run: bun install --frozen-lockfile\n      - name: Build, check and pack the plugin\n'"$terms_env"$'        run: bun run verify-build "$RUNNER_TEMP/plugin.tar"\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the list at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'PRIVATE_NAME_TERMS:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.PRIVATE_NAME_TERMS; a build job holds no secret but GITHUB_TOKEN")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^          PRIVATE_NAME_TERMS:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.PRIVATE_NAME_TERMS; a build job holds no secret but GITHUB_TOKEN")"
 
 echo "case: docker run in a credentialed job (docker buildx imagetools, docker login and docker buildx version stay allowed)"
 root=$(fixture docker-run)
@@ -1620,25 +1786,25 @@ check "does not name the inspect step" "$(is "$(contains "$out" "step 'Inspect t
 
 echo "case: a checkout written Actions/Checkout, without persist-credentials"
 root=$(fixture checkout-casing)
-mutate "$root/$RELEASE" "      - uses: actions/checkout@$SHA"$'\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n' "      - uses: Actions/Checkout@$SHA"$'\n        with:\n          fetch-depth: 0\n' 1
-mutate "$root/$RELEASE" "      - uses: actions/checkout@$SHA"$'\n' "      - uses: Actions/Checkout@$SHA"$'\n' 1
+mutate "$root/$ORDERED" "      - uses: actions/checkout@$SHA"$'\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n' "      - uses: Actions/Checkout@$SHA"$'\n        with:\n          fetch-depth: 0\n' 1
+mutate "$root/$ORDERED" "      - uses: actions/checkout@$SHA"$'\n' "      - uses: Actions/Checkout@$SHA"$'\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the build job's checkout at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - uses: Actions/Checkout@'): job 'pi_envoy_build' step 'Actions/Checkout@$SHA' must set 'persist-credentials: false', the boolean, so no token is left in the checkout (it is not set)")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^      - uses: Actions/Checkout@'): job 'pi_envoy_build' step 'Actions/Checkout@$SHA' must set 'persist-credentials: false', the boolean, so no token is left in the checkout (it is not set)")"
 check "the credentialed job's Actions/Checkout, with persist-credentials: false, is on the allow-list" \
   "$(is "$(contains "$out" "not on the checker's allow-list")" false)"
 check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
 
 echo "case: the deploy key in the workflow-level env"
 root=$(fixture workflow-env-key)
-mutate "$root/$RELEASE" $'permissions: {}\n' $'permissions: {}\nenv:\n  DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
+mutate "$root/$ORDERED" $'permissions: {}\n' $'permissions: {}\nenv:\n  DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the workflow's env for the build job at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^  DEPLOY_KEY:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
 check "names the workflow's env for a credentialed job at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls only the checkout's release-push.sh push-pin\$")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^  DEPLOY_KEY:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls only the checkout's release-push.sh push-pin\$")"
 check "names the workflow's env for the other credentialed job too" \
   "$(contains "$out" "job 'pi_legion_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY;")"
 check "the plain job, credentialed through the workflow's env, must set cache-mode: none" \
@@ -1646,7 +1812,7 @@ check "the plain job, credentialed through the workflow's env, must set cache-mo
 
 echo "case: a workflow-level defaults.run.shell that is an interpreter"
 root=$(fixture workflow-shell-python)
-mutate "$root/$RELEASE" $'permissions: {}\n' $'permissions: {}\ndefaults:\n  run:\n    shell: python\n'
+mutate "$root/$ORDERED" $'permissions: {}\n' $'permissions: {}\ndefaults:\n  run:\n    shell: python\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 for step in 'Check the hand-over' 'Publish to npm' 'Advance pin' 'Create GitHub release'; do
@@ -1657,7 +1823,7 @@ check "does not name a step with no run" "$(is "$(contains "$out" "step 'actions
 
 echo "case: a job-level defaults.run.shell that is an interpreter"
 root=$(fixture job-shell-pwsh)
-mutate "$root/$RELEASE" $'    cache-mode: none\n' $'    cache-mode: none\n    defaults:\n      run:\n        shell: pwsh\n' 1
+mutate "$root/$ORDERED" $'    cache-mode: none\n' $'    cache-mode: none\n    defaults:\n      run:\n        shell: pwsh\n' 1
 add_publish_step "$root" $'      - name: Under bash\n        shell: bash\n        run: echo ok\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
@@ -1670,13 +1836,13 @@ check "does not name pi_legion_publish, whose shell is bash" "$(is "$(contains "
 
 echo "case: the deploy key in lower case, secrets.deploy_key"
 root=$(fixture deploy-key-lower-case)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - env:\n          KEY: ${{ secrets.deploy_key }}\n        run: echo hello\n'
-mutate "$root/$RELEASE" $'          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG:' $'          DEPLOY_KEY: ${{ Secrets.deploy_key }}\n          TAG:' 1
-mutate "$root/$RELEASE" $'          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG:' $'          deploy_key: ${{ secrets.DEPLOY_KEY }}\n          TAG:'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' $'      - env:\n          KEY: ${{ secrets.deploy_key }}\n        run: echo hello\n'
+mutate "$root/$ORDERED" $'          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG:' $'          DEPLOY_KEY: ${{ Secrets.deploy_key }}\n          TAG:' 1
+mutate "$root/$ORDERED" $'          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG:' $'          deploy_key: ${{ secrets.DEPLOY_KEY }}\n          TAG:'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "the plain job is credentialed: names the site at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'secrets.deploy_key }}$'): job 'changes' names secrets.DEPLOY_KEY at step 2 env.KEY; the deploy key may appear only as")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" 'secrets.deploy_key }}$'): job 'changes' names secrets.DEPLOY_KEY at step 2 env.KEY; the deploy key may appear only as")"
 check "the plain job is credentialed: wants cache-mode: none" \
   "$(contains "$out" "job 'changes' holds a credential, so it must set 'cache-mode: none' to restore no cache (it is not set)")"
 check "the value form in another casing, under DEPLOY_KEY of a push step, is allowed" \
@@ -1695,11 +1861,11 @@ check "does not name the publish of the handed tarball" "$(is "$(contains "$out"
 
 echo "case: a tripwire step with continue-on-error"
 root=$(fixture tripwire-continue-on-error)
-mutate "$root/$RELEASE" $'        run: .github/scripts/release-push.sh no-credential\n' $'        continue-on-error: true\n        run: .github/scripts/release-push.sh no-credential\n'
+mutate "$root/$ORDERED" $'        run: .github/scripts/release-push.sh no-credential\n' $'        continue-on-error: true\n        run: .github/scripts/release-push.sh no-credential\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the key at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^        continue-on-error: true$'): job 'pi_envoy_build' runs dependency code (.*), so its tripwire step must carry no 'continue-on-error:'")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^        continue-on-error: true$'): job 'pi_envoy_build' runs dependency code (.*), so its tripwire step must carry no 'continue-on-error:'")"
 
 echo "case: a script behind an interpreter's -o or +O option, commands behind eval, and docker's long forms, in a credentialed job"
 root=$(fixture option-flags-eval-docker-long-forms)
@@ -1715,46 +1881,46 @@ check "names docker's long forms as written, and not its listings" \
 
 echo "case: a build job with continue-on-error"
 root=$(fixture build-continue-on-error)
-mutate "$root/$RELEASE" $'  pi_envoy_build:\n    runs-on: ubuntu-24.04\n' $'  pi_envoy_build:\n    runs-on: ubuntu-24.04\n    continue-on-error: true\n'
+mutate "$root/$ORDERED" $'  pi_envoy_build:\n    runs-on: ubuntu-24.04\n' $'  pi_envoy_build:\n    runs-on: ubuntu-24.04\n    continue-on-error: true\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job's key at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    continue-on-error: true$'): job 'pi_envoy_build' runs dependency code (.*), so it must carry no 'continue-on-error:' (a true or an expression there reports a failed tripwire as success to the jobs that need it)")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    continue-on-error: true$'): job 'pi_envoy_build' runs dependency code (.*), so it must carry no 'continue-on-error:' (a true or an expression there reports a failed tripwire as success to the jobs that need it)")"
 check "does not name the tripwire step, which carries none" "$(is "$(contains "$out" "tripwire step must carry no")" false)"
 check "reports that one problem only" "$(contains "$out" '^1 release credential problem(s)$')"
 
 echo "case: a build job whose defaults.run.shell is cat {0}, which prints the tripwire instead of running it"
 root=$(fixture build-shell-cat)
-mutate "$root/$RELEASE" $'  pi_envoy_build:\n    runs-on: ubuntu-24.04\n' $'  pi_envoy_build:\n    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        shell: \'cat {0}\'\n'
+mutate "$root/$ORDERED" $'  pi_envoy_build:\n    runs-on: ubuntu-24.04\n' $'  pi_envoy_build:\n    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        shell: \'cat {0}\'\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the tripwire's shell at the job's shell line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" "^        shell: 'cat {0}'$"): job 'pi_envoy_build' runs dependency code (.*), so its tripwire step must run under bash or sh (found 'cat'), which is what runs .github/scripts/release-push.sh no-credential")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" "^        shell: 'cat {0}'$"): job 'pi_envoy_build' runs dependency code (.*), so its tripwire step must run under bash or sh (found 'cat'), which is what runs .github/scripts/release-push.sh no-credential")"
 check "reports that one problem only: the build job's other steps may run under anything" \
   "$(contains "$out" '^1 release credential problem(s)$')"
 
 echo "case: a workflow-level defaults.run.shell that is an interpreter reaches the build job's tripwire"
 root=$(fixture workflow-shell-python-tripwire)
-mutate "$root/$RELEASE" $'permissions: {}\n' $'permissions: {}\ndefaults:\n  run:\n    shell: python\n'
+mutate "$root/$ORDERED" $'permissions: {}\n' $'permissions: {}\ndefaults:\n  run:\n    shell: python\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the tripwire's shell at the workflow's shell line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^    shell: python$'): job 'pi_envoy_build' runs dependency code (.*), so its tripwire step must run under bash or sh (found 'python'), which is what runs .github/scripts/release-push.sh no-credential")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^    shell: python$'): job 'pi_envoy_build' runs dependency code (.*), so its tripwire step must run under bash or sh (found 'python'), which is what runs .github/scripts/release-push.sh no-credential")"
 check "names a credentialed job's step under the same shell" \
   "$(contains "$out" "job 'pi_envoy_publish' holds a credential, but step 'Publish to npm' runs its body under shell 'python', not bash or sh")"
 
 echo "case: a tripwire step with its own shell: python"
 root=$(fixture tripwire-shell-python)
-mutate "$root/$RELEASE" $'        run: .github/scripts/release-push.sh no-credential\n' $'        shell: python\n        run: .github/scripts/release-push.sh no-credential\n'
+mutate "$root/$ORDERED" $'        run: .github/scripts/release-push.sh no-credential\n' $'        shell: python\n        run: .github/scripts/release-push.sh no-credential\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the tripwire's shell at the step's shell line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^        shell: python$'): job 'pi_envoy_build' runs dependency code (.*), so its tripwire step must run under bash or sh (found 'python')")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^        shell: python$'): job 'pi_envoy_build' runs dependency code (.*), so its tripwire step must run under bash or sh (found 'python')")"
 
 echo "case: a tripwire step whose own shell is a bash template under a job default of pwsh"
 root=$(fixture tripwire-shell-template)
-mutate "$root/$RELEASE" $'  pi_envoy_build:\n    runs-on: ubuntu-24.04\n' $'  pi_envoy_build:\n    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        shell: pwsh\n'
-mutate "$root/$RELEASE" $'        run: .github/scripts/release-push.sh no-credential\n' $'        shell: bash -e {0}\n        run: .github/scripts/release-push.sh no-credential\n'
+mutate "$root/$ORDERED" $'  pi_envoy_build:\n    runs-on: ubuntu-24.04\n' $'  pi_envoy_build:\n    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        shell: pwsh\n'
+mutate "$root/$ORDERED" $'        run: .github/scripts/release-push.sh no-credential\n' $'        shell: bash -e {0}\n        run: .github/scripts/release-push.sh no-credential\n'
 run_check "$root"
 check "exits 0: the step's bash wins over the job's pwsh" "$(is "$status" 0)"
 
@@ -1870,13 +2036,13 @@ add_publish_step "$root" $'      - name: Check changie\n        run: changie --v
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job, the step and changie at the step's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Check changie$'): job 'pi_envoy_publish' holds a credential, but step 'Check changie' runs 'changie'; dependency code runs only in a job that holds none$")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^      - name: Check changie$'): job 'pi_envoy_publish' holds a credential, but step 'Check changie' runs 'changie'; dependency code runs only in a job that holds none$")"
 check "and, the job now running dependency code, that it holds contents: write" \
   "$(contains "$out" "job 'pi_envoy_publish' runs dependency code (step 'Check changie' runs 'changie'), but holds 'contents: write'$")"
 
 echo "case: changie in a build job"
 root=$(fixture build-changie)
-mutate "$root/$RELEASE" $'      - name: Render the changelog entries\n' $'      - name: Check changie\n        run: changie --version\n      - name: Render the changelog entries\n'
+mutate "$root/$ORDERED" $'      - name: Render the changelog entries\n' $'      - name: Check changie\n        run: changie --version\n      - name: Render the changelog entries\n'
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 
@@ -1886,7 +2052,7 @@ add_publish_step "$root" $'      - name: Render notes\n        run: |\n         
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job, the step and the planner at the step's line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^      - name: Render notes$'): job 'pi_envoy_publish' holds a credential, but step 'Render notes' runs '.*release-plan.sh' (it runs changie); dependency code runs only in a job that holds none$")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^      - name: Render notes$'): job 'pi_envoy_publish' holds a credential, but step 'Render notes' runs '.*release-plan.sh' (it runs changie); dependency code runs only in a job that holds none$")"
 
 echo "case: the planner with no path, behind bash, in a credentialed job"
 root=$(fixture publish-bare-plan)
@@ -1897,7 +2063,7 @@ check "names the planner" "$(contains "$out" "job 'pi_envoy_publish' holds a cre
 
 echo "case: the planner alone makes a job a build job"
 root=$(fixture plain-plan)
-mutate "$root/$RELEASE" $'      - run: echo hello\n' $'      - run: .github/scripts/release-plan.sh pi-envoy-v packages/pi-envoy "$RUNNER_TEMP/n"\n'
+mutate "$root/$ORDERED" $'      - run: echo hello\n' $'      - run: .github/scripts/release-plan.sh pi-envoy-v packages/pi-envoy "$RUNNER_TEMP/n"\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "the plain job running the planner must end in the tripwire" \
@@ -1907,7 +2073,7 @@ echo "case: release-push.sh through ./ in a credentialed job is no longer the ch
 # A bare or ./ path names whatever file a working-directory or a `cd` left there, so only the path
 # behind $GITHUB_WORKSPACE is the checkout's release-push.sh.
 root=$(fixture publish-push-pin-dot-slash)
-mutate "$root/$RELEASE" $'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG"\n' $'          ./.github/scripts/release-push.sh push-pin "$TAG"\n' 1
+mutate "$root/$ORDERED" $'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG"\n' $'          ./.github/scripts/release-push.sh push-pin "$TAG"\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the ./ path as dependency code in the credentialed job" \
@@ -1917,12 +2083,12 @@ check "and refuses the deploy key in a step that no longer runs the checkout's p
 
 echo "case: the deploy key in a build job's render step"
 root=$(fixture build-render-deploy-key)
-mutate "$root/$RELEASE" $'        run: .github/scripts/release-plan.sh ' $'        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n        run: .github/scripts/release-plan.sh '
+mutate "$root/$ORDERED" $'        run: .github/scripts/release-plan.sh ' $'        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n        run: .github/scripts/release-plan.sh '
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 # shellcheck disable=SC2016 # the `${{ … }}` is the workflow's own text, matched literally
 check "names the key in a job that runs dependency code, at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^          DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}$'): job 'pi_envoy_build' runs dependency code (step './.github/actions/setup-bun' uses './.github/actions/setup-bun'), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN$")"
+  "$(contains "$out" "^::error::$ORDERED:$(line_of "$root/$ORDERED" '^          DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}$'): job 'pi_envoy_build' runs dependency code (step './.github/actions/setup-bun' uses './.github/actions/setup-bun'), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN$")"
 check "names the key outside a step that pushes" \
   "$(contains "$out" ": job 'pi_envoy_build' names secrets.DEPLOY_KEY at step 'Render the changelog entries' env.DEPLOY_KEY; ")"
 
@@ -1958,10 +2124,10 @@ check "rejects Git release permission in the test image publisher" "$(is "$statu
 check "names the excess scope" "$(contains "$out" "job 'publish_test_images' must hold registry write and artifact read only")"
 
 root=$(fixture test-image-calls-signer)
-mutate "$root/$RELEASE" $'  listener:\n    if: github.event_name == \'push\'\n' \
-  $'  listener:\n    if: github.event_name == \'push\' || github.event_name == \'workflow_dispatch\'\n'
+mutate "$root/$ORDERED" $'  envoy_publish:\n    if: github.event_name == \'push\'\n' \
+  $'  envoy_publish:\n    if: github.event_name == \'push\' || github.event_name == \'workflow_dispatch\'\n'
 run_check "$root"
 check "rejects branch dispatch calling production publication" "$(is "$status" 1)"
-check "names the unguarded signer call" "$(contains "$out" "job 'listener' must use a conjunction for its event condition")"
+check "names the unguarded signer call" "$(contains "$out" "job 'envoy_publish' must use a conjunction for its event condition")"
 
 summary "check-release-credentials.sh"

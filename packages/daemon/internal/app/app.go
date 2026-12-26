@@ -45,10 +45,15 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	configCmd.AddCommand(checkCmd)
 	versionCmd := &cobra.Command{Use: "version", Args: cobra.NoArgs}
 	contracts := versionCmd.Flags().Bool("contracts", false, "print this build's daemon API contract")
+	contractRange := versionCmd.Flags().Bool("contract-range", false, "print the supported daemon API floor and current version as two integers")
+	versionCmd.MarkFlagsMutuallyExclusive("contracts", "contract-range")
 	versionCmd.Run = func(_ *cobra.Command, _ []string) {
-		if *contracts {
+		switch {
+		case *contractRange:
+			_, _ = fmt.Fprintln(stdout, api.DaemonAPIFloor(), api.DaemonAPIVersion())
+		case *contracts:
 			versioninfo.Contracts(stdout)
-		} else {
+		default:
 			versioninfo.Version(stdout, "legiond", release, revision, piLegionVersion, piEnvoyVersion)
 		}
 	}

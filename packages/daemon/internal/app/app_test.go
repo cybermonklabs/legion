@@ -2,8 +2,11 @@ package app
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
 func TestTheReleasedDaemonNamesItsReleaseBeforeItsRevision(t *testing.T) {
@@ -21,6 +24,16 @@ func TestTheReleasedDaemonNamesItsReleaseBeforeItsRevision(t *testing.T) {
 	release = ""
 	if got := dispatchRelease(); got != "abc123" {
 		t.Fatalf("unstamped release = %q, want abc123", got)
+	}
+}
+
+func TestDaemonVersionReportsItsSupportedContractRange(t *testing.T) {
+	t.Parallel()
+	var out, stderr bytes.Buffer
+	code := Main([]string{"version", "--contract-range"}, strings.NewReader(""), &out, &stderr)
+	want := fmt.Sprintf("%d %d\n", api.DaemonAPIFloor(), api.DaemonAPIVersion())
+	if code != 0 || out.String() != want {
+		t.Fatalf("contract range = %d, stdout %q, stderr %q, want stdout %q", code, &out, &stderr, want)
 	}
 }
 

@@ -36,4 +36,5 @@ go_test(
     size = "small",
     srcs = ["app_test.go"],
     embed = [":app"],
+    deps = ["//packages/daemon/internal/api"],
 )

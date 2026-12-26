@@ -92,3 +92,65 @@ grep -qx 'previous=1.0.1' <<< "$result"
 grep -qx -- '- Include this fragment from the newer push' "$work/notes.md"
 grep -qx -- '- Preserve the fragment from the next push too' "$work/notes.md"
 echo 'PASS: only public releases bound the version and notes'
+
+mkdir -p "$work/repo/worker"
+printf 'original tool\n' > worker/tool
+git add worker
+git commit -qm 'chore: baseline worker'
+git tag legion-v2.0.0
+printf '%s\n' 'legion-v2.0.0 public' > "$work/releases"
+release_tools="$work/release-tools"
+mkdir "$release_tools"
+cp "$root/release-plan.sh" "$root/release-bump.sh" "$release_tools"
+cat > "$release_tools/worker-inputs.py" <<'PY'
+import subprocess
+import sys
+
+diff = subprocess.check_output(["git", "diff", "--name-only", *sys.argv[1:], "--", "worker/"])
+print("changed=true" if diff else "changed=false")
+PY
+worker_plan() {
+  env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+    bash "$release_tools/release-plan.sh" legion-v widget "$work/notes.md" --worker-inputs -- widget
+}
+printf 'unrelated\n' > NOTES.md
+git add NOTES.md
+git commit -qm 'docs: update notes'
+result=$(worker_plan)
+grep -qx 'skip=true' <<< "$result"
+
+printf 'changed tool\n' > worker/tool
+git add worker/tool
+git commit -qm 'chore: install a different worker tool'
+tool_source=$(git rev-parse HEAD)
+printf 'more unrelated work\n' >> NOTES.md
+git add NOTES.md
+git commit -qm 'docs: publish new notes'
+result=$(worker_plan)
+grep -qx 'version=2.0.1' <<< "$result"
+grep -qx 'previous=2.0.0' <<< "$result"
+
+git remote add origin "$work/repo"
+newer=$(git rev-parse main)
+source_is_current() {
+  GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_SHA="$1" \
+    bash "$root/release-current-source.sh"
+}
+test "$(source_is_current "$tool_source")" = current=true
+test "$(source_is_current "$newer")" = current=true
+
+git tag legion-v2.0.1
+printf '%s\n' 'legion-v2.0.0 public' 'legion-v2.0.1 public' > "$work/releases"
+git switch --detach --quiet "$tool_source"
+result=$(worker_plan)
+grep -qx 'skip=true' <<< "$result"
+grep -qx 'previous=2.0.1' <<< "$result"
+echo 'PASS: only changed worker inputs require a patch, and older sources cannot advance a released worker'
+
+test "$(source_is_current "$tool_source")" = current=false
+git remote set-url origin "$work/no-such-repo"
+if source_is_current "$tool_source"; then
+  echo 'A failed main read must not admit a release.' >&2
+  exit 1
+fi
+echo 'PASS: newer work can enter the release lock before earlier work without admitting the earlier source'

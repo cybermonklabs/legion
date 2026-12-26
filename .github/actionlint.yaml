@@ -12,6 +12,9 @@ paths:
   .github/workflows/{ci,main-cache}.yaml:
     ignore:
       - '^unexpected key "background" for step to run shell command\.'
-  .github/workflows/dispatch-ci-inputs.yaml:
+  .github/workflows/{dispatch-ci-inputs,release,release-ordered}.yaml:
     ignore:
       - 'unexpected key "cache-mode" for "workflow" section'
+  .github/workflows/release-ordered.yaml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

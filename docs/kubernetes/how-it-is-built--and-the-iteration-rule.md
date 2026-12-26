@@ -1,7 +1,9 @@
 # How it is built — and the iteration rule
 
-Production builds run in `release.yaml` on pushes to `main`.
-The build exports an image archive without registry credentials.
+`release.yaml` starts on pushes to `main`.
+It prepares the worker's version-independent layers in BuildKit before the release queue.
+Preparation can overlap across commits, and the queued build can run if preparation fails.
+The publishable build exports an image archive without registry credentials.
 Both worker build workflows stage third-party notice sources from Bazel's repository cache.
 When a bundled tool changes its notice bytes, update the source digest in `bazel/images/worker_notice_sources.bzl`.
 The protected job in `worker-image.yaml` runs after Pi Envoy and Pi Legion publication and any required Claude Envoy content scan.
@@ -12,13 +14,15 @@ It assigns `sha-<first 12 hex of commit>` before adding the Legion version tag a
 
 For a test image, [run the release workflow on your ref](../deployment.md).
 The publisher records the `test-<full commit SHA>` tag and its digest without a production attestation.
-The files the image builds from are every context source `worker.Dockerfile` copies:
-the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
-the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the two plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/cipher-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`);
-the OMP pin (`.omp-pin`); the Go module the image compiles `legion` from (`packages/daemon/**`, but for its `_test.go` files and every `testdata` directory, which the `.dockerignore` drops) and its build inputs;
-the context's `.dockerignore`; and the release workflow.
+The worker planner compares the source with the last public Legion release.
+It follows the Dockerfile's repository copies and bind mounts through the effective `.dockerignore`.
+It also includes the release and notice inputs outside the Docker context.
+If a worker input changes without a package version bump, the planner assigns a patch version.
+The production worker build skips when the planner finds no release.
 The Dockerfile probes the image before the final browser payload scan.
 Both must pass before the workflow publishes the image.
+The image's `dev.legion.omp-version` label names the installed Oh My Pi build.
+The `dev.legion.daemon-api-floor` and `dev.legion.daemon-api-version` labels come from the compiled daemon's `version --contract-range` output.
 The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds), plus `tools/go.mod`, `tools/go.sum`, `tools/moves/cmd` and `tools/moves/internal` for `legion-carry`.
 The build context leaves out tools' `_test.go` files, every `testdata` directory, and the test-only packages `tools/moves/internal/testrepo` and `tools/moves/internal/splittest`.
 The image compiles these binaries at `go.work`'s Go version.
@@ -44,11 +48,10 @@ It needs Linux user and mount namespaces, `unshare`, `mount`, `curl`, `unzip`, `
 inside the namespace it runs as root, so it does not prove a launch as the built image's uid 1000.
 Pin deployments only to an attested digest from `main`.
 Read a failed build's log before you retry it.
-Only retry the newest push-triggered production release after the cutover with `gh run rerun <run-id> --failed`.
-GitHub reruns use the original workflow and trigger, and an older rerun can replace the newest pending release.
-The release concurrency group keeps one running release and one waiter.
-A new push replaces the waiter without cancelling the running release.
-Versioned packages compare their release inputs and fragments with their last published GitHub release.
+Retry only the newest push-triggered production release with `gh run rerun <run-id> --failed`.
+`release-ordered.yaml` serializes version assignment and publication.
+After acquiring the queue slot, it rejects sources outside `main` and sources older than a reserved release tag.
+Each planner compares inputs with the last published release, so an admitted run includes changes from skipped or cancelled predecessors.
 
 The build has no prerequisites outside this repository.
 After the first push there is one human action:
