@@ -1156,7 +1156,7 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 		t.Fatalf("decode health response: %v", err)
 	}
 	want := map[string]any{
-		"ok": false, "db": false, "nats": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
+		"ok": false, "db": false, "nats": nil, "outbox_nats": nil, "outbox_inbox": nil, "outbox_inbox_refused": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
 		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false, "idempotency_keys": true,
 	}
 	for field, value := range want {
@@ -1725,6 +1725,9 @@ func pumpUntilBlackholed(dst, src net.Conn, blackholed *atomic.Bool, done chan<-
 func envGetter(values map[string]string) settingValues {
 	return readSettings(func(key string) (string, bool) {
 		value, set := values[key]
+		if !set && key == machineIDSetting {
+			return "example-dispatch", true
+		}
 		return value, set
 	})
 }

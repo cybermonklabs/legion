@@ -119,6 +119,8 @@ spec:
               value: nats://nats.__NAMESPACE__.svc:4222
             - name: ENVOY_ALLOW_REMOTE_NATS
               value: "1"
+            - name: ENVOY_MACHINE_ID
+              value: dispatch-local
             - name: ENVOY_NATS_REPLICAS
               value: "3"
             - name: ENVOY_URL

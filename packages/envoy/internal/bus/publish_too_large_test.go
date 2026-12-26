@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
@@ -73,6 +74,147 @@ func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 	}
 	if !client.Conn.IsConnected() {
 		t.Fatalf("a subject at the bound left the connection %v, want it connected", client.Conn.Status())
+	}
+}
+
+// A client whose inbox prefix is the outbox's, _INBOX_envoy.dispatch.<machine id>.outbox, sends a
+// fast batch's message only where its protocol line fits the server's 4,096-byte control line with
+// orbit.go's longest batch reply (<prefix>.<nuid>.<flow>.<gap>.<sequence>.<operation>.$FI) and the
+// decimal digits of the message's own sizes: for a header of 3 digits and a total of 4, a subject
+// of 3,990 bytes. A batch on subjects of that length is stored. A byte more, BatchRefusals answers
+// ErrBatchSubjectTooLong for each item and no refusal of the window, a batch of them stops with
+// nothing sent, and a single publish of one, whose reply is shorter, is stored. The connection
+// stays up throughout.
+func TestASendLeavesRoomForTheReplyOfTheOutboxsInboxPrefix(t *testing.T) {
+	t.Parallel()
+	const outboxInbox = "_INBOX_envoy.dispatch.host-1.outbox"
+	const batchBound = 3990
+	_, url := testnats.Start(t)
+	client, err := ConnectOwningStream([]string{url}, WithInboxPrefix(outboxInbox))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	setStreamAllowsBatches(t, client.Conn, true)
+	push := "notifications.github.acme.widgets.push.branch."
+	batch := func(id string, size int) []BatchItem {
+		items := make([]BatchItem, 2)
+		for i := range items {
+			event := fmt.Sprintf("%s-%d", id, i)
+			items[i] = BatchItem{MsgID: event + strings.Repeat("i", 30-len(event)), Item: contracts.Envelope{
+				EventID: event, Source: "dispatch", SourceEventID: event, DedupeKey: event,
+				Topic: push + strings.Repeat("r", size-len(push)), Payload: "{}"}}
+		}
+		return items
+	}
+	at := batch("at", batchBound)
+	msg, err := batchMessage(at[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total := MessageBytes(msg); total-len(msg.Data) != 100 || total < 1000 || total > 9999 {
+		t.Fatalf("setup: the batch's message has a header of %d bytes and a total of %d, want 100 and 4 digits", total-len(msg.Data), total)
+	}
+	w := client.WindowUntil(nil)
+	if refused, window := w.BatchRefusals(at); window != nil || refused[0] != nil || refused[1] != nil {
+		t.Fatalf("the refusals of items on subjects of %d bytes = %v (the window's %v), want none", batchBound, refused, window)
+	}
+	if outcome := testwait.Receive(t, "a batch at its bound", w.PublishBatchAsync(t.Context(), at).Outcome); outcome.Err != nil || outcome.Stored != 2 {
+		t.Fatalf("a batch on subjects of %d bytes = %+v, want both stored", batchBound, outcome)
+	}
+	past := batch("past", batchBound+1)
+	refused, window := w.BatchRefusals(past)
+	if window != nil || !errors.Is(refused[0], ErrBatchSubjectTooLong) || !errors.Is(refused[1], ErrBatchSubjectTooLong) || errors.Is(refused[0], ErrRefused) {
+		t.Fatalf("the refusals of items on subjects of %d bytes = %v (the window's %v), want %v for each and no ErrRefused", batchBound+1, refused, window, ErrBatchSubjectTooLong)
+	}
+	outcome := testwait.Receive(t, "a batch past its bound", w.PublishBatchAsync(t.Context(), past).Outcome)
+	var stopped *BatchStopError
+	if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrBatchSubjectTooLong) || outcome.Sent != 0 {
+		t.Fatalf("a batch on subjects of %d bytes = %+v, want it stopped unsent for %v", batchBound+1, outcome, ErrBatchSubjectTooLong)
+	}
+	if err := testwait.Receive(t, "a single publish past the batch's bound", w.PublishStoredAsync(past[0].Item.Topic, past[0].Item, past[0].MsgID)); err != nil {
+		t.Fatalf("a single publish on a subject of %d bytes = %v, want it stored", batchBound+1, err)
+	}
+	if held := storedMessages(t, client); held != 3 {
+		t.Fatalf("the stream holds %d messages, want the batch's two and the single publish", held)
+	}
+	if reconnects := client.Conn.Stats().Reconnects; !client.Conn.IsConnected() || reconnects != 0 {
+		t.Fatalf("the connection is %v after %d reconnects, want it up with none", client.Conn.Status(), reconnects)
+	}
+}
+
+// TestAWindowSendTakesEverySubjectTheServerTakesUpToMainsBound sends, on the outbox's inbox
+// prefix, a window's single publish of an envelope on each subject of 4,009 to 4,032 bytes, and
+// the stream stores each. A subject of 4,033 bytes is refused too large, by maxSubjectBytes, with
+// nothing sent. The window's message at 4,032 bytes, under a message id of the same length and
+// another value, published raw (nats.go's PublishMsgAsync) on a second connection of the same
+// prefix, is stored too, so the server takes the line the rule takes: a line past the server's
+// limit would close that connection, not the window's. A batch's longer reply leaves those
+// subjects no room, and BatchRefusals answers ErrBatchSubjectTooLong for each.
+func TestAWindowSendTakesEverySubjectTheServerTakesUpToMainsBound(t *testing.T) {
+	t.Parallel()
+	const outboxInbox = "_INBOX_envoy.dispatch.host-1.outbox"
+	_, url := testnats.Start(t)
+	client, err := ConnectOwningStream([]string{url}, WithInboxPrefix(outboxInbox))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	push := "notifications.github.acme.widgets.push.branch."
+	envelope := func(size int) contracts.Envelope {
+		id := fmt.Sprint("subject-", size)
+		return contracts.Envelope{EventID: id, Source: "dispatch", SourceEventID: id, DedupeKey: id,
+			Topic: push + strings.Repeat("r", size-len(push)), Payload: "{}"}
+	}
+	w := client.WindowUntil(nil)
+	var items []BatchItem
+	for size := 4009; size <= 4032; size++ {
+		item := envelope(size)
+		if err := testwait.Receive(t, "a window's send on a long subject", w.PublishAsync(item)); err != nil {
+			t.Fatalf("a window's send on a subject of %d bytes = %v, want it stored", size, err)
+		}
+		items = append(items, BatchItem{Item: item})
+	}
+	if err := testwait.Receive(t, "a window's send past maxSubjectBytes", w.PublishAsync(envelope(4033))); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a window's send on a subject of 4033 bytes = %v, want it refused too large", err)
+	}
+	refusals, window := w.BatchRefusals(items)
+	if window != nil || len(refusals) != len(items) {
+		t.Fatalf("the refusals of the stored subjects = %v (the window's %v), want one for each item", refusals, window)
+	}
+	for i, refused := range refusals {
+		if !errors.Is(refused, ErrBatchSubjectTooLong) || errors.Is(refused, ErrRefused) {
+			t.Fatalf("the refusal of a batch item on a subject of %d bytes = %v, want %v and no ErrRefused", len(items[i].Item.Topic), refused, ErrBatchSubjectTooLong)
+		}
+	}
+
+	raw := testnats.Connect(t, url, nats.CustomInboxPrefix(outboxInbox))
+	js, err := raw.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := envelope(4032)
+	data, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := strings.Repeat("o", len(StoredMsgID(item)))
+	future, err := js.PublishMsgAsync(&nats.Msg{Subject: item.Topic, Data: data, Header: windowHeader(other)})
+	if err != nil {
+		t.Fatalf("the raw publish of the window's message at 4032 bytes: %v", err)
+	}
+	select {
+	case <-future.Ok():
+	case err := <-future.Err():
+		t.Fatalf("the raw publish of the window's message at 4032 bytes = %v, want it stored", err)
+	case <-testwait.Context(t).Done():
+		t.Fatal("the raw publish of the window's message at 4032 bytes had no answer")
+	}
+	if held, want := storedMessages(t, client), uint64(len(items)+1); held != want {
+		t.Fatalf("the stream holds %d messages, want the window's %d and the raw one", held, len(items))
+	}
+	if reconnects := client.Conn.Stats().Reconnects; !client.Conn.IsConnected() || !raw.IsConnected() || reconnects != 0 {
+		t.Fatalf("the window's connection is %v after %d reconnects and the raw one %v, want both up", client.Conn.Status(), reconnects, raw.Status())
 	}
 }
 
@@ -401,6 +543,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 	freshWindow := func() *window {
 		return rig.client.WindowUntil(func() time.Time { return time.Now().Add(time.Minute) }).(*window)
 	}
+	setStreamAllowsBatches(t, rig.client.Conn, true)
 	spentWindow := rig.client.WindowUntil(func() time.Time { return time.Now().Add(-time.Second) })
 	consumers, err := ConnectSessionConsumers([]string{rig.url}, 0, nil)
 	if err != nil {
@@ -446,6 +589,31 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		{"a publish window's send", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
 			lastWindow = freshWindow()
 			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID)
+		}, sent, pinned},
+		{"a publish window's batch refusal", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
+			lastWindow = freshWindow()
+			item := sizeEnvelope(stored, payload)
+			refusals, refused := lastWindow.BatchRefusals([]BatchItem{{Item: item}})
+			if refused != nil {
+				return refused
+			}
+			if err := refusals[0]; err != nil {
+				return err
+			}
+			return <-lastWindow.PublishAsync(item)
+		}, sent, nil},
+		{"a publish window's batch", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
+			lastWindow = freshWindow()
+			items := []BatchItem{{Item: sizeEnvelope(stored, payload)}, {Item: sizeEnvelope(stored, "control")}}
+			outcome := <-lastWindow.PublishBatchAsync(context.Background(), items).Outcome
+			var stopped *BatchStopError
+			if errors.As(outcome.Err, &stopped) {
+				if errors.Is(outcome.Err, ErrRefused) || errors.Is(outcome.Err, ErrTooLarge) || outcome.Sent != 0 {
+					t.Errorf("batch refusal = %+v, want an unsent stop without an envelope refusal", outcome)
+				}
+				return stopped.Cause
+			}
+			return outcome.Err
 		}, sent, pinned},
 		{"a publish window's request", "its deadline live", core, windowHeader(forwardID), func(payload string) error {
 			lastWindow = freshWindow()

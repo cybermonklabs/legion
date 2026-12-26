@@ -610,6 +610,10 @@ github.com/swaggest/openapi-go v0.2.61 h1:psc+LE7pWhEjmJpmkti9tUmBPkkobdUNflBf5P
 github.com/swaggest/openapi-go v0.2.61/go.mod h1:786CwSwleh1IorB0nfwYGESWf83JgQh6fBc1PeJe4Iw=
 github.com/swaggest/refl v1.4.0 h1:CftOSdTqRqs100xpFOT/Rifss5xBV/CT0S/FN60Xe9k=
 github.com/swaggest/refl v1.4.0/go.mod h1:4uUVFVfPJ0NSX9FPwMPspeHos9wPFlCMGoPRllUbpvA=
+github.com/synadia-io/orbit.go/jetstreamext v0.4.0 h1:1CvOGACLC0z/uJTtTZEFR/JMQXTI6EFRmjKKwZRPmk0=
+github.com/synadia-io/orbit.go/jetstreamext v0.4.0/go.mod h1:8C3UG8tqqhx/8Bgtt6lE1Z5/vdZferpuYX1kmzwyDU0=
+github.com/synadia-io/orbit.go/natsext v0.1.3 h1:wOPYq/ntGXP/qxV4AyTd1ZS01KEM6ArSq0oDLBQUlFE=
+github.com/synadia-io/orbit.go/natsext v0.1.3/go.mod h1:9yMOycaywm4UF8gr5Rolx/+pjL1c8VXRgKAHW8/mVa8=
 github.com/tailscale/hujson v0.0.0-20221223112325-20486734a56a h1:SJy1Pu0eH1C29XwJucQo73FrleVK6t4kYz4NVhp34Yw=
 github.com/tailscale/hujson v0.0.0-20221223112325-20486734a56a/go.mod h1:DFSS3NAGHthKo1gTlmEcSBiZrRJXi28rLNd/1udP1c8=
 github.com/testcontainers/testcontainers-go v0.41.0 h1:mfpsD0D36YgkxGj2LrIyxuwQ9i2wCKAD+ESsYM1wais=

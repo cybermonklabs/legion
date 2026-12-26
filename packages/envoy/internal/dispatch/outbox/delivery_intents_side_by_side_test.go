@@ -316,9 +316,9 @@ func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) 
 // send's answer: a queue publish the stream reports as a duplicate, with no envelope
 // (TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch in internal/dispatch/api).
 // While one relay of an intent runs, a second through the same outbox's Deps calls no relay,
-// answers the intent unsettled with no retry, as a relay that finds the attempt's claim another
-// sender's does, and stops the turns behind it. Once the first relay returns, the intent can be
-// relayed again.
+// answers the intent unsettled with no retry and says it made no send (model.IntentOutcome's
+// Unsent), as a relay that finds the attempt's claim another sender's does, and stops the turns
+// behind it. Once the first relay returns, the intent can be relayed again.
 func TestAnIntentOneRelayOfTheOutboxRunsIsNotRelayedBesideIt(t *testing.T) {
 	t.Parallel()
 	var relays atomic.Int32
@@ -346,9 +346,9 @@ func TestAnIntentOneRelayOfTheOutboxRunsIsNotRelayedBesideIt(t *testing.T) {
 	turn := model.NewSendTurn(nil)
 	behind := model.NewSendTurn(turn)
 	outcome, err := relayWithTurn(t.Context(), deps, uuid.Nil, intent, turn)
-	if err != nil || outcome.Settled || outcome.Retry || relays.Load() != 1 {
+	if err != nil || outcome.Settled || outcome.Retry || !outcome.Unsent || relays.Load() != 1 {
 		t.Fatalf("a second relay of an intent the first still relays answered %+v, %v after %d relays, "+
-			"want it unsettled with no retry and no relay of its own", outcome, err, relays.Load())
+			"want it unsettled with no retry, no send and no relay of its own", outcome, err, relays.Load())
 	}
 	if err := behind.Await(t.Context()); !errors.Is(err, model.ErrSendTurnStopped) {
 		t.Fatalf("the turn behind the second relay's answered %v, want %v", err, model.ErrSendTurnStopped)
@@ -389,7 +389,7 @@ func TestAnIntentFencedByThePublisherHoldStopsItsChainWithoutCounting(t *testing
 			}})
 			first := &chainSend{dest: destination{intent: &model.DeliveryIntent{ID: "first"}}}
 			second := &chainSend{dest: destination{intent: &model.DeliveryIntent{ID: "second"}}}
-			sendChains(t.Context(), deps, row.hold, uuid.Nil, nil,
+			sendChains(t.Context(), deps, row.hold, uuid.Nil, &laneStateSender{},
 				[]*chain{{owner: "owner", sends: []*chainSend{first, second}}}, func(string) {})
 			if calls.Load() != row.wantCalls {
 				t.Fatalf("relay calls = %d, want %d", calls.Load(), row.wantCalls)

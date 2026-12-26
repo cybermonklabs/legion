@@ -133,6 +133,16 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
     );
     await sql(...pairsStatements);
     await expectPairsOfTheLog("after a multi-row insert of session events", "2");
+    await sql(
+      `insert into event_message_ids (event_id, message_id_value)
+        select min(id), gen_random_uuid() from events where issue_key = '${pairsIssue}'`,
+      `update outbox_message_id_state
+        set event_cutoff = (select max(id) from events), cutoff_at = now() where id`
+    );
+    const processForms = await sql(
+      "select string_agg(instance::text, ',' order by instance) from server_process_message_id_forms"
+    );
+    expect(processForms, "live processes registered their message-ID form support").not.toBe("");
     await dateIssueBack(pairsIssue, "12 hours");
     await expectPairsOfTheLog("after dateIssueBack", "2");
     expect(
@@ -216,6 +226,22 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       await sql(`select count(*) from events where issue_key = '${pairsIssue}'`),
       "the reset took the events of the issue the row wrote"
     ).toBe("0");
+    expect(
+      await sql("select count(*) from event_message_ids"),
+      "deleting the scenario's events also removed their companion rows"
+    ).toBe("0");
+    expect(
+      await sql(
+        "select count(*) || '/' || count(*) filter (where event_cutoff is null and cutoff_at is null) from outbox_message_id_state"
+      ),
+      "the reset kept the singleton and cleared both cutoff fields together"
+    ).toBe("1/1");
+    expect(
+      await sql(
+        "select string_agg(instance::text, ',' order by instance) from server_process_message_id_forms"
+      ),
+      "the reset preserved the live process registrations"
+    ).toBe(processForms);
     await expectPairsOfTheLog("after the reset", "0");
     expect(
       await sql("select count(*) from issue_task_progress_rules"),

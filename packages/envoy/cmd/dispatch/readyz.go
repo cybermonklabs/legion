@@ -34,35 +34,41 @@ func writeReadyz(w http.ResponseWriter, missing []string) {
 	api.WriteJSON(w, http.StatusServiceUnavailable, readyzResponse{Missing: missing})
 }
 
-func readyzHandler(database *store.Store, release *readiness.Build) http.HandlerFunc {
+func readyzHandler(database *store.Store, release *readiness.Build, outbox outboxStatus) http.HandlerFunc {
 	var prerequisitesDone atomic.Bool
 	prerequisitesDone.Store(release == nil)
-	return func(w http.ResponseWriter, r *http.Request) {
-		if database == nil {
-			writeReadyz(w, []string{"database"})
-			return
-		}
-		if !prerequisitesDone.Load() {
-			ctx, cancel := context.WithTimeout(r.Context(), readyzTimeout)
-			report, err := readiness.Check(ctx, database.Pool, *release)
-			cancel()
-			switch {
-			case err != nil:
-				writeReadyz(w, []string{"database"})
-			case !report.Ready():
-				writeReadyz(w, report.Missing)
-			default:
-				prerequisitesDone.Store(true)
-				writeReadyz(w, nil)
+	databaseMissing := func(r *http.Request) []string {
+		switch {
+		case database == nil:
+			return []string{"database"}
+		case prerequisitesDone.Load():
+			if database.Pool.PingHealthWithin(r.Context(), readyzTimeout) != nil {
+				return []string{"database"}
 			}
-			return
+			return nil
 		}
-		if database.Pool.PingHealthWithin(r.Context(), readyzTimeout) != nil {
-			writeReadyz(w, []string{"database"})
-			return
+		ctx, cancel := context.WithTimeout(r.Context(), readyzTimeout)
+		report, err := readiness.Check(ctx, database.Pool, *release)
+		cancel()
+		switch {
+		case err != nil:
+			return []string{"database"}
+		case !report.Ready():
+			return report.Missing
 		}
-		writeReadyz(w, nil)
+		prerequisitesDone.Store(true)
+		return nil
 	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		writeReadyz(w, slices.Concat(databaseMissing(r), outboxMissing(outbox)))
+	}
+}
+
+func outboxMissing(outbox outboxStatus) []string {
+	if ready, _ := outboxProbe(outbox); !ready {
+		return []string{"outbox_inbox"}
+	}
+	return nil
 }
 
 type readinessPhase uint8

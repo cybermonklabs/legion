@@ -183,6 +183,8 @@ const tables = [
   "merge_window_readiness_check_runs",
   "merge_window_readiness_policy_fences",
   "merge_window_reconcile_attempts",
+  "merge_window_readiness_check_runs",
+  "merge_window_readiness_policy_fences",
   "merge_window_repairs",
   "merge_window_repositories",
   "merge_window_stack_lending",
@@ -269,6 +271,7 @@ const storeDeletes = [
 
 const rewrites = [
   { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  { table: "outbox_message_id_state", set: "event_cutoff = NULL, cutoff_at = NULL" },
   {
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",
@@ -303,6 +306,8 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:
     "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
+  server_process_message_id_forms:
+    "each live server process's message-ID form registration, written with its server_processes row at boot: deleting it would classify a running process as an earlier build and change the forms chosen for later events",
   server_process_rank_lock_order:
     "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
   server_process_mergeable_barriers:

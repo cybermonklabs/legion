@@ -34,6 +34,7 @@ DATABASE_URL=postgres://dispatch:${canary//@/%40}@db.test:5432/dispatch
 DISPATCH_AGENT_TOKEN=agent-token
 DISPATCH_SERVER_URL=http://browser.test:8766
 NATS_URLS=nats://nats.test:4222
+ENVOY_MACHINE_ID=example-host
 $line
 EOF
 }
@@ -42,7 +43,7 @@ up_with() {
   write_env "$1"
   shift
   : >"$log"
-  env -u ENVOY_ACCOUNT_GOOGLE_AUDIENCE -u ENVOY_ACCOUNT_TOKEN_FILE -u UP_DISPATCH_TEST_UNSET "$@" \
+  env -u ENVOY_ACCOUNT_GOOGLE_AUDIENCE -u ENVOY_ACCOUNT_TOKEN_FILE -u ENVOY_MACHINE_ID -u UP_DISPATCH_TEST_UNSET "$@" \
     PATH="${test_path:-$root/bin:$PATH}" UP_DISPATCH_TEST_LOG="$log" UP_DISPATCH_TEST_REAL_DOCKER="${test_real_docker:-$docker_direct}" \
     bash "$root/deploy/scripts/up-dispatch.sh" 2>&1
 }

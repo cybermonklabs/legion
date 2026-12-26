@@ -469,9 +469,9 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 	counts.issues, counts.issueWindows = 700, 700
 	counts.documents, counts.issueComments = 400, 600
 	counts.documentWindows, counts.commentWindows = 320, 320
-	corpus := cutReadsCorpusFilled(t, counts, true)
-	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
+	return storetest.Filled{Key: fmt.Sprintf("the search-at-a-cut scenario of %+v, one_message_crosses_cap %t", counts, crossing),
 		Fill: func(_ context.Context, database *store.Store) error {
+			prepareCutReadsCorpus(t, database, counts, true)
 			project := readCutReadsCorpus(t, database).project
 			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
@@ -1686,16 +1686,8 @@ func cutArmProblems(stage string, arm cutWalkArm) []cutRuleProblem {
 
 func cutReadsCutNow(t *testing.T, database *store.Store) asof.Cut {
 	t.Helper()
-	ctx := t.Context()
-	var now time.Time
-	if err := database.Pool.QueryRow(ctx, "select clock_timestamp()").Scan(&now); err != nil {
-		t.Fatal(err)
-	}
-	cut := asof.CutAt(now)
-	fillTextVersionsPast(t, database, cut)
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
-		t.Fatal(err)
-	}
+	cut := databaseCut(t, database)
+	finishCutReadsCorpus(t, database, cut)
 	return cut
 }
 

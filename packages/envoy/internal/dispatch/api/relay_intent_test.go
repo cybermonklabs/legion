@@ -1,0 +1,111 @@
+package api
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestARelayAnswerSaysWhetherItsListenerSendWasMade(t *testing.T) {
+	t.Parallel()
+	relayed := func(relay model.RelayFunc, intent model.DeliveryIntent) (model.IntentOutcome, error) {
+		return relay(context.Background(), intent, model.NewSendTurn(nil), model.Fence{})
+	}
+	cancelledOnceAnswered := func(relay model.RelayFunc, intent model.DeliveryIntent) (model.IntentOutcome, error) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		return relay(ctx, intent, model.NewSendTurn(nil), model.Fence{OnAnswered: cancel})
+	}
+	cancelled := func(_ model.IntentOutcome, err error) bool { return errors.Is(err, context.Canceled) }
+	retried := func(outcome model.IntentOutcome, err error) bool { return err == nil && outcome.Retry }
+	settledSent := func(outcome model.IntentOutcome, err error) bool {
+		return err == nil && outcome.Settled && outcome.State == model.IntentSent
+	}
+	for _, row := range []struct {
+		name     string
+		target   string
+		takeover time.Duration
+		relay    func(relay model.RelayFunc, intent model.DeliveryIntent) (model.IntentOutcome, error)
+		answered func(model.IntentOutcome, error) bool
+		wants    string
+		noSend   bool
+	}{
+		{
+			name:   "its first read fails before its turn",
+			target: "ghost",
+			relay: func(relay model.RelayFunc, intent model.DeliveryIntent) (model.IntentOutcome, error) {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				return relay(ctx, intent, model.NewSendTurn(nil), model.Fence{})
+			},
+			answered: cancelled,
+			wants:    "context.Canceled",
+			noSend:   true,
+		},
+		{
+			name:     "its target resolves to no live session and its write fails after its turn",
+			target:   "ghost",
+			relay:    cancelledOnceAnswered,
+			answered: cancelled,
+			wants:    "context.Canceled",
+			noSend:   true,
+		},
+		{
+			name:     "its target resolves to no live session and it records its retry",
+			target:   "ghost",
+			takeover: pastTheRun,
+			relay:    relayed,
+			answered: retried,
+			wants:    "a retry",
+			noSend:   true,
+		},
+		{
+			name:     "its write fails once a live session's listener answered its send",
+			target:   "s2",
+			relay:    cancelledOnceAnswered,
+			answered: cancelled,
+			wants:    "context.Canceled",
+		},
+		{
+			name:     "it settles once a live session's listener answered its send",
+			target:   "s2",
+			relay:    relayed,
+			answered: settledSent,
+			wants:    "the intent settled sent",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener := stoppedAndLive(t)
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+				envoyURL: listener.url, clock: clocktest.Held(), takeoverWindow: cmp.Or(row.takeover, shortTakeoverWindow),
+			})
+			message := requireCreatedMessage(t, postAgentMessage(t, handler, row.target, map[string]any{
+				"body": "Can you pick up the deploy?", "delivery": "steer",
+			}, "alice"))
+			intents, err := readDeliveryIntents(context.Background(), database.Pool, `post_id = $1::uuid and state = 'pending'`, message.ID)
+			if err != nil || len(intents) != 1 {
+				t.Fatalf("message %s's pending delivery intents = %+v (%v), want one", message.ID, intents, err)
+			}
+			outcome, err := row.relay(served.background().RelayIntent, intents[0])
+			if !row.answered(outcome, err) {
+				t.Fatalf("the relay answered %+v, %v; want %s", outcome, err, row.wants)
+			}
+			if marked := errors.Is(err, model.ErrRelayUnsent) || outcome.Unsent; marked != row.noSend {
+				t.Fatalf("the relay answered %+v, %v, saying it made no send: %t; want %t", outcome, err, marked, row.noSend)
+			}
+			wantSends := 1
+			if row.noSend {
+				wantSends = 0
+			}
+			if sends := listener.sentTo(row.target); len(sends) != wantSends {
+				t.Fatalf("the listener took %d sends for %s, want %d", len(sends), row.target, wantSends)
+			}
+		})
+	}
+}

@@ -107,7 +107,6 @@
 ["TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce"]	300
 ["TestAProjectDocumentsEventReachesNoRole"]	300
 ["TestAPublishFailureThatEndsTheAttemptIsCountedOnce"]	300
-["TestAPublishedEventIsWrittenOnce"]	300
 ["TestAQuietAskResolutionReachesOnlyItsIssuesTopic"]	300
 ["TestARecordFromAProcessThatLostTheHoldWritesNoBackOff"]	300
 ["TestARecordOfAKeptDeliverysEndIsPrunedOnceItIsPastItsRetention"]	300

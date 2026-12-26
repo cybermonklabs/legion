@@ -36,7 +36,10 @@ a call is made again on the shared token rather than refused. No send is ever ma
 old listener refuses fails its attempt, which the delivery records. The listener runs as machine
 `<hostname>`, so the hub's user for this deployment sets `dispatchMachineId` to the component's
 `hostname`, or, with `natsAudience`, the broker's two
-`dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). Both Envoy containers mount the NATS
+`dispatch/<hostname>/*` entries name it ([Inputs](gcp-dispatch-inputs.md#inputs)). The component
+gives `envoy-dispatch`, and the migrate Job with `migrateStep`, the same `hostname` as
+`ENVOY_MACHINE_ID`: the outbox's own NATS connection takes its inbox under that grant's machine id,
+and a Dispatch image that reads the setting refuses to start without it. Both Envoy containers mount the NATS
 seed at `/var/run/secrets/envoy/nats-seed`, which `NATS_NKEY_SEED_FILE` names; the seed remains
 outside Pulumi state. The seed reaches both through the Secret Manager add-on's CSI driver, and
 the component sets only the fields the add-on's documentation names: the volume's driver,
@@ -159,6 +162,16 @@ still stop Pulumi in the middle of another operation and leave the stack's lock 
 
 With `migrateStep` off, the app readiness probe is `curl -fsS` of `/healthz` every 10 seconds,
 with three failures allowed. With the step on, the app uses `/readyz` as described above.
+Both answer `503` while the NATS server refuses the outbox's inbox (`outbox_inbox_refused` on
+`/healthz`, `"missing":["outbox_inbox"]` on `/readyz`): Dispatch's NATS grant lacks its
+reply-prefix row, and the outbox sends nothing.
+So a roll above one replica (`RollingUpdate`, `maxUnavailable: 0`) keeps the earlier pods serving
+while a new pod is refused, and the apply fails at its wait.
+At one replica, or with `replaceUnderHold: true`, the app is `Recreate`: the earlier pod is gone
+before the new one starts, so no probe can hold such a release back, and the hub must serve
+Dispatch's grant with that row before a release that takes it rolls out; until it does, the new
+pod leaves the app's Service with no endpoint.
+Liveness stays on `/livez`, so a refused inbox restarts no pod.
 A NATS outage does not make the app unready in either mode.
 `envoy-listener` is ready while `curl -fsS` of its `/healthz` succeeds every 5 seconds, two
 failures in a row taking it out; that endpoint answers within 5 seconds, so the probe allows 6.

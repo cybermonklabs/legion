@@ -169,6 +169,7 @@ start_with_settings dispatch \
   DISPATCH_SERVER_URL="$dispatch_url" \
   DISPATCH_WEB_DIST="$work/web-dist" \
   ENVOY_URL="http://127.0.0.1:$envoy_port" \
+  ENVOY_MACHINE_ID=dispatch-local \
   NATS_URLS="$nats_url" \
   -- "$dispatch_bin"
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \

@@ -424,6 +424,14 @@ func (w passingWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	return answer
 }
 
+func (w passingWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
+	return relayBatch(w.Sender.PublishBatchAsync(ctx, items), func(bus.BatchOutcome) {
+		if w.hold.written.Add(int64(len(items))) >= w.hold.sends {
+			w.hold.passed.Store(true)
+		}
+	})
+}
+
 func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
@@ -489,6 +497,57 @@ func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
 	if strings.Contains(body, `reason="failed"`) {
 		t.Fatalf("/metrics body = %q counts a denied publish as a failure; the publisher logged:\n%s",
 			body, logged.String())
+	}
+}
+
+func TestADenialDuringALaneBatchBacksOffOnlyTheDeniedEvent(t *testing.T) {
+	t.Parallel()
+	client, subscriber, _ := grantedNATS(t,
+		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
+		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
+		"_INBOX.>", "$JS.API.>")
+	bustest.SetStreamAllowsBatches(t, subscriber, true)
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	var lane []model.Event
+	for index := range 3 {
+		lane = append(lane, model.Event{
+			IssueKey: new("T-1"), Type: "message.created", Actor: alice,
+			Payload: model.Message{ID: fmt.Sprintf("granted-message-%d", index), IssueKey: new("T-1"), Body: "Granted"},
+		})
+	}
+	lane = append(lane, model.Event{
+		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
+		Payload: map[string]any{"id": "denied-comment", "body": "Denied"},
+	})
+	written := appendEvents(t, database, broker, lane...)
+	registry := metrics.New()
+	publisher := &laneRecordingPublisher{Publisher: client}
+	holding(t, withHeldRoles(Deps{
+		Store: database, Publisher: publisher, Broker: broker, LaneWindow: 200,
+		PublishFailures: registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
+			"Destinations of an outbox publish attempt that did not reach NATS"),
+	})).scan(t.Context(), unfenced{})
+
+	if calls, _ := publisher.snapshot(); len(calls) != 1 || len(calls[0].items) != 8 {
+		t.Fatalf("batches %+v, want the lane's 8 topic sends handed to one fast batch", calls)
+	}
+	for _, event := range written[:3] {
+		if row := readRefusedRow(t, database, event.ID); row.publishedAt == nil || row.attempts != 0 {
+			t.Fatalf("granted event %d has published_at %v and attempt_count %d, want it published with no attempt",
+				event.ID, row.publishedAt, row.attempts)
+		}
+	}
+	if row := readRefusedRow(t, database, written[3].ID); row.publishedAt != nil || row.attempts != 1 || row.nextAttempt == nil {
+		t.Fatalf("denied event %d has published_at %v, attempt_count %d and next_attempt_at %v, want it backed off once",
+			written[3].ID, row.publishedAt, row.attempts, row.nextAttempt)
+	}
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if body := response.Body.String(); !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="denied"} 1`) || strings.Contains(body, `reason="failed"`) {
+		t.Fatalf("/metrics body = %q, want the denied send counted once as a denial and nothing as a failure", body)
 	}
 }
 

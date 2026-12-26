@@ -43,5 +43,10 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay, webhook redelivery and the writer of the private-projects bucket are off." +
 				" The database and live-socket paths still serve without a NATS connection." +
 				" GitHub deliveries reach Dispatch only through NATS, so with it set Dispatch finds no new merges or deploy runs."},
+		{Name: machineIDSetting, Required: "when NATS is on (`DISPATCH_NATS_DISABLED` unset)",
+			Description: "The machine id that keys Dispatch's NATS grant: the id of the secrets broker's `BROKER_NATS_SERVICES` entry `dispatch/<machine id>` or of the hub's static Dispatch user. The outbox's own NATS connection takes its inbox under `_INBOX_envoy.dispatch.<machine id>.outbox`, which that grant alone admits, so the id must be the grant's: under another, the server refuses the outbox's subscriptions and Dispatch reports itself not ready and sends no event." +
+				" Unset while NATS is on, or holding a wildcard, a space, a double quote, a character that does not print, such as a control character or U+200B, or a byte that is not UTF-8, it refuses startup."},
 	},
 })
+
+const machineIDSetting = "ENVOY_MACHINE_ID"

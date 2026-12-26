@@ -188,9 +188,9 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	migrateTestStore(t, ctx, r.cfg.PostgresDSN, r.st)
 	root := proofCheckoutRoot(t)
 	if opts.dispatch {
-		var env []string
+		env := []string{"ENVOY_MACHINE_ID=" + grants.Machine}
 		if opts.dispatchTokenFile != "" {
-			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
+			env = append(env, "ENVOY_URL="+r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE="+opts.dispatchTokenFile)
 		}
 		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, binary: opts.dispatchBinary, env: append(env, opts.dispatchEnv...)})
 	}

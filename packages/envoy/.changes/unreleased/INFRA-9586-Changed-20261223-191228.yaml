@@ -1,0 +1,134 @@
+kind: Changed
+body: |-
+  Dispatch's outbox sends a lane's run of topic publishes (one owner's events to its topic
+  family) as one JetStream fast batch where `ENVOY_NOTIFICATIONS` allows fast batches and the
+  server is nats-server 2.14 or later, so a commit of many events of one owner reaches the bus in
+  a few round trips rather than one round trip per publish. The stream stores a batch in order and
+  never past a missing message; a batch that stops part-way has its rest sent again at once, one
+  at a time, before the lane's next run. `DISPATCH_OUTBOX_LANE_WINDOW` (default `200`, from 1 to
+  1000) sets how many publishes go in one batch, and `1` restores one publish at a time. The
+  outbox writes a Warn line when it first finds the stream or its server refusing fast batches
+  ("the stream takes no fast batch, so each lane sends one publish at a time") and one when they
+  are taken again. New metrics: `envoy_dispatch_outbox_send_seconds`, a histogram of each
+  acknowledged send's round trip, and `envoy_dispatch_outbox_windows_total{outcome}`, the runs
+  handed to a fast batch by outcome (`batch`, `stopped`, `one_at_a_time`). The listener keeps
+  `allow_batched` on `ENVOY_NOTIFICATIONS` from stream generation 10, and the session listener's
+  retention durable takes that generation's name, `keep-to-max-age-g10`, so a start deletes the
+  one before. An event whose form an earlier pass or holder recorded goes by a single publish, in
+  no batch, since on a stream with more than one copy a fast batch counts as stored a message
+  whose earlier copy the stream has not committed yet; after a take-over of the publisher hold
+  that backlog goes one publish at a time. A denial during a batch stops it, so only the denied
+  event backs off, and a pass that stops records every answer a batch gave before it stopped. A
+  scan that stopped while a batch released its events for a new connection no longer loses the
+  reconnect's wake, which had left the outbox sending nothing until the next commit.
+
+  The outbox sends on a NATS connection of its own, `dispatch-outbox`, whose replies come under
+  `_INBOX_envoy.dispatch.<machine id>.outbox`, which only Dispatch's grant subscribes to and no
+  grant publishes to, so no session can answer a send in the stream's place. Dispatch now requires
+  `ENVOY_MACHINE_ID` while NATS is on: the machine id of Dispatch's NATS grant, which
+  `gcp:Dispatch` renders from the machine id it gives Dispatch's listener. Unset, or holding a
+  wildcard, a space, a double quote, a character that does not print, such as a control character
+  or U+200B, or a byte that is not UTF-8, it refuses startup, and `envoy-dispatch config check` and
+  `migrate` refuse it too. `aws:Dispatch` refuses a name that holds any of these, since it runs
+  Dispatch as the machine id of its name.
+
+  One type of the bus, the reply path, holds that connection, its inbox and the subscription that
+  hears the stream's answers. For each life of the connection, from a connect to the next
+  disconnect, the subscription is not yet sent, sent and not yet confirmed, confirmed or refused,
+  and across lives the reply path keeps the last settled outcome, confirmed or refused.
+  `/healthz` and `/readyz` read that outcome directly, with no cache: a confirmed subscription is
+  ready and a refused one is not, and before any outcome has settled a subscription sent and not
+  yet confirmed is not ready and one not yet sent is ready, so a Dispatch started while NATS is
+  down serves. While a refusal is the last outcome, `/healthz` answers 503 with `ok` false and
+  `outbox_inbox_refused` naming the refusal, `/readyz` answers 503 naming `outbox_inbox`, and the
+  outbox sends nothing. `/healthz` also reports the current life's state as `outbox_inbox`
+  (`not_subscribed`, `pending`, `confirmed` or `refused`), beside `outbox_nats`, which reports
+  whether the connection is up; neither decides its status, and a lost, reconnecting or closed
+  connection leaves both probes on the last settled outcome. The outbox asks the reply path before
+  every send, a fast batch, a single publish and a role forward alike, and sends only while the
+  subscription is confirmed in the connection's current life, so a grant withdrawn during a scan
+  stops that scan's later sends. A refusal ends only with a new life of the connection: once the
+  grant admits the inbox again, the connection reconnects by itself, and the outbox sends again
+  once the new life's subscription is confirmed. During a NATS outage the deploy order is the only
+  guard against a release whose grant lacks the inbox, since a Dispatch that cannot reach NATS has
+  sent no subscription and serves. On `aws:Dispatch` the container's health check reads `/livez`
+  in place of `/healthz`, so the load balancer's target group is the one check on which ECS
+  replaces a task that reads the outcome. A NATS server that grants Dispatch by hand must give it
+  the one subscribe entry `_INBOX_envoy.dispatch.<machine id>.>`: under a grant split into
+  `<inbox>.*` and `<inbox>.*.>` of the outbox's inbox, nats-server 2.15.4 refuses the reply path's
+  subscription to the whole inbox, and Dispatch stays not ready. The grant must also hold no
+  subscribe deny overlapping `<inbox>.>`: nats-server 2.15.4 refuses a subscription for a deny only
+  where the deny covers all of it, so a deny of part of the inbox lets `<inbox>.>` through, and
+  Dispatch serves while that deny can still refuse a reply subscription or drop the stream's
+  answers to its sends. Deploy the `gcp:Dispatch` or `aws:Dispatch` version that renders
+  `ENVOY_MACHINE_ID` with or before the Dispatch image that reads it: new pods or tasks of an image
+  that arrives first refuse startup. The earlier release keeps serving only where the deployment
+  starts the new release before it stops the earlier one: `gcp:Dispatch` above one replica without
+  `replaceUnderHold`, and `aws:Dispatch` behind a `listener`. A `gcp:Dispatch` at one replica, its
+  default, or with `replaceUnderHold: true` is recreated, and an `aws:Dispatch` on a tailnet stops
+  its earlier task first, so either is down until the component's version that renders
+  `ENVOY_MACHINE_ID` is deployed.
+
+  When the outbox's pass stops, a send that went to NATS and had no answer before the stop settles
+  lost and goes again in the next scan, with no attempt counted: an answer that reaches it after
+  the stop no longer settles it, where the pass used to settle it by the answer's value and back
+  off a send whose wait timed out after the stop. A send marked `bus.ErrUnsent` stays out of the
+  `sent` count and the `first_id` to `last_id` range of the pass's log line. A window's own refusal
+  releases it unsent; another pre-write refusal still counts a failure and backs its event off.
+  Behind a lost relay, a later intent that completed without sending no longer inflates that pass's
+  sent count or ID range; its destination still completes. Batch-capability evidence takes its order
+  when the bus reads the server's refusal or successful commit, before later windows can overtake it.
+  The next scan sends under the same message id, so the stream drops the repeat within its 72-hour
+  duplicate window, except a role forward whose role has a new holder by then: it goes to the new
+  holder's subject under a new message id, and the earlier holder's copy, if stored, stays.
+  Each event is still stored in order.
+
+  A bus send whose protocol line, with the reply it carries and the sizes of its own message,
+  would pass the server's 4,096-byte control line is refused before it is sent, where the server
+  would close the connection; every send whose line fits still takes a subject of up to 4,032
+  bytes. An event whose subject fits a single publish but not a fast batch's longer reply goes
+  alone, by a single publish.
+
+  Each topic send of an outbox event, and the stand-in of a refused one, uses the form recorded
+  at its first topic send in `event_message_ids`. Event append creates its nonnull opaque value
+  in the same statement and transaction as the event; neither commits alone. An earlier build's
+  event has no companion and keeps today's form, sent singly in its lane between its neighboring
+  windows. The existing private-ID derivation is unchanged. The outbox only records and reverts
+  forms on existing companions, waiting for an open recorder before rechecking the form and
+  unpublished event. The cutoff and mixed-build protocol are unchanged.
+  The cutoff is the last event id when it is recorded: the pass that finds every live process serving
+  the new build records it where none stands, while the publisher hold names that build and no
+  process of an earlier build is registered, and the revert after a take-over of the publisher
+  hold records it, or clears it while a process of an earlier build is registered. A process of
+  an earlier build whose heartbeat has lapsed still counts until the prune deletes its row, which
+  it does once the row's last heartbeat is 10 minutes old, in a pass that runs every minute, so
+  the private id waits up to about 11 minutes after such a process's last heartbeat when it exits
+  without deregistering.
+  Within the 72-hour duplicate window a resend under the recorded form is a repeat the stream
+  drops, and after it the stream stores it again. No step a person runs changes the form: a
+  take-over of the publisher hold from an earlier build restores the derived form on every
+  unpublished row before it sends, and a rollback sends again, under the derived form, a row the
+  newer build sent under the private id and had not marked published, which arises only where the
+  earlier build's process had no registry row when the newer build recorded the row's form. The
+  outbox now gives the publisher hold up by letting it lapse, which keeps the row, rather than
+  deleting it. The read-only database logins must not read `event_message_ids.message_id_value`.
+
+  The companion migration rewrites no event and takes no `ACCESS EXCLUSIVE` lock on `events`.
+  It takes the `duty_holds` alteration lock before the foreign key's bounded `SHARE ROW EXCLUSIVE`
+  writer exclusion on `events`. Event deletion cascades to its companion. Image rollback preserves
+  values and forms; the manual down script requires every metadata-using process stopped because
+  dropping the foreign key takes `ACCESS EXCLUSIVE` on `events`.
+
+  The application declares its required reader-preparation capability and withheld column in
+  `internal/dispatch/store/reader-preparation.json` for deployment consumers to read from the
+  selected image's verified source before admitting companion creation on the protected database.
+
+  The prebuilt ClickHouse store builder observes process exit during its readiness polling and
+  finishes cleanup when that exit was already read, rather than waiting for the same result twice.
+
+  Companion migration tests keep their exercise deadline separate from historical fixture
+  construction. The asynchronous batch-refusal proof reports worker errors to its test goroutine,
+  and search-at-a-cut scenarios finalize their full text-history fixture once after their writes.
+time: 2026-12-23T19:12:28Z
+custom:
+    Issue: INFRA-9586

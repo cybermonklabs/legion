@@ -561,6 +561,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"embedding_window_states.kind":  {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
 	"embeddings.kind":               {meets: "embeddings_kind_check", literal: "'issue'"},
 	"embeddings_write_counts.class": {meets: "embeddings_write_counts_class_check", literal: "'insert'"},
+	"event_message_ids": {
+		meets: "event_message_ids_event_id_fkey through the seed's parent keys, and event_message_ids_message_id_form_check, both recorded forms",
+		rows: []map[string]string{
+			{"message_id_form": "1"},
+			{"message_id_form": "2"},
+		},
+	},
 	"events": {
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},

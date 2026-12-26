@@ -54,6 +54,46 @@ healthy 0%), so a deploy never starts a second node that would take a suffixed n
 The file system has a mount target in each subnet, on the component's own network or on the one `vpcId` and `subnetIds` name.
 See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 
+Dispatch connects to `natsUrl` with no NATS credential and runs as the machine id `<N>`, the
+component's name, which the task gets as `ENVOY_MACHINE_ID`. The component refuses, naming
+`name`, every name Dispatch refuses as its machine id at startup (`natsgrant.DispatchMachineID`):
+one that holds a wildcard (`*`, `>`), a space, a double quote, a character that does not print,
+such as a control character or U+200B, or a byte that is not UTF-8. Dispatch's outbox takes the
+replies to its sends under its inbox, `_INBOX_envoy.dispatch.<N>.outbox` (`<inbox>` below), with
+`<N>` spelled as the listener spells a machine id in its NATS names (each `.`, `/` or `\` written
+as `%` and two hex digits). A NATS server that grants Dispatch's connection by hand, such as an
+`aws:NatsService` `authorization` whose `noAuthUser` Dispatch becomes, must let it subscribe
+`_INBOX_envoy.dispatch.<N>.>` (`natsgrant.ReplyRoot + ".dispatch." + <N> + ".>"`, the row of
+Dispatch's own grant) as that one `.>` entry. Dispatch confirms its inbox with a subscription to
+all of it, `<inbox>.>`, and under a grant that refuses that subscription, Dispatch's `/healthz`
+and `/readyz` answer `503` naming the refusal (`outbox_inbox_refused`, `outbox_inbox`) and
+Dispatch sends no event. A grant split into
+`<inbox>.*` and `<inbox>.*.>` admits every reply the outbox takes, but nats-server 2.15.4, the
+hub's version, refuses `<inbox>.>` under it: it checks a subscription against the allow list as
+a filter, and neither entry covers all of `<inbox>.>`. nats-server 2.10 reads the subscription's
+`>` as a literal token, which `<inbox>.*` covers, so the same grant passes there. On 2.15.4 that
+refusal names a grant of the wrong shape, not a missing row: write the one `.>` entry.
+The grant's `subscribe.deny` must hold no entry that overlaps `<inbox>.>`: nats-server 2.15.4
+refuses a subscription for a deny only where the deny covers all of it, so a deny of part of the
+inbox lets `<inbox>.>` through, and Dispatch serves while that deny can still refuse a reply
+subscription or drop the stream's answers to its sends.
+
+Behind a `listener`, the target group checks `/healthz`, and the service keeps ECS's rolling
+defaults (a maximum of 200% and a minimum of 100% healthy), so the earlier task serves until a new
+one passes the check, and while NATS is up a release whose grant lacks that inbox never replaces
+it. A task started while NATS is down has sent no subscription and passes the check, so during an
+outage the deploy order is the only guard.
+ECS replaces a task that fails the check once the service's 120-second grace period has passed, so
+such a release keeps failing; the apply fails when its 15-minute wait for a steady service ends,
+and `<N>-unhealthy-targets` pages.
+The container's own health check, on which ECS also replaces a task, reads `/livez`, which answers
+while the process listens, so a refused inbox, the database and NATS never fail it, and a NATS that
+is down or unreachable fails neither check.
+On a tailnet there is no target group, and the service stops the earlier task before it starts
+the new one, so no check can hold a release back: the NATS server must grant Dispatch's inbox
+before a release of Dispatch that takes it rolls out, or the new task serves with an outbox that
+sends nothing until the grant does.
+
 ### Inputs
 
 | Input | Default | What it is |

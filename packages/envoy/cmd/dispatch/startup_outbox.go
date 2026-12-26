@@ -24,7 +24,7 @@ func (startup *startupState) openOutboxPools() *store.Pool {
 }
 
 func (startup *startupState) startOutbox(outboxPool *store.Pool) {
-	ctx, natsClient, database := startup.ctx, startup.natsClient, startup.database
+	ctx, replyPath, database := startup.ctx, startup.replyPath, startup.database
 	broker, met := startup.broker, startup.met
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
@@ -34,19 +34,25 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
+	outboxWindows := met.NewCounter(
+		"envoy_dispatch_outbox_windows_total",
+		"Runs of one lane's topic publishes the outbox handed to a JetStream fast batch, by outcome: batch (the batch covered the run whole), stopped (the batch stopped or went unanswered part-way, some of it sent) or one_at_a_time (none of it sent: the stream or its server takes no fast batch, or a refusal came before the first send)",
+	)
 	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
 	deps.Broker, deps.Listen = broker, database.Pool.Listener
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
-	if natsClient != nil {
-		deps.Publisher = natsClient
-		deps.KeptLanes = natsClient
+	deps.LaneWindow = startup.boot.OutboxLaneWindow
+	if replyPath != nil {
+		deps.Publisher = replyPath
+		deps.KeptLanes = startup.natsClient
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.Metrics = met
+		deps.Windows = outboxWindows
 	}
 	running := outbox.New(deps)
-	if natsClient != nil {
+	if replyPath != nil {
 		startup.outboxPublisher = running
 	}
 	stopped := make(chan struct{})

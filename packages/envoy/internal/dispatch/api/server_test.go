@@ -808,7 +808,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	rows, err := database.Pool.Query(ctx, `
 		select tablename from pg_tables
 		where schemaname = 'public'
-		  and tablename <> 'duty_holds'
+		  and tablename not in ('duty_holds', 'outbox_message_id_state')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
@@ -827,6 +827,8 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 		case "events":
 			rows = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
 				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e) t`
+		case "event_message_ids":
+			rows = `(select event_id, message_id_value from event_message_ids) t`
 		case "comment_deliveries", "message_deliveries":
 			rows = `(select to_jsonb(d) - 'claimed_at' as written from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
 		case "delivery_intents":

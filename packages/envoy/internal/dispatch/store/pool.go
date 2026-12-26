@@ -1040,7 +1040,7 @@ func (s PoolSizes) total() int {
 // holds back every event behind it, or lets the hold lapse; on a pool of its own it waits for none
 // of them, and holds no connection a request could use.
 func (p *Pool) Outbox() (*Pool, error) {
-	opened, err := p.separate(&p.outbox, p.sizes.Outbox, "events outbox", "", nil)
+	opened, err := p.separate(&p.outbox, p.sizes.Outbox, "events outbox", "", outboxSessionSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -1177,6 +1177,14 @@ const textTreePoolSize = 2
 // 10 min on a DROP, local to its transaction (DropTextTreePartitionsBelow).
 // The requests' reads and stores of trees run on the shared pool, which this does not bound.
 const TextTreeStatementTimeout = time.Minute
+
+// OutboxIdleTransactionTimeout bounds a forms transaction whose client vanished, so a takeover
+// cannot wait indefinitely for that transaction's row locks.
+const OutboxIdleTransactionTimeout = 10 * time.Second
+
+var outboxSessionSettings = map[string]string{
+	"idle_in_transaction_session_timeout": strconv.FormatInt(OutboxIdleTransactionTimeout.Milliseconds(), 10),
+}
 
 // textTreeSessionSettings are the settings each connection of the display tree fill's pool sends
 // beside sessionSettings: its statement timeout, as StatementTimeout holds it, in the milliseconds
