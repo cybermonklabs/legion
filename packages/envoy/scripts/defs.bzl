@@ -185,14 +185,22 @@ def _is_commit(text):
 
 DispatchReleaseSourceInfo = provider(
     doc = "The pinned release inputs for an offline build.",
-    fields = {"archive": "The commit's source.tar.", "commit": "The full sha.", "files": "The archive, frozen install and Go proxy files.", "install": "The commit's node_modules.tar."},
+    fields = {"archive": "The commit's source.tar.", "commit": "The full sha.", "files": "The archive, frozen install and Go proxy files.", "install": "The commit's node_modules.tar.", "proxy": "The GOPROXY=file:// directory of the Go proxy files, relative to the execution root."},
 )
+
+def _proxy_directory(ctx):
+    first = ctx.files.proxy[0]
+    directory = "/".join([part for part in [first.root.path, first.owner.workspace_root, "goproxy"] if part])
+    for file in ctx.files.proxy:
+        if not file.path.startswith(directory + "/"):
+            fail("%s: the Go proxy file %s is not under %s" % (ctx.label, file.path, directory))
+    return directory
 
 def _dispatch_release_inputs_impl(ctx):
     files = depset([ctx.file.archive, ctx.file.install] + ctx.files.proxy)
     return [
         DefaultInfo(files = files),
-        DispatchReleaseSourceInfo(archive = ctx.file.archive, commit = ctx.attr.commit, files = files, install = ctx.file.install),
+        DispatchReleaseSourceInfo(archive = ctx.file.archive, commit = ctx.attr.commit, files = files, install = ctx.file.install, proxy = _proxy_directory(ctx)),
     ]
 
 dispatch_release_inputs = rule(
@@ -201,7 +209,7 @@ dispatch_release_inputs = rule(
         "archive": attr.label(allow_single_file = True, mandatory = True),
         "commit": attr.string(mandatory = True),
         "install": attr.label(allow_single_file = True, mandatory = True),
-        "proxy": attr.label_list(allow_files = True, mandatory = True),
+        "proxy": attr.label_list(allow_files = True, mandatory = True, doc = "The files of a GOPROXY=file:// tree, all under one goproxy directory at their repository's root."),
     },
     doc = "The files fetched by a Dispatch release source repository.",
 )
@@ -215,7 +223,7 @@ archive=$PWD/$4
 commit=$5
 output=$PWD/$6
 install=$PWD/$7
-proxy=${archive%/*}/goproxy
+proxy=$PWD/$8
 # A fixed path, the output's with .work added, never mktemp's: Bun writes each bundled module's path,
 # relative to the directory it runs in (this action's), into dispatch.js as a comment, and with a
 # random name two builds of one commit differed in those comments alone, so a rebuild changed the
@@ -239,6 +247,15 @@ mkdir -p "$output"
 cp -R "$work/out/." "$output/"
 """
 
+def _release_build_resources(_os, _inputs_size):
+    """What one release build claims of the local resources: three CPUs, so a 7-CPU pod runs two at once.
+
+    Each build compiles a whole Dispatch with Go and Bun. Unbounded, four or five ran at once once
+    the release sources fetched together, which held a remote-test pod's container at its 12 GiB
+    memory limit (run 20261225T080318Z-ba7ec3ab0deb-b978) and ran two others out of memory.
+    """
+    return {"cpu": 3, "memory": 3072}
+
 def _dispatch_release_build_impl(ctx):
     source = ctx.attr.source[DispatchReleaseSourceInfo]
     if ctx.attr.commit and source.commit != ctx.attr.commit:
@@ -247,7 +264,7 @@ def _dispatch_release_build_impl(ctx):
     output = ctx.actions.declare_directory(ctx.label.name)
     ctx.actions.run_shell(
         command = _RELEASE_COMMAND,
-        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path, source.install.path],
+        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path, source.install.path, source.proxy],
         inputs = depset(
             [ctx.file._bun, ctx.file._build_script, sdk.go, sdk.root_file, sdk.package_list],
             transitive = [source.files, sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
@@ -255,6 +272,7 @@ def _dispatch_release_build_impl(ctx):
         outputs = [output],
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchReleaseBuild",
+        resource_set = _release_build_resources,
         progress_message = "Building Dispatch at %s for %%{label}" % source.commit,
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]

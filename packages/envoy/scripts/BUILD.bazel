@@ -5,7 +5,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
@@ -712,6 +712,22 @@ filegroup(
     name = "reads_dispatch",
     srcs = ["extract-envoy-image.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+tool_harness_test(
+    name = "dispatch_release_go_modules_lock_test",
+    size = "small",
+    src = "dispatch-release-go-modules-lock.test.sh",
+    data = [
+        "dispatch-release-go-modules.lock",
+        "dispatch-release-go-modules-lock.sh",
+        "//bazel/sh:test-lib.sh",
+        "//bazel/tools:go-module-pinned.sh",
+    ],
+    tools = [
+        "git",
+        "go",
+    ],
 )
 
 harness_test(
