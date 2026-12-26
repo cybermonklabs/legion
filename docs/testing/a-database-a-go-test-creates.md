@@ -51,6 +51,8 @@ A pool writes its refusals, and `Transact`'s lines about a commit over that `*Po
 `internal/daemon`'s tests boot daemons, which migrate the database they are given:
 each test's daemons write in a clone of the package's template (`testDSN`), so a boot there finds the schema in place, and the tests run beside each other on databases of their own.
 So do `internal/workflow`'s, each driving its engine over a clone of its own (`migratedPool`), four at a time unless the command line names a `-parallel` (`workflowTestParallelism`).
+An upgrade fixture that stops at an older schema seeds only that schema's columns with SQL before the candidate boots.
+Current record helpers can read fields that the pending migrations have not added, so they cannot prepare that historical state.
 
 Each clone `testdb.Template` hands out also runs `testdb.GenericPlans(name)` (`alter database … set plan_cache_mode = force_generic_plan`), so each session on it plans a statement it prepares once, generically.
 PostgreSQL's default plans each of a session's first five runs of a prepared statement for its values; a daemon's pool keeps its connections for hours, but a test reaches each clone through new connections, and the record's read of an issue takes 2 to 6 ms to plan and under 2 ms to run.

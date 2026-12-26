@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A single-role launcher that is given its gh directory now writes a GitHub credential refresh
+  there, the directory its launch checks, where it wrote a path under its roles directory that
+  such a launcher never reads.
+time: 2026-12-26T07:05:00Z
+custom:
+    Issue: pr9239

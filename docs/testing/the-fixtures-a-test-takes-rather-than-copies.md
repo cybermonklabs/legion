@@ -34,6 +34,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   Under a `-timeout` of 30 s or less that moment has passed before the test starts, so each of them, and the daemon module's `Eventually`, fails at once.
   `packages/envoy`'s `HoldsOnChange` (`internal/testwait/legacy.go`) is `Holds` for a condition whose source signals each change: it asks again at each change and at its poll, and ends at its bound.
 
+- The project-release rig's refused-stop cases use `releaseStopTiming` to advance settlement on a fake clock without shortening `WorkerStopTimeout`.
+  Before advancing, they read the unrefused claim's durable stop and the refused claim's machine/store disagreement independently: a failed write can leave the machine's round cleared while PostgreSQL retains it.
+  Stop settlement and final held-claim settlement have separate timers; each is observed before it is advanced.
+
 - The daemon module's `Eventually` and `Until` hold a test whose fact never comes for their span, and waits that hold their spans one after another, or the run itself, can bring the test binary to 30 s before its deadline (under `-timeout 30m`, about 29.5 minutes after it began).
   Every later `Eventually` or `Until` in that binary then begins past that moment, asks once and fails.
   Such a give-up began after its own end and asked only once, and the line after its failure says it is collateral: how far after its end it began, how long it waited, and the longest completed testwait give-up recorded so far in the test binary, with how long that one waited, its test and what it waited for, or that none is recorded yet (`packages/envoy/testwait`, below).
@@ -243,6 +247,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   For a task replacement that launches another session, use `stepClaimant.receiveWithin` with `stepClaimant.relaunched` before taking the task.
   A stopped task's restart keeps the issue generation.
   If that generation's retro already completed, the fixture must not wait for another retro prompt.
+  An `outboxClaimStore` fixture writes a historical step through `PutClaimStep` after `PutClaim`; ordinary claim writes leave that step unchanged, matching the production store's separate step writer.
 
 - A daemon test that runs a real scratch Dispatch server uses `startScratchDispatchOn` in `packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go`.
   It gives the server its own Postgres database and keeps its listener and database across restarts.
