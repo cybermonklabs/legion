@@ -327,6 +327,50 @@ func TestAdmissionKeepsTheFirstStandingWaitOfAnIssue(t *testing.T) {
 	check("", false)
 }
 
+func TestAdmissionReadsTheRetroPhaseOnlyWhenTheMergeWaitNoLongerStands(t *testing.T) {
+	t.Parallel()
+	rig, root := retroAtTheMerge(t)
+	records := rig.engine.store
+	var runs []record.Run
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		runs, err = records.OpenRuns(t.Context(), tx, []string{root.Key})
+		return err
+	})
+	if len(runs) != 2 || runs[0].Ref.Kind() != record.PlaceMerge || runs[1].Ref.Kind() != record.PlaceRetro {
+		t.Fatalf("want a merge and a retro in order, got %+v", runs)
+	}
+	for _, run := range runs {
+		id := run.Ref.Kind()
+		seedClaimSessionAs(t, rig.pool, run.Claim, run.Role, id)
+		seedOpenRunWait(t, rig.pool, run, id, id)
+	}
+	tag, err := rig.pool.Exec(t.Context(), `update phases set decision = '[]'::jsonb where issue = $1`, root.Key)
+	if err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("set an undecodable phase for the retro: %s, %v", tag, err)
+	}
+	issue := issueRecord(t, rig.pool, root.Key)
+	inFactTx(t, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		facts, err := record.ReadLineFacts(ctx, tx, records, root.Project, []record.Issue{*issue}, nil)
+		if err != nil {
+			return fmt.Errorf("the standing merge wait should skip the retro: %w", err)
+		}
+		if got := facts.DeclaredWaits[root.Key].ID; got != record.PlaceMerge {
+			t.Fatalf("standing wait = %q, want the merger's wait", got)
+		}
+		return nil
+	})
+	seedClaimSessionAs(t, rig.pool, runs[0].Claim, runs[0].Role, "replacement")
+	inFactTx(t, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.ReadLineFacts(ctx, tx, records, root.Project, []record.Issue{*issue}, nil)
+		var decodeErr *json.UnmarshalTypeError
+		if !errors.As(err, &decodeErr) || decodeErr.Value != "array" {
+			t.Fatalf("after the merger changed sessions: got %v, want the retro's phase decode error", err)
+		}
+		return nil
+	})
+}
+
 func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"CI settlement", "role message", "session message"} {

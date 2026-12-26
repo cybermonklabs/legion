@@ -30,28 +30,26 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 		issue := byKey[run.Ref.Issue()]
 		return issue == nil || run.Wait == nil || run.Mark != RunOpen || run.Ref.Generation() != issue.Generation
 	})
+	var state waitStateReader = store
+	if len(open) > 1 {
+		state, err = readWaitState(ctx, tx, project, open)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	standing := make(map[string]RunWait)
-	if len(open) == 1 {
-		run := &open[0]
+	for i := range open {
+		run := &open[i]
 		key := run.Ref.Issue()
-		cause, err := WaitEndCause(ctx, store, tx, *byKey[key], *run)
+		if _, kept := standing[key]; kept {
+			continue
+		}
+		cause, err := waitEndCause(ctx, state, tx, *byKey[key], *run)
 		if err != nil {
 			return nil, nil, err
 		}
 		if cause == "" {
 			standing[key] = *run.Wait
-		}
-	} else if len(open) > 1 {
-		causes, err := store.WaitEndCauses(ctx, tx, project, open)
-		if err != nil {
-			return nil, nil, err
-		}
-		for i := range open {
-			run := &open[i]
-			key := run.Ref.Issue()
-			if _, kept := standing[key]; !kept && causes[run.Ref] == "" {
-				standing[key] = *run.Wait
-			}
 		}
 	}
 	var released []string
