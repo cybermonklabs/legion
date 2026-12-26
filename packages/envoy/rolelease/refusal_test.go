@@ -326,6 +326,84 @@ func TestRecipientRefusalRecordsBeforePassing(t *testing.T) {
 			})
 		}},
 	}
+	for _, test := range []struct {
+		name     string
+		streamID string
+		role     string
+		subject  string
+		move     bool
+	}{
+		{name: "dead-letter-other-stream", streamID: recOtherStream},
+		{name: "dead-letter-other-mailbox", role: "planner"},
+		{name: "dead-letter-other-publication-subject", subject: s2DeadLetterSubject(s2Bravo)},
+		{name: "dead-letter-exact-identity", move: true},
+	} {
+		rows = append(rows, recRow[s2Impl]{test.name, func(impl s2Impl) error {
+			return s2Run(impl, true, func(ctx context.Context, w *s2World) error {
+				m, err := w.send(ctx, recProject, "")
+				if err != nil {
+					return err
+				}
+				d, err := w.refuse(ctx, w.req(m), false)
+				if err := s2Installed(w, d, err, m); err != nil {
+					return err
+				}
+				state := w.state(recProject)
+				refusal := *state.Pending.Refusal
+				in := w.deadLetterInput(recProject, refusal)
+				if test.streamID != "" {
+					in.Refusal.StreamID = test.streamID
+				}
+				if test.role != "" {
+					in.Role = recProject + "." + test.role
+					in.Refusal.Subject, err = native.RoleMailboxSubject(recProject, test.role)
+					if err != nil {
+						return err
+					}
+				}
+				p, err := rolelease.RefusalDeadLetter(in, 0)
+				if err != nil {
+					return err
+				}
+				p.Subject = s2DeadLetterSubject(recProject)
+				if test.subject != "" {
+					p.Subject = test.subject
+				}
+				published, err := w.notes.Publish(ctx, p)
+				if err != nil {
+					return err
+				}
+				stored, err := w.notes.Get(ctx, published.Sequence)
+				if err != nil {
+					return err
+				}
+				before := w.leases.LastSequence()
+				writes := len(w.journal.Landed())
+				batch, err := impl.move(w.read(), recProject, refusal, &stored)
+				if !test.move {
+					return errors.Join(
+						s2Expect(errors.Is(err, rolelease.ErrRecordState), "the move with %s returned %v, want ErrRecordState", test.name, err),
+						s2Expect(batch == nil, "the move with %s returned a write batch", test.name),
+						s2Expect(reflect.DeepEqual(w.state(recProject), state), "the move with %s changed the handled position or pending state", test.name),
+						s2NoWrite(test.name, w, before),
+						s2Expect(len(w.journal.Landed()) == writes, "the move with %s wrote to a store", test.name),
+					)
+				}
+				if err != nil || batch == nil {
+					return fmt.Errorf("the exact-identity dead letter returned batch %+v and error %v, want a position write", batch, err)
+				}
+				if err := w.apply(ctx, batch); err != nil {
+					return err
+				}
+				passed := w.state(recProject)
+				return errors.Join(
+					s2Expect(passed.Handled == m.seq, "the exact-identity move left handled %d, want %d", passed.Handled, m.seq),
+					s2Expect(samePendingSlot(passed.Pending, state.Pending), "the exact-identity move changed the pending refusal"),
+					s2Expect(len(w.journal.Landed()) == writes+1, "the exact-identity move did not write exactly once"),
+				)
+			})
+		}})
+	}
 	passRefusal := s2Real().with(func(i *s2Impl) {
 		i.inputClaim = func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy) (rolelease.InputClaimDecision, error) {
 			return rolelease.DecideInputClaim(withoutPending(read, req.Binding.Project), req, stored)
