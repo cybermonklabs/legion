@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `WrittenArtifactVersionEventPayloadSchema` takes an optional `body`: the version's Markdown, which
+  Dispatch's `artifact.version` of a document carries beside `diff`. `server.started`'s
+  `emits_fields` names it as `artifact.version:body`.
+time: 2026-12-24T17:55:00Z
+custom:
+    Issue: INFRA-979

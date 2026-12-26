@@ -3313,6 +3313,41 @@ Each issue's count of spec and plan versions (INFRA-979 R7), from `events.docume
 | `spec_changed_at` | `Nullable(DateTime64(3, 'UTC'))` | The newest spec version's time; NULL for none. |
 | `plan_changed_at` | `Nullable(DateTime64(3, 'UTC'))` | The newest plan version's time; NULL for none. |
 
+### events.artifact_versions
+
+Each version of every document after its first, one row for each `artifact.version` event, with the version's body (INFRA-979 row 79). Dispatch's `artifact.version` carries `body`, the version's Markdown as `GET /api/v1/artifacts/{id}/versions/{n}` answers it (`markdown`) and `dispatch doc-read --version` prints it; its typed blocks are in it as written, so a version that changes one block's attributes has a body of its own. A document's first version is its `artifact.created` (or, for a spec, its issue's `issue.created`), which carries no body, so it has no row here. A version of an uploaded file (one whose version names a `mime`) has no row either. A build announces the field as `artifact.version:body` in its `server.started` `emits_fields`.
+A version whose event the bus refused carries no body here: the outbox sent a stand-in in its place (`payload_omitted`, which keeps the version's number and time), and so does an event of a build before the field; both read `body_stored` 0, and the whole version reads from Dispatch (`GET /api/v1/events/log`, or the version read above). Where the store holds both a stand-in and the whole event, in either order, the row is the whole event's, before and after any merge: the view reads `events.artifact_version_rows` with `FINAL`. To read a document as it stood at a time, take its row of the greatest `version` with `at` at or before that time. Name the issue (`project` and `issue_key`) in the query's `WHERE`, so the read reaches `events.artifact_version_rows` by its sort key; a project document's rows have an empty `issue_key`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The document's project; empty for a document of no project. |
+| `issue_key` | `String` | The document's issue; empty for a project's document. |
+| `event_id` | `UInt64` | The Dispatch event that wrote the version. |
+| `artifact_id` | `String` | The document's id. |
+| `name` | `String` | The document's name at the event. |
+| `version` | `UInt32` | The version's number, Dispatch's own. |
+| `body` | `String` | The version's Markdown; empty where `body_stored` is 0. |
+| `body_stored` | `UInt8` | 1 where the event carried the body; 0 for a stand-in or an event of a build before the field. |
+| `at` | `DateTime64(3, 'UTC')` | When Dispatch made the version (its `created_at`), the time Dispatch's own reads at a cut compare. |
+| `author` | `String` | The event's writer as `kind:id` (`user:ann@example.com`, `session:<id>`). |
+
+### events.artifact_version_rows
+
+The rows `events.artifact_versions` reads, filled by its materialized view from each insert into `events.dispatch_events` of an `artifact.version` of a document, and once by migration `20261224204900_artifact_versions` from the rows stored before it. Its version column is `body_stored`, so of two rows of one event a merge and `FINAL` keep the one that carries the body, whichever arrived last; `events.dispatch_events`, which has no version column, keeps the copy it took last, a stand-in where one came after the whole event. Read it through `events.artifact_versions`.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.artifact_versions`. |
+| `issue_key` | `String` | As `events.artifact_versions`. |
+| `event_id` | `UInt64` | As `events.artifact_versions`. |
+| `artifact_id` | `String` | As `events.artifact_versions`. |
+| `name` | `String` | As `events.artifact_versions`. |
+| `version` | `UInt32` | As `events.artifact_versions`. |
+| `body` | `String` | As `events.artifact_versions`. |
+| `body_stored` | `UInt8` | As `events.artifact_versions`; the table's version column. |
+| `at` | `DateTime64(3, 'UTC')` | As `events.artifact_versions`. |
+| `author` | `String` | As `events.artifact_versions`. |
+
 ### events.prompts
 
 Each prompt the daemon delivered to a worker of an issue, one row for each delivery that reached it (INFRA-979 R7, the daemon's prompts per issue and session). A send's facts are paired by its `send` id, in any order: a send that any refusal names (`prompt_refused`, or a `prompt_result` of outcome `refused`) or whose result is an error other than `timeout` or `closed` was not delivered; otherwise one with a `sent` result or a `prompt_confirmed` was; otherwise it reads unknown. A delivery was delivered when one of its sends was, to that send's session (the earliest such send's). A delivery that was not delivered, or reads unknown, has no row.
@@ -3474,6 +3509,23 @@ The snapshots of every issue's blocker waits, which `events.issue_blocker_wait_r
 | `plan_latest` | `UInt32` | As `events.document_versions_by_issue`. |
 | `spec_changed_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.document_versions_by_issue`. |
 | `plan_changed_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.document_versions_by_issue`. |
+
+### events.artifact_versions_public
+
+`events.artifact_versions`' rows of projects marked public: no row of a private project and no row of no project, such as a document an agent's conversation owns.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.artifact_versions`. |
+| `issue_key` | `String` | As `events.artifact_versions`. |
+| `event_id` | `UInt64` | As `events.artifact_versions`. |
+| `artifact_id` | `String` | As `events.artifact_versions`. |
+| `name` | `String` | As `events.artifact_versions`. |
+| `version` | `UInt32` | As `events.artifact_versions`. |
+| `body` | `String` | As `events.artifact_versions`. |
+| `body_stored` | `UInt8` | As `events.artifact_versions`. |
+| `at` | `DateTime64(3, 'UTC')` | As `events.artifact_versions`. |
+| `author` | `String` | As `events.artifact_versions`. |
 
 ### events.prompts_public
 

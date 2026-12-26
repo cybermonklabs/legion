@@ -77,11 +77,12 @@ type Stored struct {
 }
 
 type VersionResult struct {
-	Version model.Version
-	Wrote   bool
-	Changes model.ReferenceChanges
-	Blocks  graphstore.Uncaused
-	held    renderedTree // kept for one release: decisions-step
+	Version  model.Version
+	Wrote    bool
+	Markdown string
+	Changes  model.ReferenceChanges
+	Blocks   graphstore.Uncaused
+	held     renderedTree // kept for one release: decisions-step
 }
 
 type EditOutcome struct {

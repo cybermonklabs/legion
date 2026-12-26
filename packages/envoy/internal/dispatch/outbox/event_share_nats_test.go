@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -357,6 +358,76 @@ func TestRunPublishesAStandInForAPlanNATSRefuses(t *testing.T) {
 	if len(logged) != 1 || logged[0].ID != event.ID || logged[0].Payload.ID != planID || len(logged[0].Payload.Tasks) != len(tasks) {
 		t.Fatalf("the event log's read after %d holds %d events, want event %d with plan %s and its %d tasks whole",
 			stored.ID-1, len(logged), event.ID, planID, len(tasks))
+	}
+}
+
+func TestRunPublishesAStandInForADocumentVersionNATSRefuses(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "_INBOX.>", "$JS.API.>")
+	issueTopic := "notifications.dispatch.issue.T-1.artifact.version"
+	received := subscribe(t, subscriber, issueTopic)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	const artifactID = "3d0c7a52-8f1e-4b6a-9c2d-5e7f1a3b9c40"
+	body := strings.Repeat("The goal holds.\n\n", 58_000)
+	summary := strings.Repeat("s", 300)
+	payload := docs.ArtifactVersionEventPayload(artifactID, "goal-check.md", model.Version{
+		Number: 2, Named: true, Summary: &summary, Authors: []model.Actor{{Kind: "user", ID: "alice"}}, CreatedAt: time.Date(2026, 12, 24, 17, 0, 0, 0, time.UTC),
+	}, &body, nil, model.ReferenceChanges{})
+	if encoded, err := json.Marshal(payload); err != nil {
+		t.Fatal(err)
+	} else if len(body) > 1<<20 || int64(len(encoded)) <= subscriber.MaxPayload() {
+		t.Fatalf("a body of %d bytes encodes to a payload of %d bytes against the server's maximum of %d, want a body a document holds whose payload the server refuses",
+			len(body), len(encoded), subscriber.MaxPayload())
+	}
+	if encoded, err := json.Marshal(payload["version"]); err != nil || len(encoded) <= standInPayloadFieldBytes {
+		t.Fatalf("the version encodes to %d bytes (%v), want more than the %d a stand-in keeps of a field whole",
+			len(encoded), err, standInPayloadFieldBytes)
+	}
+	event := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "artifact.version", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: payload,
+	})
+	stop := run(t, database, client, broker)
+	defer stop()
+
+	waitFor(t, "the event marked published", func() bool {
+		return publishedAt(t, database, event.ID) != nil
+	})
+	envelope, carried := eventPayload(t, received, issueTopic)
+	if want := "dispatch-" + strconv.FormatInt(event.ID, 10); envelope.EventID != want {
+		t.Fatalf("the stand-in's event id is %q, want %q", envelope.EventID, want)
+	}
+	if carried["payload_omitted"] != true {
+		t.Fatalf("the stand-in does not say its payload was left out: %v", carried)
+	}
+	if _, kept := carried["body"]; kept {
+		t.Fatalf("the stand-in kept the body NATS refused, so it is refused too")
+	}
+	version, _ := carried["version"].(map[string]any)
+	if carried["artifact_id"] != artifactID || carried["name"] != "goal-check.md" || version["number"] != float64(2) || version["created_at"] != "2026-12-24T17:00:00Z" {
+		t.Fatalf("the stand-in dropped a short field that names the document, its version's number or its time: %v", carried)
+	}
+	if _, kept := version["summary"]; kept {
+		t.Fatalf("the stand-in kept the version's %d-character summary, a member past the %d bytes it keeps: %v", len(summary), standInPayloadFieldBytes, version)
+	}
+	request := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/events/log?after=%d&limit=1", event.ID-1), nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
+	answerRoute(t, database, broker).ServeHTTP(response, request)
+	var logged []struct {
+		ID      int64 `json:"id"`
+		Payload struct {
+			ArtifactID string `json:"artifact_id"`
+			Body       string `json:"body"`
+		} `json:"payload"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &logged) != nil {
+		t.Fatalf("read event %d from the event log: status=%d body=%.200s", event.ID, response.Code, response.Body.String())
+	}
+	if len(logged) != 1 || logged[0].ID != event.ID || logged[0].Payload.ArtifactID != artifactID || logged[0].Payload.Body != body {
+		t.Fatalf("the event log's read after %d holds %d events, want event %d of document %s with its body of %d bytes whole",
+			event.ID-1, len(logged), event.ID, artifactID, len(body))
 	}
 }
 

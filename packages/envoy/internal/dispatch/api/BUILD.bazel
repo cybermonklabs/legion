@@ -185,6 +185,10 @@ BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
 ]
 
+ARTIFACT_VERSION_STORE = [
+    "TestADocumentsBodyAtEachVersionReadsFromTheStore",
+]
+
 _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
@@ -195,7 +199,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + ARTIFACT_VERSION_STORE),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -558,6 +562,30 @@ go_test_part(
     env = _API_ENV,
     services = [
         "clickhouse",
+        "nats_event_store",
+        "postgres",
+    ],
+    shared = True,
+    tags = [
+        "resources:memory:5500",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_artifact_versions_containers_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ARTIFACT_VERSION_STORE),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 60,
+    env = _API_ENV,
+    services = [
+        "clickhouse_migrated",
         "nats_event_store",
         "postgres",
     ],

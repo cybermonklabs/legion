@@ -4135,7 +4135,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 	}
 	want := refs.TupleKinds()
 	emits := []string{"step.recorded", "plan.recorded"}
-	fields := []string{"handoff.recorded:waits_for"}
+	fields := []string{"handoff.recorded:waits_for", "artifact.version:body"}
 	for i, row := range read {
 		if row.commit != commits[i] {
 			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])

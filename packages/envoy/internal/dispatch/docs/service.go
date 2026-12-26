@@ -1222,10 +1222,13 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 func ArtifactVersionEventPayload(
 	artifactID, name string,
 	version model.Version,
-	diff *string,
+	body, diff *string,
 	changes model.ReferenceChanges,
 ) map[string]any {
 	payload := map[string]any{"artifact_id": artifactID, "name": name, "version": version}
+	if body != nil {
+		payload["body"] = *body
+	}
 	if diff != nil {
 		payload["diff"] = *diff
 	}

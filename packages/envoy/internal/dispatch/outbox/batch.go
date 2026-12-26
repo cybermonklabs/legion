@@ -956,15 +956,8 @@ var standInWholeFields = map[string]bool{
 	"ask_sessions": true, "project_key": true, "artifact_slug": true, "named_targets": true,
 }
 
-// standInEnvelope is item with the event's payload left out: the same topic, event id and
-// payload_summary, and in place of the payload an object holding every top-level field of it
-// whose encoded value is at most standInPayloadFieldBytes, and every field standInWholeFields
-// names whatever its size, plus payload_omitted: true. A reader then learns which event it is
-// and reads the item itself for the rest, where today it learns nothing at all.
-//
-// A payload that is not a JSON object - an array, a string, a number, a boolean, null, or no
-// payload at all - has no field to keep, so its stand-in's payload is {"payload_omitted":true}.
-// So every event has a stand-in.
+var standInMemberFields = map[string]bool{"version": true}
+
 func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 	var event map[string]json.RawMessage
 	if json.Unmarshal([]byte(item.Payload), &event) != nil || event == nil {
@@ -976,8 +969,13 @@ func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 	_ = json.Unmarshal(event["payload"], &payload)
 	kept := make(map[string]json.RawMessage, len(payload)+1)
 	for name, value := range payload {
-		if len(value) <= standInPayloadFieldBytes || standInWholeFields[name] {
+		switch {
+		case len(value) <= standInPayloadFieldBytes || standInWholeFields[name]:
 			kept[name] = value
+		case standInMemberFields[name]:
+			if members, ok := standInMembers(value); ok {
+				kept[name] = members
+			}
 		}
 	}
 	kept["payload_omitted"] = json.RawMessage("true")
@@ -986,4 +984,18 @@ func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 	encoded, _ := json.Marshal(event)
 	item.Payload = string(encoded)
 	return item
+}
+
+func standInMembers(value json.RawMessage) (json.RawMessage, bool) {
+	var members map[string]json.RawMessage
+	if json.Unmarshal(value, &members) != nil || members == nil {
+		return nil, false
+	}
+	for name, member := range members {
+		if len(member) > standInPayloadFieldBytes {
+			delete(members, name)
+		}
+	}
+	encoded, err := json.Marshal(members)
+	return encoded, err == nil
 }
