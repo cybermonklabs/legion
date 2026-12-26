@@ -76,6 +76,8 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
             ...defined("failed", optionalNumber(args, "failed")),
             ...defined("skipped", optionalNumber(args, "skipped")),
             ...defined("excluded", optionalNumber(args, "excluded")),
+            ...defined("request_id", optionalString(args, "request_id")),
+            ...defined("ran", optionalBoolean(args, "ran")),
           },
         }
       : {

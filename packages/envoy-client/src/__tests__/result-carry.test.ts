@@ -173,6 +173,7 @@ for (const [flag, value] of [
   ["--failed", "0"],
   ["--skipped", "0"],
   ["--excluded", "0"],
+  ["--request-id", "step/run-1"],
 ] as const) {
   test(`dispatch result refuses ${flag} with --carried-from before sending anything`, async () => {
     const { code, stdout } = await run([...argv, flag, value]);
