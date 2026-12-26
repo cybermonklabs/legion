@@ -254,6 +254,16 @@ The gate does not upload any runs if an input run has missing queries or an inva
 `gate` writes `search-gate-record.json` to the change's issue.
 A dry run writes `search-gate-dry-run.json` to the issue named by `--record-issue` instead.
 
+For the placement gate, add `--placement-reverse-control` to `gate`.
+After the gate record is written, the command reads it back before comparing the original baseline with its first 50 results reversed for each query.
+The baseline must pass against itself before the reversed ranking can serve as a control.
+Results after rank 50 stay in place.
+The control uses the same judgments and gate arithmetic, makes no judge calls, and leaves ungraded items ungraded.
+An absent judgment required by the reversed ranking stops the control with `Ungraded items`.
+It writes `search-gate-placement-reverse.json` as an uncounted dry-run record with the frozen gate's version, commit and run count.
+The command refuses to run the control without the newly written gate record or as part of a standalone `--dry-run`.
+It also refuses a reversed control whose verdict passes, without altering the original gate record.
+
 Each saved run and each baseline mode must have one answer line per query in the scored selection.
 In all-half mode, `score`, `outcome`, and `gate` (including a dry run) refuse a run with missing or extra queries before reading result items.
 Tuning scoring requires exact coverage after known held-out lines are removed; it never drops an ID merely because its hash is held out.
@@ -510,8 +520,8 @@ The command leaves these placeholders for the Job:
 | `test` | Test-only settings such as `no_textsearch`, `omit_table`, `token_source`, `rate_items_per_minute`, and `unmatched_embedder`. Defaults to `{}`. Export runs cannot set test settings. |
 | `deadline_seconds` | Optional probe-only integer from 1 to 43,200. Sets the Job and pod deadlines. |
 | `probe` | Optional object. `action` is `check` (the default), `oom`, or `deadline`. `memory_limit` sets the probe's memory request and limit, for example `"512Mi"`. |
-| `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. Use `baseline_commit` to pin the comparison's baseline to a full commit SHA. The named `main` build's resolved commit must match that pin, or the current main tip when the pin is omitted. |
-| `dry_run` | Optional comparison with the same fields as `gate`. It writes its aims and verdict to `record_issue` without counting a gate run. |
+| `gate` | Optional `{"issue":"ACME-3","aim":["short"],"main":"main","change":"change","steps":{"ranking":"step-1"}}`. Use `baseline_commit` to pin the comparison's baseline to a full commit SHA. The named `main` build's resolved commit must match that pin, or the current main tip when the pin is omitted. Set `placement_reverse_control` to `true` with an explicit `baseline_commit` to run the saved-baseline reversal after the counted gate. |
+| `dry_run` | Optional comparison with the same build fields as `gate`, without `placement_reverse_control`. It writes its aims and verdict to `record_issue` without counting a gate run. |
 
 For runs with a set, the command runs the scorer's judge check before it contacts Kubernetes.
 When a comparison specifies its judges, the same model names go to preflight and the scorer.

@@ -1907,6 +1907,37 @@ class ScoringJoinTest(CommandTest):
         self.assertIn("score_set.py gate failed", self.error)
         self.assertEqual(len(self.runner.scores), 1)
 
+    def test_copy_forwards_the_placement_reverse_control_for_the_pinned_gate(self):
+        client = reference_set_v3(quality_set_test.person("P003"))
+        gate = {"issue": "ACME-9", "aim": ["short"], "baseline_commit": MAIN,
+                "placement_reverse_control": True}
+        request = spec(builds=[build("main", "main"), build("change")],
+                       set={"issue": REFERENCE_SET_ISSUE}, gate=gate, **PLACEMENT_JUDGES)
+        self.runner.score_status = [(0, "Placement reverse control verdict: fail\nGate verdict: pass\n")]
+        with patch("copy_run.start_check"):
+            self.assertEqual(self.invoke(request, client=client), 0, self.error)
+        [argv] = self.runner.scores
+        self.assertIn("--placement-reverse-control", argv)
+        self.assertIn("Placement reverse control verdict: fail", self.out)
+        self.assertIn("Gate verdict: pass", self.out)
+        [receipt] = [json.loads(data) for _, name, data in self.uploads if name.startswith("copy-run-")]
+        self.assertIs(receipt["gate"]["placement_reverse_control"], True)
+        for stdout in ("Gate verdict: pass\n",
+                       "Placement reverse control verdict: pass\nGate verdict: pass\n"):
+            with self.subTest(stdout=stdout), patch("copy_run.start_check"):
+                self.runner = Runner(self.kubeconfig)
+                self.runner.score_status = [(0, stdout)]
+                self.assertEqual(self.invoke(request, client=client), 1, self.error)
+                self.assertIn("without a failing placement reverse control verdict", self.error)
+                self.assertNotIn("Gate verdict: pass", self.out)
+
+    def test_copy_refuses_a_placement_reverse_control_without_a_baseline_pin(self):
+        request = spec(builds=[build("main", "main"), build("change")], set={"issue": REFERENCE_SET_ISSUE},
+                       gate={"issue": "ACME-9", "aim": ["short"], "placement_reverse_control": True},
+                       **PLACEMENT_JUDGES)
+        self.refused(request, "placement reverse control requires gate.baseline_commit",
+                     client=reference_set_v3(quality_set_test.person("P003")))
+
     def test_a_zero_exit_without_the_terminal_verdict_refuses_the_comparison(self):
         client = reference_set_v3(quality_set_test.person("P003"))
         for comparison in ("gate", "dry_run"):

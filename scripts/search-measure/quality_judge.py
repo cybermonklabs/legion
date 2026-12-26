@@ -553,6 +553,12 @@ class JudgingResult:
                       refused=sum(qid in query_ids for _, qid, _ in self.refused),
                       second_model=public_model(self.second_model, "--second-judge"), agreement=self.agreement)
 
+    def for_reported_pairs(self, pairs):
+        pairs = set(pairs) | self.agreement_pairs
+        return replace(self,
+                       refused={pair: reason for pair, reason in self.refused.items() if pair[1:] in pairs},
+                       unjudged={pair: reason for pair, reason in self.unjudged.items() if pair[1:] in pairs})
+
     def report(self, query_set, *, production=False, structured_tuning=False):
         query_ids = {query.id for query in query_set.queries}
         reasons = {
@@ -735,6 +741,23 @@ def read_known_grades(query_set, setup):
                          kappa_text(original if setup.set_judge else grades, sample), agreement_pairs)
 
 
+def with_saved_primary_reasons(query_set, setup, judged):
+    """Retain saved failure status that the original ranking did not report."""
+    if setup.prompt is None:
+        return judged
+    model = setup.model
+    local, saved, _ = setup.inputs[model]
+    rows = _selected_pairs(query_set, _merge_judgments(local, saved))
+    stored = pool_grades(query_set) if setup.set_judge else {}
+    reported = {pair[1:] for pair in judged.unjudged.keys() | judged.refused.keys() if pair[0] == model}
+    unreported = {pair for pair, row in rows.items() if pair in judged.grades and pair not in reported
+                  and ("unjudged" in row or "refused" in row)
+                  and judged.grades[pair] == (0 if "refused" in row else row["grade"])}
+    return replace(judged,
+                   unjudged=judged.unjudged | _pair_reasons(rows, unreported, stored, model, "unjudged"),
+                   refused=judged.refused | _pair_reasons(rows, unreported, stored, model, "refused"))
+
+
 def grade_runs(query_set, items, candidates, setup, *, baseline_runs=()):
     """Grade scored candidates, plus the selected stored pool and raw baseline top 10 for a new judge."""
     use_stored = setup.set_judge
@@ -771,4 +794,5 @@ def grade_runs(query_set, items, candidates, setup, *, baseline_runs=()):
             refused.update(refusals)
 
     agreement = kappa_text(original if use_stored else grades, sample)
-    return JudgingResult(judge.id, grades, calls, unjudged, refused, setup.second_model, agreement)
+    return JudgingResult(judge.id, grades, calls, unjudged, refused, setup.second_model, agreement,
+                         frozenset(sample) if query_set.version >= 3 else frozenset())

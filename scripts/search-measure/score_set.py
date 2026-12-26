@@ -23,13 +23,13 @@ from quality_gate import RUN_LABEL as _RUN_LABEL
 from quality_gate import compare as compare_gate
 from quality_gate import (
     DEFAULT_LEAVE_OUT_CASES, aimed_classes, build_record, cases_references, check_step_name, gate_history,
-    gate_scoring_set, print_aims, print_comparison, print_leave_out, resolve_leave_out, save_record,
-    select_run_queries, start_check,
+    gate_scoring_set, placement_baseline_commit, placement_reverse_control, print_aims, print_comparison,
+    print_leave_out, resolve_leave_out, save_record, select_run_queries, start_check,
 )
 from quality_judge import (
     JudgingResult, JudgingSetup, KeptJudgments, add_judge_arguments, check_judging, grade_runs, is_set_judge,
     kappa_text, load_prompt, model_family, parse_models_under_test, pool_grades, prepare_judgments, read_known_grades,
-    sample_grades,
+    sample_grades, with_saved_primary_reasons,
 )
 from quality_output import (
     OutputRefused, PublicOutput, choice, commit as checked_commit, join, message, phrase, position, prompt_hash, token,
@@ -223,10 +223,7 @@ def _grade_runs(args, query_set, items, judging, *, groups, keep_item, baseline_
         if not (judged.refused or judged.unjudged):
             return judged
         candidates = _ranked_candidates(query_set, groups, keep_item, run_removals)
-        reported_pairs = candidates.keys() | judged.agreement_pairs
-        return replace(judged,
-                       refused={pair: reason for pair, reason in judged.refused.items() if pair[1:] in reported_pairs},
-                       unjudged={pair: reason for pair, reason in judged.unjudged.items() if pair[1:] in reported_pairs})
+        return judged.for_reported_pairs(candidates)
     candidates = _ranked_candidates(query_set, groups, keep_item, run_removals)
     return grade_runs(query_set, items, candidates, judging, baseline_runs=baseline_runs)
 
@@ -648,10 +645,15 @@ def _gate(args):
         raise ScoreRefused("a dry run requires --record-issue")
     if not args.dry_run and args.record_issue:
         raise ScoreRefused("--record-issue is only for a dry run")
+    if args.placement_reverse_control and args.dry_run:
+        reason = "placement reverse control requires a counted gate"
+        raise with_diagnostics(ScoreRefused(reason), Diagnostic("gate", reason))
     references, (whole_paths, step_paths) = _gate_options(args)
     client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
     query_set, artifacts = _scoring_set(args, client)
     blind_gate = args.blind_gate
+    if args.placement_reverse_control and not blind_gate:
+        raise ScoreRefused("placement reverse control requires set version 3 or later")
     left_out, leave_out_numbers = resolve_leave_out(query_set, artifacts, args.leave_out_set_version, references)
     scoring_set = gate_scoring_set(query_set, left_out)
     if blind_gate:
@@ -695,6 +697,8 @@ def _gate(args):
         return sides
 
     whole = {mode: read_pair(mode, pair, "whole change") for mode, pair in whole_paths.items()}
+    if args.placement_reverse_control:
+        baseline_commit = placement_baseline_commit(whole)
     if blind_gate:
         for mode, pair in whole.items():
             saved_commit = pair["change"].header.get("commit")
@@ -747,6 +751,14 @@ def _gate(args):
                 print(f"{label}: {mode}")
             print_comparison(numbers, protected=blind_gate)
     scoring.print_unknown_owners()
+    if args.placement_reverse_control:
+        control_judgments = with_saved_primary_reasons(scoring_set, inputs.judging, judged)
+        control = placement_reverse_control(target, record, scoring_set, whole, control_judgments,
+                                            keep_item=scoring.keep_item, baseline_commit=baseline_commit)
+        PublicOutput(print).line(message("Placement reverse control verdict: {}", choice(control, ("pass", "fail"))))
+        if control != "fail":
+            reason = "placement reverse control must fail"
+            raise with_diagnostics(ScoreRefused(reason), Diagnostic("gate", reason))
     verdict = record["verdict"]
     selection = phrase("Dry run") if args.dry_run else phrase("Gate")
     PublicOutput(print).line(message("{} verdict: {}", selection, choice(verdict, ("pass", "fail"))))
@@ -847,6 +859,8 @@ def main(argv=None):
     gate.add_argument("--change-keywords", type=Path)
     gate.add_argument("--step", action="append", metavar="NAME=FULL,KEYWORDS", default=[])
     gate.add_argument("--dry-run", action="store_true")
+    gate.add_argument("--placement-reverse-control", action="store_true",
+                      help="after freezing the gate, score the baseline with its first 50 hits reversed")
     gate.add_argument("--copy-tuning-judgments", action="store_true", help=argparse.SUPPRESS)
     gate.add_argument("--record-issue")
     gate.add_argument("--items", type=Path)

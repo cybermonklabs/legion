@@ -307,7 +307,10 @@ def _validate_round_trip(options):
 
 def _comparison(options, field, record_issue):
     required = ("issue", "aim") if field == "gate" else ("aim",)
-    _object(options, field, required=required, optional=("issue", "main", "change", "steps", "baseline_commit"))
+    optional = ("issue", "main", "change", "steps", "baseline_commit")
+    if field == "gate":
+        optional += ("placement_reverse_control",)
+    _object(options, field, required=required, optional=optional)
     options = {"issue": record_issue, "main": "main", "change": "change", "steps": {}, **options}
     for key in ("issue", "main", "change"):
         _string(options[key], f"{field}.{key}")
@@ -316,6 +319,10 @@ def _comparison(options, field, record_issue):
         if not isinstance(commit, str) or not SHA.fullmatch(commit):
             raise Refused(f"{field}.baseline_commit: expected a 40-hex SHA")
         options["baseline_commit"] = commit.lower()
+    if "placement_reverse_control" in options and type(options["placement_reverse_control"]) is not bool:
+        raise PublicRefused(phrase("gate.placement_reverse_control must be a boolean"))
+    if options.get("placement_reverse_control") and "baseline_commit" not in options:
+        raise PublicRefused(phrase("placement reverse control requires gate.baseline_commit"))
     _strings(options["aim"], f"{field}.aim")
     aimed_classes(options["aim"])
     if not isinstance(options["steps"], dict):
@@ -933,6 +940,8 @@ def select_set(spec, builds, main_commit, read_dispatch):
         reason = f"gate or dry run requires the newest frozen set (version {query_set.version})"
         raise with_diagnostics(Refused(reason), Diagnostic("set", reason))
     blind_gate = bool(comparisons) and query_set.version >= 3
+    if any(comparison.get("placement_reverse_control") for comparison in comparisons) and not blind_gate:
+        raise PublicRefused(phrase("placement reverse control requires set version 3 or later"))
     query_set = select_half(query_set, selection.get("half", "all"))
     try:
         models_under_test = quality_judge.parse_models_under_test(spec["models_under_test"])
@@ -1113,6 +1122,9 @@ def _score(argv, runner, out, *, public=None, tuning_ids=()):
     stdout = (result.stdout or "").rstrip()
     lines = stdout.splitlines()
     verdict = "Dry run" if "--dry-run" in argv else "Gate"
+    if "--placement-reverse-control" in argv:
+        if lines[-2:-1] != ["Placement reverse control verdict: fail"]:
+            raise PublicRefused(phrase("score_set.py completed without a failing placement reverse control verdict"))
     failed = result.returncode == 1 and lines[-1:] == [f"{verdict} verdict: fail"]
     passed = result.returncode == 0 and lines[-1:] == [f"{verdict} verdict: pass"]
     if argv[0] == "gate" and result.returncode == 0 and not passed:
@@ -1121,6 +1133,8 @@ def _score(argv, runner, out, *, public=None, tuning_ids=()):
         if passed or failed:
             for judgment in _copy_tuning_judgments(lines, tuning_ids):
                 public.line(judgment)
+            if "--placement-reverse-control" in argv:
+                public.line(phrase("Placement reverse control verdict: fail"))
             public.line(message("{} verdict: {}", choice(verdict, ("Dry run", "Gate")),
                                 phrase("fail") if failed else phrase("pass")))
             return result.returncode
@@ -1156,6 +1170,8 @@ def _score_runs(spec, builds, query_set, paths, items, runner, out, *, public=No
             continue
         argv = ["gate", *shared, "--issue", comparison["issue"],
                 "--commit", by_name[comparison["change"]]["commit"]]
+        if comparison.get("placement_reverse_control"):
+            argv += ["--placement-reverse-control"]
         for aim in comparison["aim"]:
             argv += ["--aim", aim]
         for side in ("main", "change"):
@@ -1320,6 +1336,8 @@ def _public_comparison(comparison):
                            for step, build in comparison["steps"].items()})
     if "baseline_commit" in comparison:
         result.update(fields(baseline_commit=commit(comparison["baseline_commit"], "baseline commit")))
+    if comparison.get("placement_reverse_control"):
+        result.update(fields(placement_reverse_control=True))
     return result
 
 
