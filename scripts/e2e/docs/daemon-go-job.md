@@ -24,6 +24,7 @@ The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`,
 The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
 The client uses `go list` in the tested module to resolve each package argument, including Go import paths, to one package in the checkout.
 It asks Bazel for test rules in those packages at `--ref` with any `--patch` applied, and for the second server's arguments.
+That query runs in Bazel's batch mode with an output base in the client's run directory under `TMPDIR` (`~/.cache` when `TMPDIR` is unset), which the client deletes when it exits, so the query leaves no Bazel server and no output base behind.
 For a timed service test, it follows the evaluated `service` label to the executable that declares the environment and services.
 It refuses the request if that referenced rule is missing.
 A test runs on the pg_stat server when an evaluated rule sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
@@ -111,9 +112,15 @@ Fixture builds keep the downloader configuration that the tested checkout's root
 Otherwise the Job passes its own staged copy of `downloader.cfg` to Bazel `build` and `cquery`, so older commits still use the shared mirrors.
 If that staged copy is missing or unreadable, the Job runs no Go tests and the client exits 3, even when the checkout sets its own configuration.
 The Job passes `--config=race` to Bazel for a `--race` Job.
-It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
 Fixture builds run each Go link (`GoLink`) in its own Bazel sandbox directory and set `HERMETIC_CC_TOOLCHAIN_CACHE_PREFIX=.zig-cache`, a path relative to that directory, so each link gets its own Zig cache.
 Under gVisor, Zig links that share one cache can wait on its lock files forever.
+The Job also builds in two passes: it first builds the compilation outputs of the fixtures in parallel, which compiles their Go packages and runs `nogo` on them.
+It then builds the fixtures with `--jobs=1`, which runs the links, and builds any fixture that is not a Go program, one action at a time.
+A build that exits with a nonzero status gives a notice.
+Each of the two builds stops after 30 minutes: the Job interrupts the Bazel client, records a notice, and then stops the Bazel server, killing it if `bazel shutdown` does not return within a minute, so that no later Bazel command waits on a stuck server.
+It kills the process that `server/server.pid.txt` in the output base names only if that process's command line has the `--output_base=<output base>` argument; otherwise it kills nothing and records a notice that names the process.
+Each later Bazel command of the fixture step stops after 5 minutes.
+It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
 The Job streams fixture progress to the test container's log.
 It saves the same output in `step-<n>.stderr.log` for each step that uses a fixture.
 To choose the commit Bazel compares with, pass `--env LEGION_BASE_SHA=<full commit id>`.
@@ -125,7 +132,7 @@ The Job does not run a test if all its selected Bazel targets require Docker, an
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
 The Job provides `postgres` and `postgres_pg_stat` and supplies the `postgres_bun` login on its primary server.
 It also provides the ordinary NATS services unless you pass `--no-nats`.
-It does not provide `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_claims`, `clickhouse_replicas`, or `clickhouse_volume`.
+It does not provide `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_before_starting_state`, `clickhouse_claims`, `clickhouse_migrated`, `clickhouse_replicas`, or `clickhouse_volume`.
 Tests in `packages/envoy/internal/dispatch/files` are CI only when their Bazel targets require `seaweedfs`.
 This includes tests that do not use SeaweedFS themselves if their only target requires it.
 Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.

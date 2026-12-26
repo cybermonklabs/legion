@@ -340,7 +340,7 @@ if args == ['//:later']:
     if command == 'query':
         print('//:later')
     elif command == 'build':
-        (execroot / 'external/fixture_db').unlink()
+        (execroot / 'external/fixture_db').unlink(missing_ok=True)
     else:
         sys.exit(f'unexpected Bazel operation on //:later: {command}')
     sys.exit(0)
@@ -354,12 +354,13 @@ elif command == 'build':
     Path('bazel-build-snapshots').write_text(os.environ.get('LEGION_BASE_SNAPSHOTS', 'unset'))
     if external:
         repo = base / 'external/fixture_db'
-        (repo / 'bin').mkdir(parents=True)
+        (repo / 'bin').mkdir(parents=True, exist_ok=True)
         (repo / 'bin/initdb').write_text('initdb beside postgres\\n')
-        (execroot / 'external').mkdir(parents=True)
-        (execroot / 'external/fixture_db').symlink_to(repo)
+        (execroot / 'external').mkdir(parents=True, exist_ok=True)
+        if not (execroot / 'external/fixture_db').exists():
+            (execroot / 'external/fixture_db').symlink_to(repo)
     else:
-        (execroot / output).parent.mkdir()
+        (execroot / output).parent.mkdir(exist_ok=True)
     (execroot / output).write_text('#!/bin/sh\\nexit 0\\n')
     (execroot / output).chmod(0o755)
 elif command == 'cquery':
@@ -367,9 +368,10 @@ elif command == 'cquery':
     assert args[-1] == 'set(' + json.dumps(label) + ')', args
     print(f'{label}\\t{output}')
 elif command == 'info':
-    assert not args, args
-    print(f'execution_root: {execroot}')
-    print(f'output_base: {base}')
+    assert len(args) <= 1, args
+    places = {'execution_root': execroot, 'output_base': base}
+    for key in ([args[0]] if args else places):
+        print(places[key] if args else f'{key}: {places[key]}')
 else:
     sys.exit(f'unexpected Bazel invocation: {sys.argv}')
 `,
@@ -461,6 +463,8 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
     const flag = `--downloader_config=${stagedDownloader}`;
     expect(requestedDownloaderFlags(result.calls)).toEqual([
       ["query"],
+      ["info"],
+      ["build", flag],
       ["build", flag],
       ["cquery", flag],
       ["info"],
@@ -482,7 +486,14 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
         command,
         ...args.filter((arg) => zig.includes(arg)),
       ])
-    ).toEqual([["query"], ["build", ...zig], ["cquery", ...zig], ["info"]]);
+    ).toEqual([
+      ["query"],
+      ["info"],
+      ["build", ...zig],
+      ["build", ...zig],
+      ["cquery", ...zig],
+      ["info"],
+    ]);
   });
 
   for (const [name, bazelrc] of [
@@ -503,6 +514,8 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
       expect(result.status).toBe(0);
       expect(requestedDownloaderFlags(result.calls)).toEqual([
         ["query"],
+        ["info"],
+        ["build"],
         ["build"],
         ["cquery"],
         ["info"],
@@ -521,6 +534,8 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
       const flag = `--downloader_config=${stagedDownloader}`;
       expect(requestedDownloaderFlags(result.calls)).toEqual([
         ["query"],
+        ["info"],
+        ["build", flag],
         ["build", flag],
         ["cquery", flag],
         ["info"],
@@ -723,7 +738,7 @@ class Graph:
     def load(**_):
         with open('graph.ndjson') as lines:
             return rule_graph(lines)
-def build_outputs(bazel, flags, targets):
+def build_outputs(bazel, flags, targets, env, notices, output_base=None):
     paths = {}
     for target in targets:
         path = Path.cwd() / 'external' / target.removeprefix('@').split('//')[0] / 'state'
@@ -980,7 +995,7 @@ case "$1" in
         '${postgresFixture}')
           if [[ \${FIXTURE_FAULT:-} == build ]]; then exit 1; fi
           if [[ \${FIXTURE_FAULT:-} == directory-output ]]; then
-            mkdir bazel-bin/postgres
+            mkdir -p bazel-bin/postgres
           else
             printf '#!/bin/sh\\nexit 0\\n' >bazel-bin/postgres
             if [[ \${FIXTURE_FAULT:-} != non-executable ]]; then chmod +x bazel-bin/postgres; fi
@@ -1002,8 +1017,14 @@ case "$1" in
     esac
     ;;
   info)
-    printf 'execution_root: %s\\n' "$TEST_ROOT"
-    if [[ \${FIXTURE_FAULT:-} != output-base ]]; then printf 'output_base: %s\\n' "$TEST_ROOT"; fi
+    case "\${2:-}" in
+      execution_root) printf '%s\\n' "$TEST_ROOT" ;;
+      output_base)
+        if [[ \${FIXTURE_FAULT:-} == output-base ]]; then exit 1; fi
+        printf '%s\\n' "$TEST_ROOT"
+        ;;
+      *) exit 64 ;;
+    esac
     ;;
   *) exit 64 ;;
 esac`,

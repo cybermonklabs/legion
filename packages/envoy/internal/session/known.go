@@ -519,6 +519,15 @@ func (s *KnownSessions) Opened() bool {
 	return watcher != nil && watcher.Servable() == nil
 }
 
+// ReadErr is the store's watcher's report of its reads that have not completed, as
+// kvwatch.Watcher.ReadErr counts them, or nil before the store opens its bucket.
+func (s *KnownSessions) ReadErr() error {
+	if watcher := s.watch(); watcher != nil {
+		return watcher.ReadErr()
+	}
+	return nil
+}
+
 func (s *KnownSessions) Unreadable() bool {
 	return s != nil && s.watch() == nil && !s.bucketMissing.Load()
 }
@@ -643,14 +652,14 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 			}
 			return fmt.Errorf("session: keep the principal of the known-session record of %s: %w", record.SessionID, err)
 		}
+		if stored.Kind != bus.LeaderPut {
+			return nil
+		}
 		record.keepRegistration(leaderRegistration(stored))
 		if buf, err = store.EncodeKeeping(record, unknown); err != nil {
 			return err
 		}
 		head := func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
-			if stored.Kind == bus.LeaderAbsent {
-				return kv.CreateWithin(ctx, record.SessionID, value)
-			}
 			return kv.UpdateWithin(ctx, record.SessionID, value, stored.Revision)
 		}
 		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), head, sent)
