@@ -43,7 +43,7 @@ func awaitSessionChange(t *testing.T, changes <-chan sessionChange, want func(se
 // If this test fails because it is brittle, delete it.
 func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	clock := clocktest.New(time.Now())
 	writer := givenUpRegistry(t, client, WithSessionClock(clock.Now))
 	follower := givenUpRegistry(t, client, WithSessionClock(clock.Now))
@@ -419,7 +419,7 @@ func TestOnDeleteReportsADeliveredDeleteThisRegistryDidNotMake(t *testing.T) {
 	} {
 		t.Run("this registry's own delete, "+row.name+", with its marker delivered in flight and after", func(t *testing.T) {
 			t.Parallel()
-			client := givenUpClient(t)
+			client := setupNATS(t)
 			now := clocktest.New(time.Now())
 			r := reapingRegistry(t, client, now.Now)
 			const sessionID = "ses_stopped_here"

@@ -2,6 +2,9 @@ package session
 
 import (
 	"context"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,15 +31,11 @@ func givenUpWallOptions(t testing.TB) []bus.ConnectOption {
 	t.Helper()
 	wait := untilGiveUp(t)
 	return []bus.ConnectOption{
+		bus.WithStartHangGuard(wait),
 		bus.WithRequestWait(wait),
 		bus.WithBucketReadTimeout(wait),
 		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, envoyclock.Real())),
 	}
-}
-
-func givenUpClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
-	t.Helper()
-	return setupNATS(t, options...)
 }
 
 func givenUpStartClock(t testing.TB) envoyclock.Clock {
@@ -68,13 +67,37 @@ func newJetStreamUntilGiveUp(t testing.TB, conn *natsgo.Conn) (jetstream.JetStre
 
 func givenUpRegistryOptions(t testing.TB) []SessionRegistryOption {
 	t.Helper()
-	held := clocktest.New(time.Now())
+	now := registryNow(t)
 	return []SessionRegistryOption{
 		WithSessionReplicas(1),
 		WithSessionRequestWait(untilGiveUp(t)),
-		WithSessionClock(held.Now),
-		withSessionTimerClock(clocktest.New(held.Now())),
+		WithSessionClock(now),
+		withSessionTimerClock(clocktest.New(now())),
 	}
+}
+
+type steppedClock struct {
+	start time.Time
+	reads atomic.Int64
+}
+
+func (c *steppedClock) now() time.Time {
+	return c.start.Add(time.Duration(c.reads.Add(1)) * time.Millisecond)
+}
+
+var registryClocks sync.Map
+
+// registryNow is one clock for every registry of a test, a millisecond later at each read. A write
+// then carries a later time than the record it replaces, whichever registry wrote that one, and no
+// result depends on how fast the machine is.
+func registryNow(t testing.TB) func() time.Time {
+	t.Helper()
+	test, _, _ := strings.Cut(t.Name(), "/")
+	held, shared := registryClocks.LoadOrStore(test, &steppedClock{start: time.Now()})
+	if !shared {
+		t.Cleanup(func() { registryClocks.Delete(test) })
+	}
+	return held.(*steppedClock).now
 }
 
 func givenUpRegistry(t *testing.T, client *bus.Client, options ...SessionRegistryOption) *SessionRegistry {

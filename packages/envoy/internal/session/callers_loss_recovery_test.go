@@ -206,7 +206,7 @@ func TestASessionRegistryWhoseInitialStatusLosesItsConnectionUsesItsConfiguredTT
 	}
 	proxy := testnats.StartProxy(t, uri)
 	t.Cleanup(proxy.Restore)
-	client, err := bus.Connect([]string{proxy.URL()}, append(givenUpWallOptions(t), bus.WithStartHangGuard(untilGiveUp(t)), bus.WithReconnectWait(10*time.Millisecond))...)
+	client, err := bus.Connect([]string{proxy.URL()}, append(givenUpOptions(t), bus.WithReconnectWait(10*time.Millisecond))...)
 	if err != nil {
 		t.Fatal(err)
 	}

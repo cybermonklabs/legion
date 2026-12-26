@@ -14,7 +14,7 @@ import (
 func TestDefaultRegistryWindowKeepsARegistrationLiveForFiveMinutes(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now().Truncate(time.Millisecond))
-	registry := givenUpRegistry(t, givenUpClient(t), WithSessionTTL(time.Hour), withSessionFakeClock(fake))
+	registry := givenUpRegistry(t, setupNATS(t), WithSessionTTL(time.Hour), withSessionFakeClock(fake))
 	const id = "ses_default_window"
 	if err := registry.Put(id, SessionEntry{Port: 1, MachineID: "box"}); err != nil {
 		t.Fatalf("register session: %v", err)

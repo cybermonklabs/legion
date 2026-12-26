@@ -51,11 +51,7 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 	_, uri := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, uri)
 	testnats.Connect(t, hold.URL()).Close()
-	conn := bustest.Client(t, hold.URL(),
-		bus.WithRequestWait(untilGiveUp(t)),
-		bus.WithBucketReadTimeout(untilGiveUp(t)),
-		bus.WithStartHangGuard(untilGiveUp(t)),
-		bus.WithWriteDeadline(untilGiveUp(t))).Conn
+	conn := bustest.Client(t, hold.URL(), append(givenUpWallOptions(t), bus.WithWriteDeadline(untilGiveUp(t)))...).Conn
 	registry := openWatchedRegistry(t, bustest.Fixture(conn))
 	if err := registry.watch().WaitFollowing(testwait.Context(t)); err != nil {
 		t.Fatalf("inconclusive: the registry's watcher does not follow its bucket (%v), so StopWatch has no watch to stop", err)
@@ -117,7 +113,7 @@ func (w *consumeNotingWatcher) Updates() <-chan jetstream.KeyValueEntry {
 func TestStopWatchIsFinal(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	client := bustest.Client(t, uri, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)), bus.WithStartHangGuard(untilGiveUp(t)))
+	client := bustest.Client(t, uri, givenUpWallOptions(t)...)
 	registry := openWatchedRegistry(t, bustest.Fixture(client.Conn))
 
 	timers := clocktest.New(time.Now())

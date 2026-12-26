@@ -15,7 +15,7 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	clock := clocktest.New(time.Now())
 	var logs logtest.Buffer
 	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))

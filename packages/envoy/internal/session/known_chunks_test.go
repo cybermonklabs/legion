@@ -131,7 +131,7 @@ func (r markerRig) traceThrough(t *testing.T) []string {
 	if err := r.conn.Publish(sentinel, nil); err != nil {
 		t.Fatalf("publish the trace sentinel: %v", err)
 	}
-	if err := r.conn.Flush(); err != nil {
+	if err := r.conn.FlushTimeout(untilGiveUp(t)); err != nil {
 		t.Fatalf("flush the trace sentinel: %v", err)
 	}
 	var log string

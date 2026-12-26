@@ -30,7 +30,7 @@ func setupHeldNATS(t *testing.T) *bus.Client {
 
 func openKnown(t *testing.T, now func() time.Time) *KnownSessions {
 	t.Helper()
-	return openKnownOn(t, givenUpClient(t).Conn, now)
+	return openKnownOn(t, setupNATS(t).Conn, now)
 }
 
 func matchedIDs(known *KnownSessions, topic string) []string {
@@ -180,7 +180,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 
 func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *holdingCache) {
 	t.Helper()
-	known := openKnownOn(t, givenUpClient(t).Conn, now, extra...)
+	known := openKnownOn(t, setupNATS(t).Conn, now, extra...)
 	held := &holdingCache{Cache: knownCache{known}}
 	rebuildWatcher(t, known, known.watch().KV(), held, append([]kvwatch.Option{kvwatch.WithLogger(known.log)}, known.watchOptions...)...)
 	return known, held
@@ -319,23 +319,30 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 	}
 
 	fake := clocktest.New(time.Now())
-	rereadAt := fake.Now().Add(5 * time.Second)
+	after := func(d time.Duration, f func()) kvwatch.Timer { return fake.AfterFunc(d, f) }
+	const idle = 200 * time.Millisecond
 	known := newKnownSessions(client.Conn, knownSessionsOpts{
 		now: time.Now,
 		watch: []kvwatch.Option{
-			kvwatch.WithScanIdleTimeout(200 * time.Millisecond),
-			kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer {
-				return fake.AfterFunc(d, f)
-			}),
-			kvwatch.WithScanIdleAfterFunc(func(d time.Duration, f func()) kvwatch.Timer {
-				return time.AfterFunc(d, f)
-			}),
+			kvwatch.WithNow(fake.Now),
+			kvwatch.WithScanIdleTimeout(idle),
+			kvwatch.WithAfterFunc(after),
+			kvwatch.WithScanIdleAfterFunc(after),
 		},
 	})
 	t.Cleanup(known.StopWatch)
 	known.startWatch(bus.NewKeyValue(raw.Legacy(), &stallingFirstWatch{KeyValue: raw.WatchHandle(), after: 1}, raw.Streams()))
 	watcher := known.watch()
 
+	testwait.Until(t, "the first scan to deliver its one record", func() (int, bool) {
+		known.mu.RLock()
+		defer known.mu.RUnlock()
+		held := known.records.Len()
+		return held, held == 1
+	})
+	fake.AwaitArmedAt(t, "the first scan's idle limit", fake.Now().Add(idle))
+	fake.Advance(idle)
+	rereadAt := fake.Now().Add(5 * time.Second)
 	testwait.Until(t, "the watcher to become ready after the scan times out (else this test says nothing about a scan the idle timer ended)", func() (bool, bool) {
 		ready := watcher.Ready()
 		return ready, ready

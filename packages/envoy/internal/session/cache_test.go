@@ -36,11 +36,6 @@ func TestExpiryFor_FallsBackToUpdatedAt(t *testing.T) {
 	}
 }
 
-func followingRegistry(t *testing.T, options ...SessionRegistryOption) *SessionRegistry {
-	t.Helper()
-	return openBindingRegistry(t, setupNATS(t), append([]SessionRegistryOption{WithSessionTTL(5 * time.Minute)}, options...)...)
-}
-
 func waitFollowing(t *testing.T, r *SessionRegistry) {
 	t.Helper()
 	if err := r.watch().WaitFollowing(testwait.Context(t)); err != nil {
@@ -167,8 +162,8 @@ func TestExpiredLastSeenReadsZeroAndLeavesAtItsDeadline(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestLastSeenRetentionDoesNotRestoreLiveSession(t *testing.T) {
 	t.Parallel()
+	r := openBindingRegistry(t, setupNATS(t))
 	now := time.Now()
-	r := followingRegistry(t)
 	r.mu.Lock()
 	r.lastSeen["ses_lapsed"] = lastSeenSession{
 		lastSeen:  now.Add(-time.Minute).UnixMilli(),
@@ -214,7 +209,7 @@ func pollSessionList(t *testing.T, r *SessionRegistry, want int) []ListEntry {
 
 func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	clock := clocktest.New(time.Now())
 	reg1 := givenUpRegistry(t, client, WithSessionClock(clock.Now))
 	if err := reg1.Put("ses_boot", SessionEntry{Port: 7, MachineID: "m1"}); err != nil {

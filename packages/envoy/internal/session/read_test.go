@@ -171,7 +171,7 @@ func deliverFiller(t *testing.T, r *SessionRegistry) {
 
 func TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r, held := holdingRegistry(t, client, time.Now)
 	putRaw(t, r.watcher.KV().Legacy(), "ses_beat", SessionEntry{Port: 1, MachineID: "m1", Title: "scanned", UpdatedAt: time.Now().UnixMilli()})
 	waitFor(t, "the first watcher to apply ses_beat", func() bool {
@@ -205,7 +205,7 @@ func TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept(t *testing.T) {
 
 func TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r, held := holdingRegistry(t, client, time.Now)
 	if err := r.Put("ses_before", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("Put: %v", err)
@@ -232,7 +232,7 @@ func TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep(t *testing.T) {
 
 func TestASessionDeletedDuringTheReadStaysGone(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r, held := holdingRegistry(t, client, time.Now)
 	for _, sessionID := range []string{"ses_gone", "ses_kept"} {
 		if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
@@ -342,7 +342,7 @@ func TestAResultFromABucketSinceRecreatedIsDropped(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			client := givenUpClient(t)
+			client := setupNATS(t)
 			r := givenUpRegistry(t, client)
 			delayed := &delayingKV{KeyValue: r.watcher.KV().Legacy()}
 			r.callThrough(t, delayed)
@@ -400,7 +400,7 @@ type refreshed struct {
 
 func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r := givenUpRegistry(t, client)
 	waitFollowing(t, r)
 	base := r.watcher.KV()
@@ -462,7 +462,7 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 // within that TTL until the test moves the clock one TTL past the Created the server stamped on it.
 func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	agelessSessionBucket(t, client)
 	clock := clocktest.New(time.Now())
 	r := givenUpRegistry(t, client, WithSessionTTL(time.Minute), WithSessionClock(clock.Now))
@@ -517,7 +517,7 @@ type heldRead struct {
 
 func holdAReadPastTheLiveWindow(t *testing.T) heldRead {
 	t.Helper()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	start := time.Now()
 	h := heldRead{registryNow: clocktest.New(start), watcherNow: clocktest.New(start), rows: [...]string{"ses_old", "ses_stalled"}}
 	r, holding := holdingRegistry(t, client, h.watcherNow.Now, WithSessionTTL(time.Minute), WithSessionClock(h.registryNow.Now), WithSessionLiveWindow(time.Minute))
@@ -755,7 +755,7 @@ func TestAKeptRowReadsLiveAfterADisconnectDuringTheReadsCompletion(t *testing.T)
 
 func TestAKeptRowIsJudgedByItsAgePastTheStaleBound(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	start := time.Now()
 	now := clocktest.New(start)
 	r := registryWatchingOn(t, client, now.Now, WithSessionClock(now.Now), WithSessionLiveWindow(time.Minute), WithSessionTTL(10*time.Hour))
@@ -803,7 +803,7 @@ func registryWatchingOn(t *testing.T, client *bus.Client, watcherNow func() time
 func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	t.Parallel()
 	const firstTTL, maxAge = time.Minute, 24 * time.Hour
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	clock := clocktest.New(time.Now())
 	r := givenUpRegistry(t, client, WithSessionTTL(firstTTL), WithSessionClock(clock.Now))
 	waitFollowing(t, r)
@@ -850,7 +850,7 @@ func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheLeaderRefreshAnswersAsRefreshDoes(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	agelessSessionBucket(t, client)
 	clock := clocktest.New(time.Now())
 	r := givenUpRegistry(t, client, WithSessionTTL(time.Minute), WithSessionClock(clock.Now))

@@ -11,7 +11,7 @@ import (
 func TestSessionRegistryListByIDsSelectsOnlyNamedSessions(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
-	registry := followingRegistry(t, WithSessionClock(clock.Now), WithSessionTTL(time.Hour),
+	registry := openBindingRegistry(t, setupNATS(t), WithSessionClock(clock.Now), WithSessionTTL(time.Hour),
 		WithSessionLiveWindow(time.Minute), WithSessionGoneHorizon(2*time.Minute))
 	put := func(id string) {
 		t.Helper()

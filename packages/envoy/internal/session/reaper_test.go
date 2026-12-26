@@ -73,7 +73,7 @@ func requireNoReaperWarning(t *testing.T, logs *logtest.Buffer, warning string) 
 
 func TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	clock := clocktest.New(time.Now())
 	r := reapingRegistry(t, client, clock.Now)
 	for _, id := range []string{"ses_gone", "ses_back"} {
@@ -115,7 +115,7 @@ func TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince(t *te
 
 func TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	clock := clocktest.New(time.Now())
 	var logs logtest.Buffer
 	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
@@ -157,7 +157,7 @@ func TestAReapedSessionIsCountedAndARecordExpiredAtItsMaxAgeIsNot(t *testing.T) 
 
 	t.Run("each gone session counts one", func(t *testing.T) {
 		t.Parallel()
-		client := givenUpClient(t)
+		client := setupNATS(t)
 		now := clocktest.New(time.Now())
 		r := reapingRegistry(t, client, now.Now)
 		met := metrics.New()
@@ -178,7 +178,7 @@ func TestAReapedSessionIsCountedAndARecordExpiredAtItsMaxAgeIsNot(t *testing.T) 
 
 	t.Run("a record the bucket's maximum age removed counts nothing", func(t *testing.T) {
 		t.Parallel()
-		client := givenUpClient(t)
+		client := setupNATS(t)
 		now := clocktest.New(time.Now())
 		r := reapingRegistry(t, client, now.Now, WithSessionTTL(time.Second))
 		const sessionID = "ses_expired"
@@ -214,7 +214,7 @@ func TestAReapedSessionIsCountedAndARecordExpiredAtItsMaxAgeIsNot(t *testing.T) 
 
 func TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	clock := clocktest.New(time.Now())
 	var logs logtest.Buffer
 	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
@@ -257,7 +257,7 @@ func TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted(t *testing.T) {
 
 func TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	clock := clocktest.New(time.Now())
 	var logs logtest.Buffer
 	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
@@ -323,7 +323,7 @@ func stampsAcrossTheCutoff(t *testing.T, name string, client *bus.Client, subjec
 func countsTheMessagesStoredSinceTheRegistration(t *testing.T, before, after int) {
 	for _, c := range storedCountCases {
 		t.Run(c.name, func(t *testing.T) {
-			client := givenUpClient(t)
+			client := setupNATS(t)
 			clock := clocktest.New(time.Now())
 			var logs logtest.Buffer
 			r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
@@ -398,7 +398,7 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			client := givenUpClient(t)
+			client := setupNATS(t)
 			for _, message := range []struct {
 				id      string
 				subject string
@@ -546,7 +546,7 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	clock := clocktest.New(time.Now())
 	r := reapingRegistry(t, client, clock.Now)
 	if err := r.Put("ses_back", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
@@ -600,7 +600,7 @@ func TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap(t *tes
 
 func TestAPassAdoptsAMaximumAgeAnotherProcessSet(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r := givenUpRegistry(t, client, WithSessionTTL(time.Minute))
 	waitFollowing(t, r)
 	if got := r.TTL(); got != time.Minute {

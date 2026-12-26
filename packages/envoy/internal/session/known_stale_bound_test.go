@@ -19,7 +19,8 @@ func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
-	client := bustest.Client(t, grant.URL, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReconnectErrClock(clock.Now))
+	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
+		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReconnectErrClock(clock.Now))...)
 	conn := bustest.Fixture(client.Connection())
 	repairs := make(chan error, 2)
 	known := openKnownOn(t, conn, time.Now,

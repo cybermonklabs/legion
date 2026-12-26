@@ -17,14 +17,7 @@ func TestCensusKeysReachOnlyAnEnabledCensusViewAndNoKnownSessionReader(t *testin
 		t.Run(map[bool]string{true: "census on", false: "census off"}[enabled], func(t *testing.T) {
 			t.Parallel()
 			client := setupNATS(t)
-			known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), WithKnownSessionCensusView(enabled))...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(known.StopWatch)
-			if err := known.WaitForCacheReady(t.Context()); err != nil {
-				t.Fatal(err)
-			}
+			known := openKnownOn(t, client.Conn, time.Now, WithKnownSessionCensusView(enabled))
 			kv := watchHandle(known)
 			for key, value := range censusRows {
 				if _, err := kv.Put(key, []byte(value)); err != nil {

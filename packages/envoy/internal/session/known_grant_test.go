@@ -110,10 +110,11 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	}
 	open := make(chan opened, 1)
 	openings := make(chan *countedOpening, 1)
+	unanswered := &lockedWriter{}
 	go func() {
 		known, err := OpenKnownSessions(t.Context(), counting,
 			WithKnownSessionReplicas(1),
-			WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
+			WithKnownSessionLogger(slog.New(slog.NewTextHandler(unanswered, nil))),
 			withKnownSessionRetry(time.Hour, time.Hour),
 			withKnownSessionOpenings(func(opening nats.JetStreamContext) nats.JetStreamContext {
 				counted := &countedOpening{JetStreamContext: opening}
@@ -132,6 +133,9 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 		t.Fatalf("open the counted store over a bucket its user may not open: %v", err)
 	}
 	t.Cleanup(counted.StopWatch)
+	if warnings := strings.Count(unanswered.String(), "level=WARN"); warnings != 1 {
+		t.Fatalf("the store logged %d WARN lines over a lookup that drew no answer, want the one that names its bucket:\n%s", warnings, unanswered.String())
+	}
 	if sent := refused.after(t, counting); !slices.Equal(sent, []string{knownLookupSubject}) {
 		t.Fatalf("the open sent %q, want the bucket's lookup %s once and nothing else: the listener's start waits here before it opens /v1, and each request the server drops costs it the whole %s wait",
 			sent, knownLookupSubject, knownBucketOpenWait)
@@ -154,15 +158,7 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 			wait, counted.openWait)
 	}
 
-	client, err := bus.Connect([]string{grant.URL}, append(givenUpOptions(t),
-		bus.WithEnvironment(testnats.SeedOnly(seed)),
-		bus.WithCopiedBucketNoGrantBackoff(100*time.Millisecond),
-	)...)
-	if err != nil {
-		t.Fatalf("connect as the user whose grant does not carry the bucket: %v", err)
-	}
-	t.Cleanup(client.Close)
-	conn := bustest.Fixture(client.Conn)
+	conn := lateGrantConn(t, grant.URL, seed)
 	logs := &lockedWriter{}
 	logged := logs.String
 
@@ -224,6 +220,18 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	if opens := strings.Count(logged(), "the known-session bucket is open"); opens != 1 {
 		t.Errorf("the store logged the open %d times, want one line:\n%s", opens, logged())
 	}
+}
+
+func lateGrantConn(t *testing.T, uri, seed string) *nats.Conn {
+	t.Helper()
+	client, err := bus.Connect([]string{uri}, append(givenUpOptions(t),
+		bus.WithEnvironment(testnats.SeedOnly(seed)),
+		bus.WithCopiedBucketNoGrantBackoff(100*time.Millisecond))...)
+	if err != nil {
+		t.Fatalf("connect as the user whose grant changes: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return bustest.Fixture(client.Conn)
 }
 
 const knownLookupSubject = "$JS.API.STREAM.INFO.KV_" + bus.KnownSessionBucket
@@ -350,12 +358,7 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
-	conn, err := testnats.ConnectSeed(t, grant.URL, seed)
-	if err != nil {
-		t.Fatalf("connect as the user whose grant carries the bucket: %v", err)
-	}
-	bustest.Fixture(conn)
-	t.Cleanup(conn.Close)
+	conn := lateGrantConn(t, grant.URL, seed)
 
 	const records = 12
 	const topic = "notifications.team.late-open"
@@ -379,9 +382,8 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 	second := newGate(t)
 	var beforeMu sync.Mutex
 	beforeCalls := 0
-	known, err := OpenKnownSessions(t.Context(), conn,
+	known, err := OpenKnownSessions(t.Context(), conn, append(givenUpKnownOptions(t),
 		WithKnownSessionReplicas(1),
-		WithKnownSessionServeWait(untilGiveUp(t)),
 		withKnownSessionRetry(100*time.Millisecond, 500*time.Millisecond),
 		withKnownSessionWatch(kvwatch.WithBeforeApply(func(kvwatch.Read) {
 			beforeMu.Lock()
@@ -391,7 +393,7 @@ func TestABucketOpenedAfterTheStartAnswersTheRecordsItHolds(t *testing.T) {
 			if hold {
 				second.pass(func() {})
 			}
-		})))
+		})))...)
 	if err != nil {
 		t.Fatalf("open the store over a bucket its user may not open: %v", err)
 	}
