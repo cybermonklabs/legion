@@ -184,7 +184,7 @@ function recordOnMainThread(
 
 let sentToWorker = 0;
 
-function onWorkerThread(task: WorkerTask): Promise<string> {
+async function onWorkerThread(task: WorkerTask, target: Worker = worker): Promise<string> {
   const request: WorkerRequest = { ...task, id: ++sentToWorker };
   const { promise, resolve, reject } = Promise.withResolvers<string>();
   const answered = (message: WorkerReply): void => {
@@ -198,34 +198,68 @@ function onWorkerThread(task: WorkerTask): Promise<string> {
     reject(error);
   };
   const stop = (): void => {
-    worker.off("message", answered);
-    worker.off("error", failed);
+    target.off("message", answered);
+    target.off("error", failed);
   };
-  worker.on("message", answered);
-  worker.on("error", failed);
-  worker.postMessage(request);
-  return settled(`the worker thread's reply to ${task.kind}`, promise);
+  try {
+    target.on("message", answered);
+    target.on("error", failed);
+    target.postMessage(request);
+    return await settled(`the worker thread's reply to ${task.kind}`, promise);
+  } finally {
+    stop();
+  }
 }
 
 async function expireWorkerClock(
-  request: Extract<WorkerTask, { readonly kind: "resolve" }>
+  target: Worker,
+  request: Extract<WorkerTask, { readonly kind: "resolve" }>,
+  recorded: TopLevelSession | undefined
 ): Promise<string> {
   const barrier = new BroadcastChannel(`envoy-session-clock-${crypto.randomUUID()}`);
   barrier.addEventListener("message", (event) => barrier.postMessage(event.data));
   try {
-    return await onWorkerThread({
-      ...request,
-      kind: "clock-expire",
-      barrier: barrier.name,
-    });
-  } catch (error) {
-    const stopped = worker;
-    worker = new Worker(path.join(import.meta.dir, "..", "test", "envoy-session-worker.ts"));
-    await stopped.terminate();
-    throw error;
+    return await onWorkerThread(
+      {
+        ...request,
+        kind: "clock-expire",
+        barrier: barrier.name,
+        recorded,
+      },
+      target
+    );
   } finally {
     barrier.close();
   }
+}
+
+async function resetExpiryWorker(target: Worker, failures: unknown[]): Promise<void> {
+  try {
+    await onWorkerThread({ kind: "reset" }, target);
+  } catch (error) {
+    failures.push(error);
+  }
+  if (failures.length === 0) return;
+  try {
+    await target.terminate();
+  } catch (error) {
+    failures.push(error);
+  }
+  if (worker === target) {
+    try {
+      worker = new Worker(path.join(import.meta.dir, "..", "test", "envoy-session-worker.ts"));
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  throw new AggregateError(
+    failures,
+    "The worker session row failed with additional cleanup errors",
+    {
+      cause: failures[0],
+    }
+  );
 }
 
 interface Case {
@@ -443,29 +477,32 @@ test("on a worker thread, a subagent reports no session when the main thread kee
   resetEnvoySessionsForTests();
   roster = [mainEntry("Main", A), subEntry("Scout", scout, ["Main"], A.id)];
   const request: WorkerTask = { kind: "resolve", transcript: scout.file, sessionID: scout.id };
+  const target = worker;
+  const failures: unknown[] = [];
   try {
-    await onWorkerThread({ kind: "clock-start" });
-    const address = await expireWorkerClock(request);
+    const address = await expireWorkerClock(target, request, undefined);
     expect(address).toBe("");
-  } finally {
-    await onWorkerThread({ kind: "reset" });
+  } catch (error) {
+    failures.push(error);
   }
+  await resetExpiryWorker(target, failures);
 });
 
 test("on a worker thread, no thread but the main one answers, whatever a worker recorded", async () => {
   const request: WorkerTask = { kind: "resolve", transcript: scout.file, sessionID: scout.id };
+  const target = worker;
+  const failures: unknown[] = [];
   try {
     recordOnMainThread([], twoRunning);
-    await onWorkerThread({ kind: "record", sessionFile: undefined, sessionID: "" });
-    expect(await onWorkerThread(request)).toBe(A.id);
+    await onWorkerThread({ kind: "record", sessionFile: undefined, sessionID: "" }, target);
+    expect(await onWorkerThread(request, target)).toBe(A.id);
     resetEnvoySessionsForTests();
-    await onWorkerThread({ kind: "clock-start" });
-    await onWorkerThread({ kind: "record", sessionFile: A.file, sessionID: A.id });
-    const address = await expireWorkerClock(request);
+    const address = await expireWorkerClock(target, request, A);
     expect(address).toBe("");
-  } finally {
-    await onWorkerThread({ kind: "reset" });
+  } catch (error) {
+    failures.push(error);
   }
+  await resetExpiryWorker(target, failures);
 });
 
 test("on both threads, an error reading the host's roster fails the resolution", async () => {
