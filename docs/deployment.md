@@ -91,7 +91,6 @@ github_apps:
 The broker's profiles file declares the four profiles those commands name.
 Each is `"value": "installations"`, the release the daemon reads, and has no `proxy` block, since the daemon hands its tokens to the panes' `gh` bundles.
 The write profiles hold the role's write set and the read profiles the read set, the sets the daemon asks GitHub for when it mints with a key of its own (`writePermissions` and `readPermissions` in `packages/daemon/internal/appauth`), so a lease holds the same permissions either way.
-`requesters` names the operators whose machine logins run the daemon, and no pod's service: a pod that held one of these releases would hold the App's whole write token.
 The accounts are the accounts of each secret's `github-owners` tag the daemon works on:
 
 ```json
@@ -503,7 +502,7 @@ A dispatch after an answered one gets an id of its own, and so does one that run
 A 422 to a keyed dispatch may be the key's fault, which GitHub answers where a workflow no longer declares `request_id` at the ref and the kept read has gone stale, or the agent's own, such as a value an input does not take. The relay reads the workflow's file at the ref again and keeps that read. Where the workflow still declares `request_id`, the 422 is the agent's own, and gh gets it as GitHub wrote it, with nothing sent again. Where it no longer does, or the file cannot be read, the relay sends the agent's own body once, unkeyed, and GitHub either takes it or answers the agent's own fault.
 Before that send, the relay marks the attempt answered, so nothing it records holds a later identical dispatch, which goes out at once. That send carries no `request_id`, so no look could tell its run from another agent's, and the relay never answers gh with a run it found by listing. An identical dispatch made while that send is in flight finds the new read, which takes no key, and goes out as written with nothing journaled: the relay records no keyed attempt for a send that carried no key.
 Where that send's answer is lost, or GitHub answers it with a 5xx, the call fails with the relay's own answer, a 502 for a lost answer and GitHub's status for a 5xx. Its message says that the outcome is unknown and a run may have started, to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) before dispatching again, and carries GitHub's 422 message. Where the relay's new read showed the workflow without `request_id`, the message also says that the workflow would need to declare it, as a string input carried in its `run-name`, to have its dispatches keyed; where that read failed, it says nothing of it, since the workflow may declare it already and the 422 be the agent's own.
-The `release.yaml` and `docs-pages.yaml` dispatches declare `request_id` and carry it in their run names.
+The `release.yaml`, `docs-pages.yaml` and `test-target.yaml` dispatches declare `request_id` and carry it in their run names.
 To build test images, run `gh workflow run release.yaml --ref <branch-or-tag>` on a ref other than `main`.
 The release workflow builds the Listener, worker and loadtest images at that commit without registry write permission.
 After the build succeeds, the "Publish the Envoy Listener release" workflow on `main` pushes only `test-<full commit SHA>` tags.
@@ -1060,6 +1059,63 @@ or its plugins. An operator who attaches with `tmux -L legion-<project> attach` 
 default keys and options. `source-file` in that client is not local to the client: tmux runs the
 file's commands on the daemon's server, so the file's options, key bindings and plugins then
 apply to that server and to the daemon's sessions and windows.
+
+## Run exact Bazel test labels at a fixed commit
+
+`test-target.yaml` runs only the requested main-repository Bazel test rules on `ubuntu-24.04`, with the isolated Docker daemon that CI uses.
+The workflow must be available on the repository's default branch before it can be dispatched.
+Obtain any approval required for the intended proof before starting it.
+Preparing the workflow, passing its helper fixtures or passing workflow lint is not a hosted Docker proof.
+
+Choose the workflow ref independently from `tested_sha`.
+The workflow ref supplies runner logic; `tested_sha` must be the full 40-character lowercase commit SHA of the public source to test, not a branch or tag.
+The workflow checkout and its helper remain outside the tested workspace; the tested checkout supplies its unmodified setup action and isolated Docker lifecycle.
+The runner verifies the actual tested `HEAD` before setup, before testing and when it collects evidence.
+It refuses changes to tracked tested inputs.
+The tested checkout supplies `.bazelrc`, `--config=ci`, module files, toolchain and tool pins, downloader and sandbox configuration, platform identity and the requested targets' BUILD declarations, environment and tags.
+The runner does not rewrite those inputs or add a test configuration to make a target pass.
+
+For an approved run, replace both placeholders and each example label:
+
+```sh
+gh workflow run test-target.yaml --ref <workflow-ref> \
+  -f tested_sha=<full40-lowercase-tested-commit> \
+  -f labels='//example:proof_test //example/other:regression_test'
+```
+
+Leave `request_id` unset when using Legion's workflow relay so that the relay supplies the key and finds the run by its title.
+The input accepts whitespace-separated explicit `//package:target` labels, including `//:target`, but no patterns, queries, flags, test suites or aliases.
+An invalid request fails without a whole-suite fallback.
+The only test invocation is `bazel test --config=ci` on those labels as array arguments; each label is first checked with an exact-label Bazel query.
+Tests execute on the hosted runner, not a remote executor.
+The setup restores the existing Bazel repository cache but requests no cache credentials, adds no result cache and starts no shared service.
+
+Download the `test-target-<run-id>-<attempt>` artifact from the run.
+It retains the request key, exact labels, both full actual commit SHAs, the Bazel argument array, full console log, JSON Build Event Protocol (BEP), exit code and each attempt's XML and log.
+The evidence collector runs after failures and step timeouts, and artifact upload runs even when collection fails.
+For a valid request, `proof.json` lists the commits, labels, evidence level, report provenance, reported case counts and refusal reasons.
+If request validation fails, `inputs.json` retains the raw request and the validation step reports the refusal.
+Every requested label needs a passing summary, every declared run and shard needs its result, and every attempt needs its XML and log.
+Attempts for each observed run and shard start at 1 and are contiguous; different runs or shards may have different retry counts.
+An explicit summary configuration must match its results; an omitted or default summary configuration remains supported.
+The stream needs one `buildFinished` identity with a matching successful terminal payload; later tool-log events may close the stream.
+Missing, incompatible, aborted, incomplete, remote or unrequested results fail the whole request.
+Only after every label, declared attempt, run, shard and report passes validation does the collector publish case counts and mode-appropriate completeness.
+Any refusal leaves `cases` empty, per-report case counts null and completeness unknown, with no certified Go-event references.
+Every available confined XML and log is then retained as an UNVERIFIED diagnostic, including reports copied before a later label or attempt failed; its bytes prove no attempt or case ran.
+An unreadable XML encoding, malformed BEP event, decoder recursion failure or invalid consumed BEP scalar is a refusal, not permission to omit the proof or the remaining available diagnostics.
+Run and shard coverage is checked against the observed attempts, without allocating the declared run/shard product.
+`proof.json` distinguishes an observed client exit (`termination: exited`, with `exit_code`) from interruption; neither a failed client nor an incomplete event stream certifies cases.
+The default `evidence=target-exit` proves target exit only.
+A Bazel-generated wrapper report counts no native cases and leaves nested case completeness unknown, including when it wraps a nested suite that skipped.
+Single-shell targets remain supported.
+For Go case-level proof, add `-f evidence=go-cases` to the dispatch.
+That level requires each attempt's BEP-bound Go test events and native XML to agree, with no missing, skipped, failed or unfinished case and no reused result.
+Every XML testcase must belong to a suite whose producer, top-level test identity and classname match the bound Go producer.
+The tested rule must be a direct `go_test`, or a shell or service test with one direct data dependency on a `ci-inner` Go test producer.
+A configured provider query selects that producer's internal `GoArchive.direct` entry by exact target label and name, and uses its effective importpath.
+Choosing `go-cases` does not establish provenance by itself.
+Required named-case inventories remain the tested targets' responsibility; this command does not invent an expected inventory for an arbitrary target.
 
 ## What a pane's Dispatch credential is
 

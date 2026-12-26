@@ -118,9 +118,51 @@ func TestACarriedPassIsStoredAsAPassAtTheNewCommit(t *testing.T) {
 	}
 }
 
+func TestACarryIsTakenBetweenAnyHeadsOfOneLinkedOrParentPullRequest(t *testing.T) {
+	t.Parallel()
+	const parentRepo = "acme-upstream/widgets"
+	for _, row := range []struct {
+		name, repo, issue, readVia, commitRepo string
+		ownHeldBoth                            bool
+	}{
+		{name: "a linked pull request", repo: marksLinkedRepo, commitRepo: marksLinkedRepo},
+		{name: "a linked pull request whose repository sorts before the issue's own, which learned both later",
+			repo: marksLinkedRepo, commitRepo: marksLinkedRepo, ownHeldBoth: true},
+		{name: "a parent's pull request read through the issue's repository", repo: parentRepo, issue: carryIssue, readVia: marksOwnRepo},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newCarryRig(t, twoChecks)
+			r.head(t, row.repo, 80, formerC, "open", row.issue)
+			if row.readVia == "" {
+				r.link(t, carryIssue, "https://github.com/"+row.repo+"/pull/80")
+			} else {
+				r.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 80`, row.readVia, row.repo)
+			}
+			r.formerHead(t, row.repo, 80, formerA)
+			r.formerHead(t, row.repo, 80, formerB)
+			if row.ownHeldBoth {
+				r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerA, formerB, 10))
+				r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerB, formerC, 20))
+			}
+			r.carrySourceResult(t, formerA, "pass")
+			for _, to := range []struct{ name, commit string }{{"the current head", formerC}, {"another former head", formerB}} {
+				res := bearerRequest(t, r.handler, http.MethodPost, carryWritePath, carryBody(formerA, to.commit))
+				if res.Code != http.StatusCreated {
+					t.Fatalf("carry from a former head to %s = HTTP %d %s, want 201", to.name, res.Code, res.Body)
+				}
+				repo := storedCommitRepo(t, r.database, decodeBody[recordedResult](t, res).Result)
+				if deref(repo) != row.commitRepo {
+					t.Errorf("carry from a former head to %s stored commit_repo %q, want %q", to.name, deref(repo), row.commitRepo)
+				}
+			}
+		})
+	}
+}
+
 func TestACarryFromAnotherPullRequestIsRefused(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"another pull request", "no pull request", "merged before heads were kept"} {
+	for _, name := range []string{"another pull request", "no pull request", "closed without a merge", "merged before heads were kept", "the parent's head and the fork's former head"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newCarryRig(t, twoChecks)
@@ -130,6 +172,20 @@ func TestACarryFromAnotherPullRequestIsRefused(t *testing.T) {
 			}
 			r.carrySourceResult(t, source, "pass")
 			r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerA, formerB, 10))
+			if name == "closed without a merge" {
+				source = formerA
+				r.carrySourceResult(t, source, "pass")
+				r.writeHead(t, marksOwnRepo, 70, carryIssue, prEventOf("closed", formerB, 20))
+			}
+			if name == "the parent's head and the fork's former head" {
+				source = formerA
+				r.carrySourceResult(t, source, "pass")
+				r.writeHead(t, marksOwnRepo, 70, carryIssue, pushOf(formerC, formerD, 20))
+				const parentRepo = "acme-upstream/widgets"
+				r.head(t, parentRepo, 70, formerB, "open", carryIssue)
+				r.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, marksOwnRepo, parentRepo)
+				r.formerHead(t, parentRepo, 70, formerE)
+			}
 			if name == "merged before heads were kept" {
 				source = formerA
 				r.carrySourceResult(t, source, "pass")
