@@ -102,6 +102,9 @@ type ContextState struct {
 	// Change is the change in force: a later head whose newest change is this one takes no effect,
 	// unless its resolution moves the registration's pair.
 	Change string
+	// UnknownUntil is the change whose record ends a start's unknown state (RetainedState), with
+	// Status StatusLost; "" outside one.
+	UnknownUntil string
 	// Cut is the registration in force's cut, the sequence of the pair the resolver gave it
 	// (ContextRecord.Resolution), or of its record where it gave none; RetiredSeq the sequence the
 	// retirement in force took effect at, 0 while none is.

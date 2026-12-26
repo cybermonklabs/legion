@@ -7,7 +7,7 @@ TestTheRouterArmRefusesMalformedSenderNoticesAndPassesTheirSources:
 
 --- a/packages/envoy/internal/fanout/protocol/route.go
 +++ b/packages/envoy/internal/fanout/protocol/route.go
-@@ -49,8 +49,7 @@
+@@ -66,8 +66,7 @@
  			break
  		}
  		if _, err := rolenotice.DecodeSenderNotice(src.Subject, src.Data); err != nil {
@@ -16,4 +16,4 @@ TestTheRouterArmRefusesMalformedSenderNoticesAndPassesTheirSources:
 +			return Result{}, err
  		}
  		recipients = p.sessionRecipients(src, cls, true)
- 	case ClassTopic:
+ 		result.ContextLost = p.unknownContexts(cls)

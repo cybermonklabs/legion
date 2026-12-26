@@ -150,10 +150,10 @@ var omit func(subject string, seq uint64) bool
 // project's visibility from the pass records; partition 0's authority writer reading the settings'
 // projects from Cipher and each project's visibility from Dispatch's membership answer, as the
 // projected token each token file holds; o's times; the pinned connection; the guard's unreadable
-// subjects counted on unreadable; each owner's wait for its restore boundary set on boundaryWait;
+// subjects counted on unreadable; each owner's landing waits set on landingWait;
 // each refused wake counted on wakesRefused; the omitted-source fault's hook, omit; and the
 // replica's hooks, h.
-func (o Options) armConfig(logger *slog.Logger, unreadable, wakesRefused *metrics.Counter, boundaryWait *metrics.FixedGauge, h *hooks) scan.Config {
+func (o Options) armConfig(logger *slog.Logger, unreadable, wakesRefused *metrics.Counter, landingWait *metrics.FixedGauge, h *hooks) scan.Config {
 	v := o.Settings
 	return scan.Config{
 		Partitions:             v.Partitions,
@@ -181,7 +181,7 @@ func (o Options) armConfig(logger *slog.Logger, unreadable, wakesRefused *metric
 		Logger:            logger,
 		Pinned:            o.Pinned,
 		Unreadable:        unreadable,
-		BoundaryWait:      boundaryWait,
+		LandingWait:       landingWait,
 		WakesRefused:      wakesRefused,
 		LagReadEvery:      o.LagReadEvery,
 		LagClock:          o.LagClock,
@@ -192,19 +192,15 @@ func (o Options) armConfig(logger *slog.Logger, unreadable, wakesRefused *metric
 	}
 }
 
-// boundaryWaitGauge registers envoy_fanout_boundary_wait_seconds on registry, labelled by each of
-// partitions' partitions: how long the partition's owner has waited for its restore boundary, from
-// its recovery's read on the owner's clock, while the boundary is unread, and 0 otherwise
-// (scan.Config.BoundaryWait). docs/architecture.md, beside the series, gives the repair of a long
-// wait.
-func boundaryWaitGauge(registry *metrics.Registry, partitions uint32) *metrics.FixedGauge {
+func landingWaitGauge(registry *metrics.Registry, partitions uint32) *metrics.FixedGauge {
 	values := make([]string, partitions)
 	for n := range partitions {
 		values[n] = strconv.FormatUint(uint64(n), 10)
 	}
-	return registry.NewFixedGauge("envoy_fanout_boundary_wait_seconds",
-		"Seconds a partition's owner has waited for its restore boundary, from its recovery's read, while the boundary is unread; 0 otherwise.",
-		metrics.Label{Name: "partition", Values: values})
+	return registry.NewFixedGauge("envoy_fanout_landing_wait_seconds",
+		"Seconds a partition's owner has waited for its head values to land in ENVOY_NOTIFICATIONS, from the wait's start, by wait: start, before any copy, and boundary, the restore boundary; 0 while no wait is open.",
+		metrics.Label{Name: "partition", Values: values},
+		metrics.Label{Name: "wait", Values: []string{scan.LandingWaitStart, scan.LandingWaitBoundary}})
 }
 
 // PartitionLagSeries is the partition lag gauge: for each partition the replica owns, labelled
@@ -254,8 +250,8 @@ type Service struct {
 // it reads each store fan-out uses (stores), each again every storeReadEvery until it reads, then
 // runs the scan arm until Drain. It refuses options it cannot run with (Options.check), and runs
 // with the guard's unreadable subjects exported at 0 for each stream fan-out guards
-// (store.RegisterUnreadableSeries) from its start, envoy_fanout_boundary_wait_seconds at 0 for
-// each partition of the settings (boundaryWaitGauge), and the hold gauges and the standing-mark
+// (store.RegisterUnreadableSeries) from its start, envoy_fanout_landing_wait_seconds at 0 for
+// each partition and wait (landingWaitGauge), and the hold gauges and the standing-mark
 // series, each computed at the scrape (holdGauges). Its hooks (RegisterStandingMark,
 // RegisterMoveBack, RegisterRetireEnd, RegisterBatchBoundReached) register between Run's return and
 // the arm's run: a registration that fails stops the service, which Err then names.
@@ -276,7 +272,7 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 		health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the fan-out service has not read its stores yet"},
 	}
 	var err error
-	if s.arm, err = scan.New(conn, opts.armConfig(logger, unreadable, wakesRefused, boundaryWaitGauge(registry, opts.Settings.Partitions), &s.hooks)); err != nil {
+	if s.arm, err = scan.New(conn, opts.armConfig(logger, unreadable, wakesRefused, landingWaitGauge(registry, opts.Settings.Partitions), &s.hooks)); err != nil {
 		return nil, err
 	}
 	s.registerHoldGauges()

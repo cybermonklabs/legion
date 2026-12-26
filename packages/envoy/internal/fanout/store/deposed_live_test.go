@@ -154,7 +154,7 @@ func TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete(t *testing.T) {
 		t.Fatalf("the unreadable series of %s under writer %s is %d after the rebuild's unreadable read, want 1", bus.Stream, guardWriter, count)
 	}
 	for !done {
-		if done, err = rebuild.Step(testnats.Context(t)); err != nil {
+		if done, err = rebuild.Step(testnats.Context(t)); err != nil && !errors.Is(err, store.ErrUndecided) {
 			t.Fatalf("B's rebuild step: %v", err)
 		}
 	}

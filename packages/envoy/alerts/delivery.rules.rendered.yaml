@@ -26,3 +26,8 @@ groups:
         for: 0s
         annotations:
           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+      - alert: envoy_fanout_landing_wait
+        expr: max by (partition, wait) (envoy_fanout_landing_wait_seconds) > 300
+        for: 0s
+        annotations:
+          summary: A fan-out partition's owner has waited more than 5 minutes for its head values to land in ENVOY_NOTIFICATIONS.

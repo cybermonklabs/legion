@@ -1,0 +1,2 @@
+# TYPE envoy_fanout_landing_wait_seconds gauge
+# TYPE envoy_unreadable_subject_total counter

@@ -1,11 +1,12 @@
-Control sync-not-resent-after-refusal of the landing rule (f-resolver part 9): a put of h.sync the
-stream refused is never sent again, so an owner whose landing no read proves copies nothing for
-ever. The row fails at its own wait for the put sent again.
-It must fail TestAHeadValueLandsOnlyByTheLandingRule:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAHeadValueLandsOnlyByTheLandingRule$' ./internal/fanout/store/
+Control sync-not-resent-after-refusal of the landing rule (f-resolver parts 9 and 10): a put of h.sync
+the stream or the grant refused, or that had no answer, is never sent again, so an owner whose
+landing no read proves waits for ever. Each row fails at its own wait for the put sent again.
+It must fail TestAHeadValueLandsOnlyByTheLandingRule and TestARefusedSyncPutHoldsOnlyTheBoundaryWhoseWaitSurvivesATakeover:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^(TestAHeadValueLandsOnlyByTheLandingRule|TestARefusedSyncPutHoldsOnlyTheBoundaryWhoseWaitSurvivesATakeover)$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/heads.go
 +++ b/packages/envoy/internal/fanout/store/heads.go
+<<<<<<< ours
 @@ -1051,8 +1051,9 @@ func (l *HeadLanding) sync(ctx context.Context) error {
  		l.a.o.log.Warn("the owner's sync record had no answer and is not stored; the landing's next check puts it again",
  			"partition", l.a.o.cfg.Partition, "key", native.ContextSyncKey, "error", err)
@@ -17,4 +18,26 @@ It must fail TestAHeadValueLandsOnlyByTheLandingRule:
 +		return ctx.Err()
  	}
  	return nil
+=======
+@@ -817,6 +817,7 @@
+ 	nonce  string
+ 	synced uint64
+ 	last   uint64
++	refused bool
+>>>>>>> theirs
  }
+ 
+ // Landing reads the state the landing of the attempt's head values is decided under (HeadLanding):
+@@ -981,6 +982,12 @@
+ 	if err != nil {
+ 		return err
+ 	}
++	// Control sync-not-resent-after-refusal: a put of h.sync the stream or the grant refused, or
++	// that had no answer, is never sent again.
++	if l.refused {
++		return nil
++	}
++	l.refused = true
+ 	if err := l.a.o.cfg.ClockSkew.Held(); err != nil {
+ 		return err
+ 	}

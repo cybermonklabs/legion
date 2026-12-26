@@ -10,7 +10,11 @@ no use of the recovery's floor, so no router-arm test holds this rule:
 
 --- a/packages/envoy/internal/fanout/store/contender.go
 +++ b/packages/envoy/internal/fanout/store/contender.go
+<<<<<<< ours
 @@ -565,6 +565,7 @@ func (c *Contender) Activate(ctx context.Context) (_ *Owner, err error) {
+=======
+@@ -546,6 +546,7 @@
+>>>>>>> theirs
  	}
  	owner := newOwner(c.cfg, c.h, record, revision, nonces)
  	owner.stateRead, owner.mailboxes = c.stateRead, c.openingMailboxes.ID
@@ -20,7 +24,11 @@ no use of the recovery's floor, so no router-arm test holds this rule:
  	}
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
+<<<<<<< ours
 @@ -81,6 +81,9 @@ type Owner struct {
+=======
+@@ -80,6 +80,9 @@
+>>>>>>> theirs
  	// contender's opening read's, or the one its copy writer took at a recovery in place, after
  	// both fences were found the owner's (CopyWriter.RecoverInPlace).
  	mailboxes string
@@ -32,7 +40,11 @@ no use of the recovery's floor, so no router-arm test holds this rule:
  	owed *owedDelete
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
+<<<<<<< ours
 @@ -333,7 +333,9 @@ func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, t
+=======
+@@ -316,7 +316,9 @@
+>>>>>>> theirs
  		}
  		tail = &status
  	}
@@ -41,5 +53,9 @@ no use of the recovery's floor, so no router-arm test holds this rule:
 +	// write, so a source that left by age since gets no retention marker.
 +	floor := max(w.owner.openingFirst, 1) - 1
  	source := streams.notifications
+<<<<<<< ours
  	rec := &Recovery{Chain: source, Checkpoint: checkpoint, After: protocol.Position{StreamID: source.Identity, Seq: floor}, readAt: w.owner.clock.Now()}
+=======
+ 	rec := &Recovery{Chain: source, Checkpoint: checkpoint, After: protocol.Position{StreamID: source.Identity, Seq: floor}, waitSince: w.owner.clock.Now()}
+>>>>>>> theirs
  	restored := false

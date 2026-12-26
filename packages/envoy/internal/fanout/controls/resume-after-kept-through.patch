@@ -1,0 +1,23 @@
+Control resume-after-kept-through of fanout-v-engine's live in-place recovery: an owner that keeps an
+open rebuild resumes it after the checkpoint's position under its identity, which a commit during a
+rebuild in place sets to the source the owner had reached, not after the rebuild's own progress, so
+the takeover skips the sources the rebuild had not yet rebuilt.
+It must fail the two rows of TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed whose owner stops:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -385,8 +385,11 @@
+ func (r *Recovery) keep(open *listenerwire.FanoutOpenRebuild, links []listenerwire.RecoveryLink, mailboxes string) {
+ 	r.After = protocol.Position{StreamID: open.StreamID, Seq: open.After}
+ 	r.Restores, r.Gaps, r.sourceGap, r.open = links, nil, 0, open
+-	if open.Progress != nil && *open.Progress > open.After {
+-		r.After.Seq = *open.Progress
++	// Control resume-after-kept-through: a kept rebuild resumes after the checkpoint's position
++	// under its identity, which a commit during a rebuild in place sets to the source the owner had
++	// reached, not after the rebuild's own progress.
++	if r.Checkpoint != nil && r.Checkpoint.SourceStreamID == open.StreamID && r.Checkpoint.SourceSeq > open.After {
++		r.After.Seq = r.Checkpoint.SourceSeq
+ 	} else {
+ 		for _, gap := range open.Gaps {
+ 			r.Gaps = append(r.Gaps, Marker{Kind: string(gap.Kind), Gap: protocol.Position{StreamID: gap.StreamID, Seq: gap.FirstSeq}})

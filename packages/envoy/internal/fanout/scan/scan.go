@@ -289,10 +289,11 @@ type Config struct {
 	// Unreadable is each owner's store.Config.Unreadable, the replica's
 	// envoy_unreadable_subject_total, which the guard's reads count on; nil counts nothing.
 	Unreadable *metrics.Counter
-	// BoundaryWait is the replica's envoy_fanout_boundary_wait_seconds, by partition: how long each
-	// owner's rebuild has waited for its restore boundary, on the owner's clock, 0 once it is read
-	// (Partition.BoundaryWait). nil exports nothing.
-	BoundaryWait *metrics.FixedGauge
+	// LandingWait is the replica's envoy_fanout_landing_wait_seconds, by partition and wait: each
+	// owner's rebuild sets its partition's wait="boundary" series to how long it has waited for its
+	// restore boundary, on the owner's clock, and to 0 once it is read (Partition.BoundaryWait).
+	// nil exports nothing.
+	LandingWait *metrics.FixedGauge
 	// WakesRefused is the replica's envoy_fanout_wakes_refused_total, which counts each wake
 	// ENVOY_NOTIFICATIONS refuses: for room, for no stream capturing its lane, or for any other
 	// cause; nil counts nothing.

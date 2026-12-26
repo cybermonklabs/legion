@@ -221,6 +221,22 @@ function renderShapeTable(name: string, shape: FanoutShape): string {
     );
     head.push(`heldWhen: []fanoutHeldWhen{${rules.join(", ")}}`);
   }
+<<<<<<< ours
+=======
+  if (shape.onlyWith !== undefined) {
+    const rules = shape.onlyWith.map(
+      (rule) => `{field: ${JSON.stringify(rule.field)}, fields: ${goStrings(rule.fields)}}`
+    );
+    head.push(`onlyWith: []fanoutOnlyWith{${rules.join(", ")}}`);
+  }
+  if (shape.onlyWhen !== undefined) {
+    const rules = shape.onlyWhen.map(
+      (rule) =>
+        `{field: ${JSON.stringify(rule.field)}, word: ${JSON.stringify(rule.word)}, fields: ${goStrings(rule.fields)}}`
+    );
+    head.push(`onlyWhen: []fanoutOnlyWhen{${rules.join(", ")}}`);
+  }
+>>>>>>> theirs
   if (shape.ordered !== undefined) {
     const pairs = shape.ordered.map(
       ([low, high]) => `{${JSON.stringify(low)}, ${JSON.stringify(high)}}`

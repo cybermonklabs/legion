@@ -18,6 +18,7 @@
       "value": "{\"status\":\"unknown\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":12,\"epoch\":2,\"parts\":1,\"accepted\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"],\"follows\":[],\"absence_ms\":1500}"
     },
     {
+<<<<<<< ours
       "name": "a held context with its registration in force, its hold position and when its hold began",
       "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[\"1111111111111111111111111111111111111111111111111111111111111111\"],\"absence_ms\":0,\"hold_stream_id\":\"notifications-identity-1\",\"hold_seq\":51,\"hold_at\":\"2026-12-12T04:00:00.123Z\"}"
     },
@@ -40,6 +41,10 @@
     {
       "name": "a context whose backfill settled, its writer record kept with when it settled",
       "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0,\"writer_kind\":\"backfill\",\"writer_stream_id\":\"notifications-identity-1\",\"writer_start_seq\":42,\"writer_mailbox_stream_id\":\"mailboxes-identity-1\",\"writer_first_seq\":120,\"writer_last_seq\":131,\"writer_settled_at\":\"2026-12-12T04:00:00.123Z\"}"
+=======
+      "name": "a context a start found unknown until the record of the change its head names",
+      "value": "{\"status\":\"unknown\",\"change\":\"0123456789abcdef0123456789abcdef\",\"unknown_until\":\"fedcba9876543210fedcba9876543210\",\"cut\":9183,\"revision\":12,\"epoch\":2,\"parts\":1,\"accepted\":[],\"follows\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"],\"absence_ms\":0}"
+>>>>>>> theirs
     },
     {
       "name": "a context state of a later release, whose field this one does not know is kept",
@@ -48,6 +53,22 @@
     }
   ],
   "refused": [
+    {
+      "name": "unknown_until beside the status registered",
+      "value": "{\"status\":\"registered\",\"change\":\"0123456789abcdef0123456789abcdef\",\"unknown_until\":\"fedcba9876543210fedcba9876543210\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0}"
+    },
+    {
+      "name": "unknown_until beside the status retired",
+      "value": "{\"status\":\"retired\",\"change\":\"0123456789abcdef0123456789abcdef\",\"unknown_until\":\"fedcba9876543210fedcba9876543210\",\"cut\":42,\"retired_seq\":43,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0}"
+    },
+    {
+      "name": "an unknown_until of 31 characters",
+      "value": "{\"status\":\"unknown\",\"change\":\"0123456789abcdef0123456789abcdef\",\"unknown_until\":\"fedcba9876543210fedcba987654321\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0}"
+    },
+    {
+      "name": "an unknown_until in upper case",
+      "value": "{\"status\":\"unknown\",\"change\":\"0123456789abcdef0123456789abcdef\",\"unknown_until\":\"FEDCBA9876543210FEDCBA9876543210\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0}"
+    },
     {
       "name": "no change",
       "value": "{\"status\":\"registered\",\"cut\":42,\"revision\":7,\"epoch\":1,\"parts\":1,\"accepted\":[],\"follows\":[],\"absence_ms\":0}"

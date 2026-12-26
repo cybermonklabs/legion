@@ -6,7 +6,11 @@ It must fail TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwh
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
+<<<<<<< ours
 @@ -774,12 +774,7 @@ func (r *Rebuilding) readBoundary(ctx context.Context, landing **HeadLanding) (u
+=======
+@@ -754,12 +754,7 @@
+>>>>>>> theirs
  			*landing = l
  		}
  	}

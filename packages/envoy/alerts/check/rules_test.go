@@ -30,6 +30,7 @@ var (
 	ruleTestsFile  = filepath.Join("..", "delivery.rules.test.yaml")
 	listenerSeries = filepath.Join("..", "..", "cmd", "listener", "testdata", "served-series.txt")
 	probeSeries    = filepath.Join("..", "..", "cmd", "envoy-probe", "testdata", "served-series.txt")
+	fanoutSeries   = filepath.Join("..", "..", "cmd", "fanout", "testdata", "served-series.txt")
 	ciTools        = filepath.Join("..", "..", "..", "..", ".github", "ci-tools.yaml")
 )
 
@@ -39,7 +40,10 @@ const (
 	evaluationInterval = 30 * time.Second
 	probeInterval      = 10 * time.Second
 	listenerInterval   = time.Minute
+	fanoutInterval     = 30 * time.Second
 )
+
+const fanoutIntervalSource = "catch-up's PodMonitoring, packages/envoy/infra/gcp/clusteredhub_catchup.go, whose Deployment shape fan-out's takes"
 
 var targetLabels = []string{"pod", "instance"}
 
@@ -80,7 +84,7 @@ type servedBy struct {
 func servedSeries(t *testing.T) map[string]servedBy {
 	t.Helper()
 	series := make(map[string]servedBy)
-	for _, list := range []servedBy{{"listener", listenerSeries}, {"probe", probeSeries}} {
+	for _, list := range []servedBy{{"listener", listenerSeries}, {"probe", probeSeries}, {"fanout", fanoutSeries}} {
 		raw, err := os.ReadFile(list.file)
 		if err != nil {
 			t.Fatalf("read %s: %v", list.file, err)
@@ -117,8 +121,8 @@ func metricName(vs *parser.VectorSelector) string {
 	return ""
 }
 
-// Each series a rule's expression names is one the listener or the probe serves, and each rule's
-// thresholds are its parameters, each compared at its production value.
+// Each series a rule's expression names is one the listener, the probe or fan-out serves, and each
+// rule's thresholds are its parameters, each compared at its production value.
 func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -135,7 +139,7 @@ func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T)
 			case name == "":
 				problems = append(problems, fmt.Sprintf("%s: the selector %s names no series", r.source.Name, vs))
 			case !ok:
-				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which neither the listener (%s) nor the probe (%s) serves", r.source.Name, name, listenerSeries, probeSeries))
+				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which neither the listener (%s), the probe (%s) nor fan-out (%s) serves", r.source.Name, name, listenerSeries, probeSeries, fanoutSeries))
 			}
 			return nil
 		})
@@ -164,11 +168,11 @@ func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 }
 
 // The rule tests name the committed render and evaluate every 30 s, each group gives the listener's
-// series every 60 s or the probe's every 10 s, and each rule has a group whose input passes its
-// production threshold, where its alert fires after an empty alert list at every evaluation
-// before, and a group whose input stands at that threshold, where its alert list is empty. A
-// group shows where its input stands by a promql_expr_test of the expression the rule compares
-// with its threshold, at the evaluation its alert_rule_test names.
+// series every 60 s, the probe's every 10 s or fan-out's every 30 s, and each rule has a group
+// whose input passes its production threshold, where its alert fires after an empty alert list at
+// every evaluation before, and a group whose input stands at that threshold, where its alert list
+// is empty. A group shows where its input stands by a promql_expr_test of the expression the rule
+// compares with its threshold, at the evaluation its alert_rule_test names.
 func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -513,7 +517,7 @@ func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string
 		name := series.Get(labels.MetricName)
 		by, ok := served[name]
 		if !ok {
-			problems = append(problems, fmt.Sprintf("group %q: its input series %s is served by neither the listener nor the probe", g.Name, name))
+			problems = append(problems, fmt.Sprintf("group %q: its input series %s is served by neither the listener, the probe nor fan-out", g.Name, name))
 			continue
 		}
 		programs[by.program] = true
@@ -528,6 +532,8 @@ func readGroup(g ruleTestGroup, served map[string]servedBy, ruleNames map[string
 		problems = append(problems, fmt.Sprintf("group %q: it gives the probe's series every %s, and the probe is scraped every %s", g.Name, model.Duration(interval), model.Duration(probeInterval)))
 	case programs["listener"] && interval != listenerInterval:
 		problems = append(problems, fmt.Sprintf("group %q: it gives the listener's series every %s, and the listener is scraped every %s", g.Name, model.Duration(interval), model.Duration(listenerInterval)))
+	case programs["fanout"] && interval != fanoutInterval:
+		problems = append(problems, fmt.Sprintf("group %q: it gives fan-out's series every %s, and fan-out is scraped every %s, as %s scrapes", g.Name, model.Duration(interval), model.Duration(fanoutInterval), fanoutIntervalSource))
 	}
 	for _, a := range g.AlertRuleTests {
 		at, err := duration(a.EvalTime)

@@ -731,7 +731,7 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 ## Delivery and traffic series
 
 These series count what each delivery to a session came to, from the frame the listener sends to the session's receipt, and the registrations the listener refused.
-The listener (`cmd/listener`) serves its series on `/metrics`, and the delivery probe (`cmd/envoy-probe`) serves its own on the address `ENVOY_PROBE_METRICS_ADDR` names.
+The listener (`cmd/listener`) serves its series on `/metrics`, the delivery probe (`cmd/envoy-probe`) serves its own on the address `ENVOY_PROBE_METRICS_ADDR` names, and fan-out (`cmd/fanout`) serves its own on its `/metrics`.
 No label holds a session id, a role name or a topic: each label below, except `envoy_listener_durable_outcomes_total`'s `delivery_status`, takes its values from a fixed list in code, which holds `other` for a value outside it, and a counter with such a label serves each value of its list at 0 from the program's start.
 A fleet reading adds the listeners' counters and each gauge the table reads by "sum", and takes the largest of each gauge it reads by "maximum".
 
@@ -760,6 +760,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_probe_send_to_receipt_seconds_max` | probe | gauge | `path` | the largest send-to-receipt time of the last 2 minutes, 0 for a window with none ("Maximum gauges", below) | maximum |
 | `envoy_probe_sends_total` | probe | counter | `path`; `result`: `accepted`, `refused`, `failed` | each send of the probe, by its result | sum |
 | `envoy_probe_duplicate_receipts_total` | probe | counter | `path` | each later copy of a message the probe already received, which records no second receipt | sum |
+| `envoy_fanout_landing_wait_seconds` | fan-out | gauge | `partition`: each partition of the settings' count; `wait`: `start`, `boundary` | how long the partition's owner has waited for the head values it read to land in ENVOY_NOTIFICATIONS, from the wait's start, 0 while no wait is open ("Fan-out's landing wait", below); each replica serves every series, at 0 for each partition it does not own | maximum |
 
 The probe registers its own test session, holds its own role, and sends that session a direct message and a role message every 15 seconds each, both from a second session of its own; `cmd/envoy-probe/README.md` has its settings.
 The rules of the alerts on these series are in `alerts/README.md`.
@@ -1044,6 +1045,21 @@ A session leaves the gauge once its next registration's consumer call, a repair 
 - `other`: a recreation for none of these reasons, such as a restart that created the consumer at the start a failed restart left pending, created again a consumer whose next sequence was past the stream's end, or created again, after the relay's pull itself ended, was lost with its connection or failed, a consumer with nothing awaiting an acknowledgement for which the server still held a waiting pull request (`RestartAtFloorDroppingRequests`).
 
 A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing.
+
+### Fan-out's landing wait
+
+`envoy_fanout_landing_wait_seconds` reads, by partition, how long the partition's owner has waited for envoy_context_records' head values to land in ENVOY_NOTIFICATIONS, on the owner's clock.
+`wait="boundary"` is the restore boundary's wait: after a restore, the rebuild reads its boundary only once every head value the bucket held when its read began has landed, beside its steps, so copies, gap markers and commits go on and only `rebuild_complete` waits.
+It counts from the wait's start, which the partition's open rebuild in its checkpoint keeps (`wait_since`), so a takeover, a restart or a later restore that replaces the rebuild before its boundary is read does not restart it; it reads 0 once the boundary is read.
+`wait="start"` is R6's wait before any copy at an owner's start after a restore of envoy_context_records or below ENVOY_NOTIFICATIONS' first sequence, and stays at 0 until that start reads it.
+A head value lands through the bucket's source into ENVOY_NOTIFICATIONS; where no landed head proves it, the owner puts a sync record to `h.sync` and waits for that record to land, putting it again after a refusal.
+A wait of minutes is one of three faults, and the repair takes them in this order:
+
+1. ENVOY_NOTIFICATIONS is full, so the source can land nothing: give the stream room, as its byte limit or its age allows.
+2. The source of envoy_context_records into ENVOY_NOTIFICATIONS has stopped: restore it, so the bucket's values land again.
+3. The grant refuses fan-out's put of `h.sync`, which the owner's log names on each refusal: grant fan-out's storage user that put.
+
+The rule `envoy_fanout_landing_wait` (`alerts/README.md`) fires at a wait past 300 seconds.
 
 ### Maximum gauges
 

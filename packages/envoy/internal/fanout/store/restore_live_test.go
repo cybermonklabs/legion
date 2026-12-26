@@ -1052,7 +1052,7 @@ func TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed(t *testing.T) {
 			} else {
 				for done := false; !done; {
 					var err error
-					if done, err = o.owner.RebuildStep(ctx); err != nil {
+					if done, err = o.owner.RebuildStep(ctx); err != nil && !errors.Is(err, store.ErrUndecided) {
 						t.Fatalf("a step of the rebuild in place: %v", err)
 					}
 				}
@@ -1564,7 +1564,7 @@ func TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream(t *tes
 		t.Fatalf("the owner's recovery in place after the restore: began %t, %v; want a rebuild", began, err)
 	}
 	for done := false; !done; {
-		if done, err = owner.RebuildStep(ctx); err != nil {
+		if done, err = owner.RebuildStep(ctx); err != nil && !errors.Is(err, store.ErrUndecided) {
 			t.Fatalf("a step of the rebuild in place: %v", err)
 		}
 	}

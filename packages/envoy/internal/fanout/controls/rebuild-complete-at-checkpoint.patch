@@ -7,7 +7,11 @@ TestARegistrationAboveTheCheckpointGetsItsMarkerBeforeRebuildComplete:
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
+<<<<<<< ours
 @@ -780,11 +780,8 @@ func (r *Rebuilding) readBoundary(ctx context.Context, landing **HeadLanding) (u
+=======
+@@ -760,11 +760,8 @@
+>>>>>>> theirs
  			return 0, false, err
  		}
  	}
@@ -20,4 +24,8 @@ TestARegistrationAboveTheCheckpointGetsItsMarkerBeforeRebuildComplete:
 +	return r.rec.After.Seq, true, nil
  }
  
+<<<<<<< ours
  // setHeld sets the copies the rebuild under way takes as stored (Recovery.held) and the source that
+=======
+ // setHeld sets the copies the rebuild under way takes as stored (Recovery.held); nil outside one.
+>>>>>>> theirs

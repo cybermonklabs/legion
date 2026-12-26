@@ -42,7 +42,11 @@ type Partition struct {
 	client *bus.Client
 	// heads is the head-record adapter, reading envoy_context_records through client, of the epoch
 	// readHeads read last.
-	heads *store.HeadRecords
+	heads            *store.HeadRecords
+	bucketRestore    uint64
+	bucketReconnects uint64
+	bucketViolation  error
+	bucketHeld       bool
 
 	owner     *store.Owner
 	cw        *store.CopyWriter
@@ -424,15 +428,24 @@ func (a *Acquisition) Close() { a.contender.Close(); a.p.Close() }
 // from then on; holds a damaged partition, storing nothing, until the damage ends and the owner
 // writes the key active (store.Owner.HoldDamaged); opens the copy writer, reads the epoch of the
 // bucket's source (readHeads), reads recovery from the checkpoint witnessed after the owner-key
-// CAS, decodes the joined state (readState); makes the core and, for partition 0, the authority
-// writer, which takes from that state's authority only the keys whose last records it proves at
-// its first pass (store.AuthorityWriter), and takes over its lead before the partition's first
-// decision (store.AuthorityWriter.TakeOver); stores the rebuild the recovery decided in the
-// partition's checkpoint (store.CopyWriter.StoreOpenRebuild) unless that checkpoint holds it
-// already; and starts the rebuild through the owner (store.CopyWriter.StartRebuild), which stores
-// the gap markers the recovery owes. A read that decides nothing (store.ErrUndecided) is made again
-// each retry interval, while the owner's liveness holds the partition. It answers the partition's
-// owner, whose rebuild RebuildStep goes on with.
+// CAS, decodes the joined state (readState); reads every head key of the partition
+// (store.Owner.ReadStartHeads) after a restore of envoy_context_records whose epoch no head of that
+// state names, and after a restart with no checkpoint or one below ENVOY_NOTIFICATIONS' first
+// sequence (store.Recovery.BelowFirst), and waits until each value it read has landed in
+// ENVOY_NOTIFICATIONS (store.StartHeads.Landed), its checkpoint holding the wait's start, kept from
+// an earlier owner's, while envoy_fanout_landing_wait_seconds{wait="start"} counts from it; after
+// such a restart then sets each context's state at the first retained source
+// (store.HeadRecords.StartState), keeping its absence clock, and drops the state of a context no
+// registration had spoken for there, while after a restore of the bucket it keeps its own state;
+// makes the core and, for partition 0, the authority writer, which takes from that state's
+// authority only the keys whose last records it proves at its first pass (store.AuthorityWriter),
+// and takes over its lead before the partition's first decision (store.AuthorityWriter.TakeOver);
+// stores the rebuild the recovery decided in the partition's checkpoint
+// (store.CopyWriter.StoreOpenRebuild) unless that checkpoint holds it already; and starts the
+// rebuild through the owner (store.CopyWriter.StartRebuild), which stores the gap markers the
+// recovery owes. A read that decides nothing (store.ErrUndecided) is made again each retry
+// interval, while the owner's liveness holds the partition. It answers the partition's owner, whose
+// rebuild RebuildStep goes on with.
 func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 	p := a.p
 	if p.running.Err() != nil {
@@ -483,6 +496,9 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 		if err = p.undecided(ctx, "the takeover's read of "+topology.ControlStream+"'s identity", err); err != nil {
 			return nil, err
 		}
+	}
+	if err := p.startHeads(ctx, rec, &state); err != nil {
+		return nil, err
 	}
 	p.saved = kept
 	state.Applied = rec.After
@@ -560,15 +576,9 @@ func (p *Partition) storeOpenRebuild(ctx context.Context, rec *store.Recovery) e
 		p.storedOpen = open
 		return nil
 	}
-	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: rec.After.StreamID, SourceSeq: rec.After.Seq}
-	if rec.Checkpoint != nil {
-		checkpoint = *rec.Checkpoint
-	} else {
-		mailboxes, err := p.cw.MailboxStreamID(ctx)
-		if err != nil {
-			return err
-		}
-		checkpoint.MailboxStreamID = mailboxes
+	checkpoint, err := p.recoveredCheckpoint(ctx, rec)
+	if err != nil {
+		return err
 	}
 	partitions := uint64(p.cfg.Partitions)
 	checkpoint.Partitions = &partitions
@@ -578,6 +588,107 @@ func (p *Partition) storeOpenRebuild(ctx context.Context, rec *store.Recovery) e
 	}
 	p.storedOpen = open
 	return nil
+}
+
+func (p *Partition) recoveredCheckpoint(ctx context.Context, rec *store.Recovery) (listenerwire.FanoutCheckpoint, error) {
+	if rec.Checkpoint != nil {
+		checkpoint := *rec.Checkpoint
+		checkpoint.StartWaitSince = time.Time{}
+		return checkpoint, nil
+	}
+	mailboxes, err := p.cw.MailboxStreamID(ctx)
+	if err != nil {
+		return listenerwire.FanoutCheckpoint{}, err
+	}
+	return listenerwire.FanoutCheckpoint{SourceStreamID: rec.After.StreamID, SourceSeq: rec.After.Seq, MailboxStreamID: mailboxes}, nil
+}
+
+func (p *Partition) startHeads(ctx context.Context, rec *store.Recovery, state *protocol.State) error {
+	var newest uint64
+	for _, st := range state.Contexts {
+		newest = max(newest, st.Epoch)
+	}
+	below := rec.BelowFirst()
+	if !below && p.bucketRestore <= newest {
+		return nil
+	}
+	var heads *store.StartHeads
+	for {
+		var err error
+		if heads, err = p.owner.ReadStartHeads(ctx, p.cfg.Partitions); err == nil {
+			break
+		}
+		if err = p.undecided(ctx, "the start's read of every head key", err); err != nil {
+			return err
+		}
+	}
+	if err := p.awaitStartLanding(ctx, rec, heads); err != nil || !below {
+		return err
+	}
+	for _, key := range heads.Keys {
+		ck := protocol.ContextKey{Session: key.Session, Context: key.Context}
+		for {
+			st, ok, err := p.heads.StartState(ctx, p.client, rec.Chain.Identity, key, rec.After.Seq)
+			if err == nil {
+				if !ok {
+					delete(state.Contexts, ck)
+					break
+				}
+				st.Absence = state.Contexts[ck].Absence
+				state.Contexts[ck] = st
+				break
+			}
+			if err = p.undecided(ctx, "the start's state of "+key.Session+"/"+key.Context+" at the first retained source", err); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (p *Partition) awaitStartLanding(ctx context.Context, rec *store.Recovery, heads *store.StartHeads) error {
+	since := p.clock.Now()
+	if rec != nil && rec.Checkpoint != nil && !rec.Checkpoint.StartWaitSince.IsZero() {
+		since = rec.Checkpoint.StartWaitSince
+	}
+	partition := strconv.FormatUint(uint64(p.partition), 10)
+	waiting := false
+	for {
+		err := heads.Landed(ctx)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, store.ErrUndecided) {
+			return err
+		}
+		if !waiting {
+			p.log.Warn("the owner copies nothing until each head value it read has landed", "since", since, "error", err)
+			if rec != nil {
+				if err := p.storeStartWait(ctx, rec, since); err != nil {
+					return err
+				}
+			}
+			waiting = true
+		}
+		p.cfg.LandingWait.Set(p.clock.Now().Sub(since).Seconds(), partition, LandingWaitStart)
+		if err := p.clock.Sleep(ctx, p.retryEvery()); err != nil {
+			return err
+		}
+	}
+	p.cfg.LandingWait.Set(0, partition, LandingWaitStart)
+	if !waiting || rec == nil {
+		return nil
+	}
+	return p.storeStartWait(ctx, rec, time.Time{})
+}
+
+func (p *Partition) storeStartWait(ctx context.Context, rec *store.Recovery, since time.Time) error {
+	checkpoint, err := p.recoveredCheckpoint(ctx, rec)
+	if err != nil {
+		return err
+	}
+	checkpoint.StartWaitSince = since
+	return p.cw.StoreOpenRebuild(ctx, checkpoint)
 }
 
 // StoreBoundary stores the rebuild's open rebuild with its boundary in the partition's checkpoint
@@ -661,7 +772,13 @@ func (p *Partition) RebuildStep(ctx context.Context) (bool, error) {
 // 0's authority writer begins a new term of its chains (store.AuthorityWriter.Forget); and the
 // rebuild starts, storing the gap markers the recovery owes (store.CopyWriter.StartRebuild). It
 // reports whether it began a rebuild, which RebuildStep goes on with; CopyStep and Turn decide no
-// source until it has ended.
+// source until it has ended. Where the chains hold no restore since, the owner reads the epoch of
+// the bucket's source again after each writer hold (store.HoldMarks); where the bucket's latest
+// restore is newer than the one it last read, writers resumed after a restore of the bucket, and it
+// reads every head key of its partition (store.Owner.ReadStartHeads) and copies nothing until each
+// value it read has landed, envoy_fanout_landing_wait_seconds{wait="start"} counting from the
+// wait's start, before it takes its next source; it keeps its own state, whose later head records
+// each take effect at their own position.
 func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	if !p.started {
 		return false, errNotStarted
@@ -690,13 +807,45 @@ func (p *Partition) readAfterHold(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	restored, err := p.cw.Restored(ctx)
-	if err != nil || !restored {
+	if err != nil {
 		return false, err
+	}
+	if !restored {
+		return false, p.readBucketAfterHold(ctx)
 	}
 	if err := p.readHeads(ctx); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+func (p *Partition) readBucketAfterHold(ctx context.Context) error {
+	if reconnects, violation := store.HoldMarks(p.client.Conn); !p.bucketHeld && reconnects == p.bucketReconnects && violation == p.bucketViolation {
+		return nil
+	}
+	restore := p.bucketRestore
+	if err := p.readHeads(ctx); err != nil {
+		return err
+	}
+	p.bucketHeld = p.bucketHeld || p.bucketRestore > restore
+	if !p.bucketHeld {
+		return nil
+	}
+	var heads *store.StartHeads
+	for {
+		var err error
+		if heads, err = p.owner.ReadStartHeads(ctx, p.cfg.Partitions); err == nil {
+			break
+		}
+		if err = p.undecided(ctx, "the read of every head key after a restore of "+store.ContextRecordsStream, err); err != nil {
+			return err
+		}
+	}
+	if err := p.awaitStartLanding(ctx, nil, heads); err != nil {
+		return err
+	}
+	p.bucketHeld = false
+	return nil
 }
 
 // recoverInPlace is RecoverAfterHold's recovery in place from the restore its reads found
@@ -762,15 +911,23 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	return err
 }
 
-// readHeads makes the owner's head-record adapter of the epoch of the bucket's source now
-// (store.ReadContextEpoch): at its activation, and at each recovery in place, since the restore it
-// recovers from may have attached the next epoch's consumer.
+// readHeads makes the owner's head-record adapter of the epoch of the bucket's source now, and
+// keeps the epoch the bucket's latest restore began, 0 with none (store.ReadHeadEpochs), and the
+// storage connection's marks of a writer hold before the read (store.HoldMarks): at its
+// activation, at each recovery in place, since the restore it recovers from may have attached the
+// next epoch's consumer, and after each writer hold.
 func (p *Partition) readHeads(ctx context.Context) error {
-	epoch, err := store.ReadContextEpoch(ctx, p.client)
+	reconnects, violation := store.HoldMarks(p.client.Conn)
+	epochs, err := store.ReadHeadEpochs(ctx, p.client)
 	if err != nil {
 		return err
 	}
-	p.heads = store.NewHeadRecords(store.LeaderBucket{Client: p.client, Log: p.log, Unreadable: p.cfg.Unreadable}, epoch)
+	p.bucketRestore = 0
+	if epochs.Restored {
+		p.bucketRestore = epochs.First
+	}
+	p.bucketReconnects, p.bucketViolation = reconnects, violation
+	p.heads = store.NewHeadRecords(store.LeaderBucket{Client: p.client, Log: p.log, Unreadable: p.cfg.Unreadable}, epochs.Last)
 	return nil
 }
 
@@ -929,12 +1086,19 @@ func (p *Partition) State() protocol.State { return p.core.State() }
 
 func (p *Partition) Partitions() uint32 { return p.cfg.Partitions }
 
-// BoundaryWait sets the partition's series of Config.BoundaryWait to wait, in seconds
-// (store.RebuildArm). It reads only what the owner never changes, so the rebuild's read of its
-// boundary calls it beside the owner's steps.
+// BoundaryWait sets the partition's wait="boundary" series of Config.LandingWait to wait, in
+// seconds (store.RebuildArm). It reads only what the owner never changes, so the rebuild's read of
+// its boundary calls it beside the owner's steps.
 func (p *Partition) BoundaryWait(wait time.Duration) {
-	p.cfg.BoundaryWait.Set(wait.Seconds(), strconv.FormatUint(uint64(p.partition), 10))
+	p.cfg.LandingWait.Set(wait.Seconds(), strconv.FormatUint(uint64(p.partition), 10), LandingWaitBoundary)
 }
+
+// The values of envoy_fanout_landing_wait_seconds' wait label: the head reads' landing wait before
+// any copy at an owner's start (R6), and the restore boundary's wait beside the rebuild's copies.
+const (
+	LandingWaitStart    = "start"
+	LandingWaitBoundary = "boundary"
+)
 
 // Process processes src, a source of the copy writer's rebuild, as CopyStep processes a source it
 // takes, and returns once every write src owes is stored (store.RebuildArm): it decides src,
@@ -1825,6 +1989,14 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 					p.held = &heldSource{src: src, head: true}
 					return nil
 				}
+				if err := p.writeWitness(ctx, cls, *rec); err != nil {
+					if stop := p.stopped(ctx); stop != nil {
+						return stop
+					}
+					p.log.Warn("the owner could not write a registration's witness before it acts on its pair; the source is held and resolved again", "seq", src.Seq, "subject", src.Subject, "error", err)
+					p.held = &heldSource{src: src, head: true}
+					return nil
+				}
 			}
 			if p.confirms(cls, known, *rec, src.Seq) {
 				confirmed, err := p.owner.ConfirmRegistration(ctx, src, *rec, p.heads.Epoch())
@@ -1899,9 +2071,40 @@ func (p *Partition) confirms(cls protocol.Classification, known *protocol.Contex
 	return applied
 }
 
+<<<<<<< ours
 // owedOf is what result, src's, owes: its copies and markers, in order, but a held session's,
 // which its hold writes again (sessionHold), and the wakes it owes once they are stored. A
 // retirement request is no part of this arm: the core's decision that one is owed is all it builds.
+=======
+func (p *Partition) writeWitness(ctx context.Context, cls protocol.Classification, rec protocol.ContextRecord) error {
+	r := rec.Resolution
+	if r == nil || r.Outcome != listenerwire.CatchupResolutionPair || r.Pair == nil || r.Row != 3 && r.Row != 4 {
+		return nil
+	}
+	reg := rec.Head.Registration
+	if reg.ContextRetirementPair == nil || reg.Witness != nil && reg.Witness.ContextRetirementPair == *r.Pair {
+		return nil
+	}
+	attempt, err := p.owner.HeadAttempt()
+	if err != nil {
+		return err
+	}
+	key, err := attempt.ReadHead(ctx, cls.Session, cls.Context)
+	if err != nil {
+		return err
+	}
+	if key.Head == nil || key.Head.Lost != "" || key.Head.Registration.ID != reg.ID || key.Head.Registration.ContextRetirementPair == nil {
+		return nil
+	}
+	if w := key.Head.Registration.Witness; w != nil && w.ContextRetirementPair == *r.Pair {
+		return nil
+	}
+	return attempt.WriteWitness(ctx, key, *r.Pair)
+}
+
+// owedOf is what result, src's, owes: its copies and markers, in order. A wake and a retirement
+// request are no part of this arm: the core's decision that one is owed is all it builds.
+>>>>>>> theirs
 func (p *Partition) owedOf(src protocol.Source, result protocol.Result, before *snapshot, backfill *store.Backfill) *owed {
 	o := &owed{src: src, before: before, backfill: backfill}
 	for _, w := range result.Writes {

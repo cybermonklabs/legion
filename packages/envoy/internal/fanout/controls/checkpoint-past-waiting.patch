@@ -6,7 +6,11 @@ It must fail TestOnceCapacityReturnsEveryWriteStoresInSourceOrder:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
+<<<<<<< ours
 @@ -999,7 +999,8 @@ func (p *Partition) CommitStep(ctx context.Context) error {
+=======
+@@ -989,7 +989,8 @@
+>>>>>>> theirs
  // its progress, which a recovery resumes after even where the commit names the source an owner had
  // reached in place, and the first commit after the rebuild carries none.
  func (p *Partition) commitProgress(ctx context.Context) error {

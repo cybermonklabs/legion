@@ -1,0 +1,19 @@
+Control bucket-restore-reads-no-head-key of f-resolver part (9): after a restore of
+envoy_context_records the start reads no head key and copies before a value written after the
+restore has landed.
+It must fail TestABucketRestoreReadsEveryHeadKeyBeforeACopy:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestABucketRestoreReadsEveryHeadKeyBeforeACopy$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -553,7 +553,9 @@
+ 		newest = max(newest, st.Epoch)
+ 	}
+ 	below := rec.BelowFirst()
+-	if !below && p.bucketRestore <= newest {
++	// Control bucket-restore-reads-no-head-key: after a restore of envoy_context_records the start
++	// reads no head key and waits for nothing.
++	if _ = newest; !below {
+ 		return nil
+ 	}
+ 	var heads *store.StartHeads

@@ -1,0 +1,32 @@
+Control landing-wait-no-alert of the landing wait: no rule reads envoy_fanout_landing_wait_seconds,
+so a wait past 300 s fires nothing.
+It must fail TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot, whose rule tests list the alert:
+  GOWORK=off go -C packages/envoy/alerts/check test -count=1 -run '^TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot$' .
+
+--- a/packages/envoy/alerts/delivery.rules.yaml
++++ b/packages/envoy/alerts/delivery.rules.yaml
+@@ -49,12 +49,4 @@
+       seconds:
+         value: 120
+         reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too.
+-
+-  - name: envoy_fanout_landing_wait
+-    summary: A fan-out partition's owner has waited more than 5 minutes for its head values to land in ENVOY_NOTIFICATIONS.
+-    expr: max by (partition, wait) (envoy_fanout_landing_wait_seconds) > ${seconds}
+-    for: 0s
+-    params:
+-      seconds:
+-        value: 300
+-        reason: A landing takes the source's lag behind the bucket and one sync round trip, a few seconds, and R5 allows 120 s across a stream leader election, so a wait past 300 s is a refused put, a stopped source or a full stream.
++  # Control landing-wait-no-alert: no rule reads envoy_fanout_landing_wait_seconds.
+--- a/packages/envoy/alerts/delivery.rules.rendered.yaml
++++ b/packages/envoy/alerts/delivery.rules.rendered.yaml
+@@ -26,8 +26,3 @@
+         for: 0s
+         annotations:
+           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+-      - alert: envoy_fanout_landing_wait
+-        expr: max by (partition, wait) (envoy_fanout_landing_wait_seconds) > 300
+-        for: 0s
+-        annotations:
+-          summary: A fan-out partition's owner has waited more than 5 minutes for its head values to land in ENVOY_NOTIFICATIONS.

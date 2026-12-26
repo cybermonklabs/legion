@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -171,10 +170,14 @@ type Recovery struct {
 	replaced *Marker
 	above    uint64
 	open     *listenerwire.FanoutOpenRebuild
-	readAt   time.Time
+	waitSince time.Time
+<<<<<<< ours
 	// reached is the source position of the checkpoint the recovery read, or the source a live
 	// owner had reached (RecoverInPlace): no write of the rebuild settles at or below it (owning).
 	reached uint64
+=======
+	below     bool
+>>>>>>> theirs
 }
 
 // owning is the source that owns every write of the rebuild that no later source owns: the first
@@ -189,13 +192,20 @@ func (r *Recovery) owning() uint64 { return max(r.Through, r.reached) + 1 }
 // ended, each with the last source the rebuild has settled as its progress.
 func (r *Recovery) OpenRebuild() *listenerwire.FanoutOpenRebuild { return r.open }
 
+// BelowFirst reports whether ENVOY_NOTIFICATIONS no longer holds its first source, and the
+// partition has no checkpoint or the recovered checkpoint is below the stream's first sequence: the
+// owner then reads every head key of its partition (Owner.ReadStartHeads) and sets each context's
+// state at the first retained source (HeadRecords.StartState) before it copies a source.
+func (r *Recovery) BelowFirst() bool { return r.below }
+
 // StoreOpenRebuild commits checkpoint, the partition's checkpoint as the owner's activation
-// recovered it, carrying the rebuild the recovery decided (Recovery.OpenRebuild), as a state batch
+// recovered it, carrying the rebuild the recovery decided (Recovery.OpenRebuild) or the start of
+// the start's wait for its head values to land (FanoutCheckpoint.StartWaitSince), as a state batch
 // of the checkpoint alone, before the rebuild's first marker: an owner that recovers the partition
-// before the rebuild passes its boundary, on any replica, finds the decision there. The checkpoint
-// names the position before the restore, so the batch sets no floor for the owner's Advance, whose
-// first checkpoint names the rebuild's end. It refuses once the owner has advanced, and a batch
-// that fails answers as Owner.Checkpoint's does.
+// before the rebuild passes its boundary, or before the wait ends, on any replica, finds them
+// there. The checkpoint names the position before the restore, so the batch sets no floor for the
+// owner's Advance, whose first checkpoint names the rebuild's end. It refuses once the owner has
+// advanced, and a batch that fails answers as Owner.Checkpoint's does.
 func (w *CopyWriter) StoreOpenRebuild(ctx context.Context, checkpoint listenerwire.FanoutCheckpoint) error {
 	o := w.owner
 	o.mu.Lock()
@@ -246,7 +256,10 @@ func (w *CopyWriter) StoreOpenRebuild(ctx context.Context, checkpoint listenerwi
 // does not name. Where the stored rebuild has settled sources past its start (progress), the
 // rebuild starts after them and owes no gap marker, since it stored each one before its first
 // copy; it never starts after the checkpoint's position, which a commit during a rebuild in place
-// sets to the source the owner had reached, above the rebuild's own reach.
+// sets to the source the owner had reached, above the rebuild's own reach. The boundary's wait
+// counts from the stored rebuild's wait_since while its boundary is unread, whether the recovery
+// keeps that rebuild or a later restore replaces it, so no change of owner restarts it; otherwise
+// from this recovery's read (RebuildArm.BoundaryWait).
 func (w *CopyWriter) Recover(ctx context.Context) (*Recovery, error) {
 	if err := w.owner.Err(); err != nil {
 		return nil, err
@@ -288,6 +301,14 @@ func (w *CopyWriter) Restored(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return w.restored, nil
+}
+
+// HoldMarks are conn's marks of a writer hold, which the copy writer reads its recovery records
+// again after (Restored): how often conn reconnected, and the last permissions violation the server
+// reported on it, nil for none. An owner that reads the bucket's epoch after each writer hold
+// compares them with the marks of its last read.
+func HoldMarks(conn *nats.Conn) (uint64, error) {
+	return holdMarksOf(conn)
 }
 
 // RecoverInPlace is the live owner's recovery from a restore it read after a writer hold
@@ -340,7 +361,7 @@ func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, t
 	}
 	floor := max(tail.FirstSequence, 1) - 1
 	source := streams.notifications
-	rec := &Recovery{Chain: source, Checkpoint: checkpoint, After: protocol.Position{StreamID: source.Identity, Seq: floor}, readAt: w.owner.clock.Now()}
+	rec := &Recovery{Chain: source, Checkpoint: checkpoint, After: protocol.Position{StreamID: source.Identity, Seq: floor}, waitSince: w.owner.clock.Now()}
 	restored := false
 	var err error
 	if checkpoint != nil {
@@ -352,6 +373,7 @@ func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, t
 		restored = true
 		rec.Restores = append(rec.Restores, link)
 	}
+	rec.below = floor > 0 && (checkpoint == nil || rec.After.Seq < floor)
 	if rec.After.Seq < floor {
 		rec.Gaps = append(rec.Gaps, retentionGap(source.Identity, rec.After.Seq+1))
 		rec.After.Seq = floor
@@ -364,6 +386,10 @@ func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, t
 		rec.reached = checkpoint.SourceSeq
 	}
 	if checkpoint != nil && checkpoint.OpenRebuild != nil {
+		prior := checkpoint.OpenRebuild
+		if prior.Through == nil && !prior.WaitSince.IsZero() {
+			rec.waitSince = prior.WaitSince
+		}
 		if links, kept := keptRebuild(*checkpoint.OpenRebuild, streams, rec.Restores); kept {
 			rec.keep(checkpoint.OpenRebuild, links, streams)
 			if rec.mailbox == nil {
@@ -463,7 +489,7 @@ func (r *Recovery) bound(last uint64) {
 }
 
 func (r *Recovery) decision() *listenerwire.FanoutOpenRebuild {
-	open := &listenerwire.FanoutOpenRebuild{StreamID: r.Chain.Identity, After: r.After.Seq}
+	open := &listenerwire.FanoutOpenRebuild{StreamID: r.Chain.Identity, After: r.After.Seq, WaitSince: r.waitSince}
 	for _, link := range r.Restores {
 		if !slices.Contains(open.RecoveryIDs, link.RecoveryID) {
 			open.RecoveryIDs = append(open.RecoveryIDs, link.RecoveryID)
@@ -579,10 +605,11 @@ type RebuildArm interface {
 	// its first rebuild_complete marker, so an owner that recovers the partition after that marker
 	// passes the same boundary and never stores rebuild_complete at a later one.
 	StoreBoundary(ctx context.Context) error
-	// BoundaryWait reports how long the rebuild has waited for its boundary: from the recovery's
-	// read to now, on the owner's clock, while the boundary is unread, and 0 once it is read or the
-	// wait ends with the owner's stop or ctx's end. The rebuild calls it from its read of the
-	// boundary, which runs beside its steps, so it must be safe to call from another goroutine.
+	// BoundaryWait reports how long the rebuild has waited for its boundary: from the wait's start
+	// (FanoutOpenRebuild.WaitSince, which Recover keeps across owners) to now, on the owner's clock,
+	// while the boundary is unread, and 0 once it is read or the wait ends with the owner's stop or
+	// ctx's end. The rebuild calls it from its read of the boundary, which runs beside its steps, so
+	// it must be safe to call from another goroutine.
 	BoundaryWait(wait time.Duration)
 	// HeldSession reports whether session sid is held, so its mailboxes take the rebuild's end phase
 	// at its hold's release (OweEndPhase), never at the rebuild's end.
@@ -670,7 +697,6 @@ type Rebuilding struct {
 	rec      *Recovery
 	arm      RebuildArm
 	boundary chan uint64
-	reading  atomic.Bool
 	next     uint64
 	done     bool
 	// ctx is the rebuild's own context, under which the boundary read beside the steps runs, so a
@@ -914,7 +940,7 @@ func (r *Rebuilding) awaitBoundary(ctx context.Context) {
 			r.arm.BoundaryWait(0)
 			return
 		}
-		r.arm.BoundaryWait(o.clock.Now().Sub(r.rec.readAt))
+		r.arm.BoundaryWait(o.clock.Now().Sub(r.rec.waitSince))
 		through, found, err := r.readBoundary(ctx, &landing)
 		if err != nil {
 			o.log.Warn("the owner could not read its restore boundary yet; it reads it again",
@@ -932,9 +958,6 @@ func (r *Rebuilding) awaitBoundary(ctx context.Context) {
 	}
 }
 
-// readBoundary checks once whether the head values have landed (HeadLanding.landed), reading the
-// landing first where *landing holds none yet, a bucket whose stream does not exist holding no
-// value to wait for, and, once they have, reads ENVOY_NOTIFICATIONS' last sequence at its leader.
 func (r *Rebuilding) readBoundary(ctx context.Context, landing **HeadLanding) (uint64, bool, error) {
 	if *landing == nil {
 		l, err := (&HeadAttempt{o: r.w.owner, h: r.w.owner.h}).Landing(ctx)

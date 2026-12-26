@@ -1,0 +1,18 @@
+Control unknown-until-ignores-its-record of f-resolver part (9): a start's unknown state takes no
+record, the one of its head's change included, so the context stays unknown.
+It must fail TestEverySourceAnUnknownStateKeepsFromAContextIsCountedContextLost, its row of a start's unknown state:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestEverySourceAnUnknownStateKeepsFromAContextIsCountedContextLost$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/heads.go
++++ b/packages/envoy/internal/fanout/protocol/heads.go
+@@ -44,7 +44,9 @@
+ 		return before, false
+ 	}
+ 	if known && before.UnknownUntil != "" {
+-		if rec.Head == nil || rec.Head.Change.ID != before.UnknownUntil {
++		// Control unknown-until-ignores-its-record: a start's unknown state takes no record, its
++		// head's own included.
++		if rec.Head != nil || rec.Head == nil {
+ 			st := before
+ 			st.Epoch, st.Revision = rec.Epoch, rec.Revision
+ 			return st, false

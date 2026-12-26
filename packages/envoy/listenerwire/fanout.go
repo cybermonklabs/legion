@@ -69,6 +69,7 @@ type fanoutField struct {
 
 // fanoutShape is a record's or a record part's fields; a maxBytes above 0 bounds its encoding,
 // each group of together is held whole or not at all, each group of heldWhen is held whole where
+<<<<<<< ours
 // its enum field holds its word and not at all otherwise, each pair of ordered names two sequence
 // fields, the first required, the first at most the second where the value holds it, and each
 // group of requiredUnless is held whole, or not at all where the value holds one field and lacks
@@ -80,6 +81,20 @@ type fanoutShape struct {
 	ordered        [][2]string
 	requiredUnless []fanoutRequiredUnless
 	fields         []fanoutField
+=======
+// its enum field holds its word and not at all otherwise, each rule of onlyWith holds its fields
+// only where its field is held, each rule of onlyWhen holds its fields only where its enum field
+// holds its word, and each pair of ordered names two sequence fields, the first required, the
+// first at most the second where the value holds it.
+type fanoutShape struct {
+	maxBytes int
+	together [][]string
+	heldWhen []fanoutHeldWhen
+	onlyWith []fanoutOnlyWith
+	onlyWhen []fanoutOnlyWhen
+	ordered  [][2]string
+	fields   []fanoutField
+>>>>>>> theirs
 }
 
 // fanoutHeldWhen is a group of optional fields, by their JSON names, that a value holds exactly
@@ -89,11 +104,22 @@ type fanoutHeldWhen struct {
 	fields      []string
 }
 
+<<<<<<< ours
 // fanoutRequiredUnless is a group of optional fields, by their JSON names, that a value holds all
 // of, or none of where it holds the field held and lacks the field lacks (FanoutRequiredUnless in
 // the TypeScript).
 type fanoutRequiredUnless struct {
 	held, lacks string
+	fields      []string
+=======
+type fanoutOnlyWith struct {
+	field  string
+	fields []string
+>>>>>>> theirs
+}
+
+type fanoutOnlyWhen struct {
+	field, word string
 	fields      []string
 }
 
@@ -182,6 +208,29 @@ func decodeFanoutShape(what, name string, raw json.RawMessage, v reflect.Value) 
 			}
 		}
 	}
+<<<<<<< ours
+=======
+	for _, rule := range shape.onlyWith {
+		if _, ok := members[rule.field]; ok {
+			continue
+		}
+		for _, field := range rule.fields {
+			if _, held := members[field]; held {
+				return fanoutFail(what, "holds %s without %s", field, rule.field)
+			}
+		}
+	}
+	for _, rule := range shape.onlyWhen {
+		if v.FieldByName(fanoutGoName(name, rule.field)).String() == rule.word {
+			continue
+		}
+		for _, field := range rule.fields {
+			if _, held := members[field]; held {
+				return fanoutFail(what, "holds %s where %s is not %s", field, rule.field, rule.word)
+			}
+		}
+	}
+>>>>>>> theirs
 	for _, pair := range shape.ordered {
 		high := v.FieldByName(fanoutGoName(name, pair[1]))
 		if high.Kind() == reflect.Pointer {

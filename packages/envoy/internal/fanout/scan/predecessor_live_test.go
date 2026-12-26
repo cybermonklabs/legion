@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -129,7 +130,7 @@ func TestTheScanMailboxChainSurvivesTakeoverAndInPlaceRestore(t *testing.T) {
 		if err := ctx.Err(); err != nil {
 			t.Fatal(err)
 		}
-		if done, err = b.RebuildStep(ctx); err != nil {
+		if done, err = b.RebuildStep(ctx); err != nil && !errors.Is(err, store.ErrUndecided) {
 			t.Fatal(err)
 		}
 	}

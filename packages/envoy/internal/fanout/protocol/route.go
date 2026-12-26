@@ -49,6 +49,7 @@ func (p *Partition) step(src Source) (Result, error) {
 			break
 		}
 		recipients = p.sessionRecipients(src, cls, false)
+		result.ContextLost = p.unknownContexts(cls)
 	case ClassDirect, ClassProjectlessDirect:
 		if !p.sessionPartition(cls.Session) {
 			break
@@ -58,6 +59,7 @@ func (p *Partition) step(src Source) (Result, error) {
 			break
 		}
 		recipients = p.sessionRecipients(src, cls, false)
+		result.ContextLost = p.unknownContexts(cls)
 	case ClassSenderNotice:
 		if !p.sessionPartition(cls.Session) {
 			break
@@ -67,8 +69,10 @@ func (p *Partition) step(src Source) (Result, error) {
 			break
 		}
 		recipients = p.sessionRecipients(src, cls, true)
+		result.ContextLost = p.unknownContexts(cls)
 	case ClassTopic:
 		recipients = p.topicRecipients(src, cls)
+		result.ContextLost = p.unknownContexts(cls)
 	}
 	if len(recipients) > 0 {
 		if reason := p.sourceWithheld(src); reason != "" {
@@ -267,6 +271,23 @@ func (p *Partition) topicRecipients(src Source, cls Classification) []recipient 
 			continue
 		}
 		out = append(out, recipient{key: key, project: cls.Project, wake: wakeProjects(cls.Project, st)})
+	}
+	return out
+}
+
+func (p *Partition) unknownContexts(cls Classification) []ContextKey {
+	keys := p.order
+	if cls.Class != ClassTopic {
+		if !p.sessionPartition(cls.Session) {
+			return nil
+		}
+		keys = p.sessionContexts(cls.Session)
+	}
+	var out []ContextKey
+	for _, key := range keys {
+		if p.state.Contexts[key].Status == StatusLost {
+			out = append(out, key)
+		}
 	}
 	return out
 }

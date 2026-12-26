@@ -197,6 +197,7 @@ func (h *HeadRecords) Epoch() uint64 {
 }
 
 // ReadContextEpoch is the epoch of the bucket's source an owner reads heads under: the newest whose
+<<<<<<< ours
 // consumer ENVOY_NOTIFICATIONS's source of the bucket names, by catch-up's rule
 // (contextstate.HeadEpochOf), from the bucket's recovery records and ENVOY_NOTIFICATIONS' sources,
 // each read at its stream's leader, both reads sent together. An owner reads it at its activation
@@ -204,7 +205,20 @@ func (h *HeadRecords) Epoch() uint64 {
 // epoch's consumer, and its head-record adapter reads it again for a head whose source's consumer
 // names no epoch the adapter knows, since a restore may attach the next epoch's consumer after the
 // owner read it (HeadRecords).
+=======
+// consumer ENVOY_NOTIFICATIONS's source of the bucket names (ReadHeadEpochs). An owner reads it at
+// its activation and at each recovery in place, since the restore it recovers from may have
+// attached the next epoch's consumer.
+>>>>>>> theirs
 func ReadContextEpoch(ctx context.Context, client *bus.Client) (uint64, error) {
+	epochs, err := ReadHeadEpochs(ctx, client)
+	return epochs.Last, err
+}
+
+// ReadHeadEpochs is the epochs of the bucket's source whose records count, by catch-up's rule
+// (contextstate.HeadEpochOf), from the bucket's recovery records and ENVOY_NOTIFICATIONS' sources,
+// each read at its stream's leader, both reads sent together.
+func ReadHeadEpochs(ctx context.Context, client *bus.Client) (contextstate.HeadEpochs, error) {
 	var bucket, notifications bus.StreamStatus
 	var bucketErr, notificationsErr error
 	var reads sync.WaitGroup
@@ -212,14 +226,14 @@ func ReadContextEpoch(ctx context.Context, client *bus.Client) (uint64, error) {
 	reads.Go(func() { notifications, notificationsErr = client.StreamStatus(ctx, bus.Stream, "") })
 	reads.Wait()
 	if bucketErr != nil {
-		return 0, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, bucketErr)
+		return contextstate.HeadEpochs{}, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, bucketErr)
 	}
 	if notificationsErr != nil {
-		return 0, fmt.Errorf("store: read the source of %s: %w", bus.Stream, notificationsErr)
+		return contextstate.HeadEpochs{}, fmt.Errorf("store: read the source of %s: %w", bus.Stream, notificationsErr)
 	}
 	chain, err := listenerwire.DecodeRecoveryChain(ContextRecordsStream, bucket.ID, bucket.Metadata)
 	if err != nil {
-		return 0, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, err)
+		return contextstate.HeadEpochs{}, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, err)
 	}
 	sources := make([]contextstate.HeadSource, 0, len(notifications.Sources))
 	for _, source := range notifications.Sources {
@@ -227,9 +241,9 @@ func ReadContextEpoch(ctx context.Context, client *bus.Client) (uint64, error) {
 	}
 	epochs, err := contextstate.HeadEpochOf(chain, sources)
 	if err != nil {
-		return 0, fmt.Errorf("store: %w", err)
+		return contextstate.HeadEpochs{}, fmt.Errorf("store: %w", err)
 	}
-	return epochs.Last, nil
+	return epochs, nil
 }
 
 // ContextHeadsConsumer is the name of epoch's durable consumer of the bucket's stream.
@@ -326,15 +340,17 @@ func (h *HeadRecords) epochOf(ctx context.Context, consumerHash string) (uint64,
 
 // Record is the record src, a message on a context's head subject, holds, for the core; nil where
 // the message is no record. known is the core's state of the context, whose scope and topic texts
-// need not be read again, nil for a context no head has spoken for. An error wrapping
-// ErrHeadRefused is a head the codec refuses, which the core takes as no record; any other error,
-// one wrapping ErrKeyUnavailable among them, is a read the bucket did not answer, for which the
-// caller holds src and reads again.
+// need not be read again, nil for a context no head has spoken for. A head the context takes copies
+// by needs every read; one that copies nothing reads what the bucket holds, for the follow state at
+// an earlier position. An error wrapping ErrHeadRefused is a head the codec refuses, which the core
+// takes as no record; any other error, one wrapping ErrKeyUnavailable among them, is a read the
+// bucket did not answer, for which the caller holds src and reads again.
 func (h *HeadRecords) Record(ctx context.Context, src protocol.Source, known *protocol.ContextState) (*protocol.ContextRecord, error) {
 	cls := protocol.Classify(src.Subject)
 	if cls.Class != protocol.ClassContextRecord {
 		return nil, fmt.Errorf("store: %s is no context's head subject", src.Subject)
 	}
+<<<<<<< ours
 	sid, cid := cls.Session, cls.Context
 	rec, err := h.Head(ctx, src)
 	if err != nil || rec == nil || rec.Head == nil {
@@ -344,6 +360,29 @@ func (h *HeadRecords) Record(ctx context.Context, src protocol.Source, known *pr
 	head := rec.Head
 	// A head the context takes copies by needs every read; one that copies nothing reads what the
 	// bucket holds, for the follow state at an earlier position.
+=======
+	at, ok, err := h.sourced(ctx, src.Header)
+	if err != nil || !ok {
+		return nil, err
+	}
+	rec := &protocol.ContextRecord{Epoch: at.Epoch, Revision: at.Revision}
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextCreation](src.Data); err == nil {
+		return rec, nil
+	}
+	head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](src.Data)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the head at %d of %s: %w", ErrHeadRefused, src.Seq, src.Subject, err)
+	}
+	rec.Head = &head
+	if err := h.readHead(ctx, cls.Session, cls.Context, rec, known, fmt.Sprintf("the head at %d of %s", src.Seq, src.Subject)); err != nil {
+		return nil, err
+	}
+	return rec, nil
+}
+
+func (h *HeadRecords) readHead(ctx context.Context, sid, cid string, rec *protocol.ContextRecord, known *protocol.ContextState, what string) error {
+	head := rec.Head
+>>>>>>> theirs
 	needed := head.Status == listenerwire.CatchupStatusRegistered && head.Lost == ""
 	var texts map[string]string
 	var scope *protocol.Scope
@@ -355,8 +394,9 @@ func (h *HeadRecords) Record(ctx context.Context, src protocol.Source, known *pr
 		}
 	}
 	if scope == nil {
-		if scope, err = h.scope(ctx, sid, cid, head.Parts, needed, at.Revision); err != nil {
-			return nil, err
+		var err error
+		if scope, err = h.scope(ctx, sid, cid, head.Parts, needed, rec.Revision); err != nil {
+			return err
 		}
 	}
 	rec.Scope = scope
@@ -386,17 +426,63 @@ func (h *HeadRecords) Record(ctx context.Context, src protocol.Source, known *pr
 			rec.Texts[digest] = text
 			continue
 		}
-		text, ok, err := h.topic(ctx, sid, cid, digest, at.Revision)
+		text, ok, err := h.topic(ctx, sid, cid, digest, rec.Revision)
 		switch {
 		case err != nil:
-			return nil, err
+			return err
 		case ok:
 			rec.Texts[digest] = text
 		case required[digest]:
-			return nil, fmt.Errorf("store: the bucket holds no text of the topic %s that the head at %d of %s follows", digest, src.Seq, src.Subject)
+			return fmt.Errorf("store: the bucket holds no text of the topic %s that %s follows", digest, what)
 		}
 	}
-	return rec, nil
+	return nil
+}
+
+// StartState is the state the core holds of key's context, a head key the owner read at a start
+// below ENVOY_NOTIFICATIONS' first sequence (ReadStartHeads), from the first retained source after
+// at on (protocol.RetainedState): the head key's value, with its scope and topic texts read from the
+// bucket as Record reads a head's, as the state in force, and the epoch and change of each record
+// of the context's subject that ENVOY_NOTIFICATIONS, of identity, holds after at, read at its
+// leader on client. ok is false for a key that holds no head, which leaves the context no state. A
+// read that fails answers its error.
+func (h *HeadRecords) StartState(ctx context.Context, client *bus.Client, identity string, key HeadKey, at uint64) (protocol.ContextState, bool, error) {
+	if key.Head == nil {
+		return protocol.ContextState{}, false, nil
+	}
+	value := protocol.ContextRecord{Epoch: h.Epoch(), Revision: key.Revision, Head: key.Head}
+	if err := h.readHead(ctx, key.Session, key.Context, &value, nil, fmt.Sprintf("the head key of %s/%s at revision %d", key.Session, key.Context, key.Revision)); err != nil {
+		return protocol.ContextState{}, false, err
+	}
+	inForce, _ := protocol.ApplyHead(protocol.ContextState{}, false, value, at)
+	subject, err := native.ContextSubject(key.Session, key.Context)
+	if err != nil {
+		return protocol.ContextState{}, false, err
+	}
+	var later []protocol.Source
+	for from := at + 1; ; {
+		msg, err := client.NextBySubject(ctx, bus.Stream, subject, from)
+		if errors.Is(err, bus.ErrNoMessage) {
+			break
+		}
+		if err != nil {
+			return protocol.ContextState{}, false, fmt.Errorf("store: read the records of %s from %d at its leader: %w", subject, from, err)
+		}
+		from = msg.Sequence + 1
+		sourced, ok, err := h.sourced(ctx, msg.Header)
+		if err != nil {
+			return protocol.ContextState{}, false, err
+		}
+		if !ok {
+			continue
+		}
+		rec := &protocol.ContextRecord{Epoch: sourced.Epoch, Revision: sourced.Revision}
+		if head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data); err == nil {
+			rec.Head = &head
+		}
+		later = append(later, protocol.Source{StreamID: identity, Seq: msg.Sequence, Subject: msg.Subject, StoredAt: msg.Time, Header: msg.Header, Data: msg.Data, Context: rec})
+	}
+	return protocol.RetainedState(at, inForce, later), true, nil
 }
 
 // ErrUnresolved is wrapped by HeadRecords.Resolve's error where the resolver gives a head's
@@ -739,6 +825,7 @@ func (h *HeadRecords) HydrateTopics(ctx context.Context, sid, cid string, st pro
 // Hydrate verifies those reads before a registered context can take copies.
 func (h *HeadRecords) Resume(ctx context.Context, sid, cid string, value listenerwire.FanoutContextState) (protocol.ContextState, error) {
 	st := protocol.ContextState{
+<<<<<<< ours
 		Status:             value.Status,
 		Change:             value.Change,
 		CutStreamID:        value.CutStreamID,
@@ -753,6 +840,18 @@ func (h *HeadRecords) Resume(ctx context.Context, sid, cid string, value listene
 	}
 	if value.RegistrationRevision != nil {
 		st.RegistrationRevision = *value.RegistrationRevision
+=======
+		Status:       value.Status,
+		Change:       value.Change,
+		UnknownUntil: value.UnknownUntil,
+		Cut:          value.Cut,
+		Revision:     value.Revision,
+		Epoch:        value.Epoch,
+		Parts:        value.Parts,
+		Accepted:     slices.Clone(value.Accepted),
+		Follows:      slices.Clone(value.Follows),
+		Absence:      time.Duration(value.AbsenceMs) * time.Millisecond,
+>>>>>>> theirs
 	}
 	if value.RetiredSeq != nil {
 		st.RetiredSeq = *value.RetiredSeq
@@ -807,6 +906,7 @@ func ContextStateValue(st protocol.ContextState, presenceAt time.Time) (listener
 		return listenerwire.FanoutContextState{}, false
 	}
 	value := listenerwire.FanoutContextState{
+<<<<<<< ours
 		Status:     st.Status,
 		Change:     st.Change,
 		Revision:   new(st.Revision),
@@ -816,6 +916,19 @@ func ContextStateValue(st protocol.ContextState, presenceAt time.Time) (listener
 		Follows:    slices.Clone(st.Follows),
 		PresenceAt: presenceAt,
 		AbsenceMs:  uint64(st.Absence / time.Millisecond),
+=======
+		Status:       st.Status,
+		Change:       st.Change,
+		UnknownUntil: st.UnknownUntil,
+		Cut:          st.Cut,
+		Revision:     st.Revision,
+		Epoch:        st.Epoch,
+		Parts:        st.Parts,
+		Accepted:     slices.Clone(st.Accepted),
+		Follows:      slices.Clone(st.Follows),
+		PresenceAt:   presenceAt,
+		AbsenceMs:    uint64(st.Absence / time.Millisecond),
+>>>>>>> theirs
 	}
 	if st.Cut != 0 {
 		cut := st.Cut
@@ -898,12 +1011,12 @@ const (
 )
 
 // PartitionHeads reads every head key of envoy_context_records whose session is of partition of
-// partitions: the keys a stream information of the bucket's stream at its leader lists under the
-// head keys' filter, page by page (bus.Client.StreamStatus), each then read at the leader
-// (ReadHead), in subject order. A key the leader lists and holds no message of when it is read,
-// one removed between the two reads, is left out. An owner reads them after a restore of the
-// bucket, and after a restart whose checkpoint is below ENVOY_NOTIFICATIONS' first sequence,
-// before it copies a source.
+// partitions, or of every partition for listenerwire.RouterSlot: the keys a stream information of
+// the bucket's stream at its leader lists under the head keys' filter, page by page
+// (bus.Client.StreamStatus), each then read at the leader (ReadHead), in subject order. A key the
+// leader lists and holds no message of when it is read, one removed between the two reads, is left
+// out. An owner reads them after a restore of the bucket, and after a restart whose checkpoint is
+// below ENVOY_NOTIFICATIONS' first sequence, before it copies a source.
 func (a *HeadAttempt) PartitionHeads(ctx context.Context, partition, partitions uint32) ([]HeadKey, error) {
 	status, err := a.h.client.StreamStatus(ctx, ContextRecordsStream, headKeysFilter)
 	if err != nil {
@@ -912,7 +1025,7 @@ func (a *HeadAttempt) PartitionHeads(ctx context.Context, partition, partitions 
 	var keys []HeadKey
 	for _, subject := range slices.Sorted(maps.Keys(status.Subjects)) {
 		sid, cid, ok := strings.Cut(strings.TrimPrefix(subject, headKeyPrefix), ".")
-		if !ok || native.FanoutPartition(sid, partitions) != partition {
+		if !ok || partition != listenerwire.RouterSlot && native.FanoutPartition(sid, partitions) != partition {
 			continue
 		}
 		if named, err := native.ContextHeadKeySubject(sid, cid); err != nil || named != subject {
@@ -1023,6 +1136,21 @@ func (l *HeadLanding) read(ctx context.Context) (uint64, error) {
 // or a later one, which proves every value written before the sync. ctx's end, the owner's stop,
 // and a read that fails end it with their error.
 func (l *HeadLanding) Await(ctx context.Context, keys []HeadKey) error {
+	need := l.need(keys)
+	if need == 0 {
+		return nil
+	}
+	for {
+		if landed, err := l.check(ctx, need); err != nil || landed {
+			return err
+		}
+		if err := l.a.o.clock.Sleep(ctx, headLandingPoll); err != nil {
+			return err
+		}
+	}
+}
+
+func (l *HeadLanding) need(keys []HeadKey) uint64 {
 	var need uint64
 	for _, key := range keys {
 		if key.Revision == 0 || l.restored && key.Revision <= l.restoredThrough {
@@ -1030,36 +1158,79 @@ func (l *HeadLanding) Await(ctx context.Context, keys []HeadKey) error {
 		}
 		need = max(need, key.Revision)
 	}
-	if need == 0 {
+	return need
+}
+
+func (l *HeadLanding) check(ctx context.Context, need uint64) (bool, error) {
+	if err := l.a.o.Err(); err != nil {
+		return false, err
+	}
+	newest, counted, err := l.sourced(ctx, native.ContextPrefix+">")
+	switch {
+	case err != nil:
+		return false, err
+	case counted && newest >= need:
+		return true, nil
+	case !counted && l.synced == 0:
+		return false, l.sync(ctx)
+	case l.synced > need:
+		synced, counted, err := l.sourced(ctx, native.ContextSyncSubject)
+		return err == nil && counted && synced >= l.synced, err
+	}
+	return false, nil
+}
+
+// StartHeads is a start's read of every head key of its owner's partition, and the landing of their
+// values in ENVOY_NOTIFICATIONS that the start waits for before it copies a source (R6).
+type StartHeads struct {
+	// Keys is every head key of the partition, in subject order (HeadAttempt.PartitionHeads).
+	Keys    []HeadKey
+	landing *HeadLanding
+	need    uint64
+}
+
+// ReadStartHeads reads every head key of the owner's partition of partitions, every partition's for
+// the router slot, at the bucket stream's leader on the owner's storage connection
+// (HeadAttempt.PartitionHeads), a bucket whose stream does not exist holding none, and, where it
+// read a key, the state their landing is decided under (HeadAttempt.Landing). An owner reads them
+// after a restore of the bucket, and after a restart whose checkpoint is below
+// ENVOY_NOTIFICATIONS' first sequence, before it copies a source.
+func (o *Owner) ReadStartHeads(ctx context.Context, partitions uint32) (*StartHeads, error) {
+	a := &HeadAttempt{o: o, h: o.h}
+	keys, err := a.PartitionHeads(ctx, o.cfg.Partition, partitions)
+	switch {
+	case errors.Is(err, bus.ErrNoStream):
+		return &StartHeads{}, nil
+	case err != nil:
+		return nil, err
+	}
+	s := &StartHeads{Keys: keys}
+	if len(keys) == 0 {
+		return s, nil
+	}
+	if s.landing, err = a.Landing(ctx); err != nil {
+		return nil, err
+	}
+	s.need = s.landing.need(keys)
+	return s, nil
+}
+
+// Landed answers nil once every value of Keys has landed in ENVOY_NOTIFICATIONS, by the landing
+// rule (HeadLanding.Await), and an error wrapping ErrUndecided while one has not, for the owner to
+// check again a retry interval later, the sync record put once where no record proves it. The
+// owner's stop and a read or put that fails answer their error.
+func (s *StartHeads) Landed(ctx context.Context) error {
+	if s.need == 0 {
 		return nil
 	}
-	for {
-		if err := l.a.o.Err(); err != nil {
-			return err
-		}
-		newest, counted, err := l.sourced(ctx, native.ContextPrefix+">")
-		switch {
-		case err != nil:
-			return err
-		case counted && newest >= need:
-			return nil
-		case !counted && l.synced == 0:
-			if err := l.sync(ctx); err != nil {
-				return err
-			}
-		case l.synced > need:
-			synced, counted, err := l.sourced(ctx, native.ContextSyncSubject)
-			if err != nil {
-				return err
-			}
-			if counted && synced >= l.synced {
-				return nil
-			}
-		}
-		if err := l.a.o.clock.Sleep(ctx, headLandingPoll); err != nil {
-			return err
-		}
+	landed, err := s.landing.check(ctx, s.need)
+	switch {
+	case err != nil:
+		return err
+	case !landed:
+		return fmt.Errorf("%w: a head value the start read, at revision %d or below, has not landed in %s", ErrUndecided, s.need, bus.Stream)
 	}
+	return nil
 }
 
 func (l *HeadLanding) landed(ctx context.Context) (bool, error) {

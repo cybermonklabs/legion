@@ -6,7 +6,11 @@ It must fail both rows of TestAnActivationCommitsEachSecondWhileItsBoundaryWaits
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
+<<<<<<< ours
 @@ -332,21 +332,12 @@ func (p *Partition) FinishRebuild(ctx context.Context) error {
+=======
+@@ -325,21 +325,12 @@
+>>>>>>> theirs
  }
  
  func (p *Partition) rebuildCommitting(ctx context.Context) error {

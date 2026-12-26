@@ -7,7 +7,11 @@ It must fail TestTheContainmentCutsMovesAreNoRestore in both arms:
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
+<<<<<<< ours
 @@ -45,9 +45,19 @@ func (r streamRecords) Read(ctx context.Context, stream string) (listenerwire.Re
+=======
+@@ -44,9 +44,19 @@
+>>>>>>> theirs
  	if err != nil {
  		return listenerwire.RecoveryChain{}, fmt.Errorf("store: read %s's recovery records: %w", stream, err)
  	}
