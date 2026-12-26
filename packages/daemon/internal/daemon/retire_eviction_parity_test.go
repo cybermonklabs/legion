@@ -9,50 +9,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-func openClaimsStore(t *testing.T, pool *store.Pool) *store.Store {
-	t.Helper()
-	st, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
-	return st
-}
-
-func onTheClaimsStore(sup *supervisor, st *store.Store, keep bool) {
-	sup.store, sup.deps.Store = st, st
-	sup.keepRetiredMachines = keep
-}
-
-func loadRetiredMachine(t *testing.T, sup *supervisor, token claim.Token) {
-	t.Helper()
-	_, release, found, err := sup.MachineOf(context.Background(), token)
-	if err != nil || !found || release == nil {
-		t.Fatalf("load retired claim: found=%t err=%v", found, err)
-	}
-	release()
-}
-
-func requireRetiredMachines(t *testing.T, sup *supervisor, keep bool) {
-	t.Helper()
-	want := 0
-	if keep {
-		want = 1
-	}
-	if got := sup.count(); got != want {
-		t.Fatalf("keep=%t: %d machines, want %d", keep, got, want)
-	}
-}
-
-func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Prompt) {
+func overTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Prompt) {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -70,12 +32,12 @@ func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Pr
 	}
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	machine, release, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, TreeEpoch: life.Epoch, State: supervise.StateQueued}, "")
+		Role: claim.RoleImplementer, TreeEpoch: life.Epoch, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("keep=%t: create the implementer claim: %v", keep, err)
 	}
 	runner := &outbox{pool: pool, records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		log: quietLogger(), now: time.Now,
+		log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		acts: outboxActs{
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
@@ -88,37 +50,54 @@ func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Pr
 	}, time.Now())); err != nil {
 		t.Fatalf("keep=%t: start the implementer on its phase: %v", keep, err)
 	}
-	if err := machine.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator, Asked: true}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator, Asked: true}); err != nil {
 		t.Fatalf("keep=%t: stop the implementer: %v", keep, err)
 	}
-	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
-	if c := machine.Claim(); c.State != supervise.StateRetired || c.Pending == nil || c.Pending.Task != stopped {
-		t.Fatalf("keep=%t: after the stop the implementer is %s holding %+v, want retired holding the phase's task", keep, c.State, c.Pending)
+	machine.Wait()
+	if c := machine.Claim(); c.State != supervise.StateQueued || supervise.ClaimOver(&c) || c.Pending == nil || c.Pending.Task != stopped {
+		t.Fatalf("keep=%t: after the stop the implementer is %s (over %t) holding %+v, want queued, not over while its issue is in the workflow, holding the phase's task",
+			keep, c.State, c.Over, c.Pending)
 	}
-	release()
-	requireRetiredMachines(t, sup, keep)
 
 	waiting := issue
 	waiting.Phase = phase.AwaitingChildren
 	waiting.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: stopped, Reason: "a child is open", Since: time.Now()}
 	putOutboxIssue(t, pool, records, waiting)
+	if _, err := pool.Exec(ctx, `update issues set status = 'icebox' where key = $1`, issue.Key); err != nil {
+		t.Fatalf("keep=%t: set %s to icebox: %v", keep, issue.Key, err)
+	}
+	if err := machine.Handle(ctx, supervise.OverMoved{Claim: token}); err != nil {
+		t.Fatalf("keep=%t: tell the implementer its over mark moved: %v", keep, err)
+	}
+	if c := machine.Claim(); !supervise.ClaimOver(&c) {
+		t.Fatalf("keep=%t: once %s is in icebox the implementer is %s, over %t; want it queued and over", keep, issue.Key, c.State, c.Over)
+	}
+	release()
+	requireOverMachines(t, sup, keep)
+
 	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
 		Op: "retire_task", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1,
 	}, time.Now())); err != nil {
 		t.Fatalf("keep=%t: run the retirement: %v", keep, err)
 	}
 	held, found, err := st.ReadClaim(ctx, token)
-	if err != nil || !found {
-		t.Fatalf("keep=%t: read the implementer after the retirement: found %t, %v", keep, found, err)
+	if err != nil || !found || !supervise.ClaimOver(&held) {
+		t.Fatalf("keep=%t: read the implementer after the retirement: state %s, over %t (found %t, %v); want it queued and over",
+			keep, held.State, held.Over, found, err)
 	}
 
 	putOutboxIssue(t, pool, records, issue)
+	if kept, ok := sup.Machine(token); ok {
+		if err := kept.Handle(ctx, supervise.OverMoved{Claim: token}); err != nil {
+			t.Fatalf("keep=%t: tell the implementer its over mark moved back: %v", keep, err)
+		}
+	}
 	retried, release, found, err := sup.MachineOf(ctx, token)
 	if err != nil || !found {
 		t.Fatalf("keep=%t: look the implementer up for the operator's retry: found %t, %v", keep, found, err)
 	}
 	defer release()
-	if err := retried.Handle(ctx, supervise.RequestAskedRetry{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+	if err := retried.Handle(ctx, supervise.RequestAskedRetry{Claim: token, By: supervise.AskedByOperator}); err != nil {
 		t.Fatalf("keep=%t: the operator's retry: %v", keep, err)
 	}
 	conn := fake.NewConn()
@@ -133,21 +112,21 @@ func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Pr
 			t.Fatalf("keep=%t: handle %T: %v", keep, ev, err)
 		}
 	}
-	testwait.Returns(t, "the retried implementer's machine's decisions in flight to end", retried.Wait)
+	retried.Wait()
 	return held.Pending, conn.Prompts()
 }
 
 func TestARetireTaskRowMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, keep := range []bool{true, false} {
-		pending, prompts := retiredTaskOutcome(t, keep)
+		pending, prompts := overTaskOutcome(t, keep)
 		if pending != nil || len(prompts) != 0 {
 			t.Errorf("keep=%t: after the retirement the store holds %+v and the worker was sent %+v; want no task and no prompt", keep, pending, prompts)
 		}
 	}
 }
 
-func retiredLookOutcome(t *testing.T, keep bool) supervise.Claim {
+func overLookOutcome(t *testing.T, keep bool) supervise.Claim {
 	t.Helper()
 	r := newLookRetirement(t)
 	st := openClaimsStore(t, r.pool)
@@ -156,13 +135,11 @@ func retiredLookOutcome(t *testing.T, keep bool) supervise.Claim {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key,
-		Role: claim.RoleTester, TreeEpoch: life.Epoch, Generation: 1, State: supervise.StateRetired, Session: "ses_tester",
-		SessionFile: "/sessions/tester.jsonl", Budgets: supervise.Budgets{PromptFailures: 2, PromptRetires: 1}}); err != nil {
-		t.Fatal(err)
-	}
-	loadRetiredMachine(t, r.sup, r.token)
-	requireRetiredMachines(t, r.sup, keep)
+	putOverClaim(t, st, r.pool, supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key,
+		Role: claim.RoleTester, TreeEpoch: life.Epoch, Generation: 1, Session: "ses_tester",
+		SessionFile: "/sessions/tester.jsonl", Budgets: supervise.Budgets{PromptFailures: 2, PromptRetires: 1}})
+	loadOverMachine(t, r.sup, r.token)
+	requireOverMachines(t, r.sup, keep)
 	r.retire(true)
 	held, found, err := st.ReadClaim(r.ctx, r.token)
 	if err != nil || !found {
@@ -174,7 +151,7 @@ func retiredLookOutcome(t *testing.T, keep bool) supervise.Claim {
 func TestARetireLookRowMatchesBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, keep := range []bool{true, false} {
-		held := retiredLookOutcome(t, keep)
+		held := overLookOutcome(t, keep)
 		if held.ServingCheckLook.Look != 1 || held.Budgets.PromptFailures != 0 || held.Budgets.PromptRetires != 0 {
 			t.Errorf("keep=%t: after the reported row the store holds serving look %+v and budgets %+v; want look 1 served and no prompt failures or retirements",
 				keep, held.ServingCheckLook, held.Budgets)
