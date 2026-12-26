@@ -320,7 +320,7 @@ test("a failed catch-up keeps the canonical workflow under its error and Retry",
     const user = userOnFakeClock();
     const reply: IssueSteps = {
       issue: "CORE-1",
-      tasks: [{ task: "work", planned: [], steps: [] }],
+      tasks: [{ task: "work", document: null, needs: null, planned: [], steps: [] }],
       task_workflow: {
         issue: "CORE-1",
         project: "CORE",

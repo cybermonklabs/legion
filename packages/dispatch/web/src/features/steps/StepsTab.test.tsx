@@ -1119,7 +1119,7 @@ test("Steps shows an authored retro rating on its own report only", async () => 
   };
   const answer = {
     issue: "CORE-1",
-    tasks: [{ task, planned: [], steps: [] }],
+    tasks: [{ task, document: null, needs: null, planned: [], steps: [] }],
     task_workflow: {
       issue: "CORE-1",
       project: "CORE",
