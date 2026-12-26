@@ -121,7 +121,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 }
 
 func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *gateOpenHeads) (delivery.AttributedHead, error) {
-	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{}, nil)
+	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{}, nil, nil)
 	if err == nil {
 		heads, err = claims.heads(ctx, g.s, issueKey, heads)
 	}

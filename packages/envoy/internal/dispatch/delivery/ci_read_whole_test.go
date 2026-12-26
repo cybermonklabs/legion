@@ -173,7 +173,7 @@ func TestTheAttributedHeadsCarryTheWholeReadRequest(t *testing.T) {
 	}
 	requests := func(answers HeadAnswers) map[int][2]string {
 		t.Helper()
-		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, answers, nil)
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, answers, nil, nil)
 		if err != nil {
 			t.Fatalf("read the heads of %s: %v", issue, err)
 		}
