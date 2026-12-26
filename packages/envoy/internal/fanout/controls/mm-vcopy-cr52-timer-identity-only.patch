@@ -1,0 +1,29 @@
+Control mm-vcopy-cr52-timer-identity-only of marks-v-copy (15), CR52, its fourth run:
+schedule retains the first tuple for an answered key instead of replacing it with a newer answer,
+so its old timer still fires. The timer keeps the current ends-identity check but removes the fresh
+answer-tuple comparison, purging the replacement's answer once the old sequence reads absent.
+It must fail TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWhoseDeleteAReplacedAnswerCancels, then TestMarksVCopy15CR52:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 150s -run '^TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWhoseDeleteAReplacedAnswerCancels$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_removals.go
++++ b/packages/envoy/internal/fanout/scan/marks_removals.go
+@@ -74,7 +74,7 @@ func (l *marksLoop) schedule(akey string, a native.EndAnswered) {
+ 	e := &l.ends
+ 	e.mu.Lock()
+ 	defer e.mu.Unlock()
+-	if e.scheduled != nil {
++	if _, exists := e.scheduled[akey]; e.scheduled != nil && !exists {
+ 		e.scheduled[akey] = a
+ 	}
+ }
+@@ -266,8 +266,8 @@ func (l *marksLoop) scheduledDelete(ctx context.Context, s MarkStore, akey strin
+ 	if err != nil || !read.Found {
+ 		return
+ 	}
+-	now, err := native.DecodeEndAnswered(read.Value)
+-	if err != nil || !now.AnsweredAt.Equal(a.AnsweredAt) || now.EndSeq != a.EndSeq || now.EndsStreamID != a.EndsStreamID {
++	_, err = native.DecodeEndAnswered(read.Value)
++	if err != nil {
+ 		return
+ 	}
+ 	if s.Identity().Ends != a.EndsStreamID || !l.endsIdentityNamed(ctx, s) {

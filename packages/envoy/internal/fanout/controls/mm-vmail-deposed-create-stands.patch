@@ -1,8 +1,8 @@
-Control mm-vmail-deposed-create-stands of marks-v-mail (8): a retried mark with no live head over a written-back
-create is answered not_owner with no ended record written while the session is pending, so the deposed owner's
-create, released later, lands and the mark stands.
+Control mm-vmail-deposed-create-stands of marks-v-mail (8): a no-live-head retry over a pending
+absent-record create is answered not_owner without its ended-(m) fence. Before the retire hook is
+released, the record and owner's lane must already hold that end (m) at the retry's N.
 It must fail TestATakeoverDuringAMoveBackFencesTheDeposedWrite, then TestMarksVMail8:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 150s -run '^TestATakeoverDuringAMoveBackFencesTheDeposedWrite$/^a_deposed_create$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 150s -run '^TestATakeoverDuringAMoveBackFencesTheDeposedWrite/^a_deposed_create$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/marks/mark.go
 +++ b/packages/envoy/internal/fanout/marks/mark.go

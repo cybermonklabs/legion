@@ -4,15 +4,45 @@ It must fail the rule tests of envoy_marks_copy_unhandled_hour, under promtool 3
 packages/envoy/alerts, then TestMarksVMail1:
   (cd packages/envoy/alerts && promtool test rules --run '^envoy_marks_copy_unhandled_hour: ' delivery.rules.test.yaml)
 
+--- a/packages/envoy/alerts/delivery.rules.rendered.yaml
++++ b/packages/envoy/alerts/delivery.rules.rendered.yaml
+@@ -26,12 +26,6 @@ groups:
+         for: 0s
+         annotations:
+           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+-      - alert: envoy_marks_copy_unhandled_hour
+-        expr: max(envoy_marks_copy_unhandled_age_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) > 3600 or max(absent_over_time(envoy_marks_copy_unhandled_age_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[20h]))
+-        for: 0s
+-        annotations:
+-          owner: marks
+-          summary: A copy at a marked session, or a pending copy age read, has waited an hour unhandled, or fan-out's series of that age has gone.
+       - alert: envoy_marks_restored_untouched
+         expr: sum(envoy_marks_restored_untouched{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) > 0 or max(absent_over_time(envoy_marks_restored_untouched{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[10m]) and on () count_over_time(envoy_marks_restored_untouched{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[20h]))
+         for: 60m
+--- a/packages/envoy/alerts/delivery.rules.test-stack.yaml
++++ b/packages/envoy/alerts/delivery.rules.test-stack.yaml
+@@ -26,12 +26,6 @@ groups:
+         for: 0s
+         annotations:
+           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
+-      - alert: envoy_marks_copy_unhandled_hour
+-        expr: max(envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}) > 3600 or max(absent_over_time(envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[20h]))
+-        for: 0s
+-        annotations:
+-          owner: marks
+-          summary: A copy at a marked session, or a pending copy age read, has waited an hour unhandled, or fan-out's series of that age has gone.
+       - alert: envoy_marks_restored_untouched
+         expr: sum(envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}) > 0 or max(absent_over_time(envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[10m]) and on () count_over_time(envoy_marks_restored_untouched{project_id="test-project",cluster="test-cluster",namespace="test-namespace"}[20h]))
+         for: 60m
 --- a/packages/envoy/alerts/delivery.rules.yaml
 +++ b/packages/envoy/alerts/delivery.rules.yaml
-@@ -50,16 +50,6 @@
+@@ -50,16 +50,6 @@ rules:
          value: 120
          reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too.
  
 -  - name: envoy_marks_copy_unhandled_hour
 -    summary: A copy at a marked session, or a pending copy age read, has waited an hour unhandled, or fan-out's series of that age has gone.
--    expr: max(envoy_marks_copy_unhandled_age_seconds) > ${seconds} or max(absent_over_time(envoy_marks_copy_unhandled_age_seconds[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds[20h]))
+-    expr: 'max(envoy_marks_copy_unhandled_age_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) > ${seconds} or max(absent_over_time(envoy_marks_copy_unhandled_age_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[20h]))'
 -    for: 0s
 -    owner: marks
 -    params:
@@ -22,19 +52,4 @@ packages/envoy/alerts, then TestMarksVMail1:
 -
    - name: envoy_marks_restored_untouched
      summary: Restored mark records that no owner's mark or end has touched have stood for the restored-record window, or fan-out's series of them has gone.
-     expr: sum(envoy_marks_restored_untouched) > ${records} or max(absent_over_time(envoy_marks_restored_untouched[10m]) and on () count_over_time(envoy_marks_restored_untouched[20h]))
---- a/packages/envoy/alerts/delivery.rules.rendered.yaml
-+++ b/packages/envoy/alerts/delivery.rules.rendered.yaml
-@@ -26,12 +26,6 @@
-         for: 0s
-         annotations:
-           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
--      - alert: envoy_marks_copy_unhandled_hour
--        expr: max(envoy_marks_copy_unhandled_age_seconds) > 3600 or max(absent_over_time(envoy_marks_copy_unhandled_age_seconds[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds[20h]))
--        for: 0s
--        annotations:
--          owner: marks
--          summary: A copy at a marked session, or a pending copy age read, has waited an hour unhandled, or fan-out's series of that age has gone.
-       - alert: envoy_marks_restored_untouched
-         expr: sum(envoy_marks_restored_untouched) > 0 or max(absent_over_time(envoy_marks_restored_untouched[10m]) and on () count_over_time(envoy_marks_restored_untouched[20h]))
-         for: 60m
+     expr: 'sum(envoy_marks_restored_untouched{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) > ${records} or max(absent_over_time(envoy_marks_restored_untouched{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[10m]) and on () count_over_time(envoy_marks_restored_untouched{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[20h]))'

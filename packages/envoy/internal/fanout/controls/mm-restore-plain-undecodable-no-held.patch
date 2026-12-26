@@ -1,7 +1,7 @@
 Control mm-restore-plain-undecodable-no-held (the architect's decision on an undecodable mark at a
 plain start): the reconcile holds a session in markheld.<sid> and writes no held.<sid> beside it.
-It must fail TestAPlainRestartGatesNothing, its row "a listed record and copy that do not decode":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestAPlainRestartGatesNothing/a_listed_record_and_copy_that_do_not_decode$' ./internal/fanout/scan/
+It must fail TestAPlainRestartGatesNothingForListedKeysThatDoNotDecode:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestAPlainRestartGatesNothingForListedKeysThatDoNotDecode$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

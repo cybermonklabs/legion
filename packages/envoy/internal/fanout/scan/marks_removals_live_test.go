@@ -80,6 +80,10 @@ func endKeyAnsweredLate(t *testing.T) {
 	w.awaitEndAnswer(t, sid, ownerEndKey(t, sid))
 	answered := time.Now()
 	time.Sleep(removalsKeep - 2*time.Second)
+	akey := answeredKeyOf(ownerEndKey(t, sid))
+	if _, ok := w.fanoutKey(t, akey); !ok {
+		t.Fatalf("answered key %s for end sequence %d is absent before the end key's keep", akey, seq)
+	}
 	if !w.endKeyStands(t, seq) {
 		t.Fatalf("the end key is gone %s after its answer, before EndKeyKeep %s counted from the answer", time.Since(answered), removalsKeep)
 	}
@@ -161,8 +165,20 @@ func TestACOrMRecordGoesAStreamsAgeAfterItsEnd(t *testing.T) {
 func TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKey(t *testing.T) {
 	t.Parallel()
 	t.Run("its clock and its key", endedRecordGoesAtItsClockAndKey)
+}
+
+func TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKeyAnsweredAfterItsClock(t *testing.T) {
+	t.Parallel()
 	t.Run("its key answered after its clock", endedRecordWaitsForALateAnswer)
+}
+
+func TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKeyOfAnOpKeyARestoreLost(t *testing.T) {
+	t.Parallel()
 	t.Run("an .op key a restore lost", endedRecordOfALostOpKey)
+}
+
+func TestAnEndedRecordGoesAtTheLaterOfItsClockAndItsKeyARestoreBroughtBack(t *testing.T) {
+	t.Parallel()
 	t.Run("an answered end key a restore brought back", endedRecordWaitsForARestoredKey)
 }
 
@@ -495,13 +511,45 @@ func deposedTombstonePurge(t *testing.T) {
 func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurge(t *testing.T) {
 	t.Parallel()
 	t.Run("a crash before the answered key's purge", crashBeforeAnsweredPurge)
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWithEnvoyFanoutRestored(t *testing.T) {
+	t.Parallel()
 	t.Run("envoy_fanout restored with an answered key whose end key went", answeredKeyRestoredBack)
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeAtAPlainStartsFirstWalk(t *testing.T) {
+	t.Parallel()
 	t.Run("the first walk before any answer at a plain start", func(t *testing.T) { walkBeforeAnyAnswer(t, false) })
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeAtAFirstWalkUnderANewIdentity(t *testing.T) {
+	t.Parallel()
 	t.Run("the first walk before any answer after a new identity of envoy_fanout", func(t *testing.T) { walkBeforeAnyAnswer(t, true) })
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWhoseDeleteAReplacedAnswerCancels(t *testing.T) {
+	t.Parallel()
 	t.Run("a scheduled delete cancelled by a replaced answer", scheduledDeleteCancelledByAReplacedAnswer)
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWhoseDeleteANewEndsIdentityCancels(t *testing.T) {
+	t.Parallel()
 	t.Run("a scheduled delete cancelled by a new identity of envoy_session_ends", scheduledDeleteCancelledByANewEndsIdentity)
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWhoseFailedDeleteIsMadeAtTheNextWalk(t *testing.T) {
+	t.Parallel()
 	t.Run("a failed delete made at the next walk", failedDeleteMadeAtTheNextWalk)
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeAtARestartPastTheKeep(t *testing.T) {
+	t.Parallel()
 	t.Run("a restart past the keep", func(t *testing.T) { activatedPastTheKeep(t, false) })
+}
+
+func TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeAtATakeoverPastTheKeep(t *testing.T) {
+	t.Parallel()
 	t.Run("a takeover past the keep", func(t *testing.T) { activatedPastTheKeep(t, true) })
 }
 
@@ -797,7 +845,10 @@ func failedDeleteMadeAtTheNextWalk(t *testing.T) {
 	}
 	w.awaitEndKeyGone(t, "the next walk's delete of the end key", seq)
 	testwait.Until(t, "the next walk's purge of the answered key", func() (bool, bool) {
-		_, ok := w.fanoutKey(t, akey)
+		value, ok := w.fanoutKey(t, akey)
+		if ok && time.Since(failed) > rewake+3*time.Second {
+			t.Fatalf("%s still stands (%s) %s after the failed delete, past the next walk's %s bound", akey, string(value), time.Since(failed), rewake+3*time.Second)
+		}
 		return ok, !ok
 	})
 	if took := time.Since(failed); took > rewake+3*time.Second {
@@ -874,7 +925,13 @@ func activatedPastTheKeep(t *testing.T, takeover bool) {
 	}
 	released.Do(func() { close(release) })
 	walk := time.Now()
-	w.awaitEndKeyGone(t, "the first walk's delete of the expired end key", seq)
+	testwait.Until(t, "the first walk's delete of the expired end key", func() (bool, bool) {
+		stands := w.endKeyStands(t, seq)
+		if stands && time.Since(walk) > time.Minute {
+			t.Fatalf("the expired end key at sequence %d still stands %s after the first walk's release, want within a minute", seq, time.Since(walk))
+		}
+		return stands, !stands
+	})
 	testwait.Until(t, "the first walk's purge of the answered key", func() (bool, bool) {
 		_, ok := w.fanoutKey(t, akey)
 		return ok, !ok

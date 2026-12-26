@@ -1,9 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
-# The directory of fan-out's packages, a package only for the aggregate of its packages below, which
-# the delivery-promise model's checks hold, since the model's manifest names the directory as its
-# code (tests/models/manifest.json).
-
-# This package's all_files, context_files and go_files, and its tree aggregates over the packages
-# below it (bazel/go/defs.bzl).
 all_files()
+
+workspace_sources(name = "tree")

@@ -1,9 +1,8 @@
 Control mm-vcopy-cr30-purge-no-gen of copy-rules CR30: partition 0 purges an unreadable marks-identity
 and raises no generation, so marks-reconciled still names the unchanged stream identities, no
 partition is gated and no reconcile runs under the purge's change.
-It must fail TestAnUnreadableIdentityHoldsTheReconcile, its row "marks-identity unreadable past the
-purge":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableIdentityHoldsTheReconcile$' ./internal/fanout/scan/
+It must fail TestAnUnreadableIdentityHoldsTheReconcilePastThePurge:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableIdentityHoldsTheReconcilePastThePurge$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

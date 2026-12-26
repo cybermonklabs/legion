@@ -1,0 +1,15 @@
+Control mm-vproduction-selector-no-series-passes of marks-v-production (2): a read that passes a policy whose condition's selector answers no series within the stack.
+It must fail TestJudgeFailsEachFault, its no-series row, then TestMarksVProduction2:
+  go -C packages/envoy test -count=1 -parallel 1 -run '^TestJudgeFailsEachFault$' ./internal/fanout/turnon/
+
+--- a/packages/envoy/internal/fanout/turnon/judge.go
++++ b/packages/envoy/internal/fanout/turnon/judge.go
+@@ -447,7 +447,7 @@
+ 			problems = append(problems, fmt.Sprintf("%s's selector %s was not read", p.Name, query))
+ 		case answer.Err != nil:
+ 			problems = append(problems, fmt.Sprintf("%s's selector %s could not be read: %v", p.Name, query, answer.Err))
+-		case len(answer.Samples) == 0:
++		case false:
+ 			problems = append(problems, fmt.Sprintf("%s's selector %s answers no series within the stack", p.Name, query))
+ 		}
+ 	}

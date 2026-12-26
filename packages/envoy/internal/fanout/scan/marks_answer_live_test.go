@@ -224,6 +224,40 @@ func TestAMarkAppliedBeforeATakeoverStands(t *testing.T) {
 	}
 }
 
+// A mark applied before a takeover stands where the old owner's checkpoint passed its source, so
+// the new owner has no replay of it and learns it only from the store: once the new owner has
+// decided the session's view, the view stands at the record's N and version, and the owner's retry
+// of the same N is answered applied from the record, writing nothing new.
+func TestAMarkCommittedBeforeATakeoverStands(t *testing.T) {
+	t.Parallel()
+	w := startMarksWorld(t, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_committed", 0)
+	w.owned(t, sid, ctxN(1), 1)
+	a := w.activate(t, 0, w.marksConfig("fanout-a", marksOn()), 0)
+	awaitGate(t, a.Partition)
+	id, seq := w.mark(t, sid, 1, 1)
+	w.awaitAnswer(t, sid, id)
+	rec, revision, _ := w.record(t, sid)
+	w.awaitCheckpoint(t, 0, seq)
+	a.crash()
+	b, _ := w.startVia(t, w.marksConfig("fanout-b", marksOn()), nil)
+	awaitGate(t, b)
+	view := testwait.Until(t, "the new owner to decide its view of the session", func() (protocol.MarkView, bool) {
+		v := b.MarkView(sid)
+		_, pending := v.(protocol.PendingView)
+		return v, !pending
+	})
+	if v, ok := view.(protocol.Standing); !ok || v.Record.N != 1 || v.Record.Version != rec.Version {
+		t.Fatalf("the new owner, whose checkpoint is past the mark at %d, holds %+v for the session, want its standing record of N 1 at version %d", seq, view, rec.Version)
+	}
+	if answer := w.markAnswered(t, sid, 1, 1); answer.Applied == nil {
+		t.Fatalf("the retry after the takeover is answered %+v, want applied", answer)
+	}
+	if _, now, ok := w.record(t, sid); !ok || now != revision {
+		t.Errorf("after the retry the record is at revision %d (found %t), want it unchanged at %d", now, ok, revision)
+	}
+}
+
 // fillMarks fills envoy_session_marks with filler keys, as the operator, until its byte limit
 // refuses one byte more, and returns the filler's sequences.
 func (w *marksWorld) fillMarks(t *testing.T) []uint64 {

@@ -1,0 +1,20 @@
+Control mm-vcopy-cr74-prior-absent-over-live-copy of marks-v-copy (15), CR74: a create replayed over
+a deposed owner's live create copy, whose record put has not landed, takes prior as absent, so its
+refusal for room purges the copy key, binding 1's tombstone is lost, and a later mark of binding 1
+at or below its N creates a record.
+It must fail TestARefusedCreateOverADeposedLiveCopyRestoresItsPrior, then TestMarksVCopy15CR74:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 120s -run '^TestARefusedCreateOverADeposedLiveCopyRestoresItsPrior$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_apply.go
++++ b/packages/envoy/internal/fanout/scan/marks_apply.go
+@@ -329,10 +329,6 @@
+ 		read.cur = marks.Record{MarkRecord: rec}
+ 	case c != nil && c.Tombstone != nil:
+ 		read.cur = marks.Tombstone{MarkTombstone: *c.Tombstone}
+-	case c != nil && c.Record != nil && c.Prior != nil:
+-		// A create's copy with no record beside it, a crashed or refused create's or one this
+-		// restart replays: the tombstone it replaced still stands for the session.
+-		read.cur = marks.Tombstone{MarkTombstone: *c.Prior}
+ 	}
+ 	return read, nil
+ }

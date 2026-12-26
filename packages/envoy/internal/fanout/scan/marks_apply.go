@@ -48,14 +48,15 @@ const markRounds = 3
 // form, the heads view's candidates, ENVOY_MAILBOXES' identity as the partition's checkpoint names
 // it, and whether part (2)'s batch bound has settled it with no answer.
 type markJob struct {
-	sid, owner string
-	src        protocol.Source
-	mark       native.MarkSource
-	before     protocol.MarkView
-	pending    marks.Pending
-	candidates []headCandidate
-	mailboxes  string
-	bound      atomic.Bool
+	sid, owner     string
+	src            protocol.Source
+	mark           native.MarkSource
+	before         protocol.MarkView
+	pending        marks.Pending
+	candidates     []headCandidate
+	mailboxes      string
+	bound          atomic.Bool
+	conflictedCopy []byte
 }
 
 // position is the job's P as a mark record names it.
@@ -260,11 +261,13 @@ func (l *marksLoop) apply(ctx context.Context, job *markJob) {
 	}
 	s, err := l.markStore(ctx)
 	if err != nil {
+		p.log.Warn("the owner could not open its mark store for a mark; the owner's retry decides the mark", "session", job.sid, "seq", job.src.Seq, "error", err)
 		l.setBack(job)
 		return
 	}
 	key, err := l.wakeKey(ctx, s)
 	if err != nil {
+		p.log.Warn("the owner could not read wake-key for a mark; the owner's retry decides the mark", "session", job.sid, "seq", job.src.Seq, "error", err)
 		l.setBack(job)
 		return
 	}
@@ -549,6 +552,9 @@ func (l *marksLoop) writeMark(ctx context.Context, s MarkStore, key []byte, job 
 		return false
 	}
 	out := l.put(ctx, s, w)
+	if out.refused || out.lost {
+		job.conflictedCopy = w.Copy
+	}
 	switch {
 	case out.stored:
 		l.post(viewChange{sid: job.sid, set: true, view: protocol.Standing{Record: rec}, end: true})
@@ -731,22 +737,19 @@ func (l *marksLoop) liveHeads(ctx context.Context, job *markJob) (marks.Heads, b
 	return heads, ok && len(a.Live) > 0
 }
 
-// reanswer answers the record's own N again: the session's view takes the record read, the copy
-// is written again where the record is newer than it, so a record that landed after the batch bound,
-// or a deposed owner's create that landed after a write-back, is kept from absence retirement, and
-// the mark is answered applied.
 func (l *marksLoop) reanswer(ctx context.Context, s MarkStore, key []byte, job *markJob, read markRead) {
 	p := l.p
 	r := read.cur.(marks.Record)
 	rec := r.MarkRecord
 	l.post(viewChange{sid: job.sid, set: true, view: recordView(&rec), end: true})
-	if c := read.decoded; c == nil || c.Record == nil || c.Record.Version < rec.Version {
+	conflicted := len(job.conflictedCopy) != 0 && bytes.Equal(read.copy.Value, job.conflictedCopy)
+	if c := read.decoded; c == nil || c.Record == nil || c.Record.Version < rec.Version || conflicted {
 		copyValue, err := native.EncodeMarkCopy(native.MarkCopy{Record: &rec})
-		if err == nil {
+		if err == nil && !bytes.Equal(read.copy.Value, copyValue) {
 			_, err = s.WriteBack(ctx, p.owner, job.sid, copyValue, read.copy.Revision)
 		}
 		if err != nil {
-			p.log.Warn("the copy of a record newer than it could not be written again; the reconcile writes it at the next start", "session", job.sid, "error", err)
+			p.log.Warn("a mark record's copy could not be written again; the reconcile writes it at the next start", "session", job.sid, "error", err)
 		}
 	}
 	l.answerApplied(ctx, job, key)

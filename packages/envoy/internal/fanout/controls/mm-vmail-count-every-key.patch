@@ -33,3 +33,16 @@ It must fail TestTheStandingCountCountsStandingRecordsAlone:
  	stats.ReconcileHeld, stats.Held = l.reconcileHoldsLocked(), l.heldCountLocked()
  	stats.RestoredUntouched = l.untouchedLocked(flagged)
  	l.mu.Unlock()
+@@ -121,11 +124,8 @@
+ // StandingMarks is the partition's standing marks as its marks loop last published them, at each
+ // change of one (setView), in session order: read with no lock, safe from any goroutine, so a
+ // scrape never waits on the loop. The standing marks are MarkStats.Standing's.
+ func (p *Partition) StandingMarks() []StandingMark {
+-	if s := p.marks.standing.Load(); s != nil {
+-		return *s
+-	}
+-	return nil
++	return p.MarkStats().Standing
+ }
+ 
+ // publishStanding publishes the standing marks of the loop's views; l.mu is held.

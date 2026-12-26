@@ -1,6 +1,6 @@
 Control mm-vcopy-cr62-gate-on-missing-bucket of marks-v-copy (CR62, Derived): a planted wake-key under none holds the partitions' gate though no mark.* is listed and envoy_session_marks or its peer is missing.
 It must fail TestBeforeTheBucketsMarksAreRefusedOff:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestBeforeTheBucketsMarksAreRefusedOff$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestBeforeTheBucketsMarksAreRefusedOff$/^a_planted_wake-key_and_copy_beside_envoy_session_marks,_envoy_session_ends_missing$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

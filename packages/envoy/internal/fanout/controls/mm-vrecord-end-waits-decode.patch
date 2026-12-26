@@ -1,16 +1,17 @@
 Control mm-vrecord-end-waits-decode of marks-v-record (2): an end (a) or (b) that ends the record is
 held, unanswered, until every head of the session decodes.
-It must fail TestTheOwnerCheckReadsEachContextsAuthority (its two end rows), then TestMarksVRecord2:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 170s -run '^TestTheOwnerCheckReadsEachContextsAuthority$' ./internal/fanout/scan/
+It must fail TestTheOwnerCheckReadsEachContextsAuthorityExceptAtTheOwnersEndA and …EndB, then TestMarksVRecord2Unanswered:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 170s -run '^TestTheOwnerCheckReadsEachContextsAuthorityExceptAtTheOwnersEnd[AB]$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_ends.go
 +++ b/packages/envoy/internal/fanout/scan/marks_ends.go
-@@ -587,7 +587,7 @@
+@@ -597,6 +597,9 @@
+ 			head.Authority = marks.Decoded{ContextAuthority: auth}
+ 		} else {
+ 			head.Authority = l.leaderAuthority(ctx, c.key, c.parts, c.revision)
++			if _, decoded := head.Authority.(marks.Decoded); !decoded {
++				return nil, native.MarkPosition{}, errors.New("a head of the session has no decode yet")
++			}
  		}
- 		auth, ok := l.knownAuthority(c)
- 		if !ok {
--			continue
-+			return nil, native.MarkPosition{}, errors.New("a head of the session has no decode yet")
- 		}
- 		heads = append(heads, marks.StoredHead{Context: c.key.Context, Revision: c.revision, Wire: marks.WireRegistered, Lost: c.status == protocol.StatusLost, Authority: marks.Decoded{ContextAuthority: auth}})
+ 		heads = append(heads, head)
  	}

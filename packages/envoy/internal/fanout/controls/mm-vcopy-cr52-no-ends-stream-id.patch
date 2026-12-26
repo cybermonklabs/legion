@@ -1,0 +1,35 @@
+Control mm-vcopy-cr52-no-ends-stream-id of marks-v-copy (15), CR52: earlier-identity answered keys
+are not purged when the ends identity changes, and the answered walk ignores their ends_stream_id,
+taking end_seq in the current envoy_session_ends. A new put at that sequence is then deleted at
+the earlier answer's expired keep before it receives its own answer.
+It must fail TestAnEndsOnlyNewIdentityGatesNothingOfAnEarlierIdentityAnsweredKey, then TestMarksVCopy15CR52:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 150s -run '^TestAnEndsOnlyNewIdentityGatesNothingOfAnEarlierIdentityAnsweredKey$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_removals.go
++++ b/packages/envoy/internal/fanout/scan/marks_removals.go
+@@ -151,12 +151,7 @@ func (l *marksLoop) walkAnswered(ctx context.Context) bool {
+ 		if err != nil {
+ 			continue
+ 		}
+-		if a.EndsStreamID != current {
+-			if named {
+-				l.purgeAnswered(ctx, akey, read.Revision)
+-			}
+-			continue
+-		}
++		a.EndsStreamID, _ = current, named
+ 		at, err := s.ReadEndKeyAt(ctx, endKeyOf(akey), a.EndSeq, a.EndsStreamID)
+ 		switch {
+ 		case err != nil:
+--- a/packages/envoy/internal/fanout/scan/marks_zero.go
++++ b/packages/envoy/internal/fanout/scan/marks_zero.go
+@@ -1293,9 +1293,6 @@
+ 		if !changed || (!fanoutReads && !missing(inFanout)) || (!marksReads && !missing(inMarks)) {
+ 			return nil
+ 		}
+-		if err := l.purgeEarlierAnswered(ctx, r.ends); err != nil {
+-			return err
+-		}
+ 		return l.writeEndsIdentities(ctx, r.ends)
+ 	}()
+ 	if err != nil {

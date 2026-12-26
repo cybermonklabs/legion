@@ -253,21 +253,26 @@ func TestAnEndUnderAPendingView(t *testing.T) {
 	runEndRows(t, rows)
 }
 
-func TestAnOlderBindingsEndBAppliesBesideATake(t *testing.T) {
-	t.Parallel()
-	b1 := registered("ctx-b1", 410, decoded(owner, 1))
-	b1Late := registered("ctx-b1-u", 415, marks.Unanswered{Context: "ctx-b1-u"})
-	b2 := registered("ctx-b2", 420, decoded(owner, 2))
+func takenByBinding2(t *testing.T) (taken, beside native.MarkRecord) {
+	t.Helper()
 	got := marks.ApplyMark(marks.Record{MarkRecord: standing(owner, 1, 9, 4)}, mark(source(owner, 2, 1), authorities(decoded(owner, 2, "INFRA"), decoded(owner, 1, "OPS")), marks.NoEndKey{}))
 	take, ok := got.(marks.Take)
 	if !ok {
 		t.Fatalf("a newer binding's mark over binding 1's standing record = %#v, want a Take", got)
 	}
-	taken := take.Write
-
-	beside := taken
+	taken = take.Write
+	beside = taken
 	beside.PriorEnds = []native.MarkPriorEnd{{Owner: owner, BindingGeneration: 1, Case: native.MarkEndCaseB, N: 9, Snapshot: headsAt, At: endAppliedAt}}
 	beside.Version++
+	return taken, beside
+}
+
+func TestAnOlderBindingsEndBAppliesBesideATake(t *testing.T) {
+	t.Parallel()
+	b1 := registered("ctx-b1", 410, decoded(owner, 1))
+	b1Late := registered("ctx-b1-u", 415, marks.Unanswered{Context: "ctx-b1-u"})
+	b2 := registered("ctx-b2", 420, decoded(owner, 2))
+	taken, beside := takenByBinding2(t)
 	endB := endIn(ownerKey(native.MarkEndCaseB, 1, 9), b1, b1Late, b2)
 	first := marks.ApplyEnd(marks.Record{MarkRecord: taken}, endB)
 	same(t, "binding 1's end (b) after the take", first, marks.EndAct{
@@ -288,6 +293,43 @@ func TestAnOlderBindingsEndBAppliesBesideATake(t *testing.T) {
 	same(t, "binding 1's end (a)", marks.ApplyEnd(marks.Record{MarkRecord: taken}, endIn(ownerKey(native.MarkEndCaseA, 1, 9), b1, b2)), marks.EndAct{
 		Answer: reply(ownerKeyName, native.MarkEndCaseA, 1, 9, staleAt(1)),
 	})
+}
+
+// An older binding's end (b) beside a take ends no record: with no decoded context of its binding
+// and an unanswered head it writes its entry, answers nothing and holds the head, read again from
+// the end's retry list; then it is answered ended (b), with the retirement, where the read names its
+// binding, and stale where the read names another.
+func TestAnOlderBindingsEndBAppliesBesideATakeWaitingOnAnUnansweredHead(t *testing.T) {
+	t.Parallel()
+	unanswered := registered("ctx-b1-u", 415, marks.Unanswered{Context: "ctx-b1-u"})
+	b2 := registered("ctx-b2", 420, decoded(owner, 2))
+	taken, beside := takenByBinding2(t)
+	first := marks.ApplyEnd(marks.Record{MarkRecord: taken}, endIn(ownerKey(native.MarkEndCaseB, 1, 9), unanswered, b2))
+	same(t, "the end (b) while the head's read does not answer", first, marks.EndAct{
+		Write: new(beside), Held: []string{"ctx-b1-u"}, AnswerAfterHeld: true,
+	})
+	checkEndAct(t, first)
+
+	namesItsBinding := registered("ctx-b1-u", 415, decoded(owner, 1))
+	same(t, "the end again once the read names its binding", marks.ApplyEnd(marks.Record{MarkRecord: beside}, endIn(ownerKey(native.MarkEndCaseB, 1, 9), namesItsBinding, b2)), marks.EndAct{
+		Answer: reply(ownerKeyName, native.MarkEndCaseB, 1, 9, endedAs(native.MarkEndCaseB, 9)), Requests: []marks.Retirement{retire(namesItsBinding)},
+	})
+	namesAnother := registered("ctx-b1-u", 415, decoded(owner, 2))
+	same(t, "the end again once the read names another binding", marks.ApplyEnd(marks.Record{MarkRecord: beside}, endIn(ownerKey(native.MarkEndCaseB, 1, 9), namesAnother, b2)), marks.EndAct{
+		Answer: reply(ownerKeyName, native.MarkEndCaseB, 1, 9, staleAt(1)),
+	})
+}
+
+// An older binding's end (b) beside a take with no context of its binding and none unanswered
+// writes its entry and is answered stale at once.
+func TestAnOlderBindingsEndBAppliesBesideATakeWithNoContextOfItsBinding(t *testing.T) {
+	t.Parallel()
+	taken, beside := takenByBinding2(t)
+	got := marks.ApplyEnd(marks.Record{MarkRecord: taken}, endIn(ownerKey(native.MarkEndCaseB, 1, 9), registered("ctx-b2", 420, decoded(owner, 2))))
+	same(t, "the end (b) with no context of its binding", got, marks.EndAct{
+		Write: new(beside), Answer: reply(ownerKeyName, native.MarkEndCaseB, 1, 9, staleAt(1)),
+	})
+	checkEndAct(t, got)
 }
 
 func TestAReplayRetiresOnlyTheSnapshot(t *testing.T) {

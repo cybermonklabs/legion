@@ -20,8 +20,8 @@ const largestFileStoreSequence = 1<<62 - 1
 
 // Each mark bucket, created on a server from its fixed settings, reads back discard new, one version
 // of each key, no age limit, file storage, deletes allowed, direct gets, and purges, roll-ups,
-// atomic batches and per-message TTLs refused, and a maximum message size of its largest value and
-// its writes' largest header block. Its stream starts so that its last write lands on 2^62 - 1,
+// atomic batches and per-message TTLs refused, and a maximum message size of its largest value,
+// its writes' largest header block and the longest Nats-Request-Info line an import adds. Its stream starts so that its last write lands on 2^62 - 1,
 // the largest sequence nats-server's file store keeps, since it holds flags in a sequence's two top
 // bits: each compare-and-set then names a sequence of 19 digits, the widest header a stored
 // compare-and-set carries. envoy_session_marks takes each of its keys at its largest value, under
@@ -30,7 +30,8 @@ const largestFileStoreSequence = 1<<62 - 1
 // end.<owner>.<sid> under its 32-hex Nats-Msg-Id, each at MarkEndMaxBytes under the longest owner
 // token and session id. The server accepts each, the stream's stored bytes grow with each by
 // exactly the size the need counts for that key, and a value a byte past what the maximum message
-// size leaves beside the header block is refused for its size.
+// size leaves beside the header block is refused for its size. That size also holds the longest
+// Nats-Request-Info line an import adds to the bucket's writes.
 func TestTheMarkStoresFixedSettings(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -117,8 +118,8 @@ func TestTheMarkStoresFixedSettings(t *testing.T) {
 			if !made.AllowDirect {
 				t.Errorf("%s reads back allow_direct false, want true", config.Name)
 			}
-			if want := int32(store.maxValue + len(store.header)); made.MaxMsgSize != want {
-				t.Errorf("%s reads back a maximum message size of %d, want %d: its largest value and its writes' largest header block of %d bytes", config.Name, made.MaxMsgSize, want, len(store.header))
+			if want := int32(store.maxValue + len(store.header) + topology.RequestInfoHeaderMaxBytes); made.MaxMsgSize != want {
+				t.Errorf("%s reads back a maximum message size of %d, want %d: its largest value, its writes' largest header block of %d bytes and the longest Nats-Request-Info line", config.Name, made.MaxMsgSize, want, len(store.header))
 			}
 			storedBytes := func() uint64 {
 				t.Helper()

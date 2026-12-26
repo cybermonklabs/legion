@@ -1,7 +1,7 @@
 Control mm-vcopy-cr17-empty-no-wake of copy-rules CR17 (Derived): partition 0 stores no restore wake
 after a reconcile under a new identity of envoy_session_marks.
 It must fail TestARepairLosesNoAppliedMark, its empty-path row:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestARepairLosesNoAppliedMark$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestARepairLosesNoAppliedMarkFromTheEmptyPath$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

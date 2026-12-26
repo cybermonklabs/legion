@@ -1,17 +1,32 @@
-Control mm-vcopy-cr71-answered-left of copy-rules CR71: the walk deletes an expired end key and leaves
-its answered key standing.
-It must fail TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurge, its rows "a failed delete made at the next walk", "a restart past the keep" and "a takeover past the keep":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurge$/(a_failed_delete_made_at_the_next_walk|a_restart_past_the_keep)$' ./internal/fanout/scan/
+Control mm-vcopy-cr71-answered-left of copy-rules CR71: all same-identity answered-key cleanup is
+disabled after an end key is gone. The walk and scheduled delete keep its answered key standing;
+failed deletes keep their return, and differing-identity cleanup remains unchanged.
+It must fail TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWhoseFailedDeleteIsMadeAtTheNextWalk, then TestMarksVCopy15CR71:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWhoseFailedDeleteIsMadeAtTheNextWalk$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_removals.go
 +++ b/packages/envoy/internal/fanout/scan/marks_removals.go
-@@ -180,9 +180,7 @@
- 	err := s.DeleteEndKeyAt(ctx, store.EndKeyDelete{Key: endKeyOf(akey), Seq: a.EndSeq, StreamID: a.EndsStreamID, StoredAt: storedAt})
- 	if err != nil && !errors.Is(err, store.ErrEndKeyMoved) {
+@@ -161,8 +161,8 @@
+ 		switch {
+ 		case err != nil:
+ 			continue
+ 		case !at.Present:
+-			l.purgeAnswered(ctx, akey, read.Revision)
++			continue
+ 		case !now.Before(a.AnsweredAt.Add(l.endKeyKeep())):
+ 			l.deleteAnswered(ctx, s, akey, read.Revision, a, at.StoredAt)
+ 		default:
+@@ -182,5 +182,4 @@
  		l.p.log.Warn("the owner could not delete an answered end key; its next walk deletes it", "key", endKeyOf(akey), "seq", a.EndSeq, "error", err)
--		return
+ 		return
  	}
 -	l.purgeAnswered(ctx, akey, revision)
  }
- 
- // purgeAnswered purges akey at revision, the walk's or a fresh read's.
+@@ -278,7 +278,6 @@
+ 	case err != nil:
+ 		return
+ 	case !at.Present:
+-		l.purgeAnswered(ctx, akey, read.Revision)
+ 		return
+ 	}
+ 	l.deleteAnswered(ctx, s, akey, read.Revision, a, at.StoredAt)

@@ -38,6 +38,12 @@ func markPending(rec native.MarkRecord) native.MarkPending {
 	return native.MarkPending{Owner: rec.Owner, Actor: rec.Actor, BindingGeneration: rec.BindingGeneration, N: rec.N, PublicationID: rec.PublicationID, Lane: rec.Lane, Source: rec.Source, MarkedAt: rec.MarkedAt}
 }
 
+// landedBy is the end a forward write of rec lands: rec's end, of its owner and binding, at the
+// position it applied.
+func landedBy(rec native.MarkRecord) *marks.LandedEnd {
+	return &marks.LandedEnd{Owner: rec.Owner, BindingGeneration: rec.BindingGeneration, Case: rec.Ended.Case, N: rec.Ended.N, At: rec.Ended.Applied}
+}
+
 type reconcileRow struct {
 	name string
 	in   marks.ReconcileInput
@@ -71,6 +77,8 @@ func TestTheReconcileDecisionTable(t *testing.T) {
 	endedA := endedBy(standing(owner, 2, 5, 4), native.MarkEndCaseA, 5, endedTime)
 	retake := withPriorEnds(standing(owner, 2, 6, 5), endedAsEntry(endedA))
 	endedCopy := endedBy(standing(owner, 2, 5, 5), native.MarkEndCaseA, 5, endedTime)
+	endedC := endedBy(standing(owner, 2, 5, 5), native.MarkEndCaseC, 5, endedTime)
+	endedBOverA := endedBy(standing(owner, 2, 5, 5), native.MarkEndCaseB, 5, endedTime)
 	create := standing(owner, 2, 1, 1)
 	priorTs := tombstoneOf(standing(owner, 1, 3, 4), native.MarkEndCaseB)
 	overPrior := standing(owner, 2, 1, 6)
@@ -108,7 +116,9 @@ func TestTheReconcileDecisionTable(t *testing.T) {
 			marks.ReconcileAction{Copy: &native.MarkCopy{Pending: new(markPending(create)), Version: 1, Term: thisTerm}, Pending: new(markPending(create))}},
 		{"a plain start: an earlier-term create over an older tombstone is written back to it, holding pending", reconcileIn(plain, nil, &native.MarkCopy{Record: &overPrior, Prior: &priorTs}),
 			marks.ReconcileAction{Copy: &native.MarkCopy{Tombstone: &priorTs, Pending: new(markPending(overPrior))}, Pending: new(markPending(overPrior))}},
-		{"a plain start: an earlier-term copy that holds an end its record lacks is written forward", reconcileIn(plain, &std, copyOf(endedCopy)), marks.ReconcileAction{Forward: &endedCopy}},
+		{"a plain start: an earlier-term copy that holds an end its record lacks is written forward, and that end is answered once it lands", reconcileIn(plain, &std, copyOf(endedCopy)), marks.ReconcileAction{Forward: &endedCopy, Landed: landedBy(endedCopy)}},
+		{"a plain start: an earlier-term copy that holds an end (c) its record lacks is written forward, and that end is answered once it lands", reconcileIn(plain, &std, copyOf(endedC)), marks.ReconcileAction{Forward: &endedC, Landed: landedBy(endedC)}},
+		{"a plain start: an earlier-term copy that holds an end (b) over its record's end (a) is written forward, and the (b) is answered once it lands", reconcileIn(plain, &endedA, copyOf(endedBOverA)), marks.ReconcileAction{Forward: &endedBOverA, Landed: landedBy(endedBOverA)}},
 		{"a plain start: an earlier-term tombstone newer than its record deletes it", reconcileIn(plain, &std, &native.MarkCopy{Tombstone: &newerTs}), marks.ReconcileAction{DeleteRecord: true}},
 
 		{"CR3: a tie of a copy under the current identity over a record under an earlier one rewrites the record", reconcileIn(plain, &tieRecord, copyOf(tieCopy)), marks.ReconcileAction{Forward: &tieCopy}},
@@ -126,7 +136,7 @@ func TestTheReconcileDecisionTable(t *testing.T) {
 		{"CR12: envoy_fanout alone: a copy newer than its record is rebuilt from the record, nothing forward", reconcileIn(fanoutAlone, &std, copyOf(raise)), marks.ReconcileAction{Copy: copyOf(std)}},
 		{"CR11: envoy_fanout alone: a restored tombstone newer than its record rewrites the copy and keeps the record", reconcileIn(fanoutAlone, &laterCreate, &native.MarkCopy{Tombstone: &newerTs}), marks.ReconcileAction{Copy: copyOf(laterCreate)}},
 		{"CR11: envoy_fanout alone: a record with no copy gets its copy and is not deleted", reconcileIn(fanoutAlone, &std, nil), marks.ReconcileAction{Copy: copyOf(std)}},
-		{"CR11: envoy_fanout alone: a newer copy holding an end its record lacks writes that end forward and nothing else", reconcileIn(fanoutAlone, &std, copyOf(endedCopy)), marks.ReconcileAction{Forward: &endedForward, Copy: copyOf(endedForward)}},
+		{"CR11: envoy_fanout alone: a newer copy holding an end its record lacks writes that end forward and nothing else, and answers it once it lands", reconcileIn(fanoutAlone, &std, copyOf(endedCopy)), marks.ReconcileAction{Forward: &endedForward, Copy: copyOf(endedForward), Landed: landedBy(endedForward)}},
 		{"envoy_fanout alone: a newer copy of another binding's ended mark is rebuilt from the record, nothing forward", reconcileIn(fanoutAlone, &std, copyOf(otherBindingEnded)), marks.ReconcileAction{Copy: copyOf(std)}},
 		{"CR10: envoy_fanout alone: a copy holding prior with no record is written back to prior", reconcileIn(fanoutAlone, nil, &native.MarkCopy{Record: &overPrior, Prior: &priorTs}), marks.ReconcileAction{Copy: &native.MarkCopy{Tombstone: &priorTs}}},
 		{"CR10: envoy_fanout alone: an ended copy with no prior and no record becomes a tombstone of its own case", reconcileIn(fanoutAlone, nil, copyOf(endedCopy)), marks.ReconcileAction{Copy: tombstoneAs(endedCopy, native.MarkEndCaseA)}},
@@ -154,8 +164,51 @@ func TestTheReconcileDecisionTable(t *testing.T) {
 		{"CR21: a held session's settle: fanout_record absent, a live copy and no prior: a tombstone and nothing forward", heldUnder(reconcileIn(both, nil, copyOf(endedCopy)), native.MarkFanoutRecordAbsent), marks.ReconcileAction{Copy: tombstoneAs(endedCopy, native.MarkEndCaseA)}},
 		{"CR21: a held session's settle: fanout_record found, a tombstone above the record's version: the record stands, its copy rewritten", heldUnder(reconcileIn(both, &laterCreate, &native.MarkCopy{Tombstone: &newerTs}), native.MarkFanoutRecordFound), marks.ReconcileAction{Copy: copyOf(laterCreate)}},
 		{"CR21: a held session's settle: fanout_record unread, a tombstone above the record's version: decided by the union alone", heldUnder(reconcileIn(both, &laterCreate, &native.MarkCopy{Tombstone: &newerTs}), native.MarkFanoutRecordUnread), marks.ReconcileAction{DeleteRecord: true}},
-		{"CR21: a held session's settle: fanout_record unread, a live copy and no record: written forward by the union alone", heldUnder(reconcileIn(both, nil, copyOf(endedCopy)), native.MarkFanoutRecordUnread), marks.ReconcileAction{Forward: &endedCopy}},
+		{"CR21: a held session's settle: fanout_record unread, a live copy and no record: written forward by the union alone, its end answered once it lands", heldUnder(reconcileIn(both, nil, copyOf(endedCopy)), native.MarkFanoutRecordUnread), marks.ReconcileAction{Forward: &endedCopy, Landed: landedBy(endedCopy)}},
 	})
+}
+
+// An end that the reconcile's forward write lands, from a copy holding an end its record lacks, is
+// answered as the partition's own write of that end answers it, with the same id: the answer ApplyEnd
+// gives that end, and the id inputs the partition's write path gives it, an end (c) or (m) from the
+// ended mark's binding generation and a keyed end from its key's place.
+func TestAForwardWriteAnswersTheEndItLands(t *testing.T) {
+	t.Parallel()
+	std := standing(owner, 2, 5, 4)
+	place := func(key string) marks.EndKeyPlace {
+		return marks.EndKeyPlace{Subject: "$KV." + native.EndsBucket + "." + key, Seq: endAt.Seq, StreamID: endAt.StreamID}
+	}
+	for _, row := range []struct {
+		name string
+		src  marks.EndSource
+		key  string
+		id   marks.AnswerEnd
+	}{
+		{"an end (c)", marks.OwnRetirement{}, "", marks.UnkeyedEnd{Case: marks.UnkeyedC, BindingGeneration: 2}},
+		{"an end (m)", marks.Retire{}, "", marks.UnkeyedEnd{Case: marks.UnkeyedM, BindingGeneration: 2}},
+		{"an owner's end (a)", ownerKey(native.MarkEndCaseA, 2, 5), ownerKeyName, marks.KeyedEnd{Case: marks.KeyedA, Place: place(ownerKeyName)}},
+		{"an operator's end (b)", opKey(native.MarkEndCaseB, 2, 5), opKeyName, marks.KeyedEnd{Case: marks.KeyedB, Place: place(opKeyName)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			act, ok := marks.ApplyEnd(marks.Record{MarkRecord: std}, endIn(row.src)).(marks.EndAct)
+			if !ok || act.Write == nil || act.Answer == nil {
+				t.Fatalf("the partition's write of the end = %#v, want a write and an answer", act)
+			}
+			refused := withTerm(*act.Write, earlier)
+			got := marks.Reconcile(reconcileIn("", &std, copyOf(refused)))
+			if got.Forward == nil || got.Landed == nil {
+				t.Fatalf("a plain start over the refused end's copy = %#v, want the end written forward and landed", got)
+			}
+			wantKeys := []string(nil)
+			if row.key != "" {
+				wantKeys = []string{ownerKeyName, opKeyName}
+			}
+			same(t, "the keys the end may stand at", got.Landed.Keys(session), wantKeys)
+			answer, end := got.Landed.Answer(session, row.key)
+			same(t, "the answer", answer, *act.Answer)
+			same(t, "the answer's id inputs", end, row.id)
+		})
+	}
 }
 
 func TestDecisionFourEndsARecordWithNoLiveContext(t *testing.T) {

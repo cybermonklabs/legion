@@ -1,27 +1,48 @@
-Control mm-vcopy-cr54-answered-before-turnon of marks-v-copy (CR54): a fan-out that answers an end, and writes its answered key, before wake-key reads.
-It must fail TestNoGateOnANeverOnStack:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestNoGateOnANeverOnStack$' ./internal/fanout/scan/
+Control mm-vcopy-cr54-answered-before-turnon of marks-v-copy (CR54): before the turn-on, the
+ends step starts despite an off setting and answers stored ends without wake-key or the
+ends-identity wait; mark refusal and other off-setting work keep their existing paths.
+It must fail TestNoGateOnANeverOnStack, then TestMarksVCopy15CR54:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 150s -run '^TestNoGateOnANeverOnStack$/^a_repair_rehearsed_before_the_turn-on_writes_only_the_settle.s_keys$' ./internal/fanout/scan/
 
---- a/packages/envoy/internal/fanout/scan/marks_zero.go
-+++ b/packages/envoy/internal/fanout/scan/marks_zero.go
-@@ -331,6 +331,9 @@
- 	if err != nil {
- 		return Held{}
- 	}
-+	if w.state == wakeAbsent {
-+		return On{}
-+	}
- 	if l.ownWake(w) {
- 		if _, err := l.markStore(ctx); err != nil {
- 			return Held{}
 --- a/packages/envoy/internal/fanout/scan/marks_ends.go
 +++ b/packages/envoy/internal/fanout/scan/marks_ends.go
-@@ -328,7 +328,7 @@
+@@ -114,7 +114,7 @@
+ 
+ // startEnds starts the ends step beside the partition's steps until the partition halts.
+ func (l *marksLoop) startEnds() {
+-	if !l.configured || !l.cfg.Setting {
++	if !l.configured {
+ 		return
  	}
+ 	e := &l.ends
+@@ -221,7 +221,9 @@
+ func (l *marksLoop) endsPass(ctx context.Context, activated *bool) time.Time {
+ 	p := l.p
+ 	e := &l.ends
+-	if _, on := l.gate.MarksOn(ctx).(On); !on {
++	wake, readErr := l.readWakeKey(ctx)
++	beforeTurnOn := readErr == nil && wake.state == wakeAbsent && l.markFamily(ctx) == familyPlanted
++	if _, on := l.gate.MarksOn(ctx).(On); !on && !beforeTurnOn {
+ 		e.gateOn.Store(false)
+ 		return time.Time{}
+ 	}
+@@ -326,14 +328,18 @@
+ 	if err != nil {
+ 		return nil, nil, native.MarkTerm{}, false
+ 	}
++	withoutWake := false
  	key, err := l.wakeKey(ctx, s)
  	if err != nil {
 -		return nil, nil, native.MarkTerm{}, false
-+		key = processKey()
++		key, withoutWake = processKey(), true
  	}
  	term, err := l.term(ctx)
  	if err != nil {
+ 		return nil, nil, native.MarkTerm{}, false
+ 	}
++	if withoutWake {
++		return s, key, term, true
++	}
+ 	return s, key, term, l.endsIdentityNamed(ctx, s)
+ }
+ 

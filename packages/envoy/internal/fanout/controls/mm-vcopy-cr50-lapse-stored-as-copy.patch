@@ -7,9 +7,9 @@ It must fail TestTheWakeIsStoredOnTheCopysStore:
 
 --- a/packages/envoy/internal/fanout/scan/marks_wakes.go
 +++ b/packages/envoy/internal/fanout/scan/marks_wakes.go
-@@ -79,7 +79,8 @@
+@@ -170,7 +170,8 @@
  	case protocol.WakeRewake:
- 		id = marks.RewakeID(key, w.Session, m.Lane, now.UnixNano()/int64(rewake))
+ 		id = marks.RewakeID(key, w.Session, m.Lane, w.Source.Seq, now.UnixNano()/int64(rewake))
  	case protocol.WakeLapse:
 -		id = marks.LapseWakeID(key, w.Session, m.Lane, w.Source.Seq, m.OldestSeq, m.PresenceRev)
 +		// Control mm-vcopy-cr50-lapse-stored-as-copy: a lapse wake takes the copy wake's id.

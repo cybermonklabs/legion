@@ -151,6 +151,7 @@ type MarkStore interface {
 	PutFence(ctx context.Context) (uint64, error)
 	ReadRecordsUpTo(ctx context.Context, sids []string, upTo uint64) (map[string]store.Record, error)
 	CreateHeld(ctx context.Context, sid string) (uint64, error)
+	ReadHeld(ctx context.Context, sid string) (store.FanoutKey, error)
 	DeleteHeld(ctx context.Context, sid string, seq uint64) error
 	DeleteRecordAt(ctx context.Context, sid string, seq uint64) error
 }
@@ -316,6 +317,8 @@ type marksLoop struct {
 	frontier frontierState
 	// standing is the standing marks of views, published at each change of one (marks_stats.go).
 	standing atomic.Pointer[[]StandingMark]
+	// heldWakes are the mark wakes held while wake-key does not read (marks_wakes.go).
+	heldWakes heldWakes
 }
 
 // newMarksLoop is p's marks loop of cfg, nil for a partition with no marks configuration, which
@@ -598,6 +601,9 @@ func (l *marksLoop) noteCopy(key protocol.ContextKey, src protocol.Position, mai
 // committed checkpoint passed: a mark decided later lies above it, or is a replay, whose answer reads
 // its mailbox again.
 func (l *marksLoop) pruneCopies(through uint64) {
+	if keep := l.p.cfg.MarksHooks.KeepCopies; keep != nil && keep(l.p.partition) {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for key, copies := range l.copies {

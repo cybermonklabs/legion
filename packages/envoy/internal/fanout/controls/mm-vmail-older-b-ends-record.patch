@@ -5,10 +5,10 @@ It must fail TestAnOlderBindingsEndBAppliesBesideATake:
 
 --- a/packages/envoy/internal/fanout/marks/end.go
 +++ b/packages/envoy/internal/fanout/marks/end.go
-@@ -222,7 +222,7 @@
+@@ -226,7 +226,7 @@
  		return endedAct(in, e, native.MarkEndReport{Case: entry.Case, N: entry.N}, entry.Snapshot)
  	}
- 	if mine && e.endCase == native.MarkEndCaseB && e.binding < r.BindingGeneration {
+ 	if beside {
 -		return besideTake(r, in, e)
 +		return endsRecord(cur, r, in, e)
  	}

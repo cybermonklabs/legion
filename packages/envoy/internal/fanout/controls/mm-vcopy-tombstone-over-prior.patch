@@ -1,0 +1,18 @@
+Control mm-vcopy-tombstone-over-prior of marks-v-copy (10): after a new identity of envoy_fanout alone,
+a restored copy of a create with no record becomes a new tombstone of that create in place of its
+prior, so the older binding's late mark finds no tombstone of its binding and creates a record.
+It must fail TestAnEnvoyFanoutRestoreWritesARefusedCreateBack, its row "a refused create", then TestMarksVCopy10:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestAnEnvoyFanoutRestoreWritesARefusedCreateBack$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/marks/reconcile.go
++++ b/packages/envoy/internal/fanout/marks/reconcile.go
+@@ -178,9 +178,6 @@
+ 		return ReconcileAction{Forward: c.Record}
+ 	case native.MarkHeldChangeFanout:
+ 		// The records are current, so the record was deleted after the copy's point.
+-		if c.Prior != nil {
+-			return ReconcileAction{Copy: &native.MarkCopy{Tombstone: c.Prior}}
+-		}
+ 		return ReconcileAction{Copy: &native.MarkCopy{Tombstone: new(deletedAs(*c.Record, in))}}
+ 	}
+ 	if c.Record.Ended != nil {

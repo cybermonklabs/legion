@@ -8,12 +8,12 @@ It must fail TestADeletedRecordDoesNotComeBackAfterARepair (its envoy_fanout row
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go
-@@ -266,7 +266,7 @@
- // fanout-identity alone a change of envoy_fanout.
- func (ids identities) changed() string {
- 	inMarks := ids.recorded.Marks == "" || ids.recorded.Marks != ids.now.Marks
--	inFanout := ids.recorded.Marks == "" || ids.recorded.Fanout != ids.now.Fanout
-+	inFanout := ids.recorded.Marks == "" || ids.recorded.Fanout == ""
+@@ -275,7 +275,7 @@
+ 	missing := ids.recorded.Marks == ""
+ 	writtenUnderNow := ids.fanoutUnder != "" && ids.fanoutUnder == ids.now.Marks
+ 	inMarks := missing || (ids.recorded.Marks != ids.now.Marks && !writtenUnderNow)
+-	inFanout := missing || ids.recorded.Fanout != ids.now.Fanout
++	inFanout := missing || ids.recorded.Fanout == ""
  	switch {
  	case inMarks && inFanout:
  		return native.MarkHeldChangeBoth

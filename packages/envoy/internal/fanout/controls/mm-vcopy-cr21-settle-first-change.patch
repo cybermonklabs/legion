@@ -1,0 +1,25 @@
+Control mm-vcopy-cr21-settle-first-change of marks-v-copy (15), CR21: a held session's stored
+change, when a further change of identities finds it, kept as the first stored change alone, so
+the settle is decided by the first change and not by the union of both.
+It must fail TestTheHeldChangeIsTheUnionOfBothChanges, then TestAnUnreadableSessionKeyHoldsOnlyItsSessionThroughARepairOfEnvoySessionMarks, then TestMarksVCopy15CR21:
+  go -C packages/envoy test -parallel 1 -count=1 -run '^TestTheHeldChangeIsTheUnionOfBothChanges$' ./internal/fanout/marks/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUnreadableSessionKeyHoldsOnlyItsSessionThroughARepairOfEnvoySessionMarks$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/marks/reconcile.go
++++ b/packages/envoy/internal/fanout/marks/reconcile.go
+@@ -251,12 +251,12 @@
+ // finds: each store whose identity changed in either, the earlier change's identities before and
+ // the current ones after, and the earlier change's fanout_record where it holds one.
+ func UnionHeldChange(earlier, now native.MarkHeld) native.MarkHeld {
+-	u := native.MarkHeld{FanoutRecord: earlier.FanoutRecord, Before: earlier.Before, After: now.After}
++	u := native.MarkHeld{FanoutRecord: earlier.FanoutRecord, Before: earlier.Before, After: earlier.After}
+ 	if u.FanoutRecord == "" {
+ 		u.FanoutRecord = now.FanoutRecord
+ 	}
+-	inMarks := changes(earlier.Changed, native.MarkHeldChangeMarks) || changes(now.Changed, native.MarkHeldChangeMarks)
+-	inFanout := changes(earlier.Changed, native.MarkHeldChangeFanout) || changes(now.Changed, native.MarkHeldChangeFanout)
++	inMarks := changes(earlier.Changed, native.MarkHeldChangeMarks)
++	inFanout := changes(earlier.Changed, native.MarkHeldChangeFanout)
+ 	switch {
+ 	case inMarks && inFanout:
+ 		u.Changed = native.MarkHeldChangeBoth

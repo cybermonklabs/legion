@@ -2,8 +2,8 @@ Control mm-restore-plain-held-empty-change (the architect's decision on the plai
 plain start or takeover, where no store's identity changed and so no change word exists to store,
 the reconcile writes markheld.<sid>, with an empty change, and held.<sid> for a listed key it cannot
 read, in place of holding the session in memory alone.
-It must fail TestAPlainRestartGatesNothing, its row "a listed copy whose read fails":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestAPlainRestartGatesNothing/a_listed_copy_whose_read_fails$' ./internal/fanout/scan/
+It must fail TestAPlainRestartGatesNothingForAListedCopyWhoseReadFails:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestAPlainRestartGatesNothingForAListedCopyWhoseReadFails$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

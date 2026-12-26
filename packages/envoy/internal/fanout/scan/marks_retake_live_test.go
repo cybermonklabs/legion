@@ -47,8 +47,12 @@ func TestARetakeAfterAMoveBackReadsTheHeads(t *testing.T) {
 	owned, other := w.sessionIn(t, "ses_retake", 0), w.sessionIn(t, "ses_retake_other", 0)
 	w.owned(t, owned, ctxN(1), 1)
 	w.heads.ContextOf(other, native.NewContextAuthority(native.ProjectScopePerson, false, contextProjects(t, ctxN(1)), "another-owner", 1)).Register()
+	noLive := w.sessionIn(t, "ses_retake_no_live", 0)
+	retired := w.owned(t, noLive, ctxN(1), 1)
+	w.retireByRequest(t, retired)
 	w.plantEnded(t, owned, 1)
 	ended := w.plantEnded(t, other, 1)
+	noLiveEnded := w.plantEnded(t, noLive, 1)
 	w.startMarked(t, w.marksConfig("fanout-a", marksOn()))
 
 	if answer := w.markAnswered(t, owned, 1, 2); answer.Applied == nil {
@@ -57,6 +61,14 @@ func TestARetakeAfterAMoveBackReadsTheHeads(t *testing.T) {
 	rec := w.awaitRecord(t, owned, 2)
 	if rec.Ended != nil || len(rec.PriorEnds) != 1 || rec.PriorEnds[0].Case != native.MarkEndCaseM || rec.PriorEnds[0].N != 1 {
 		t.Errorf("the retaken record is %+v, want standing at N 2 with the end (m) of N 1 kept", rec)
+	}
+
+	noLiveAnswer := w.markAnswered(t, noLive, 1, 2)
+	if noLiveAnswer.Refused == nil || noLiveAnswer.Refused.Reason != native.MarkRefusalNotOwner {
+		t.Errorf("the retake with no remaining live context is answered %+v, want refused: not_owner", noLiveAnswer)
+	}
+	if got, _, ok := w.record(t, noLive); !ok || got.Version != noLiveEnded.Version || got.N != noLiveEnded.N || got.Ended == nil || *got.Ended != *noLiveEnded.Ended {
+		t.Errorf("after the refused retake with no remaining live context the record is %+v (found %t), want the ended record unchanged %+v", got, ok, noLiveEnded)
 	}
 
 	answer := w.markAnswered(t, other, 1, 2)

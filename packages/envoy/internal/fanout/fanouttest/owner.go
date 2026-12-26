@@ -504,7 +504,7 @@ func (o *Owner) act(kind string, m native.LaneMessage) string {
 		if m.EndAnswer.Echo.Case == native.MarkEndCaseM && !o.options.NeverResume {
 			o.session(m.EndAnswer.Session).agent = AgentAwake
 		}
-	case m.MarkedMail != nil && kind == native.LaneKindMarkedMail:
+	case m.MarkedMail != nil && (kind == native.LaneKindMarkedMail || kind == native.LaneKindMarkedMailRewake):
 		o.session(m.MarkedMail.Session).wakes++
 	case m.MarksRestored != nil && kind == native.LaneKindMarksRestored:
 		since := o.now().Add(-cmpOr(o.options.OldestBackup, 72*time.Hour))

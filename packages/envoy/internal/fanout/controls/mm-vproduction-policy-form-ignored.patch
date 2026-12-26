@@ -1,0 +1,23 @@
+Control mm-vproduction-policy-form-ignored of marks-v-production (2): a read that leaves each policy's query, duration and evaluation interval uncompared with the declared form.
+It must fail TestJudgeFailsEachFault, its query, duration and interval rows, then TestMarksVProduction2:
+  go -C packages/envoy test -count=1 -parallel 1 -run '^TestJudgeFailsEachFault$' ./internal/fanout/turnon/
+
+--- a/packages/envoy/internal/fanout/turnon/judge.go
++++ b/packages/envoy/internal/fanout/turnon/judge.go
+@@ -425,13 +425,13 @@
+ 	case formErr != nil:
+ 		problems = append(problems, fmt.Sprintf("%s's declared form cannot be rendered: %v", p.Name, formErr))
+ 	default:
+-		if c.Query != form.Query {
++		if false {
+ 			problems = append(problems, fmt.Sprintf("%s's query is %q, want the declared %q", p.Name, c.Query, form.Query))
+ 		}
+-		if c.Duration != form.Duration {
++		if false {
+ 			problems = append(problems, fmt.Sprintf("%s's duration is %s, want the declared %s", p.Name, c.Duration, form.Duration))
+ 		}
+-		if c.EvaluationInterval != form.EvaluationInterval {
++		if false {
+ 			problems = append(problems, fmt.Sprintf("%s's evaluation interval is %s, want the declared %s", p.Name, c.EvaluationInterval, form.EvaluationInterval))
+ 		}
+ 	}

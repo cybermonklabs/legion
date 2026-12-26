@@ -1,0 +1,73 @@
+Control mm-vcopy-cr52-delete-by-last-walk of marks-v-copy (15), CR52, its third run:
+schedule retains the first tuple for an answered key instead of replacing it with a newer answer,
+so its old timer still fires. The timer removes the fresh answer-tuple and identity guards and
+deletes the last walk's end_seq in the live current stream, read with streamID and a reopened marks
+adapter when its cached Ends identity differs. Errors and an absent stream refuse the attempt.
+It reads the answer only after deletion for the purge revision, never to authorize deletion.
+A recovered put therefore goes at the old keep before its own keep. Current-stream expiry and
+failed-delete handling remain unchanged.
+It must fail TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWhoseDeleteANewEndsIdentityCancels, then TestMarksVCopy15CR52:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 150s -run '^TestACrashBetweenAnEndKeysDeleteAndItsAnsweredPurgeWhoseDeleteANewEndsIdentityCancels$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_removals.go
++++ b/packages/envoy/internal/fanout/scan/marks_removals.go
+@@ -74,7 +74,7 @@ func (l *marksLoop) schedule(akey string, a native.EndAnswered) {
+ 	e := &l.ends
+ 	e.mu.Lock()
+ 	defer e.mu.Unlock()
+-	if e.scheduled != nil {
++	if _, exists := e.scheduled[akey]; e.scheduled != nil && !exists {
+ 		e.scheduled[akey] = a
+ 	}
+ }
+@@ -262,26 +262,33 @@
+ // still that end key's; then purges akey at the fresh read's revision. A replaced answer or a
+ // changed identity cancels it.
+ func (l *marksLoop) scheduledDelete(ctx context.Context, s MarkStore, akey string, a native.EndAnswered) {
+-	read, err := s.ReadFanoutKey(ctx, akey)
+-	if err != nil || !read.Found {
+-		return
+-	}
+-	now, err := native.DecodeEndAnswered(read.Value)
+-	if err != nil || !now.AnsweredAt.Equal(a.AnsweredAt) || now.EndSeq != a.EndSeq || now.EndsStreamID != a.EndsStreamID {
+-		return
+-	}
+-	if s.Identity().Ends != a.EndsStreamID || !l.endsIdentityNamed(ctx, s) {
+-		return
+-	}
++	current, err := l.streamID(ctx, endsKVStream)
++	if err != nil || current == "" {
++		return
++	}
++	if s.Identity().Ends != current {
++		l.dropStore()
++		s, err = l.markStore(ctx)
++		if err != nil || s.Identity().Ends != current {
++			return
++		}
++	}
++	a.EndsStreamID = current
+ 	at, err := s.ReadEndKeyAt(ctx, endKeyOf(akey), a.EndSeq, a.EndsStreamID)
+-	switch {
+-	case err != nil:
++	if err != nil {
+ 		return
+-	case !at.Present:
+-		l.purgeAnswered(ctx, akey, read.Revision)
+-		return
+ 	}
+-	l.deleteAnswered(ctx, s, akey, read.Revision, a, at.StoredAt)
++	if at.Present {
++		err := s.DeleteEndKeyAt(ctx, store.EndKeyDelete{Key: endKeyOf(akey), Seq: a.EndSeq, StreamID: a.EndsStreamID, StoredAt: at.StoredAt})
++		if err != nil && !errors.Is(err, store.ErrEndKeyMoved) {
++			l.p.log.Warn("the owner could not delete an answered end key; its next walk deletes it", "key", endKeyOf(akey), "seq", a.EndSeq, "error", err)
++			return
++		}
++	}
++	read, err := s.ReadFanoutKey(ctx, akey)
++	if err == nil && read.Found {
++		l.purgeAnswered(ctx, akey, read.Revision)
++	}
+ }
+ 
+ // sweepRecords deletes each ended record of the partition whose keep has passed: one an end (a) or

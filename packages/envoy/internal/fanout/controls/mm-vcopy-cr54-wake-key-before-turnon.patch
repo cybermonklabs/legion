@@ -1,6 +1,6 @@
 Control mm-vcopy-cr54-wake-key-before-turnon of marks-v-copy (CR54): wake-key created while the marks-on object reads absent.
-It must fail TestNoGateOnANeverOnStack:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestNoGateOnANeverOnStack$' ./internal/fanout/scan/
+It must fail TestNoGateOnANeverOnStack, then TestMarksVCopy15CR54:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 150s -run '^TestNoGateOnANeverOnStack$/^a_repair_rehearsed_before_the_turn-on_writes_only_the_settle.s_keys$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

@@ -1,8 +1,8 @@
 Control mm-restore-plain-undecodable-in-memory (the architect's decision on an undecodable mark at a
 plain start): a record that does not decode at a plain start or takeover holds its session in memory
 alone, writing no markheld.<sid> under none and no held.<sid>.
-It must fail TestAPlainRestartGatesNothing, its row "a listed record and copy that do not decode":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestAPlainRestartGatesNothing/a_listed_record_and_copy_that_do_not_decode$' ./internal/fanout/scan/
+It must fail TestAPlainRestartGatesNothingForListedKeysThatDoNotDecode:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 200s -run '^TestAPlainRestartGatesNothingForListedKeysThatDoNotDecode$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_restore.go
 +++ b/packages/envoy/internal/fanout/scan/marks_restore.go

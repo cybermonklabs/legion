@@ -1,0 +1,18 @@
+Control mm-vcopy-cr58-planted-stops-settle of marks-v-copy (15), CR58: a key partition 0 takes as
+planted stops its settle, so a never-on stack with a planted markcopy.<sid> writes no
+marks-reconciled until the held purge runs.
+It must fail TestNoGateOnANeverOnStack, then TestMarksVCopy15CR58:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestNoGateOnANeverOnStack$/^a_repair_rehearsed_before_the_turn-on_writes_only_the_settle.s_keys$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_zero.go
++++ b/packages/envoy/internal/fanout/scan/marks_zero.go
+@@ -663,6 +663,9 @@ func (l *marksLoop) zeroStep(ctx context.Context) {
+ 		return
+ 	}
+ 	l.notePlanted(j.planted)
++	if len(j.planted) > 0 && !own {
++		return
++	}
+ 	switch {
+ 	case family == familyUnknown:
+ 		return

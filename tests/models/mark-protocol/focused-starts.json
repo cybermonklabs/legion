@@ -1,0 +1,170 @@
+{
+  "copy-batch-without-owner-key": {
+    "history": "deposedCopyRefusedTest",
+    "state": 3,
+    "next": "resolve(\"S\")",
+    "trace_sha256": "18206a2756f2e64798b6c4550325cb3cb90d705065a9dcbac7bf9e6545967253"
+  },
+  "record-put-without-cas": {
+    "history": "deposedRecordRefusedTest",
+    "state": 12,
+    "next": "resolve(\"S\")",
+    "trace_sha256": "699c71fe2d116e09e797bca4e0e98fb382b6cf46c7c5b1b1395ea7976bdaf0f3"
+  },
+  "copy-batch-without-owner-key-after-restore": {
+    "history": "deposedCopyAfterRestoreTakeoverTest",
+    "state": 15,
+    "next": "resolve(\"T\")",
+    "trace_sha256": "2175df3ebdbef4ab17c6e2f0ad21220a389f941a0163df7e72291e1f647d563e"
+  },
+  "retry-writes-second-record": {
+    "history": "retryDoesNotWriteTest",
+    "state": 6,
+    "next": "fanMark",
+    "trace_sha256": "17b9a9bb2dbdef18312867324694e5a6aa59f5392efa012f985f32202827bbde"
+  },
+  "conflict-writes-back-and-refuses": {
+    "history": "conflictOfSameCreateReanswersTest",
+    "state": 7,
+    "next": "fanRecord",
+    "trace_sha256": "f2006c85fa34761066850d487a779473568aab3cdb66a17cf4c2986de26ef932"
+  },
+  "writeback-tombstone-of-refused-create": {
+    "history": "refusedRetryAnsweredRefusedTest",
+    "state": 5,
+    "next": "fanWriteBack",
+    "trace_sha256": "d8b4c8c00d05386e8bccd7d27a530904318ddbaa18a24256da05064224365b5e"
+  },
+  "claims-end-by-n-alone": {
+    "history": "otherBindingReturnTest",
+    "state": 23,
+    "next": "rsDecides(\"S\")",
+    "trace_sha256": "a6afffb1e55b0e641848a322f3f582afd9f5701550040e694ff5411a5bb8a7db"
+  },
+  "replay-retires-new-binding": {
+    "history": "replayedEndKeepsNewBindingTest",
+    "state": 19,
+    "next": "replayB(\"S\")",
+    "trace_sha256": "cb3d51259a3ec9ce8875d654da1b857a7b5bbff246d9d10429f5c2b419461dd3"
+  },
+  "replay-rewrites-record": {
+    "history": "replayDoesNotRewriteTest",
+    "state": 19,
+    "next": "replayB(\"S\")",
+    "trace_sha256": "9467c6ae095d47ded901011d047bf7f02110347f0f89f10c714d6af4811fb7f0"
+  },
+  "missing-record-forward-whatever-changed": {
+    "history": "fanoutRepairKeepsDeletedTest",
+    "state": 26,
+    "next": "reconSettle(\"S\")",
+    "trace_sha256": "63e8cf4fbb144191faf4174f5cf7fe5219a79327509d2ba4d5ed9c263c46fd88"
+  },
+  "fanout-alone-tombstone-deletes": {
+    "history": "tombstoneFanoutAloneTest",
+    "state": 34,
+    "next": "reconSettle(\"S\")",
+    "trace_sha256": "45cb61903e3c284395864a1ec07bd467a8255948de112dc7051e49ed00d64473"
+  },
+  "repair-inside-reconcile-unexempt": {
+    "history": "fanoutRepairInsideMarksReconcileTest",
+    "state": 25,
+    "next": "repairFanout",
+    "trace_sha256": "83cc9e0a20505f7c91e9318fb92a5c56352327ccfde5f96b28f53ec5b096c6c8"
+  },
+  "prior-of-live-copy-absent": {
+    "history": "replayOverLiveCopyTest",
+    "state": 23,
+    "next": "fanMark",
+    "trace_sha256": "0ae8145d4c275908a4df2b751ceea51fd0aa4e3e01907f41ad651e1724524be9"
+  },
+  "marks-change-by-marks-identity-alone": {
+    "history": "fanoutRepairAfterMarksRepairTest",
+    "state": 36,
+    "next": "reconSettle(\"S\")",
+    "trace_sha256": "3d307898d3e19b0e7ef831b7b5408411bd792567c407c0e05c2dd9f31a68f9b5"
+  },
+  "reconcile-without-tombstone": {
+    "history": "marksRepairDeletesRestoredTest",
+    "state": 23,
+    "next": "reconSettle(\"S\")",
+    "trace_sha256": "1508c9285a60c29af4d57754f121a21465135bd85353a61d03a3d85a23fbaad2"
+  },
+  "fence-ends-with-live-head": {
+    "history": "fencedApplyWithHeadTest",
+    "state": 8,
+    "next": "fanDecide(\"S\")",
+    "trace_sha256": "cd2c72d99733e2a990f2105025216ae4246ece51c7f0ce9ea9461a3b79f801fd"
+  },
+  "fence-applies-without-head": {
+    "history": "fencedCaseMWithoutHeadTest",
+    "state": 9,
+    "next": "fanDecide(\"S\")",
+    "trace_sha256": "651c4fe17bd910eb66abd9d4e312c7786bcab0c85d65e12f7fd055bdbf253d10"
+  },
+  "mark-applies-after-retire": {
+    "history": "retirePreventsLaterMarkTest",
+    "state": 3,
+    "next": "fanMark",
+    "trace_sha256": "1e9919bba3435f2316115441ebf012fc62b2968dcc6dca079b3260f7c4cadd01"
+  },
+  "retire-ignores-current-put": {
+    "history": "retireWaitsForCurrentPutTest",
+    "state": 4,
+    "next": "retireAttempt(\"S\")",
+    "trace_sha256": "b45517aa2a9d1a9b976af8a2c237071e9a8ae32f79ff2f659d3f5194b39c1091"
+  },
+  "retire-ignores-deposed-put": {
+    "history": "retireWaitsForDeposedPutTest",
+    "state": 9,
+    "next": "retireAttempt(\"S\")",
+    "trace_sha256": "674684ce6cf66eeaaa813f419df5290b8f37c8ce872110a0984c7e6b9360690d"
+  },
+  "retire-decides-at-arrival": {
+    "history": "retireDecidesAfterHeadsRetireTest",
+    "state": 1,
+    "next": "retireArrives(\"S\")",
+    "trace_sha256": "dec6fcb9292e4bf4e14ec23ded938479b2ab78950040691c3e0ffcca7f1b0427"
+  },
+  "restore-same-n-overwrite": {
+    "history": "restoreSameNOverwriteTest",
+    "state": 22,
+    "next": "restoreOverwriteAttempt(\"S\")",
+    "trace_sha256": "296f8b454aa5f5c397341ab095e284bb573151351cbe144102e27679602a91c9"
+  },
+  "fanout-alone-writes-raise-forward": {
+    "history": "fanoutRepairRaiseBackTest",
+    "state": 25,
+    "next": "reconSettle(\"S\")",
+    "trace_sha256": "29033aab2d49523e5058484f386ccd147a693e35db5134d92e17fa45298e6b12"
+  },
+  "reconcile-leaves-record-without-copy": {
+    "history": "fanoutRepairRewritesCopiesTest",
+    "state": 12,
+    "next": "reconSettle(\"S\")",
+    "trace_sha256": "acbf7a620eb129d11659f62424e45c6861a86b8f74f19ac866ed5d2acc39a1b2"
+  },
+  "core-leaves-record-without-copy": {
+    "history": "coreRewritesCopyTest",
+    "state": 15,
+    "next": "fanCopyFromRecord(\"S\")",
+    "trace_sha256": "a42c798bff456dad6ef58d364e33a069e6f80b942454d7a2f5e16bddd27db08f"
+  },
+  "copy-waits-on-refused-write": {
+    "history": "copiesAfterRefusalTest",
+    "state": 5,
+    "next": "copyMail",
+    "trace_sha256": "cee35134fc94e98580cbcb2e7c8c6f2b5edcbbf87ebac3b3a810918f7948d13e"
+  },
+  "checkpoint-held-after-refusal": {
+    "history": "checkpointAfterRefusalTest",
+    "state": 4,
+    "next": "fanRecord",
+    "trace_sha256": "30ce80bdcbb3e011bddd21d7ef002528a749ff4d0fae357a7e3ca25a537de617"
+  },
+  "takeover-waits-on-mark-write": {
+    "history": "takeoverWhileWritePendingTest",
+    "state": 2,
+    "next": "takeover",
+    "trace_sha256": "edbab3fb867043797e939fba3259e04ffa8fb24c19ac9fe6dbdaeade38b32ee1"
+  }
+}

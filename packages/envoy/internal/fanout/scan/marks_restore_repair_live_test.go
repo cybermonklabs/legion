@@ -12,18 +12,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// A repair of envoy_session_marks loses no applied mark: the reconcile under its new identity writes
-// forward each record the repair lost from its copy, in the state the copy holds. From a backup
-// taken before one mark applied and three others ended, by their owner's end (b), by the session's
-// own retirement (c) and by an operator's end (b), the first stands again and the others read ended
-// (b), (c) and (b) at their own N; and from the empty path, every record comes back from its copy,
-// standing or ended, with the restore wake stored before marks-reconciled names the new identity.
-// envoy_fanout restored alone from an older backup, lacking one standing record's copy, holding
-// an older copy of another and the tombstone of a session whose record a later create wrote after
-// that tombstone's keep: every copy is rewritten from its record and no record is deleted. Both
-// buckets recovered, losing one mark's record delete and its tombstone and another's record create
-// while its copy stands: the first record stands until its owner's end is put again, the second is
-// written forward standing, and no tombstone is written.
+// The backup predates both a mark's application and three distinct ways to end a mark.
 func TestARepairLosesNoAppliedMark(t *testing.T) {
 	t.Parallel()
 	t.Run("from a backup before the ends", func(t *testing.T) {
@@ -65,6 +54,10 @@ func TestARepairLosesNoAppliedMark(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestARepairLosesNoAppliedMarkFromTheEmptyPath(t *testing.T) {
+	t.Parallel()
 
 	t.Run("the empty path", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
@@ -98,6 +91,10 @@ func TestARepairLosesNoAppliedMark(t *testing.T) {
 			t.Errorf("the restore wake is stored at %s, want before marks-reconciled's write at %s (found %t)", wake, reconciled.Time, found)
 		}
 	})
+}
+
+func TestARepairLosesNoAppliedMarkWithOnlyFanoutRestored(t *testing.T) {
+	t.Parallel()
 
 	t.Run("envoy_fanout alone from an older backup", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
@@ -138,6 +135,10 @@ func TestARepairLosesNoAppliedMark(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestARepairLosesNoAppliedMarkWithBothBucketsRecovered(t *testing.T) {
+	t.Parallel()
 
 	t.Run("both buckets recovered", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})

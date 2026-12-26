@@ -2,8 +2,8 @@
 # probe's series and on fan-out's mark series. packages/envoy/alerts/README.md describes the
 # schema, each rule, the reason of each production value and the runbook of each mark rule;
 # github.com/sjawhar/envoy/alertrules loads this file and renders it.
-# A change here commits its render, delivery.rules.rendered.yaml, in the same change
-# (TestTheCommittedRenderIsAFreshRender).
+# A change here commits its renders, delivery.rules.rendered.yaml and
+# delivery.rules.test-stack.yaml, in the same change (TestTheCommittedRenderIsAFreshRender).
 rules:
   - name: envoy_registration_refused
     summary: Listeners refused more registrations of one cause in 10 minutes than the threshold allows.
@@ -52,7 +52,7 @@ rules:
 
   - name: envoy_marks_copy_unhandled_hour
     summary: A copy at a marked session, or a pending copy age read, has waited an hour unhandled, or fan-out's series of that age has gone.
-    expr: max(envoy_marks_copy_unhandled_age_seconds) > ${seconds} or max(absent_over_time(envoy_marks_copy_unhandled_age_seconds[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds[20h]))
+    expr: 'max(envoy_marks_copy_unhandled_age_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) > ${seconds} or max(absent_over_time(envoy_marks_copy_unhandled_age_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[10m]) and on () count_over_time(envoy_marks_copy_unhandled_age_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[20h]))'
     for: 0s
     owner: marks
     params:
@@ -62,7 +62,7 @@ rules:
 
   - name: envoy_marks_restored_untouched
     summary: Restored mark records that no owner's mark or end has touched have stood for the restored-record window, or fan-out's series of them has gone.
-    expr: sum(envoy_marks_restored_untouched) > ${records} or max(absent_over_time(envoy_marks_restored_untouched[10m]) and on () count_over_time(envoy_marks_restored_untouched[20h]))
+    expr: 'sum(envoy_marks_restored_untouched{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) > ${records} or max(absent_over_time(envoy_marks_restored_untouched{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[10m]) and on () count_over_time(envoy_marks_restored_untouched{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[20h]))'
     for: 60m
     owner: marks
     params:
@@ -72,7 +72,7 @@ rules:
 
   - name: envoy_marks_reconcile_held
     summary: A reconcile hold or a held session has stood for an hour, or fan-out's series of them has gone.
-    expr: sum(envoy_marks_reconcile_held) > ${held} or sum(envoy_marks_held_sessions) > ${held} or max(absent_over_time(envoy_marks_reconcile_held[10m]) and on () count_over_time(envoy_marks_reconcile_held[20h])) or max(absent_over_time(envoy_marks_held_sessions[10m]) and on () count_over_time(envoy_marks_held_sessions[20h]))
+    expr: 'sum(envoy_marks_reconcile_held{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) > ${held} or sum(envoy_marks_held_sessions{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) > ${held} or max(absent_over_time(envoy_marks_reconcile_held{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[10m]) and on () count_over_time(envoy_marks_reconcile_held{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[20h])) or max(absent_over_time(envoy_marks_held_sessions{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[10m]) and on () count_over_time(envoy_marks_held_sessions{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[20h]))'
     for: 1h
     owner: marks
     params:
@@ -82,7 +82,7 @@ rules:
 
   - name: envoy_marks_guard_failing
     summary: A fan-out partition's start guard has refused its probe of envoy_session_marks for 5 minutes, or fan-out's series of it has gone.
-    expr: max(envoy_marks_start_guard_failing) > ${failing} or max(absent_over_time(envoy_marks_start_guard_failing[10m]) and on () count_over_time(envoy_marks_start_guard_failing[20h]))
+    expr: 'max(envoy_marks_start_guard_failing{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}) > ${failing} or max(absent_over_time(envoy_marks_start_guard_failing{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[10m]) and on () count_over_time(envoy_marks_start_guard_failing{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[20h]))'
     for: 5m
     owner: marks
     params:
@@ -92,7 +92,7 @@ rules:
 
   - name: envoy_marks_fanout_lag
     summary: A fan-out partition's lag or its lag on ends, counted from its newest report plus the time since it, has passed 48 hours, or a partition has not reported for 24 hours.
-    expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds)[24h55m:1m])))) > ${seconds} or max by (partition) (last_over_time(envoy_marks_ends_lag_seconds[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds)[24h55m:1m])))) > ${seconds} or count(count by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[24h]))) < max(last_over_time(envoy_marks_partitions_configured[24h])) or absent_over_time(envoy_fanout_partition_lag_seconds[24h])
+    expr: 'max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[24h55m]) + time() - max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"})[24h55m:1m]) and (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_fanout_partition_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"})[24h55m:1m])))) > ${seconds} or max by (partition) (last_over_time(envoy_marks_ends_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[24h55m]) + time() - max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"})[24h55m:1m]) and (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"})[24h55m:1m]) == on (partition) group_left max by (partition) (max_over_time(timestamp(envoy_marks_ends_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"})[24h55m:1m])))) > ${seconds} or count(count by (partition) (last_over_time(envoy_fanout_partition_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[24h]))) < max(last_over_time(envoy_marks_partitions_configured{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[24h])) or absent_over_time(envoy_fanout_partition_lag_seconds{project_id="${project_id}",cluster="${cluster}",namespace="${namespace}"}[24h])'
     for: 0s
     owner: marks
     params:

@@ -1643,6 +1643,362 @@
         }
       },
       "inputs": []
+    },
+    {
+      "id": "mark-protocol-i1",
+      "kind": "quint",
+      "protocol": "Fan-out's mark records, copies, replayed ends, repair and retirement: invariant I1.",
+      "owner": "INFRA-9512",
+      "dir": "tests/models/mark-protocol",
+      "code": [
+        "packages/envoy/internal/fanout/marks",
+        "packages/envoy/internal/fanout/scan",
+        "packages/envoy/internal/fanout/store"
+      ],
+      "quint": {
+        "main": "mark_protocol_i1.qnt",
+        "module": "mark_protocol_i1",
+        "tests": [
+          "mark_copy_i1_test.qnt"
+        ]
+      },
+      "properties": [
+        { "name": "versionRises", "kind": "hold" },
+        { "name": "noDeposedCopy", "kind": "hold" },
+        { "name": "retryAppliesOnce", "kind": "hold" },
+        { "name": "conflictIsReread", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "copy-batch-without-owner-key",
+          "patch": "tests/models/mark-protocol/faults/copy-batch-without-owner-key.patch",
+          "violates": "noDeposedCopy"
+        },
+        {
+          "name": "record-put-without-cas",
+          "patch": "tests/models/mark-protocol/faults/record-put-without-cas.patch",
+          "violates": "versionRises"
+        },
+        {
+          "name": "copy-batch-without-owner-key-after-restore",
+          "patch": "tests/models/mark-protocol/faults/copy-batch-without-owner-key-after-restore.patch",
+          "violates": "noDeposedCopy"
+        },
+        {
+          "name": "retry-writes-second-record",
+          "patch": "tests/models/mark-protocol/faults/retry-writes-second-record.patch",
+          "violates": "retryAppliesOnce"
+        },
+        {
+          "name": "conflict-writes-back-and-refuses",
+          "patch": "tests/models/mark-protocol/faults/conflict-writes-back-and-refuses.patch",
+          "violates": "conflictIsReread"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "40s",
+          "simulate": { "seed": "0x51a7", "samples": 200, "steps": 20 },
+          "faults": { "main": "mark_protocol_i1.qnt", "module": "mark_faults_i1", "samples": 400, "steps": 25 },
+          "legs": [
+            { "name": "types", "stages": ["typecheck"] },
+            { "name": "checks", "stages": ["simulate"] },
+            { "name": "scripts", "stages": ["test"] }
+          ]
+        },
+        "deep": {
+          "simulate": { "samples": 20000, "steps": 80, "timeout": "5m" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "mark-protocol-i2",
+      "kind": "quint",
+      "protocol": "Fan-out's mark records, copies, replayed ends, repair and retirement: invariant I2.",
+      "owner": "INFRA-9512",
+      "dir": "tests/models/mark-protocol",
+      "code": [
+        "packages/envoy/internal/fanout/marks",
+        "packages/envoy/internal/fanout/scan",
+        "packages/envoy/internal/fanout/store"
+      ],
+      "quint": {
+        "main": "mark_protocol_i2.qnt",
+        "module": "mark_protocol_i2",
+        "tests": [
+          "mark_copy_i2_test.qnt"
+        ]
+      },
+      "properties": [
+        { "name": "endedIsTrue", "kind": "hold" },
+        { "name": "clearedEndHolds", "kind": "hold" },
+        { "name": "claimsKeptWhileStanding", "kind": "hold" },
+        { "name": "recordAfterKey", "kind": "hold" },
+        { "name": "endReplayIsIdempotent", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "writeback-tombstone-of-refused-create",
+          "patch": "tests/models/mark-protocol/faults/writeback-tombstone-of-refused-create.patch",
+          "violates": "endedIsTrue"
+        },
+        {
+          "name": "claims-end-by-n-alone",
+          "patch": "tests/models/mark-protocol/faults/claims-end-by-n-alone.patch",
+          "violates": "claimsKeptWhileStanding"
+        },
+        {
+          "name": "replay-retires-new-binding",
+          "patch": "tests/models/mark-protocol/faults/replay-retires-new-binding.patch",
+          "violates": "endReplayIsIdempotent"
+        },
+        {
+          "name": "replay-rewrites-record",
+          "patch": "tests/models/mark-protocol/faults/replay-rewrites-record.patch",
+          "violates": "endReplayIsIdempotent"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "40s",
+          "simulate": { "seed": "0x51a7", "samples": 200, "steps": 20 },
+          "faults": { "main": "mark_protocol_i2.qnt", "module": "mark_faults_i2", "samples": 400, "steps": 25 },
+          "legs": [
+            { "name": "types", "stages": ["typecheck"] },
+            { "name": "checks", "stages": ["simulate"] },
+            { "name": "scripts", "stages": ["test"] }
+          ]
+        },
+        "deep": {
+          "simulate": { "samples": 20000, "steps": 80, "timeout": "5m" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "mark-protocol-i3",
+      "kind": "quint",
+      "protocol": "Fan-out's mark records, copies, replayed ends, repair and retirement: invariant I3.",
+      "owner": "INFRA-9512",
+      "dir": "tests/models/mark-protocol",
+      "code": [
+        "packages/envoy/internal/fanout/marks",
+        "packages/envoy/internal/fanout/scan",
+        "packages/envoy/internal/fanout/store"
+      ],
+      "quint": {
+        "main": "mark_protocol_i3.qnt",
+        "module": "mark_protocol_i3",
+        "tests": [
+          "mark_copy_i3_test.qnt"
+        ]
+      },
+      "properties": [
+        { "name": "tombstoneHolds", "kind": "hold" },
+        { "name": "believedMarkStands", "kind": "hold" },
+        { "name": "priorKeepsTombstone", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "missing-record-forward-whatever-changed",
+          "patch": "tests/models/mark-protocol/faults/missing-record-forward-whatever-changed.patch",
+          "violates": "tombstoneHolds"
+        },
+        {
+          "name": "fanout-alone-tombstone-deletes",
+          "patch": "tests/models/mark-protocol/faults/fanout-alone-tombstone-deletes.patch",
+          "violates": "believedMarkStands"
+        },
+        {
+          "name": "repair-inside-reconcile-unexempt",
+          "patch": "tests/models/mark-protocol/faults/repair-inside-reconcile-unexempt.patch",
+          "violates": "tombstoneHolds"
+        },
+        {
+          "name": "prior-of-live-copy-absent",
+          "patch": "tests/models/mark-protocol/faults/prior-of-live-copy-absent.patch",
+          "violates": "priorKeepsTombstone"
+        },
+        {
+          "name": "marks-change-by-marks-identity-alone",
+          "patch": "tests/models/mark-protocol/faults/marks-change-by-marks-identity-alone.patch",
+          "violates": "tombstoneHolds"
+        },
+        {
+          "name": "reconcile-without-tombstone",
+          "patch": "tests/models/mark-protocol/faults/reconcile-without-tombstone.patch",
+          "violates": "tombstoneHolds"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "40s",
+          "simulate": { "seed": "0x51a7", "samples": 200, "steps": 20 },
+          "faults": { "main": "mark_protocol_i3.qnt", "module": "mark_faults_i3", "samples": 400, "steps": 25 },
+          "legs": [
+            { "name": "types", "stages": ["typecheck"] },
+            { "name": "checks", "stages": ["simulate"] },
+            { "name": "scripts", "stages": ["test"] }
+          ]
+        },
+        "deep": {
+          "simulate": { "samples": 20000, "steps": 80, "timeout": "5m" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "mark-protocol-i4",
+      "kind": "quint",
+      "protocol": "Fan-out's mark records, copies, replayed ends, repair and retirement: invariant I4.",
+      "owner": "INFRA-9512",
+      "dir": "tests/models/mark-protocol",
+      "code": [
+        "packages/envoy/internal/fanout/marks",
+        "packages/envoy/internal/fanout/scan",
+        "packages/envoy/internal/fanout/store"
+      ],
+      "quint": {
+        "main": "mark_protocol_i4.qnt",
+        "module": "mark_protocol_i4",
+        "tests": [
+          "mark_copy_i4_test.qnt"
+        ]
+      },
+      "properties": [
+        { "name": "appliedOnlyLive", "kind": "hold" },
+        { "name": "caseMOnlyWithoutHead", "kind": "hold" },
+        { "name": "refusedNeverStands", "kind": "hold" },
+        { "name": "retiredHasNoMark", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "fence-ends-with-live-head",
+          "patch": "tests/models/mark-protocol/faults/fence-ends-with-live-head.patch",
+          "violates": "caseMOnlyWithoutHead"
+        },
+        {
+          "name": "fence-applies-without-head",
+          "patch": "tests/models/mark-protocol/faults/fence-applies-without-head.patch",
+          "violates": "appliedOnlyLive"
+        },
+        {
+          "name": "mark-applies-after-retire",
+          "patch": "tests/models/mark-protocol/faults/mark-applies-after-retire.patch",
+          "violates": "retiredHasNoMark"
+        },
+        {
+          "name": "retire-ignores-current-put",
+          "patch": "tests/models/mark-protocol/faults/retire-ignores-current-put.patch",
+          "violates": "retiredHasNoMark"
+        },
+        {
+          "name": "retire-ignores-deposed-put",
+          "patch": "tests/models/mark-protocol/faults/retire-ignores-deposed-put.patch",
+          "violates": "retiredHasNoMark"
+        },
+        {
+          "name": "retire-decides-at-arrival",
+          "patch": "tests/models/mark-protocol/faults/retire-decides-at-arrival.patch",
+          "violates": "retiredHasNoMark"
+        },
+        {
+          "name": "restore-same-n-overwrite",
+          "patch": "tests/models/mark-protocol/faults/restore-same-n-overwrite.patch",
+          "violates": "retiredHasNoMark"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "40s",
+          "simulate": { "seed": "0x51a7", "samples": 200, "steps": 20 },
+          "faults": { "main": "mark_protocol_i4.qnt", "module": "mark_faults_i4", "samples": 400, "steps": 25 },
+          "legs": [
+            { "name": "types", "stages": ["typecheck"] },
+            { "name": "checks", "stages": ["simulate"] },
+            { "name": "scripts", "stages": ["test"] }
+          ]
+        },
+        "deep": {
+          "simulate": { "samples": 20000, "steps": 80, "timeout": "5m" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "mark-protocol-i5",
+      "kind": "quint",
+      "protocol": "Fan-out's mark records, copies, replayed ends, repair and retirement: invariant I5.",
+      "owner": "INFRA-9512",
+      "dir": "tests/models/mark-protocol",
+      "code": [
+        "packages/envoy/internal/fanout/marks",
+        "packages/envoy/internal/fanout/scan",
+        "packages/envoy/internal/fanout/store"
+      ],
+      "quint": {
+        "main": "mark_protocol_i5.qnt",
+        "module": "mark_protocol_i5",
+        "tests": [
+          "mark_copy_i5_test.qnt"
+        ]
+      },
+      "properties": [
+        { "name": "settledAgree", "kind": "hold" },
+        { "name": "refusedNotForward", "kind": "hold" },
+        { "name": "coreCopyRewritten", "kind": "hold" },
+        { "name": "copyNeverWaits", "kind": "hold" },
+        { "name": "checkpointReleased", "kind": "hold" }
+      ],
+      "faults": [
+        {
+          "name": "fanout-alone-writes-raise-forward",
+          "patch": "tests/models/mark-protocol/faults/fanout-alone-writes-raise-forward.patch",
+          "violates": "refusedNotForward"
+        },
+        {
+          "name": "reconcile-leaves-record-without-copy",
+          "patch": "tests/models/mark-protocol/faults/reconcile-leaves-record-without-copy.patch",
+          "violates": "settledAgree"
+        },
+        {
+          "name": "core-leaves-record-without-copy",
+          "patch": "tests/models/mark-protocol/faults/core-leaves-record-without-copy.patch",
+          "violates": "coreCopyRewritten"
+        },
+        {
+          "name": "copy-waits-on-refused-write",
+          "patch": "tests/models/mark-protocol/faults/copy-waits-on-refused-write.patch",
+          "violates": "copyNeverWaits"
+        },
+        {
+          "name": "checkpoint-held-after-refusal",
+          "patch": "tests/models/mark-protocol/faults/checkpoint-held-after-refusal.patch",
+          "violates": "checkpointReleased"
+        },
+        {
+          "name": "takeover-waits-on-mark-write",
+          "patch": "tests/models/mark-protocol/faults/takeover-waits-on-mark-write.patch",
+          "violates": "copyNeverWaits"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "40s",
+          "simulate": { "seed": "0x51a7", "samples": 200, "steps": 20 },
+          "faults": { "main": "mark_protocol_i5.qnt", "module": "mark_faults_i5", "samples": 400, "steps": 25 },
+          "legs": [
+            { "name": "types", "stages": ["typecheck"] },
+            { "name": "checks", "stages": ["simulate"] },
+            { "name": "scripts", "stages": ["test"] }
+          ]
+        },
+        "deep": {
+          "simulate": { "samples": 20000, "steps": 80, "timeout": "5m" }
+        }
+      },
+      "inputs": []
     }
   ]
 }
