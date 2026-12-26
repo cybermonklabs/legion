@@ -13,11 +13,15 @@ func TestTheLiveReadGoesThroughClaimsLiveRightAfterTheMigration(t *testing.T) {
 	ctx := context.Background()
 	dsn, st := beforeClaimsReadIndexes(t)
 	if _, err := st.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || ((n - 1) / 100 * 100 + 1), 'LEGION-' || n,
-			'implementer', 1, 'ses-' || n, '', case when n <= 2000 then 'suspended' else 'retired' end, 0, 0, 0, 0,
-			case when n <= 2000 then 'operator' else '' end
+			'implementer', 1, 'ses-' || n, '', case when n <= 2000 then 'queued' else 'retired' end, 0, 0, 0, 0
 		from generate_series(1, 13500) as n`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		select 'LEGION-' || n, 'LEGION-' || ((n - 1) / 100 * 100 + 1), 'LEGION', 'issue ' || n, 'done', 1, 'done', 'r' || n, 1
+		from generate_series(2001, 13500) as n`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.pool.Exec(ctx, "analyze claims"); err != nil {

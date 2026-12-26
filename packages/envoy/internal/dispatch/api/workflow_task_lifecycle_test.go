@@ -169,7 +169,9 @@ func TestTaskReviewCannotConfirmAtHeadOlderThanItsReportedContribution(t *testin
 func TestTaskReleasedDuringFailureRoundRetakeIncludesExactFindings(t *testing.T) {
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("fail"), reviewOfJoin("owed"))
 	join := f.take(t, "join", f.team)
-	f.reportJoin(t, join, taskWorkflowHead, taskWorkflowHead)
+	worker := f.worker(t, "session-joiner")
+	joinBinding := f.confirmAt(t, join, worker, taskWorkflowHead)
+	f.reportFor(t, join, joinBinding, worker, report.Facts{Summary: "Joined work", Verdict: "pass", Commit: taskWorkflowHead})
 	fail, owed := f.take(t, "fail", f.team), f.take(t, "owed", f.team)
 	reviewer := f.worker(t, "session-reviewer")
 	owedBinding := f.confirmAt(t, owed, reviewer, taskWorkflowHead)
@@ -185,7 +187,9 @@ func TestTaskReleasedDuringFailureRoundRetakeIncludesExactFindings(t *testing.T)
 		t.Fatalf("finishing a round opened a new attempt during release: %+v", between)
 	}
 	wantStatus(t, "open after the closed task's launch ends", f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon, map[string]any{
-		"team_run": f.team, "release_id": close.ReleaseID, "ended": close.Launches,
+		"team_run": f.team, "release_id": close.ReleaseID, "ended": []workflowstore.LaunchEnd{
+			{Attempt: join, Number: 1, BindingID: joinBinding},
+		},
 	}), http.StatusOK)
 	newTeam := uuid.NewString()
 	next := f.take(t, "join", newTeam)
@@ -201,6 +205,49 @@ func TestTaskReleasedDuringFailureRoundRetakeIncludesExactFindings(t *testing.T)
 	}
 }
 
+func TestReleasedCheckerCanRetakeTheFrozenRoundWithoutReopeningItsInput(t *testing.T) {
+	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("fail"), reviewOfJoin("owed"), reviewOfJoin("new"))
+	join := f.take(t, "join", f.team)
+	f.reportJoin(t, join, taskWorkflowHead, taskWorkflowHead)
+	fail, owed := f.take(t, "fail", f.team), f.take(t, "owed", f.team)
+	tester := f.worker(t, "session-first-check")
+	reviewer := f.worker(t, "session-owed-reviewer")
+	owedBinding := f.confirmAt(t, owed, reviewer, taskWorkflowHead)
+	first := f.reportReview(t, fail, f.confirmAt(t, fail, tester, taskWorkflowHead), tester, "fail")
+
+	closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the frozen reviewer",
+		f.call(t, http.MethodPost, "/tasks/owed/release/close", f.daemon,
+			map[string]string{"team_run": f.team, "attempt": owed}), http.StatusOK))
+	wantStatus(t, "release the frozen reviewer after its launch ends", f.call(t, http.MethodPost, "/tasks/owed/release/open", f.daemon,
+		map[string]any{"team_run": f.team, "release_id": closed.ReleaseID,
+			"ended": []workflowstore.LaunchEnd{{Attempt: owed, Number: 1, BindingID: owedBinding}}}), http.StatusOK)
+	between := f.workflow(t)
+	if current := taskSlotIn(t, between, "join").Attempt; current != join || len(between.FailureRounds) != 1 {
+		t.Fatalf("release reopened %s as %s or cleared its frozen round: %+v", join, current, between.FailureRounds)
+	}
+	if taskSlotIn(t, between, "new").Ready {
+		t.Fatal("a check that was not frozen became ready")
+	}
+
+	replacement := f.take(t, "owed", f.team)
+	if replacement == owed {
+		t.Fatalf("retake reused released attempt %s", owed)
+	}
+	if inputs := taskAttemptIn(t, f.workflow(t), replacement).Inputs; !slices.Equal(inputs, []workflowstore.AttemptInput{{Attempt: join, Attests: true}}) {
+		t.Fatalf("retake used inputs %+v, want the frozen input %s", inputs, join)
+	}
+	second := f.reportReview(t, replacement, f.confirmAt(t, replacement, reviewer, taskWorkflowHead), reviewer, "fail")
+	after := f.workflow(t)
+	next := taskSlotIn(t, after, "join").Attempt
+	if next == "" || next == join || len(after.FailureRounds) != 0 {
+		t.Fatalf("replacement report did not complete the frozen round: next %q, rounds %+v", next, after.FailureRounds)
+	}
+	if findings := taskAttemptIn(t, after, next).Findings; !slices.Contains(findings, first.ID) ||
+		!slices.Contains(findings, second.ID) || len(findings) != 2 {
+		t.Fatalf("new attempt findings = %v, want exactly %s and %s", findings, first.ID, second.ID)
+	}
+}
+
 func TestTaskConfirmedLaunchCanReceiveNoticeAfterInputReopens(t *testing.T) {
 	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("fail"),
 		map[string]any{"id": "notice", "role": "reviewer", "needs": []string{"join"}}, reviewOfJoin("unconfirmed"))
@@ -209,7 +256,7 @@ func TestTaskConfirmedLaunchCanReceiveNoticeAfterInputReopens(t *testing.T) {
 	notice, fail, unconfirmed := f.take(t, "notice", f.team), f.take(t, "fail", f.team), f.take(t, "unconfirmed", f.team)
 	worker := f.worker(t, "session-reviewer")
 	other := f.worker(t, "session-other")
-	f.confirmAt(t, notice, worker, taskWorkflowHead)
+	binding := f.confirmAt(t, notice, worker, taskWorkflowHead)
 	query := "/runs/" + notice + "/launches/1?task=notice"
 	wantStatus(t, "the bound launch can receive a message", f.call(t, http.MethodGet, query, worker, nil), http.StatusOK)
 	f.reportReview(t, fail, f.confirmAt(t, fail, other, taskWorkflowHead), other, "fail")
@@ -220,6 +267,11 @@ func TestTaskConfirmedLaunchCanReceiveNoticeAfterInputReopens(t *testing.T) {
 		"/runs/"+unconfirmed+"/launches/1", f.daemon, map[string]any{
 			"team_run": f.team, "session": other.Token, "binding_id": uuid.NewString(), "readiness_revision": f.launchRevision(t, unconfirmed),
 		}), http.StatusConflict)
+	begin := f.requestFor(t, http.MethodGet, query, f.daemon, nil)
+	begin.Header.Set("X-Dispatch-Task-Session", worker.Token)
+	begin.Header.Set("X-Dispatch-Task-Team", f.team)
+	begin.Header.Set("X-Dispatch-Task-Binding", binding)
+	wantStatus(t, "the old inputs still prevent a delegated task delivery", f.serve(begin), http.StatusConflict)
 	wantStatus(t, "the bound session can receive a notice about its changed input", f.call(t, http.MethodGet, query, worker, nil), http.StatusOK)
 	wantStatus(t, "the other session cannot receive the notice", f.call(t, http.MethodGet, query, other, nil), http.StatusForbidden)
 	wantStatus(t, "close the notice task", f.call(t, http.MethodPost, "/tasks/notice/release/close", f.daemon,

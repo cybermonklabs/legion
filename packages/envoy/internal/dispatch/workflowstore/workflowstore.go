@@ -157,19 +157,21 @@ const (
 // owner's document and version it was read from (both empty for the source default, whose version
 // 0 an owner's later version replaces), and its tasks, whose value tuple holds them as JSON text.
 const (
-	AttributeSource     = "source"
-	AttributeArtifactID = "artifact_id"
-	AttributeVersion    = "version"
-	AttributeTasks      = "tasks"
-	AttributePlanGroup  = "plan_group"
+	AttributeSource              = "source"
+	AttributeArtifactID          = "artifact_id"
+	AttributeVersion             = "version"
+	AttributeTasks               = "tasks"
+	AttributePlanGroup           = "plan_group"
+	AttributeProductionCheckRole = "production_check_role"
+	attributePlanTextEditReceipt = "text_edit_receipt"
 )
 
 // RecordFields are the names of set, the attributes PutStep or PutPlan answers it set, that its
 // record carries, each the JSON name of a field of model.StepRecord or model.PlanRecord: every one
-// but AttributeProject and AttributeStartOrdinal, which only the node holds.
+// but the project, start ordinal and internal plan text edit receipt.
 func RecordFields(set []string) []string {
 	return slices.DeleteFunc(slices.Clone(set), func(name string) bool {
-		return name == AttributeProject || name == AttributeStartOrdinal
+		return name == AttributeProject || name == AttributeStartOrdinal || name == attributePlanTextEditReceipt
 	})
 }
 
@@ -303,20 +305,30 @@ type StepRead struct {
 
 // PlanTask stores the task's definition in the issue's selected plan.
 type PlanTask struct {
-	ID          string          `json:"id"`
-	BlockID     string          `json:"block_id,omitempty"`
-	Steps       []string        `json:"steps,omitempty"`
-	Needs       *[]string       `json:"needs,omitempty"`
-	Attesters   *[]PlanAttester `json:"attesters,omitempty"`
-	Role        string          `json:"role,omitempty"`
-	Type        string          `json:"type,omitempty"`
-	Agent       string          `json:"agent,omitempty"`
-	Model       string          `json:"model,omitempty"`
-	Attests     []string        `json:"attests,omitempty"`
-	Workspace   *string         `json:"workspace,omitempty"`
-	Merges      *bool           `json:"merges,omitempty"`
-	Repository  string          `json:"repository,omitempty"`
-	PullRequest int             `json:"pull_request,omitempty"`
+	ID               string                 `json:"id"`
+	BlockID          string                 `json:"block_id,omitempty"`
+	Steps            []string               `json:"steps,omitempty"`
+	Needs            *[]string              `json:"needs,omitempty"`
+	Attesters        *[]PlanAttester        `json:"attesters,omitempty"`
+	Role             string                 `json:"role,omitempty"`
+	Type             string                 `json:"type,omitempty"`
+	Agent            string                 `json:"agent,omitempty"`
+	Model            string                 `json:"model,omitempty"`
+	Attests          []string               `json:"attests,omitempty"`
+	Workspace        *string                `json:"workspace,omitempty" enum:"issue,worktree,pod"`
+	Merges           *bool                  `json:"merges,omitempty"`
+	Repository       string                 `json:"repository,omitempty"`
+	PullRequest      int                    `json:"pull_request,omitempty"`
+	ChildIssue       string                 `json:"child_issue,omitempty"`
+	QualifiedNeeds   []TaskNeed             `json:"qualified_needs,omitempty"`
+	DependencyInputs []TaskDependencyResult `json:"dependency_inputs,omitempty"`
+	FixesDefect      string                 `json:"fixes_defect,omitempty"`
+
+	Text       string                 `json:"text,omitempty"`
+	Guidance   model.PlanTaskGuidance `json:"guidance"`
+	RolePrompt *string                `json:"role_prompt" nullable:"true"`
+
+	slotKey string
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
@@ -330,7 +342,9 @@ type Plan struct {
 	ID, Issue, Project, Source string
 	Group                      string
 	Generation                 int64
+	ProductionCheckRole        string
 	Document                   *PlanDocument
+	TextEditBaseVersion        *int
 	Tasks                      []PlanTask
 }
 
@@ -347,13 +361,17 @@ type PlanDocument struct {
 // plan write names its generation, its source and its tasks, and an owner's plan its document; a
 // Document left zero states none, as a default plan's does. The project is set once, never
 // required.
+// CancelAll permits an explicitly empty tasks list after the selector validates the cancellations.
 type PlanWrite struct {
-	ID, Issue       string
-	Group           string
-	Project, Source *string
-	Generation      *int64
-	Document        PlanDocument
-	Tasks           []PlanTask
+	ID, Issue           string
+	Group               string
+	Project, Source     *string
+	Generation          *int64
+	ProductionCheckRole *string
+	Document            PlanDocument
+	TextEditBaseVersion *int
+	Tasks               []PlanTask
+	CancelAll           bool
 }
 
 // IssuePlan is one finished issue of a project as the read of the project answers it: its plan

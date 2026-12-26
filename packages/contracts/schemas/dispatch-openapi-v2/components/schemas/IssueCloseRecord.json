@@ -1,0 +1,72 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/IssueCloseActor"
+    },
+    "answered_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "code": {
+      "enum": [
+        "CLOSE_REVISION_STALE",
+        "CLOSE_CHILD_OPEN",
+        "CLOSE_PULL_REQUEST_OPEN",
+        "CLOSE_DELIVERY_MISSING",
+        "CLOSE_CHECK_FAILED",
+        "CLOSE_CHECK_PENDING",
+        "CLOSE_DEFECT_OPEN",
+        "CLOSE_ASK_OPEN",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "expected_revision": {
+      "format": "int64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "outcome": {
+      "enum": [
+        "closed",
+        "already_closed",
+        "refused"
+      ],
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "request_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "issue",
+    "request_id",
+    "expected_revision",
+    "actor",
+    "outcome",
+    "code",
+    "reason",
+    "revision",
+    "answered_at"
+  ],
+  "type": "object"
+}

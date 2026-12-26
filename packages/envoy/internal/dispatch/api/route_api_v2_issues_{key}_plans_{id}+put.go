@@ -11,7 +11,17 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "Write the plan one run of the issue ran from, " +
+		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
+			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
+			"A task's child_issue binds the existing child named in the plan document. " +
+			"The taking daemon relays the current plan_attempt and the holder's proven architect_session. " +
+			"To remove a task that holds unmerged work, transfer its original slot with transfers: [{task, binding}], " +
+			"or cancel it with cancellations: [{task, reason}] and an archive for its exact repository and revision. " +
+			"Each transfer names a task removed by the edit and its new binding, which keeps the original execution definition. " +
+			"To select new text for an imported positional plan, send the selected previous_version, " +
+			"the same artifact_id, a higher version and an empty tasks list. Task structure stays fixed. " +
+			"Text edits check current plan custody on every delivery, including retries with an Idempotency-Key. " +
+			"For an imported positional plan, write the plan one run of the issue ran from, " +
 			"a bearer naming its session in actor: the Legion daemon writes it under the " +
 			"uuid it derives for the run's plan, when the run's work starts and again at each later version of " +
 			"the owner's plan that Legion takes. source is owner, with the document artifact_id and the version " +
@@ -45,9 +55,13 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: planRecordInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.PlanRecord{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
+		KeyedFor: func(r *http.Request) (keyedRoute, bool) {
+			return keyedRoute{unkeyed: true}, v2Body[planRecordInput](r).PreviousVersion != nil
+		},
 		IDs: &idRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, issueMissingRefusal, stepWriterRefusal,
+			runReportForbiddenRefusal, runReportConflictRefusal,
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},
 		},

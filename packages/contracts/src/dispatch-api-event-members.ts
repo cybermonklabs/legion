@@ -70,9 +70,11 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, EventTextEffect> = {
   "project.controller_changed": "no_text",
   "project.created": "no_text",
   "project.updated": "no_text",
+  "pull_request.finalized": "no_text",
   "references.published": "no_text",
   "result.recorded": "no_text",
   "result.retracted": "no_text",
+  "result.superseded": "no_text",
   "role.undelivered": "no_text",
   "settings.architecture_source.updated": "no_text",
   "settings.project_default_assignee.updated": "no_text",
@@ -90,4 +92,6 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, EventTextEffect> = {
   "user_thread_state.updated": "no_text",
   "workflow.report.accepted": "no_text",
   "workflow.task.changed": "no_text",
+  "workflow.wait.acknowledged": "no_text",
+  "workflow.wait.declared": "no_text",
 };

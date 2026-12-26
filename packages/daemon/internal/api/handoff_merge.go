@@ -67,6 +67,10 @@ func (s *server) reportedPullRequest(w http.ResponseWriter, r *http.Request, pos
 	if held := position.pullRequest; held != nil && held.Number == report.Number && s.renames.Same(held.Repo, report.Repo) {
 		return *held, true, true
 	}
+	if !worksLinks(position) {
+		s.writeFailure(w, r, http.StatusConflict, "MERGE_REPORT_PULL_REQUEST", "the reported pull request is not the task's own")
+		return record.PullRequest{}, false, false
+	}
 	var linked *record.PullRequest
 	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error

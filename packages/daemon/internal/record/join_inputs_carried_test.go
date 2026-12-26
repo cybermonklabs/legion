@@ -114,6 +114,7 @@ func TestACarriedTaskReworkedAtANewHeadIsAnInput(t *testing.T) {
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 1, planOwner, planGivenAt)
 	tasks[0].Needs, tasks[0].State, tasks[0].Place = nil, TaskDone, TaskPlace{Kind: PlaceStep, Position: 2}
+	tasks[0].Merges, tasks[0].DoesNotMerge = false, true
 	var reworked PlanTask
 	inTx(t, st, func(tx pgx.Tx) {
 		putPlan(t, tx, v, tasks, steps)

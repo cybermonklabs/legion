@@ -831,9 +831,9 @@ name it adds to the Secret `<hostname>-dispatch`; with the read login, it also s
 of that name in the same Secret. Dispatch applies the schema in the background once its Postgres
 migrations have run, and runs it again every 5 minutes until every migration has applied, so the
 app starts and serves while the store is down or not yet made. With the read login, the Legion
-board and each project's Delivery and Pipeline pages show the store's numbers. Without it, as with
+board shows the store's numbers. Without it, as with
 the three-field `eventStore` of envoy-infra v17.3.0, Dispatch applies the schema and reads
-nothing: those pages say `telemetry not configured` where the numbers would be. Before anything is
+nothing: the board says `telemetry not configured` where the numbers would be. Before anything is
 registered, the component refuses, naming the missing field, an `eventStore` missing one of its
 three required fields, and one half of the read login without the other, such as
 `eventStore.readPassword is required with eventStore.readUser`. Once each value resolves, the
@@ -889,6 +889,11 @@ An image predating the setting ignores it, so deploying the input alone does not
 `issueCreateOutageProjects` renders `DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS` on the `envoy-dispatch` container in every mode that runs Dispatch. It lists project keys separated by spaces.
 While `issueCreateScope` is on, a named project's proven Legion daemon can open its own outage issue through `POST /api/v2/projects/{key}/legion-outages`. The grant does not allow either issue-create API or any other project. The daemon's broker token does not hold `issue-create`. If the project is absent, the daemon cannot open the outage issue and retries the join.
 The component refuses invalid or duplicate project keys, and refuses this input in `clusterOnly` mode. An empty list leaves the variable unset. An image that predates the setting ignores it.
+
+`requireOutsideTaskArchitectSession`, `false` by default, renders `DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION=on` on the Dispatch container when true.
+Set it after every daemon that takes outside tasks sends `architect_session` with those requests.
+While the input is false, a proven daemon may omit the field only under the named run's active native plan grant and a proven current architect.
+`clusterOnly` refuses the input because that mode runs no Dispatch.
 
 `nativeRemovalStep`, `false` by default, renders `DISPATCH_NATIVE_REMOVAL_STEP` on the `envoy-dispatch` container in every mode that runs Dispatch: `on` when true, `off` otherwise.
 The variable is never absent, so that a later Dispatch build that refuses to start without the setting can reach a stack that already renders it; an image that does not read the setting ignores it.

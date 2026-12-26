@@ -1,0 +1,73 @@
+{
+  "properties": {
+    "check_serial": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "current": {
+      "type": "boolean"
+    },
+    "decision": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "inputs": {
+      "items": {
+        "$ref": "#/components/schemas/AttemptInput"
+      },
+      "type": "array"
+    },
+    "launches": {
+      "items": {
+        "$ref": "#/components/schemas/TaskImportLaunch"
+      },
+      "type": "array"
+    },
+    "legacy_place": {
+      "type": "integer"
+    },
+    "legacy_review_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "legacy_task": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "plan_version": {
+      "type": "integer"
+    },
+    "previous_attempt": {
+      "type": "string"
+    },
+    "report": {
+      "$ref": "#/components/schemas/Receipt"
+    },
+    "role": {
+      "type": "string"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    },
+    "team_run": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "task",
+    "team_run"
+  ],
+  "type": "object"
+}

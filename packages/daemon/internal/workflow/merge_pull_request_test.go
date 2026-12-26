@@ -5,14 +5,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 type mergingIssue struct {
@@ -99,6 +101,73 @@ func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 	}
 }
 
+func TestSeveralMergesKeepAVerifyingTaskWhenTheNewestMergeIsLinked(t *testing.T) {
+	t.Parallel()
+	m := mergingTasks(t)
+	m.merge(t)
+	m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
+		if _, err := tx.Exec(ctx, `update plan_tasks set merges = true, state = 'done', running_kind = 'merge', position = 0
+			where issue = $1 and generation = $2`, child.Key, int64(child.Generation)); err != nil {
+			return err
+		}
+		child.Phase, child.OwnState = phase.Verifying, record.IssueVerifying
+		child.Merge = record.Merge{Repo: "acme/deploy", Number: 6691, SHA: "merge-deploy"}
+		scope, err := m.engine.verifyingScope(ctx, tx, child)
+		if err != nil {
+			return err
+		}
+		if scope.at() != phase.Verifying || scope.walk.Place.Kind != record.PlaceMerge {
+			t.Fatalf("the linked snapshot left no task at verifying: %s at %+v", scope.at(), scope.walk.Place)
+		}
+		return nil
+	})
+}
+
+func TestAnEarlyPullRequestMergeFinishesOnlyItsTask(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := stepRoot(t, pool, phase.Merging)
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: merge},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: stepPlace(1)})
+	branch := claim.IssueBranch(root.Key)
+	seedTaskBranch(t, pool, root.Key, "a", branch)
+	seedTaskBranch(t, pool, root.Key, "b", branch+".b")
+	seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.GitHubRepo, Branch: branch + ".b", Base: root.DefaultBranch,
+		State: record.PullRequestOpen, Number: 45, HeadSHA: "head-b", Failing: []string{}})
+	if _, err := pool.Exec(t.Context(), `insert into flow_runs (project, issue, began_at, began_by)
+		values ($1, $2, $3, 'admission')`, root.Project, root.Key, stepClock.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	engine := noCheckEngine()
+	merged := ownMergedFact()
+	merged.MergedAt = stepClock
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "merged-a", merged, engine, admissionStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTake(t, "early merge", result)
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskDone, merge)
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
+	if got := storedIssue(t, pool, root.Key); got.Phase == phase.Verifying || got.Status == record.DoneStatus {
+		t.Fatalf("the issue moved to %s (%s) while task b still ran", got.Phase, got.Status)
+	}
+	if reads := issueOutboxOf(t, pool, root.Key, string(record.OutboxKindCloseRead)); len(reads) != 0 {
+		t.Fatalf("the early merge requested issue close reads while task b still ran: %v", reads)
+	}
+	var delivered *time.Time
+	var number *int
+	if err := pool.QueryRow(t.Context(), `select delivered_at, delivery_pr_number from flow_runs where project = $1 and issue = $2`,
+		root.Project, root.Key).Scan(&delivered, &number); err != nil {
+		t.Fatal(err)
+	}
+	if delivered == nil || delivered.IsZero() || number == nil || *number != merged.Number {
+		t.Fatalf("delivery time = %v, pull request = %v; want task a's merge #%d", delivered, number, merged.Number)
+	}
+}
+
 func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 	t.Parallel()
 
@@ -128,21 +197,6 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 			merged: func(t *testing.T, m mergingIssue) {
 				m.on(t, func(ctx context.Context, tx pgx.Tx, _, _ record.Issue) error { return m.engine.sweepMerged(ctx, tx) })
 				m.assertVerifyingOnB(t)
-			},
-		},
-		{
-			reader: "cutoverStoppedMerger",
-			open: func(t *testing.T, m mergingIssue) {
-				m.engine.cfg.Pods = wakePods(t, m.pool)
-				seedPhase(t, m.pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleMerger, Claim: "child-merger", HandoffCommit: "head-b"})
-				if !cutoverStopped(t, m) {
-					t.Fatal("LEGION-209's released merger is not one the cutover left stopped while #45 is open, want it one")
-				}
-			},
-			merged: func(t *testing.T, m mergingIssue) {
-				if cutoverStopped(t, m) {
-					t.Fatal("LEGION-209's released merger is one the cutover left stopped once #45 merged, want it not")
-				}
 			},
 		},
 		{
@@ -265,6 +319,27 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 	}
 }
 
+func TestAParkedRootHandsOverAChildWithAWorkingMergerBesideAnImplementer(t *testing.T) {
+	t.Parallel()
+	m := mergingTasks(t)
+	child := storedIssue(t, m.pool, "LEGION-209")
+	seedRecord(t, m.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, child.Key, child.Generation, "a"), stepPlace(1), record.TaskRunning)
+	})
+	standAsRows(t, m.pool, child.Key)
+	if got := issueAt(t, m.pool, child.Key); got != phase.Implementing {
+		t.Fatalf("premise: the child stands in %s, want implementing while b merges", got)
+	}
+	if handed := handedOver(t, m); !slices.Equal(handed, []string{child.Key}) {
+		t.Fatalf("a parked root hands over %v while b's #45 is open, want %s", handed, child.Key)
+	}
+	m.merge(t)
+	if handed := handedOver(t, m); len(handed) != 0 {
+		t.Fatalf("a parked root hands over %v after #45 merged with no close hold, want none", handed)
+	}
+}
+
 func openCheckOfMerge(ctx context.Context, tx pgx.Tx, e *Engine, child record.Issue) error {
 	merges, _, err := e.mergesOfRun(ctx, tx, child, "the leave")
 	if err != nil {
@@ -281,22 +356,6 @@ func mergingFinished(t *testing.T, m mergingIssue) bool {
 		return err
 	})
 	return finished
-}
-
-func cutoverStopped(t *testing.T, m mergingIssue) bool {
-	t.Helper()
-	var stopped bool
-	m.on(t, func(ctx context.Context, tx pgx.Tx, root, child record.Issue) error {
-		s, err := m.engine.scopeOf(ctx, tx, child, "b")
-		if err != nil {
-			return err
-		}
-		owner := suspendedOwner{scope: s, root: root, role: claim.RoleMerger, token: wakeTokenOf(t, "LEGION-209", claim.RoleMerger),
-			run: record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Tree: root.Key}}}
-		stopped, err = m.engine.cutoverStoppedMerger(ctx, tx, owner)
-		return err
-	})
-	return stopped
 }
 
 func handedOver(t *testing.T, m mergingIssue) []string {
@@ -325,11 +384,10 @@ func mergeLands(t *testing.T, m mergingIssue) bool {
 
 func mergingAt(t *testing.T, m mergingIssue) (*record.PullRequest, string) {
 	t.Helper()
-	var pr *record.PullRequest
-	var why string
+	var at MergeAt
 	m.on(t, func(ctx context.Context, tx pgx.Tx, _, _ record.Issue) (err error) {
-		_, pr, why, err = MergingAt(ctx, m.engine.store, tx, "LEGION-209", func(repo string) string { return repo }, 45, "head-b")
+		at, err = MergingAt(ctx, m.engine.store, tx, "LEGION-209", func(repo string) string { return repo }, 45, "head-b")
 		return err
 	})
-	return pr, why
+	return at.PullRequest, at.Left
 }

@@ -220,7 +220,7 @@ func TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted(t *testing.T) 
 	}{
 		{name: "MaxAge 72h", maxAge: 72 * time.Hour, bound: 72 * time.Hour, later: time.Hour},
 		{name: "MaxAge 1h", maxAge: time.Hour, bound: time.Hour, later: 30 * time.Minute},
-		{name: "MaxAge 0", maxAge: 0, bound: intake.KeptFactsBoundWithoutMaxAge, later: time.Hour},
+		{name: "MaxAge 0", maxAge: 0, bound: 72 * time.Hour, later: time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newReplayBoot(t)
@@ -228,6 +228,13 @@ func TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted(t *testing.T) 
 				if _, err := b.js.UpdateStream(t.Context(), jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}, MaxAge: tc.maxAge}); err != nil {
 					t.Fatalf("give the notification stream a MaxAge of %s: %v", tc.maxAge, err)
 				}
+			}
+			stream, err := b.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+			if err != nil {
+				t.Fatalf("read the stream's configured MaxAge: %v", err)
+			}
+			if got := stream.CachedInfo().Config.MaxAge; got != tc.maxAge {
+				t.Fatalf("the stream's MaxAge is %s, want %s", got, tc.maxAge)
 			}
 			unrecorded := b.row(replayRowSpec{name: tc.name + "/no path records it", at: phase.Merging})
 			other := b.row(replayRowSpec{name: tc.name + "/kept later", at: phase.Merging})

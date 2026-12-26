@@ -4,6 +4,15 @@
     "admission": {
       "$ref": "#/components/schemas/WorkflowAdmissionFacts"
     },
+    "approval": {
+      "$ref": "#/components/schemas/WorkflowApprovalBasis"
+    },
+    "asks": {
+      "items": {
+        "$ref": "#/components/schemas/WorkflowIssueAsk"
+      },
+      "type": "array"
+    },
     "attempts": {
       "items": {
         "$ref": "#/components/schemas/TaskAttempt"
@@ -49,6 +58,19 @@
     "open": {
       "type": "boolean"
     },
+    "opening_github_reference": {
+      "$ref": "#/components/schemas/OpeningGitHubReference"
+    },
+    "opening_pull_request": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ResultPullRequest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "parent": {
       "anyOf": [
         {
@@ -59,10 +81,23 @@
         }
       ]
     },
+    "people": {
+      "$ref": "#/components/schemas/WorkflowPeople"
+    },
     "plan": {
       "anyOf": [
         {
           "$ref": "#/components/schemas/PlanRecord"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "plan_task": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/TaskSlot"
         },
         {
           "type": "null"
@@ -101,7 +136,11 @@
     "parent",
     "children",
     "admission",
-    "plan"
+    "plan",
+    "people",
+    "asks",
+    "approval",
+    "opening_pull_request"
   ],
   "type": "object"
 }

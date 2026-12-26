@@ -99,6 +99,7 @@ go_test(
         "realtools_test.go",
         "removals_links_test.go",
         "review_ancestry_test.go",
+        "review_checkout_test.go",
         "review_format_test.go",
         "review_object_test.go",
         "review_prepare_test.go",

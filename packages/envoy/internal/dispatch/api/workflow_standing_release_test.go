@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -23,7 +24,18 @@ func closeReportedTask(t *testing.T, f taskSettlementFixture, task, attempt stri
 }
 
 func TestTaskStopKeepsItsSelectedPassButRefusesItsLaunchUntilRelease(t *testing.T) {
-	f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
+	work := map[string]any{"id": "work", "role": "implementer", "merges": false}
+	join := joinedTask()
+	join["needs"] = []string{"work"}
+	reviewWork := map[string]any{"id": "review-work", "role": "reviewer", "attests": []string{"work"}}
+	f := newTaskSettlementFixture(t, work, join, reviewOfJoin("review"), reviewWork)
+	firstInput := f.take(t, "work", f.team)
+	implementer := f.worker(t, "session-implementer")
+	reportWork := func(id, sha string) {
+		t.Helper()
+		f.reportFor(t, id, f.confirm(t, id, f.team, implementer), implementer, report.Facts{Summary: "Made the input", Commit: sha, Body: "{}"})
+	}
+	reportWork(firstInput, strings.Repeat("a", 40))
 	attempt := f.take(t, "join", f.team)
 	worker := f.worker(t, "session-joiner")
 	receipt := f.reportFor(t, attempt, f.confirmAt(t, attempt, worker, taskWorkflowHead), worker,
@@ -57,6 +69,32 @@ func TestTaskStopKeepsItsSelectedPassButRefusesItsLaunchUntilRelease(t *testing.
 	wantStatus(t, "complete release only with the exact launch proof", f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon, map[string]any{
 		"team_run": f.team, "release_id": closed.ReleaseID, "ended": closed.Launches,
 	}), http.StatusOK)
+	path := "/tasks/" + url.PathEscape(slot.Key) + "/release/"
+	untaken := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the released slot with its accepted result",
+		f.call(t, http.MethodPost, path+"close", f.daemon, map[string]any{}), http.StatusOK))
+	wantStatus(t, "explicitly reopen the slot that still has its accepted result", f.call(t, http.MethodPost, path+"open", f.daemon, map[string]any{
+		"release_id": untaken.ReleaseID, "ended": []any{},
+	}), http.StatusOK)
+	reopened := f.workflow(t)
+	if kept := taskAttemptIn(t, reopened, attempt); kept.Current || !kept.PassStands || kept.Report == nil || kept.Report.ID != receipt.ID {
+		t.Fatalf("closing and opening untaken custody detached the accepted result: %+v", kept)
+	}
+	openSlot := taskSlotIn(t, reopened, "join")
+	if openSlot.ClosedAt != nil || openSlot.Attempt != "" || openSlot.Ready || !taskAttemptIn(t, reopened, review).PassStands {
+		t.Fatalf("the open slot must keep its accepted join and dependent pass without owning an attempt: %+v", openSlot)
+	}
+	wantStatus(t, "another team cannot retake a task whose pass still stands", f.call(t, http.MethodPost, "/tasks/join/take", f.daemon,
+		takeTaskBody(newTeam, uuid.NewString(), openSlot.ReadinessRevision)), http.StatusConflict)
+
+	check := f.take(t, "review-work", f.team)
+	inputReviewer := f.worker(t, "session-input-reviewer")
+	f.reportFor(t, check, f.confirm(t, check, f.team, inputReviewer), inputReviewer,
+		report.Facts{Summary: "Change the input", Verdict: "fail", Commit: strings.Repeat("a", 40), Body: "{}"})
+	nextInput := taskSlotIn(t, f.workflow(t), "work").Attempt
+	if nextInput == "" || nextInput == firstInput {
+		t.Fatalf("failed review did not replace the input attempt %s: %s", firstInput, nextInput)
+	}
+	reportWork(nextInput, strings.Repeat("b", 40))
 	fresh := f.take(t, "join", newTeam)
 	reassigned := f.workflow(t)
 	if retired := taskAttemptIn(t, reassigned, attempt); retired.Current || retired.PassStands ||

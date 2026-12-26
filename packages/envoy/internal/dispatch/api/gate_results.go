@@ -110,9 +110,9 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		results.StaleHead = stale
 	}
 	results.AcceptanceRequired, results.AcceptancePassed = true, taskResult.accepted
-	if receipt := taskResult.forwardedReceipt; receipt != "" && row.Open && row.HeadSHA == head &&
+	if len(taskResult.carried) > 0 && row.Open && row.HeadSHA == head &&
 		results.Read && results.AcceptancePassed && len(results.Failing) == 0 {
-		if err := g.recordTaskCarry(ctx, issueKey, receipt, repo, number, base, head); err != nil {
+		if err := g.recordTaskCarry(ctx, issueKey, taskResult.sourceTask, repo, number, base, head, taskResult.carried); err != nil {
 			return mergebot.IssueResults{}, err
 		}
 	}
@@ -120,7 +120,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 }
 
 func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *gateOpenHeads) (delivery.AttributedHead, error) {
-	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{}, nil)
+	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{}, nil, nil)
 	if err == nil {
 		heads, err = claims.heads(ctx, g.s, issueKey, heads)
 	}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -362,6 +364,638 @@ func TestAPlanVersionWriteRecordsTaskRunStarts(t *testing.T) {
 		"op": "replace", "find": "Review the previous publisher's draft.", "with": "Review the final draft.",
 	})
 	check(6, `{"review": 4}`)
+}
+
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestSavedPlanVersionConcealsANowPrivateQualifiedNeed(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+	privateIssue := rig.issue(t, privateTestProject, "Producer that will become private", nil)
+	publicIssue := rig.issue(t, brokerTestProject, "Producer that will stay public", nil)
+	consumer := rig.issue(t, brokerTestProject, "Consumer of both tasks", nil)
+	const privateTask = "later-private-build"
+	createIssueDocument(t, rig.handler, privateIssue, "plan.md",
+		":::plan_task{#"+privateTask+" role=\"implementer\"}\nBuild the first input.\n:::\n")
+	createIssueDocument(t, rig.handler, publicIssue, "plan.md",
+		":::plan_task{#public-build role=\"implementer\"}\nBuild the second input.\n:::\n")
+	privateRef := "dispatch://" + privateIssue + "/artifact/plan-md#b-" + privateTask
+	publicRef := "dispatch://" + publicIssue + "/artifact/plan-md#b-public-build"
+	const introduction = "The delivery plan stays public."
+	const taskBody = "Assemble both inputs for delivery."
+	plan := createIssueDocument(t, rig.handler, consumer, "plan.md",
+		introduction+"\n\n:::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\"}\n"+taskBody+"\n:::\n")
+	editToVersion(t, rig.handler, plan.ID, 2, map[string]any{
+		"op": "replace", "find": taskBody, "with": "Deliver the assembled result.",
+	})
+
+	producerPath := "/api/v1/issues/" + privateIssue
+	requireTaken(t, "outsider can read the producer before it becomes private",
+		rig.send(t, scopedToken, http.MethodGet, producerPath, nil), http.StatusOK)
+
+	v1 := "/api/v1/artifacts/" + plan.ID + "/versions/1"
+	v2 := "/api/v2/artifacts/" + plan.ID + "/versions/1"
+	reads := []struct {
+		name, target           string
+		blocks, tree, download bool
+	}{
+		{name: "v1-markdown-by-slug", target: "/api/v1/issues/" + consumer + "/artifacts/plan-md/versions/1"},
+		{name: "v1-blocks", target: v1 + "?blocks=true", blocks: true},
+		{name: "v1-download", target: v1 + "?download=true", download: true},
+		{name: "v2-markdown", target: v2},
+		{name: "v2-blocks", target: v2 + "?include=blocks", blocks: true},
+		{name: "v2-display-tree", target: v2, tree: true},
+		{name: "v2-download", target: v2 + "?download=true", download: true},
+	}
+
+	readVersions := func(t *testing.T, token string, seesPrivate bool) {
+		t.Helper()
+		for _, read := range reads {
+			t.Run(read.name, func(t *testing.T) {
+				request := rig.caller.presenting(t, http.MethodGet, read.target, token, nil)
+				if read.tree {
+					request.Header.Set("Dispatch-Trees", "1")
+				}
+				response := rig.serve(request)
+				requireTaken(t, "read the saved plan version", response, http.StatusOK)
+				checkText := func(part, text string) {
+					t.Helper()
+					for _, kept := range []string{introduction, taskBody, publicRef} {
+						if !strings.Contains(text, kept) {
+							t.Errorf("%s lost %q: %s", part, kept, text)
+						}
+					}
+					if seesPrivate {
+						if !strings.Contains(text, privateRef) {
+							t.Errorf("%s lost the authorized producer pointer %q: %s", part, privateRef, text)
+						}
+					} else if strings.Contains(text, privateIssue) || strings.Contains(text, privateTask) {
+						t.Errorf("%s discloses the now-private producer pointer %q: %s", part, privateRef, text)
+					}
+				}
+				if read.download {
+					if got := response.Header().Get("Content-Type"); got != "text/markdown; charset=utf-8" {
+						t.Fatalf("download content type = %q, want Markdown", got)
+					}
+					checkText("download", response.Body.String())
+					return
+				}
+				answer := decodeBody[struct {
+					versionBlocksAnswer
+					Tree json.RawMessage `json:"markdown_tree"`
+				}](t, response)
+				if answer.Number != 1 {
+					t.Fatalf("read version %d, want the originally saved version 1", answer.Number)
+				}
+				checkText("markdown", answer.Markdown)
+				if read.tree {
+					checkText("display tree", string(answer.Tree))
+				}
+				if read.blocks {
+					if answer.Blocks == nil {
+						t.Fatal("the saved version has no blocks")
+					}
+					block := onlyBlock(t, answer.versionBlocksAnswer, "plan_task")
+					attributes := blockAttributes(block)
+					if block.ID != "assemble" || attributes["role"] != "implementer" {
+						t.Errorf("consumer task changed: %+v", block)
+					}
+					wantNeeds := publicRef
+					if seesPrivate {
+						wantNeeds = privateRef + " " + publicRef
+					}
+					if got := attributes["needs"]; got != wantNeeds {
+						t.Errorf("consumer task needs = %q, want %q", got, wantNeeds)
+					}
+					if block.From < 0 || block.To > len(answer.Markdown) || block.From >= block.To ||
+						!strings.Contains(answer.Markdown[block.From:block.To], taskBody) {
+						t.Errorf("consumer task byte range [%d,%d) does not span its body in %q", block.From, block.To, answer.Markdown)
+					}
+				}
+				if !seesPrivate && (strings.Contains(response.Body.String(), privateIssue) ||
+					strings.Contains(response.Body.String(), privateTask)) {
+					t.Errorf("version response discloses the now-private producer pointer %q", privateRef)
+				}
+			})
+		}
+	}
+	if !t.Run("before-privacy-change", func(t *testing.T) { readVersions(t, scopedToken, true) }) {
+		return
+	}
+	rig.makePrivate(t)
+	requireTaken(t, "outsider can no longer read the producer",
+		rig.send(t, scopedToken, http.MethodGet, producerPath, nil), http.StatusNotFound)
+	requireTaken(t, "reader with access can still read the producer",
+		rig.send(t, namingToken, http.MethodGet, producerPath, nil), http.StatusOK)
+
+	t.Run("authorized-after-privacy-change", func(t *testing.T) { readVersions(t, namingToken, true) })
+	t.Run("outsider-after-privacy-change", func(t *testing.T) { readVersions(t, scopedToken, false) })
+}
+
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestHistoricalPlanReadsConcealANowPrivateQualifiedNeed(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+	producer := rig.issue(t, privateTestProject, "Historical producer", nil)
+	public := rig.issue(t, brokerTestProject, "Still-visible producer", nil)
+	consumer := rig.issue(t, brokerTestProject, "Historical consumer", nil)
+	createIssueDocument(t, rig.handler, producer, "plan.md",
+		":::plan_task{#private-build role=\"implementer\"}\nBuild the first input.\n:::\n")
+	createIssueDocument(t, rig.handler, public, "plan.md",
+		":::plan_task{#public-build role=\"implementer\"}\nBuild the second input.\n:::\n")
+	privateRef := "dispatch://" + producer + "/artifact/plan-md#b-private-build"
+	publicRef := "dispatch://" + public + "/artifact/plan-md#b-public-build"
+	producerPath := "/api/v1/issues/" + producer
+	requireTaken(t, "outsider can initially read the producer",
+		rig.send(t, scopedToken, http.MethodGet, producerPath, nil), http.StatusOK)
+
+	const introduction = "The delivery plan is public."
+	const oldBody = "Combine the original inputs."
+	const newBody = "Use the remaining input."
+	const task = ":::plan_task{#assemble role=\"implementer\" needs=\"%s\"}\n%s\n:::\n"
+	owner := "/api/v1/issues/" + consumer
+	plan := createIssueDocument(t, rig.handler, consumer, "plan.md",
+		introduction+"\n\n"+fmt.Sprintf(task, privateRef+" "+publicRef, oldBody))
+	requireIndexedAt(t, rig.database, plan.ID, 1)
+	settleServed(t, rig.served)
+	cut := databaseCut(t, rig.database)
+	awaitDatabasePast(t, rig.database, cut.Time())
+	updated := uploadDocument(t, rig.handler, owner, "plan.md",
+		introduction+"\n\n"+fmt.Sprintf(task, publicRef, newBody))
+	if updated.Artifact.ID != plan.ID || updated.Version.Number != 2 {
+		t.Fatalf("the second upload answered artifact %s version %d, want %s version 2",
+			updated.Artifact.ID, updated.Version.Number, plan.ID)
+	}
+	requireIndexedAt(t, rig.database, plan.ID, 2)
+	settleServed(t, rig.served)
+
+	pinnedRef := "dispatch://" + consumer + "/artifact/plan-md#b-assemble@v1"
+	textPath := "/api/v1/artifacts/" + plan.ID + "/text"
+	reads := []struct{ name, path string }{
+		{"text-at-cut", withAsOf(t, textPath, cut)},
+		{"text-with-blocks-at-cut", withAsOf(t, textPath+"?blocks=true", cut)},
+		{"blocks-at-cut", withAsOf(t, owner+"/artifacts/plan-md/blocks", cut)},
+		{"pinned-block", "/api/v1/references?view=node&to=" + url.QueryEscape(pinnedRef)},
+		{"pinned-reference-target", referenceTargetsOf(pinnedRef)},
+	}
+	var savedToken string
+	checkReads := func(t *testing.T, token string, seesPrivate bool) {
+		t.Helper()
+		for _, read := range reads {
+			t.Run(read.name, func(t *testing.T) {
+				response := rig.send(t, token, http.MethodGet, read.path, nil)
+				requireTaken(t, "read saved plan content", response, http.StatusOK)
+				checkText := func(text string) {
+					t.Helper()
+					if !strings.Contains(text, oldBody) || !strings.Contains(text, publicRef) || strings.Contains(text, newBody) {
+						t.Errorf("the historical text lost the old body or visible dependency: %q", text)
+					}
+					if seesPrivate && !strings.Contains(text, privateRef) {
+						t.Errorf("the historical text lost the authorized pointer %q: %q", privateRef, text)
+					}
+				}
+				checkBlocks := func(blocks []model.ArtifactBlock) {
+					t.Helper()
+					block := onlyBlock(t, versionBlocksAnswer{Blocks: &blocks}, "plan_task")
+					attrs := blockAttributes(block)
+					wantNeeds := publicRef
+					if seesPrivate {
+						wantNeeds = privateRef + " " + publicRef
+					}
+					if block.ID != "assemble" || attrs["role"] != "implementer" || attrs["needs"] != wantNeeds {
+						t.Errorf("historical task block = %+v, want assemble with role implementer and needs %q", block, wantNeeds)
+					}
+				}
+				switch read.name {
+				case "text-at-cut", "text-with-blocks-at-cut":
+					answer := decodeBody[artifactText](t, response)
+					if answer.Version == nil || *answer.Version != 1 || !strings.Contains(answer.Markdown, introduction) {
+						t.Errorf("read at the cut lost the original version or introduction: %s", response.Body)
+					}
+					if savedToken == "" && token == scopedToken && seesPrivate {
+						savedToken = answer.Token
+					}
+					if savedToken == "" || answer.Token != savedToken {
+						t.Errorf("read at the cut changed the original document token: got %q, want %q", answer.Token, savedToken)
+					}
+					checkText(answer.Markdown)
+					if read.name == "text-with-blocks-at-cut" {
+						if answer.Blocks == nil {
+							t.Fatal("historical text carries no blocks")
+						}
+						checkBlocks(*answer.Blocks)
+					}
+				case "blocks-at-cut":
+					checkBlocks(decodeBody[[]model.ArtifactBlock](t, response))
+				case "pinned-block":
+					node := decodeBody[model.GraphReferences](t, response).Node
+					if node.BlockID != "assemble" || node.Pin == nil || node.Pin.Ref != pinnedRef ||
+						node.Pin.Version != 1 || node.Pin.State != "changed" || !strings.Contains(node.Text, newBody) {
+						t.Fatalf("read lost the pin or current identity of the same task: %+v", node)
+					}
+					checkText(node.Pin.Text)
+				case "pinned-reference-target":
+					targets := decodeBody[displaymodel.ReferenceTargets](t, response).Targets
+					if len(targets) != 1 || targets[0].Ref != pinnedRef || targets[0].Gone || targets[0].Pin == nil {
+						t.Fatalf("read lost the address of the pinned task: %+v", targets)
+					}
+					checkText(targets[0].Pin.Text)
+				}
+				if !seesPrivate && (strings.Contains(response.Body.String(), producer) ||
+					strings.Contains(response.Body.String(), "private-build")) {
+					t.Errorf("historical response discloses the now-private producer pointer %q: %s", privateRef, response.Body)
+				}
+			})
+		}
+	}
+	if !t.Run("before-privacy-change", func(t *testing.T) { checkReads(t, scopedToken, true) }) {
+		return
+	}
+	rig.makePrivate(t)
+	settleServed(t, rig.served)
+	requireTaken(t, "outsider can no longer read the producer",
+		rig.send(t, scopedToken, http.MethodGet, producerPath, nil), http.StatusNotFound)
+	requireTaken(t, "reader with access can still read the producer",
+		rig.send(t, namingToken, http.MethodGet, producerPath, nil), http.StatusOK)
+	t.Run("authorized-after-privacy-change", func(t *testing.T) { checkReads(t, namingToken, true) })
+	t.Run("outsider-after-privacy-change", func(t *testing.T) { checkReads(t, scopedToken, false) })
+	t.Run("current-block-in-pinned-read", func(t *testing.T) {
+		const currentBody = "Recombine both inputs for a later delivery."
+		latest := uploadDocument(t, rig.handler, owner, "plan.md",
+			introduction+"\n\n"+fmt.Sprintf(task, privateRef+" "+publicRef, currentBody))
+		if latest.Artifact.ID != plan.ID || latest.Version.Number != 3 {
+			t.Fatalf("the third upload answered artifact %s version %d, want %s version 3",
+				latest.Artifact.ID, latest.Version.Number, plan.ID)
+		}
+		requireIndexedAt(t, rig.database, plan.ID, 3)
+		for _, reader := range []struct {
+			name, token string
+			seesPrivate bool
+		}{
+			{"authorized", namingToken, true},
+			{"outsider", scopedToken, false},
+		} {
+			t.Run(reader.name, func(t *testing.T) {
+				request := rig.caller.presenting(t, http.MethodGet,
+					"/api/v1/references?view=node&to="+url.QueryEscape(pinnedRef), reader.token, nil)
+				request.Header.Set("Dispatch-Trees", "1")
+				response := rig.serve(request)
+				requireTaken(t, "read current and saved text beside the pin", response, http.StatusOK)
+				node := decodeBody[graphReferencesRead](t, response).Node
+				if node.BlockID != "assemble" || node.Pin == nil || node.Pin.Ref != pinnedRef ||
+					node.Pin.Version != 1 || node.Pin.State != "changed" {
+					t.Fatalf("current read changed the saved pin's identity: %s", response.Body)
+				}
+				for _, part := range []struct{ name, text, body string }{
+					{"current text", node.Text, currentBody},
+					{"current tree", string(node.TextTree), currentBody},
+					{"pinned text", node.Pin.Text, oldBody},
+					{"pinned tree", string(node.Pin.TextTree), oldBody},
+				} {
+					if !strings.Contains(part.text, part.body) || !strings.Contains(part.text, publicRef) {
+						t.Errorf("%s lost the body or visible dependency: %s", part.name, part.text)
+					}
+					if reader.seesPrivate {
+						if !strings.Contains(part.text, privateRef) {
+							t.Errorf("%s lost the authorized pointer %q: %s", part.name, privateRef, part.text)
+						}
+					} else if strings.Contains(part.text, producer) || strings.Contains(part.text, "private-build") {
+						t.Errorf("%s discloses the now-private producer pointer %q: %s", part.name, privateRef, part.text)
+					}
+				}
+			})
+		}
+	})
+}
+
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour, searchAddedIssues: true})
+	rig.database.TextVersionsReachMargin = asOfReachMargin
+	producer := rig.issue(t, privateTestProject, "Producer for the search fixture", nil)
+	public := rig.issue(t, brokerTestProject, "Public producer for the search fixture", nil)
+	consumer := rig.issue(t, brokerTestProject, "Public document with historical search terms", nil)
+	createIssueDocument(t, rig.handler, producer, "plan.md",
+		":::plan_task{#private-material role=\"implementer\"}\nPrepare the first input.\n:::\n")
+	createIssueDocument(t, rig.handler, public, "plan.md",
+		":::plan_task{#public-material role=\"implementer\"}\nPrepare the second input.\n:::\n")
+	privateRef := "dispatch://" + producer + "/artifact/plan-md#b-private-material"
+	publicRef := "dispatch://" + public + "/artifact/plan-md#b-public-material"
+	const oldBody = "Record the orrery ledger before assembly."
+	const oldWords = "ledger before assembly."
+	const currentBody = "Use the newer checklist before delivery."
+	const task = ":::plan_task{#make role=\"implementer\" needs=\"%s %s\"}\n%s\n:::\n"
+	owner := "/api/v1/issues/" + consumer
+	plan := createIssueDocument(t, rig.handler, consumer, "plan.md", fmt.Sprintf(task, privateRef, publicRef, oldBody))
+	settleServed(t, rig.served)
+	cut := databaseCut(t, rig.database)
+	awaitDatabasePast(t, rig.database, cut.Time())
+	updated := uploadDocument(t, rig.handler, owner, "plan.md", fmt.Sprintf(task, privateRef, publicRef, currentBody))
+	if updated.Artifact.ID != plan.ID || updated.Version.Number != 2 {
+		t.Fatalf("the second upload answered artifact %s version %d, want %s version 2",
+			updated.Artifact.ID, updated.Version.Number, plan.ID)
+	}
+	requireIndexedAt(t, rig.database, plan.ID, 2)
+	settleServed(t, rig.served)
+	fillTextVersionsPast(t, rig.database, cut)
+
+	producerPath := "/api/v1/issues/" + producer
+	requireTaken(t, "outsider can initially read the producer",
+		rig.send(t, scopedToken, http.MethodGet, producerPath, nil), http.StatusOK)
+	blockRef := "dispatch://" + consumer + "/artifact/plan-md#b-make"
+	blockPath := "/api/v1/references?view=node&to=" + url.QueryEscape(blockRef)
+	searchPath := withAsOf(t, "/api/v1/search/results?q=orrery&kind=document&keywords_only=true", cut)
+	check := func(t *testing.T, token string, seesPrivate bool) {
+		t.Helper()
+		checkText := func(t *testing.T, name, text, body string) {
+			t.Helper()
+			if !strings.Contains(text, body) || !strings.Contains(text, publicRef) {
+				t.Errorf("%s lost the intended body or visible dependency: %s", name, text)
+			}
+			if seesPrivate {
+				if !strings.Contains(text, privateRef) {
+					t.Errorf("%s lost the authorized pointer %q: %s", name, privateRef, text)
+				}
+			} else if strings.Contains(text, producer) || strings.Contains(text, "private-material") {
+				t.Errorf("%s discloses the now-private producer pointer %q: %s", name, privateRef, text)
+			}
+		}
+		t.Run("unpinned-current-block", func(t *testing.T) {
+			request := rig.caller.presenting(t, http.MethodGet, blockPath, token, nil)
+			request.Header.Set("Dispatch-Trees", "1")
+			response := rig.serve(request)
+			requireTaken(t, "read the unpinned current block", response, http.StatusOK)
+			node := decodeBody[graphReferencesRead](t, response).Node
+			if node.Ref != blockRef || node.BlockID != "make" || node.Pin != nil {
+				t.Fatalf("read changed the current block's identity: %s", response.Body)
+			}
+			checkText(t, "current block text", node.Text, currentBody)
+			checkText(t, "current block tree", string(node.TextTree), currentBody)
+		})
+		t.Run("past-search", func(t *testing.T) {
+			request := rig.caller.presenting(t, http.MethodGet, searchPath, token, nil)
+			request.Header.Set("Dispatch-Trees", "1")
+			response := rig.serve(request)
+			requireTaken(t, "search for the public document at the cut", response, http.StatusOK)
+			if got := response.Header().Get(contracts.DispatchAsOfHeader); got != cut.String() {
+				t.Fatalf("search cut = %q, want %q", got, cut.String())
+			}
+			answer := decodeBody[displaymodel.SearchResponse](t, response)
+			if len(answer.Results) != 1 || answer.Results[0].ID != plan.ID || answer.Results[0].Kind != "document" {
+				t.Fatalf("the historical search did not find the one published document %s: %s", plan.ID, response.Body)
+			}
+			hit := answer.Results[0]
+			checkText(t, "historical search snippet", hit.Snippet, oldWords)
+			checkText(t, "historical search snippet tree", string(hit.SnippetTree), oldWords)
+		})
+		t.Run("current-search", func(t *testing.T) {
+			request := rig.caller.presenting(t, http.MethodGet,
+				"/api/v1/search/results?q=newer&kind=document&keywords_only=true", token, nil)
+			request.Header.Set("Dispatch-Trees", "1")
+			response := rig.serve(request)
+			requireTaken(t, "search for the current public document", response, http.StatusOK)
+			if got := response.Header().Get(contracts.DispatchAsOfHeader); got != "" {
+				t.Fatalf("current search answered as of %q", got)
+			}
+			answer := decodeBody[displaymodel.SearchResponse](t, response)
+			if len(answer.Results) != 1 || answer.Results[0].ID != plan.ID || answer.Results[0].Kind != "document" {
+				t.Fatalf("the current search did not find the one published document %s: %s", plan.ID, response.Body)
+			}
+			hit := answer.Results[0]
+			checkText(t, "current search snippet", hit.Snippet, "checklist before delivery.")
+			checkText(t, "current search snippet tree", string(hit.SnippetTree), "checklist before delivery.")
+		})
+		t.Run("current-issue-search", func(t *testing.T) {
+			request := rig.caller.presenting(t, http.MethodGet,
+				"/api/v1/search/results?q=newer&keywords_only=true", token, nil)
+			request.Header.Set("Dispatch-Trees", "1")
+			response := rig.serve(request)
+			requireTaken(t, "search for the issue and its matching plan", response, http.StatusOK)
+			answer := decodeBody[displaymodel.SearchResponse](t, response)
+			issueHit := searchResultOf(answer, "issue", consumer)
+			if issueHit == nil || searchResultOf(answer, "document", plan.ID) == nil {
+				t.Fatalf("search must return issue %s and matching plan %s on one page: %s", consumer, plan.ID, response.Body)
+			}
+			checkText(t, "issue's borrowed snippet", issueHit.Snippet, "checklist before delivery.")
+			checkText(t, "issue's borrowed snippet tree", string(issueHit.SnippetTree), "checklist before delivery.")
+		})
+	}
+	t.Run("before-privacy-change", func(t *testing.T) { check(t, scopedToken, true) })
+	rig.makePrivate(t)
+	settleServed(t, rig.served)
+	requireTaken(t, "outsider can no longer read the producer",
+		rig.send(t, scopedToken, http.MethodGet, producerPath, nil), http.StatusNotFound)
+	requireTaken(t, "reader with access can still read the producer",
+		rig.send(t, namingToken, http.MethodGet, producerPath, nil), http.StatusOK)
+	t.Run("authorized-after-privacy-change", func(t *testing.T) { check(t, namingToken, true) })
+	t.Run("outsider-after-privacy-change", func(t *testing.T) { check(t, scopedToken, false) })
+}
+
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestCurrentDocumentReadsConcealANowPrivatePlanBinding(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+	producer := rig.issue(t, privateTestProject, "Producer for the live document", nil)
+	public := rig.issue(t, brokerTestProject, "Visible producer for the live document", nil)
+	consumer := rig.issue(t, brokerTestProject, "Live document and companion", nil)
+	const privateTask = "umbraflint-seaquis"
+	createIssueDocument(t, rig.handler, producer, "plan.md",
+		":::plan_task{#"+privateTask+" role=\"implementer\"}\nPrepare a private input.\n:::\n")
+	createIssueDocument(t, rig.handler, public, "plan.md",
+		":::plan_task{#public-input role=\"implementer\"}\nPrepare a public input.\n:::\n")
+	privateRef := "dispatch://" + producer + "/artifact/plan-md#b-" + privateTask
+	publicRef := "dispatch://" + public + "/artifact/plan-md#b-public-input"
+	const intro = "The current delivery plan is public."
+	const body = "Inspect the juniper copper rivets."
+	const siblingBody = "The companion document stays visible."
+	plan := createIssueDocument(t, rig.handler, consumer, "plan.md",
+		intro+"\n\n:::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\"}\n"+body+"\n:::\n")
+	sibling := createIssueDocument(t, rig.handler, consumer, "notes.md",
+		":::requirement{#companion}\n"+siblingBody+"\n:::\n")
+	settleServed(t, rig.served)
+
+	type liveDocument struct {
+		ID        string                 `json:"id"`
+		Markdown  *string                `json:"markdown"`
+		Tree      json.RawMessage        `json:"markdown_tree"`
+		Token     string                 `json:"token"`
+		Version   *int                   `json:"version"`
+		Unsettled *bool                  `json:"unsettled"`
+		Blocks    *[]model.ArtifactBlock `json:"blocks"`
+	}
+	v1 := "/api/v1/artifacts/" + plan.ID
+	v2 := "/api/v2/artifacts/" + plan.ID
+	bulk := "/api/v2/issues/" + consumer + "/artifacts"
+	reads := []struct {
+		name, target                                      string
+		markdown, blocks, asks, list, standaloneBlockList bool
+	}{
+		{name: "single-text", target: v1 + "/text", markdown: true},
+		{name: "single-text-with-blocks", target: v1 + "/text?blocks=true", markdown: true, blocks: true, asks: true},
+		{name: "single-blocks", target: v1 + "/blocks", blocks: true, standaloneBlockList: true},
+		{name: "single-v2-text-with-blocks", target: v2 + "?include=text,blocks", markdown: true, blocks: true},
+		{name: "bulk-text", target: bulk + "?include=text", markdown: true, list: true},
+		{name: "bulk-text-with-blocks", target: bulk + "?include=text,blocks", markdown: true, blocks: true, asks: true, list: true},
+		{name: "bulk-blocks", target: bulk + "?include=blocks", blocks: true, list: true},
+	}
+	var documentToken, taskToken string
+	checkReads := func(t *testing.T, token string, seesPrivate bool) {
+		t.Helper()
+		for _, read := range reads {
+			t.Run(read.name, func(t *testing.T) {
+				request := rig.caller.presenting(t, http.MethodGet, read.target, token, nil)
+				if read.asks {
+					request.Header.Set(contracts.DispatchAsksHeader, "1")
+				}
+				if read.markdown {
+					request.Header.Set("Dispatch-Trees", "1")
+				}
+				response := rig.serve(request)
+				requireTaken(t, "read the current document", response, http.StatusOK)
+				var document liveDocument
+				switch {
+				case read.list:
+					items := decodeBody[page[liveDocument]](t, response).Items
+					planIndex := slices.IndexFunc(items, func(item liveDocument) bool { return item.ID == plan.ID })
+					siblingIndex := slices.IndexFunc(items, func(item liveDocument) bool { return item.ID == sibling.ID })
+					if planIndex < 0 || siblingIndex < 0 {
+						t.Fatalf("bulk response needs both requested documents: %s", response.Body)
+					}
+					other := items[siblingIndex]
+					if read.markdown && (other.Markdown == nil || !strings.Contains(*other.Markdown, siblingBody)) {
+						t.Errorf("the bulk response changed the companion text: %s", response.Body)
+					}
+					if read.blocks && (other.Blocks == nil || !slices.ContainsFunc(*other.Blocks, func(block model.ArtifactBlock) bool {
+						return block.ID == "companion" && block.Type == "requirement"
+					})) {
+						t.Errorf("the bulk response lost the companion block: %s", response.Body)
+					}
+					document = items[planIndex]
+				case read.standaloneBlockList:
+					blocks := decodeBody[[]model.ArtifactBlock](t, response)
+					document.Blocks = &blocks
+				default:
+					document = decodeBody[liveDocument](t, response)
+				}
+				checkText := func(part, text string) {
+					t.Helper()
+					for _, expected := range []string{intro, body, publicRef} {
+						if !strings.Contains(text, expected) {
+							t.Errorf("%s lost %q: %s", part, expected, text)
+						}
+					}
+					if seesPrivate && !strings.Contains(text, privateRef) {
+						t.Errorf("%s lost the authorized pointer %q: %s", part, privateRef, text)
+					}
+				}
+				if read.markdown {
+					if document.Markdown == nil || document.Version == nil || *document.Version != 1 ||
+						document.Unsettled == nil || *document.Unsettled {
+						t.Fatalf("read lost the current saved document version: %s", response.Body)
+					}
+					if documentToken == "" && seesPrivate {
+						documentToken = document.Token
+					}
+					if documentToken == "" || document.Token != documentToken {
+						t.Errorf("current document token = %q, want %q", document.Token, documentToken)
+					}
+					checkText("markdown", *document.Markdown)
+					checkText("display tree", string(document.Tree))
+				} else if document.Markdown != nil {
+					t.Error("the blocks-only read unexpectedly carries markdown")
+				}
+				if read.blocks {
+					if document.Blocks == nil {
+						t.Fatal("the current read carries no blocks")
+					}
+					block := onlyBlock(t, versionBlocksAnswer{Blocks: document.Blocks}, "plan_task")
+					attrs := blockAttributes(block)
+					wantNeeds := publicRef
+					if seesPrivate {
+						wantNeeds = privateRef + " " + publicRef
+					}
+					if taskToken == "" && seesPrivate {
+						taskToken = block.Token
+					}
+					if block.ID != "assemble" || taskToken == "" || block.Token != taskToken ||
+						attrs["role"] != "implementer" || attrs["needs"] != wantNeeds {
+						t.Errorf("current plan task = %+v, want assemble with its original token, role implementer and needs %q", block, wantNeeds)
+					}
+					if markdown := document.Markdown; markdown != nil && (block.From < 0 || block.To > len(*markdown) ||
+						block.From >= block.To || !strings.Contains((*markdown)[block.From:block.To], body)) {
+						t.Errorf("the task range [%d,%d) does not cover its body in the returned Markdown", block.From, block.To)
+					}
+				}
+				if !seesPrivate && (strings.Contains(response.Body.String(), producer) ||
+					strings.Contains(response.Body.String(), privateTask)) {
+					t.Errorf("current document response discloses the now-private producer pointer %q: %s", privateRef, response.Body)
+				}
+			})
+		}
+	}
+	producerPath := "/api/v1/issues/" + producer
+	requireTaken(t, "outsider can initially read the producer",
+		rig.send(t, scopedToken, http.MethodGet, producerPath, nil), http.StatusOK)
+	t.Run("before-privacy-change", func(t *testing.T) { checkReads(t, scopedToken, true) })
+	rig.makePrivate(t)
+	requireTaken(t, "outsider can no longer read the producer",
+		rig.send(t, scopedToken, http.MethodGet, producerPath, nil), http.StatusNotFound)
+	requireTaken(t, "reader with access can still read the producer",
+		rig.send(t, namingToken, http.MethodGet, producerPath, nil), http.StatusOK)
+	t.Run("authorized-after-privacy-change", func(t *testing.T) { checkReads(t, namingToken, true) })
+	t.Run("outsider-after-privacy-change", func(t *testing.T) { checkReads(t, scopedToken, false) })
+}
+
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestCurrentSearchOmitsStructuredPlanBindingsForEveryReader(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+	producer := rig.issue(t, privateTestProject, "Input for the indexed plan", nil)
+	consumer := rig.issue(t, brokerTestProject, "Plan and prose searched together", nil)
+	const task = "umbraflint-seaquis"
+	const visible = "Inspect the juniper copper rivets."
+	createIssueDocument(t, rig.handler, producer, "plan.md",
+		":::plan_task{#"+task+" role=\"implementer\"}\nPrepare the input.\n:::\n")
+	ref := "dispatch://" + producer + "/artifact/plan-md#b-" + task
+	plan := createIssueDocument(t, rig.handler, consumer, "plan.md",
+		":::plan_task{#assemble role=\"implementer\" needs=\""+ref+"\"}\n"+visible+"\n:::\n")
+	prose := createIssueDocument(t, rig.handler, consumer, "notes.md", "The recorded word is "+task+".")
+	settleServed(t, rig.served)
+	readsPlan := func(t *testing.T, token string) {
+		t.Helper()
+		for _, probe := range []struct {
+			phrase string
+			want   string
+		}{{task, prose.ID}, {"juniper copper rivets", plan.ID}} {
+			path := "/api/v1/search/results?" + url.Values{
+				"q": {strconv.Quote(probe.phrase)}, "kind": {"document"},
+				"project": {brokerTestProject}, "keywords_only": {"true"},
+			}.Encode()
+			response := rig.send(t, token, http.MethodGet, path, nil)
+			requireTaken(t, "search the public documents", response, http.StatusOK)
+			answer := decodeBody[displaymodel.SearchResponse](t, response)
+			if answer.Total != 1 || answer.Reachable != 1 || len(answer.Results) != 1 || answer.Results[0].ID != probe.want {
+				t.Errorf("search for %q returned total %d, reachable %d and %d results, want only document %s",
+					probe.phrase, answer.Total, answer.Reachable, len(answer.Results), probe.want)
+			}
+		}
+	}
+	t.Run("before-privacy-change", func(t *testing.T) { readsPlan(t, scopedToken) })
+	rig.makePrivate(t)
+	producerPath := "/api/v1/issues/" + producer
+	requireTaken(t, "outsider can no longer read the producer",
+		rig.send(t, scopedToken, http.MethodGet, producerPath, nil), http.StatusNotFound)
+	requireTaken(t, "authorized reader can still read the producer",
+		rig.send(t, namingToken, http.MethodGet, producerPath, nil), http.StatusOK)
+	t.Run("outsider-after-privacy-change", func(t *testing.T) { readsPlan(t, scopedToken) })
+	t.Run("authorized-after-privacy-change", func(t *testing.T) {
+		readsPlan(t, namingToken)
+		document := rig.send(t, namingToken, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1", nil)
+		requireTaken(t, "read the authorized binding", document, http.StatusOK)
+		if markdown := decodeBody[versionBlocksAnswer](t, document).Markdown; !strings.Contains(markdown, ref) {
+			t.Fatalf("authorized plan read lost the original binding %q", ref)
+		}
+	})
 }
 
 func TestSelectedPlanBlockIDsUseStoredHistory(t *testing.T) {

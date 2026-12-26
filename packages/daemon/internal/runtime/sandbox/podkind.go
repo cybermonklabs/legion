@@ -153,7 +153,7 @@ func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
 	byRole := map[claim.Role]map[claim.Agent]claim.Role{}
 	for _, c := range claims {
 		slot, ok := c.Token.Slot()
-		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || c.State == supervise.StateRetired {
+		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || supervise.ClaimOver(&c) {
 			continue
 		}
 		if byRole[c.Role] == nil {
@@ -614,7 +614,7 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 	if l.spec.IssueTrailer != "" {
 		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
 	}
-	if l.reviewRole() && l.spec.ReviewHead != "" {
+	if l.spec.ReviewHead != "" {
 		review = []corev1.EnvVar{
 			{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
 			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},

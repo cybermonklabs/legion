@@ -4,8 +4,10 @@ import { readFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import type { LegionStepRole } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
+import { bearerCredential } from "@legion/envoy-client/bearer"
+import { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
-import type { HandoffRecordFields } from "@legion/pi-shared/handoff-record"
+import { type HandoffRecordFields, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest"
@@ -26,62 +28,6 @@ async function daemonFixture(name: string): Promise<unknown> {
 const DEFECT_RECORDED = { defect: "41", state: "recorded", nextChange: 4 }
 
 const REVIEW_POSTED = { reviewId: 3021984, head: "b".repeat(40) }
-
-const RELEASE_RECORDS = {
-  releases: [
-    {
-      id: 1,
-      issue: "LEGION-208",
-      generation: 2,
-      roles: ["implementer"],
-      at: "2026-11-01T12:00:00Z",
-      bundleBytes: 2048,
-    },
-    {
-      id: 2,
-      issue: "LEGION-209",
-      generation: 1,
-      roles: ["tester"],
-      at: "2026-11-01T13:00:00Z",
-      bundleBytes: 0,
-    },
-  ],
-  resumes: [
-    {
-      id: 1,
-      release: 1,
-      issue: "LEGION-208",
-      role: "implementer",
-      kind: "task",
-      at: "2026-11-01T12:05:00Z",
-      podReadyAt: "2026-11-01T12:05:30Z",
-      firstTurnAt: "2026-11-01T12:06:00Z",
-      stuck: false,
-    },
-    {
-      id: 2,
-      release: 2,
-      issue: "LEGION-209",
-      role: "tester",
-      kind: "message",
-      at: "2026-11-01T15:00:00Z",
-      podReadyAt: "2026-11-01T15:01:00Z",
-      firstTurnAt: "2026-11-01T15:02:00Z",
-      stuck: false,
-    },
-  ],
-  holds: [
-    {
-      id: 1,
-      issue: "LEGION-210",
-      reason: "background_work",
-      detail: "async-job",
-      firstAt: "2026-11-01T12:50:00Z",
-      at: "2026-11-01T13:00:00Z",
-      passes: 11,
-    },
-  ],
-}
 
 interface Request {
   readonly method: string
@@ -105,7 +51,6 @@ async function daemon(
     "/legion/v1/phase/backward": {},
     "/legion/v1/defects/report": DEFECT_RECORDED,
     "/legion/v1/reviews/submit": REVIEW_POSTED,
-    "/legion/v1/claims/release-records": RELEASE_RECORDS,
   }
   const requests: Request[] = []
   const stub = (async (input, init) => {
@@ -420,6 +365,143 @@ test("handoff_complete sends the report it is given and the commit the pane find
   ])
 })
 
+test("Claude sends a bound review using the head in the report, not the review clone or daemon", async () => {
+  const { client, requests } = await daemon()
+  const run = "00000000-0000-4000-8000-000000000001"
+  const binding = "00000000-0000-4000-8000-000000000002"
+  const report = JSON.stringify({ head: "a".repeat(40) })
+  const env = {
+    ...paneEnv,
+    LEGION_WORKSPACE: "/legion/reviews/acme/widgets/legion-208",
+    DISPATCH_STATE_DIR: scratch(),
+  }
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000003",
+    issue: "LEGION-208",
+    run,
+    launch: 2,
+    session: "ses_reviewer",
+    summary: "Reviewed.",
+    body: report,
+    status: "applied",
+  }
+  const sent: Request[] = []
+  const fetchReport = (async (input, init) => {
+    sent.push({
+      method: init?.method ?? "",
+      path: new URL(input.toString()).pathname,
+      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+    })
+    return Response.json(receipt)
+  }) as typeof fetch
+  const answer = await executeLegionTool(
+    {
+      daemon: client,
+      claim: () => ({ ...implementer, role: "reviewer", sessionID: "ses_reviewer" }),
+      env,
+      handoffReport: paneHandoffReport(env),
+      branchHead: noBranchHead,
+      dispatch: async () =>
+        new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+    },
+    {
+      op: "handoff_complete",
+      summary: "Reviewed.",
+      report,
+      task_report: {
+        run,
+        launch: 2,
+        binding_id: binding,
+        phase: "reviewing",
+        branch: "legion/LEGION-208.part",
+      },
+    },
+  )
+  expect(answer).toEqual(receipt)
+  expect(sent).toEqual([
+    {
+      method: "PUT",
+      path: `/api/v2/issues/LEGION-208/runs/${run}/report`,
+      body: {
+        launch: 2,
+        binding_id: binding,
+        summary: "Reviewed.",
+        commit: "a".repeat(40),
+        body: report,
+      },
+    },
+  ])
+  expect(requests).toEqual([])
+})
+
+test("Claude completes a bound retro through Dispatch with its optional plan rating", async () => {
+  const { client, requests } = await daemon()
+  const run = "00000000-0000-4000-8000-000000000011"
+  const binding = "00000000-0000-4000-8000-000000000012"
+  const claim = { ...implementer, role: "retro", sessionID: "ses_retro" }
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000013",
+    issue: claim.issue,
+    run,
+    launch: 2,
+    session: claim.sessionID,
+    summary: "Reviewed the plan.",
+    body: "",
+    status: "accepted",
+  }
+  const sent: Request[] = []
+  const fetchReport = (async (input, init) => {
+    const body = JSON.parse(String(init?.body))
+    sent.push({
+      method: init?.method ?? "",
+      path: new URL(input.toString()).pathname,
+      body,
+    })
+    return Response.json({
+      ...receipt,
+      launch: body.launch,
+      rating: body.rating,
+      rating_reason: body.rating_reason,
+    })
+  }) as typeof fetch
+  const adapter = {
+    daemon: client,
+    claim: () => claim,
+    env: { ...paneEnv, DISPATCH_STATE_DIR: scratch() },
+    handoffReport: noReport,
+    branchHead: noBranchHead,
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  }
+  const input = {
+    op: "handoff_complete",
+    summary: receipt.summary,
+    task_report: { run, launch: 2, binding_id: binding, phase: "step" },
+  }
+  const reason = "The plan matched the work."
+  await expect(
+    executeLegionTool(adapter, { ...input, plan_rating: 5, plan_reason: reason }),
+  ).resolves.toEqual({ ...receipt, rating: 5, rating_reason: reason })
+  await expect(
+    executeLegionTool(adapter, { ...input, task_report: { ...input.task_report, launch: 3 } }),
+  ).resolves.toEqual({ ...receipt, launch: 3 })
+  expect(sent).toEqual([
+    {
+      method: "PUT",
+      path: `/api/v2/issues/${claim.issue}/runs/${run}/report`,
+      body: {
+        launch: 2, binding_id: binding, summary: receipt.summary, rating: 5, rating_reason: reason,
+      },
+    },
+    {
+      method: "PUT",
+      path: `/api/v2/issues/${claim.issue}/runs/${run}/report`,
+      body: { launch: 3, binding_id: binding, summary: receipt.summary },
+    },
+  ])
+  expect(requests).toEqual([])
+})
+
 test("submit_review posts the review, its inline comments and the pull request it names, and answers the review's id and head", async () => {
   const { client, requests } = await daemon()
   const reviewer = { ...implementer, role: "reviewer" as const }
@@ -718,68 +800,6 @@ test("request_backward_move sends task when given, sends none when omitted, and 
     "request_backward_move's task must be the non-blank id of a task of the issue's plan",
   )
   expect(requests).toHaveLength(before)
-})
-
-// If this test fails because it is brittle, delete it.
-test("read_release_records posts the claim's own credential and counts the window; a refusal is the caller's", async () => {
-  const { client, requests } = await daemon()
-  const runtime = {
-    daemon: client,
-    claim: () => implementer,
-    handoffReport: async (): Promise<never> => {
-      throw new Error("no handoff report expected")
-    },
-    branchHead: noBranchHead,
-  }
-
-  await expect(
-    executeLegionTool(runtime, { op: "read_release_records", since: "2026-11-01T00:00:00Z" }),
-  ).resolves.toMatchObject({
-    since: "2026-11-01T00:00:00Z",
-    releases: RELEASE_RECORDS.releases,
-    counts: {
-      releases: 2,
-      resumes: 2,
-      resumesByKind: { task: 1, message: 1 },
-      holds: 1,
-      holdsByReason: { background_work: 1 },
-    },
-    podHoursReleased: 2.08,
-    wokenWithinTenMinutes: { releases: 1, share: 0.5 },
-    wakeToFirstTurnSeconds: { measured: 2, withoutFirstTurn: 0, median: 60, p90: 120, max: 120 },
-  })
-  expect(requests).toEqual([
-    {
-      method: "POST",
-      path: "/legion/v1/claims/release-records",
-      body: {
-        claimToken: "legion-legion-legion-208-implementer",
-        secret: "U2VjcmV0",
-        since: "2026-11-01T00:00:00Z",
-      },
-    },
-  ])
-
-  await expect(
-    executeLegionTool(runtime, { op: "read_release_records", since: "yesterday" }),
-  ).rejects.toThrow("read_release_records' since is an RFC 3339 time, as 2026-11-02T09:00:00Z is")
-  expect(requests).toHaveLength(1)
-  const refusing = createLegionDaemonClient("http://daemon.test", {
-    pluginContract: PLUGIN_CONTRACT,
-    fetch: (async (_input, _init) =>
-      Response.json(
-        { error: "the daemon keeps no release records" },
-        { status: 500 },
-      )) as typeof fetch,
-  })
-  await expect(
-    executeLegionTool(
-      { ...runtime, daemon: refusing },
-      { op: "read_release_records", since: "2026-11-01T00:00:00Z" },
-    ),
-  ).rejects.toThrow(
-    "POST /legion/v1/claims/release-records failed with 500: the daemon keeps no release records",
-  )
 })
 
 // If this test fails because it is brittle, delete it.

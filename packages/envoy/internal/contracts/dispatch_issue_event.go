@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -30,12 +31,50 @@ func isDispatchResultEvent(kind string) bool {
 	return kind == "result.recorded" || kind == "result.retracted"
 }
 
-// DispatchEventProjection selects the redactor for a Dispatch event. The zero value does not
-// project; the caller can forward its payload without decoding it.
+const dispatchPlanRecorded = "plan.recorded"
+
+// DispatchWorkflowActorScoped reports whether a public workflow event can name a foreign team.
+func DispatchWorkflowActorScoped(kind string) bool {
+	switch kind {
+	case "workflow.task.changed", "workflow.report.accepted", "handoff.recorded", dispatchPlanRecorded:
+		return true
+	default:
+		return false
+	}
+}
+
+// DispatchWorkflowActor holds the fields that can identify the project executing a task.
+type DispatchWorkflowActor struct {
+	Kind, ID, Project, ActingSession string
+}
+
+// HiddenFrom reports whether the actor names a foreign project outside the recipient's scope.
+func (actor DispatchWorkflowActor) HiddenFrom(source string, sees func(string) bool) bool {
+	if actor.Kind != "session" {
+		return false
+	}
+	hidden := func(project string) bool {
+		return project != "" && project != source && !sees(project)
+	}
+	if hidden(actor.Project) {
+		return true
+	}
+	for _, session := range []string{actor.ID, actor.ActingSession} {
+		if project, daemon := strings.CutPrefix(session, "legion-daemon:"); daemon && hidden(project) {
+			return true
+		}
+	}
+	return false
+}
+
+// DispatchHiddenWorkflowActorID is the system actor shown where an event's actual actor is private.
+const DispatchHiddenWorkflowActorID = "dispatch"
+
+// DispatchEventProjection identifies an event that needs actor or payload projection.
 type DispatchEventProjection string
 
 func ProjectableDispatchEvent(kind string) DispatchEventProjection {
-	if IsDispatchIssueEvent(kind) || isDispatchResultEvent(kind) ||
+	if IsDispatchIssueEvent(kind) || isDispatchResultEvent(kind) || DispatchWorkflowActorScoped(kind) ||
 		strings.HasPrefix(kind, "comment.") || strings.HasPrefix(kind, "suggestion.") {
 		return DispatchEventProjection(kind)
 	}
@@ -44,10 +83,14 @@ func ProjectableDispatchEvent(kind string) DispatchEventProjection {
 
 func (projection DispatchEventProjection) Needed() bool { return projection != "" }
 
+func (projection DispatchEventProjection) NeedsPayload() bool {
+	return projection.Needed() && (projection == dispatchPlanRecorded || !DispatchWorkflowActorScoped(string(projection)))
+}
+
 // Apply returns a replacement only when the event has details outside the reader's projects.
 // It may change the decoded fields, not the stored JSON.
 func (projection DispatchEventProjection) Apply(payload map[string]json.RawMessage, sees func(project string) bool, seesUnknownReplySource func() bool) (json.RawMessage, error) {
-	if !projection.Needed() {
+	if !projection.NeedsPayload() {
 		return nil, nil
 	}
 	if IsDispatchIssueEvent(string(projection)) {
@@ -59,6 +102,9 @@ func (projection DispatchEventProjection) Apply(payload map[string]json.RawMessa
 		}
 		delete(payload, "issue")
 		return json.Marshal(payload)
+	}
+	if projection == dispatchPlanRecorded {
+		return projectDispatchPlanEvent(payload, sees)
 	}
 	return projectDispatchCommentEvent(payload, sees, seesUnknownReplySource)
 }
@@ -172,4 +218,89 @@ func redactIssueEventList(payload map[string]json.RawMessage, field string, hidd
 	}
 	payload[field], _ = json.Marshal(kept)
 	return true
+}
+
+func projectDispatchPlanEvent(payload map[string]json.RawMessage, sees func(string) bool) (json.RawMessage, error) {
+	raw, present := payload["tasks"]
+	if !present {
+		return nil, nil
+	}
+	var tasks []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &tasks); err != nil {
+		return nil, err
+	}
+	changed := false
+	for _, task := range tasks {
+		projected, err := projectDispatchPlanTask(task, sees)
+		if err != nil {
+			return nil, err
+		}
+		changed = changed || projected
+	}
+	if !changed {
+		return nil, nil
+	}
+	payload["tasks"], _ = json.Marshal(tasks)
+	return json.Marshal(payload)
+}
+
+func projectDispatchPlanTask(task map[string]json.RawMessage, sees func(string) bool) (bool, error) {
+	changed := hiddenDispatchIssueKey(task["child_issue"], sees)
+	if changed {
+		delete(task, "child_issue")
+	}
+	hiddenNeeds := make(map[string]bool)
+	for _, field := range []string{"qualified_needs", "dependency_inputs"} {
+		raw, present := task[field]
+		if !present {
+			continue
+		}
+		var references []json.RawMessage
+		if err := json.Unmarshal(raw, &references); err != nil {
+			return false, err
+		}
+		kept := references[:0]
+		for _, item := range references {
+			var target struct {
+				Issue     string `json:"issue"`
+				Reference string `json:"reference"`
+			}
+			if err := json.Unmarshal(item, &target); err != nil {
+				return false, err
+			}
+			project, known := IssueProject(target.Issue)
+			if !known || field == "qualified_needs" && target.Reference == "" {
+				return false, fmt.Errorf("unreadable plan target in %s", field)
+			}
+			if sees(project) {
+				kept = append(kept, item)
+			} else if field == "qualified_needs" {
+				hiddenNeeds[target.Reference] = true
+			}
+		}
+		if len(kept) != len(references) {
+			task[field], _ = json.Marshal(kept)
+			changed = true
+		}
+	}
+	if raw, present := task["needs"]; present {
+		var needs []string
+		if err := json.Unmarshal(raw, &needs); err != nil {
+			return false, err
+		}
+		kept := slices.DeleteFunc(needs, func(ref string) bool {
+			if hiddenNeeds[ref] {
+				return true
+			}
+			address, dispatch := strings.CutPrefix(ref, "dispatch://")
+			issue, _, document := strings.Cut(address, "/")
+			project, qualified := IssueProject(issue)
+			return qualified && (dispatch || document) && !sees(project)
+		})
+		if len(kept) != len(needs) {
+			task["needs"], _ = json.Marshal(kept)
+			changed = true
+		}
+	}
+	return changed, nil
 }

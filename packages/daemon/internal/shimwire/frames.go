@@ -318,9 +318,11 @@ type LauncherExit struct {
 	Generation uint64 `json:"generation"`
 	Code       int    `json:"code"`
 	Signal     string `json:"signal,omitempty"`
+	ScopeEnded bool   `json:"scopeEnded,omitempty"`
 }
 
 const LauncherExitSetupFailed = -2
+const LauncherExitMissingCheckout = -3
 
 type LauncherState struct {
 	Child    *LauncherChild `json:"child,omitempty"`
@@ -330,6 +332,7 @@ type LauncherState struct {
 type LauncherStart struct {
 	ID               string                    `json:"id"`
 	Generation       uint64                    `json:"generation"`
+	TaskScope        bool                      `json:"taskScope,omitempty"`
 	Argv             []string                  `json:"argv"`
 	Env              []string                  `json:"env"`
 	Files            map[string]string         `json:"files,omitempty"`
@@ -375,18 +378,22 @@ type LauncherStartResult struct {
 }
 
 type LauncherStop struct {
+	ProveScope bool   `json:"proveScope,omitempty"`
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`
 	GraceMs    int    `json:"graceMs"`
 }
 
 type LauncherStopResult struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	ScopeEnded bool   `json:"scopeEnded,omitempty"`
+	ID         string `json:"id"`
+	OK         bool   `json:"ok"`
+	Error      string `json:"error,omitempty"`
 }
 
-type HelloAck struct{}
+type HelloAck struct {
+	RecordTaskScopeEnd bool `json:"recordTaskScopeEnd,omitempty"`
+}
 
 type NegotiateProtocol struct {
 	ID              string `json:"id"`
@@ -394,9 +401,10 @@ type NegotiateProtocol struct {
 }
 
 type Prompt struct {
-	ID         string `json:"id"`
-	DeliveryID string `json:"deliveryId"`
-	Message    string `json:"message"`
+	ID         string            `json:"id"`
+	DeliveryID string            `json:"deliveryId"`
+	Message    string            `json:"message"`
+	TaskLaunch *claim.TaskLaunch `json:"taskLaunch,omitempty"`
 }
 
 type Response struct {
@@ -600,7 +608,10 @@ func (f Hello) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeHello, plain(f))
 }
 
-func (HelloAck) MarshalJSON() ([]byte, error) { return marshalFrame(TypeHelloAck, struct{}{}) }
+func (f HelloAck) MarshalJSON() ([]byte, error) {
+	type plain HelloAck
+	return marshalFrame(TypeHelloAck, plain(f))
+}
 
 func (f NegotiateProtocol) MarshalJSON() ([]byte, error) {
 	type plain NegotiateProtocol
@@ -1229,7 +1240,7 @@ func Decode(line []byte) (Frame, error) {
 	case TypeHello:
 		return decodeInto[Hello](trimmed)
 	case TypeHelloAck:
-		return HelloAck{}, nil
+		return decodeInto[HelloAck](trimmed)
 	case TypeNegotiateProtocol:
 		return decodeInto[NegotiateProtocol](trimmed)
 	case TypePrompt:

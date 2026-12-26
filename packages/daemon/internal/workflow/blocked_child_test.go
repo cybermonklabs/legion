@@ -63,7 +63,7 @@ func seedAdmittedChild(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: key, Parent: new("LEGION-208"), Phase: phase.Admitted,
-		Generation: 4, Status: "todo", Rank: "V", LastDispatchSeq: 1})
+		Generation: 4, Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1})
 }
 
 func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {

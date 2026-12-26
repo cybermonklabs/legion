@@ -34,7 +34,6 @@ type Config struct {
 	IssueLocks           *issuelock.Locks
 	Steps                []record.DesignStep
 	Linger               time.Duration
-	WorkerSilence        time.Duration
 	GoalCheckInterval    time.Duration
 	TaskPluginFloor      int
 	LaunchFailureLimit   int
@@ -59,6 +58,7 @@ type Config struct {
 	BasePushed           func(repo, branch, before, after string)
 	HoldCatchUp          func(id int64, issue string)
 	MessageMarked        func(token claim.Token, mark time.Time)
+	BootRelaunches       func(token claim.Token) bool
 	PublishRoleHolders   func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
 	Hooks                []Hook
 	Experiments          []config.Experiment
@@ -78,6 +78,7 @@ type Engine struct {
 	bootSource, bootEvent string
 	bootTaken             atomic.Bool
 	unprovedStarts        atomic.Int64
+	taskSynchronize       bool
 	coreEvents            CoreEvents
 }
 
@@ -113,11 +114,17 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 	return e
 }
 
+func (e *Engine) UseTaskSynchronize() {
+	e.taskSynchronize = true
+}
+
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
 
 func (e *Engine) Now() time.Time { return e.now() }
 
 func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
+
+func (e *Engine) ProductionCheckRole() claim.Role { return e.cfg.ProductionCheckRole }
 
 func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.ExperimentSource }
 
@@ -187,15 +194,11 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)
 	case intake.PullRequestChecks:
-		woken, err := e.wakeOnSettlement(ctx, tx, fact)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		return e.checks(ctx, tx, fact, woken)
+		return e.checks(ctx, tx, fact)
 	case intake.PullRequestMergeability:
 		return e.mergeability(ctx, tx, fact)
 	case intake.PullRequestReview:
-		return e.review(ctx, tx, fact)
+		return intake.Result{}, e.recordGitHubReview(ctx, tx, fact)
 	case intake.PullRequestMerged:
 		return e.merged(ctx, tx, fact)
 	case intake.PullRequestLinkReadDone:
@@ -268,14 +271,12 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.taskStopped(ctx, tx, fact)
 	case intake.TaskJoined:
 		return e.taskJoined(ctx, tx, fact)
-	case intake.PlanGiven:
-		return e.planGiven(ctx, tx, fact)
 	case intake.LingerExpired:
 		return e.lingerExpired(ctx, tx, fact)
 	case intake.DaemonBooted:
 		return e.booted(ctx, tx, fact)
-	case intake.CutoverMergerRepair:
-		return e.cutoverMergerRepair(ctx, tx, fact)
+	case intake.ProjectResumed:
+		return e.projectResumed(ctx, tx, fact)
 	case intake.OwnersAcceptanceRepair:
 		return intake.Result{}, e.ownersAcceptanceRepair(ctx, tx)
 	case intake.CheckReport:
@@ -300,17 +301,12 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.waitDue(ctx, tx, fact)
 	case intake.GoalCheckDue:
 		return e.goalCheckDue(ctx, tx, fact)
-	case intake.PodBackstopDue:
-		return e.podBackstopDue(ctx, tx, fact)
 	case intake.VolumeNearFull:
 		return e.volumeNearFull(ctx, tx, fact)
 	case intake.OlderPluginTask:
 		return e.olderPluginTask(ctx, tx, fact)
 	case intake.ControllerTick:
-		if err := e.keepStaleTodo(ctx, tx, fact.Observed); err != nil {
-			return intake.Result{}, err
-		}
-		return e.statusRepairTick(ctx, tx)
+		return e.controllerTick(ctx, tx)
 	default:
 		return intake.Result{}, nil
 	}

@@ -192,6 +192,14 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 	return queuedStartActs(run, 0, "") || queuedStartActs(run, 0, current)
 }
 
+func (e *Engine) StartAdmittedChildArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	start, err := e.childArchitectStart(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	return e.enqueue(ctx, tx, issue.Key, start)
+}
+
 func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.SuperviseRequest, error) {
 	requested, err := changeCarriesRequest(ctx, tx, e.store, issue)
 	if err != nil {

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -59,10 +60,6 @@ type RetryRequest struct {
 	FreshSession bool `json:"freshSession,omitempty"`
 }
 
-type ForgetSessionRequest struct {
-	Session string `json:"session"`
-}
-
 func (s *server) operator(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.operatorAuthorized(r) {
@@ -76,6 +73,49 @@ func (s *server) operator(next http.HandlerFunc) http.HandlerFunc {
 func secureBearerEqual(expected [sha256.Size]byte, given string) bool {
 	presented := sha256.Sum256([]byte(given))
 	return subtle.ConstantTimeCompare(presented[:], expected[:]) == 1
+}
+
+type operatorRepositoryRoleKey struct{}
+
+type operatorRepositoryRole struct {
+	issue      string
+	definition plan.PlanRole
+}
+
+func OperatorRepositoryRole(ctx context.Context, issue string, role claim.Role) (plan.PlanRole, bool) {
+	selected, ok := ctx.Value(operatorRepositoryRoleKey{}).(operatorRepositoryRole)
+	return selected.definition, ok && selected.issue == issue && selected.definition.Name == string(role)
+}
+
+func (s *server) readOperatorRepositoryRole(w http.ResponseWriter, r *http.Request, req SpawnRequest) (*http.Request, bool) {
+	if s.repositoryRoles != nil && claim.IsPlanRoleName(req.Role) && !plan.IsLegionName(string(req.Role)) {
+		if !claim.KeyOfProject(s.dispatchProject, req.Issue) || !claim.KeyOfProject(s.dispatchProject, req.Tree) {
+			s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("the issue and tree must belong to project %s", s.dispatchProject))
+			return r, false
+		}
+		definitions, refusals, err := s.repositoryRoles(r.Context(), req.Issue, []string{string(req.Role)})
+		if err != nil {
+			s.operationFailure(w, r, supervise.AskedByOperator, "spawn", "", err)
+			return r, false
+		}
+		if refusal, found := refusals[string(req.Role)]; found {
+			s.refuse(w, r, http.StatusBadRequest, refusal.Reason)
+			return r, false
+		}
+		for _, definition := range definitions {
+			if definition.Name != string(req.Role) {
+				continue
+			}
+			if !s.deployment.Lists(definition.Model) {
+				s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("repository role %q requests model %q, which the deployment does not list", req.Role, definition.Model))
+				return r, false
+			}
+			ctx := context.WithValue(r.Context(), operatorRepositoryRoleKey{}, operatorRepositoryRole{issue: req.Issue, definition: definition})
+			return r.WithContext(ctx), true
+		}
+	}
+	s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one the operator spawns (%s)", req.Role, runtime.JoinRoles(claim.Roles)))
+	return r, false
 }
 
 func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
@@ -92,8 +132,11 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !claim.IsBuiltin(req.Role) {
-		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one the operator spawns (%s)", req.Role, runtime.JoinRoles(claim.Roles)))
-		return
+		var allowed bool
+		r, allowed = s.readOperatorRepositoryRole(w, r, req)
+		if !allowed {
+			return
+		}
 	}
 	token, err := s.workerToken(r.Context(), req.Issue, req.Role, req.PlanTask)
 	var several *tasksOfRole
@@ -105,7 +148,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	if req.PlanTask == "" {
 		tokens, readErr := s.ambiguousRoleClaims(r.Context(), req.Issue, req.Role)
 		if readErr != nil {
-			s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, readErr)
+			s.operationFailure(w, r, supervise.AskedByOperator, "spawn", token, readErr)
 			return
 		}
 		if len(tokens) > 0 {
@@ -120,7 +163,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
+		s.operationFailure(w, r, supervise.AskedByOperator, "spawn", token, err)
 		return
 	}
 	ctx, decided := s.decision(r, token)
@@ -139,13 +182,13 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			s.refuse(w, r, http.StatusConflict, fmt.Sprintf("operator tree %s is waiting for durable cleanup: %v", req.Tree, err))
 			return
 		} else if err != nil {
-			s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
+			s.operationFailure(w, r, supervise.AskedByOperator, "spawn", token, err)
 			return
 		}
 	}
 	m, release, created, err := s.supervisor.Create(ctx, c)
 	if err != nil {
-		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
+		s.operationFailure(w, r, supervise.AskedByOperator, "spawn", token, err)
 		return
 	}
 	defer release()
@@ -157,20 +200,20 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 				var refused *supervise.RefusedError
 				switch err := m.Handle(ctx, supervise.RequestSpawnRetire{Claim: token}); {
 				case err == nil:
-					message += " It retired the claim it stored."
+					message += " It released the claim it stored, which stays queued."
 				case !errors.As(err, &refused):
-					s.logFailure("api: retire a claim the spawn stored for a step that moved", "claim", token, "error", err)
+					s.logFailure("api: release a claim the spawn stored for a step that moved", "claim", token, "error", err)
 				}
 			}
 			s.refuse(w, r, http.StatusConflict, message)
 			return
 		}
-		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
+		s.operationFailure(w, r, supervise.AskedByOperator, "spawn", token, err)
 		return
 	}
 	if req.Task != "" {
 		if err := m.Handle(judged, supervise.RequestDeliver{Claim: token, Task: req.Task, Reason: operatorTaskReason}); err != nil {
-			s.operationFailure(w, r, supervise.SuspendedByOperator, "deliver", token, err)
+			s.operationFailure(w, r, supervise.AskedByOperator, "deliver", token, err)
 			return
 		}
 	}
@@ -235,12 +278,8 @@ func (s *server) claimRequest(request string, event func(http.ResponseWriter, *h
 
 func (s *server) answeredStatus(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	request string, ev supervise.Event) (int, bool) {
-	held, ok := s.claimEvent(w, r, m, token, supervise.SuspendedByOperator, request, ev)
-	switch {
-	case !ok:
+	if !s.claimEvent(w, r, m, token, supervise.AskedByOperator, request, ev) {
 		return 0, false
-	case held:
-		return http.StatusAccepted, true
 	}
 	return http.StatusOK, true
 }
@@ -252,28 +291,26 @@ func (s *server) startedStatus(w http.ResponseWriter, r *http.Request, m *superv
 	case stopping != "":
 		s.refuse(w, r, http.StatusServiceUnavailable, stopping)
 		return 0, false
-	case underWay, errors.Is(err, supervise.ErrSuspendHeld):
+	case underWay:
 		return http.StatusAccepted, true
 	case err != nil:
-		s.operationFailure(w, r, supervise.SuspendedByOperator, request, token, err)
+		s.operationFailure(w, r, supervise.AskedByOperator, request, token, err)
 		return 0, false
 	}
 	return http.StatusOK, true
 }
 
 func (s *server) claimEvent(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
-	by supervise.SuspendSource, request string, ev supervise.Event) (held, ok bool) {
+	by supervise.Asker, request string, ev supervise.Event) bool {
 	posted, err := s.postClaimEvent(w, r, m, token, request, ev)
 	switch {
 	case !posted:
-		return false, false
-	case errors.Is(err, supervise.ErrSuspendHeld):
-		return true, true
+		return false
 	case err != nil:
 		s.operationFailure(w, r, by, request, token, err)
-		return false, false
+		return false
 	}
-	return false, true
+	return true
 }
 
 func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
@@ -348,22 +385,8 @@ func (s *server) deliverEvent(w http.ResponseWriter, r *http.Request, c supervis
 	return supervise.RequestDeliver{Claim: c.Token, Task: req.Task, Reason: operatorTaskReason}, true
 }
 
-func suspendEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (supervise.Event, bool) {
-	return supervise.RequestSuspend{Claim: c.Token, Reason: "the operator suspended it", By: supervise.SuspendedByOperator, Asked: true}, true
-}
-
-func (s *server) resumeEvent(w http.ResponseWriter, r *http.Request, c supervise.Claim) (supervise.Event, bool) {
-	if s.releaseRefused(w, r, "resume") {
-		return nil, false
-	}
-	if s.refusedWhilePaused(w, r, "resume", c) {
-		return nil, false
-	}
-	return supervise.RequestResume{Claim: c.Token, By: supervise.SuspendedByOperator}, true
-}
-
 func stopEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (supervise.Event, bool) {
-	return supervise.RequestStop{Claim: c.Token, By: supervise.SuspendedByOperator, Asked: true}, true
+	return supervise.RequestStop{Claim: c.Token, By: supervise.AskedByOperator, Asked: true}, true
 }
 
 func (s *server) readOptionalBody(w http.ResponseWriter, r *http.Request, into any) bool {
@@ -376,54 +399,6 @@ func (s *server) readOptionalBody(w http.ResponseWriter, r *http.Request, into a
 	}
 	s.refuseBadBody(w, r, err)
 	return false
-}
-
-func (s *server) forgetSession(w http.ResponseWriter, r *http.Request) {
-	var req ForgetSessionRequest
-	if !s.readBody(w, r, &req, nil) {
-		return
-	}
-	if !s.requireFields(w, r, field{"session", req.Session}) {
-		return
-	}
-	token := claim.Token(r.PathValue("token"))
-	m, release, ok := s.operatorMachine(w, r, token)
-	if !ok {
-		return
-	}
-	defer release()
-	c := m.Claim()
-	if !c.HoldsSession(req.Session) {
-		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-			"forget-session refused: %s records session %s; pass --session %s to start fresh", c.Token, c.Session, c.Session))
-		return
-	}
-	if !forgettable(c.State) {
-		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-			"forget-session refused: %s is %s; suspend, fail, or retire it before starting fresh", c.Token, c.State))
-		return
-	}
-	if s.beforeForgetSessionHandle != nil {
-		s.beforeForgetSessionHandle()
-	}
-	ctx, decided := s.decision(r, token)
-	defer decided()
-	if s.stopped(w, r, "forget-session") {
-		return
-	}
-	if err := m.Handle(ctx, supervise.RequestForgetSession{Claim: token, Session: req.Session, By: supervise.SuspendedByOperator}); err != nil {
-		s.operationFailure(w, r, supervise.SuspendedByOperator, "forget-session", token, err)
-		return
-	}
-	s.log.Info("api: operator forgot session", "claim", token, "session", c.Session, "sessionFile", c.SessionFile)
-	s.operatorDone(r, token)
-	view := s.operatorAnswer(ctx, m.Claim())
-	view.ForgottenSession, view.ForgottenSessionFile = c.Session, c.SessionFile
-	s.writeUnparsedAnswer(w, r, http.StatusOK, view)
-}
-
-func forgettable(state supervise.ClaimState) bool {
-	return state == supervise.StateQueued || state == supervise.StateSuspended || state == supervise.StateFailed || state == supervise.StateRetired
 }
 
 func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
@@ -442,11 +417,11 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 		notRestarted string
 	)
 	if req.FreshSession {
-		status, notRestarted, _, ok = s.freshSession(w, r, m, token, supervise.SuspendedByOperator)
+		status, notRestarted, _, ok = s.freshSession(w, r, m, token, supervise.AskedByOperator)
 	} else if s.refusedWhilePaused(w, r, "retry", m.View().Claim) {
 		return
 	} else {
-		status, notRestarted, _, ok = s.retryStart(w, r, m, token, false, "", supervise.SuspendedByOperator)
+		status, notRestarted, _, ok = s.retryStart(w, r, m, token, false, supervise.AskedByOperator)
 	}
 	if !ok {
 		return
@@ -478,7 +453,7 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := root.Handle(ctx, supervise.RequestOperatorClose{Claim: token}); err != nil {
-		s.operationFailure(w, r, supervise.SuspendedByOperator, "close", token, err)
+		s.operationFailure(w, r, supervise.AskedByOperator, "close", token, err)
 		return
 	}
 	lifecycle, cleanup, err := s.trees.ReserveOperatorTreeCleanup(ctx, s.project, c.Tree)
@@ -508,7 +483,7 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 			unstopped = append(unstopped, fmt.Sprintf("%s (the claim is no longer stored)", other))
 			continue
 		}
-		err = m.Handle(ctx, supervise.RequestStop{Claim: other, By: supervise.SuspendedByOperator, Asked: true})
+		err = m.Handle(ctx, supervise.RequestStop{Claim: other, By: supervise.AskedByOperator, Asked: true})
 		release()
 		if err != nil {
 			s.logFailure("api: stop a claim of a tree the operator closed", "claim", other, "error", err)
@@ -539,7 +514,7 @@ func (s *server) operatorDone(r *http.Request, token claim.Token) {
 func treeOthers(claims []supervise.Claim, tree string, root claim.Token) []claim.Token {
 	var others []claim.Token
 	for _, c := range claims {
-		if c.Tree == tree && c.Token != root && c.State != supervise.StateRetired {
+		if c.Tree == tree && c.Token != root && c.State != supervise.StateQueued {
 			others = append(others, c.Token)
 		}
 	}
@@ -634,7 +609,7 @@ func operatorClaimsAsked(query url.Values) (operatorClaimsRequest, string) {
 	return asked, ""
 }
 
-func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by supervise.SuspendSource, request string,
+func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by supervise.Asker, request string,
 	token claim.Token, err error) {
 	var refused *supervise.RefusedError
 	switch {

@@ -53,6 +53,7 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 	a.Report, a.Decision, a.CheckSerial = &r, decision, serial
 	a.storedDecision = decision
 	if decision == "fail" {
+		_, production := w.ProductionSource(a)
 		unmerged := make([]string, 0, len(failed))
 		for _, target := range failed {
 			input := w.Attempt(target)
@@ -64,16 +65,18 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 					w.Issue, target, r.ID); err != nil {
 					return err
 				}
-			} else if input.Current || input.PassStands {
+			} else if input.Current || input.PassStands || input.storedDecision == "pass" && w.TaskResultAttempt(w.Slot(input.TaskKey)) == input {
 				unmerged = unionTaskIDs(unmerged, []string{target})
 			} else if index := slices.IndexFunc(w.FailureRounds, func(round TaskFailureRound) bool {
 				return slices.Contains(round.Failed, target) && slices.Contains(round.Members, a.ID)
 			}); index >= 0 {
 				round := w.FailureRounds[index]
 				unmerged = unionTaskIDs(unmerged, []string{target})
-				if fix := w.Attempt(w.Slot(input.TaskKey).Attempt); fix != nil && fix.FixCheck != "" &&
-					fix.Report != nil && !fix.Delivered && slices.Contains(round.Members, fix.ID) {
-					unmerged = unionTaskIDs(unmerged, []string{fix.ID})
+				if slot := w.Slot(input.TaskKey); slot != nil {
+					if fix := w.Attempt(slot.Attempt); fix != nil && fix.FixCheck != "" &&
+						fix.Report != nil && !fix.Delivered && slices.Contains(round.Members, fix.ID) {
+						unmerged = unionTaskIDs(unmerged, []string{fix.ID})
+					}
 				}
 			}
 		}
@@ -81,7 +84,7 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 			if err := w.captureFailureRound(ctx, tx, a, r.ID, unmerged); err != nil {
 				return err
 			}
-		} else if len(failed) > 0 && len(unmerged) == 0 {
+		} else if !production && len(failed) > 0 && len(unmerged) == 0 {
 			delivered := slices.ContainsFunc(failed, func(id string) bool { return w.Attempt(id).Delivered })
 			if delivered && a.Current && w.InputsCurrent(a) {
 				if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'pass' where id = $1`, r.ID); err != nil {
@@ -206,7 +209,17 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 		waiting := false
 		for _, id := range r.Members {
 			a := w.Attempt(id)
-			if a == nil || w.Slot(a.TaskKey).Cancelled || slices.Contains(r.Released, id) {
+			if a == nil {
+				continue
+			}
+			slot := w.Slot(a.TaskKey)
+			if slot == nil || slot.Cancelled {
+				continue
+			}
+			if slices.Contains(r.Released, id) && (a.Report == nil || a.Decision == "waiting") {
+				if !slices.Contains(r.Members, slot.Attempt) || slices.Contains(r.Released, slot.Attempt) {
+					waiting = true
+				}
 				continue
 			}
 			if a.Report == nil || a.Decision == "waiting" {
@@ -224,7 +237,7 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 		for _, id := range r.Failed {
 			a := w.Attempt(id)
 			slot := w.Slot(a.TaskKey)
-			task := w.PlanTask(a.Task)
+			task := w.PlanTask(slot.ID)
 			if w.Open && slot.Attempt == id && !slot.Cancelled && slot.ClosedAt == nil && task != nil && !a.Delivered {
 				attempt, err := w.newTaskAttempt(ctx, tx, slot, *task, a.TeamRun, a.TeamProject, a.Inputs, "")
 				if err != nil {
@@ -236,6 +249,21 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 				slot.Attempt = attempt
 				changed = append(changed, a.Task)
 			} else if w.releasedTaskAttempt(slot) == a {
+				changed = append(changed, a.Task)
+			}
+			if slot.Attempt == id && slot.ClosedAt != nil && !slot.Cancelled && a.storedDecision == "pass" && !a.Delivered {
+				if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'stale' where id = $1`, a.Report.ID); err != nil {
+					return err
+				}
+				a.Decision, a.storedDecision, a.PassStands = "stale", "stale", false
+				changed = append(changed, a.Task)
+			}
+			if slot.resultAttempt == id && !slot.Cancelled && !a.Delivered {
+				if _, err := tx.Exec(ctx, `update workflow_task_slots set result_attempt = null
+					where issue_key = $1 and task_key = $2 and result_attempt = $3`, w.Issue, slot.Key, id); err != nil {
+					return err
+				}
+				slot.resultAttempt, a.PassStands = "", false
 				changed = append(changed, a.Task)
 			}
 		}

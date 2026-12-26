@@ -528,7 +528,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			return computed, err
 		}
 	}
-	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil)
+	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return computed, err
 	}
@@ -954,6 +954,16 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	if err != nil {
 		return nil, err
 	}
+	var noticeBasis workflowstore.TaskNoticeBasis
+	var beforeTasks *workflowstore.TaskWorkflow
+	if taskWorkflow {
+		before, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+		if err != nil {
+			return nil, err
+		}
+		noticeBasis = before.TaskNoticeBasis()
+		beforeTasks = before
+	}
 	artifact := computed.artifact
 	var events []model.Event
 	taskHeads := map[checkSetKey]bool{}
@@ -1044,6 +1054,13 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return nil, err
 		}
 	}
+	if beforeTasks != nil && beforeTasks.Plan.TaskForm() {
+		if err := beforeTasks.RetainProtectedTestEvidence(ctx, tx, func(repo, head string) bool {
+			return keptSets[checkSetKey{strings.ToLower(repo), head}]
+		}); err != nil {
+			return nil, fmt.Errorf("retain the evidence of a protected test of %s: %w", issue, err)
+		}
+	}
 	for key := range published {
 		if kept[key] {
 			continue
@@ -1129,6 +1146,11 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 					events = append(events, wake)
 				}
 			}
+			notices, err := appendTaskDependentNotices(ctx, tx, c.events, issue, noticeBasis)
+			if err != nil {
+				return nil, err
+			}
+			events = append(events, notices...)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1152,8 +1174,8 @@ func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
 func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[checkStateKey]publishedCheckState, map[checkSetKey]publishedCheckSet, error) {
 	rows, err := tx.Query(ctx, `
 		select s.repo, s.head_sha, s.check_block_id, s.state, s.reason, s.roles, s.ci_case, s.event_seq,
-			e.payload->'failed_ci_run_ids',
-			coalesce(s.ci_result_id, ''), coalesce(s.ci_log_url, ''), coalesce(s.ci_job_name, '')
+		       coalesce(s.ci_result_id, ''), coalesce(s.ci_log_url, ''), coalesce(s.ci_job_name, ''),
+		       e.payload->'failed_ci_run_ids'
 		from check_states s
 		left join events e on e.issue_key = s.issue_key and e.seq = s.event_seq and e.type = $2
 		where s.issue_key = $1`, issue, model.CheckStateChangedEventType)
@@ -1165,7 +1187,7 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 		var key checkStateKey
 		var row publishedCheckState
 		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles,
-			&row.ciCase, &row.eventSeq, &row.failedCIRunIDs, &row.ciResult, &row.ciLogURL, &row.ciJobName); err != nil {
+			&row.ciCase, &row.eventSeq, &row.ciResult, &row.ciLogURL, &row.ciJobName, &row.failedCIRunIDs); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 		}

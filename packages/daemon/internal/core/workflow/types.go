@@ -459,6 +459,8 @@ const EffectRound EffectKind = "round"
 
 const EffectTakeMerge EffectKind = "take_merge"
 
+const EffectEnterVerifying EffectKind = "enter_verifying"
+
 // EffectStartCarriedTask starts a step after its input revisions have been saved.
 // RestartFrom and RestartReason carry a fresh read's instructions; otherwise it uses the saved start.
 const EffectStartCarriedTask EffectKind = "start_carried_task"
@@ -499,6 +501,7 @@ type Effect struct {
 	Forward ReadForward
 	Defect  Defect
 
+	MergeEarly    bool   `json:",omitempty"`
 	CarriedTask   string `json:",omitempty"`
 	RestartFrom   Phase  `json:",omitempty"`
 	RestartReason string `json:",omitempty"`

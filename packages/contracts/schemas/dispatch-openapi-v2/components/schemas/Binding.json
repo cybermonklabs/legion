@@ -20,6 +20,9 @@
     "revision": {
       "type": "string"
     },
+    "role_type": {
+      "type": "string"
+    },
     "session": {
       "type": "string"
     },

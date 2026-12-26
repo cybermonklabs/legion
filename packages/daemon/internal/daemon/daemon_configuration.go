@@ -91,8 +91,6 @@ type overrides struct {
 	paneUser                *paneUserHost
 	streamListen            func(network, address string) (net.Listener, error)
 	fleetAlerts             func(*fleetalert.Writer)
-	strandedReported        func()
-	strandedReportContext   func(context.Context) context.Context
 	beforeServingLatched    func(ctx context.Context)
 	pluginRelaunchable      *bool
 	checkLaunch             func(context.Context, supervise.Claim) error
@@ -100,14 +98,13 @@ type overrides struct {
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
-	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	statusWriteRead         func(ctx context.Context, route, issue string)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
 	supervising             func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
 	bootSupervisor          func(*supervisor)
-	keepRetiredMachines     bool
+	keepOverMachines        bool
 	streamWaitBegan         func(claim.Token)
 	beforeDecision          func(claim.Token, supervise.Event)
 	experimentSource        func(uint64) (uint64, error)
@@ -147,11 +144,14 @@ type plan struct {
 	waitTaskCurrent         func(context.Context, supervise.Claim, string) (bool, error)
 	lookHolds               func(ctx context.Context, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
 	retroWakeHolds          func(ctx context.Context, issue string) (bool, error)
-	retroAfterCloseHolds    func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
+	retroAfterCloseHolds    func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	rootHears               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
 	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	reportTaskText          func(context.Context, supervise.Claim, supervise.Delivery) string
+	retireBoundReports      func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)
+	readReportRetryStart    func(context.Context, supervise.Claim) (supervise.StartWork, error)
 	workingCopy             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable            func(ctx context.Context, c supervise.Claim) (bool, error)
 	phaseRole               func(ctx context.Context, issue string) (claim.Role, error)
@@ -210,8 +210,6 @@ type plan struct {
 	plugins                 *runtime.PluginInstall
 	pluginsSource           string
 	secretsLogin            *cipher.Client
-	strandedReported        func()
-	strandedReportContext   func(context.Context) context.Context
 	beforeServingLatched    func(ctx context.Context)
 	checkLaunch             func(context.Context, supervise.Claim) error
 	release                 *projectRelease
@@ -221,7 +219,6 @@ type plan struct {
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
 	statusWriteRead         func(ctx context.Context, route, issue string)
-	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
@@ -312,14 +309,13 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		bootCall: o.bootCall, bootClaimClock: o.bootClaimClock, bootCallBegan: o.bootCallBegan,
 		releaseTiming:   o.releaseTiming,
-		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
-		strandedReportContext: o.strandedReportContext,
-		beforeServingLatched:  o.beforeServingLatched,
-		pluginRelaunchable:    pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
+		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin,
+		beforeServingLatched: o.beforeServingLatched,
+		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		release:    &projectRelease{},
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
-		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
+		beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
 		totalsClock: totalsClock, beforeKeepFinal: o.beforeKeepFinal, paneModes: paneModes,

@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Open a closed task for a new take after observing the end of every launch named by that release. Send the same release ID with the exact task launch identities.",
+    "description": "Open a task for a fresh take using its standing release ID. The executing daemon sends the team run and each confirmed launch with its binding ID after the work ends. A person who verifies that the executing daemon and task processes have stopped sends the team run and launch identities with verified_team_stop. For an untaken selected task, the source daemon or a person sends an empty launch list and omits the team run.",
     "operationId": "postApiV2IssuesByKeyTasksByTaskReleaseOpen",
     "parameters": [
       {

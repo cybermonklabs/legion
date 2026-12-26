@@ -142,12 +142,11 @@ func scopeOn(issue record.Issue, stored *record.StoredPlan, task string) (TaskSc
 	if !ok {
 		return TaskScope{}, false
 	}
-	merging, _ := stored.MergingTask()
-	return scopeOfTask(issue, stored, row, merging), true
+	return scopeOfTask(issue, stored, row), true
 }
 
-func scopeOfTask(issue record.Issue, stored *record.StoredPlan, row record.PlanTask, merging string) TaskScope {
-	return TaskScope{issue: issue, walk: walkOfTask(issue.Key, stored, row, merging), plan: stored, taskID: row.ID}
+func scopeOfTask(issue record.Issue, stored *record.StoredPlan, row record.PlanTask) TaskScope {
+	return TaskScope{issue: issue, walk: walkOfTask(issue.Key, stored, row), plan: stored, taskID: row.ID}
 }
 
 func noPlanScope(issue record.Issue) TaskScope {
@@ -188,10 +187,9 @@ func scopesOn(issue record.Issue, stored *record.StoredPlan) []TaskScope {
 	if stored == nil {
 		return []TaskScope{noPlanScope(issue)}
 	}
-	merging, _ := stored.MergingTask()
 	scopes := make([]TaskScope, len(stored.Tasks))
 	for at, row := range stored.Tasks {
-		scopes[at] = scopeOfTask(issue, stored, row, merging)
+		scopes[at] = scopeOfTask(issue, stored, row)
 	}
 	return scopes
 }
@@ -294,10 +292,16 @@ func pullRequestScopeIn(issue record.Issue, stored *record.StoredPlan, pr record
 	if s, ok := pullRequestScopeOn(issue, stored, pr); ok {
 		return s, nil
 	}
+	if pr.Linked && pr.Task == "" && len(stored.MergingTasks()) != 1 {
+		return noPlanScope(issue), nil
+	}
 	return mergingScopeOn(issue, stored)
 }
 
 func pullRequestScopeOn(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (TaskScope, bool) {
+	if pr.Task != "" {
+		return scopeOn(issue, stored, pr.Task)
+	}
 	task, ok := stored.TaskOfBranch(issue, pr.Repo, pr.Branch)
 	if !ok {
 		return TaskScope{}, false
@@ -316,17 +320,6 @@ func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, p
 	}
 	s, err := pullRequestScope(ctx, store, tx, *issue, pr)
 	return s, err == nil, err
-}
-
-func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (scope TaskScope, steps []record.RunningStep, selected bool, err error) {
-	if pr.Task == "" {
-		return scope, issue.Running, false, nil
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return scope, issue.Running, false, err
-	}
-	return e.settlementReachOn(ctx, tx, issue, pr, stored)
 }
 
 func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest, stored *record.StoredPlan) (scope TaskScope, steps []record.RunningStep, selected bool, err error) {
@@ -677,7 +670,7 @@ func (e *Engine) putScopeWithFinish(ctx context.Context, tx pgx.Tx, s *TaskScope
 
 func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan, moveReason *string, taskFinished bool) (record.Issue, error) {
 	issue := s.issue
-	enterWait, judgeChange := false, false
+	judgeChange := false
 	if at == phase.Done && InWorkflow(issue) && issue.Phase != phase.Verifying {
 		if worksOpenChange(issue) {
 			issue.OwnState, issue.Running = record.IssueStateNone, nil
@@ -688,15 +681,8 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 				return record.Issue{}, err
 			}
 			if merged {
-				if stored != nil {
-					over := verifyingOver(stored, s.walk.Task, s.walk.Place)
-					if err := e.store.MarkVerifyingOver(ctx, tx, issue.Key, issue.Generation, over); err != nil {
-						return record.Issue{}, err
-					}
-					s.walk.VerifyingOver = over == s.walk.Task
-				}
-				issue.OwnState = record.IssueVerifying
-				at, enterWait = phase.Verifying, true
+				issue.OwnState = record.IssueStateNone
+				at, hold = issue.Phase, issue.Hold
 			}
 		}
 	}
@@ -709,7 +695,7 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 		if err := e.status(ctx, tx, issue, status, reason); err != nil {
 			return record.Issue{}, err
 		}
-		if status != "" {
+		if status != "" && status != record.DoneStatus {
 			issue.Status = status
 		}
 		if at != issue.Phase && carriesRun(at) {
@@ -728,17 +714,6 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 		fresh, err := e.scopeAgain(ctx, tx, *s)
 		*s = fresh
 		return fresh.issue, err
-	}
-	if enterWait {
-		old, err := storedWaitOf(written)
-		if err != nil {
-			return record.Issue{}, err
-		}
-		entered, view, err := e.storeEnteredWait(ctx, tx, s, old.Ended, e.now())
-		if err != nil {
-			return record.Issue{}, err
-		}
-		return entered, e.waitEntered(ctx, tx, entered, view, nil)
 	}
 	var taskID record.TaskID
 	if stored != nil {

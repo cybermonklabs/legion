@@ -387,6 +387,11 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)
 	require.False(t, dispatch.InputProperties["issueCreateScope"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "issueCreateScope")
+	outsideTake := dispatch.InputProperties["requireOutsideTaskArchitectSession"]
+	require.Equal(t, "boolean", outsideTake.Type)
+	require.True(t, outsideTake.Plain)
+	require.False(t, outsideTake.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "requireOutsideTaskArchitectSession")
 	require.Equal(t, "boolean", dispatch.InputProperties["nativeRemovalStep"].Type)
 	require.True(t, dispatch.InputProperties["nativeRemovalStep"].Plain)
 	require.False(t, dispatch.InputProperties["nativeRemovalStep"].Secret)

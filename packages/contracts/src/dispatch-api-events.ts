@@ -71,6 +71,7 @@ import type {
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
 import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
+import type { PullRequestFinalizedPayload } from "./dispatch-verified-close";
 
 export const HandoffRecordedPayloadSchema = z.strictObject({
   handoff_id: z.string(),
@@ -130,8 +131,20 @@ export const PlanRecordSchema = z.object({
   generation: z.number().int().positive(),
   source: z.enum(["default", "owner"]),
   plan_group: z.enum(["owner", "default", "owner-alone"]).optional(),
+  production_check_role: z.string().optional(),
   artifact_id: z.string().nullable(),
   version: z.number().int().positive().nullable(),
+  text_edit_base_version: z.number().int().optional(),
+  attempts: z
+    .array(
+      z.object({
+        task: z.string(),
+        task_key: z.string(),
+        attempt: z.string(),
+        state: z.enum(["running", "waiting"]),
+      })
+    )
+    .optional(),
   tasks: z.array(
     z.object({
       id: z.string(),
@@ -146,6 +159,7 @@ export const PlanRecordSchema = z.object({
       merges: z.boolean().optional(),
       repository: z.string().optional(),
       pull_request: z.number().int().positive().optional(),
+      fixes_defect: z.uuid().optional(),
       needs: z.array(z.string()).nullable(),
       attesters: z
         .array(z.object({ task: z.string(), place: z.number().int().positive() }))
@@ -466,6 +480,15 @@ export type DispatchEvent =
       readonly payload: CheckResultRetractedEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "result.superseded";
+      readonly payload: {
+        readonly result_id: string;
+        readonly supersedes: string;
+        readonly check_block_id: string;
+        readonly commit_sha: string;
+      };
+    })
+  | (DispatchEventBase & {
       readonly type: "check.state_changed";
       readonly payload: CheckStateChangedEventPayload;
     })
@@ -476,6 +499,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_closed";
       readonly payload: IssuePullRequestClosedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "pull_request.finalized";
+      readonly payload: PullRequestFinalizedPayload;
     })
   | (DispatchEventBase & {
       readonly type: "comment.created";
@@ -584,6 +611,22 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "thread.follower_removed";
       readonly payload: ThreadFollowerEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.wait.declared";
+      readonly payload: {
+        readonly wait_id: string;
+        readonly ask_id: string;
+        readonly ask_revision: number;
+      };
+    })
+  | (DispatchEventBase & {
+      readonly type: "workflow.wait.acknowledged";
+      readonly payload: {
+        readonly wait_id: string;
+        readonly answer_event_id: number;
+        readonly disposition: "received" | "superseded";
+      };
     });
 
 export type EventType = DispatchEvent["type"];

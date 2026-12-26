@@ -997,6 +997,7 @@ export const QUESTION_MAP_RULES: Record<
   "project.controller_changed": "none",
   "project.created": "none",
   "project.updated": "none",
+  "pull_request.finalized": "none",
   "references.published": "none",
   "result.recorded": "none",
   "result.retracted": "none",
@@ -1017,6 +1018,8 @@ export const QUESTION_MAP_RULES: Record<
   "user_thread_state.updated": "none",
   "workflow.report.accepted": "none",
   "workflow.task.changed": "none",
+  "workflow.wait.acknowledged": "none",
+  "workflow.wait.declared": "none",
 };
 
 const QUESTION_MAPS = ["references", "questions"] as const;
@@ -1493,7 +1496,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }
-  if (event.type === "issue.pull_request_attribution_changed" || event.type === "deploy.recorded") {
+  if (
+    event.type === "issue.pull_request_attribution_changed" ||
+    event.type === "pull_request.finalized" ||
+    event.type === "deploy.recorded"
+  ) {
     targets.push({ queryKey: ["issue", key, "results"] });
     return targets;
   }

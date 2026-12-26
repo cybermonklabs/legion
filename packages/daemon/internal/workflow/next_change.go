@@ -17,11 +17,12 @@ import (
 const MergerCompletionBound = time.Hour
 
 type ChangePlace struct {
-	Tree       string
-	Parent     *string
-	WaitsSince *time.Time
-	Request    *Request
-	Carry      *VersionCarry
+	Tree                 string
+	Parent               *string
+	WaitsSince           *time.Time
+	Request              *Request
+	Carry                *VersionCarry
+	RetainedClosedChecks bool
 }
 
 func ChangeInPlace(issue record.Issue) ChangePlace {
@@ -69,9 +70,6 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return nil, err
 	}
-	if err := e.nextChangeStatus(ctx, tx, issue); err != nil {
-		return nil, err
-	}
 	start, err := e.branchStartOf(ctx, tx, issue)
 	if err != nil {
 		return nil, err
@@ -80,6 +78,9 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	started.NextChangeStart = start
 	started.Generation, started.NextChange = next, next
 	started.NextChanges++
+	if place.RetainedClosedChecks {
+		started.ReadmittedGeneration, started.ReadmittedSeq = next, issue.LastDispatchSeq
+	}
 	started.SetChildrenWait(nil)
 	started.OwnState, started.Awaiting = record.IssueAdmitted, nil
 	started.Status = "todo"
@@ -135,9 +136,11 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	}
 	e.logOnCommit(ctx, "workflow: the next change of an issue starts", "issue", started.Key, "tree", started.Tree,
 		"generation", next, "changes", started.NextChanges, "reason_count", len(carried))
-	if err := e.notice(ctx, tx, started.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect,
-		Reason: nextChangeReason(started, carried)}); err != nil {
-		return nil, err
+	if !place.RetainedClosedChecks {
+		if err := e.notice(ctx, tx, started.Key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect,
+			Reason: nextChangeReason(started, carried)}); err != nil {
+			return nil, err
+		}
 	}
 	if err := e.carryVersion(ctx, tx, started.Key, carry, &started); err != nil {
 		return nil, err
@@ -162,13 +165,6 @@ func (e *Engine) followKeptMerge(ctx context.Context, tx pgx.Tx, key string) err
 	}
 	issue.NextChangeFollows, issue.NextChangeFollowsRepo = issue.Merge.Number, issue.Merge.Repo
 	return e.WriteIssue(ctx, tx, *issue)
-}
-
-func (e *Engine) nextChangeStatus(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if issue.Status == "todo" {
-		return nil
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.NextChangeStatusWrite("todo", issue.Status))
 }
 
 func nextChangeReason(issue record.Issue, reasons []record.Defect) string {
@@ -347,11 +343,11 @@ func (e *Engine) changeDue(issue record.Issue, view closeView) (time.Time, bool)
 }
 
 func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
-	if err != nil || pr == nil {
-		return true, err
+	pulls, err := e.store.MergeRunPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return false, err
 	}
-	return e.followedMerge(issue, pr), nil
+	return !slices.ContainsFunc(pulls, func(pr record.PullRequest) bool { return !e.followedMerge(issue, &pr) }), nil
 }
 
 func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {
@@ -528,7 +524,7 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 	if err != nil {
 		return nil, err
 	}
-	issue.MergerCompletionOwed = entry.Entry.Task != "" && !merger.Completed()
+	issue.MergerCompletionOwed = issue.MergerCompletionOwed || entry.Entry.Task != "" && !merger.Completed()
 	s.issue = issue
 	return ended, nil
 }

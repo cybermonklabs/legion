@@ -113,7 +113,6 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindSupervise:             keptByLeave,
 	record.OutboxKindIssueSuspend:          keptByLeave,
 	record.OutboxKindIssueBundle:           keptByLeave,
-	record.OutboxKindIssueRelease:          keptByLeave,
 	record.OutboxKindLingerClose:           keptByLeave,
 	record.OutboxKindWorkspaceRemove:       keptByLeave,
 	record.OutboxKindGateSeed:              keptByLeave,
@@ -147,6 +146,7 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindDesignChanges:         keptByLeave,
 	record.OutboxKindMergeRead:             keptByLeave,
 	record.OutboxKindForwardMergeRead:      keptByLeave,
+	record.OutboxKindReportRead:            keptByLeave,
 	record.OutboxKindStepRecord:            keptByLeave,
 	record.OutboxKindPlanRecord:            keptByLeave,
 	record.OutboxKindAttestationRecord:     keptByLeave,
@@ -198,10 +198,9 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 	}
 	branch := "legion/" + waitRoot
 	payloads := []record.OutboxPayload{
-		record.SuperviseRequest{Op: "suspend", Tree: waitRoot, Role: claim.RoleImplementer, Generation: waitGeneration},
+		record.SuperviseRequest{Op: "end_session", Tree: waitRoot, Role: claim.RoleImplementer, Generation: waitGeneration},
 		record.IssueSuspend{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration},
 		record.IssueWorkspaceCheck{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration, Role: claim.RoleImplementer},
-		record.IssueRelease{Tree: waitRoot, Generation: waitGeneration, TreeGeneration: waitGeneration},
 		record.LingerClose{Generation: waitGeneration},
 		record.WorkspaceRemove{Linger: waitGeneration, Tree: waitRoot},
 		record.GateSeed{ArtifactID: "spec-208", Step: record.DesignStepSpec, Version: 1, Generation: waitGeneration},
@@ -240,6 +239,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.MergeRead{Issue: waitRoot, Generation: waitGeneration, Requester: claim.RoleController, Request: "Make the page load again."},
 		record.ForwardMergeRead{ID: "forward-208", Generation: waitGeneration, Task: "t1", Repo: waitRepo, Number: waitRootNumber,
 			BaseBranch: "main", From: headOne, Head: headTwo},
+		record.RunReportRead{Run: "fa74d521-e2c9-4def-bacc-1af433861ec9"},
 		record.StepRecord{ID: "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", Task: "t1", Step: 1, Kind: "step",
 			Role: string(claim.RoleImplementer), Generation: waitGeneration},
 		record.PlanRecord{ID: "7a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", Generation: waitGeneration, Source: "default",

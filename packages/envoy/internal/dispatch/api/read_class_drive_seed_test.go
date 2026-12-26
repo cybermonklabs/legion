@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"strconv"
 	"testing"
 	"time"
 
@@ -17,10 +16,10 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -54,6 +53,8 @@ type driveWorld struct {
 	caller                                             *brokerCaller
 	readOnly, writer, personalReadOnly, personalWriter string
 	untiedReadOnly                                     string
+	outsideGrant                                       rosterGrant
+	outsideGrantPair                                   [2]driveSend
 	values                                             map[string]string
 	entries                                            *clocktest.Fake
 }
@@ -74,6 +75,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	world := newDriveRig(t)
 	world.seed(t)
 	world.seedWorkflowReads(t)
+	world.seedOutsideGrantRead(t)
 	awaitSettledDocuments(t, world.raw)
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, world.raw)
@@ -296,12 +298,18 @@ func taskReportReadRig(t *testing.T, broker *brokerTokenRig, issue string) taskW
 		daemon: outageByItsDaemon(t, tour, legionProjectOf(issue), nil).As}
 }
 
-func seedTaskReportRead(t *testing.T, rig taskWorkflowRig, worker tourCaller) report.Receipt {
+func seedTaskLaunchRead(t *testing.T, rig taskWorkflowRig, worker tourCaller) (run, binding string) {
 	t.Helper()
 	rig.setPlan(t, map[string]any{"id": readProbeTask, "role": "implementer"})
 	team := uuid.NewString()
-	run := rig.take(t, readProbeTask, team)
-	binding := rig.confirm(t, run, team, worker)
+	run = rig.take(t, readProbeTask, team)
+	binding = rig.confirm(t, run, team, worker)
+	return run, binding
+}
+
+func seedTaskReportRead(t *testing.T, rig taskWorkflowRig, worker tourCaller) report.Receipt {
+	t.Helper()
+	run, binding := seedTaskLaunchRead(t, rig, worker)
 	facts := report.Facts{Summary: "Work for the read audits", Commit: taskWorkflowHead, Body: "{}"}
 	receipt := decodeBody[report.Receipt](t, wantStatus(t, "seed a report for the confirmed launch",
 		rig.submit(t, run, binding, worker, facts), http.StatusOK))
@@ -326,6 +334,33 @@ func (w *driveWorld) seedWorkflowReads(t *testing.T) {
 	rig.brokerSays(worker.Token, answer)
 	receipt := seedTaskReportRead(t, rig, worker)
 	w.values["workflowIssue"], w.values["workflowRun"], w.values["workflowReceipt"] = issue.Key, receipt.Run, receipt.ID
+
+	live := decodeBody[tourIssue](t, w.as(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": driveProject, "title": "The drive reads an eligible task launch", "force": true,
+	}, http.StatusCreated))
+	liveRig := taskWorkflowRig{routeTour: rig.routeTour, issue: live, daemon: rig.daemon}
+	liveRun, _ := seedTaskLaunchRead(t, liveRig, worker)
+	w.values["liveLaunchIssue"], w.values["liveLaunchRun"] = live.Key, liveRun
+}
+
+func (w *driveWorld) seedOutsideGrantRead(t *testing.T) {
+	t.Helper()
+	grant, daemon := seedOutsideTaskGrantRead(t, w.rig)
+	project := legionProjectOf(grant.TeamIssue)
+	const readToken = "the-drive-outside-grant-read-only-token"
+	narrowed := liveDaemonTokenOf(daemon.Broker.jkt, project)
+	narrowed.ProjectScope, narrowed.Scope = oauthwire.ProjectScopeReadNamed, ciphertoken.ScopeRead
+	w.rig.broker.Says(readToken, narrowed)
+	w.outsideGrant = grant
+	w.values["outsideExecutor"] = project
+	w.outsideGrantPair = [2]driveSend{
+		{who: "the executing project's daemon session with a read-only credential", request: func(t *testing.T, target string) *http.Request {
+			return drivenRequest(daemon.Broker.presenting(t, http.MethodGet, target, readToken, nil))
+		}},
+		{who: "the executing project's proven daemon", request: func(t *testing.T, target string) *http.Request {
+			return drivenRequest(daemon.Broker.presenting(t, http.MethodGet, target, daemon.Token, nil))
+		}},
+	}
 }
 
 const driveSpec = "# The drive\n\n" +
@@ -554,31 +589,6 @@ func (w *driveWorld) seed(t *testing.T) {
 
 func (w *driveWorld) seedWrites(t *testing.T) {
 	t.Helper()
-	settings := pipelineSettings()
-	if _, err := delivery.PutSettings(t.Context(), w.raw.Pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("seed the delivery settings: %v", err)
-	}
-	now := time.Now().UTC().Truncate(time.Second)
-	runs := []struct {
-		name string
-		id   int64
-		at   time.Time
-	}{{"pipelineRun", 9001, now.Add(-30 * time.Hour)}, {"measuresRun", 9002, now.Add(-20 * time.Hour)}, {"timelineRun", 9003, now.Add(-10 * time.Hour)}}
-	for _, unmatched := range runs {
-		seedPipelineRun(t, w.raw.Pool, delivery.DeliveryRun{
-			RunID: unmatched.id, Kind: delivery.DeliveryRunKindDeploy, StartedAt: unmatched.at,
-			CompletedAt: new(unmatched.at.Add(10 * time.Minute)), Conclusion: new(delivery.DeliveryRunConclusionSuccess),
-			HeadBranch: new("main"), Event: new("push"),
-		}, []pipelineFixtureJob{{name: "build / unit", conclusion: "success", start: unmatched.at, end: unmatched.at.Add(5 * time.Minute)}})
-		w.values[unmatched.name] = strconv.FormatInt(unmatched.id, 10)
-	}
-	window := func(at time.Time) (string, string) {
-		return url.QueryEscape(at.Add(-time.Minute).Format(time.RFC3339)), url.QueryEscape(at.Add(time.Minute).Format(time.RFC3339))
-	}
-	w.values["timelineFrom"], w.values["timelineTo"] = window(runs[2].at)
-	w.values["measuresFrom"], w.values["measuresTo"] = window(runs[1].at)
-	w.values["pipelineAt"] = url.QueryEscape(now.Format(time.RFC3339))
-
 	writerActor, _, err := w.rig.served.brokerTokenActor(w.caller.presenting(t, http.MethodGet, "/api/v1/whoami", w.writer, nil))
 	if err != nil {
 		t.Fatalf("resolve the writer's actor: %v", err)

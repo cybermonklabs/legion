@@ -570,6 +570,45 @@ func checkStatePair(t *testing.T) capturedPair {
 	return pair
 }
 
+func agentReportPair(t *testing.T) capturedPair {
+	t.Helper()
+	const subject = "notifications.dispatch.issue.ACME-1.workflow.report.accepted"
+	pair := checkStatePair(t)
+	event := editedJSON(t, pair.event, func(event map[string]any) {
+		event["type"] = "workflow.report.accepted"
+		event["payload"] = map[string]any{
+			"run":     "00000000-0000-4000-8000-0000000000aa",
+			"receipt": "00000000-0000-4000-8000-0000000000bb",
+		}
+	})
+	envelope := editedJSON(t, envelopeJSON(t, pair.eventID(), "dispatch", string(event)), func(fields map[string]any) {
+		fields["topic"] = subject
+	})
+	pair = pairOf(t, event, envelope)
+	pair.subject = subject
+	return pair
+}
+
+func supersessionPair(t *testing.T) capturedPair {
+	t.Helper()
+	const subject = "notifications.dispatch.issue.ACME-1.result.superseded"
+	previous := readBackPair(t, "result-retracted")
+	event := editedJSON(t, previous.event, func(fields map[string]any) {
+		source := object(t, fields, "payload")
+		fields["type"] = "result.superseded"
+		fields["payload"] = map[string]any{
+			"result_id": source["result_id"], "check_block_id": source["check_block_id"], "commit_sha": source["commit_sha"],
+			"supersedes": "00000000-0000-4000-8000-0000000000d1",
+		}
+	})
+	envelope := editedJSON(t, envelopeJSON(t, previous.eventID(), "dispatch", string(event)), func(fields map[string]any) {
+		fields["topic"] = subject
+	})
+	pair := pairOf(t, event, envelope)
+	pair.subject = subject
+	return pair
+}
+
 func pairOf(t *testing.T, event, envelope []byte) capturedPair {
 	t.Helper()
 	var head struct {

@@ -147,6 +147,34 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	return workspace, nil
 }
 
+const (
+	TaskRepositoryVariable    = "LEGION_TASK_REPOSITORY"
+	TaskDefaultBranchVariable = "LEGION_TASK_REPOSITORY_DEFAULT_BRANCH"
+)
+
+// A pod can start several roles for the same outside repository. Hold the existing working
+// copy lock even before its repository has a git directory of its own to lock.
+func ProvisionOutsideRepository(ctx context.Context, run Runner, request Request) (Workspace, error) {
+	place, err := Location(request.StateDir, request.Repo, request.Issue)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(place.Dir), 0o755); err != nil {
+		return Workspace{}, err
+	}
+	unlock, err := lockTaskCopy(ctx, place.Dir, request.Log)
+	if err != nil {
+		return Workspace{}, err
+	}
+	defer unlock()
+	unprovisioned, err := Unprovisioned(ctx, run, place)
+	if err != nil || unprovisioned == "" {
+		return place, err
+	}
+	request.StoreLock = CloneLock(place.Clone)
+	return Provision(ctx, run, request)
+}
+
 func CheckedOut(ctx context.Context, run Runner, workspace Workspace) (bool, error) {
 	if workspace.Clone != "" {
 		cloneRoot := filepath.Dir(filepath.Dir(workspace.Clone))

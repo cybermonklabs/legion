@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -70,6 +72,75 @@ func TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing(t *testi
 		t.Fatalf("suggestions = %+v, want keywords only, meaning search being off", suggestions)
 	}
 	expectNothingWritten(t, database, before)
+}
+
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestRelatedSuggestionConcealsANowPrivatePlanBinding(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+	producer := rig.issue(t, privateTestProject, "First producer", nil)
+	public := rig.issue(t, brokerTestProject, "Second producer", nil)
+	consumer := rig.issue(t, brokerTestProject, "Assembly plan", nil)
+	const privateTask = "hidden-input"
+	createIssueDocument(t, rig.handler, producer, "plan.md",
+		":::plan_task{#"+privateTask+" role=\"implementer\"}\nPrepare the first input.\n:::\n")
+	createIssueDocument(t, rig.handler, public, "plan.md",
+		":::plan_task{#public-input role=\"implementer\"}\nPrepare the second input.\n:::\n")
+	privateRef := "dispatch://" + producer + "/artifact/plan-md#b-" + privateTask
+	publicRef := "dispatch://" + public + "/artifact/plan-md#b-public-input"
+	const publicProse = "ledger before assembly."
+	plan := createIssueDocument(t, rig.handler, consumer, "plan.md",
+		":::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\"}\n"+
+			"Record the orrery "+publicProse+"\n:::\n")
+	settleServed(t, rig.served)
+	refreshTermStats(t, rig.database, brokerTestProject)
+
+	producerPath := "/api/v1/issues/" + producer
+	path := "/api/v1/projects/" + brokerTestProject + "/related?title=orrery&keywords_only=true"
+	check := func(t *testing.T, token string, seesPrivate bool) {
+		t.Helper()
+		request := rig.caller.presenting(t, http.MethodGet, path, token, nil)
+		request.Header.Set("Dispatch-Trees", "1")
+		response := rig.serve(request)
+		requireTaken(t, "find the public plan by its prose", response, http.StatusOK)
+		answer := decodeBody[displaymodel.Suggestions](t, response)
+		i := slices.IndexFunc(answer.Related, func(item displaymodel.WriteSuggestion) bool {
+			return item.Kind == "document" && item.ID == plan.ID && item.Owner.Key == consumer
+		})
+		if answer.Outcome != relatedFound || answer.Search != relatedKeywordsOnly || i < 0 {
+			t.Fatalf("related check did not find public plan %s by its prose: %s", plan.ID, response.Body)
+		}
+		item := answer.Related[i]
+		for _, part := range []struct{ name, text string }{
+			{"snippet", item.Snippet}, {"snippet_tree", string(item.SnippetTree)},
+		} {
+			if !strings.Contains(part.text, publicProse) || !strings.Contains(part.text, publicRef) {
+				t.Errorf("%s lost the public prose or visible binding %q: %s", part.name, publicRef, part.text)
+			}
+			if seesPrivate {
+				if !strings.Contains(part.text, privateRef) {
+					t.Errorf("%s lost the authorized binding %q: %s", part.name, privateRef, part.text)
+				}
+			} else if strings.Contains(part.text, producer) || strings.Contains(part.text, privateTask) {
+				t.Errorf("%s exposes the now-private plan binding %q: %s", part.name, privateRef, part.text)
+			}
+		}
+	}
+
+	requireTaken(t, "outsider can initially read the producer",
+		rig.send(t, scopedToken, http.MethodGet, producerPath, nil), http.StatusOK)
+	if !t.Run("before-privacy-change", func(t *testing.T) { check(t, scopedToken, true) }) {
+		t.FailNow()
+	}
+	rig.makePrivate(t)
+	requireTaken(t, "outsider can no longer read the producer",
+		rig.send(t, scopedToken, http.MethodGet, producerPath, nil), http.StatusNotFound)
+	requireTaken(t, "authorized reader can still read the producer",
+		rig.send(t, namingToken, http.MethodGet, producerPath, nil), http.StatusOK)
+	if !t.Run("authorized-after-privacy-change", func(t *testing.T) { check(t, namingToken, true) }) {
+		t.FailNow()
+	}
+	t.Run("outsider-after-privacy-change", func(t *testing.T) { check(t, scopedToken, false) })
 }
 
 // If this test fails because it is brittle, delete it.

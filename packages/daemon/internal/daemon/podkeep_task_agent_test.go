@@ -37,16 +37,18 @@ func TestOpenPhaseWorkerReadsEachTasksStepsAgent(t *testing.T) {
 		name   string
 		aState record.TaskState
 		aClaim supervise.ClaimState
+		aLoc   *runtime.Locator
 	}{
 		{
 			name:   "task a is held and both agents are live in the round's pod",
 			aState: record.TaskHeld,
 			aClaim: supervise.StateIdle,
+			aLoc:   loc,
 		},
 		{
 			name:   "both tasks are open and only task b's agent is live in the round's pod",
 			aState: record.TaskRunning,
-			aClaim: supervise.StateRetired,
+			aClaim: supervise.StateQueued,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -92,7 +94,7 @@ func TestOpenPhaseWorkerReadsEachTasksStepsAgent(t *testing.T) {
 				supervisor: &supervisor{store: st},
 			}
 			group := []supervise.Claim{
-				{Token: implA, Issue: key, Role: claim.RoleImplementer, State: tc.aClaim, Locator: loc},
+				{Token: implA, Issue: key, Role: claim.RoleImplementer, State: tc.aClaim, Locator: tc.aLoc},
 				{Token: implB, Issue: key, Role: claim.RoleImplementer, State: supervise.StateIdle, Locator: loc},
 			}
 			got, ok, err := sup.openPhaseWorker(ctx, key, group, round, keep)

@@ -19,6 +19,21 @@
     "block_id": {
       "type": "string"
     },
+    "child_issue": {
+      "type": "string"
+    },
+    "dependency_inputs": {
+      "items": {
+        "$ref": "#/components/schemas/TaskDependencyResult"
+      },
+      "type": "array"
+    },
+    "fixes_defect": {
+      "type": "string"
+    },
+    "guidance": {
+      "$ref": "#/components/schemas/PlanTaskGuidance"
+    },
     "id": {
       "type": "string"
     },
@@ -37,11 +52,23 @@
     "pull_request": {
       "type": "integer"
     },
+    "qualified_needs": {
+      "items": {
+        "$ref": "#/components/schemas/TaskNeed"
+      },
+      "type": "array"
+    },
     "repository": {
       "type": "string"
     },
     "role": {
       "type": "string"
+    },
+    "role_prompt": {
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "steps": {
       "items": {
@@ -49,15 +76,25 @@
       },
       "type": "array"
     },
+    "text": {
+      "type": "string"
+    },
     "type": {
       "type": "string"
     },
     "workspace": {
+      "enum": [
+        "issue",
+        "worktree",
+        "pod"
+      ],
       "type": "string"
     }
   },
   "required": [
-    "id"
+    "id",
+    "guidance",
+    "role_prompt"
   ],
   "type": "object"
 }

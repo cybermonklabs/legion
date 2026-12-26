@@ -34,7 +34,6 @@ type Inputs struct {
 	Experiments  []config.Experiment
 	Claims       []supervise.Claim
 	ClaimsOf     func(issues []record.Issue, liveRoots map[string]struct{}) ([]supervise.Claim, error)
-	Stranded     []supervise.Claim
 	Reports      map[claim.Token]capabilities.Report
 	Wakes        []api.WakeWaiting
 	Now          time.Time
@@ -330,7 +329,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR)
 		} else {
 			var merging, verifying string
-			var merges, mergingRead, verifies, verifyingRead bool
+			var mergingRead, verifies, verifyingRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
@@ -350,10 +349,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				}
 				if view.Tasks[i].MergeWait != nil {
 					if !mergingRead {
-						merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
+						if candidates := (&record.StoredPlan{Tasks: tasks}).MergingTasks(); len(candidates) == 1 {
+							merging = candidates[0]
+						}
 						mergingRead = true
 					}
-					if merges && task.Task == merging {
+					if merging != "" && task.Task == merging {
 						view.MergeWait = view.Tasks[i].MergeWait
 					}
 				}
@@ -455,7 +456,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 	reading, holders := blockers.SlotsReading(blockers.SlotsInputs{
 		Cap: in.Cap, Issues: judged.Issues, Slots: slots, Rows: rows, Facts: facts, Line: line,
-		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims, Stranded: in.Stranded,
+		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims,
 	})
 	projected.Admission.Slots = &reading
 	for key, holder := range holders {
@@ -484,7 +485,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		projected.Issues[issue.Key] = view
 	}
 	running := record.RunningRoots(own, facts)
-	whyStates(&projected, own, running, in.Stranded, rows, facts)
+	whyStates(&projected, own, running, rows, facts)
 	for _, issue := range own {
 		view, shown := projected.Issues[issue.Key]
 		if !shown {

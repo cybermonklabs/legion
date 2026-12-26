@@ -1,0 +1,48 @@
+{
+  "answers": [
+    {
+      "answer": "task-take",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "attempt",
+        "issue",
+        "task"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/task",
+      "addFieldPaths": [
+        "bootToken",
+        "deliveryId",
+        "generation",
+        "taskLaunch",
+        "taskLaunch.attempt",
+        "taskLaunch.issue",
+        "taskLaunch.launch",
+        "taskLaunch.task"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/tasks/take",
+      "change": "add",
+      "addFieldPaths": [
+        "grantId",
+        "issue",
+        "task"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "task-take",
+      "routes": [
+        "POST /legion/v1/tasks/take"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}

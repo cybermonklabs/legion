@@ -375,6 +375,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     }
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "Closed");
+    case "pull_request.finalized": {
+      const { repository, number, state, base } = event.payload;
+      return `Pull request ${repository}#${number} ${state === "merged" ? `merged into ${base}` : "closed without merging"}`;
+    }
     case "role.undelivered": {
       const kept = `Not delivered to role ${event.payload.role}: event ${event.payload.event_id} (${event.payload.event_type}) was kept ${event.payload.keeps} time${event.payload.keeps === 1 ? "" : "s"}`;
       return event.payload.reason === "expired"
@@ -385,6 +389,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Run report accepted";
     case "workflow.task.changed":
       return `Workflow state changed for task ${event.payload.task}.`;
+    case "workflow.wait.acknowledged":
+      return "Workflow wait acknowledged.";
+    case "workflow.wait.declared":
+      return "Workflow wait declared.";
     case "step.recorded":
     case "plan.recorded":
       return `Event recorded: ${event.type}`;

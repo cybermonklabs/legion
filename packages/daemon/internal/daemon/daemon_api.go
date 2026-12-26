@@ -41,6 +41,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var tokens appauth.Source
 	var grants *credential.Grants
 	var claimReady func(supervise.Claim)
+	var claimRegistered func(supervise.Claim)
 	var handoffCompleted func(issue, task string)
 	var confirmReportedMerge func(context.Context, record.PullRequest, string, string) (bool, error)
 	var roleHoldersChanged func(context.Context, supervise.Claim) error
@@ -60,12 +61,22 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var claimTasks api.ClaimTaskReader
 	var completions workflowcore.CompletionRunner
 	var workingCopyArg func(record.Issue, string) string
+	var takeTask api.TaskTaker
 	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
 		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
-		handoffCompleted = workflow.handoffCompleted
+		handoffCompleted = func(issue, task string) {
+			if workflow.taskIssues != nil && task == "" {
+				workflow.readAdmittedTask(issue)
+				return
+			}
+			workflow.handoffCompleted(issue, task)
+		}
+		if workflow.taskIssues == nil {
+			claimRegistered = workflow.prepareReport
+		}
 		confirmReportedMerge = workflow.confirmReportedMerge
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
@@ -85,6 +96,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		claimTasks = workflow.engine
 		workingCopyArg = workflow.engine.WorkingCopyArg
 		repositoryRoles = workflow.repositoryRoleDefinitions()
+		takeTask = s.taskTaker(workflow)
 	}
 	var keeper *controllerKeeper
 	if cfg.ControllerLaunch == config.ControllerLaunchDaemon {
@@ -104,76 +116,77 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		state.flowVersion = workflow.flowSnapshotVersion
 	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
-		State:                   state,
-		ConsumerLag:             consumerLag,
-		Intake:                  giveUps,
-		CallerPod:               callerPodOf(s.runtime),
-		Ready:                   ready.serving,
-		Supervisor:              s.supervisor,
-		AwaitStream:             s.awaitStream,
-		StreamPoint:             streamPoint,
-		PodUpdateRounds:         s.podUpdateRoundsView,
-		RequestPodUpdate:        s.requestPodUpdate,
-		BootTokens:              s.tokens,
-		Project:                 p.project,
-		DispatchProject:         cfg.Project,
-		OperatorToken:           p.operatorToken,
-		StateToken:              p.stateToken,
-		Controller:              st,
-		Steps:                   cfg.Gates.Steps(),
-		Deployment:              cfg.Deployment(),
-		RepositoryRoles:         repositoryRoles,
-		ControllerRepository:    p.controllerRepository,
-		ControllerSkills:        p.controllerSkills,
-		ControllerLaunched:      keeper != nil,
-		ControllerRegistered:    s.recorder.Registered,
-		PluginRelaunchable:      p.pluginRelaunchable,
-		NoPluginInstall:         noPluginInstall(cfg),
-		Backend:                 cfg.BackendFor,
-		Stopping:                s.stopping,
-		Drained:                 s.draining,
-		Decisions:               s.decided,
-		Log:                     s.log,
-		Pool:                    st.Pool(),
-		StateTransactions:       st.Pool(),
-		Handlers:                handlers,
-		PrepareRepository:       prepare,
-		RepositoryUnread:        unread,
-		AwaitRecovery:           await,
-		Record:                  records,
-		Dispatch:                client,
-		Tokens:                  tokens,
-		RepositoryVisibility:    visibility.read,
-		Served:                  p.repositories.servesRepository,
-		RepositoryRenames:       cfg.RepositoryRenames,
-		Serving:                 p.repositories.serving,
-		GitHubAPI:               githubAPI,
-		Grants:                  grants,
-		Releaser:                s.supervisor.deps.Runtime,
-		Trees:                   st,
-		Experiments:             cfg.ExperimentsDeclared(),
-		ClaimReady:              claimReadyHook(keeper, claimReady),
-		HandoffCompleted:        handoffCompleted,
-		ConfirmReportedMerge:    confirmReportedMerge,
-		WorkingCopyArg:          workingCopyArg,
-		PromptAgents:            promptAgents(p.roleReferences),
-		CapabilityReported:      s.capabilityReported,
-		RoleHoldersChanged:      roleHoldersChanged,
-		ReleaseRecords:          st,
-		ClaimActivity:           st,
-		ProjectReleaseHolds:     p.release.held,
-		ProjectRelease:          newProjectReleaser(s, st, workflow),
-		GateRegistrationRead:    p.gateRegistrationRead,
-		StatusWriteRead:         p.statusWriteRead,
-		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
-		Acceptance:              acceptance,
-		ClaimTasks:              claimTasks,
-		Completions:             completions,
-		IssueLocks:              issueLocks,
-		Pause:                   pauses,
-		P0BoundConfigured:       cfg.AdmissionP0Bound,
-		PodReleases:             st,
-		IssuePods:               issuePods,
+		State:                state,
+		ConsumerLag:          consumerLag,
+		Intake:               giveUps,
+		CallerPod:            callerPodOf(s.runtime),
+		Ready:                ready.serving,
+		Supervisor:           s.supervisor,
+		AwaitStream:          s.awaitStream,
+		StreamPoint:          streamPoint,
+		PodUpdateRounds:      s.podUpdateRoundsView,
+		RequestPodUpdate:     s.requestPodUpdate,
+		BootTokens:           s.tokens,
+		Project:              p.project,
+		DispatchProject:      cfg.Project,
+		OperatorToken:        p.operatorToken,
+		StateToken:           p.stateToken,
+		Controller:           st,
+		Steps:                cfg.Gates.Steps(),
+		Deployment:           cfg.Deployment(),
+		ProductionCheckRole:  new(string(cfg.Projects[cfg.Project].ProductionCheck)),
+		RepositoryRoles:      repositoryRoles,
+		ControllerRepository: p.controllerRepository,
+		ControllerSkills:     p.controllerSkills,
+		ControllerLaunched:   keeper != nil,
+		ControllerRegistered: s.recorder.Registered,
+		PluginRelaunchable:   p.pluginRelaunchable,
+		NoPluginInstall:      noPluginInstall(cfg),
+		Backend:              cfg.BackendFor,
+		Stopping:             s.stopping,
+		Drained:              s.draining,
+		Decisions:            s.decided,
+		Log:                  s.log,
+		Pool:                 st.Pool(),
+		StateTransactions:    st.Pool(),
+		Handlers:             handlers,
+		PrepareRepository:    prepare,
+		RepositoryUnread:     unread,
+		AwaitRecovery:        await,
+		Record:               records,
+		Dispatch:             client,
+		TakeTask:             takeTask,
+		Tokens:               tokens,
+		RepositoryVisibility: visibility.read,
+		Served:               p.repositories.servesRepository,
+		RepositoryRenames:    cfg.RepositoryRenames,
+		Serving:              p.repositories.serving,
+		GitHubAPI:            githubAPI,
+		Grants:               grants,
+		Releaser:             s.supervisor.deps.Runtime,
+		Trees:                st,
+		Experiments:          cfg.ExperimentsDeclared(),
+		ClaimReady:           claimReadyHook(keeper, claimReady),
+		ClaimRegistered:      claimRegistered,
+		HandoffCompleted:     handoffCompleted,
+		ConfirmReportedMerge: confirmReportedMerge,
+		WorkingCopyArg:       workingCopyArg,
+		PromptAgents:         promptAgents(p.roleReferences),
+		CapabilityReported:   s.capabilityReported,
+		RoleHoldersChanged:   roleHoldersChanged,
+		ClaimActivity:        st,
+		ProjectReleaseHolds:  p.release.held,
+		ProjectRelease:       newProjectReleaser(s, st, workflow),
+		GateRegistrationRead: p.gateRegistrationRead,
+		StatusWriteRead:      p.statusWriteRead,
+		Acceptance:           acceptance,
+		ClaimTasks:           claimTasks,
+		Completions:          completions,
+		IssueLocks:           issueLocks,
+		Pause:                pauses,
+		P0BoundConfigured:    cfg.AdmissionP0Bound,
+		PodReleases:          st,
+		IssuePods:            issuePods,
 	})
 
 	group, serving := errgroup.WithContext(ctx)
@@ -224,23 +237,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		case <-serving.Done():
 			return nil
 		}
-		report, cancel := context.WithTimeout(pg.Worker(serving, pg.ClassSupervise), strandedReportTimeout)
-		defer cancel()
-		if p.strandedReportContext != nil {
-			report = p.strandedReportContext(report)
-		}
-		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, cfg.Gates.Steps(), p.clock.Now, s.log)
-		if p.strandedReported != nil {
-			p.strandedReported()
-		}
-		return nil
-	})
-	group.Go(func() error {
-		select {
-		case <-serverStarted:
-		case <-serving.Done():
-			return nil
-		}
 		buildClaimIndexes(pg.Worker(serving, pg.ClassSupervise), st.BuildClaimIndexes, p.claimIndexRetry, s.log)
 		return nil
 	})
@@ -261,10 +257,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if workflow != nil {
 		stopRates = workflow.startRateEvents(pg.Worker(serving, pg.ClassSupervise), func() time.Time { return s.stopBy })
 		group.Go(func() error { return workflow.run(pg.Worker(serving, pg.ClassSupervise)) })
-		group.Go(func() error {
-			workflow.runBooted(pg.Worker(serving, pg.ClassSupervise), bootID)
-			return nil
-		})
 	}
 	if keeper != nil {
 		group.Go(func() error {

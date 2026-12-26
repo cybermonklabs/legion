@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Legion runs one role per task in a selected plan. Independent tasks can run together, a join combines their recorded revisions, and separate test and review tasks report against the joined head. Running work and its evidence carry through the upgrade.
+time: 2026-12-25T05:13:24Z
+custom:
+  Issue: INFRA-3570

@@ -128,6 +128,10 @@ var ItemRowWriters = map[string]map[string]string{
 		"handBackApprovalAsk": "the document's owner lock (requireOpenOwner)",
 		"openApprovalAsk":     "the document's owner lock (requireOpenOwner)",
 	},
+	"internal/dispatch/api/task_dependent_notices.go": {
+		"appendTaskNoticeMessages": "the issue's owner lock (store.LockOwner) for an issue notice; " +
+			"a direct cancellation message names no item owner",
+	},
 	"internal/dispatch/asks/settle.go": {
 		"Queue": "the ask's owner lock, which every caller holds before it plans the change " +
 			"(asks.PlanSettle, docs.Ledger.PlanSettle): the answer route (transitionAskTx, " +

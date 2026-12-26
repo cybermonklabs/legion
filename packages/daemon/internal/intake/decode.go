@@ -12,8 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -214,7 +216,6 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 		return nil, fmt.Errorf("decode the listener's wake report: %w", err)
 	}
 	switch report.Kind {
-	case ListenerWakeReady:
 	case ListenerWakeRole:
 		role, ok := roleOfProject(report.Role, project)
 		if !ok {
@@ -455,7 +456,8 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
 	"check.state_changed",
-	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
+	report.Event,
+	"result.recorded", "result.retracted", "result.superseded", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
 
 func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
@@ -480,7 +482,11 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			BlockedBy        []string                   `json:"blocked_by"`
 			Claim            json.RawMessage            `json:"claim"`
 			ExternalLinks    json.RawMessage            `json:"external_links"`
-			WriteID          string                     `json:"write_id"`
+			ClosedAt         *time.Time                 `json:"closed_at"`
+			Close            *struct {
+				Disposition string `json:"disposition"`
+				RequestID   string `json:"request_id"`
+			} `json:"close"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -510,18 +516,29 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		personActor := personOf(dispatch.Actor(event.Actor))
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
-		var writeSeq int64
-		if issue.WriteID != "" {
-			writeSeq = event.Seq
+		var verifiedCloseAt *time.Time
+		if event.Type == "issue.closed" && issue.Status == record.DoneStatus && issue.Close != nil &&
+			issue.Close.Disposition == "verified" && uuid.Validate(issue.Close.RequestID) == nil &&
+			issue.ClosedAt != nil && !issue.ClosedAt.IsZero() {
+			verifiedCloseAt = issue.ClosedAt
 		}
 		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
+			StatusChanged: statusChanged(event.Type, issue.Changed), VerifiedCloseAt: verifiedCloseAt}, nil
 	}
 	switch event.Type {
+	case report.Event:
+		var wake report.Wake
+		if err := json.Unmarshal(event.Payload, &wake); err != nil {
+			return nil, fmt.Errorf("decode Dispatch report wake: %w", err)
+		}
+		if uuid.Validate(wake.Run) != nil || uuid.Validate(wake.Receipt) != nil {
+			return nil, errors.New("Dispatch report wake requires a run and receipt ID")
+		}
+		return DispatchReport{Issue: event.IssueKey, Run: wake.Run, Receipt: wake.Receipt}, nil
 	case "artifact.approved", "artifact.changes_requested":
 		var artifact struct {
 			ArtifactID     string          `json:"artifact_id"`
@@ -699,7 +716,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return DispatchClaim{Key: event.IssueKey, Seq: event.Seq, ClaimedBy: holder}, nil
 	case "check.state_changed":
 		return decodeCheckState(event)
-	case "result.recorded", "result.retracted":
+	case "result.recorded", "result.retracted", "result.superseded":
 		var result struct {
 			ResultID string `json:"result_id"`
 			Check    string `json:"check_block_id"`

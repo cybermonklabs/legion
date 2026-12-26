@@ -8,6 +8,28 @@ import type {
 } from "./dispatch-api-v2.generated";
 
 export type * from "./dispatch-api-v2.generated";
+export {
+  type IssueClosedDisposition,
+  IssueClosedDispositionSchema,
+  PlanCancellationsSchema,
+  type PlanTaskCancellation,
+  PlanTaskCancellationSchema,
+  type PlanTaskFixesDefect,
+  PlanTaskFixesDefectSchema,
+  type PullRequestFinalizedPayload,
+  PullRequestFinalizedPayloadSchema,
+  type TaskSlotCancelReason,
+  TaskSlotCancelReasonSchema,
+  type VerifiedCloseRecord,
+  VerifiedCloseRecordSchema,
+  type VerifiedCloseRefusalCode,
+  VerifiedCloseRefusalCodes,
+  type VerifiedCloseRequest,
+  VerifiedCloseRequestSchema,
+  type VerifiedCloseState,
+  VerifiedCloseStateSchema,
+} from "./dispatch-verified-close";
+export { type WorkflowSnapshot, WorkflowSnapshotFactsSchema } from "./dispatch-workflow-snapshot";
 
 export type WorkflowRunReportInput = Omit<Submission, "session"> & { readonly session?: never };
 
@@ -50,7 +72,13 @@ export const WorkflowRunReportReceiptSchema = z.object({
   rating_reason: z.string().nullish(),
   return_to: z.number().int().positive().optional(),
   failed_tasks: z.array(z.string()).optional(),
-  pull_request: z.object({ repository: z.string(), number: z.number().int().positive() }).optional(),
+  pull_request: z
+    .object({
+      repository: z.string(),
+      number: z.number().int().positive(),
+      merge_commit: z.string().optional(),
+    })
+    .optional(),
   reason: z.string().optional(),
   handoff_id: z.uuid().optional(),
   handoff_version: z.number().int().positive().optional(),

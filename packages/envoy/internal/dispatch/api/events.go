@@ -481,7 +481,7 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
 		seesUnknownReplySource := s.eventSeesUnknownReplySource(ctx, viewer)
 		for i := range events {
-			if _, err := projectEventRelationships(&events[i], viewer, seesUnknownReplySource); err != nil {
+			if _, err := s.projectEventRelationships(ctx, &events[i], viewer, seesUnknownReplySource); err != nil {
 				return nil, err
 			}
 		}

@@ -19,6 +19,20 @@ type Refusal struct {
 	Code      Code
 }
 
+var (
+	CloseInputInvalid         = Condition{"verified close body names no request_id UUID or expected_revision"}
+	CloseCallerNotPermitted   = Condition{"verified close by a caller that is neither the issue's proven daemon nor a person"}
+	CloseRevisionMoved        = Condition{"verified close of an issue whose revision moved since its caller read it"}
+	CloseChildNotDone         = Condition{"verified close of an issue with a child that is not done"}
+	ClosePullRequestStillOpen = Condition{"verified close of an issue with an attributed pull request still open"}
+	CloseDeliveryAbsent       = Condition{"verified close of an issue with a planned merge not delivered, or with no protected merge and no approved check"}
+	CloseCheckStandsFailed    = Condition{"verified close of an issue with a current check whose fail stands"}
+	CloseCheckNotPassed       = Condition{"verified close of an issue with a current check that has no standing pass"}
+	CloseDefectRecorded       = Condition{"verified close of an issue with an open defect"}
+	CloseAskNotSettled        = Condition{"verified close of an issue with an ask neither answered nor resolved"}
+	CloseRequestChanged       = Condition{"verified close whose request_id names another expected_revision or actor"}
+)
+
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
 // {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
 // version a Define body names (POST /api/v2/definitions's version) that its document does not
@@ -35,11 +49,14 @@ var (
 	RunReportCallerWrong     = Condition{"caller is not the issue daemon or the launch's worker as required"}
 	RunReportAbsent          = Condition{"run, launch binding, or report receipt missing"}
 	RunReportDoesNotStand    = Condition{"launch is stale or the receipt state does not permit this write"}
+	WorkflowWaitAbsent       = Condition{"this issue does not hold the wait"}
+	WorkflowWaitCallerWrong  = Condition{"caller is not the issue's current proven architect"}
+	WorkflowWaitChanged      = Condition{"request does not match the recorded wait or its answer"}
+	WorkflowWaitNotOnPerson  = Condition{"declared ask is not with a person and holds no matching person answer"}
 	BroadcastMissing         = Condition{"broadcast missing"}
 	PriorityMissing          = Condition{"priority missing"}
 	ResultMissing            = Condition{"result missing"}
 	AgentTokenMissing        = Condition{"agent token missing"}
-	SessionGroupMissing      = Condition{"session group missing"}
 	NearCopyCheckMissing     = Condition{"near-copy check missing"}
 	GoingRequestMissing      = Condition{"going request missing"}
 	BlockMissing             = Condition{"block missing"}
@@ -63,9 +80,6 @@ var (
 	// a member of POST /api/v2/projects/{key}/architecture-syncs's repos) that the project has no
 	// source from, before the route acts or while it runs.
 	ArchitectureSourceMissing = Condition{"architecture source missing"}
-	// DeployRunMissing is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that names no
-	// run of the deployment's deploy repository Dispatch holds.
-	DeployRunMissing = Condition{"deploy run missing"}
 	// SearchRecordMissing is the {id} of a search record (POST
 	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
 	// search's record is not stored yet, which a hit opened before that store ends meets.
@@ -85,9 +99,6 @@ var (
 
 // The conditions of a path value written in no form the object it names takes.
 var (
-	// RunIDMalformed is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that is no
-	// positive integer, the form of a GitHub run id.
-	RunIDMalformed = Condition{"run id malformed"}
 	// SessionIDMalformed is a {session_id} that is no session id: empty, or holding /, ?, #,
 	// whitespace, a control character or <>"'`[]| (text.IsSessionID).
 	SessionIDMalformed = Condition{"session id malformed"}
@@ -620,6 +631,9 @@ var (
 	ResultRetractedBefore            = Condition{"result retracted before"}
 	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
 	RetractionReasonBlank            = Condition{"retraction reason blank"}
+	ResultSupersessionInvalid        = Condition{"supersession input or pair invalid"}
+	ResultSupersessionReviewer       = Condition{"supersession without independent reviewer identity"}
+	ResultSupersessionAlreadySet     = Condition{"supersession already recorded with different details"}
 	StepInputInvalid                 = Condition{"step input invalid"}
 	StepOfAnotherIssue               = Condition{"step of another issue"}
 	StepWriterNotTheDaemon           = Condition{"step or plan written by another than the project's daemon"}
@@ -717,19 +731,9 @@ var (
 	SearchRecordsWindowOverADay = Condition{"search records window over 24 hours"}
 )
 
-// The conditions of what a session group, a project, an architecture source and a priority write
+// The conditions of what a project, an architecture source and a priority write
 // refuses.
 var (
-	// SessionGroupInvalid is a session group's name or sessions the write refuses, or an edit
-	// that would leave it empty.
-	SessionGroupInvalid = Condition{"session group invalid"}
-	// SessionAlreadyGrouped is a session another group holds.
-	SessionAlreadyGrouped = Condition{"session already grouped"}
-	// SessionGroupNameHeld is a session group's name another group has.
-	SessionGroupNameHeld = Condition{"session group name held"}
-	// SessionGroupNameTitled is a session group's name that is the title of a session outside
-	// the group.
-	SessionGroupNameTitled = Condition{"session group name is a session title"}
 	// ProjectInputInvalid is a project's key, name, default assignee, gated steps or default
 	// repository the write refuses, or a patch that names none of them.
 	ProjectInputInvalid = Condition{"project input invalid"}
@@ -929,11 +933,6 @@ var (
 	// WorkflowChangesDayInvalid is GET /api/v2/workflow-changes's day that is missing or no UTC
 	// date, YYYY-MM-DD.
 	WorkflowChangesDayInvalid = Condition{"workflow changes day invalid"}
-	// ProjectTelemetryQueryInvalid is a project's telemetry read whose query names no window it
-	// reads: GET /api/v2/projects/{key}/delivery's from or to that is no RFC3339 time, a from not
-	// before its to, or a window wider than 84 days, and GET /api/v2/projects/{key}/pipeline's at
-	// that is no RFC3339 time.
-	ProjectTelemetryQueryInvalid = Condition{"project telemetry query invalid"}
 )
 
 // The conditions of what the caller's credential covers.
@@ -1009,9 +1008,6 @@ var (
 	// BrokerUnconfigured is a request to a route that relays to the secrets broker, on a Dispatch
 	// configured with none (DISPATCH_AGENT_SECRETS_URL unset).
 	BrokerUnconfigured = Condition{"secrets broker unconfigured"}
-	// DeliveryUnconfigured is a request to a route that reads the deployment's delivery settings,
-	// on a Dispatch that holds none (no delivery_settings row).
-	DeliveryUnconfigured = Condition{"delivery settings unconfigured"}
 	// MergeBotUnconfigured is a request to a merge-bot read, GET /api/v2/merge-bot/groups or
 	// /shadow, on a Dispatch that holds no merge bot records (api.Deps.MergeBot nil).
 	MergeBotUnconfigured = Condition{"merge bot unconfigured"}

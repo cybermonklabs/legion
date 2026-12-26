@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -260,7 +261,7 @@ func (d *launchers) podLaunchers(issue, podUID string) (reader *launcherSession,
 
 var _ runtime.PodWorkspaceReader = (*Runtime)(nil)
 
-func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	pod, read := r.IssuePod(issue)
 	switch {
 	case !read:
@@ -268,25 +269,25 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads b
 	case pod == "":
 		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace: the runtime holds no pod of the issue", issue)
 	}
-	return r.launcherWorkspaceWork(ctx, issue, pod, allHeads, mergedHeads)
+	return r.launcherWorkspaceWork(ctx, issue, pod, mergedHeads)
 }
 
-func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.launcherWorkspaceRead(ctx, issue, pod, allHeads, mergedHeads)
+func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	work, err := r.launcherWorkspaceRead(ctx, issue, pod, mergedHeads)
 	if err != nil {
 		return work, err
 	}
 	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.launcherWorkspaceRead(ctx, issue, pod, allHeads, heads)
+		return r.launcherWorkspaceRead(ctx, issue, pod, heads)
 	}), nil
 }
 
-func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session == nil {
 		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
 	}
-	return r.launcherRead(ctx, issue, pod, session, allHeads, mergedHeads)
+	return r.launcherRead(ctx, issue, pod, session, false, mergedHeads)
 }
 
 func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, unasked []claim.Token) error {
@@ -331,7 +332,7 @@ func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *
 		return none, fmt.Errorf("read %s's workspace through launcher %s: answered by a %s frame", issue, session.token, answer.FrameType())
 	}
 	if result.OK && allHeads && !result.AllHeads {
-		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher did not make the all-head read a disk a pause holds needs: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
+		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher answered clean without counting side heads and did not make the all-head read asked in its place: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
 	}
 	work, refused, err := runtime.WorkspaceWorkOf(result)
 	switch {
@@ -656,11 +657,14 @@ func (d *launchers) stop(ctx context.Context, token claim.Token, podUID string, 
 	if !result.OK {
 		return fmt.Errorf("launcher %s stop generation %d: %s", token, command.Generation, result.Error)
 	}
+	if command.ProveScope && !result.ScopeEnded {
+		return fmt.Errorf("launcher %s did not prove the process scope of generation %d ended", token, command.Generation)
+	}
 	if session != nil {
 		session.mu.Lock()
 		if child := session.state.Child; child != nil && child.Generation == command.Generation {
 			session.state.Child = nil
-			session.state.LastExit = &shimwire.LauncherExit{Generation: command.Generation}
+			session.state.LastExit = &shimwire.LauncherExit{Generation: command.Generation, ScopeEnded: result.ScopeEnded}
 		}
 		session.mu.Unlock()
 	}
@@ -753,12 +757,21 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	_, values := r.launchEnvironment(l)
 	values = append(values, bootTokenKey+"_FILE="+dir+"/"+bootTokenKey)
+	if l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil {
+		values = append(values,
+			workspace.TaskRepositoryVariable+"="+l.spec.Repository.String(),
+			workspace.TaskDefaultBranchVariable+"="+l.spec.DefaultBranch)
+	}
 	if r.captureSessionEvidence && !l.runsClaude() {
 		shim = append(shim, "--"+shimwire.SessionEvidenceFlag, l.omp.session)
 	}
 	files := maps.Clone(l.secrets)
 	if files == nil {
 		files = map[string]string{}
+	}
+	if l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil && len(r.gitCA) != 0 {
+		files[workspace.GitOriginCASecret] = string(r.gitCA)
+		values = append(values, workspace.GitOriginCAFileVariable+"="+dir+"/"+workspace.GitOriginCASecret)
 	}
 	files[bootTokenKey] = l.spec.BootToken
 	files[runtime.SystemPromptFile] = l.prompt
@@ -778,7 +791,8 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation,
-		Argv: append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
+		TaskScope: l.spec.TaskScope,
+		Argv:      append(shim, append([]string{"--"}, agentArgv...)...), Env: values, Files: files,
 		ResumeFile: l.spec.ResumeSessionFile, GitHubCredential: l.gitHubCredential,
 	}
 	if !l.spec.ResumeByAgent {

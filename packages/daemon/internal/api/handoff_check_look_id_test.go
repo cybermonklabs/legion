@@ -423,7 +423,7 @@ func TestAReportWithoutTheCurrentLooksIDRecordsNothing(t *testing.T) {
 
 func TestANamedReportFromATestingTurnWithNoLookIDIsNoProductionPass(t *testing.T) {
 	t.Parallel()
-	h, facts, tester, _ := mergedCloseBehindATestingTurn(t)
+	h, facts, tester, machine := mergedCloseBehindATestingTurn(t)
 	opened := recordedCheck(t, h, "LEGION-209").OpenedAt
 	for _, tc := range []struct {
 		lookID string
@@ -444,6 +444,7 @@ func TestANamedReportFromATestingTurnWithNoLookIDIsNoProductionPass(t *testing.T
 		theCheckIsUntouched(t, h, facts)
 	}
 
+	retireClosedTaskDelivery(t, tester, machine)
 	tester.worksLook(t, 1, opened)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "driven in production", Verdict: "pass",
 		CheckOpenedAt: &opened, LookID: recordedCheck(t, h, "LEGION-209").LookID}))

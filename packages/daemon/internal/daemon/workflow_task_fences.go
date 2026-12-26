@@ -39,6 +39,14 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		if err != nil || !stands {
 			return err
 		}
+		if d.ID != "" && d.Phase != "" && d.Phase != phase.Retro && d.PlanTask == "" && d.OwnerStep == nil {
+			task, bound, err := w.unnamedTaskOf(ctx, tx, c, d, generation)
+			if err != nil || !bound {
+				stands = false
+				return err
+			}
+			d.PlanTask = task
+		}
 		if d.OwnerStep != nil {
 			if stands, err = ownerStepRunsIn(ctx, tx, w.records, *issue, record.NoticeStep(*d.OwnerStep)); err != nil || !stands {
 				return err
@@ -67,6 +75,24 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		return false, fmt.Errorf("read %s for the step of its task: %w", c.Issue, err)
 	}
 	return stands, nil
+}
+
+func (w *workflowRuntime) unnamedTaskOf(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery, generation uint64) (string, bool, error) {
+	if d.Entry > 0 {
+		role := d.Role
+		if role == "" {
+			role = c.Role
+		}
+		run, found, err := w.records.RunOfEntry(ctx, tx, c.Issue, generation, c.Token, role, d.Entry)
+		if err != nil || found {
+			return run.Ref.Task().String(), found, err
+		}
+	}
+	tasks, err := w.records.TasksOfClaim(ctx, tx, c.Issue, generation, c.Token)
+	if err != nil || len(tasks) != 1 {
+		return "", false, err
+	}
+	return tasks[0], true, nil
 }
 
 func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, generation uint64, c supervise.Claim, d supervise.Delivery) (bool, error) {
@@ -117,7 +143,7 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 
 func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
 	if at == phase.Retro {
-		retro, err := records.RunRetro(ctx, tx, issue, generation)
+		retro, err := readTaskRetro(ctx, tx, records, record.TaskRetroKey{Issue: issue, Generation: generation, Task: task}, token)
 		if err != nil {
 			return false, err
 		}
@@ -168,20 +194,45 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 	return stands, nil
 }
 
-func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun) (bool, error) {
-	open := true
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := w.records.Issue(ctx, tx, key)
+func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	key := record.TaskRetroKey{Issue: c.Issue, Generation: uint64(d.RetroRun), Task: d.PlanTask}
+	var open bool
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, key.Issue)
 		if err != nil || issue == nil {
 			return err
 		}
-		retro, err := w.records.RunRetro(ctx, tx, key, uint64(run))
-		open = retro != nil && retro.Open() && record.RetroTaskHolds(*issue, uint64(run))
+		retro, err := readTaskRetro(ctx, tx, w.records, key, c.Token)
+		if err != nil || retro == nil || !retro.Open() || retro.Agent != c.Token {
+			return err
+		}
+		plan, err := w.records.Plan(ctx, tx, key.Issue, key.Generation)
+		open = err == nil && record.TaskRetroHolds(*issue, plan, *retro)
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read whether the retro of no phase, after the close or beside the merge, of run %d of %s is open: %w", run, key, err)
+		return false, fmt.Errorf("read whether the retro of %s run %d task %q is open: %w", key.Issue, key.Generation, key.Task, err)
 	}
 	return open, nil
+}
+
+func readTaskRetro(ctx context.Context, tx pgx.Tx, records record.Store, key record.TaskRetroKey, agent claim.Token) (*record.RunRetro, error) {
+	if key.Task == "" {
+		retro, err := records.RetroOfAgent(ctx, tx, key.Issue, key.Generation, agent)
+		if err != nil || retro != nil {
+			return retro, err
+		}
+		retros, err := records.RetrosOfRun(ctx, tx, key.Issue, key.Generation)
+		if err != nil || len(retros) != 1 || !retros[0].Legacy {
+			return nil, err
+		}
+		return &retros[0], nil
+	}
+	retro, err := records.RetroOfTask(ctx, tx, key)
+	if err != nil || retro != nil {
+		return retro, err
+	}
+	key.Task = ""
+	return records.RetroOfTask(ctx, tx, key)
 }
 
 func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -117,6 +118,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 			var run record.Run
 			var pr *record.PullRequest
 			var reviewPulls []record.PullRequest
+			var priorDecision *record.ReviewDecision
 			onTask(t, r.pool, r.engine, key, w.Task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 				var found bool
 				var err error
@@ -131,6 +133,11 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				if err != nil || from != phase.Reviewing {
 					return err
 				}
+				reviewer, err := r.engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+				if err != nil {
+					return err
+				}
+				priorDecision = reviewer.Decision
 				pulls, err := r.engine.roundPullsOn(ctx, tx, s, pr)
 				if err != nil {
 					return err
@@ -161,7 +168,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 			}
 			if from == phase.Reviewing {
 				session := "ses-reviewer-" + key
-				seedRunClaim(t, r.pool, key, run.Role, run.Ref.Generation(), "working", "", session)
+				seedRunClaim(t, r.pool, key, run.Role, run.Ref.Generation(), "working", session)
 				for _, pull := range reviewPulls {
 					id := run.Kept.ID + ":" + prName(pull.Repo, pull.Number)
 					if pull.State == record.PullRequestOpen {
@@ -170,7 +177,7 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 								Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded,
 								ReadAt: r.engine.now()}))
 					}
-					mustTake(t, "the reviewer's own approval", r.apply("retro-walk-review:"+id,
+					mustTake(t, "the reviewer's GitHub observation", r.apply("retro-walk-review:"+id,
 						intake.PullRequestReview{Repo: pull.Repo, Number: pull.Number, ID: run.Ref.Starts(), State: "approved",
 							CommitID: pull.HeadSHA, HeadSHA: pull.HeadSHA, Author: r.engine.cfg.ReviewAppLogin, SubmittedAt: r.engine.now(),
 							Body: "approved", Submitted: submittedAt(run.Claim, pull.HeadSHA, run.Entry.Entry)}))
@@ -178,12 +185,73 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 				finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
 			}
 			mustTake(t, "the worker's passing completion", complete(t, r.pool, r.engine, "retro-walk-complete:"+run.Kept.ID, report))
+			if from == phase.Reviewing {
+				if got := issueAt(t, r.pool, key); got != phase.Reviewing {
+					t.Fatalf("the GitHub observation and positional handoff moved %s to %s without a task decision", key, got)
+				}
+				r.continueAfterRetainedApproval(t, key, w.Task, report, reviewPulls, run.Ref.Starts(), priorDecision)
+			}
 		}
 		finishRetroWalkAncestry(t, r.pool, r.engine, key, w.Task)
 		if got := issueAt(t, r.pool, key); got != line[next] {
 			t.Fatalf("the %s of %s left it in %s, want %s", trigger, key, got, line[next])
 		}
 	}
+}
+
+// Dispatch decides whether review evidence stands. The downstream lifecycle
+// fixture supplies that decision after the handoff and repository observations.
+func (r *retroRig) continueAfterRetainedApproval(t *testing.T, key, task string, report intake.HandoffComplete, pulls []record.PullRequest, reviewID int64, priorDecision *record.ReviewDecision) {
+	t.Helper()
+	onTask(t, r.pool, r.engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		row, err := r.engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(row.Decision, priorDecision) {
+			return fmt.Errorf("repository observations and the handoff changed the review decision from %+v to %+v", priorDecision, row.Decision)
+		}
+		if row.HandoffRecord != report.HandoffRecord || row.HandoffVersion != report.HandoffVersion || row.HandoffCommit != report.Commit {
+			return fmt.Errorf("review handoff = %q version %d at %q, want %q version %d at %q",
+				row.HandoffRecord, row.HandoffVersion, row.HandoffCommit, report.HandoffRecord, report.HandoffVersion, report.Commit)
+		}
+		pr, err := r.engine.scopePullRequestRow(ctx, tx, s)
+		if err != nil {
+			return err
+		}
+		for _, pull := range pulls {
+			observed, err := r.engine.pullRequestRow(ctx, tx, pull.Repo, pull.Number)
+			if err != nil {
+				return err
+			}
+			if observed == nil || observed.HeadSHA != pull.HeadSHA || observed.ReviewSeen.ID != reviewID {
+				return fmt.Errorf("pull %s did not retain review %d at %s", prName(pull.Repo, pull.Number), reviewID, pull.HeadSHA)
+			}
+			if !reflect.DeepEqual(observed.ReviewDecision, pull.ReviewDecision) {
+				return fmt.Errorf("repository observations changed the review decision of %s", prName(pull.Repo, pull.Number))
+			}
+			decision := &record.ReviewDecision{State: "approved", Head: pull.HeadSHA, ReviewID: reviewID}
+			if r.engine.roundsOwn(pr, pull) {
+				row.Decision = decision
+			} else if err := r.engine.PutLinkedDecision(ctx, tx, pull.Repo, pull.Number, decision); err != nil {
+				return err
+			}
+		}
+		if row.Decision == nil {
+			return fmt.Errorf("the review handoff has no approval of its own pull request")
+		}
+		if err := r.engine.store.PutPhase(ctx, tx, row); err != nil {
+			return err
+		}
+		ready, err := r.engine.approveAttestation(ctx, tx, s, row)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			return fmt.Errorf("the reviewer could not attest its pull request at %s", report.Commit)
+		}
+		return r.engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pr, "")
+	})
 }
 
 func finishRetroWalkAncestry(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string) {
@@ -282,7 +350,7 @@ func (r *retroRig) owner(t *testing.T, key, status string) {
 
 func (r *retroRig) seedOwner(t *testing.T) {
 	t.Helper()
-	seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "working", "", ownerSession)
+	seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "working", ownerSession)
 }
 
 func (r *retroRig) report(t *testing.T, key string, generation uint64) intake.Result {
@@ -371,14 +439,14 @@ func lingering(t *testing.T, pool *pgxpool.Pool, key string) {
 	}
 }
 
-func seedRunClaim(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, generation uint64, state, suspendedBy, session string) {
+func seedRunClaim(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, generation uint64, state, session string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-		suspended_by, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'legion', 'LEGION-208', $2, $3, 1, $4, '', $5, $6, $7, 0, 0, 0, 0)
-		on conflict (token) do update set state = excluded.state, suspended_by = excluded.suspended_by, session = excluded.session,
+		serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', 'LEGION-208', $2, $3, 1, $4, '', $5, $6, 0, 0, 0, 0)
+		on conflict (token) do update set state = excluded.state, session = excluded.session,
 		serving_generation = excluded.serving_generation`,
-		treeRoleToken(t, issue, role), issue, string(role), session, state, suspendedBy, int64(generation)); err != nil {
+		treeRoleToken(t, issue, role), issue, string(role), session, state, int64(generation)); err != nil {
 		t.Fatalf("seed the %s claim of %s: %v", role, issue, err)
 	}
 }
@@ -390,7 +458,7 @@ func deliverRetro(t *testing.T, pool *pgxpool.Pool, key string, generation uint6
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("deliver the start of %s's retro: %d rows, %v; want its one queued start", key, tag.RowsAffected(), err)
 	}
-	seedRunClaim(t, pool, key, claim.RoleImplementer, generation, "working", "", "ses-implementer-"+key)
+	seedRunClaim(t, pool, key, claim.RoleImplementer, generation, "working", "ses-implementer-"+key)
 }
 
 func rowsSince(t *testing.T, pool *pgxpool.Pool, issue, kind string, mark int64) []outboxRow {
@@ -446,7 +514,7 @@ func checkStartsOf(requests []record.SuperviseRequest) []record.SuperviseRequest
 func stopsOf(requests []record.SuperviseRequest, role claim.Role) []record.SuperviseRequest {
 	var got []record.SuperviseRequest
 	for _, request := range requests {
-		if request.Role == role && (request.Op == "issue_close" || request.Op == "suspend" || request.Op == "tree_close") {
+		if request.Role == role && (request.Op == "issue_close" || request.Op == "end_session" || request.Op == "tree_close") {
 			got = append(got, request)
 		}
 	}
@@ -497,8 +565,10 @@ func (row runRetroRow) open() bool { return row.openedAt != nil && row.ended == 
 
 func runRetrosOf(t *testing.T, pool *pgxpool.Pool, issue string) []runRetroRow {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, entry, ended_at, outcome, ended_by
-		from run_retros where issue = $1 order by generation desc`, issue)
+	rows, err := pool.Query(t.Context(), `select r.generation, r.tree, r.started_at, coalesce(l.retro_started_at, r.retro_started_at),
+		l.opened_at, l.bound_at, coalesce(l.agent, ''), coalesce(l.entry, 0), l.ended_at, coalesce(l.outcome, ''), coalesce(l.ended_by, '')
+		from run_retros r left join retro_lifecycles l using (issue, generation)
+		where r.issue = $1 order by r.generation desc, l.task`, issue)
 	if err != nil {
 		t.Fatalf("read the run_retros rows of %s: %v", issue, err)
 	}
@@ -838,6 +908,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			if result := r.apply("close-root", intake.CloseRoot{Issue: "LEGION-208", Reason: "the person decided the tree is done"}); result.Refusal != nil {
 				t.Fatalf("close_root was refused: %+v", result.Refusal)
 			}
+			closeAskedThenClosed(t, r.pool, r.apply, "LEGION-208")
 			lingering(t, r.pool, "LEGION-208")
 			assertRetroOwed(t, r.pool, "LEGION-208", 1, mark)
 		}},
@@ -888,6 +959,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			mark := lastOutboxID(t, r.pool)
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
 			r.closeOnChecks(t, "LEGION-209", 3)
+			closeAskedThenClosed(t, r.pool, r.apply, "LEGION-209")
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)
 			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 1, 1)
 			assertRetroHad(t, r.pool, "LEGION-209", 3)
@@ -903,6 +975,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			mark := lastOutboxID(t, r.pool)
 			r.person(t, "LEGION-210", "done")
 			r.closeOnChecks(t, "LEGION-209", 3)
+			closeAskedThenClosed(t, r.pool, r.apply, "LEGION-209")
 			assertNoRetroQueued(t, r.pool, "LEGION-209", mark)
 			assertClosedAsToday(t, r.pool, "LEGION-209", mark, 1, 1)
 			assertRetroHad(t, r.pool, "LEGION-209", 3)
@@ -938,6 +1011,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			if result := r.apply("close-root", intake.CloseRoot{Issue: "LEGION-208", Reason: "the person decided no change is needed"}); result.Refusal != nil {
 				t.Fatalf("close_root was refused: %+v", result.Refusal)
 			}
+			closeAskedThenClosed(t, r.pool, r.apply, "LEGION-208")
 			lingering(t, r.pool, "LEGION-208")
 			assertNoRetroQueued(t, r.pool, "LEGION-208", mark)
 			assertClosedAsToday(t, r.pool, "LEGION-208", mark, 1, 1)
@@ -1091,6 +1165,7 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.at(bound + 4*time.Minute)
 			mark := r.mark(t)
 			r.closeOnChecks(t, "LEGION-208", 2, passing("c-after", "merge-42"))
+			closeAskedThenClosed(t, r.pool, r.apply, "LEGION-208")
 			lingering(t, r.pool, "LEGION-208")
 			assertRetroOwed(t, r.pool, "LEGION-208", 2, mark)
 			if got := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindIssueSuspend), mark); len(got) != 0 {
@@ -1417,7 +1492,7 @@ func TestARootsCloseSparesAMembersOpenRetro(t *testing.T) {
 		if role == claim.RoleImplementer {
 			continue
 		}
-		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != "suspend" {
+		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != "end_session" {
 			t.Fatalf("stops of the member's %s at the root's close = %+v, want the linger's suspend", role, stops)
 		}
 	}
@@ -1568,7 +1643,7 @@ func TestAWokenRootArchitectIsSuspendedOnceNoRetroOfItsTreeIsOpen(t *testing.T) 
 	r.person(t, "LEGION-210", "done")
 	r.person(t, "LEGION-208", "done")
 	lingering(t, r.pool, "LEGION-208")
-	seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "idle", "", ownerSession)
+	seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "idle", ownerSession)
 
 	for _, open := range []struct {
 		key        string
@@ -1586,7 +1661,7 @@ func TestAWokenRootArchitectIsSuspendedOnceNoRetroOfItsTreeIsOpen(t *testing.T) 
 	if result := r.report(t, "LEGION-210", 3); result.Refusal != nil {
 		t.Fatalf("the report of LEGION-210's retro was refused: %+v", result.Refusal)
 	}
-	if stops := stopsOf(supervisesSince(t, r.pool, "LEGION-208", last), claim.RoleArchitect); len(stops) != 1 || stops[0].Op != "suspend" {
+	if stops := stopsOf(supervisesSince(t, r.pool, "LEGION-208", last), claim.RoleArchitect); len(stops) != 1 || stops[0].Op != "end_session" {
 		t.Fatalf("stops of the root architect once the tree's last retro ended = %+v, want one suspend", stops)
 	}
 	if got := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindIssueSuspend), last); len(got) != 1 {
@@ -1611,7 +1686,7 @@ func newHourAfterRetros(t *testing.T, wake bool) *hourAfterRetros {
 	h.runTo(t, "LEGION-209", phase.Implementing)
 	h.person(t, "LEGION-208", "done")
 	lingering(t, h.pool, "LEGION-208")
-	seedRunClaim(t, h.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "daemon", "session-architect")
+	seedRunClaim(t, h.pool, "LEGION-208", claim.RoleArchitect, 1, "queued", "session-architect")
 	if wake {
 		h.wakeArchitect(t, "finding")
 	}
@@ -1697,9 +1772,9 @@ func (h *hourAfterRetros) ranWake(t *testing.T) {
 	}
 }
 
-func (h *hourAfterRetros) architectAt(t *testing.T, state, suspendedBy string, wakeTask bool) {
+func (h *hourAfterRetros) architectAt(t *testing.T, state string, wakeTask bool) {
 	t.Helper()
-	seedRunClaim(t, h.pool, "LEGION-208", claim.RoleArchitect, 1, state, suspendedBy, "session-architect")
+	seedRunClaim(t, h.pool, "LEGION-208", claim.RoleArchitect, 1, state, "session-architect")
 	token := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
 	if _, err := h.pool.Exec(t.Context(), `delete from pending_task_deliveries where claim_token = $1`, token); err != nil {
 		t.Fatalf("clear the root architect's task: %v", err)
@@ -1769,7 +1844,7 @@ func TestAWokenRootArchitectIsStoppedOnceTheHourAfterItsTreesLastRetroHasPassed(
 			h := newHourAfterRetros(t, tc.wake)
 			if tc.wake {
 				h.ranWake(t)
-				h.architectAt(t, "working", "", true)
+				h.architectAt(t, "working", true)
 				h.after(50 * time.Minute)
 				mark := lastOutboxID(t, h.pool)
 				if err := h.applyStop(); !errors.Is(err, wait.ErrWaiting) {
@@ -1779,12 +1854,12 @@ func TestAWokenRootArchitectIsStoppedOnceTheHourAfterItsTreesLastRetroHasPassed(
 					t.Fatalf("before the hour has passed the stop wrote stops %+v and %d issue_suspend rows of the root, want none", stops, suspensions)
 				}
 				h.after(51 * time.Minute)
-				h.architectAt(t, "idle", "", false)
+				h.architectAt(t, "idle", false)
 			} else {
 				h.after(55 * time.Minute)
 				h.wakeArchitect(t, "finding-again")
 				h.ranWake(t)
-				h.architectAt(t, "working", "", true)
+				h.architectAt(t, "working", true)
 				h.after(pods.RetroWakeWindow + time.Minute)
 				mark := lastOutboxID(t, h.pool)
 				if err := h.applyStop(); !errors.Is(err, wait.ErrWaiting) {
@@ -1794,7 +1869,7 @@ func TestAWokenRootArchitectIsStoppedOnceTheHourAfterItsTreesLastRetroHasPassed(
 					t.Fatalf("while the architect's turn on the wake runs the stop wrote stops %+v and %d issue_suspend rows of the root, want none", stops, suspensions)
 				}
 				h.after(pods.RetroWakeWindow + 5*time.Minute)
-				h.architectAt(t, "idle", "", false)
+				h.architectAt(t, "idle", false)
 			}
 
 			h.after(pods.RetroWakeWindow + 6*time.Minute)
@@ -1803,7 +1878,7 @@ func TestAWokenRootArchitectIsStoppedOnceTheHourAfterItsTreesLastRetroHasPassed(
 				t.Fatalf("the stop once the hour has passed and the architect's turn has ended = %v, want it applied", err)
 			}
 			stops, suspensions := h.stopsSince(t, mark)
-			if len(stops) != 1 || stops[0].Op != "suspend" || stops[0].Generation != 1 {
+			if len(stops) != 1 || stops[0].Op != "end_session" || stops[0].Generation != 1 {
 				t.Fatalf("stops of the root architect once the hour has passed = %+v, want one suspend", stops)
 			}
 			if suspensions != 1 {
@@ -1824,7 +1899,7 @@ func TestAStopDuePastTheLingersDeadlineLeavesTheTreeToTheLingersEnd(t *testing.T
 	t.Parallel()
 	h := newHourAfterRetros(t, true)
 	h.ranWake(t)
-	h.architectAt(t, "idle", "", false)
+	h.architectAt(t, "idle", false)
 	if _, err := h.pool.Exec(t.Context(), `update issues set linger_until = $1 where key = 'LEGION-208'`, h.ended.Add(30*time.Minute)); err != nil {
 		t.Fatalf("bring the root's linger deadline to half an hour after the retro's end: %v", err)
 	}
@@ -1850,7 +1925,7 @@ func TestARootArchitectIsNotStoppedAtTheHoursEndWhileItsTreeStillHoldsIt(t *test
 	}{
 		{name: "a retro of the tree opened again before the hour's end", arrange: func(t *testing.T, h *hourAfterRetros) {
 			h.ranWake(t)
-			h.architectAt(t, "idle", "", false)
+			h.architectAt(t, "idle", false)
 			h.after(30 * time.Minute)
 			h.person(t, "LEGION-209", "done")
 			if row, found := runRetroOf(t, h.pool, "LEGION-209", 3); !found || !row.open() {
@@ -1860,11 +1935,11 @@ func TestARootArchitectIsNotStoppedAtTheHoursEndWhileItsTreeStillHoldsIt(t *test
 		{name: "the start of a retro's wake of the architect is still queued", waits: true, arrange: func(*testing.T, *hourAfterRetros) {}},
 		{name: "the architect's claim holds the task of a retro's wake its turn took", waits: true, arrange: func(t *testing.T, h *hourAfterRetros) {
 			h.ranWake(t)
-			h.architectAt(t, "working", "", true)
+			h.architectAt(t, "working", true)
 		}},
 		{name: "the architect's claim runs nothing, a retro wake's task kept on it", arrange: func(t *testing.T, h *hourAfterRetros) {
 			h.ranWake(t)
-			h.architectAt(t, "suspended", "daemon", true)
+			h.architectAt(t, "queued", true)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1945,7 +2020,12 @@ func assertTreeCloses(t *testing.T, pool *pgxpool.Pool, mark int64, closing []st
 			t.Fatalf("a tree_close row = %+v, want it to name the tree LEGION-208 and its linger at generation 1", request)
 		}
 	}
-	lifecycle, reserved, err := releaseStore(t, pool).ReserveWorkflowTreeCleanup(t.Context(), wakeProjectToken(t), closes[0].Tree, closes[0].Linger)
+	st, err := testpg.OpenStore(t.Context(), pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store over the test pool: %v", err)
+	}
+	defer st.Close()
+	lifecycle, reserved, err := st.ReserveWorkflowTreeCleanup(t.Context(), wakeProjectToken(t), closes[0].Tree, closes[0].Linger)
 	if err != nil || !reserved {
 		t.Fatalf("the reservation of the tree's cleanup for its tree_close row = %+v, reserved %t, %v; want it reserved", lifecycle, reserved, err)
 	}
@@ -2008,14 +2088,14 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			if tc.tree != treeRuns {
 				h.person(t, root, "done")
 				lingering(t, h.pool, root)
-				seedRunClaim(t, h.pool, root, claim.RoleArchitect, 1, "suspended", "daemon", "session-architect")
+				seedRunClaim(t, h.pool, root, claim.RoleArchitect, 1, "queued", "session-architect")
 				if result := h.report(t, first, firstRun); result.Refusal != nil {
 					t.Fatalf("the report of %s's retro was refused: %+v", first, result.Refusal)
 				}
 			}
 			if tc.tree == treePast {
 				h.lingerEnds(t)
-				h.architectAt(t, "retired", "", false)
+				h.architectAt(t, "queued", false)
 			}
 			retro, found := runRetroOf(t, h.pool, key, run)
 			if !found || !retro.open() || retro.tree != root {
@@ -2051,7 +2131,7 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			assertRetroIssueStops(t, h.pool, key, mark, tc.own)
 			stops, suspensions := h.stopsSince(t, mark)
 			if tc.stop == stopNow {
-				if len(stops) != 1 || stops[0].Op != "suspend" || stops[0].Generation != 1 {
+				if len(stops) != 1 || stops[0].Op != "end_session" || stops[0].Generation != 1 {
 					t.Fatalf("stops of the root architect at the end = %+v, want one suspend", stops)
 				}
 			} else if len(stops) != 0 {
@@ -2071,7 +2151,7 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			h.endedBy(t, key, run, mark)
 			if tc.wake {
 				h.ranWake(t)
-				h.architectAt(t, "idle", "", false)
+				h.architectAt(t, "idle", false)
 			}
 			h.after(pods.RetroWakeWindow + time.Minute)
 			hour := lastOutboxID(t, h.pool)
@@ -2081,7 +2161,7 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 			stops, suspensions = h.stopsSince(t, hour)
 			var suspends []record.SuperviseRequest
 			for _, stop := range stops {
-				if stop.Op == "suspend" {
+				if stop.Op == "end_session" {
 					suspends = append(suspends, stop)
 				}
 			}

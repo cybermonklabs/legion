@@ -350,6 +350,10 @@ function describe(
     }
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "closed");
+    case "pull_request.finalized": {
+      const { repository, number, state, base } = event.payload;
+      return `recorded that pull request ${repository}#${number} ${state === "merged" ? `merged into ${base}` : "closed without merging"}`;
+    }
     case "role.undelivered": {
       const head = `did not deliver event ${event.payload.event_id} (${event.payload.event_type}) to role ${event.payload.role}`;
       const keeps = event.payload.keeps;
@@ -361,6 +365,10 @@ function describe(
       return "submitted a run report";
     case "workflow.task.changed":
       return `updated task ${event.payload.task}`;
+    case "workflow.wait.acknowledged":
+      return "acknowledged a workflow wait";
+    case "workflow.wait.declared":
+      return "declared a workflow wait";
     case "step.recorded":
     case "plan.recorded":
       return `recorded event ${event.type}`;

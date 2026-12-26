@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -5,15 +6,28 @@ go_library(
     srcs = [
         "acceptance.go",
         "attestations.go",
+        "people.go",
+        "people_asks.go",
+        "people_notices.go",
+        "people_waits.go",
         "plans.go",
         "pull_request_acceptance.go",
         "read.go",
         "reports.go",
+        "task_approval.go",
         "task_checks.go",
         "task_custody.go",
+        "task_dependency_graph.go",
+        "task_dependency_results.go",
+        "task_dependent_notices.go",
+        "task_generated_roles.go",
+        "task_import.go",
         "task_plan.go",
+        "task_production_key.go",
+        "task_pull_evidence.go",
         "task_rounds.go",
         "task_snapshot.go",
+        "task_waits.go",
         "workflowstore.go",
         "write.go",
     ],
@@ -28,6 +42,7 @@ go_library(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/workflowstore/reviewbasis",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgtype",
@@ -50,6 +65,7 @@ go_test(
         "rating_test.go",
         "record_fields_test.go",
         "runs_signal_test.go",
+        "task_plan_test.go",
         "workflowstore_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/workflowstore/workflowstore_test.tsv",
@@ -66,4 +82,12 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
+)
+
+# keep
+go_control_test(
+    name = "control_composed_workflows_live_manager",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":workflowstore",
+    patch = "//scripts:e2e/controls/composed-workflows/live-manager.patch",
 )

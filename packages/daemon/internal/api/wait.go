@@ -39,6 +39,8 @@ type WaitView struct {
 	DeclaredAt    time.Time   `json:"declaredAt"`
 	TakenEntry    int64       `json:"takenEntry"`
 	TakenDelivery string      `json:"takenDelivery,omitempty"`
+	TaskAttempt   string      `json:"taskAttempt,omitempty"`
+	TaskLaunch    uint64      `json:"taskLaunch,omitempty"`
 }
 
 func WaitViewOf(run record.Run) *WaitView {
@@ -69,6 +71,9 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	}
 	held, ok := s.waitClaim(w, r, req.ClaimToken, req.SessionID, req.Secret)
 	if !ok {
+		return
+	}
+	if s.declareTaskWait(w, r, held, strings.TrimSpace(req.WaitingOn), wakeAt) {
 		return
 	}
 	var run record.Run
@@ -135,6 +140,9 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 	}
 	if record.IsUpdateAskKey(held.Token, req.DeliveryKey) {
 		s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{UpdateAsk: true})
+		return
+	}
+	if s.endTaskWait(w, r, held, req.WaitID) {
 		return
 	}
 	result, err := s.apply(r.Context(), "api", waitNewsFactID(held.Token, req.WaitID), intake.WaitNews{

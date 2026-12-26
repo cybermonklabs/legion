@@ -19,8 +19,10 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 		name, mergeBase string
 		wrongHead       bool
 		wantDelivered   bool
+		releaseProducer bool
 	}{
 		{name: "carried head on protected base", mergeBase: "main", wantDelivered: true},
+		{name: "retained carried head on protected base", mergeBase: "main", wantDelivered: true, releaseProducer: true},
 		{name: "carried head on intermediate base", mergeBase: "integration"},
 		{name: "different head on protected base", mergeBase: "main", wrongHead: true},
 	} {
@@ -32,6 +34,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
 			reported := h.Origin.SHA("p11")
 			writeHead(t, f.database, repo, pull, reported, "open", f.issue.Key)
+			verifyFixturePullRepository(t, f.database, repo, pull)
 
 			finish := func(task, session, body string) string {
 				t.Helper()
@@ -47,6 +50,21 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 			}
 			producer := finish("join", "session-joiner", "")
 			finish("review", "session-reviewer", "{}")
+			if tc.releaseProducer {
+				path := "/tasks/join/release/"
+				closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close the exact reporting launch before merge",
+					f.call(t, http.MethodPost, path+"close", f.daemon, map[string]string{"team_run": f.team, "attempt": producer}), http.StatusOK))
+				if !slices.Equal(closed.Launches, []workflowstore.LaunchEnd{{Attempt: producer, Number: 1}}) {
+					t.Fatalf("release named the wrong process: %+v", closed)
+				}
+				wantStatus(t, "release after the exact reporting process ends",
+					f.call(t, http.MethodPost, path+"open", f.daemon, map[string]any{
+						"team_run": f.team, "release_id": closed.ReleaseID, "ended": closed.Launches,
+					}), http.StatusOK)
+				if slot := taskSlotIn(t, f.workflow(t), "join"); slot.Attempt != "" || slot.ClosedAt != nil {
+					t.Fatalf("the fixture did not release the completed work: %+v", slot)
+				}
+			}
 			work := h.Origin.Clone(t)
 			base := h.Origin.Commit(t, work, h.Origin.SHA("main"), "advance main", map[string]string{"base.txt": "base work\n"})
 			h.Origin.Git(t, work, "checkout", "--quiet", "--detach", reported)
@@ -54,6 +72,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 			carried := h.Origin.Git(t, work, "rev-parse", "HEAD")
 			h.Origin.Push(t, work, carried)
 			writeHead(t, f.database, repo, pull, carried, "open", f.issue.Key)
+			verifyFixturePullRepository(t, f.database, repo, pull)
 			h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, repo)
 			deps := f.served.deps
 			deps.GitHub = h.GitHubClient()
@@ -71,6 +90,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 				landedHead = h.Origin.Commit(t, work, carried, "ordinary edit", map[string]string{"own.txt": "unreviewed\n"})
 				h.Origin.Push(t, work, landedHead)
 				writeHead(t, f.database, repo, pull, landedHead, "open", f.issue.Key)
+				verifyFixturePullRepository(t, f.database, repo, pull)
 				rejected, err := gate.ResultsAt(t.Context(), f.issue.Key, landedHead, repo, base, pull)
 				if err != nil || !slices.Contains(rejected.Failing, "task_delivery_head") {
 					t.Fatalf("gate failed to distinguish an ordinary descendant from a forward merge: %+v %v", rejected, err)
@@ -83,7 +103,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 			if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
 				Repo: repo, Number: pull, HeadSHA: landedHead, HeadRef: "legion/" + f.issue.Key, BaseRef: tc.mergeBase,
 				IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true, State: "merged", MergeCommitSHA: merge,
-				MergedAt: &when, EventAt: &when,
+				MergedAt: &when, EventAt: &when, CheckedAt: &when, VerifiedHeadRepository: repo,
 			}); err != nil {
 				t.Fatal(err)
 			}

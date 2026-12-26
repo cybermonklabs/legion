@@ -32,7 +32,7 @@ func TestTheMigrationCarriesEachRunningTreesLivenessAndKeepsTheRowsItFinds(t *te
 			values ($1, 'spec', 1, null)`, fresh); err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, bootIssue(known, known, "in_progress", phase.Implementing), phase.Implementing); err != nil {
+		if err := seedLegacyBootIssue(ctx, tx, records, bootIssue(known, known, "in_progress", phase.Implementing)); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority)

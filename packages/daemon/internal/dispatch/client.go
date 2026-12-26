@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/tlsalert"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -367,33 +366,6 @@ func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key str
 		return answered, &StatusKept{Asked: status, Issue: answered}
 	}
 	return answered, nil
-}
-
-func (c *HTTPClient) SetAcceptanceStatus(ctx context.Context, write AcceptanceWrite) (Issue, error) {
-	var response issueResponse
-	if err := c.requestKeyed(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(write.Issue), write.Key, daemonWrite{
-		Status:                    write.Status,
-		ExpectedSequence:          write.Sequence,
-		RefuseOpenForeignChildren: true,
-		Actor:                     c.actor(write.Issue),
-	}, &response); err != nil {
-		return Issue{}, err
-	}
-	return response.issue(), nil
-}
-
-func (c *HTTPClient) SetStatusMarked(ctx context.Context, issue Issue, status, writeID string, keyRound int) (Issue, error) {
-	var response issueResponse
-	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(issue.Key)+"/status-writes",
-		statusWriteKey(writeID, issue.LastSeq, keyRound), markedStatusWrite{
-			Status:           status,
-			ExpectedSequence: issue.LastSeq,
-			WriteID:          writeID,
-			Actor:            c.actor(issue.Key),
-		}, &response); err != nil {
-		return Issue{}, err
-	}
-	return response.issue(), nil
 }
 
 func (c *HTTPClient) ReleaseClaim(ctx context.Context, key string) error {
@@ -1193,7 +1165,11 @@ func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, bo
 	return c.callThrough(ctx, c.httpClient, method, path, key, body, decoded)
 }
 
-func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) (_ []byte, err error) {
+func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) ([]byte, error) {
+	return c.callWithHeaders(ctx, client, method, path, key, body, decoded, nil)
+}
+
+func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header) (_ []byte, err error) {
 	withTimeout := context.WithTimeout
 	if c.requestClock != nil {
 		if clk := c.requestClock(method, path); clk != nil {
@@ -1233,6 +1209,9 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	request, err := http.NewRequestWithContext(bounded, method, route, bytes.NewReader(encoded))
 	if err != nil {
 		return nil, fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.RequestError(dispatchServer, route, err))
+	}
+	for name, values := range headers {
+		request.Header[name] = values
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", c.userAgent)
@@ -1311,9 +1290,8 @@ func sessionActor(session string) actor {
 
 func dispatchError(status int, statusText string, payload []byte) *Error {
 	var response struct {
-		Code   string          `json:"code"`
-		Error  string          `json:"error"`
-		Issues json.RawMessage `json:"issues"`
+		Code  string `json:"code"`
+		Error string `json:"error"`
 	}
 	if err := json.Unmarshal(payload, &response); err != nil {
 		response.Error = strings.TrimSpace(string(payload))
@@ -1321,27 +1299,5 @@ func dispatchError(status int, statusText string, payload []byte) *Error {
 	if response.Error == "" {
 		response.Error = statusText
 	}
-	refusal := &Error{Status: status, Code: response.Code, Message: response.Error}
-	if len(response.Issues) == 0 {
-		return refusal
-	}
-	switch response.Code {
-	case ForeignChildOpen:
-		_ = json.Unmarshal(response.Issues, &refusal.Issues)
-	case ParentStatusConflict:
-		var holding []struct {
-			Key      string `json:"key"`
-			Status   string `json:"status"`
-			Relation string `json:"relation"`
-		}
-		if json.Unmarshal(response.Issues, &holding) != nil {
-			return refusal
-		}
-		for _, issue := range holding {
-			if issue.Relation == "child" || issue.Relation == "descendant" {
-				refusal.Issues = append(refusal.Issues, ForeignChild{Key: issue.Key, Project: claim.ProjectOfKey(issue.Key), Status: issue.Status})
-			}
-		}
-	}
-	return refusal
+	return &Error{Status: status, Code: response.Code, Message: response.Error}
 }

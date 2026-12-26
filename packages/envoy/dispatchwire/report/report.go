@@ -20,6 +20,10 @@ const (
 	TaskChangedEvent = "workflow.task.changed"
 )
 
+const TaskDependencyChangedEvent = "workflow.task.dependency_changed"
+
+const CheckoutMismatch = "checkout_mismatch"
+
 type Facts struct {
 	Summary      string             `json:"summary" required:"true"`
 	Verdict      string             `json:"verdict,omitempty"`
@@ -33,8 +37,9 @@ type Facts struct {
 }
 
 type ResultPullRequest struct {
-	Repository string `json:"repository" required:"true"`
-	Number     int    `json:"number" required:"true" minimum:"1"`
+	Repository  string `json:"repository" required:"true"`
+	Number      int    `json:"number" required:"true" minimum:"1"`
+	MergeCommit string `json:"merge_commit,omitempty"`
 }
 
 func (f Facts) SameAs(other Facts) bool {
@@ -58,6 +63,7 @@ type Binding struct {
 	Revision          string `json:"revision,omitempty"`
 	PullRequest       int    `json:"pull_request,omitempty"`
 	ReadinessRevision int64  `json:"readiness_revision,omitempty" minimum:"1"`
+	RoleType          string `json:"role_type,omitempty"`
 }
 
 type Placement struct {
@@ -106,6 +112,7 @@ func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) boo
 
 type Retirement struct {
 	Receipt *Receipt `json:"receipt,omitempty"`
+	Result  string   `json:"result,omitempty" enum:"checkout_mismatch"`
 	Retired bool     `json:"retired,omitempty"`
 }
 
@@ -118,12 +125,27 @@ type TaskChanged struct {
 	Task string `json:"task"`
 }
 
+// TaskDependencyWake identifies a source receipt and the issue that must read its current facts.
+type TaskDependencyWake struct {
+	ID       int64  `json:"id"`
+	IssueKey string `json:"issue_key"`
+	Project  string `json:"project"`
+	Type     string `json:"type"`
+}
+
 type Refusal struct {
 	Code    string
 	Message string
 }
 
 func HandoffPhase(role string) string {
+	if role == "joiner" {
+		role = "implementer"
+	}
+	return legacyHandoffPhase(role)
+}
+
+func legacyHandoffPhase(role string) string {
 	switch role {
 	case "planner":
 		return "plan"
@@ -145,7 +167,7 @@ func Validate(role string, planRole bool, facts Facts) *Refusal {
 	if refusal := ValidateReturnTo(facts.ReturnTo, facts.Verdict == "fail", "this report"); refusal != nil {
 		return refusal
 	}
-	word := HandoffPhase(role)
+	word := legacyHandoffPhase(role)
 	if facts.Body == "" && word != "" {
 		return &Refusal{"HANDOFF_REPORT_REQUIRED", fmt.Sprintf("the %s's completion requires its %s report as one JSON object", role, word)}
 	}

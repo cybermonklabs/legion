@@ -59,6 +59,7 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 				}
 				if tc.attributed {
 					head.IssueKey, head.AttributionSource = &rig.issue.Key, "title"
+					head.VerifiedHeadRepository = repo
 				}
 				if state == "merged" {
 					head.MergeCommitSHA, head.MergedAt = strings.Repeat("c", 40), &now

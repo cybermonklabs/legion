@@ -12,42 +12,50 @@ import (
 )
 
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
-	if fact.Status != "todo" || fact.Parent == "" {
-		return intake.Result{}, nil
-	}
-	parent, err := e.store.Issue(ctx, tx, fact.Parent)
-	if err != nil || parent == nil {
+	recorded, err := e.RecordChildAdmission(ctx, tx, fact)
+	if err != nil || !recorded {
 		return intake.Result{}, err
-	}
-	root, err := e.store.Issue(ctx, tx, parent.Tree)
-	if err != nil || root == nil {
-		return intake.Result{}, err
-	}
-	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
-	if err != nil || !live {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
-}
-
-func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue) error {
-	resolution, err := e.ResolveIssueRepository(fact)
-	if err != nil {
-		return err
-	}
-	if resolution.Refusal != "" {
-		return e.refuseChild(ctx, tx, root, fact.Key, fact.Parent, fact.ResolvedRepo, resolution)
-	}
-	if err := e.enterChild(ctx, tx, root, fact, root.TreeRun(), false, resolution); err != nil {
-		return err
 	}
 	runs, err := factRunsOf(ctx)
 	if err != nil {
-		return err
+		return intake.Result{}, err
 	}
 	runs.parentChanged = true
+	return intake.Result{}, nil
+}
+
+// RecordChildAdmission gives a child its existing parent and tree in the admission records.
+func (e *Engine) RecordChildAdmission(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (bool, error) {
+	if fact.Status != "todo" || fact.Parent == "" {
+		return false, nil
+	}
+	parent, err := e.store.Issue(ctx, tx, fact.Parent)
+	if err != nil || parent == nil {
+		return false, err
+	}
+	root, err := e.store.Issue(ctx, tx, parent.Tree)
+	if err != nil || root == nil {
+		return false, err
+	}
+	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	if err != nil || !live {
+		return false, err
+	}
+	resolution, err := e.ResolveIssueRepository(fact)
+	if err != nil {
+		return false, err
+	}
+	if resolution.Refusal != "" {
+		return false, e.refuseChild(ctx, tx, *root, fact.Key, fact.Parent, fact.ResolvedRepo, resolution)
+	}
+	if err := e.enterChild(ctx, tx, *root, fact, root.TreeRun(), false, resolution); err != nil {
+		return false, err
+	}
 	e.HearRepository(ctx, resolution.GitHubRepo)
-	return experiment.DrawAndRecord(ctx, tx, e.store, fact.Key, e.cfg.Experiments, config.ExperimentIssue, e.cfg.ExperimentSource, e.now(), fact.CreatedAt)
+	if err := experiment.DrawAndRecord(ctx, tx, e.store, fact.Key, e.cfg.Experiments, config.ExperimentIssue, e.cfg.ExperimentSource, e.now(), fact.CreatedAt); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func RecordedFact(issue record.Issue) intake.DispatchIssue {

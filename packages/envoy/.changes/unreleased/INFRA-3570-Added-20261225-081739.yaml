@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  Dispatch grants tasks to authorized teams without moving them from their original issues.
+  It validates dependencies between issues and waits for the original task result or verified delivery.
+time: 2026-12-25T08:17:39Z
+custom:
+  Issue: INFRA-3570

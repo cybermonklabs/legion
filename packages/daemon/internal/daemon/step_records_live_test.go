@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -176,43 +175,12 @@ func (l *stepRecordsLive) outage() {
 	architect := l.worker(claim.RoleArchitect)
 	architect.ownTurn()
 	status, body := l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": l.key}, false)
-	if status != http.StatusBadGateway || !strings.Contains(string(body), `"DISPATCH_FAILED"`) {
-		t.Fatalf("the architect's sign-off of %s while Dispatch is stopped = %d %s, want 502 DISPATCH_FAILED", l.key, status, body)
-	}
-	if got := recordOf(t, l.st.Pool(), record.NewStore(), l.key).Phase; got != phase.Accepting {
-		t.Fatalf("%s after the refused sign-off stands at %s, want accepting: nothing is recorded", l.key, got)
-	}
-	if facts := l.storeRows("select event_id from processed_events where source = 'api' and event_id like 'api:signoff:%'"); len(facts) != 0 {
-		t.Fatalf("the refused sign-off left applied sign-off facts %v, want none", facts)
-	}
-	l.note("control: the offline sign-off was refused 502 DISPATCH_FAILED; %s is still accepting with no applied sign-off fact", l.key)
-
-	l.dispatch.start()
-	l.note("the same Dispatch started for the acceptance status write")
-	key := l.key
-	stopped := &seamAct{}
-	stopped.arm(key, func() seamAnswer {
-		if !l.dispatch.stop() {
-			return seamAnswer{err: errors.New("Dispatch did not stop cleanly after the acceptance status write and before the sign-off fact")}
-		}
-		return seamAnswer{}
-	})
-	l.onSignOffStatusWrite(func(_ context.Context, issue string) { stopped.run(issue) })
-	defer l.onSignOffStatusWrite(nil)
-	status, body = l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": key}, false)
 	if status != http.StatusOK {
-		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", key, status, body)
-	}
-	ran, answer := stopped.result()
-	if !ran {
-		t.Fatal("the successful sign-off never stopped Dispatch after its acceptance status write")
-	}
-	if answer.err != nil {
-		t.Fatal(answer.err)
+		t.Fatalf("the architect's sign-off of %s while Dispatch is stopped = %d %s, want 200: the sign-off writes no Dispatch status", l.key, status, body)
 	}
 	l.waitPhase(l.lastStepInto())
 	l.retro()
-	l.note("Dispatch stopped after the acceptance status write and before its fact; the sign-off applied and the retro completed in that outage")
+	l.note("Dispatch stopped; the sign-off applied with no Dispatch write and the retro completed in that outage")
 
 	out, code := l.steps()
 	if code == 0 || !strings.Contains(out, "is unreachable") {

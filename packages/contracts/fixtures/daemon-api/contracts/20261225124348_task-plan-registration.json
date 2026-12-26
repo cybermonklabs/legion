@@ -1,0 +1,15 @@
+{
+  "answers": [
+    {
+      "answer": "plan-register",
+      "addKeyPaths": [
+        "plan.tasks.*.agent",
+        "plan.tasks.*.model",
+        "plan.tasks.*.role"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}
