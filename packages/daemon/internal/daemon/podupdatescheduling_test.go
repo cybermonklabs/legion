@@ -1316,7 +1316,11 @@ func TestPodUpdateToldSubmissionDoesNotWaitForTheFirstMember(t *testing.T) {
 	testwait.Receive(t, "the scheduler to submit marks without waiting on the first member", done)
 	rig.awaitClaim(claim.RoleTester, "the free member's durable told mark while the first member is held",
 		func(c supervise.Claim) bool { return c.UpdateToldAt != nil })
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateToldAt != nil {
+	c, found, err := rig.st.ReadClaim(rig.ctx, rig.tokens[claim.RoleImplementer])
+	if err != nil || !found {
+		t.Fatalf("read the held member's stored claim: found=%t err=%v", found, err)
+	}
+	if c.UpdateToldAt != nil {
 		t.Fatal("the held member acquired a durable mark before its decision ended")
 	}
 }
@@ -1368,6 +1372,7 @@ func TestPodUpdateToldMarkRetriesWithoutRepeatingTheControllerNotice(t *testing.
 	})
 	stall := updateStall{issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod,
 		reasons: recordedReasons(podUpdateDrift), reason: unreadPodReason, group: rig.snapshot()}
+	stall.waiting = waitingOf(stall.round, stall.group)
 	if !rig.s.tellUpdateStalled(rig.ctx, stall) {
 		t.Fatal("the controller notice was not enqueued")
 	}
@@ -1441,6 +1446,7 @@ func TestPodUpdateStalledNoticeRetriesOnlyUnenqueuedAndNewOpenings(t *testing.T)
 	}
 	stall := updateStall{issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod,
 		reasons: recordedReasons(podUpdateDrift), reason: unreadPodReason, group: rig.snapshot()}
+	stall.waiting = waitingOf(stall.round, stall.group)
 	if rig.s.tellUpdateStalled(rig.ctx, stall) {
 		t.Fatal("the refused notice enqueue was recorded as delivered")
 	}
