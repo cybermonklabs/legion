@@ -614,6 +614,8 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.image.outputs.label }}
+            dev.legion.pi-envoy-version=${{ needs.plan_legion.outputs.pi_envoy_version }}
+            dev.legion.pi-legion-version=${{ needs.plan_legion.outputs.pi_legion_version }}
             dev.legion.omp-version=${{ steps.image.outputs.omp_version }}
             dev.legion.daemon-api-floor=${{ steps.daemon_api.outputs.floor }}
             dev.legion.daemon-api-version=${{ steps.daemon_api.outputs.version }}
@@ -790,7 +792,7 @@ jobs:
 
 
   publish:
-    needs: [source, legion_build, pi_envoy_build, pi_legion_build, claude_envoy_build, worker_image]
+    needs: [source, plan_legion, legion_build, pi_envoy_build, pi_legion_build, claude_envoy_build, worker_image]
     if: *production_worker
     uses: ./.github/workflows/worker-image.yaml
     permissions:

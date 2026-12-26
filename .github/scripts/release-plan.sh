@@ -124,6 +124,17 @@ if [ -z "$version" ]; then
   exit 0
 fi
 [[ $version =~ $semver ]]
+commit=$(git rev-parse HEAD)
+reserved=$(git tag --points-at "$commit" --sort=-version:refname --list "$prefix*")
+while IFS= read -r tag; do
+  candidate=${tag#"$prefix"}
+  [[ $candidate =~ $semver ]] || continue
+  if [[ $candidate != "$previous" && $(printf '%s\n' "$candidate" "$previous" | sort -V | tail -n 1) == "$candidate" ]]; then
+    version=$candidate
+    npm_packages=()
+    break
+  fi
+done <<< "$reserved"
 # An interrupted publish may reserve an npm version without publishing a GitHub
 # release. Leave the notes boundary alone, but never assign that version to new bytes.
 for name in "${npm_packages[@]}"; do
@@ -139,7 +150,6 @@ for name in "${npm_packages[@]}"; do
   fi
 done
 # A historical bare tag can reserve a name but never decides which changes shipped.
-commit=$(git rev-parse HEAD)
 while tag_commit=$(git rev-parse --quiet --verify "refs/tags/$prefix$version^{commit}"); do
   [ "$tag_commit" != "$commit" ] || break
   version=${version%.*}.$((${version##*.} + 1))

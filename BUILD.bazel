@@ -21,9 +21,9 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/check-release-credentials.sh",
     data = [
-        ":workflows",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
+        ":workflows",
     ] + glob([".github/actions/**/action.y*ml"]),
     tools = ["pyyaml"],
 )
@@ -423,8 +423,8 @@ tool_harness_test(
     data = [
         ".dockerignore",
         ".github/scripts/worker-inputs.py",
-        ".github/workflows/release-ordered.yaml",
         ".github/workflows/release.yaml",
+        ".github/workflows/release-ordered.yaml",
         "//bazel/images:images.MODULE.bazel",
         "//bazel/images:worker_notice_sources.bzl",
         "//packages/daemon:docker/worker.Dockerfile",
@@ -465,7 +465,9 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/release-registry-image.test.sh",
     data = [
+        ".github/go-release-targets.json",
         ".github/scripts/release-publish-index.sh",
+        ".github/scripts/release-push.sh",
         ".github/scripts/release-registry-image.sh",
     ],
     tools = [

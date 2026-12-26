@@ -362,13 +362,15 @@ def combined_publication():
         assert jobs[f"{name}_build"]["outputs"]["resolved_version"] == "${{ steps.version.outputs.version || steps.version.outputs.previous }}"
     assert order.index("worker_pair") < order.index("worker_layout") < order.index("worker_attest") < order.index("worker")
     assert order.index("worker") < order.index("legion_pair") < order.index("legion_attest")
-    assert "steps.worker_pair.outcome == 'success'" in by_id["worker_registry"]["if"]
+    assert "steps.validated.outcome == 'success'" in by_id["worker_registry"]["if"]
     assert "steps.worker_archive.outcome == 'success'" in by_id["worker_layout"]["if"]
     assert "steps.worker_layout.outcome == 'success'" in by_id["worker_attest"]["if"]
-    assert "steps.worker_attest.outcome == 'success'" in by_id["worker"]["if"]
+    assert "steps.worker_attest.outcome == 'success'" in by_id["worker_reservation"]["if"]
+    assert "steps.worker_reservation.outcome == 'success'" in by_id["worker"]["if"]
     assert "steps.worker.outcome == 'success'" in by_id["legion_pair"]["if"]
     [release] = [step for step in steps if step.get("name") == "Publish Legion"]
     assert "steps.legion_attest.outcome == 'success'" in release["if"]
+    assert "steps.legion_release.outcome == 'success'" in by_id["worker_version"]["if"]
     assert not any("sleep " in step.get("run", "") or "wait_for_npm" in step.get("run", "") for step in steps)
 
     env = dict(os.environ, ACCEPTED_PI_ENVOY="1.0.1", ACCEPTED_PI_LEGION="2.0.1",
@@ -412,35 +414,49 @@ test "$1 $2 $3" = "copy --all --preserve-digests"
 printf 'copy %s %s\\n' "$4" "$5" >> "$CALLS"
 ''')
     command(scripts, "release-registry-image.sh", '''
-test "$1 $2 $3" = "$WORKER_IMAGE:$LEGION worker-image.yaml $WORKER_DIGEST"
-if [ "$VERSION_HELD" = true ]; then echo "digest=$WORKER_DIGEST"; fi
+test "$1 $2 $3 $4" = "--complete-worker $WORKER_IMAGE $LEGION $RELEASE_DIGEST"
+test -e "$GITHUB_WORKSPACE/released"
+printf 'ready %s\\n' "$RELEASE_DIGEST" >> "$CALLS"
 ''')
     command(scripts, "release-create.sh", '''
-test "$1 $2" = "--reserve legion-v$LEGION"
-printf 'reserve %s\\n' "$2" >> "$CALLS"
+if [ "$1" = --reserve ]; then
+  test "$2" = "legion-v$LEGION"
+  printf 'reserve %s\\n' "$2" >> "$CALLS"
+else
+  test "$1" = "legion-v$LEGION"
+  grep -Fx "$(printf '`%s@%s`' "$WORKER_IMAGE" "$RELEASE_DIGEST")" "$2" >/dev/null
+  touch "$GITHUB_WORKSPACE/released"
+  printf 'released %s\\n' "$RELEASE_DIGEST" >> "$CALLS"
+fi
 ''')
     env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", RUNNER_TEMP=str(root), GITHUB_WORKSPACE=str(root),
-               GITHUB_SHA=sha, WORKER_IMAGE=image, WORKER_DIGEST=digest, LEGION=version, CALLS=str(calls))
+               GITHUB_SHA=sha, WORKER_IMAGE=image, WORKER_DIGEST=digest, RELEASE_DIGEST=digest, LEGION=version,
+               GITHUB_OUTPUT=str(root / "outputs"), HELD_DIGEST="", CALLS=str(calls))
 
-    def step(name, present="", version_held=""):
+    def step(name, held=""):
         result = subprocess.run(["bash", "-e", "-c", steps[name]["run"]],
-                                env=env | {"PRESENT": present, "VERSION_HELD": version_held},
-                                capture_output=True, text=True)
-        assert result.returncode == 0, (name, result.stderr)
+                                env=env | {"HELD_DIGEST": held},
+                                cwd=root, capture_output=True, text=True)
+        return result
 
-    step("worker")
-    step("worker_version")
+    assert step("worker_version").returncode != 0
+    assert not calls.exists()
+    assert step("worker_reservation").returncode == 0
+    assert step("worker").returncode == 0
+    assets = root / "assets"
+    assets.mkdir()
+    (assets / "legion-linux-amd64.tar.gz").write_bytes(b"release fixture")
+    assert step("legion_release").returncode == 0
+    assert step("worker_version").returncode == 0
     commit_write = f"copy {local} docker://{image}:sha-{sha[:12]}"
-    reserve = f"reserve legion-v{version}"
-    version_dest = f"docker://{image}:{version}"
-    assert calls.read_text().splitlines() == [commit_write, reserve, f"copy {local} {version_dest}"]
-
+    assert calls.read_text().splitlines() == [
+        f"reserve legion-v{version}", commit_write, f"released {digest}", f"ready {digest}",
+    ]
     calls.write_text("")
-    step("worker", present="true")
-    step("worker_version", present="true")
-    step("worker_version", present="true", version_held="true")
-    assert calls.read_text().splitlines() == [reserve, f"copy docker://{image}@{digest} {version_dest}", reserve]
-    print("PASS: new worker tags use local image bytes without a registry digest read")
+    assert step("worker", held=digest).returncode == 0
+    assert not calls.read_text()
+    assert f"digest={digest}" in (root / "outputs").read_text()
+    print("PASS: worker version tags follow the completed release and reuse its held digest")
 
 
 def latest_tag():
@@ -615,6 +631,26 @@ esac
     subprocess.run(["sha256sum", "--check", "--quiet", "SHA256SUMS"], cwd=assets, check=True)
 
 
+def publisher_inputs():
+    [check] = [step["run"] for step in publish_steps("worker-image.yaml") if step.get("id") == "validated"]
+    jobs = yaml.safe_load((workflows / "release-ordered.yaml").read_text())["jobs"]
+    builds = {name: {"result": "success", "outputs": {}} for name in jobs["publish"]["needs"]}
+    builds["plan_legion"]["outputs"] = {"skip": "true", "previous": "35.4.1", "version": ""}
+    for name in ("legion_build", "worker_image"):
+        builds[name]["result"] = "skipped"
+    for name in ("pi_envoy_build", "pi_legion_build"):
+        builds[name]["outputs"]["resolved_version"] = "1.2.3"
+    result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", check],
+                            env=dict(os.environ, BUILDS=json.dumps(builds)), capture_output=True, text=True)
+    assert result.returncode == 0, result
+    for broken in ({}, builds | {"plan_legion": {"result": "success", "outputs": {}}},
+                   builds | {"worker_image": {"result": "success", "outputs": {}}}):
+        result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", check],
+                                env=dict(os.environ, BUILDS=json.dumps(broken)), capture_output=True, text=True)
+        assert result.returncode != 0, (broken, result)
+    print("PASS: unchanged workers are valid and missing release records are refused")
+
+
 def worker_cache():
     steps = yaml.safe_load((workflows / "release-ordered.yaml").read_text())["jobs"]["worker_image"]["steps"]
     [read_version] = [step for step in steps if step.get("id") == "image"]
@@ -646,7 +682,7 @@ printf '%s\\n' "$PREVIOUS_DIGEST"
 
 
 errors = []
-for check in (combined_publication, worker_tags, latest_tag, writer_archive, worker_cache):
+for check in (combined_publication, worker_tags, latest_tag, writer_archive, worker_cache, publisher_inputs):
     try:
         check()
     except (AssertionError, ValueError) as error:

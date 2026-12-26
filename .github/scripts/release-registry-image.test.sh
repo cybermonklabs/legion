@@ -112,3 +112,140 @@ if publish_index unsigned "$expected"; then exit 1; fi
 result=$(publish_index signed "$expected")
 grep -qx 'signed=true' <<< "$result"
 echo 'PASS: adding a new index writes only its digest; an unsigned commit tag is refused'
+
+worker=ghcr.io/example/worker
+published_body=$(printf "Release notes\n\n## Worker image\n\n\`%s@%s\`" "$worker" "$actual")
+jq -n --arg body "$published_body" '{
+  tag_name: "legion-v1.2.3", draft: false, prerelease: false, published_at: "2024-01-01T00:00:00Z", body: $body,
+  assets: ["SHA256SUMS", "legion-linux-amd64.tar.gz", "legion-linux-arm64.tar.gz",
+           "legion-darwin-amd64.tar.gz", "legion-darwin-arm64.tar.gz"]
+          | map({name: ., state: "uploaded", size: 100})
+}' > "$work/published"
+cat > "$work/docker" <<'SH'
+#!/usr/bin/env bash
+ref=${!#}
+[ "$*" = "buildx imagetools inspect --format {{.Manifest.Digest}} $ref" ] || exit 2
+case "$ref" in
+  "$IMAGE:1.2.3") path="$WORK/alias" ;;
+  "$IMAGE:sha-${TAG_COMMIT::12}") path="$WORK/source" ;;
+  *) exit 2 ;;
+esac
+if [ -f "$path" ]; then
+  cat "$path"
+else
+  printf 'ERROR: %s: not found\n' "$ref" >&2
+  exit 1
+fi
+SH
+cat > "$work/gh" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  'api repos/example/project/releases/tags/legion-v1.2.3')
+    printf 'release\n' >> "$WORK/github-calls"
+    if [ ! -f "$WORK/release" ]; then
+      echo 'gh: Not Found (HTTP 404)' >&2
+      exit 1
+    fi
+    cat "$WORK/release" ;;
+  "attestation verify oci://$IMAGE@$DIGEST --repo example/project --cert-identity https://github.com/example/project/.github/workflows/worker-image.yaml@refs/heads/main --source-ref refs/heads/main --source-digest $TAG_COMMIT --deny-self-hosted-runners")
+    printf 'attestation\n' >> "$WORK/github-calls"
+    [ "$SOURCE_SIGNED" = true ] ;;
+  *) exit 2 ;;
+esac
+SH
+cat > "$work/git" <<'SH'
+#!/usr/bin/env bash
+[[ "$*" == 'ls-remote origin refs/tags/legion-v1.2.3 refs/tags/legion-v1.2.3^{}' ]] || exit 2
+printf 'tag\n' >> "$WORK/github-calls"
+[ "$TAG_COMMIT" != missing ] || exit 0
+if [ "$TAG_COMMIT" != "$GITHUB_SHA" ]; then
+  printf '%040d\trefs/tags/legion-v1.2.3\n' 1
+  printf '%s\trefs/tags/legion-v1.2.3^{}\n' "$TAG_COMMIT"
+else
+  printf '%s\t%s\n' "$TAG_COMMIT" "${TAG_REF:-refs/tags/legion-v1.2.3}"
+fi
+SH
+cat > "$work/skopeo" <<'SH'
+#!/usr/bin/env bash
+[ "$*" = "copy --all --preserve-digests docker://$IMAGE@$DIGEST docker://$IMAGE:1.2.3" ] || exit 2
+printf 'copy\n' >> "$WORK/copies"
+printf '%s\n' "$DIGEST" > "$WORK/alias"
+SH
+chmod +x "$work/git"
+run_complete() {
+  env PATH="$work:$PATH" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=example/project \
+    GITHUB_SHA="$sha" WORK="$work" IMAGE="$worker" DIGEST="$actual" \
+    TAG_COMMIT="${TAG_COMMIT:-$sha}" SOURCE_SIGNED="${SOURCE_SIGNED:-true}" \
+    "$root/release-registry-image.sh" --complete-worker "$worker" 1.2.3 "$@"
+}
+require_complete_failure() {
+  if run_complete "$@"; then
+    echo 'FAIL: worker completion accepted an invalid release or image' >&2
+    exit 1
+  fi
+}
+
+cp "$work/published" "$work/release"
+printf '%s\n' "$actual" > "$work/source"
+run_complete "$actual"
+[ "$(<"$work/alias")" = "$actual" ]
+run_complete "$actual"
+[ "$(<"$work/copies")" = copy ]
+printf '%s\n' "$wrong" > "$work/alias"
+: > "$work/github-calls"
+require_complete_failure "$actual"
+[ "$(<"$work/alias")" = "$wrong" ]
+[ ! -s "$work/github-calls" ]
+printf '%s\n' "$actual" > "$work/alias"
+[ "$(<"$work/copies")" = copy ]
+echo 'PASS: publishing a version alias preserves the digest and is idempotent'
+
+rm "$work/release"
+run_complete
+[ ! -s "$work/github-calls" ]
+[ "$(<"$work/copies")" = copy ]
+rm "$work/alias"
+require_complete_failure
+[ ! -e "$work/alias" ]
+for filter in '.draft = true' '.prerelease = true' '.published_at = null' '.tag_name = "legion-v1.2.4"' \
+    '.assets |= map(select(.name != "legion-linux-arm64.tar.gz"))' '.assets[0].state = "starter"'; do
+  jq "$filter" "$work/published" > "$work/release"
+  require_complete_failure "$actual"
+  [ ! -e "$work/alias" ]
+done
+
+for body in '## Worker image' "## Worker image"$'\n'"\`$worker@$actual\`" \
+    "## Worker image"$'\n\n'"$worker@$actual" \
+    "## Worker image"$'\n\n'"\`ghcr.io/example/other@$actual\`" \
+    "$published_body"$'\n'"\`$worker@$wrong\`" \
+    "$published_body"$'\n\n'"$published_body"; do
+  jq --arg body "$body" '.body = $body' "$work/published" > "$work/release"
+  require_complete_failure
+  [ ! -e "$work/alias" ]
+done
+jq '.body = "Legacy release notes"' "$work/published" > "$work/release"
+run_complete
+[ ! -e "$work/alias" ]
+require_complete_failure "$actual"
+echo 'PASS: a missing, unpublished, incomplete, or malformed release cannot create an alias'
+
+cp "$work/published" "$work/release"
+require_complete_failure "$wrong"
+TAG_COMMIT=9999999999999999999999999999999999999999 require_complete_failure "$actual"
+TAG_COMMIT=missing require_complete_failure
+TAG_REF=refs/heads/refs/tags/legion-v1.2.3 require_complete_failure
+mv "$work/source" "$work/source-held"
+require_complete_failure
+printf '%s\n' "$wrong" > "$work/source"
+require_complete_failure
+mv "$work/source-held" "$work/source"
+SOURCE_SIGNED=false require_complete_failure
+[ ! -e "$work/alias" ]
+[ "$(<"$work/copies")" = copy ]
+
+: > "$work/github-calls"
+TAG_COMMIT=9999999999999999999999999999999999999999 run_complete
+[ "$(<"$work/alias")" = "$actual" ]
+[ "$(<"$work/copies")" = $'copy\ncopy' ]
+[ "$(<"$work/github-calls")" = $'release\ntag\nattestation' ]
+echo 'PASS: recovery copies the published digest only from its attested release commit'

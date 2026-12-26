@@ -9,8 +9,9 @@ When a bundled tool changes its notice bytes, update the source digest in `bazel
 The protected job in `worker-image.yaml` runs after Pi Envoy and Pi Legion publication and any required Claude Envoy content scan.
 For a new worker image, it verifies the local archive's digest and attests that digest before tagging.
 Claude Envoy or Codex Envoy publication failures do not stop the worker.
-It publishes the commit and Legion version tags from that archive without reading a newly uploaded manifest back from the registry.
-It assigns `sha-<first 12 hex of commit>` before adding the Legion version tag and publishing the Legion archives.
+It publishes the immutable commit tag before the Legion archives.
+The stable version tag becomes available after the regular GitHub Release contains its complete archive set and image digest.
+The next worker publisher repairs a missing stable tag from that completed release without rebuilding the image.
 
 For a test image, [run the release workflow on your ref](../deployment.md).
 The publisher records the `test-<full commit SHA>` tag and its digest without a production attestation.

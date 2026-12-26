@@ -49,6 +49,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          fetch-depth: ${{ inputs.infra_version == '' && 1 || 0 }}
           persist-credentials: false
           sparse-checkout: .github
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
@@ -92,6 +93,14 @@ jobs:
         with:
           subject-name: ${{ env.NATS_IMAGE }}
           subject-digest: ${{ inputs.nats_digest }}
+      - name: Check the release source before publishing
+        if: inputs.infra_version != ''
+        run: |
+          current=$("$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" envoy-infra-v)
+          if [ "$current" != current=true ]; then
+            echo "::error::The Envoy infrastructure release source is no longer current."
+            exit 1
+          fi
       - name: Check that the pinned AWS provider was published
         if: inputs.infra_version != ''
         env:

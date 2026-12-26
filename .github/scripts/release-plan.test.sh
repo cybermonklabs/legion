@@ -82,6 +82,12 @@ result=$(plan)
 grep -qx 'version=1.1.0' <<< "$result"
 grep -qx 'previous=1.0.1' <<< "$result"
 grep -qx -- '- Include this fragment from the newer push' "$work/notes.md"
+result=$(
+  env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project RELEASE_TAGS="$work/releases" \
+    bash "$root/release-plan.sh" widget-v widget "$work/notes.md" --npm example -- widget
+)
+grep -qx 'version=1.1.0' <<< "$result"
+echo 'PASS: a retry keeps the npm version reserved for its own source'
 
 printf 'kind: Fixed\nbody: Preserve the fragment from the next push too\n' > widget/.changes/unreleased/next.yaml
 git add widget
