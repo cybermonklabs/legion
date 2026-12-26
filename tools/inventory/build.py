@@ -411,11 +411,50 @@ def _harness_target(target, *, testlogs_dir):
     return out
 
 
+def read_labels(path):
+    """The mangled-name-to-label map collect.sh writes beside the per-target evidence
+    directories, one `<mangled>\\t<label>` a line."""
+    rows = {}
+    with open(path) as handle:
+        for raw in handle:
+            line = raw.rstrip("\n")
+            if not line:
+                continue
+            mangled, _, label = line.partition("\t")
+            if not mangled or not label:
+                raise evidence.Incomplete(f"{path}: a row is not <mangled>\\t<label>")
+            rows[mangled] = label
+    return rows
+
+
+def label_collisions(labels, mapping):
+    """Each pair of distinct labels that share a mangled name, since the per-target evidence
+    directories are keyed by that name and a collision would read one target's evidence for
+    another. The labels.tsv map, where given, must round-trip each label through its mangle."""
+    lines = []
+    by_mangled = {}
+    for label in labels:
+        by_mangled.setdefault(evidence.mangle(label), []).append(label)
+    for mangled, shared in sorted(by_mangled.items()):
+        if len(shared) > 1:
+            lines.append(f"the labels {', '.join(sorted(shared))} share the on-disk name {mangled}")
+        elif mapping is not None and mapping.get(mangled) not in (None, shared[0]):
+            lines.append(f"the labels map binds {mangled} to {mapping[mangled]}, not {shared[0]}")
+    return lines
+
+
 def build(plan_doc, *, root, census, cases, bun_rows, lists_dir, shard_lists_dir, run_lists_dir,
-          testlogs_dir, skips, skips_path, hand, commit):
+          testlogs_dir, skips, skips_path, hand, commit, labels=None):
     """The inventory: one target for each plan entry, merging the static census and the run's
     evidence. The file is complete only when every target is complete and it names a target."""
     unknown = []
+    mapping = None
+    if labels:
+        try:
+            mapping = read_labels(labels)
+        except evidence.Incomplete as error:
+            unknown.append(str(error))
+    unknown.extend(label_collisions([target["label"] for target in plan_doc["targets"]], mapping))
     cases_by_label = {answer["Label"]: answer for answer in cases}
     go_targets = [target for target in plan_doc["targets"]
                   if target.get("runner") in ("go", "go+bun") and target.get("variant")]

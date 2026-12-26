@@ -74,12 +74,12 @@ class Scene:
         write(self.testlogs / package / name / "test.xml", xml)
 
     def build(self, plan_doc, *, census, cases, bun_rows=None, skips=None, skips_path="skips.sh",
-              hand=(), commit="c0ffee"):
+              hand=(), commit="c0ffee", labels=None):
         return build.build(
             plan_doc, root=self.root, census=list(census), cases=list(cases),
             bun_rows=bun_rows or {}, lists_dir=self.lists, shard_lists_dir=self.shard_lists,
             run_lists_dir=self.run_lists, testlogs_dir=self.testlogs, skips=skips,
-            skips_path=skips_path, hand=list(hand), commit=commit)
+            skips_path=skips_path, hand=list(hand), commit=commit, labels=labels)
 
 
 def targets_by_label(document):
@@ -89,6 +89,47 @@ def targets_by_label(document):
 def tests_by_name(target):
     return {test["name"]: test for test in target["tests"]}
 
+
+class LabelMapTests(unittest.TestCase):
+    """The per-target evidence directories are keyed by a mangled label, so two labels that
+    mangle alike would read one another's lists and reports."""
+
+    def plan_of(self, *labels):
+        return {"schema": "legion.inventory.plan.v1", "excluded": [], "unknown": [], "targets": [
+            {"label": label, "runner": "go", "binary": BINARY,
+             "variant": variant(Label=label), "unknown": []} for label in labels]}
+
+    def test_two_labels_that_mangle_alike_are_unknown(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            document = scene.build(self.plan_of("//p:a_test", "//p_a:test"),
+                                   census=[["TestA"], ["TestA"]], cases=[])
+        self.assertEqual(document["status"], "unknown")
+        self.assertIn("the labels //p:a_test, //p_a:test share the on-disk name __p_a_test",
+                      document["unknown"])
+
+    def test_a_map_that_binds_a_name_to_another_label_is_unknown(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            path = scene.root / "labels.tsv"
+            write(path, "__p_a_test\t//other:a_test\n")
+            document = scene.build(self.plan_of("//p:a_test"), census=[["TestA"]], cases=[],
+                                   labels=str(path))
+        self.assertEqual(document["status"], "unknown")
+        self.assertIn("the labels map binds __p_a_test to //other:a_test, not //p:a_test",
+                      document["unknown"])
+
+    def test_a_map_that_agrees_adds_no_finding(self):
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            path = scene.root / "labels.tsv"
+            write(path, "__p_a_test\t//p:a_test\n")
+            scene.list_of("//p:a_test", ["TestA"])
+            scene.report("//p:a_test", go_xml([("TestA", "pass")]))
+            document = scene.build(self.plan_of("//p:a_test"), census=[["TestA"]],
+                                   cases=[cases_answer("//p:a_test")], labels=str(path))
+        self.assertEqual(document["unknown"], [])
+        self.assertEqual(document["status"], "complete")
 
 class PositiveControlTests(unittest.TestCase):
     def test_sharded_go_part_and_bun_build_complete(self):

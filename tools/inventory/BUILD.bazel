@@ -54,7 +54,6 @@ tool_harness_test(
     name = "collect_test",
     size = "small",
     src = "collect.test.sh",
-    tools = ["git"],
     data = [
         "collect.sh",
         "unreported-cases.tsv",
@@ -62,6 +61,7 @@ tool_harness_test(
         "//bazel/casecap:graph.py",
         "//bazel/sh:test-lib.sh",
     ],
+    tools = ["git"],
 )
 
 all_files()

@@ -14,6 +14,8 @@ rules=''
 run_id=''
 test_args=()
 labels=()
+# The one-word `--flag=value` forms are needed after `--script`: the build Job runner consumes the
+# rest of that line and refuses any word there that is one of its own options, `--out` among them.
 while (( $# > 0 )); do
   case $1 in
     --out) [[ $# -ge 2 && -n $2 ]] || usage; out=$2; shift 2 ;;
