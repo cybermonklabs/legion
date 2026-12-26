@@ -51,6 +51,7 @@ import { HeaderSlot } from "./slots/header";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
 import { AppProviders, stubReads } from "./slots/stage-fixtures";
+import { ViewRowSlot } from "./slots/view-row";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -211,7 +212,7 @@ function Where(): ReactNode {
   return <output data-entry={key} data-testid="where">{`${pathname}${search}`}</output>;
 }
 
-function Page(): ReactNode {
+function Page({ viewRow = false }: { readonly viewRow?: boolean }): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   const read = useQuery(issueQuery(route?.key));
@@ -220,6 +221,7 @@ function Page(): ReactNode {
   return (
     <ProvidersSlot issue={read.data} route={route}>
       <HeaderSlot issue={read.data} route={route} />
+      {viewRow ? <ViewRowSlot issue={read.data} route={route} /> : null}
       <StageSlot issue={read.data} route={route} />
       <Where />
     </ProvidersSlot>
@@ -664,7 +666,7 @@ test.each([
         );
       },
       page === "new" ? (
-        <Page />
+        <Page viewRow />
       ) : (
         <>
           <IssuePage />
@@ -691,6 +693,9 @@ test.each([
       expect(unrelated).toBeVisible();
       await waitFor(() => {
         expect(screen.getByTestId("dashboard-waiting-count").textContent).toBe("2");
+        const met = screen.getByRole("meter", { name: DASHBOARD_WORDS.tiles.met });
+        expect(met).toHaveAttribute("aria-valuenow", "0");
+        expect(met).toHaveAttribute("aria-valuemax", "4");
         expect(view.client.isFetching({ predicate: (query) => !isLiveQuery(query) })).toBe(0);
       });
       expect(requests).toEqual([treeHeader]);
@@ -702,7 +707,6 @@ test.each([
           (requirement) => !tied.has(requirement.ref)
         ),
       };
-      expect(store.coverage.requirements?.length).toBeGreaterThan(0);
       const version: DispatchEvent = {
         actor: { id: READER, kind: "user" },
         artifact_id: store.issue.primary_artifact_id,
@@ -733,6 +737,9 @@ test.each([
         expect(screen.queryByTestId(itemId(`decision-${block}`))).toBeNull();
         expect(unrelated).toBeVisible();
         expect(screen.getByTestId("dashboard-waiting-count").textContent).toBe("1");
+        const met = screen.getByRole("meter", { name: DASHBOARD_WORDS.tiles.met });
+        expect(met).toHaveAttribute("aria-valuenow", "0");
+        expect(met).toHaveAttribute("aria-valuemax", "2");
         expect(owedRefreshes(view.client)).toBe(0);
         expect(view.client.isFetching({ predicate: (query) => !isLiveQuery(query) })).toBe(0);
       });
