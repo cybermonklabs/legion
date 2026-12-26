@@ -1461,7 +1461,7 @@ func (g *rig) createPod(s *sandbox) {
 		g.connectPool(s.Name, pod.UID)
 	}
 	for _, token := range reconnect {
-		g.connect(token)
+		g.connectIn(s.Name, token, 0)
 	}
 }
 
@@ -1471,7 +1471,7 @@ func (g *rig) wantedRolesOf(name string) []claim.Token {
 	g.commandsMu.Unlock()
 	var reconnect []claim.Token
 	for _, token := range wanted {
-		if g.r.sandboxOf(token) == name {
+		if g.r.sandboxOf(token) == name || KeyedSandbox(token, name) {
 			reconnect = append(reconnect, token)
 		}
 	}
@@ -1657,9 +1657,19 @@ func (g *rig) eventually(what string, ok func() bool) {
 	testwait.Eventually(g.t, what, ok)
 }
 
+func (r *Runtime) locatorFor(token claim.Token, role claim.Role, uid types.UID, generation uint64) runtime.Locator {
+	return r.locatorForPod(launch{name: r.sandboxOf(token), spec: runtime.SpawnSpec{Claim: token, Role: role, Generation: generation}}, uid)
+}
+
 func (g *rig) spawn(spec runtime.SpawnSpec) runtime.Locator {
 	g.t.Helper()
 	g.launcher(spec.Claim)
+	if spec.Place.Kind == runtime.PlacePod {
+		name := keyedPodName(spec.Claim, spec.Issue, spec.Place.Task)
+		if pod := g.pod(name); pod != nil && g.r.launchers.lookup(spec.Claim, string(pod.UID)) == nil {
+			g.connectIn(name, spec.Claim, 0)
+		}
+	}
 	loc, err := g.r.Spawn(g.ctx, spec)
 	if err != nil {
 		g.t.Fatalf("spawn %s: %v", spec.Claim, err)
@@ -1734,9 +1744,11 @@ func (g *rig) launcher(token claim.Token) {
 }
 
 func launcherSessionOf(g *rig, token claim.Token) *launcherSession {
-	g.r.launchers.mu.Lock()
-	defer g.r.launchers.mu.Unlock()
-	return g.r.launchers.sessions[token]
+	pod := g.pod(g.r.sandboxOf(token))
+	if pod == nil {
+		return nil
+	}
+	return g.r.launchers.lookup(token, string(pod.UID))
 }
 
 func launcherFirstState(running uint64) shimwire.LauncherState {
@@ -1777,9 +1789,13 @@ func answerGeneration(command shimwire.Frame, running *uint64) (answers []shimwi
 func (g *rig) connect(token claim.Token) { g.connectRunning(token, 0) }
 
 func (g *rig) connectRunning(token claim.Token, running uint64) {
+	g.connectIn(g.r.sandboxOf(token), token, running)
+}
+
+func (g *rig) connectIn(name string, token claim.Token, running uint64) {
 	server, client := net.Pipe()
-	pod := g.pod(g.r.sandboxOf(token))
-	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
+	pod := g.pod(name)
+	session := g.r.launchers.accept(token, launcherIssue(token), keptVolumeSince(g.sandbox(name)), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace,

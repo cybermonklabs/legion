@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testkernel"
@@ -434,9 +435,51 @@ func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(
 	}
 }
 
+func TestTheWorkspaceHookProvisionsATaskThroughOwnActs(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	home, stateDir := t.TempDir(), t.TempDir()
+	repo := ghrepo.MustParse("acme/widgets")
+	run := newLocalGitHubRunner(t, home, repo, "tracked.txt", "tracked\n")
+	issue, err := workspace.Provision(ctx, run, workspace.Request{
+		StateDir: stateDir, Repo: repo, Issue: "WIDGETS-42", DefaultBranch: "main",
+		CredentialHelper: workspace.GitHubCredentialHelper,
+		Source:           workspace.FromGitHub(func() (string, error) { return "test-issue-token", nil }, stateDir),
+		Log:              func(line string) { t.Log(line) },
+	})
+	if err != nil {
+		t.Fatalf("provision the issue: %v", err)
+	}
+	git := fixturegit.Isolated(t, home)
+	git.Run(issue.Clone, "git", "remote", "set-url", "origin", run.remote)
+	git.Run(issue.Clone, "jj", "config", "set", "--repo", "user.name", "Legion test")
+	git.Run(issue.Clone, "jj", "config", "set", "--repo", "user.email", "legion-test@example.invalid")
+	remote := "--git-dir=" + run.remote
+	remoteDir := filepath.Dir(run.remote)
+	parent := git.Run(remoteDir, "git", remote, "rev-parse", "refs/heads/main")
+	at := git.Run(remoteDir, "git", remote, "commit-tree", parent+"^{tree}", "-p", parent, "-m", "task start")
+	tip := git.Run(remoteDir, "git", remote, "commit-tree", at+"^{tree}", "-p", at, "-m", "past the task start")
+	const branch = "legion/WIDGETS-42.build"
+	git.Run(remoteDir, "git", remote, "update-ref", "refs/heads/"+branch, tip)
+	if _, err := git.Try(issue.Clone, "git", "cat-file", "-e", at+"^{commit}"); err == nil {
+		t.Fatalf("the task commit %s was already in the shared clone", at)
+	}
+	out := &outbox{stateDir: stateDir, acts: ownActs{tools: run.tools}, tokens: outboxTokens{}, log: quietLogger()}
+	hook := (&workflowRuntime{outbox: out}).provisionTask
+	place := runtime.Place{Kind: runtime.PlaceWorktree, Task: "build", Branch: branch, At: at}
+	dir, err := hook(ctx, issue.Dir, place)
+	if want := issue.Dir + ".build"; err != nil || dir != want {
+		t.Fatalf("workspace hook = %q, %v; want %q", dir, err, want)
+	}
+	if got := git.Run(dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id"); got != at {
+		t.Errorf("task copy parent = %s, want the requested revision %s, not the branch tip %s", got, at, tip)
+	}
+}
+
 type localGitHubRunner struct {
 	workspace.Runner
 	gitHub, remote string
+	tools          map[string]string
 }
 
 func (r localGitHubRunner) Run(ctx context.Context, command workspace.Command) (workspace.Result, error) {
@@ -475,6 +518,7 @@ func newLocalGitHubRunner(t *testing.T, home string, repo ghrepo.Repository, fil
 	return localGitHubRunner{
 		Runner: workspace.NewRunnerIn(procgroup.NoReaper, fixtureenv.Isolated(home), workspace.CommandTimeout, tools),
 		gitHub: workspace.GitHubURL(repo), remote: remote,
+		tools: tools,
 	}
 }
 

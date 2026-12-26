@@ -1355,16 +1355,16 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 	}
 }
 
-func expectStaticEnvironmentReservations(t testing.TB, what string, carried, reserved map[string]bool, unset ...string) {
+func expectStaticEnvironmentReservations(t *testing.T, what string, r *Runtime, carried, reserved map[string]bool, unset ...string) {
 	t.Helper()
 	reservedOnly := []string{
 		"LEGION_REVIEW_GIT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
 		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
 		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
 		"DISPATCH_TOKEN_FILE",
-		runtime.SystemPromptArmsVariable,
 	}
 	reservedOnly = append(reservedOnly, unset...)
+	reservedOnly = append(reservedOnly, startOnlyNames(t, r, carried)...)
 	for _, name := range reservedOnly {
 		if !reserved[name] || carried[name] {
 			t.Errorf("%s must reserve %s without setting it in the initial environment", what, name)
@@ -1380,6 +1380,29 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 			t.Errorf("%s reserves %s but does not set it in any initial worker environment", what, name)
 		}
 	}
+}
+
+func startOnlyNames(t *testing.T, r *Runtime, carried map[string]bool) []string {
+	t.Helper()
+	trial := workerSpec(t)
+	trial.Prompt.VariantInstructions = []runtime.VariantInstruction{{Experiment: "trial", Arm: "fileless", LiveTrial: true}}
+	var names []string
+	for which, spec := range map[string]runtime.SpawnSpec{
+		"a placed launch":  withTaskPlace(workerSpec(t), runtime.PlaceWorktree, "test"),
+		"a live trial arm": trial,
+	} {
+		spec.Env, spec.Secrets = nil, nil
+		added := false
+		for name := range startEnv(launcherCommand(launchOf(t, r, spec), r)) {
+			if !carried[name] {
+				names, added = append(names, name), true
+			}
+		}
+		if !added {
+			t.Fatalf("the start frame of %s adds no name to the initial environment", which)
+		}
+	}
+	return names
 }
 
 func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
@@ -1419,7 +1442,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			if opts.DispatchURL == "" {
 				unset = []string{"DISPATCH_URL"}
 			}
-			expectStaticEnvironmentReservations(t, "the worker container", told, r.specOwned(), unset...)
+			expectStaticEnvironmentReservations(t, "the worker container", r, told, r.specOwned(), unset...)
 		})
 	}
 }
@@ -2071,7 +2094,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			if agentSecrets.ExchangeAudience == "" {
 				unset = []string{"DISPATCH_URL"}
 			}
-			expectStaticEnvironmentReservations(t, "Legion's pod containers", env, reserved, unset...)
+			expectStaticEnvironmentReservations(t, "Legion's pod containers", r, env, reserved, unset...)
 		})
 	}
 }

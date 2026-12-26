@@ -104,6 +104,8 @@ var runtimeOwned = func() map[string]bool {
 	owned[workspace.ReviewHeadEnv] = true
 	owned[workspace.ReviewBaseEnv] = true
 	owned[workspace.ReviewGitExecEnv] = true
+	owned[workspace.TaskCopyBranchEnv] = true
+	owned[workspace.TaskCopyRevisionEnv] = true
 	return owned
 }()
 
@@ -489,11 +491,16 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
+	l := launch{spec: spec, kind: podKindFor(spec.Role), gh: r.tools.GH}
+	if spec.Place.Kind == runtime.PlacePod {
+		l.name = keyedPodName(spec.Claim, spec.Issue, spec.Place.Task)
+	} else {
+		l.name = r.sandboxOf(spec.Claim)
+	}
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
-		if r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
+		if spec.Place.Kind != runtime.PlacePod && r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
 			l.virtual = r.sandboxConfig.Virtual
 		}
 	}
@@ -1281,6 +1288,9 @@ func (r *Runtime) launchEnvironment(l launch) ([]corev1.EnvVar, []string) {
 		} else {
 			plain = append(plain, entry.Name+"="+entry.Value)
 		}
+	}
+	if l.spec.Place.OwnCopy() {
+		plain = append(plain, workspace.TaskCopyBranchEnv+"="+l.spec.Place.Branch, workspace.TaskCopyRevisionEnv+"="+l.spec.Place.At)
 	}
 	return resolved, plain
 }

@@ -111,6 +111,13 @@ func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, rep
 	return w.outbox.ensureWorkspace(ctx, issue, repo, defaultBranch)
 }
 
+func (w *workflowRuntime) provisionTask(ctx context.Context, issueDir string, place runtime.Place) (string, error) {
+	if w.outbox == nil {
+		return "", fmt.Errorf("provision the workspace of task %s: the workflow's outbox is not attached yet", place.Task)
+	}
+	return w.outbox.provisionTask(ctx, issueDir, place)
+}
+
 func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {
 	if w.outbox == nil {
 		return fmt.Errorf("prepare review of %s: the workflow's outbox is not attached", issue)

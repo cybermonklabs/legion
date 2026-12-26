@@ -54,6 +54,7 @@ type RunAnswer struct {
 
 const (
 	ActProvision     = "provision"
+	ActProvisionTask = "provision-task"
 	ActRemoveIssue   = "remove-issue"
 	ActState         = "state"
 	ActPrepareReview = "prepare-review"
@@ -69,6 +70,8 @@ type WorkspaceRequest struct {
 	CredentialHelper string            `json:"credential_helper,omitempty"`
 	CredentialDir    string            `json:"credential_dir,omitempty"`
 	Workspace        WorkspaceAt       `json:"workspace,omitempty"`
+	Branch           string            `json:"branch,omitempty"`
+	Revision         string            `json:"revision,omitempty"`
 	Base             string            `json:"base,omitempty"`
 	Head             string            `json:"head,omitempty"`
 	OriginURL        string            `json:"origin_url,omitempty"`

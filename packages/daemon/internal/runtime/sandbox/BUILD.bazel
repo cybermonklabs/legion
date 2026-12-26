@@ -242,6 +242,7 @@ go_test(
         "slot_test.go",
         "spendattrs_test.go",
         "suspend_unconnected_test.go",
+        "task_place_test.go",
         "testpg_disk_test.go",
         "trimmer_lists_test.go",
         "uv_link_mode_uv_test.go",

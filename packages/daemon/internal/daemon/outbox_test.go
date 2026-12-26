@@ -4047,6 +4047,10 @@ func (a outboxActs) Provision(ctx context.Context, request workspace.Request, to
 	return a.provision(ctx, request)
 }
 
+func (outboxActs) ProvisionTask(context.Context, string, workspace.Workspace, runtime.Place, sync.Locker, func(context.Context) (string, error), paneuser.Lines) (string, error) {
+	return "", errors.New("unexpected task workspace provision")
+}
+
 func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOrigin, paneuser.Lines) error {
 	return nil
 }
