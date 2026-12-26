@@ -127,23 +127,26 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // made. A tick whose lease another process holds, or whose period that process has already served,
 // waits the full interval: that process is doing this work.
 func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases) {
-	s.runBlockIndexReconciliation(ctx, leases, nil)
+	s.runBlockIndexReconciliation(ctx, leases, nil, BlockIndexReconcileInterval)
 }
 
 // RunBlockIndexReconciliationOnWake lets tests wake the same index pass and lease without
 // waiting for the next periodic attempt. Normal dispatch starts the periodic worker.
 func (s *Service) RunBlockIndexReconciliationOnWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	s.runBlockIndexReconciliation(ctx, leases, wake)
+	s.runBlockIndexReconciliation(ctx, leases, wake, BlockIndexReconcileInterval)
 }
 
-func (s *Service) runBlockIndexReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+// runBlockIndexReconciliation takes the interval the exported entry points give it, which is
+// BlockIndexReconcileInterval for both of them, so that a test of this loop's own pace can run it
+// at an interval of its own, as docs.DecisionStep.Run does.
+func (s *Service) runBlockIndexReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	var cursors BlockIndexCursors
 	var logged BlockIndexTick
 	liveAhead := liveAheadDocuments{}
 	pass := func(ctx context.Context) time.Duration {
 		var wait time.Duration
-		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
+		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged, interval)
 		return wait
 	}
 	if wake != nil {
@@ -153,15 +156,15 @@ func (s *Service) runBlockIndexReconciliation(ctx context.Context, leases duty.L
 		})
 		return
 	}
-	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
+	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, BlockIndexLease, interval, func(ctx context.Context, _ time.Duration) time.Duration {
 		return pass(ctx)
 	})
 }
 
-func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments, logged *BlockIndexTick) (time.Duration, BlockIndexCursors) {
+func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments, logged *BlockIndexTick, interval time.Duration) (time.Duration, BlockIndexCursors) {
 	tick, err := s.ReconcileBlockIndex(ctx, cursors, liveAhead)
 	if ctx.Err() != nil {
-		return BlockIndexReconcileInterval, cursors
+		return interval, cursors
 	}
 	if err != nil {
 		s.log().Error("dispatch: block index reconciliation", "error", err)
@@ -188,7 +191,7 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	if tick.Full {
 		return blockIndexStep, tick.Cursor
 	}
-	return BlockIndexReconcileInterval, tick.Cursor
+	return interval, tick.Cursor
 }
 
 type owedDocument struct {
