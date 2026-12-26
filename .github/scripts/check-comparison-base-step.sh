@@ -60,14 +60,17 @@ root = Path(sys.argv[1])
 STEP = "Find the comparison base"
 FILES = (".github/workflows/ci.yaml", ".github/workflows/main-cache.yaml")
 
-# Set by the runner for every step, so the script may read them with nothing in `env:`. Only the
-# names the Actions documentation lists belong here: a name this tuple holds that the runner does
-# NOT set is a hole, since the preamble then tells ShellCheck the step has a value it will not
-# have. `TMPDIR` was such a name until a reviewer removed it; `RUNNER_TEMP` is the documented one.
+# Set by the runner for EVERY event, so the script may read them with nothing in `env:`. Only the
+# names the Actions documentation lists belong here, and only the ones every event sets: a name
+# this tuple holds that the runner does not set is a hole, since the preamble then tells
+# ShellCheck the step has a value it will not have. `TMPDIR` was such a name, and so were
+# `GITHUB_BASE_REF` and `GITHUB_HEAD_REF`, which the documentation sets for a `pull_request`
+# event only -- this step also runs on the merge bot's push, where a read of either fails under
+# `set -u`. A reviewer found each of the three. Neither copy of the step reads them.
 # https://docs.github.com/en/actions/reference/variables-reference
 PROVIDED = (
-    "CI", "GITHUB_ACTION", "GITHUB_ACTIONS", "GITHUB_ACTOR", "GITHUB_API_URL", "GITHUB_BASE_REF",
-    "GITHUB_ENV", "GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "GITHUB_HEAD_REF", "GITHUB_JOB",
+    "CI", "GITHUB_ACTION", "GITHUB_ACTIONS", "GITHUB_ACTOR", "GITHUB_API_URL",
+    "GITHUB_ENV", "GITHUB_EVENT_NAME", "GITHUB_EVENT_PATH", "GITHUB_JOB",
     "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_REF", "GITHUB_REF_NAME", "GITHUB_REPOSITORY",
     "GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID", "GITHUB_RUN_NUMBER", "GITHUB_SERVER_URL", "GITHUB_SHA",
     "GITHUB_STEP_SUMMARY", "GITHUB_WORKSPACE", "HOME", "PATH", "RUNNER_ARCH", "RUNNER_OS",

@@ -80,6 +80,9 @@ got=$(SHELLCHECK_OPTS=--format=quiet "$GUARD" "$WORK/quiet" > "$WORK/quiet/out" 
 if [ "$got" = 1 ]; then printf 'ok    %-52s exit %s\n' "SHELLCHECK_OPTS cannot silence the instrument" "$got"
 else printf 'BLIND %-52s exit %s, wanted 1\n' "SHELLCHECK_OPTS cannot silence the instrument" "$got"; sed 's/^/        /' "$WORK/quiet/out" | head -3; fail=1; fi
 
+inject eventonly '0,/^          set -euo pipefail$/s//          set -euo pipefail\n          : "$GITHUB_BASE_REF"/'
+check "a name set for pull_request events only" 1 "$WORK/eventonly"
+
 # The false positives that must stay quiet: a name genuinely assigned before it is read, and a
 # name really inside single quotes, which the shell does not expand. Note the difference from the
 # case above: `"'$X'"` expands X, `'$X'` does not.
