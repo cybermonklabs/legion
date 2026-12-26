@@ -1,0 +1,62 @@
+import { expect, test } from "bun:test";
+
+import { parseDelimited, tableColumns } from "./delimited";
+
+const rows = [
+  { name: "quoted comma", input: 'head,note\r\nrun,"a,b"\r\n', row: ["run", "a,b"] },
+  { name: "quoted line break", input: 'head,note\nrun,"a\nb"\n', row: ["run", "a\nb"] },
+  { name: "doubled quote", input: 'head,note\nrun,"a""b"\n', row: ["run", 'a"b'] },
+] as const;
+
+for (const row of rows) {
+  test(`reads a ${row.name}`, () => {
+    expect(parseDelimited(row.input, ",")).toEqual({
+      ok: true,
+      header: ["head", "note"],
+      rows: [row.row],
+    });
+  });
+}
+
+test("the naive delimiter control misses each quoted case", () => {
+  const naiveSplit = (text: string) =>
+    text
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => line.split(","));
+  for (const row of rows) {
+    expect(naiveSplit(row.input).slice(1)).not.toEqual([row.row]);
+  }
+});
+
+test("reads tabs and mixed CRLF or LF row endings", () => {
+  expect(parseDelimited('left\tright\r\na\t"b\tc"\nc\td\r\n', "\t")).toEqual({
+    ok: true,
+    header: ["left", "right"],
+    rows: [
+      ["a", "b\tc"],
+      ["c", "d"],
+    ],
+  });
+});
+
+test("names empty or extra columns and pads a short row", () => {
+  expect(tableColumns(["", "score"], [["one"], ["two", "2", "extra"]])).toEqual({
+    header: ["Column 1", "score", "Column 3"],
+    rows: [
+      ["one", "", ""],
+      ["two", "2", "extra"],
+    ],
+  });
+});
+
+test("an unclosed quote names its physical opening row", () => {
+  expect(parseDelimited('name,note\nfirst,ok\nsecond,"unterminated\ncontinued', ",")).toEqual({
+    ok: false,
+    row: 3,
+  });
+  expect(parseDelimited('name,note\nfirst,"one\ntwo"\nsecond,"unterminated', ",")).toEqual({
+    ok: false,
+    row: 4,
+  });
+});
