@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
+load("//bazel/go:export_data.bzl", "go_export_data")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 _SOURCE_WALK = [
@@ -12,7 +13,6 @@ go_library(
         ["*.go"],
         exclude = ["*_test.go"],
     ),  # keep
-    embedsrcs = ["workspace-after-release.txt"],
     importpath = "github.com/sjawhar/legion/daemon/internal/workflow",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
@@ -41,6 +41,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/timewords",
         "//packages/daemon/internal/wait",
+        "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
@@ -123,6 +124,7 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
         "@org_golang_x_tools//go/packages",
@@ -138,6 +140,12 @@ go_tagged_inner(
     visibility = ["//packages/daemon:__pkg__"],
 )
 
+go_export_data(
+    name = "workflow_source_exports",
+    testonly = True,
+    dep = ":workflow",
+)
+
 # keep
 go_test_part(
     name = "workflow_source_walk_test",
@@ -148,18 +156,12 @@ go_test_part(
         "-test.run",
         anchored(_SOURCE_WALK),
     ],
-    data = [
-        "//packages/daemon:tree",
-        "//packages/envoy:go_tree",
-    ],
+    data = [":workflow_source_exports"],
     deadline = 60,
-    env = {},
+    env = {"WORKFLOW_SOURCE_EXPORTS": "$(rlocationpath :workflow_source_exports)"},
     services = [],
     tags = [],
-    tools = [
-        "go",
-        "source_tree",
-    ],
+    tools = ["jj"],
 )
 
 # keep

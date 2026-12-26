@@ -70,6 +70,135 @@ func TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone(t *testing.T) {
 	}
 }
 
+func TestRestoreTaskCopiesCompletesAnInterruptedWorkspaceRegistration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const branch = "legion/WIDGETS-42.d"
+	head := pushRemoteBranch(t, run.remote, branch, "d.txt")
+	runSetup(t, issue.Clone, "jj", "git", "fetch", "--branch", "exact:legion/WIDGETS-42.d", "-R", issue.Clone)
+	dir := issue.Dir + ".d"
+	runSetup(t, issue.Clone, "jj", "workspace", "add", "--name", "widgets-42.d", "--revision", head, "--sparse-patterns", "empty", dir, "-R", issue.Clone)
+
+	file := filepath.Join(dir, "d.txt")
+	if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the interrupted copy must have no checkout, got stat error %v", err)
+	}
+	if err := RestoreTaskCopies(ctx, run, req, issue, []string{branch}); err != nil {
+		t.Fatal(err)
+	}
+	if content, err := os.ReadFile(file); err != nil || string(content) != "pushed from another clone\n" {
+		t.Errorf("the restored checkout contains %q, error %v", content, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".jj", "legion-created")); err != nil {
+		t.Errorf("the restored copy has no creation marker: %v", err)
+	}
+}
+
+func TestRestoreTaskCopiesKeepsEditsInAMarkedPartialCheckout(t *testing.T) {
+	t.Parallel()
+	const branch = "legion/WIDGETS-42.d"
+	const missingContents = "published untouched contents\n"
+	const edited = "partially checked out plus an unpushed edit\n"
+	const notes = "unpushed notes\n"
+	const asideContents = "unpushed work from an earlier checkout\n"
+	remote := localBareRemote(t)
+	runSetup(t, remote, "git", "update-ref", "refs/heads/"+branch, "refs/heads/main")
+	pushTreeFiles(t, remote, branch, map[string]string{
+		"d.txt":       missingContents,
+		"tracked.txt": "published contents\n",
+	})
+	head := strings.TrimSpace(runSetup(t, remote, "git", "rev-parse", "refs/heads/"+branch))
+
+	for _, tc := range []struct {
+		name    string
+		recover func(context.Context, Runner, Request, Workspace) error
+	}{
+		{"RestoreTaskCopies", func(ctx context.Context, run Runner, req Request, issue Workspace) error {
+			return RestoreTaskCopies(ctx, run, req, issue, []string{branch})
+		}},
+		{"ProvisionTask", func(ctx context.Context, run Runner, req Request, issue Workspace) error {
+			_, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			run := &recordingRunner{t: t, remote: remote, timeout: testTimeout, tools: testTools(t)}
+			req := provisionRequest(t)
+			issue, err := Provision(ctx, run, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runSetup(t, issue.Clone, "jj", "git", "fetch", "--branch", "exact:"+branch, "-R", issue.Clone)
+			dir := filepath.Join(filepath.Dir(issue.Dir), "widgets-42.d")
+			runSetup(t, issue.Clone, "jj", "workspace", "add", "--name", "widgets-42.d", "--revision", head, "--sparse-patterns", "empty", dir, "-R", issue.Clone)
+			if _, err := os.Lstat(filepath.Join(dir, "d.txt")); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("the interrupted copy already has its published file: stat error %v", err)
+			}
+			before, err := os.Lstat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			aside := filepath.Join(filepath.Dir(issue.Dir), "widgets-42.d.removing")
+			if err := os.Mkdir(aside, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			asideBefore, err := os.Lstat(aside)
+			if err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(dir, ".jj", "legion-checkout")
+			asideFile := filepath.Join(aside, "saved.txt")
+			for _, file := range []struct{ path, body string }{
+				{marker, ""},
+				{filepath.Join(dir, "tracked.txt"), edited},
+				{filepath.Join(dir, "notes.txt"), notes},
+				{asideFile, asideContents},
+			} {
+				if err := os.WriteFile(file.path, []byte(file.body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := tc.recover(ctx, run, req, issue); err != nil {
+				t.Fatalf("recover the marked task copy: %v", err)
+			}
+			if after, err := os.Lstat(dir); err != nil || !os.SameFile(before, after) {
+				t.Errorf("recovery changed the task directory identity at %s: stat error %v", dir, err)
+			}
+			if after, err := os.Lstat(aside); err != nil || !os.SameFile(asideBefore, after) {
+				t.Errorf("recovery changed the .removing directory identity at %s: stat error %v", aside, err)
+			}
+			if got, err := os.ReadFile(asideFile); err != nil || string(got) != asideContents {
+				t.Errorf(".removing/saved.txt holds %q (%v), want %q", got, err, asideContents)
+			}
+			if _, err := os.Lstat(marker); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the completed checkout still has its interruption marker: stat error %v", err)
+			}
+			reader := fixturegit.Runner{TB: t, Env: setupEnvironment()}
+			for _, file := range []struct{ name, body string }{
+				{"tracked.txt", edited},
+				{"notes.txt", notes},
+				{"d.txt", missingContents},
+			} {
+				if got, err := os.ReadFile(filepath.Join(dir, file.name)); err != nil || string(got) != file.body {
+					t.Errorf("recovered task file %s holds %q (%v), want %q", file.name, got, err, file.body)
+					continue
+				}
+				if got := reader.Out(dir, "jj", "file", "show", "-r", "@", "--color=never", file.name); got != file.body {
+					t.Errorf("jj rereads %s as %q, want %q", file.name, got, file.body)
+				}
+			}
+		})
+	}
+}
+
 func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/WIDGETS-42.d"
@@ -110,7 +239,7 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 		}
 	})
 
-	t.Run("resets and finishes an unfinished checkout left marked on retry", func(t *testing.T) {
+	t.Run("finishes a marked checkout in place and preserves its partial file", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
 		run := newLocalRunner(t)
@@ -120,14 +249,15 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 			t.Fatalf("Provision: %v", err)
 		}
 		pushRemoteBranch(t, run.remote, branch, "d.txt")
-		tree := map[string]string{
-			"alpha.txt": "alpha content\n",
+		const untouched = "alpha content\n"
+		const partialContents = "first half\n"
+		pushTreeFiles(t, run.remote, branch, map[string]string{
+			"alpha.txt": untouched,
 			"half.txt":  "first half\nsecond half\n",
-		}
-		pushTreeFiles(t, run.remote, branch, tree)
+		})
 
 		partial := t.TempDir()
-		if err := os.WriteFile(filepath.Join(partial, "half.txt"), []byte("first half\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(partial, "half.txt"), []byte(partialContents), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		record := filepath.Join(t.TempDir(), "marker.txt")
@@ -140,40 +270,70 @@ func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t 
 			t.Fatal("first ProvisionTask succeeded despite cut-short checkout stand-in")
 		}
 		if got := readCheckoutRecord(t, record); got != "present" {
-			t.Fatalf("the cut-short checkout recorded .jj/%s as %q, want present", checkoutMarkerFile, got)
+			t.Fatalf("the cut-short checkout recorded .jj/legion-checkout as %q, want present", got)
 		}
-		taskDir, err := TaskDir(issue.Dir, branch)
+		taskDir := filepath.Join(filepath.Dir(issue.Dir), "widgets-42.d")
+		before, err := os.Lstat(taskDir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Remove(filepath.Join(taskDir, ".jj", createdFile)); err != nil {
-			t.Fatalf("remove %s to stand in for a crash before RecordCreated: %v", createdFile, err)
+		marker := filepath.Join(taskDir, ".jj", "legion-checkout")
+		if _, err := os.Lstat(marker); err != nil {
+			t.Fatalf("the interrupted checkout has no .jj/legion-checkout marker: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(taskDir, "alpha.txt")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("the interrupted checkout already has alpha.txt: stat error %v", err)
+		}
+		if got, err := os.ReadFile(filepath.Join(taskDir, "half.txt")); err != nil || string(got) != partialContents {
+			t.Fatalf("half.txt before retry ProvisionTask = %q (%v), want %q", got, err, partialContents)
+		}
+		if err := os.Remove(filepath.Join(taskDir, ".jj", "legion-created")); err != nil {
+			t.Fatalf("remove .jj/legion-created to stand in for a crash before RecordCreated: %v", err)
 		}
 
 		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
 		if err != nil {
 			t.Fatalf("second ProvisionTask: %v", err)
 		}
+		if working.Dir != taskDir {
+			t.Errorf("ProvisionTask returned %s, want %s", working.Dir, taskDir)
+		}
+		if after, err := os.Lstat(taskDir); err != nil || !os.SameFile(before, after) {
+			t.Errorf("retry ProvisionTask changed the task directory identity at %s: stat error %v", taskDir, err)
+		}
 		if whole, err := CheckedOut(ctx, run, working); err != nil || !whole {
 			t.Fatalf("CheckedOut after retry ProvisionTask = %t, %v; want true", whole, err)
 		}
-		if marked, err := HasCheckoutMarker(working.Dir); err != nil || marked {
-			t.Errorf("HasCheckoutMarker after retry ProvisionTask = %t, %v; want false", marked, err)
+		if _, err := os.Lstat(marker); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the completed checkout still has its interruption marker: stat error %v", err)
 		}
 		if _, ok, err := Created(working.Dir); err != nil || !ok {
-			t.Errorf("Created after retry ProvisionTask = %t, %v; want recorded by reset+createWorkspace", ok, err)
+			t.Errorf("Created after retry ProvisionTask = %t, %v; want recorded", ok, err)
 		}
-		for rel, want := range tree {
-			got, err := os.ReadFile(filepath.Join(working.Dir, rel))
-			if err != nil || string(got) != want {
-				t.Errorf("%s after retry ProvisionTask = %q (%v), want %q", rel, got, err, want)
+		for _, file := range []struct{ name, body string }{
+			{"alpha.txt", untouched},
+			{"half.txt", partialContents},
+		} {
+			got, err := os.ReadFile(filepath.Join(taskDir, file.name))
+			if err != nil || string(got) != file.body {
+				t.Errorf("%s after retry ProvisionTask = %q (%v), want %q", file.name, got, err, file.body)
 			}
 		}
-		if diff := strings.TrimSpace(runSetup(t, working.Dir, "jj", "diff", "--summary", "-R", working.Dir)); diff != "" {
-			t.Errorf("jj diff --summary after retry ProvisionTask = %q, want empty", diff)
+		if diff := strings.TrimSpace(runSetup(t, taskDir, "jj", "diff", "--summary", "-R", taskDir)); diff != "M half.txt" {
+			t.Errorf("jj diff --summary after retry ProvisionTask = %q, want %q", diff, "M half.txt")
 		}
-		if _, err := os.Lstat(removingPath(working.Dir)); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("stale aside directory %s = %v, want ErrNotExist", removingPath(working.Dir), err)
+		entries, err := os.ReadDir(filepath.Dir(taskDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dirs []string
+		for _, entry := range entries {
+			if entry.IsDir() || entry.Name() == "widgets-42.d.removing" {
+				dirs = append(dirs, entry.Name())
+			}
+		}
+		if want := []string{"widgets-42", "widgets-42.d"}; !slices.Equal(dirs, want) {
+			t.Errorf("workspace directories after retry ProvisionTask = %q, want %q", dirs, want)
 		}
 	})
 
@@ -855,8 +1015,13 @@ func (p prunedWorkingCopy) requireOnItsRewrittenCommit(t *testing.T) {
 	if diff := strings.TrimSpace(runSetup(t, p.dir, "jj", "diff", "-r", "@", "--summary", "--ignore-working-copy")); diff != "A change.txt" {
 		t.Errorf("the working copy's @ changes %q, want its change alone, A change.txt", diff)
 	}
-	if git := strings.TrimSpace(runSetup(t, p.dir, "git", "rev-parse", "HEAD")); git != p.head {
-		t.Errorf("git HEAD in the restored working copy = %s, want %s, where jj left it and its view records it", git, p.head)
+	// The restore writes the Git HEAD jj's view records for the workspace (p.head, recordedGitHead),
+	// and the jj command above updates the stale working copy onto its rebased change. jj 0.46 left
+	// Git HEAD where the restore wrote it. jj 0.48 exports Git HEAD when it imports and snapshots a
+	// colocated working copy (jj ef15b1280, "cli: don't export Git HEAD and refs from non-head
+	// operations"), so Git HEAD ends at @-, main@origin, not at the parent the rebase moved off.
+	if git := strings.TrimSpace(runSetup(t, p.dir, "git", "rev-parse", "HEAD")); git != p.base {
+		t.Errorf("git HEAD in the restored working copy = %s, want its @-, main@origin %s, which jj exports once the working copy is updated (it stood at %s before the prune)", git, p.base, p.head)
 	}
 }
 

@@ -58,6 +58,22 @@ func (f *pollGitHub) last(t *testing.T) pollRequest {
 	return f.requests[len(f.requests)-1]
 }
 
+func checkObjects(field string, objects []map[string]any) string {
+	body, err := json.Marshal(map[string]any{"total_count": len(objects), field: objects})
+	if err != nil {
+		panic(err)
+	}
+	return string(body)
+}
+
+func manyObjects(n int) []map[string]any {
+	objects := make([]map[string]any, n)
+	for i := range objects {
+		objects[i] = map[string]any{"id": float64(i + 1), "name": "check-" + strconv.Itoa(i+1), "status": "completed"}
+	}
+	return objects
+}
+
 func commitStatusPage(n, describe int) string {
 	statuses := make([]map[string]any, n)
 	for i := range statuses {
@@ -69,6 +85,22 @@ func commitStatusPage(n, describe int) string {
 		panic(err)
 	}
 	return string(body)
+}
+
+func TestCommitCheckRunsAFullPageWithoutALinkIsLast(t *testing.T) {
+	t.Parallel()
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, checkObjects("check_runs", manyObjects(objectsPerPage)))
+	})
+	runs, err := client.CommitCheckRuns(t.Context(), "installation-token", "acme", "web", "c0ffee", 100, nil)
+	if err != nil {
+		t.Fatalf("CommitCheckRuns: %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(runs) != objectsPerPage || len(fake.requests) != 1 {
+		t.Fatalf("got %d runs over %d requests, want %d runs in one page without Link", len(runs), len(fake.requests), objectsPerPage)
+	}
 }
 
 func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {

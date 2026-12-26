@@ -12,21 +12,17 @@
   and every credential class a process reaches without a broker or an OIDC issuer is answered at the head as at the baseline
 
 ```sh
-# On a GitHub-hosted runner, the way it runs (scripts/e2e/docs/github-hosted-runner.md):
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=results-many-heads.sh
-gh run list --repo cybermonklabs/legion --workflow e2e.yaml --branch <branch> --event workflow_dispatch --limit 1 --json databaseId,headSha,status,conclusion,url
-gh run download <databaseId> --repo cybermonklabs/legion --dir "$(mktemp -d "$TMPDIR/results-many-heads.XXXXXX")"
-
 # On any Linux host with the tools below, after `bun install --frozen-lockfile` at the checkout's root:
 DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   [RESULTS_MANY_HEADS_BASELINE=<commit>] [RESULTS_MANY_HEADS_EVIDENCE_DIR=<dir>] \
   bash scripts/e2e/results-many-heads.sh     # → "results many heads e2e: PASS in <n>s (evidence: <dir>)", exit 0
 ```
 
-The run's `headSha` is the head a result is recorded at.
-It needs `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum` and `base64`, reaches the checkout's origin for the baseline and the npm registry for the released clients, and starts no container.
-It builds two servers and makes about seventy cold reads, so it runs on a hosted runner and never in an issue pod; its row of `.github/e2e-scripts.json` gives it 60 minutes.
-The row is `dispatch_only`, so the nightly run of `main` does not run it: only a dispatch at a branch does, on that branch's head.
+Record the checkout's commit with the result.
+Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum`, `base64`.
+Cases: `c1`, `c2`, `c3`, `c4`, `c5a`, `c5b`, `c5b2`, `c5c`, `c5d`, `c5e`, `c5f`, `c5g`, `c5h`, `c6`, `c7`.
+It reaches the checkout's origin for the baseline and the npm registry for the released clients.
+Run it on a Linux host, not in an issue pod: it builds two servers and makes about seventy cold reads.
 The proof holds the head's whole answer to the answer of one frozen baseline commit, and that baseline's timeout under the control delay is its negative control, which no later commit can keep, so the first intended change to the results answer would fail a run of `main` for a change that is no defect.
 The wall times are the runner's, and the evidence records its CPU count.
 
@@ -52,7 +48,6 @@ Each item below names an input and its default, then what it means.
 
   a PostgreSQL server on `127.0.0.1`, `localhost` or `::1` ([`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer), whose role may create databases.
   The run creates two databases of its own there, `results_many_heads_<tag>_seed` and `results_many_heads_<tag>_cell`, through [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `run_database_url`, and drops both when it passes; a failed run keeps those it created and names them.
-  The CI job's service, whose role is `postgres`, serves it: `.github/workflows/e2e.yaml` sets `DATABASE_URL` to `postgres://postgres:ci@localhost:5432/postgres?sslmode=disable`.
 
 - `RESULTS_MANY_HEADS_BASELINE` — `f6e969538d9747d457ad3cf40e39593b7e7e07c6`
 
@@ -62,7 +57,7 @@ Each item below names an input and its default, then what it means.
 
 - `RESULTS_MANY_HEADS_EVIDENCE_DIR` — a fresh directory under `TMPDIR`, kept and printed
 
-  where the run writes what it keeps (below); the hosted job sets it to the directory it uploads
+  where the run writes its evidence (below)
 
 - `RESULTS_MANY_HEADS_DISPATCH_PORT`, `RESULTS_MANY_HEADS_PROXY_PORT`, `RESULTS_MANY_HEADS_ENVOY_PORT` and `RESULTS_MANY_HEADS_GITHUB_PORT` — unset: the run holds them
 
@@ -156,6 +151,9 @@ every check in the document's order, each `before_merge` check comparing with th
 
 Each item below names a cell, then what it runs and what must hold.
 The driver's `cells` list is the order they run in.
+The `Cases:` field above names these cells, `c1` to `c7`, and the report writes a receipt for each one whose cells all ran, which a build Job holds the run to ([Script steps](daemon-go-job.md#script-steps)).
+It writes them before it runs cell 8, so a run that judged every cell and then could not read what they kept is a failed run, not a run without evidence.
+Cell 8 is no case of its own: a run that reports every cell and exits 0 reached the end of the report, which runs cell 8 on the way.
 
 - 1, the oracle (`c1-*`) — the baseline with no delay and the head's packed client:
   default full, `--brief`, `--json`, `--at` an open head, `--at` a commit that heads nothing, `GET /api/v2/issues/{key}/checks`, and `--json` of the second issue

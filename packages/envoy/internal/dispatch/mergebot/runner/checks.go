@@ -1,5 +1,3 @@
-// Package runner compares runner evidence with GitHub's evidence for the same
-// staging. A comparison can cover only the facts both routes record.
 package runner
 
 import (
@@ -10,31 +8,19 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Check pairs a workflow step with a runner outcome or a reason not to compare
-// the step.
 type Check struct {
-	// ID names the check as the runner's verdict and CompareGroup name it; steps of one kind share
-	// it (each job's checkout is `setup`).
-	ID string
-	// Job is the job's key under ci.yaml's jobs.
-	Job string
-	// Step is the step's label (stepLabel): its name, or for a step with none, its action.
-	Step string
-	// FailsGroup excludes steps that continue on error or run only after failure.
+	ID         string
+	Job        string
+	Step       string
 	FailsGroup bool
 	Runner     func(RunnerEvidence) Outcome
 	NotNeeded  string
 }
 
-// DockerCanary is the one ci-step test today: the test Docker's contract, ci.yaml's step "Check
-// the test Docker's contract", which a leg whose selection entry says docker runs before its part.
 const DockerCanary = "//packages/envoy/internal/dockercanary:dockercanary_test"
 
-// PostgresContract is the runner's equivalent of the host legs' two Postgres steps: it reads back
-// ci.yaml's services.postgres settings and the connection ceiling on the postgres pool.
 const PostgresContract = "//bazel/remote:postgres_contract_test"
 
-// The reasons a step needs no runner equivalent, one sentence each, which RequiredChecks repeats.
 const (
 	setupReason = "Not needed as a check: the runner's image and warm checkout hold what this step " +
 		"installs or keeps, and a failure of the runner's own setup is `unavailable`, never green."
@@ -56,8 +42,6 @@ const (
 	singleJobReason = "Only the overall job verdict is comparable: the runner does not record this workflow's individual steps."
 )
 
-// recorded is the runner's own record of a check it runs as a script or as part of its run: a
-// check it did not record is missing, never passed.
 func recorded(id string) func(RunnerEvidence) Outcome {
 	return func(r RunnerEvidence) Outcome {
 		if outcome, ok := r.Checks[id]; ok {
@@ -79,12 +63,6 @@ func owed(id, job, step string, failsGroup bool, runner func(RunnerEvidence) Out
 	return Check{ID: id, Job: job, Step: step, FailsGroup: failsGroup, Runner: runner}
 }
 
-// legChecks are the steps every test leg runs once Bazel is set up, in ci.yaml's order. The build
-// graph that a graph-reading test reads (bazel/staged_graph.bzl) is of the staging's commit, so no
-// image holds it: the runner owes it as it owes each preparation. A host leg (test-arm64,
-// test-x86_64) also runs the test Docker's canary and the Postgres service's two checks before its
-// tests, and its evidence upload continues on error, so a failed upload warns in the step after it
-// and fails no group; test-browser's upload fails its leg.
 func legChecks(job string, host bool) []Check {
 	checks := []Check{
 		setup(job, "Read whether this leg runs a test that reads the build graph"),
@@ -115,8 +93,6 @@ func legChecks(job string, host bool) []Check {
 		owed("failed-targets", job, "Keep the failed targets", false, recorded("failed-targets")))
 }
 
-// legSetup is the head of every test leg: checkout, the hold, the history, the selection and
-// what the part needs.
 func legSetup(job string) []Check {
 	return []Check{
 		setup(job, "uses actions/checkout"),
@@ -128,7 +104,15 @@ func legSetup(job string) []Check {
 	}
 }
 
-// RequiredChecks keeps each layout's group-route steps in workflow order.
+var commonSingleJobChecks = []Check{
+	notNeeded("setup", contracts.CIJob, "uses actions/checkout", singleJobReason, true),
+	notNeeded("base", contracts.CIJob, "Find the comparison base", singleJobReason, true),
+	notNeeded("setup", contracts.CIJob, "uses ./.github/actions/setup-bazel", singleJobReason, true),
+	notNeeded("selection", contracts.CIJob, "Select affected targets with bazel-diff", singleJobReason, true),
+	notNeeded("build-and-test", contracts.CIJob, BazelBuildStep, singleJobReason, true),
+	notNeeded("evidence", contracts.CIJob, "uses actions/upload-artifact", singleJobReason, true),
+}
+
 var RequiredChecks = func() []Check {
 	checks := []Check{
 		setup("targets", "uses actions/checkout"),
@@ -230,31 +214,29 @@ var RequiredChecks = func() []Check {
 		setup("test-browser", "Set up Bazel"))
 	checks = append(checks, legChecks("test-browser", false)...)
 
-	return append(checks,
+	checks = append(checks,
 		notNeeded("rerun", contracts.CIOKJob, "Refuse a re-run attempt of a merge-bot staging run", rerunReason, true),
 		setup(contracts.CIOKJob, "uses actions/checkout"),
 		setup(contracts.CIOKJob, "uses ./.github/actions/setup-bun"),
 		owed("browser-rows", contracts.CIOKJob, "Account for every browser target's rows", true, recorded("browser-rows")),
 		owed("untouched", contracts.CIOKJob, "Judge the failed test legs against the group's change", false, recorded("untouched")),
 		notNeeded("held", contracts.CIOKJob, "Withhold the verdict of a group the queue no longer holds", heldReason, true),
-		owed("judge", contracts.CIOKJob, "Judge every job of this run", true, runnerJudge),
-
-		notNeeded("setup", contracts.CIJob, "uses actions/checkout", singleJobReason, true),
-		notNeeded("base", contracts.CIJob, "Find the comparison base", singleJobReason, true),
-		notNeeded("setup", contracts.CIJob, "uses ./.github/actions/setup-bazel", singleJobReason, true),
-		notNeeded("selection", contracts.CIJob, "Select affected targets with bazel-diff", singleJobReason, true),
-		notNeeded("build-and-test", contracts.CIJob, BazelBuildStep, singleJobReason, true),
-		notNeeded("failed-targets", contracts.CIJob, "Collect failed test reports", singleJobReason, true),
-		notNeeded("evidence", contracts.CIJob, "uses actions/upload-artifact", singleJobReason, true))
+		owed("judge", contracts.CIOKJob, "Judge every job of this run", true, runnerJudge))
+	checks = append(checks, commonSingleJobChecks...)
+	return append(checks,
+		notNeeded("setup", contracts.CIJob, "Free disk space", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "Stage the base files used by sandboxed tests", singleJobReason, true),
+		notNeeded("inventory", contracts.CIJob, "Check test inventory against the comparison base", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "Locate Bazel test reports", singleJobReason, true),
+		notNeeded("service", contracts.CIJob, "Start isolated test Docker", singleJobReason, true),
+		notNeeded("service", contracts.CIJob, "Stop isolated test Docker", singleJobReason, true),
+		notNeeded("evidence", contracts.CIJob, "Collect test reports", singleJobReason, true))
 }()
 
-// Workflow is ci.yaml's jobs in file order, each with its steps labelled.
 type Workflow struct {
 	Jobs []WorkflowJob
 }
 
-// WorkflowJob is one job of a workflow: its key, its name, its if:, the jobs it needs and its
-// steps.
 type WorkflowJob struct {
 	Key   string
 	Name  string
@@ -263,8 +245,6 @@ type WorkflowJob struct {
 	Steps []WorkflowStep
 }
 
-// WorkflowStep is one step: its label (stepLabel) and whether a failure of it leaves its job
-// failed (no continue-on-error that holds on the group route).
 type WorkflowStep struct {
 	Label           string
 	ContinueOnError bool
@@ -286,10 +266,6 @@ type rawJob struct {
 	Steps []rawStep `yaml:"steps"`
 }
 
-// stepLabel names a step as RequiredChecks does: its name; for a step with none, `uses <action>`
-// without the action's ref, then for a cache step the literal head of its key, then ` #<id>` where
-// it has an id; for an unnamed run step, `run <first line>`. A run's steps are labelled by their
-// place in its own ci.yaml (LoadNative), since GitHub names an unnamed step by its action alone.
 func stepLabel(s rawStep) string {
 	if s.Name != "" {
 		return s.Name
@@ -313,8 +289,6 @@ func stepLabel(s rawStep) string {
 	return label
 }
 
-// ParseWorkflow reads a workflow file's jobs in order. It refuses a job with two steps of one
-// label, since no entry could then name either.
 func ParseWorkflow(data []byte) (Workflow, error) {
 	var doc struct {
 		Jobs yaml.Node `yaml:"jobs"`
@@ -355,7 +329,6 @@ func ParseWorkflow(data []byte) (Workflow, error) {
 	return w, nil
 }
 
-// Job is the job of that key, or nil.
 func (w Workflow) Job(key string) *WorkflowJob {
 	for i := range w.Jobs {
 		if w.Jobs[i].Key == key {
@@ -365,8 +338,6 @@ func (w Workflow) Job(key string) *WorkflowJob {
 	return nil
 }
 
-// GroupJobs are the jobs whose if: can hold on a push or a merge_group: a job is left out only
-// where its if: is false for both events (AdmitsEvent).
 func (w Workflow) GroupJobs() []WorkflowJob {
 	var jobs []WorkflowJob
 	for _, job := range w.Jobs {
@@ -388,8 +359,6 @@ func expressionText(v any) string {
 	}
 }
 
-// continuesOnGroupRoute says the step's continue-on-error holds on both group events: true, or an
-// expression true for each.
 func continuesOnGroupRoute(v any) bool {
 	switch t := v.(type) {
 	case bool:

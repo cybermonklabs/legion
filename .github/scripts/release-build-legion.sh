@@ -29,8 +29,7 @@
 # The modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them, and write
 #
 # Run from the repository root.
-# CI runs the build in release.yaml's legion_build job, at the step "Build legion";
-# (//.github/scripts:check_legion_release_paths), and .github/scripts/go-release-notices.sh runs
+# CI runs the build in release.yaml's legion_build job, at the step "Build legion".
 set -euo pipefail
 
 usage='usage: release-build-legion.sh [list <os>/<arch> <go list flag>... | listd <os>/<arch> <go list flag>... | env <os>/<arch> <go env argument>... | modules <os>/<arch> | linkd <os>/<arch> | link <os>/<arch>]'
@@ -43,6 +42,8 @@ for_target() {
   CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" "$@"
 }
 
+release_commands=(./cmd/legion ./cmd/legion-harness ./cmd/legion-toolwrap)
+
 release_ldflags() {
   printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
 }
@@ -53,11 +54,11 @@ daemon_ldflags() {
 }
 
 go_build() {
-  for_target "$1" go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" "./cmd/${4:-legion}"
+  for_target "$1" go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" "$4"
 }
 
 build() {
-  local list target dir flags daemon_flags
+  local list target dir flags daemon_flags command
   local -a each
   # The stamp, here and not at the top: the modes, which the Bazel checks the header names run,
   # have none and need none.
@@ -70,10 +71,13 @@ build() {
   for target in "${each[@]}"; do
     dir="legion-${target%/*}-${target#*/}"
     mkdir -p "out/$dir"
-    go_build "$target" "$flags" "$GITHUB_WORKSPACE/out/$dir/legion"
-    go_build "$target" "$daemon_flags" "$GITHUB_WORKSPACE/out/$dir/legiond" legiond
+    for command in "${release_commands[@]}"; do
+      go_build "$target" "$flags" "$GITHUB_WORKSPACE/out/$dir/${command##*/}" "$command"
+    done
+    go_build "$target" "$daemon_flags" "$GITHUB_WORKSPACE/out/$dir/legiond" ./cmd/legiond
     (cd packages/daemon && for_target "$target" \
-      ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" ./cmd/legion ./cmd/legiond)
+      ../../scripts/go-third-party-notices.sh "$GITHUB_WORKSPACE/out/$dir/THIRD_PARTY_NOTICES" \
+        "${release_commands[0]}" ./cmd/legiond "${release_commands[@]:1}")
     tar czf "assets/$dir.tar.gz" -C out "$dir"
   done
 }
@@ -92,9 +96,10 @@ case $1 in
     [ $# -ge 2 ] || refuse "$1 needs a target"
     mode=$1 target=$2
     shift 2
-    if [ "$mode" = list ] || [ "$mode" = listd ]; then
-      if [ "$mode" = list ]; then command=legion; else command=legiond; fi
-      for_target "$target" go -C packages/daemon list "$@" "./cmd/$command"
+    if [ "$mode" = list ]; then
+      for_target "$target" go -C packages/daemon list "$@" "${release_commands[@]}"
+    elif [ "$mode" = listd ]; then
+      for_target "$target" go -C packages/daemon list "$@" ./cmd/legiond
     elif [ "$mode" = env ]; then
       for_target "$target" go -C packages/daemon env "$@"
     elif [ "$mode" = modules ]; then
@@ -104,10 +109,10 @@ case $1 in
       [ $# -eq 0 ] || refuse "$mode takes a target alone"
       if [ "$mode" = link ]; then
         flags=$(release_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
-        go_build "$target" "$flags" /dev/null
+        go_build "$target" "$flags" /dev/null ./cmd/legion
       else
         flags=$(daemon_ldflags 0000000000000000000000000000000000000000 v0.0.0 0.0.0 0.0.0 v1:)
-        go_build "$target" "$flags" /dev/null legiond
+        go_build "$target" "$flags" /dev/null ./cmd/legiond
       fi
     fi
     ;;

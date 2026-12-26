@@ -98,10 +98,9 @@ A launch into a pod that carries the exchange identity never carries it, with th
 A launch never replaces such a pod.
 A launch that needs the exchange identity waits for the pod's update round (`awaitsPodRound`).
 The drift breaks the pod (`exchange_identity`).
-A project pause, a keep that a waiting launch needs, an update limit, or an unready cache the replacement needs can hold back the round's opening.
+An update limit or an unready cache the replacement needs can hold back the round's opening.
 When the round replaces the pod, ordinary workspace reads do not keep it.
-An unused disk that a project's pause holds still requires a clean read of every head ([Pausing a project](pausing-a-project.md#pausing-a-project)).
-With the transition file named, and with `envoy_token_file` named too, the exchange identity's drift is of a kind that drains (`exchange_identity_served`): no launch into the pod is refused, so its roles keep working under the drift, and no update round opens for it; the pod keeps working until its idle release ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+With the transition file named, and with `envoy_token_file` named too, the exchange identity's drift is of a kind that drains (`exchange_identity_served`): no launch into the pod is refused, so its roles keep working under the drift, and no update round opens for it; the pod keeps working until it is next made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 A daemon that holds no Envoy bearer (no `envoy_token_file`) refuses a launch into a pod that carries no exchange identity whatever transition file Dispatch has, since its role would hold no credential for the listener ([The daemon's own Envoy credential](the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file)), so there that pod's drift breaks (`exchange_identity`) and a round replaces it.
 A pod whose exchange token differs from the one a pod built now projects only in its lifetime still trades (`carriesExchangeIdentity`), and its drift drains too, with the file named or not.
 

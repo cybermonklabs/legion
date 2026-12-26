@@ -20,7 +20,7 @@ oci.pull(
 oci.pull(
     name = "ci_busybox",
     digest = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/library/busybox",
     platforms = [
         "linux/amd64",
         "linux/arm64/v8",
@@ -29,43 +29,16 @@ oci.pull(
 oci.pull(
     name = "ci_clickhouse_server",
     digest = "sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/clickhouse/clickhouse-server",
     platforms = [
         "linux/amd64",
         "linux/arm64",
-    ],
-)
-oci.pull(
-    name = "ci_dispatch_aws_cli",
-    digest = "sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4",
-    image = "ghcr.io/cybermonklabs/legion/ci",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64",
-    ],
-)
-oci.pull(
-    name = "ci_dispatch_pgvector",
-    digest = "sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a",
-    image = "ghcr.io/cybermonklabs/legion/ci",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64",
-    ],
-)
-oci.pull(
-    name = "ci_dispatch_postgres_client",
-    digest = "sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2",
-    image = "ghcr.io/cybermonklabs/legion/ci",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64/v8",
     ],
 )
 oci.pull(
     name = "ci_nats_2_10",
     digest = "sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/library/nats",
     platforms = [
         "linux/amd64",
         "linux/arm64/v8",
@@ -74,7 +47,7 @@ oci.pull(
 oci.pull(
     name = "ci_nats_2_15_4",
     digest = "sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/library/nats",
     platforms = [
         "linux/amd64",
         "linux/arm64/v8",
@@ -83,7 +56,7 @@ oci.pull(
 oci.pull(
     name = "ci_nats_2_15_4_alpine",
     digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/library/nats",
     platforms = [
         "linux/amd64",
         "linux/arm64/v8",
@@ -101,7 +74,7 @@ oci.pull(
 oci.pull(
     name = "ci_playwright_v1_64_1_noble",
     digest = "sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "mcr.microsoft.com/playwright",
     platforms = [
         "linux/amd64",
         "linux/arm64",
@@ -110,7 +83,7 @@ oci.pull(
 oci.pull(
     name = "ci_redpanda_connect",
     digest = "sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/redpandadata/connect",
     platforms = [
         "linux/amd64",
         "linux/arm64",
@@ -119,7 +92,7 @@ oci.pull(
 oci.pull(
     name = "ci_ubuntu_24_04",
     digest = "sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/library/ubuntu",
     platforms = [
         "linux/amd64",
         "linux/arm64/v8",
@@ -139,15 +112,6 @@ use_repo(
     "ci_clickhouse_server",
     "ci_clickhouse_server_linux_amd64",
     "ci_clickhouse_server_linux_arm64",
-    "ci_dispatch_aws_cli",
-    "ci_dispatch_aws_cli_linux_amd64",
-    "ci_dispatch_aws_cli_linux_arm64",
-    "ci_dispatch_pgvector",
-    "ci_dispatch_pgvector_linux_amd64",
-    "ci_dispatch_pgvector_linux_arm64",
-    "ci_dispatch_postgres_client",
-    "ci_dispatch_postgres_client_linux_amd64",
-    "ci_dispatch_postgres_client_linux_arm64_v8",
     "ci_nats_2_10",
     "ci_nats_2_10_linux_amd64",
     "ci_nats_2_10_linux_arm64_v8",
@@ -207,4 +171,13 @@ debian_image_debs(
     name = "envoy_merge_window_debs_arm64",
     arch = "arm64",
     lock = "//bazel/deb:envoy-merge-window.lock.json",
+)
+
+worker_notice_sources = use_repo_rule("//bazel/images:worker_notice_sources.bzl", "worker_notice_sources")
+
+worker_notice_sources(
+    name = "worker_notice_sources",
+    codegraph_install = "@codegraph_cli_deps//:package.json",
+    dockerfile = "//packages/daemon:docker/worker.Dockerfile",
+    omp_pin = "//:.omp-pin",
 )

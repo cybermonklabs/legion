@@ -1,8 +1,3 @@
-// Package pulumitest is the components' test harness. Its mock engine (Mocks, mocks.go) records
-// what a component registers under pulumi.WithMocks or the plugin's in-process Construct. The rest
-// is the live tests': it runs the pulumi CLI on Pulumi YAML programs that use the envoy-infra
-// plugin (Plugin), each stack on a file backend of its own in a temporary directory, under a
-// PULUMI_HOME the test binary makes for itself.
 package pulumitest
 
 import (
@@ -41,19 +36,10 @@ const localRun = "From the repository root, build the listener image, then the h
 	"Under Bazel, //packages/envoy/infra/host:host_pulumilive_test loads its own image and runs " +
 	"the declared Go SDK, Pulumi CLI and provider plugins."
 
-// DockerPluginVersion is the docker provider plugin the live programs pin, and so the version of
-// the tarball DockerPluginEnv names. The `pulumi-docker` row of .github/ci-tools.yaml carries that
-// same version, and .github/scripts/check-ci-tools.sh refuses the two when they disagree, so the
-// tarball CI fetches from the row is of the version this constant pins.
 const DockerPluginVersion = "4.11.0"
 
 const dockerPluginTarball = "pulumi-resource-docker-v" + DockerPluginVersion + "-linux-amd64.tar.gz"
 
-// HeldPortImage returns ENVOY_SMOKE_HELD_PORT_IMAGE, the already-built image a live test runs: the
-// smoke image with host/heldportwrapper as its envoy-listener, which serves on the socket HoldPort
-// holds for the container's port. Unset, it fails the test at once and prints the build commands:
-// a build inside go test spends the test's deadline (LEGION-361), so no live test ever builds an
-// image itself.
 func HeldPortImage(t testing.TB) string {
 	t.Helper()
 	image := os.Getenv("ENVOY_SMOKE_HELD_PORT_IMAGE")
@@ -63,8 +49,6 @@ func HeldPortImage(t testing.TB) string {
 	return image
 }
 
-// DockerPluginEnv names the Docker provider input the tests install in their own PULUMI_HOME.
-// Bazel passes the binary's runfile path. For direct go test, pass the release tarball.
 const DockerPluginEnv = "ENVOY_INFRA_DOCKER_PLUGIN"
 
 var (
@@ -78,9 +62,6 @@ var (
 	pluginErr  error
 )
 
-// Main runs the package's tests, then removes the PULUMI_HOME they shared and the plugin build,
-// where the test binary made one, and returns the exit code. A package whose tests use NewCLI or
-// Plugin calls it from TestMain: os.Exit(pulumitest.Main(m)).
 func Main(m *testing.M) int {
 	mainRuns = true
 	code := testwait.Run(m)
@@ -124,7 +105,6 @@ func newHome() (string, error) {
 	}
 	versionedName := filepath.Base(source)
 	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && !filepath.IsAbs(source) {
-		// The repository rule extracts the binary into a versioned directory.
 		source = filepath.Join(runfiles, source)
 		versionedName = filepath.Base(filepath.Dir(source))
 	}
@@ -144,16 +124,10 @@ func newHome() (string, error) {
 	return dir, nil
 }
 
-// PluginName is the plugin binary's file name, which Pulumi looks for in a plugin directory.
 const PluginName = "pulumi-resource-envoy-infra"
 
 const pluginRunfile = "packages/envoy/infra/cmd/pulumi-resource-envoy-infra/live/" + PluginName
 
-// Plugin returns the path of the plugin binary all the test binary's tests share: a program only
-// reads the binary through its plugin path, and nothing writes beside it. Under Bazel
-// ($TEST_SRCDIR is set) it is the target's runfile pluginRunfile, which Bazel built, and a missing
-// or unrunnable one fails the test. Outside Bazel the test binary builds the plugin from this
-// module on its first call, into a directory of its own, which Main removes.
 func Plugin(t testing.TB) string {
 	t.Helper()
 	requireMain(t)
@@ -201,16 +175,12 @@ func buildPlugin() (string, error) {
 	return dir, nil
 }
 
-// CLI runs pulumi in one directory, on a file backend of its own.
 type CLI struct {
 	t   testing.TB
 	dir string
 	env []string
 }
 
-// NewCLI returns a CLI that runs pulumi in dir with the caller's environment plus the test
-// binary's PULUMI_HOME, a file backend in a temporary directory, the test passphrase, and no
-// update check.
 func NewCLI(t testing.TB, dir string) *CLI {
 	t.Helper()
 	return &CLI{t: t, dir: dir, env: append(os.Environ(),
@@ -221,8 +191,6 @@ func NewCLI(t testing.TB, dir string) *CLI {
 	)}
 }
 
-// Run runs pulumi with args and returns its stdout, failing the test with its stderr and stdout
-// when it exits non-zero.
 func (c *CLI) Run(args ...string) string {
 	c.t.Helper()
 	stdout, stderr, err := c.exec(args...)
@@ -243,7 +211,6 @@ func (c *CLI) exec(args ...string) (string, string, error) {
 	return stdout.String(), stderr.String(), err
 }
 
-// Stack is the stack "test" of a Pulumi YAML project that loads the plugin from a local path.
 type Stack struct {
 	*CLI
 	project string
@@ -252,8 +219,6 @@ type Stack struct {
 
 const stackName = "test"
 
-// NewStack creates the stack of a project named project, whose programs load the plugin binary
-// plugin, and destroys whatever the stack holds when the test ends.
 func NewStack(t testing.TB, plugin, project string) *Stack {
 	t.Helper()
 	s := &Stack{CLI: NewCLI(t, t.TempDir()), project: project, plugin: plugin}
@@ -267,9 +232,6 @@ func NewStack(t testing.TB, plugin, project string) *Stack {
 	return s
 }
 
-// SetProgram writes the project's Pulumi.yaml with the program's top-level sections (resources,
-// outputs) after the project's name, runtime and plugin path. It is written as JSON, which YAML
-// reads, so no value needs quoting by hand.
 func (s *Stack) SetProgram(program map[string]any) {
 	s.t.Helper()
 	project := map[string]any{
@@ -289,8 +251,6 @@ func (s *Stack) SetProgram(program map[string]any) {
 	}
 }
 
-// URN returns the URN of the resource name of type typ in this stack: a root-level resource's
-// type, or a child's written <parent type>$<type>.
 func (s *Stack) URN(typ, name string) string {
 	return "urn:pulumi:" + stackName + "::" + s.project + "::" + typ + "::" + name
 }
@@ -299,25 +259,21 @@ func (s *Stack) args(args ...string) []string {
 	return append(args, "--stack", stackName, "--non-interactive")
 }
 
-// Up applies the program.
 func (s *Stack) Up() {
 	s.t.Helper()
 	s.Run(s.args("up", "--yes", "--skip-preview")...)
 }
 
-// Destroy destroys every resource of the stack.
 func (s *Stack) Destroy() {
 	s.t.Helper()
 	s.Run(s.args("destroy", "--yes", "--skip-preview")...)
 }
 
-// Step is one step of a preview: the operation and the resource it applies to.
 type Step struct {
 	Op  string `json:"op"`
 	URN string `json:"urn"`
 }
 
-// Preview previews the program, unchanged resources included, and returns its steps.
 func (s *Stack) Preview() []Step {
 	s.t.Helper()
 	out := s.Run(s.args("preview", "--json", "--show-sames")...)
@@ -330,14 +286,12 @@ func (s *Stack) Preview() []Step {
 	return preview.Steps
 }
 
-// Resource is one resource of an exported deployment.
 type Resource struct {
 	URN      string `json:"urn"`
 	Type     string `json:"type"`
 	Provider string `json:"provider"`
 }
 
-// Export returns the resources of the stack's deployment.
 func (s *Stack) Export() []Resource {
 	s.t.Helper()
 	out := s.Run("stack", "export", "--stack", stackName)
