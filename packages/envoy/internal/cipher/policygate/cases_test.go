@@ -158,6 +158,9 @@ func TestRecordsModeBlocksOnlyOnAGroupTheComparisonUses(t *testing.T) {
 	if slices.Contains(report.Unknown, "group:"+gateTeamGroup) {
 		t.Fatalf("a group only a non-App secret names blocked the gate: %v", report.Unknown)
 	}
+	if !slices.Contains(report.UnreadGroups, "group:"+gateTeamGroup) {
+		t.Fatalf("a group the gate read no member of was recorded nowhere: %+v", report.UnreadGroups)
+	}
 	if report.ExitCode() != 3 {
 		t.Fatalf("a nonempty database with a required unknown must exit 3, got %d", report.ExitCode())
 	}

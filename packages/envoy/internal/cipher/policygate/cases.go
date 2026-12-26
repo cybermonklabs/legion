@@ -78,11 +78,11 @@ func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *R
 	reader, ok := in.Groups.(gateGroupReader)
 	if !ok {
 		// With no directory the gate reads no membership at all, so a group a comparison
-		// consults is as unknown here as one whose read failed below. Sources["groups"] = 0
-		// already says the gate holds no members of any group, so no second list is needed.
+		// consults is as unknown here as one whose read failed below.
 		report.Sources["groups"] = 0
-		for _, name := range compared {
-			report.Unknown = append(report.Unknown, "group:"+name)
+		for _, name := range names {
+			_, consulted := slices.BinarySearch(compared, name)
+			report.unreadGroup(name, consulted)
 		}
 		return nil
 	}
@@ -107,6 +107,11 @@ func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *R
 // kinds every comparison owes an outsider of. principalLiteral reads them out of a policy, and
 // the App-operations gate compares one principal just outside its route of each (appOutsiders),
 // so a kind added here is a kind that route must cover before its run can pass.
+//
+// It is a var, and not a constant list, because that is what makes the coverage a control rather
+// than a claim: TestAppOperationReportsAKindItComparesNothingOf adds a kind no outsider can be
+// built for and watches the route report it. A constant deletes that control, and the cases that
+// rewrite this cannot take t.Parallel.
 var principalKinds = []string{"Person", "Service", "Workload"}
 
 // These are entity literals the converter can write to principal positions, including inside a set.
