@@ -526,22 +526,29 @@ func predecessorFloors(conn *bus.Client, identity, pred string) *mergedView {
 	return &mergedView{sid: pred, identity: identity, floors: map[string]uint64{}, conn: conn}
 }
 
-// inheritVerdict is what the successor inherits of a record of a predecessor's mailboxes: nothing,
-// ever, where the record is not direct mail above the floor of its context (directMail); a copy
-// later, where only the successor's scope, a project's visibility or the link's effective end, which
-// the role service can move later, keeps it back now; and a copy now.
+// inheritVerdict is what the successor inherits of a record of a predecessor's mailboxes.
+// inheritLater is a copy that only the successor's scope, a project's visibility or the link's
+// effective end, which the role service can move later, keeps back now.
 type inheritVerdict int
 
 const (
 	inheritNever inheritVerdict = iota
 	inheritLater
 	inheritNow
+	inheritGap
 )
 
 // inheritable is the verdict of msg, a record of p's mailboxes above the successor's progress through
 // p, whose frame is frame, under applied, the applied copy a final decision reads, nil for the
 // newest.
 func (s *Service) inheritable(ctx context.Context, in *inheritance, p *predecessor, msg bus.SubjectMessage, frame native.Frame, applied *passView) (inheritVerdict, error) {
+	if frame.Mailbox == native.MailboxKindSession && frame.MailboxSession == p.row.Predecessor && frame.Item.Type == native.ItemTypeGap && frame.Item.Gap != nil {
+		floor, err := s.floor(ctx, p.floors, frame.MailboxContext)
+		if err != nil || frame.Sequence <= floor {
+			return inheritNever, err
+		}
+		return inheritGap, nil
+	}
 	direct, err := s.directMail(ctx, p.row.Predecessor, p.floors, frame)
 	if err != nil || !direct {
 		return inheritNever, err
@@ -666,18 +673,17 @@ func (s *Service) nextCopies(ctx context.Context, in *inheritance, p *predecesso
 }
 
 // inheritedCopy is what the successor inherits of msg, a record of p's mailboxes: nothing at or below
-// its progress through p, and inheritable's verdict above it. A record before the link's effective
-// end, and above the floor of the context its stored subject names (aboveFloor), that the frame
-// builder refuses (storedFrame) is neither inherited nor passed over: refused is the builder's
-// refusal, and the read ends before it. One at or below that floor, which the predecessor's context
-// handled, is passed with no count, and so is one past the end.
+// its progress through p, and inheritable's verdict above it. A record in the range the read serves
+// that the frame builder refuses (storedFrame) is neither inherited nor passed over: refused is the
+// builder's refusal, and the read ends before it. One at or below its context's floor, which the
+// predecessor's context handled, is passed with no count.
 func (s *Service) inheritedCopy(ctx context.Context, in *inheritance, p *predecessor, msg bus.SubjectMessage) (inherit inheritVerdict, refused error, err error) {
 	if !aboveProgress(p, msg) {
 		return inheritNever, nil, nil
 	}
 	frame, refused := storedFrame(msg, in.identity, in.requestID)
 	if refused != nil {
-		if !beforeEnd(p, msg) {
+		if !slices.Contains(msg.Header[native.HeaderMarker], native.MarkerGap) && !beforeEnd(p, msg) {
 			return inheritNever, nil, nil
 		}
 		above, err := s.aboveFloor(ctx, p, msg.Subject, msg.Sequence)
@@ -745,7 +751,7 @@ func (s *Service) successorsGap(ctx context.Context, p *predecessor, msg bus.Sub
 // which counts and alerts, and so does a copy not for the successor before which the predecessor
 // check told a retention gap, so the inherited read tells the gap with an item in its place, until
 // the successor's progress names that copy. A gap told before a marker counts once the next copy
-// of the marker's mailbox is stored, never while the marker is that mailbox's last record.
+// of the marker's mailbox is stored.
 func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []ChainRow) (bool, error) {
 	for _, row := range chain {
 		if row.State == PredecessorLive {
@@ -771,7 +777,7 @@ func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []
 					}
 					return false, record.wait
 				}
-				if record.inherit == inheritNow || record.refused != nil {
+				if record.inherit == inheritNow || record.inherit == inheritGap || record.refused != nil {
 					return true, nil
 				}
 				if _, item := owed.carry(in, record); item {
@@ -815,13 +821,13 @@ func (o owedGaps) carry(in *inheritance, record inheritedRecord) (missing uint64
 	if missing = o.missing(record); missing == 0 {
 		return 0, false
 	}
-	item = record.inherit != inheritNow && copyRecord(in, record.msg)
+	item = record.inherit != inheritNow && record.inherit != inheritGap && copyRecord(in, record.msg)
 	if record.inherit == inheritNow || item {
 		delete(o, record.msg.Subject)
-	} else {
-		o[record.msg.Subject] = missing
+		return missing, item
 	}
-	return missing, item
+	o[record.msg.Subject] = missing
+	return 0, false
 }
 
 func (s *Service) applyProgress(ctx context.Context, sid, cid string, report native.ProgressReport) error {

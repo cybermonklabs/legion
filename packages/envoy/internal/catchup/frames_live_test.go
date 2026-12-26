@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -14,12 +16,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/jwt/v2"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -355,5 +359,73 @@ func TestCatchupFramesChainFromTheStartCursorOnAMergedRead(t *testing.T) {
 	}
 	if !slices.Equal(sent, want) || result.LastFrameSeq != want[len(want)-1] {
 		t.Errorf("the merged read from %d sent %v and named the last frame %d, want %v and %d", start, sent, result.LastFrameSeq, want, want[len(want)-1])
+	}
+}
+
+func TestAMergedReadStopsBeforeASiblingCopyOrGapTheBuilderRefuses(t *testing.T) {
+	t.Parallel()
+	refusedCopy := func(w *catchuptest.Writer, sid, ctx string) uint64 {
+		return w.SessionCopy(catchuptest.SessionCopy{SessionID: sid, ContextID: ctx, SecondOriginSubject: contracts.AgentSubject(catchuptest.CopyProject, "ses_merged_second_origin")})
+	}
+	refusedGap := func(w *catchuptest.Writer, sid, ctx string) uint64 {
+		return w.Marker(sid, ctx, native.MarkerGap, "never-a-gap-kind", "")
+	}
+	unknownItem := func(w *catchuptest.Writer, sid, ctx string) uint64 {
+		return w.Marker(sid, ctx, unknownMarker, "", "")
+	}
+	runs := []struct {
+		name, header, reason string
+		store                func(w *catchuptest.Writer, sid, ctx string) uint64
+	}{
+		{"copy", native.HeaderOriginSubject, native.RefusalDuplicateHeader, refusedCopy},
+		{"unknown_gap_kind", native.HeaderGapKind, native.RefusalInvalidHeader, refusedGap},
+		{"unknown_marker_kind", "", "", unknownItem},
+	}
+	var sessions []string
+	for _, run := range runs {
+		sessions = append(sessions, "ses_merged_"+run.name)
+	}
+	log := &refusalLog{}
+	base := newLinkRig(t, replicaConfig{logger: slog.New(log)}, sessions...)
+	for i, run := range runs {
+		t.Run(run.name, func(t *testing.T) {
+			lr := base.on(t)
+			lc := lr.scopedContext(sessions[i])
+			w, sibling := lr.r.writer, newContext()
+			refusedCopy(w, lc.sid, sibling)
+			floor := refusedGap(w, lc.sid, sibling)
+			w.Position(lc.sid, sibling, native.NativePosition{MailboxStreamID: w.MailboxIdentity(), MailboxSeq: floor})
+			before := []uint64{lc.copy(nil), lr.linkCopy(lc.sid, sibling, nil)}
+			item := run.store(w, lc.sid, sibling)
+			after := []uint64{lr.linkCopy(lc.sid, sibling, nil), lc.copy(nil)}
+			w.Position(lc.sid, lc.n, native.NativePosition{MailboxStreamID: w.MailboxIdentity(), MailboxSeq: after[1], AccountedSeq: w.MailboxTail(), AccountedAt: time.Now()})
+			const series = "envoy_catchup_copies_refused_total"
+			misses, refusals := mailboxMisses(t, lr.a.service), counter(t, lr.a.service, series)
+			requireRefusals := func(what string, want int64) {
+				t.Helper()
+				requireMisses(t, what, lr.a.service, misses, linkMisses{persisting: want})
+				if got := counter(t, lr.a.service, series) - refusals; got != want {
+					t.Errorf("%s counted %s %d times, want %d", what, series, got, want)
+				}
+			}
+			what := fmt.Sprintf("the merged read of the sibling's item %d, above the sibling's floor %d and below the context's own mailbox_seq %d", item, floor, after[1])
+			read := lc.merged(0)
+			if run.header == "" {
+				result := read.delivered(t, what, slices.Concat(before, after))
+				if result.LastFrameSeq != after[1] || result.TailSeq != after[1] || result.BoundEnded {
+					t.Errorf("%s answered %+v, want its last frame and tail at %d", what, result, after[1])
+				}
+				requireRefusals(what, 0)
+				return
+			}
+			read.refused(t, what, before)
+			requireRefusals(what, 1)
+			if !log.names(item, run.header, run.reason) {
+				t.Errorf("%s logged no line naming %s, the sequence %d and the builder's %s refusal for %s", what, native.MailboxStream, item, run.reason, run.header)
+			}
+			next := fmt.Sprintf("the merged read from %d, the last frame before the sibling's item %d", before[1], item)
+			lc.merged(before[1]).refused(t, next, nil)
+			requireRefusals(next, 2)
+		})
 	}
 }

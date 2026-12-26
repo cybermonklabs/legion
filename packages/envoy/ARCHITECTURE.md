@@ -261,7 +261,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A later call replaces a refused reply subscription without moving or resending an existing request.
   Work that writes no context record and sends no message content stays on the reconnecting storage client, such as the queue's pull, the sender budget, the collector's scan, and the pull and acknowledgement of `catchup-retirements`.
   The context-record attempts, the dead-letter records, the sender notices, the witnesses, the confirmation records and the writes of a predecessor's progress go on the pinned connection.
-  Predecessor dead-letter intake validates its progress revision on that same pinned connection before accepting first-letter work, and that validation is its acceptance point rather than cross-stream physical letter storage.
+  Predecessor dead-letter intake validates its progress revision on that same pinned connection before it stores a first letter, and a refusal is accepted only once its dead letter is durable.
+  A refusal whose store failed after that validation is judged again from the progress stored then: a letter that another process of the session stored answers it, and a copy that the progress has passed with no letter is `copy_not_found`.
   The witnesses and the confirmation records are stored in ENVOY_CONTROL, beside the leading copies of the pass records.
   A replica stores nothing while its hub check refuses or once it has read a confirmation record it cannot take: each connection checks admission under the caller's deadline, then checks in-memory permission again after readiness and immediately before handing each stored write to NATS (`bus.WithStoreGate`).
   The hub check caches the build of an admitted socket, not a server ID, so a reconnect to the same server invalidates it without making another connection wait on the reconnect's handshake lock.
@@ -298,6 +299,17 @@ The four share one module, which pins their dependency versions, and one image; 
   The context's own mailbox is the whole set only when its position says activated under the current mailbox identity and resolved registration pair; otherwise the set is all the session's mailboxes.
   A restore's `restored_through` is checked against the captured stream tail, not this mailbox-specific `tail_seq`, which may be lower.
   An answer's gap number still uses the captured stream tail where no returned copy supplies its number.
+
+- A merged read tests a sibling mailbox's floor, the session named by a direct lane, and the copy's direct-mail, accepted-before-cut or context-stamp eligibility before asking whether its repository or origin project is permitted.
+  An eligible GitHub copy uses the reading context's repository authority, not the project-less scope rule; an ineligible copy cannot stop the read while its authority is undecided.
+  Of data copies, an inherited read takes direct mail alone, never an ordinary topic copy.
+  Every sibling gap marker above its mailbox floor is reported without scope or topic filtering; sibling registration, rebuild and term markers stay out.
+  A sibling gap report changes no answer gap, stream identity or registration of the reading context.
+  An unread sibling copy or gap marker that cannot be framed ends the read before the item and raises the same refusal signal as an own-mailbox item; other unreadable sibling markers stay out.
+  A structurally eligible data copy whose authority is undecided still counts as owed when the tail check measures its age.
+  An inherited read also sends every unhandled gap marker of a non-live predecessor above its mailbox owner's floor, even when the marker was stored after the link's effective end.
+  It sends the stored marker unchanged, counts its sequence as sent for progress, and reports it at a tail check even when no data copy follows.
+  An unread gap marker that cannot be framed ends the inherited read with the same refusal signal, including past the effective end; that end still limits other refused items.
 
 - `attributiontext` owns the public pull-request attribution inputs that Dispatch reads.
   The webhook normalizer and that package use one parser, `internal/prtext`, which imports the standard library alone so intake links no Dispatch implementation.

@@ -228,6 +228,7 @@ go_test(
         "index_keys_live_test.go",
         "index_known_end_live_test.go",
         "inflight_export_test.go",
+        "inherited_markers_live_test.go",
         "intake_progress_live_test.go",
         "keyread_export_test.go",
         "keysightings_export_test.go",

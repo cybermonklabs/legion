@@ -344,3 +344,75 @@ func TestPredecessorIntakeDoesNotMoveValidationToANewPin(t *testing.T) {
 	c.requireRefused(seq, "")
 	c.requireLetters(1)
 }
+
+func TestAPredecessorRefusalRetryAfterAStoreFailureFollowsTheProgressStoredThen(t *testing.T) {
+	t.Parallel()
+	for _, bStoredLetter := range []bool{true, false} {
+		name := "other_process_handled_the_copy"
+		if bStoredLetter {
+			name = "other_process_stored_the_letter"
+		}
+		t.Run(name, func(t *testing.T) {
+			c := newUnsentCase(t, "ses_intake_retry_"+name, catchup.Hooks{})
+			seq := intakeCopy(t, c)
+			c.read(0, seq)
+			subject := must(native.DeadLetterSubject(rigSession, c.n.ctx))
+			noticeSubject := must(native.NoticeSubject(closingListed, letterSender))
+			pinned := must(catchup.PinnedForTest(c.a.service))
+			var validations, failedStores atomic.Int64
+			restore := pinned.AnswerStoresForTest(func(write bus.StoredWrite, real func() (bus.StoredAck, error)) (bus.StoredAck, error) {
+				switch write.Subject {
+				case c.progressSubject():
+					validations.Add(1)
+				case subject:
+					failedStores.Add(1)
+					return bus.StoredAck{}, bus.ErrStreamFull
+				}
+				return real()
+			})
+			t.Cleanup(restore)
+			first := c.n.refuseCopy(seq)
+			restore()
+			unavailableWithRetry(t, "store failure after progress validation", first)
+			if validations.Load() != 1 || failedStores.Load() != 1 {
+				t.Fatalf("first refusal saw %d progress validations and %d failed dead-letter stores, want one of each", validations.Load(), failedStores.Load())
+			}
+			requireIntakeEmpty(t, c)
+			c.requireProgress(0, seq)
+			var byB listenerwire.CatchupDeadLetterAnswer
+			var letter listenerwire.CatchupDeadLetterRecord
+			if bStoredLetter {
+				byB = c.n.refuseCopy(seq)
+				if byB.Result == nil {
+					t.Fatalf("second process refusal failed: %+v", byB.Refusal)
+				}
+				letters := c.r.messagesOn(subject)
+				if len(letters) != 1 || letters[0].Sequence != byB.Result.RecordSeq {
+					t.Fatalf("second process stored %d letters, want the one answered at %d", len(letters), byB.Result.RecordSeq)
+				}
+				var err error
+				if letter, err = listenerwire.DecodeCatchup[listenerwire.CatchupDeadLetterRecord](letters[0].Data); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if report := c.n.tailProgress(native.ProgressReport{{Session: c.pred, LastSeq: seq}}); report.Refusal != nil {
+				t.Fatalf("second process progress report refused: %+v", report.Refusal)
+			}
+			c.requireProgress(seq, seq)
+			retry := c.n.refuseCopy(seq)
+			if bStoredLetter {
+				if retry.Result == nil || retry.Result.RecordSeq != byB.Result.RecordSeq {
+					t.Fatalf("retry after another process stored the letter answered %+v (%+v), want record %d", retry.Result, retry.Refusal, byB.Result.RecordSeq)
+				}
+				c.requireLetters(1)
+				cc := &contextClient{t: t, r: c.r, sid: rigSession, ctx: c.n.ctx}
+				cc.oneNotice("retry after another process stored the letter", noticeSubject, storedLetter{seq: byB.Result.RecordSeq, record: letter})
+				return
+			}
+			if retry.Result != nil || retry.Refusal == nil || retry.Refusal.Code != listenerwire.CatchupRefusalCopyNotFound {
+				t.Fatalf("retry after another process handled the copy answered %+v (%+v), want copy_not_found", retry.Result, retry.Refusal)
+			}
+			requireIntakeEmpty(t, c)
+		})
+	}
+}

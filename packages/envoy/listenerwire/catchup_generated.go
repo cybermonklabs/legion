@@ -535,11 +535,11 @@ type CatchupTailRequest struct {
 
 // CatchupTailResult is what a tail check answers for a registered context: the identity it captured
 // with the stream's tail and the time before that, the newest item of the mailboxes the context
-// reads, whether a predecessor holds a copy that can reach the context or a retention gap item the
-// context is owed, the restored_through of the restore that made the identity, and the registration
-// it answers for. Compatibility: a field added later is optional, and a decoder ignores a field it
-// does not know, as native's receipt answer and catch-up gap decoders do, so a client already
-// deployed reads a later service's body.
+// reads, whether a predecessor holds a copy, stored gap marker or retention gap item the context is
+// owed, the restored_through of the restore that made the identity, and the registration it answers
+// for. Compatibility: a field added later is optional, and a decoder ignores a field it does not
+// know, as native's receipt answer and catch-up gap decoders do, so a client already deployed reads
+// a later service's body.
 type CatchupTailResult struct {
 	// The identity of ENVOY_MAILBOXES, read from its stream metadata at the read.
 	MailboxStreamID string `json:"mailbox_stream_id"`
@@ -549,9 +549,10 @@ type CatchupTailResult struct {
 	TailSeq uint64 `json:"tail_seq"`
 	// The service's clock, read just before it captured the stream's identity and tail.
 	TailAt time.Time `json:"tail_at"`
-	// Whether a predecessor in the session's chain holds a copy that can reach the context, or, above
-	// the context's progress through it, a copy not for the context before which a retention gap was
-	// told, whose gap item the inherited read sends; after either the library sends an inherited read.
+	// Whether a non-live predecessor in the session's chain holds an unhandled copy that can reach the
+	// context, a stored gap marker above its mailbox owner's floor, or a copy not for the context
+	// before which a retention gap was told, whose gap item the inherited read sends; the library then
+	// sends an inherited read.
 	PredecessorMail CatchupPredecessorMail `json:"predecessor_mail"`
 	// For an identity that a restore of ENVOY_MAILBOXES made, and only then: that restore's
 	// restored_through from its recovery record. The service holds it to the native rule against the
@@ -654,16 +655,16 @@ type CatchupTailRegistration struct {
 }
 
 // CatchupProgressReport is a progress report (ProgressReport of the native catch-up codec): for
-// each predecessor, its session id and the last sequence of its copies the library handled since
-// its last report. Compatibility: that of the native piece it is, whose own codec reads and writes
-// it whole.
+// each predecessor, its session id and the last sequence of its copies or gap frames the library
+// handled since its last report. Compatibility: that of the native piece it is, whose own codec
+// reads and writes it whole.
 type CatchupProgressReport native.ProgressReport
 
 // CatchupPredecessorMail is the tail check's predecessor answer (PredecessorMail of the native
-// catch-up codec): true where a predecessor holds a copy that can reach the context, or a copy not
-// for the context, above its progress, before which a retention gap was told, whose gap item the
-// inherited read sends. Compatibility: that of the native piece it is, whose own codec reads and
-// writes it whole.
+// catch-up codec): true where a non-live predecessor holds an unhandled copy that can reach the
+// context, a stored gap marker above its mailbox owner's floor, or a copy not for the context
+// before which a retention gap was told, whose gap item the inherited read sends. Compatibility:
+// that of the native piece it is, whose own codec reads and writes it whole.
 type CatchupPredecessorMail native.PredecessorMail
 
 // CatchupInheritedRequest is an inherited read, envoy.catchup.v1.inherited.session.<sid>.<ctx>
@@ -1849,11 +1850,11 @@ type CatchupUnsentRange struct {
 type CatchupPredecessorProgress struct {
 	// The identity of ENVOY_MAILBOXES that every sequence counts in.
 	MailboxStreamID string `json:"mailbox_stream_id"`
-	// The sequence of the last copy of P's that N handled, never above sent_through.
+	// The sequence of the last copy or gap frame of P's that N handled, never above sent_through.
 	Progress uint64 `json:"progress"`
-	// The sequence of the last frame of P's mailboxes that the service sent N, a copy or a gap item in
-	// a copy's place, raised once the read that sends it has sent its frames, so no progress report it
-	// stores or refusal it accepts names a copy above it.
+	// The sequence of the last frame of P's mailboxes that the service sent N: a copy, a stored gap
+	// marker or a gap item in a copy's place. Raised once the read has sent its frames, so no progress
+	// report it stores or refusal it accepts names a sequence above it.
 	SentThrough uint64 `json:"sent_through"`
 	// The sequences above progress and at or below sent_through whose copy of P's the service did not
 	// send N in a frame: a copy passed over at selection, one withheld at its send, and one in whose
