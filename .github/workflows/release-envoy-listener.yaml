@@ -1,4 +1,7 @@
 name: Publish the Envoy Listener release
+run-name: >-
+  ${{ github.event.workflow_run.event == 'workflow_dispatch' &&
+      format('Publish test images · build {0}', github.event.workflow_run.id) || '' }}
 on:
   workflow_call:
     inputs:
@@ -13,11 +16,16 @@ on:
         required: true
       DEPLOY_KEY:
         required: true
+  workflow_run:
+    workflows: [Release Packages]
+    types: [completed]
+    branches: [main]
 
 permissions: {}
 
 jobs:
   publish:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment:
@@ -196,3 +204,98 @@ jobs:
         env:
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "legion-envoy-v$VERSION"'
+
+  # GitHub loads workflow_run receivers from the default branch.
+  publish_test_images:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.path == '.github/workflows/release.yaml' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    cache-mode: none
+    permissions:
+      actions: read
+      packages: write
+    steps:
+      - name: Read the source commit selected by the main workflow
+        id: source
+        shell: bash
+        env:
+          BUILD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          BUILD_TITLE: ${{ github.event.workflow_run.display_title }}
+          BUILD_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          title_pattern='^Test images · ([0-9a-f]{40})( · .*)?$'
+          if [[ $BUILD_BRANCH != main || ! $BUILD_TITLE =~ $title_pattern ]]; then
+            echo "::error::The build run does not identify a test image source selected on main."
+            exit 1
+          fi
+          printf 'commit=%s\n' "${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          printf "[Image build](%s) selected \`%s\`.\n\n" "$BUILD_URL" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
+      # Consume only archives from the identified build run; do not check out its source.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: '*-oci*'
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/oci
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish only commit-tagged test images
+        shell: bash
+        env:
+          RELEASE_SHA: ${{ steps.source.outputs.commit }}
+        run: |
+          digest_of() {
+            tar -xOf "$RUNNER_TEMP/oci/$1" "$2" |
+              jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))'
+          }
+          copy_image() {
+            skopeo copy --all --preserve-digests \
+              "oci-archive:$RUNNER_TEMP/oci/$1" "docker://$2"
+          }
+          record() {
+            local image=$1 tag=$2 expected=$3 stored
+            stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$tag")
+            if [[ $stored != "$expected" ]]; then
+              printf '%s holds digest %s; expected %s.\n' "$image:$tag" "$stored" "$expected" >&2
+              return 1
+            fi
+            printf "\`%s\` → \`%s@%s\`\n\n" "$image:$tag" "$image" "$stored" >> "$GITHUB_STEP_SUMMARY"
+          }
+          publish_archive() {
+            local image=$1 tag=$2 archive=$3 index=$4 digest
+            digest=$(digest_of "$archive" "$index")
+            copy_image "$archive" "$image:$tag"
+            record "$image" "$tag" "$digest"
+          }
+          publish_index() {
+            local image=$1 tag=$2 artifact=$3 archive=$4 arch path digest annotation manifest sum
+            local -a refs=()
+            for arch in amd64 arm64; do
+              path="$artifact-$arch/$archive-$arch.oci.tar"
+              digest=$(digest_of "$path" index.json)
+              refs+=("$image@$digest")
+              copy_image "$path" "$image@$digest"
+            done
+            annotation="index:org.opencontainers.image.revision=$RELEASE_SHA"
+            manifest=$(docker buildx imagetools create --dry-run --annotation "$annotation" "${refs[@]}")
+            sum=$(printf '%s' "$manifest" | sha256sum)
+            docker buildx imagetools create --tag "$image:$tag" --annotation "$annotation" "${refs[@]}"
+            record "$image" "$tag" "sha256:${sum%% *}"
+          }
+
+          tag="test-$RELEASE_SHA"
+          registry="ghcr.io/$GITHUB_REPOSITORY"
+          publish_archive "$registry-worker" "$tag" worker-oci/worker.oci.tar index.json
+          publish_index "$registry/envoy" "$tag" envoy-image-oci envoy
+          publish_index "$registry/envoy-merge-window" "$tag" merge-window-image-oci envoy-merge-window
+          publish_index "$registry/envoy-intake-receiver" "$tag" intake-receiver-image-oci envoy-intake-receiver
+          publish_archive "$registry/ci" "$tag" nats-hub-oci/nats-hub.oci.tar ./index.json

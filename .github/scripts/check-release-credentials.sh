@@ -34,7 +34,8 @@
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
 # 4. Native pushes to main alone use the production queue; the newest waiting run takes its slot.
-#    Manual test runs use a separate concurrency group and do not call the release publishers.
+#    Manual test builds use a separate group. Their publisher runs on the default branch after
+#    a successful main dispatch, and uses its artifacts without checking out its source.
 #    The packages workflow calls both other publishers with the run's event SHA, only their existing
 #    scopes, and exactly the release Environment secrets their jobs read, each passed by its own name.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
@@ -69,8 +70,8 @@
 #    steps and the local composite actions they use at any depth (read as the paragraph below
 #    says), only the remote actions on CREDENTIALED_USES, so no third-party action runs beside the
 #    term list; a local action this check cannot read is refused.
-# 9. Only the Listener candidate publisher uses this workflow_run rule. It cannot check out code
-#    and can publish only the artifacts of a successful branch dispatch in this repository.
+# 9. Only the test image publishers consume workflow_run. Neither checks out source code.
+#    Each consumes a successful manual image build at its expected workflow path and ref.
 #
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
@@ -883,6 +884,24 @@ def triggers_of(doc: Mapping) -> list[str]:
     return []
 
 
+def check_workflow_run_job(path: Path, name: str, job: Mapping, line: int, required: tuple[str, ...]) -> None:
+    for step in job.get("steps") or []:
+        if isinstance(step, Mapping) and is_checkout(step):
+            problem(path, line_of(step, line), f"job '{name}' may not check out a tree")
+    line = job.lines.get("if", line)
+    try:
+        conjuncts = top_level_conjuncts(job.get("if"))
+    except ConditionError as error:
+        problem(path, line, f"job '{name}' has an invalid workflow_run condition: {error}")
+        return
+    if conjuncts is None:
+        problem(path, line, f"job '{name}' must use a conjunction for its workflow_run condition")
+        return
+    for term in required:
+        if term not in conjuncts:
+            problem(path, line, f"job '{name}' top-level condition lacks {term}")
+
+
 def check_candidate_publisher(doc: Mapping, jobs: Mapping) -> None:
     if set(triggers_of(doc)) != {"workflow_run"}:
         problem(CANDIDATE, doc.lines.get("on", 1), "the candidate publisher must run only on workflow_run")
@@ -894,24 +913,8 @@ def check_candidate_publisher(doc: Mapping, jobs: Mapping) -> None:
         "github.event.workflow_run.event == 'workflow_dispatch'",
     )
     for name, job in jobs.items():
-        if not isinstance(job, Mapping):
-            continue
-        line = jobs.lines.get(name, 1)
-        for step in job.get("steps") or []:
-            if isinstance(step, Mapping) and is_checkout(step):
-                problem(CANDIDATE, line_of(step, line), f"job '{name}' may not check out a tree")
-        line = job.lines.get("if", line)
-        try:
-            conjuncts = top_level_conjuncts(job.get("if"))
-        except ConditionError as error:
-            problem(CANDIDATE, line, f"job '{name}' has an invalid workflow_run condition: {error}")
-            continue
-        if conjuncts is None:
-            problem(CANDIDATE, line, f"job '{name}' must use a conjunction for its workflow_run condition")
-            continue
-        for term in required:
-            if term not in conjuncts:
-                problem(CANDIDATE, line, f"job '{name}' top-level condition lacks {term}")
+        if isinstance(job, Mapping):
+            check_workflow_run_job(CANDIDATE, str(name), job, jobs.lines.get(name, 1), required)
 
 
 loaded: dict[Path, tuple[Mapping, Mapping]] = {}
@@ -957,7 +960,10 @@ def check_production() -> None:
     }
     publishing_scopes = {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}
     signer_label = {LISTENER: "Listener", WORKER: "worker"}
-    for path, events in {RELEASE: {"push", "workflow_dispatch"}, **dict.fromkeys(signer_secrets, {"workflow_call"})}.items():
+    triggers = dict.fromkeys(signer_secrets, {"workflow_call"})
+    triggers[LISTENER] = {"workflow_call", "workflow_run"}
+    triggers[RELEASE] = {"push", "workflow_dispatch"}
+    for path, events in triggers.items():
         if path not in loaded:
             continue
         doc, _ = loaded[path]
@@ -1010,13 +1016,34 @@ def check_production() -> None:
                 if names and job.get("secrets") != expected:
                     problem(path, job.lines.get("secrets", job.lines.get("uses", 1)),
                             f"job '{name}' must pass exactly the {signer_label[signer]} release secrets by name")
+                scopes = publishing_scopes | ({"actions": "read"} if signer == LISTENER else {})
                 if (path not in callers or uses != f"./{signer}" or (not names and "secrets" in job)
-                        or "concurrency" in job or job.get("permissions") != publishing_scopes):
+                        or "concurrency" in job or job.get("permissions") != scopes):
                     problem(path, job.lines.get("uses", 1),
                             f"job '{name}' must call the signer from its production workflow with publishing scopes only")
 
 
 check_production()
+
+if LISTENER in loaded:
+    listener, _ = loaded[LISTENER]
+    triggers = listener.get("on", listener.get(True))
+    expected = {"workflows": ["Release Packages"], "types": ["completed"], "branches": ["main"]}
+    if not isinstance(triggers, Mapping) or triggers.get("workflow_run") != expected:
+        problem(LISTENER, listener.lines.get("on", 1), "test publication must follow completed Release Packages runs on main")
+    publisher = required_job(LISTENER, "publish_test_images", "publishes test image archives")
+    if publisher is not None:
+        job, line = publisher
+        if job.get("permissions") != {"actions": "read", "packages": "write"}:
+            problem(LISTENER, line, "test publication may only read artifacts and write packages")
+        check_workflow_run_job(LISTENER, "publish_test_images", job, line, (
+            "github.event_name == 'workflow_run'",
+            f"github.event.workflow_run.path == '{RELEASE}'",
+            "github.event.workflow_run.conclusion == 'success'",
+            "github.event.workflow_run.head_repository.full_name == github.repository",
+            "github.event.workflow_run.head_branch == 'main'",
+            "github.event.workflow_run.event == 'workflow_dispatch'",
+        ))
 
 # 5. Every job-level `if:` either calls always() and tests the result of each job it reads, or
 # belongs to a job with no skippable ancestor, where GitHub's implicit success() can decide.

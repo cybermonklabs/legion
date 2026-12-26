@@ -289,6 +289,7 @@ jobs:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
       DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
+      actions: read
       contents: write
       packages: write
       id-token: write
@@ -310,6 +311,10 @@ on:
         required: true
       DEPLOY_KEY:
         required: true
+  workflow_run:
+    workflows: [Release Packages]
+    types: [completed]
+    branches: [main]
 permissions: {}
 jobs:
   ref:
@@ -387,6 +392,21 @@ jobs:
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG"
+  publish_test_images:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.path == '.github/workflows/release.yaml' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    permissions:
+      actions: read
+      packages: write
+    steps:
+      - run: echo publish
 YAML
   cat > "$dir/release-envoy-infra.yaml" <<'YAML'
 name: Release envoy-infra
@@ -1054,7 +1074,14 @@ root=$(fixture listener-dispatch)
 mutate "$root/$LISTENER" $'  workflow_call:\n' $'  workflow_call:\n  workflow_dispatch:\n'
 run_check "$root"
 check "rejects a manually dispatched signer" "$(is "$status" 1)"
-check "names the signer trigger restriction" "$(contains "$out" 'producer may only declare these triggers: workflow_call')"
+check "names the signer trigger restriction" "$(contains "$out" 'producer may only declare these triggers: workflow_call, workflow_run')"
+
+echo "case: the test publisher accepts a build on another ref"
+root=$(fixture release-test-branch)
+mutate "$root/$LISTENER" "github.event.workflow_run.head_branch == 'main'" "github.event.workflow_run.head_branch != ''"
+run_check "$root"
+check "refuses a non-main producer" "$(is "$status" 1)"
+check "names the missing main guard" "$(contains "$out" "top-level condition lacks github.event.workflow_run.head_branch == 'main'")"
 
 listener_secrets=$'    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
 echo "case: the production workflow inherits too many secrets in the Listener call"
