@@ -2,8 +2,10 @@
  *  a recording answers with the cancelled entry */
 import { openAgents, setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, getIssue, patchIssue } from "./api";
+import { indexedBlockAsk } from "./editor";
 import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { inboxPane, inboxRow, paneScroller, selectRow } from "./inbox-pane";
+import { decisionBlock } from "./inbox-reading-pane";
 import {
   asSession,
   replyRowId,
@@ -219,9 +221,16 @@ for (const host of ["split pane", "drawer"] as const) {
   test(`an Inbox question in the ${host} has one More with Copy reference`, async ({ page }) => {
     await setLiveSessions([THREAD_SESSION]);
     await createProject({ key: "CORE", name: "Core" });
-    const issue = await createIssue({ project: "CORE", title: "Mirror plan" });
+    const block = "mirror-window";
     const question = "Which checkpoint should we keep?";
-    const ask = await createAsk(issue.key, { question }, asSession());
+    const options = Array.from({ length: 9 }, (_, index) => `Window ${index + 1}`);
+    const issue = await createIssue({
+      project: "CORE",
+      spec: decisionBlock(block, question, options).join("\n"),
+      title: "Mirror plan",
+    });
+    const ask = await indexedBlockAsk(issue.key, block);
+    expect(ask.options).toHaveLength(9);
     await page.setViewportSize({ height: 900, width: 1024 });
     await createAsk(issue.key, { question: "What changed in the other reply?" }, asSession());
     let card: Locator;
@@ -243,6 +252,11 @@ for (const host of ["split pane", "drawer"] as const) {
     else await card.focus();
     await more.evaluate((button) => (button as HTMLButtonElement).click());
     await expect(more).toBeFocused();
+    const other = card.getByRole("radio", { name: "Other", exact: true });
+    await expect(other).not.toBeChecked();
+    await page.keyboard.press("0");
+    await expect.soft(other).not.toBeChecked();
+    await expect.soft(more).toBeFocused();
     await expect(copy).toHaveCount(1);
     await expect(copy).toBeVisible();
     await copy.focus();
@@ -257,6 +271,11 @@ for (const host of ["split pane", "drawer"] as const) {
     await page.keyboard.press("Escape");
     await expect(copy).toHaveCount(0);
     await expect(more).toBeFocused();
+    if (host === "split pane") await paneScroller(page).focus();
+    else await card.focus();
+    await page.keyboard.press("0");
+    await expect(other).toBeChecked();
+    await expect(card.locator("[data-ask-answer]")).toBeFocused();
     if (host === "drawer") await page.setViewportSize({ height: 844, width: 390 });
     await page.evaluate(() => {
       navigator.clipboard.writeText = () => Promise.reject(new Error("Clipboard denied"));
