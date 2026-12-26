@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -51,24 +50,19 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 	h := newHarness(t)
 	records := record.NewStore()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, log, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Linger: time.Hour}, log, workflowtest.Core)
 	admission := admit.New(records, engine, cap, testDispatchProject, log)
 	statuses := &statusRecorder{issues: map[string]dispatch.Issue{
 		adoptionTree: {Key: adoptionTree, ResolvedRepo: "acme/widgets", Status: "in_progress"},
 	}}
 	h.serveWith(Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
 		Handlers: []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admission}, Dispatch: statuses,
 	})
-	approved := 1
 	h.recordIssue(record.Issue{Key: adoptionTree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionTree, Project: testDispatchProject, Title: adoptionTree, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "A"})
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: adoptionTree, Index: 0, AdmittedAt: time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)}); err != nil {
-			return err
-		}
-		return records.PutGate(context.Background(), tx, record.DesignGate{Issue: adoptionTree, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: &approved})
+		return records.PutSlot(context.Background(), tx, record.Slot{Issue: adoptionTree, Index: 0, AdmittedAt: time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC)})
 	}); err != nil {
 		t.Fatalf("seed the live tree: %v", err)
 	}
@@ -168,7 +162,7 @@ func (a *adoptionHarness) waiting() []string {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(context.Background(), tx, a.records, testDispatchProject, issues, nil)
+		facts, err := record.ReadLineFacts(context.Background(), tx, a.records, testDispatchProject, issues)
 		if err != nil {
 			return err
 		}
@@ -703,7 +697,6 @@ func (a *adoptionHarness) mirroredBlockers(key string) []string {
 func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 	t.Parallel()
 	const parked, member, beneath, working, accepted, sibling = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-704", "LEGION-705", "LEGION-703"
-	const memberDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
 	a := newAdoptionHarness(t, 1)
 	lingered := time.Now().Add(-time.Hour)
 	a.recordIssue(record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: parked,
@@ -719,18 +712,7 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 	a.recordIssue(record.Issue{Key: sibling, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: sibling,
 		Parent: record.ParentOf(parked), Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "D", LastDispatchSeq: 1})
 	a.shows(member, "in_progress", adoptionTree, 2, false)
-	a.statuses.documents = map[string]string{memberDoc: member}
-	a.statuses.approvals = map[string]dispatch.Approval{memberDoc: {State: "none", LatestVersion: 1}}
-	a.statuses.plans = map[string]dispatch.DocumentVersion{}
-	a.statuses.givePlan(memberDoc, 1, taskBlock(plan.DefaultTask, "implementer reviewer"))
 	siblingBefore := a.record(sibling)
-
-	if recorder := registerPlan(a.harness, a.architect.grant(t), member, memberDoc, 1); recorder.Code != http.StatusOK {
-		t.Fatalf("register_plan of %s before the release = %d %s, want it taken at generation 0", member, recorder.Code, recorder.Body)
-	}
-	if waiting := a.planAt(member, 0); waiting == nil || waiting.Version.Version != 1 {
-		t.Fatalf("the plan of %s at generation 0 before the release = %+v, want version 1 waiting there", member, waiting)
-	}
 
 	if recorder := a.release(member); recorder.Code != http.StatusOK {
 		t.Fatalf("release of %s = %d %s, want released", member, recorder.Code, recorder.Body)
@@ -749,10 +731,6 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 	}
 	if got := a.record(sibling); !reflect.DeepEqual(got, siblingBefore) {
 		t.Fatalf("%s after the release = %#v, want it as it stood in the parked tree, %#v", sibling, got, siblingBefore)
-	}
-
-	if recorder := registerPlan(a.harness, a.architect.grant(t), member, memberDoc, 1); recorder.Code != http.StatusOK {
-		t.Fatalf("register_plan of %s after the release = %d %s, want 200", member, recorder.Code, recorder.Body)
 	}
 
 	for i, child := range []struct{ key, status string }{{working, "in_progress"}, {accepted, "retro"}} {
@@ -904,273 +882,4 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 		member, string(claim.RoleImplementer)); n != 0 {
 		t.Fatalf("%s has %d implementer starts queued, want none: no step of the change ran", member, n)
 	}
-}
-
-func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *testing.T) {
-	t.Parallel()
-	const parked, member, mergedMember, otherTree, liveRoot, liveMember, handedRoot = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-720", "LEGION-730", "LEGION-731", "LEGION-740"
-	const memberDoc, liveMemberDoc, mergedMemberDoc, handedRootDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d03", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d04",
-		"8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d05", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d06"
-	a := newAdoptionHarness(t, 2)
-	lingered := time.Now().Add(-time.Hour)
-	a.recordIssue(record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: parked,
-		Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &lingered})
-	a.recordIssue(record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: member,
-		Parent: record.ParentOf(parked), Phase: phase.Admitted, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1})
-	project, err := claim.ProjectToken(testDispatchProject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	own, err := claim.NewToken(project, member, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		v := record.PlanVersion{Issue: member, Generation: 2, Version: 1, ArtifactID: memberDoc, Source: record.PlanSourceOwner,
-			GivenBy: own, GivenAt: time.Now().Add(-2 * time.Hour)}
-		task := record.PlanTask{Issue: member, Generation: 2, Task: "a", PlanVersion: 1, BlockText: "Version one.", State: record.TaskWaiting}
-		steps := []record.PlanStep{
-			{Issue: member, Generation: 2, Task: "a", Position: 1, Role: "planner", Type: "planning", Agent: claim.Agent(claim.RolePlanner)},
-			{Issue: member, Generation: 2, Task: "a", Position: 2, Role: "implementer", Type: "implementation", Agent: claim.Agent(claim.RoleImplementer)},
-		}
-		if err := a.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
-			return err
-		}
-		stored, err := a.records.Plan(ctx, tx, member, 2)
-		if err != nil {
-			return err
-		}
-		running, _ := stored.TaskOf("a")
-		return a.records.MoveTask(ctx, tx, running.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
-	}); err != nil {
-		t.Fatalf("seed the plan the member's own architect gave in the parked tree: %v", err)
-	}
-	block := func(text string) dispatch.DocumentBlock {
-		return dispatch.DocumentBlock{ID: "a", Type: plan.TaskBlockType, Attributes: map[string]string{"steps": "planner implementer reviewer"}, Text: text}
-	}
-	a.shows(member, "in_progress", adoptionTree, 2, false)
-	a.statuses.documents = map[string]string{memberDoc: member, liveMemberDoc: liveMember, mergedMemberDoc: mergedMember, handedRootDoc: handedRoot}
-	a.statuses.approvals = map[string]dispatch.Approval{memberDoc: {State: "none", LatestVersion: 2}, liveMemberDoc: {State: "none", LatestVersion: 1},
-		mergedMemberDoc: {State: "none", LatestVersion: 1}, handedRootDoc: {State: "none", LatestVersion: 1}}
-	a.statuses.plans = map[string]dispatch.DocumentVersion{}
-	a.statuses.givePlan(memberDoc, 1, block("Version one."))
-	a.statuses.givePlan(memberDoc, 2, block("Version two."))
-	a.statuses.givePlan(liveMemberDoc, 1, block("Version one."))
-	a.statuses.givePlan(mergedMemberDoc, 1, block("Version one."))
-	a.statuses.givePlan(handedRootDoc, 1, block("Version one."))
-
-	t.Run("an architect of a tree the member's Dispatch parent chain does not reach is refused", func(t *testing.T) {
-		other := newLiveClaim(t, a.harness, otherTree, claim.RoleArchitect)
-		a.recordIssue(record.Issue{Key: otherTree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: otherTree, Project: testDispatchProject, Title: otherTree,
-			Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "E"})
-		refused(t, registerPlan(a.harness, other.grant(t), member, memberDoc, 2), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
-		if got := a.planAt(member, 0); got != nil {
-			t.Fatalf("the refused plan wrote %+v at generation 0, want nothing", got.Version)
-		}
-	})
-
-	t.Run("a member of a live tree that a person moved under the architect's tree is refused", func(t *testing.T) {
-		a.recordIssue(record.Issue{Key: liveRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: liveRoot, Project: testDispatchProject, Title: liveRoot,
-			Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true, Rank: "F"})
-		a.recordIssue(record.Issue{Key: liveMember, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: liveRoot, Project: testDispatchProject, Title: liveMember,
-			Parent: record.ParentOf(liveRoot), Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "F1", LastDispatchSeq: 1})
-		a.shows(liveMember, "in_progress", adoptionTree, 2, false)
-		refused(t, registerPlan(a.harness, a.architect.grant(t), liveMember, liveMemberDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
-		if got := a.planAt(liveMember, 0); got != nil {
-			t.Fatalf("the refused plan wrote %+v at generation 0, want nothing", got.Version)
-		}
-	})
-
-	t.Run("a member of the parked tree whose pull request merged is refused", func(t *testing.T) {
-		a.recordIssue(record.Issue{Key: mergedMember, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: mergedMember,
-			Parent: record.ParentOf(parked), Phase: phase.Merging, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B4", LastDispatchSeq: 1})
-		if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return a.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: mergedMember, Repo: "acme/widgets",
-				Number: 77, Branch: claim.IssueBranch(mergedMember), HeadSHA: strings.Repeat("7", 40), MergeSHA: strings.Repeat("e", 40), Failing: []string{}, Generation: 1})
-		}); err != nil {
-			t.Fatalf("merge the pull request of %s: %v", mergedMember, err)
-		}
-		a.shows(mergedMember, "in_progress", adoptionTree, 2, false)
-		refused(t, registerPlan(a.harness, a.architect.grant(t), mergedMember, mergedMemberDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
-		if got := a.planAt(mergedMember, 0); got != nil {
-			t.Fatalf("the refused plan wrote %+v at generation 0, want nothing", got.Version)
-		}
-	})
-
-	t.Run("a root handed over as a root of its own is refused", func(t *testing.T) {
-		a.recordIssue(record.Issue{Key: handedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: handedRoot, Project: testDispatchProject, Title: handedRoot,
-			Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", HandedOver: true, HandedOverFrom: adoptionTree, Rank: "G", LastDispatchSeq: 1})
-		a.shows(handedRoot, "todo", adoptionTree, 2, true)
-		refused(t, registerPlan(a.harness, a.architect.grant(t), handedRoot, handedRootDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
-		if got := a.planAt(handedRoot, 0); got != nil {
-			t.Fatalf("the refused plan wrote %+v at generation 0, want nothing", got.Version)
-		}
-	})
-
-	recorder := registerPlan(a.harness, a.architect.grant(t), member, memberDoc, 2)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("register_plan of %s before its release = %d %s, want version 2 taken", member, recorder.Code, recorder.Body)
-	}
-	var answer PlanRegisterResponse
-	decodeInto(t, recorder, &answer)
-	if answer.Plan.Version != 2 || len(answer.Plan.Tasks) != 1 || len(answer.Plan.Tasks[0].Running) != 0 {
-		t.Fatalf("register_plan answered %+v, want version 2 with task a running nowhere yet", answer.Plan)
-	}
-
-	if recorder := a.release(member); recorder.Code != http.StatusOK {
-		t.Fatalf("release of %s = %d %s, want released", member, recorder.Code, recorder.Body)
-	}
-	a.assertJoinedAndPlanning(member, 4)
-	stored := a.planAt(member, 4)
-	if stored == nil || stored.Version.ArtifactID != memberDoc || stored.Version.Version != 2 || stored.Version.GivenBy != a.architect.token {
-		t.Fatalf("the plan of %s's first step in the tree of %s = %+v, want version 2, given by %s before the release", member, adoptionTree, stored, a.architect.token)
-	}
-	if task, ok := stored.TaskOf("a"); !ok || task.BlockText != "Version two." || task.State != record.TaskRunning ||
-		task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-		t.Fatalf("task a of %s's first step = %+v, want version two's text running at its planner step", member, task)
-	}
-}
-
-func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T) {
-	t.Parallel()
-	const parked, member = "LEGION-800", "LEGION-801"
-	const doc, otherDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d81", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d82"
-	project, err := claim.ProjectToken(testDispatchProject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	parkedTree := func(t *testing.T, a *adoptionHarness, at phase.Phase, generation uint64, status, dispatchStatus string) {
-		t.Helper()
-		lingered := time.Now().Add(-time.Hour)
-		a.recordIssue(record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: parked,
-			Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &lingered})
-		a.recordIssue(record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: member,
-			Parent: record.ParentOf(parked), Phase: at, Generation: generation, Status: status, DispatchStatus: status, Rank: "B", LastDispatchSeq: 1})
-		a.shows(member, dispatchStatus, adoptionTree, 2, false)
-		a.statuses.documents = map[string]string{doc: member, otherDoc: member}
-		a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: 2}, otherDoc: {State: "none", LatestVersion: 1}}
-		a.statuses.plans = map[string]dispatch.DocumentVersion{}
-		a.statuses.givePlan(doc, 1, taskBlock("a", "implementer reviewer"))
-		a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer reviewer"))
-		a.statuses.givePlan(otherDoc, 1, taskBlock("a", "implementer reviewer"))
-	}
-	putPlan := func(t *testing.T, a *adoptionHarness, generation uint64, artifact string, giver claim.Token) {
-		t.Helper()
-		if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			v := record.PlanVersion{Issue: member, Generation: generation, Version: 1, ArtifactID: artifact, Source: record.PlanSourceOwner,
-				GivenBy: giver, GivenAt: time.Now().Add(-time.Hour)}
-			task := record.PlanTask{Issue: member, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Do the change.", State: record.TaskWaiting}
-			steps := []record.PlanStep{
-				{Issue: member, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent(claim.RoleImplementer)},
-				{Issue: member, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review", Agent: claim.Agent(claim.RoleReviewer)},
-			}
-			return a.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
-		}); err != nil {
-			t.Fatalf("seed version 1 of %s at generation %d: %v", artifact, generation, err)
-		}
-	}
-	runs := func(t *testing.T, a *adoptionHarness, generation uint64, artifact string, version int) {
-		t.Helper()
-		a.assertJoinedAndPlanning(member, generation)
-		stored := a.planAt(member, generation)
-		if stored == nil || stored.Version.ArtifactID != artifact || stored.Version.Version != version || stored.Version.GivenBy != a.architect.token {
-			t.Fatalf("the plan of %s's first step = %+v, want version %d of %s given by %s", member, stored, version, artifact, a.architect.token)
-		}
-	}
-
-	t.Run("a parked member at done that never merged takes the plan, and its first step runs it", func(t *testing.T) {
-		a := newAdoptionHarness(t, 2)
-		parkedTree(t, a, phase.Done, 1, "backlog", "backlog")
-		if recorder := registerPlan(a.harness, a.architect.grant(t), member, doc, 2); recorder.Code != http.StatusOK {
-			t.Fatalf("register_plan before the release = %d %s, want version 2 taken", recorder.Code, recorder.Body)
-		}
-		if release := a.release(member); release.Code != http.StatusOK {
-			t.Fatalf("release of %s = %d %s, want released", member, release.Code, release.Body)
-		}
-		runs(t, a, 3, doc, 2)
-	})
-
-	t.Run("a member Dispatch shows done is refused", func(t *testing.T) {
-		a := newAdoptionHarness(t, 2)
-		parkedTree(t, a, phase.Planning, 2, "in_progress", "done")
-		refused(t, registerPlan(a.harness, a.architect.grant(t), member, doc, 1), http.StatusConflict, "ISSUE_ALREADY_RELEASED")
-		if got := a.planAt(member, 0); got != nil {
-			t.Fatalf("the refused plan wrote %+v at generation 0, want nothing", got.Version)
-		}
-	})
-
-	t.Run("a lower version given after a higher one is refused, and the higher one waits", func(t *testing.T) {
-		a := newAdoptionHarness(t, 1)
-		a.observe(adoptionChild, 1, "todo", "", true)
-		if got := a.record(adoptionChild); got.Tree != adoptionChild {
-			t.Fatalf("%s = %#v, want a queued root of its own", adoptionChild, got)
-		}
-		a.shows(adoptionChild, "todo", adoptionTree, 2, true)
-		a.statuses.documents = map[string]string{doc: adoptionChild}
-		a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: 2}}
-		a.statuses.plans = map[string]dispatch.DocumentVersion{}
-		a.statuses.givePlan(doc, 1, taskBlock("a", "implementer reviewer"))
-		a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer reviewer"))
-		if recorder := registerPlan(a.harness, a.architect.grant(t), adoptionChild, doc, 2); recorder.Code != http.StatusOK {
-			t.Fatalf("register_plan of version 2 = %d %s, want it taken", recorder.Code, recorder.Body)
-		}
-		refused(t, registerPlan(a.harness, a.architect.grant(t), adoptionChild, doc, 1), http.StatusConflict, "PLAN_VERSION_OLD")
-		if stored := a.planAt(adoptionChild, 0); stored == nil || stored.Version.Version != 2 {
-			t.Fatalf("the plan waiting at generation 0 = %+v, want version 2", stored)
-		}
-	})
-
-	t.Run("an earlier owner's version at generation 0 is set aside, and the first step runs the release's plan", func(t *testing.T) {
-		a := newAdoptionHarness(t, 2)
-		parkedTree(t, a, phase.Planning, 2, "in_progress", "in_progress")
-		a.statuses.givePlan(doc, 2, taskBlock(plan.DefaultTask, "planner implementer reviewer"))
-		parkedArchitect, err := claim.NewToken(project, parked, claim.RoleArchitect)
-		if err != nil {
-			t.Fatal(err)
-		}
-		putPlan(t, a, 0, otherDoc, parkedArchitect)
-		if recorder := registerPlan(a.harness, a.architect.grant(t), member, doc, 2); recorder.Code != http.StatusOK {
-			t.Fatalf("register_plan of another document over the parked tree's architect's = %d %s, want it taken", recorder.Code, recorder.Body)
-		}
-		if release := a.release(member); release.Code != http.StatusOK {
-			t.Fatalf("release of %s = %d %s, want released", member, release.Code, release.Body)
-		}
-		runs(t, a, 4, doc, 2)
-	})
-
-	t.Run("a plan waiting at generation 0 leaves the member's live slot binding", func(t *testing.T) {
-		a := newAdoptionHarness(t, 2)
-		own, err := claim.NewToken(project, member, claim.RoleArchitect)
-		if err != nil {
-			t.Fatal(err)
-		}
-		putPlan(t, a, 2, doc, own)
-		parkedTree(t, a, phase.Retro, 2, "retro", "retro")
-		if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return a.records.BindSlot(ctx, tx, member, record.SlotBinding{Tree: parked, Generation: 2, Task: "a", PullRequest: 7, ReviewEntry: 1, Head: "abc", ApprovedAt: time.Now()})
-		}); err != nil {
-			t.Fatalf("bind the slot of %s: %v", member, err)
-		}
-		for version := 1; version <= 2; version++ {
-			if recorder := registerPlan(a.harness, a.architect.grant(t), member, doc, version); recorder.Code != http.StatusOK {
-				t.Fatalf("register_plan of version %d = %d %s, want it taken at generation 0", version, recorder.Code, recorder.Body)
-			}
-		}
-		if got := a.record(member); got.LiveSlotBinding() == nil {
-			t.Fatalf("%s after version 2 at generation 0 holds binding %+v, want its live binding of generation 2", member, got.SlotBinding)
-		}
-	})
-}
-
-func (a *adoptionHarness) planAt(key string, generation uint64) *record.StoredPlan {
-	a.t.Helper()
-	var stored *record.StoredPlan
-	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		stored, err = a.records.Plan(ctx, tx, key, generation)
-		return err
-	}); err != nil {
-		a.t.Fatalf("read the plan of %s at generation %d: %v", key, generation, err)
-	}
-	return stored
 }

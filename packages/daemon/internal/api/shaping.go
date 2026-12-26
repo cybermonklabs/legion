@@ -180,21 +180,14 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if !isTaken {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
+		if strip < entryNumber(taskFormPlansNoDesignGateContract) {
+			taken = withStepForm(taken, strip >= entryNumber(runningStepContract), strip < entryNumber(taskPlanRegistrationContract))
+		}
 		if strip < entryNumber(severalTasksContract) {
 			taken = withoutNeedsOrAdded(taken)
 		}
-		if strip < entryNumber(runningStepContract) {
-			taken = withoutRunningSteps(taken)
-		}
 		if strip < entryNumber(planRegisterAttemptsContract) {
 			taken.Plan.Attempts = nil
-		}
-		if strip < entryNumber(taskPlanRegistrationContract) {
-			taken.Plan.Tasks = slices.Clone(taken.Plan.Tasks)
-			for i := range taken.Plan.Tasks {
-				task := &taken.Plan.Tasks[i]
-				task.Role, task.Agent, task.Model = "", "", ""
-			}
 		}
 		return taken, took
 	case AnswerRegister:
@@ -251,7 +244,7 @@ func identityAnswer(id AnswerID) bool { return registry().identityAnswers[id] }
 var frozenIdentityAnswers = []AnswerID{AnswerHealth, AnswerNoContent,
 	AnswerGrant, AnswerHandoffComplete, AnswerEmptyObject, AnswerFreshSession,
 	AnswerCompact, AnswerTurnOutcome, AnswerWaveRelease, AnswerProjectPause, AnswerProjectResume,
-	AnswerPlanRegister, AnswerIntakeReplay, AnswerIntakeDiscard}
+	AnswerIntakeReplay, AnswerIntakeDiscard}
 
 type tookOff struct {
 	bands  []bool
@@ -1186,13 +1179,11 @@ func withoutPullRequests(issue Issue) (Issue, bool) {
 	return issue, moved
 }
 
-func withoutRunningSteps(taken PlanRegisterResponse) PlanRegisterResponse {
-	if !slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool { return task.Running != nil }) {
-		return taken
-	}
+func withStepForm(taken PlanRegisterResponse, running, hideTaskForm bool) PlanRegisterResponse {
 	tasks := make([]RegisteredTask, len(taken.Plan.Tasks))
 	for i, task := range taken.Plan.Tasks {
-		task.Running = nil
+		task.stepsShown, task.runningShown = true, running
+		task.taskFormHidden = hideTaskForm
 		tasks[i] = task
 	}
 	taken.Plan.Tasks = tasks
@@ -1330,7 +1321,7 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
-	case AnswerOwed:
+	case AnswerOwed, AnswerPlanRegister:
 		return true
 	case AnswerRefusal:
 		switch body.(type) {

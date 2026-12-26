@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `legion register_plan` reads the selected Dispatch document version and sends its typed tasks and roles to the daemon.
+  The tool also forwards a task's optional child issue and the plan's cancellations, transfers and archives.
+time: 2026-12-26T13:43:03Z
+custom:
+  Issue: INFRA-3570

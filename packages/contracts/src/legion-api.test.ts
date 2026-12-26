@@ -40,7 +40,6 @@ import {
   LegionErrorResponse,
   LegionEscalateRequest,
   LegionFreshSessionResponse,
-  LegionGateRegisterRequest,
   LegionGrantRequest,
   LegionGrantResponse,
   LegionHandoffCompleteRequest,
@@ -312,7 +311,6 @@ const schemas: Record<string, z.ZodType> = {
   "agent-stop.json": LegionAgentActionResponse,
   "agent-retry.json": LegionAgentActionResponse,
   "issue-pod-update.json": LegionPodUpdateResponse,
-  "gate-register.json": LegionEmptyResponse,
   "wave-release.json": LegionWaveReleaseResponse,
   "phase-backward.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
@@ -1336,27 +1334,20 @@ test("register_plan keeps exact cancellation names and reasons and permits legac
 });
 
 // If this test fails because it is brittle, delete it.
-test("register_plan answers what its version added and each task with its steps, its needs and the act it runs", () => {
+test("register_plan answers what its version added and each task with its role, agent, model and needs", () => {
   expect(LegionPlanRegisterResponse.parse(fixture("plan-register.json"))).toEqual({
     plan: {
       version: 4,
       added: ["a"],
-      tasks: [
-        {
-          id: "a",
-          steps: ["implementer", "reviewer"],
-          needs: [],
-          running: [{ kind: "step", place: 1, role: "implementer" }],
-        },
-      ],
+      tasks: [{ id: "a", role: "implementer", agent: "builder", model: "model-a", needs: [] }],
     },
   });
-  const none = { plan: { version: 1, tasks: [{ id: "a", steps: [] }] } };
+  const none = { plan: { version: 1, tasks: [{ id: "a", role: "implementer" }] } };
   expect(LegionPlanRegisterResponse.parse(none)).toEqual(none);
   const typedTask = {
     plan: {
       version: 1,
-      tasks: [{ id: "a", role: "implementer", agent: "deep", model: "opus", steps: [], needs: [] }],
+      tasks: [{ id: "a", role: "implementer", agent: "deep", model: "opus", needs: [] }],
     },
   };
   expect(LegionPlanRegisterResponse.parse(typedTask)).toEqual(typedTask);
@@ -1365,36 +1356,23 @@ test("register_plan answers what its version added and each task with its steps,
       version: 2,
       added: ["b"],
       tasks: [
-        { id: "a", steps: ["implementer"], needs: [] },
-        { id: "b", steps: ["implementer", "reviewer"], needs: ["a"] },
+        { id: "a", role: "implementer", needs: [] },
+        { id: "b", role: "reviewer", agent: "reviewer-2", model: "model-b", needs: ["a"] },
       ],
     },
   };
   expect(LegionPlanRegisterResponse.parse(several)).toEqual(several);
   const addsNone = { plan: { version: 3, added: [], tasks: several.plan.tasks } };
   expect(LegionPlanRegisterResponse.parse(addsNone)).toEqual(addsNone);
-  const atRetro = {
-    plan: {
-      version: 2,
-      tasks: [
-        {
-          id: "a",
-          steps: ["implementer", "reviewer"],
-          running: [{ kind: "retro", place: 0, role: "implementer" }],
-        },
-      ],
-    },
-  };
-  expect(LegionPlanRegisterResponse.parse(atRetro)).toEqual(atRetro);
   for (const task of [
-    { id: "a", steps: null },
-    { id: "", steps: [] },
-    { id: "a", steps: [], running: [{ kind: "step", place: -1, role: "implementer" }] },
-    { id: "a", steps: [], running: [{ kind: "", place: 1, role: "implementer" }] },
-    { id: "a", steps: [], running: { kind: "step", place: 1, role: "implementer" } },
-    { id: "a", steps: [], needs: null },
-    { id: "a", steps: [], needs: [""] },
-    { id: "a", steps: [], needs: "a" },
+    { id: "", role: "implementer" },
+    { id: "a", role: "" },
+    { id: "a", role: ["implementer"] },
+    { id: "a", role: "implementer", agent: "" },
+    { id: "a", role: "implementer", model: "" },
+    { id: "a", role: "implementer", needs: null },
+    { id: "a", role: "implementer", needs: [""] },
+    { id: "a", role: "implementer", needs: "a" },
   ]) {
     expect(
       LegionPlanRegisterResponse.safeParse({ plan: { version: 1, tasks: [task] } }).success
@@ -1409,6 +1387,70 @@ test("register_plan answers what its version added and each task with its steps,
   expect(
     LegionPlanRegisterResponse.safeParse({ plan: { version: 0, tasks: none.plan.tasks } }).success
   ).toBeFalse();
+});
+
+test("register_plan preserves the step-form fields of deployed daemons", () => {
+  const noSteps = { plan: { version: 1, tasks: [{ id: "a", steps: [] }] } };
+  expect(LegionPlanRegisterResponse.parse(noSteps)).toEqual(noSteps);
+  const firstStep = {
+    plan: {
+      version: 2,
+      tasks: [
+        {
+          id: "a",
+          steps: ["implementer", "reviewer"],
+          needs: [],
+          running: [{ kind: "step", place: 1, role: "implementer" }],
+        },
+        { id: "b", steps: ["reviewer"], needs: ["a"] },
+      ],
+    },
+  };
+  expect(LegionPlanRegisterResponse.parse(firstStep)).toEqual(firstStep);
+  const atRetro = {
+    plan: {
+      version: 2,
+      tasks: [
+        {
+          id: "a",
+          steps: ["implementer", "reviewer"],
+          running: [{ kind: "retro", place: 0, role: "implementer" }],
+        },
+      ],
+    },
+  };
+  expect(LegionPlanRegisterResponse.parse(atRetro)).toEqual(atRetro);
+  const withTaskForm = {
+    plan: {
+      version: 1,
+      tasks: [
+        {
+          id: "a",
+          role: "implementer",
+          agent: "deep",
+          model: "opus",
+          steps: ["implementer"],
+          needs: [],
+          running: [{ kind: "step", place: 1, role: "implementer" }],
+        },
+      ],
+    },
+  };
+  expect(LegionPlanRegisterResponse.parse(withTaskForm)).toEqual(withTaskForm);
+  for (const task of [
+    { id: "a", steps: null },
+    { id: "", steps: [] },
+    { id: "a", steps: [], running: [{ kind: "step", place: -1, role: "implementer" }] },
+    { id: "a", steps: [], running: [{ kind: "", place: 1, role: "implementer" }] },
+    { id: "a", steps: [], running: { kind: "step", place: 1, role: "implementer" } },
+    { id: "a", steps: [], needs: null },
+    { id: "a", steps: [], needs: [""] },
+    { id: "a", steps: [], needs: "a" },
+  ]) {
+    expect(
+      LegionPlanRegisterResponse.safeParse({ plan: { version: 1, tasks: [task] } }).success
+    ).toBeFalse();
+  }
 });
 
 test("claim task authorizes one exact launch with its boot and delivery proof", () => {
@@ -1649,16 +1691,6 @@ test("every request the plugin sends parses and names its required fields", () =
       LegionClaimRequest,
       { grantId: "grant-208", claim: "legion-legion-legion-209-checker" },
     ],
-    [
-      "gate register",
-      LegionGateRegisterRequest,
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 7,
-      },
-    ],
     ["wave release", LegionWaveReleaseRequest, { grantId: "grant-208", issues: ["LEGION-209"] }],
     [
       "phase backward",
@@ -1705,6 +1737,7 @@ test("every request the plugin sends parses and names its required fields", () =
         issue: "LEGION-209",
         artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
         version: 4,
+        tasks: [{ id: "a", role: "implementer", needs: [] }],
       },
     ],
     ["stop task", LegionTaskStopRequest, { grantId: "grant-208", issue: "LEGION-209", task: "a" }],
@@ -1774,6 +1807,54 @@ test("every request the plugin sends parses and names its required fields", () =
       schema.safeParse(missing).success,
       `${name} refuses a missing required field`
     ).toBeFalse();
+  }
+});
+
+test("register_plan sends the plan's tasks, each with one role and its needs, and the roles the plan defines", () => {
+  const request = {
+    grantId: "grant-208",
+    issue: "LEGION-209",
+    artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
+    version: 4,
+    tasks: [
+      { id: "spec", role: "planner", needs: [] },
+      {
+        id: "build",
+        role: "porter",
+        type: "implementation",
+        agent: "porter-1",
+        model: "model-a",
+        needs: ["spec"],
+        attests: [],
+        workspace: "worktree" as const,
+        merges: false,
+        pullRequest: "https://github.com/acme/widgets/pull/42",
+      },
+    ],
+    roles: [{ name: "porter", type: "implementation", model: "model-a", prompt: "Port it." }],
+  };
+  expect(LegionPlanRegisterRequest.parse(request)).toEqual(request);
+  const { roles: _roles, ...withoutRoles } = request;
+  expect(LegionPlanRegisterRequest.safeParse(withoutRoles).success).toBeTrue();
+  const emptyRole = { ...request, roles: [{ name: "porter", type: "", prompt: "" }] };
+  expect(LegionPlanRegisterRequest.safeParse(emptyRole).success).toBeTrue();
+
+  const { tasks: _tasks, ...withoutTasks } = request;
+  const task = { id: "a", role: "implementer", needs: [] };
+  for (const refused of [
+    withoutTasks,
+    { ...request, tasks: [] },
+    { ...request, tasks: [{ id: "a", needs: [] }] },
+    { ...request, tasks: [{ ...task, role: "" }] },
+    { ...request, tasks: [{ id: "a", role: "implementer" }] },
+    { ...request, tasks: [{ ...task, steps: "implementer reviewer" }] },
+    { ...request, tasks: [{ ...task, workspace: "cluster" }] },
+    { ...request, tasks: [{ ...task, merges: "true" }] },
+    { ...request, tasks: [{ ...task, agent: "" }] },
+    { ...request, roles: [{ name: "porter", type: "implementation" }] },
+    { ...request, roles: [{ name: "porter", type: "implementation", prompt: "", owner: "x" }] },
+  ]) {
+    expect(LegionPlanRegisterRequest.safeParse(refused).success).toBeFalse();
   }
 });
 

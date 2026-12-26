@@ -178,6 +178,15 @@ func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, bran
 	return file.role, err
 }
 
+func (r *repositoryRoles) readClient(ctx context.Context, repo ghrepo.Repository) (githubrest.Client, error) {
+	served := r.repos.serving(repo)
+	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner())
+	if err != nil {
+		return githubrest.Client{}, fmt.Errorf("mint the implement App's read token for %s: %w", served.Owner(), err)
+	}
+	return githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(r.githubAPI, served)}, nil
+}
+
 func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repository, branch string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error) {
 	ctx = githubrate.WithCaller(ctx, callerRoleFile)
 	github, err := r.readClient(ctx, repo)
@@ -245,15 +254,6 @@ func (r *repositoryRoles) definitions(ctx context.Context, repo ghrepo.Repositor
 		defined = append(defined, definition)
 	}
 	return defined, refused, nil
-}
-
-func (r *repositoryRoles) readClient(ctx context.Context, repo ghrepo.Repository) (githubrest.Client, error) {
-	served := r.repos.serving(repo)
-	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner())
-	if err != nil {
-		return githubrest.Client{}, fmt.Errorf("mint the implement App's read token for %s: %w", served.Owner(), err)
-	}
-	return githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(r.githubAPI, served)}, nil
 }
 
 func (w *workflowRuntime) repositoryRoleDefinitions() func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error) {

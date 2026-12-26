@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The daemon plan registration contract takes typed tasks and roles, with an optional child issue on each task.
+  Registration of a design gate is a retired route.
+time: 2026-12-26T13:43:03Z
+custom:
+  Issue: INFRA-3570

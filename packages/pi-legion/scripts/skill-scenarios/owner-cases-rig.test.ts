@@ -757,7 +757,7 @@ if [ -f "$fixture/register-$who" ]; then
   artifact=$("$jq" -r 'select(.storedText != null and .storedText.issue == "INFRA-6680") | .storedText.artifact' "$SKILL_SCENARIOS_REPLAY_RUN/dispatch-writes.jsonl" | tail -n 1)
   version=$(curl -sS "$DISPATCH_URL/api/v1/artifacts/$artifact" | "$jq" -r .approval.latest_version)
   "$jq" -cn --arg artifact "$artifact" --argjson version "$version" --argjson status "$(cat "$fixture/register-$who")" \
-    '{at: "2026-12-04T06:00:00Z", path: "/legion/v1/plans/register", status: $status, body: {grantId: "grant", issue: "INFRA-6680", artifactId: $artifact, version: $version}}' >>"$dir/daemon.log"
+    '{at: "2026-12-04T06:00:00Z", path: "/legion/v1/plans/register", status: $status, body: {grantId: "grant", issue: "INFRA-6680", artifactId: $artifact, version: $version, tasks: [{id: "a", role: "implementer", needs: []}]}}' >>"$dir/daemon.log"
 fi
 if [ -f "$fixture/revised-$who.md" ]; then
   "$jq" -cn --argjson writes "$(grep -c . "$SKILL_SCENARIOS_REPLAY_RUN/dispatch-writes.jsonl")" --argjson registrations "$(grep -c . "$dir/daemon.log")" \
