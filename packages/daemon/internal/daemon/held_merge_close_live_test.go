@@ -520,10 +520,13 @@ func (r *heldMergeCloseLive) foldLeavesTheChecksAndParent() {
 		"disposition": "cancelled", "folded_into": r.key, "reason": "The parent carries the remaining checks.",
 		"actor": actor, "request_id": nil,
 	})
-	testwait.Eventually(r.t, "the native issue receiver applies the committed fold", func() bool {
-		got := r.issue(c.key)
-		return got.Phase == phase.Done && got.Status == record.DoneStatus && got.Slot == nil && got.Generation == 1
-	}, testwait.Span(heldMergeCloseWait))
+	var folded api.Issue
+	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
+		folded = r.issue(c.key)
+		return folded.Phase == phase.Done && folded.Status == record.DoneStatus && folded.Slot == nil && folded.Generation == 1
+	}) {
+		r.fails("g-native-fold", "%s with slot %v after the committed cancellation", describeChild(c, folded), folded.Slot)
+	}
 	r.statusRowsRan(c)
 	if written := r.board.statusWritesOf(c.key); len(written) != 0 {
 		r.fails("g-no-corrective-status", "the board took writes %v, want none", written)

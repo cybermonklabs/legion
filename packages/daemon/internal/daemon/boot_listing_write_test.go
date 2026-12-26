@@ -816,8 +816,17 @@ func TestNativeBootProjectsARecordedFoldWithoutAnotherCloseReceipt(t *testing.T)
 	t.Parallel()
 	events := []json.RawMessage{commentEvent(2), committedFoldEvent(), editEvent(4, "person", record.DoneStatus)}
 	w, client, _ := writeBoard(t, record.DoneStatus, 4, events, nil)
+	other := closedWriteChild()
+	other.Key, other.Title = writeTodo, writeTodo
+	other.Status, other.DispatchStatus = "in_progress", "in_progress"
+	putOutboxIssue(t, w.pool, w.records, other)
+	client.logErrs[writeTodo] = &dispatch.EventLogError{Event: 1, Seq: 2, Err: errors.New("malformed status event")}
 	client.issues = make(map[string]dispatch.Issue, len(client.listed))
-	for _, summary := range client.listed {
+	for i, summary := range client.listed {
+		if summary.Key == writeTodo {
+			summary.Status, summary.Parent, summary.LastSeq = record.DoneStatus, other.Parent, 2
+			client.listed[i] = summary
+		}
 		client.issues[summary.Key] = summary.Issue()
 	}
 	check, task, defect := seedChildAwaitingFold(t, w, record.DoneStatus)
@@ -830,6 +839,10 @@ func TestNativeBootProjectsARecordedFoldWithoutAnotherCloseReceipt(t *testing.T)
 		t.Fatalf("two native boot reconciliations read %d child event logs, want exactly one", client.logReads[writeChild])
 	}
 	requireFoldedChild(t, w, 4, check, task, defect)
+	kept := readIssue(t, w.pool, writeTodo)
+	if kept == nil || kept.Status != other.Status || !w.issueReconcileOwed.issues[writeTodo] {
+		t.Fatalf("the unreadable close should owe an issue-local retry without projecting status: %+v", kept)
+	}
 }
 
 func TestLiveProjectsARecordedFoldAfterTheActorLeaves(t *testing.T) {
