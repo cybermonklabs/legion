@@ -339,6 +339,7 @@ function stubUse(name: string) {
     ...devices[project.device],
     browserName: project.engine,
     baseURL: stub.recording ? baseUrl : stubOrigin(),
+    launchOptions: { slowMo: Number(process.env.FIXTURES_SLOWMO_MS ?? "0") },
   };
 }
 

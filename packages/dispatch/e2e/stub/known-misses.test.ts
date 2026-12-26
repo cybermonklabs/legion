@@ -4,19 +4,36 @@ import { knownMisses, requestKey, unknownMisses } from "./known-misses";
 
 const origin = "http://127.0.0.1:4319";
 const document = "2b0f22b5-5971-42d8-8e43-77b1cfea5590";
+const other = "6c21e6fb-8f0a-4e15-9f0a-2f5b3f4f9b10";
 
 describe("requestKey", () => {
-  test("sorts the query, keeps its values as sent and writes a UUID as {uuid}", () => {
+  test("sorts the query by name and keeps every value as the page sent it", () => {
     expect(
       requestKey(
         "get",
         `${origin}/api/v1/issues/CORE-1/asks?state=all&document=${document}&include_issue_open=1`
       )
-    ).toBe("GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all");
+    ).toBe(`GET /api/v1/issues/CORE-1/asks?document=${document}&include_issue_open=1&state=all`);
     expect(requestKey("GET", `${origin}/api/v1/me/replies?kind=reply%2Cagent&limit=1`)).toBe(
       "GET /api/v1/me/replies?kind=reply%2Cagent&limit=1"
     );
     expect(requestKey("GET", `${origin}/api/v1/projects`)).toBe("GET /api/v1/projects");
+  });
+
+  test("keeps the order of a repeated name, which the server reads by position", () => {
+    expect(requestKey("GET", `${origin}/api/v1/issues?state=open&state=answered`)).not.toBe(
+      requestKey("GET", `${origin}/api/v1/issues?state=answered&state=open`)
+    );
+  });
+
+  test("a write's body enters the key as its SHA-256, so the key holds no body text", () => {
+    const one = requestKey("POST", `${origin}/api/v1/hits`, '{"hit":1}');
+    const two = requestKey("POST", `${origin}/api/v1/hits`, '{"hit":2}');
+    expect(one).not.toBe(two);
+    expect(one).toMatch(/^POST \/api\/v1\/hits body:[0-9a-f]{64}$/);
+    expect(one).not.toContain('"hit"');
+    expect(requestKey("POST", `${origin}/api/v1/hits`, null)).toBe("POST /api/v1/hits");
+    expect(requestKey("POST", `${origin}/api/v1/hits`, "")).toBe("POST /api/v1/hits");
   });
 });
 
@@ -26,16 +43,16 @@ describe("unknownMisses", () => {
     request: "GET /api/v2/projects/CORE/issues?status=needs_review",
     row: "the Board draws its columns",
   });
-  const knownRead = {
+  const knownRequest = {
     method: "GET",
     url: `${origin}/api/v2/projects/CORE/issues?status=needs_review`,
   };
 
-  test("lets the named read of the named row in the named project pass", () => {
-    expect(unknownMisses([knownRead], known, "stub", "the Board draws its columns")).toEqual([]);
+  test("lets the named request of the named row in the named project pass", () => {
+    expect(unknownMisses([knownRequest], known, "stub", "the Board draws its columns")).toEqual([]);
   });
 
-  test("names every read another value, parameter, route, row or project changes", () => {
+  test("names every request another value, parameter, route, method, row or project changes", () => {
     const sent = [
       { method: "GET", url: `${origin}/api/v2/projects/CORE/issues?status=backlog` },
       { method: "GET", url: `${origin}/api/v2/projects/CORE/issues?status=needs_review&limit=50` },
@@ -43,9 +60,61 @@ describe("unknownMisses", () => {
       { method: "PUT", url: `${origin}/api/v2/projects/CORE/issues?status=needs_review` },
     ];
     expect(unknownMisses(sent, known, "stub", "the Board draws its columns")).toEqual(sent);
-    expect(unknownMisses([knownRead], known, "stub", "another row")).toEqual([knownRead]);
-    expect(unknownMisses([knownRead], known, "stub-phone", "the Board draws its columns")).toEqual([
-      knownRead,
+    expect(unknownMisses([knownRequest], known, "stub", "another row")).toEqual([knownRequest]);
+    expect(
+      unknownMisses([knownRequest], known, "stub-phone", "the Board draws its columns")
+    ).toEqual([knownRequest]);
+  });
+
+  test("names a write whose body changed, and passes the body it was measured with", () => {
+    const measured = {
+      body: `{"hit":"${document}"}`,
+      method: "POST",
+      url: `${origin}/api/v1/search-records/${document}/opened-hits`,
+    };
+    const hits = knownMisses({
+      project: "stub",
+      request: requestKey(measured.method, measured.url, measured.body),
+      row: "a result opens its conversation",
+    });
+    const changed = { ...measured, body: `{"hit":"${other}","extra":true}` };
+    expect(unknownMisses([measured], hits, "stub", "a result opens its conversation")).toEqual([]);
+    expect(unknownMisses([changed], hits, "stub", "a result opens its conversation")).toEqual([
+      changed,
+    ]);
+  });
+
+  test("a {uuid} entry stands for one id in its place, and for nothing else", () => {
+    const placed = knownMisses({
+      project: "stub",
+      request: "GET /api/v1/asks/{uuid}",
+      row: "the tabs fit the viewport",
+    });
+    const minted = { method: "GET", url: `${origin}/api/v1/asks/${other}` };
+    const notAnId = { method: "GET", url: `${origin}/api/v1/asks/latest` };
+    const otherRoute = { method: "GET", url: `${origin}/api/v1/issues/${other}` };
+    const longer = { method: "GET", url: `${origin}/api/v1/asks/${other}/replies` };
+    expect(unknownMisses([minted], placed, "stub", "the tabs fit the viewport")).toEqual([]);
+    expect(unknownMisses([notAnId], placed, "stub", "the tabs fit the viewport")).toEqual([
+      notAnId,
+    ]);
+    expect(unknownMisses([otherRoute], placed, "stub", "the tabs fit the viewport")).toEqual([
+      otherRoute,
+    ]);
+    expect(unknownMisses([longer], placed, "stub", "the tabs fit the viewport")).toEqual([longer]);
+  });
+
+  test("names a request whose id differs from the id the entry holds", () => {
+    const asks = knownMisses({
+      project: "stub",
+      request: `GET /api/v1/issues/CORE-1/asks?document=${document}`,
+      row: "the Plan tab draws its tasks",
+    });
+    const same = { method: "GET", url: `${origin}/api/v1/issues/CORE-1/asks?document=${document}` };
+    const another = { method: "GET", url: `${origin}/api/v1/issues/CORE-1/asks?document=${other}` };
+    expect(unknownMisses([same], asks, "stub", "the Plan tab draws its tasks")).toEqual([]);
+    expect(unknownMisses([another], asks, "stub", "the Plan tab draws its tasks")).toEqual([
+      another,
     ]);
   });
 });

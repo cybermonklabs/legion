@@ -35,13 +35,18 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
+    request: "GET /api/v1/artifacts/a562e53a-b705-44b9-892f-db642e8f4879",
     row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
-    request: "GET /api/v1/artifacts/{uuid}",
   },
   {
     project: "stub",
+    request: "GET /api/v1/artifacts/a562e53a-b705-44b9-892f-db642e8f4879/versions/3",
     row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
-    request: "GET /api/v1/artifacts/{uuid}/versions/3",
+  },
+  {
+    project: "stub",
+    request: "GET /api/v1/artifacts/d4bf1f25-0638-4d5c-94e8-5a96960b5eb7",
+    row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
   }
 );
 

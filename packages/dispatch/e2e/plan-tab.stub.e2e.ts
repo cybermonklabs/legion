@@ -11,8 +11,9 @@ import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses({
   project: "stub",
+  request:
+    "GET /api/v1/issues/PLN-1/asks?document=3dc22677-25e9-4103-87f1-301b35fd49f0&include_issue_open=1&state=all",
   row: "the Plan tab shows each plan task with the requirements it serves and the tasks it needs, and the plan review's approval",
-  request: "GET /api/v1/issues/PLN-1/asks?document={uuid}&include_issue_open=1&state=all",
 });
 
 const spec = `:::requirement{#r1}

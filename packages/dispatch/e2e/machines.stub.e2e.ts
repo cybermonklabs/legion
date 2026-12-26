@@ -45,9 +45,9 @@ import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses({
   project: "stub",
-  row: "@machines-honesty › a machine whose sessions are all outside tmux lists each by its title and draws no server",
   request:
-    "GET /api/v1/agents/pods?id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}&id={uuid}",
+    "GET /api/v1/agents/pods?id=019a1c31-6d4b-7e8a-bf39-4a1b5c8d9e31&id=019a1c32-7e5c-7f9b-8a4a-5b2c6d9e0f32&id=019a1c34-9a7e-7b1d-8c6c-7d4e8f1a2b34&id=019a1c35-ab8f-7c2e-9d7d-8e5f9a2b3c35&id=019a1c36-bc9a-7d3f-ae8e-9f6a0b3c4d36&id=019a1c51-6d4b-7e8a-bf39-4a1b5c8d9e51&id=019a1c52-7e5c-7f9b-8a4a-5b2c6d9e0f52&id=019a1c53-8f6d-7a0c-9b5b-6c3d7e0f1a53&id=019a1c54-9a7e-7b1d-8c6c-7d4e8f1a2b54&id=019a1c55-ab8f-7c2e-9d7d-8e5f9a2b3c55&id=019a1c56-bc9a-7d3f-ae8e-9f6a0b3c4d56&id=019a1c57-cdab-7e40-bf9f-0a7b1c4d5e57&id=019a1c58-dbac-7f51-8a0a-1b8c2d5e6f58&id=019a1d11-0000-7000-8000-000000000001&id=019a1d11-0000-7000-8000-000000000002&id=019a1d11-0000-7000-8000-000000000003&id=019a1d11-0000-7000-8000-000000000004&id=019a1d11-0000-7000-8000-000000000005&id=019a1e11-0000-7000-8000-000000000001&id=019a1e11-0000-7000-8000-000000000002&id=019a1e11-0000-7000-8000-000000000003&id=019a1e11-0000-7000-8000-000000000004",
+  row: "@machines-honesty \u203a a machine whose sessions are all outside tmux lists each by its title and draws no server",
 });
 
 const CLUSTER_HOST = "cluster-pool";

@@ -109,7 +109,11 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         await page.route(REPLAYED_ROUTES, (route) => {
           const request = route.request();
           if (!recordable(request.method(), request.url())) return route.continue();
-          unanswered.push({ method: request.method(), url: request.url() });
+          unanswered.push({
+            body: request.postData(),
+            method: request.method(),
+            url: request.url(),
+          });
           return route.abort();
         });
         await page.routeFromHAR(retargetedHar, {
@@ -146,7 +150,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
               "speeds, has no recording that answers it: make that request the same in every run, " +
               "or name it in this file's `test.use({ abortsUnanswered })` (e2e/stub/known-misses.ts) " +
               `under the row ${JSON.stringify(row)}.\n  ` +
-              missed.map(({ method, url }) => requestKey(method, url)).join("\n  ")
+              missed.map(({ method, url, body }) => requestKey(method, url, body)).join("\n  ")
           );
         }
         return;

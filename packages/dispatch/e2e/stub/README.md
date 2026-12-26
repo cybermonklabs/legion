@@ -20,15 +20,22 @@ The replay answers a bounded set of URLs, `REPLAYED_ROUTES` (`e2e/stub/recording
 `/api/v2/projects/{key}/issues`. Within that set `recordable()` keeps every GET and refuses a
 write under `/api/v2`. A request the replay takes and the recording does not answer is aborted,
 and the row fails at teardown in every stub project, naming each such request in `requestKey`'s
-form (`e2e/stub/known-misses.ts`): the method, the path and the query with its pairs sorted, each
-UUID written `{uuid}`. A request outside that set reaches the static file server instead, which
+form (`e2e/stub/known-misses.ts`): the method, the path, the query with its names sorted and each
+repeated name in the order the page sent it, and, for a write, `body:` and the SHA-256 of the
+body, so no body text is written down. The ids in that form are the
+ones the committed recording holds, so they stand until the row is recorded again; an entry for a
+row that mints an id each run may write `{uuid}` in that one place, which stands for one id there
+and matches nothing else.
+A request outside that set reaches the static file server instead, which
 answers any path under `/api` or `/auth` with a 404 that names itself
 (`e2e/stub/static-server.ts`); a non-GET request under `/api/v2` is one of those, so it is never
 counted as an unanswered request and never fails a row here.
 A recording answers only what one run sent, so a request the page sends only at
 some speeds has no recorded answer. A file names its known unanswered requests, reads and writes
-alike, in `test.use({ abortsUnanswered: knownMisses(...) })`, each by row, project, method, path
-and query; any other unanswered request still fails the row. `knownMisses` wraps the entries in an
+alike, in `test.use({ abortsUnanswered: knownMisses(...) })`, each by row, project and that whole
+form, so an entry exempts the one request it names: another id, another value, another parameter,
+another body, another route, another row or another project still fails the row. `knownMisses`
+wraps the entries in an
 object because Playwright reads an array given to `use` as a value and its fixture options.
 
 `bun e2e/tools/row-map.ts` generates the row map and prints it. Git does not keep the map.

@@ -19,23 +19,23 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
     request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=in_progress",
+    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
   },
   {
     project: "stub",
-    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
     request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=needs_review",
+    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
   },
   {
     project: "stub",
-    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
     request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=retro",
+    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
   },
   {
     project: "stub",
-    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
     request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=testing",
+    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
   }
 );
 

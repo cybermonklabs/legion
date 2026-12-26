@@ -17,18 +17,19 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
+    request: "GET /api/v1/artifacts/5117bf5a-c3f0-4635-ab8a-46268901138c/blocks",
     row: "a resize of an opened approval raises no window error, at 360 and 1440 px",
-    request: "GET /api/v1/artifacts/{uuid}/blocks",
   },
   {
     project: "stub",
+    request:
+      "GET /api/v1/issues/CORE-1/asks?document=5117bf5a-c3f0-4635-ab8a-46268901138c&include_issue_open=1&state=all",
     row: "a resize of an opened approval raises no window error, at 360 and 1440 px",
-    request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
   },
   {
     project: "stub",
-    row: "a resize of an opened approval raises no window error, at 360 and 1440 px",
     request: "GET /api/v1/reference-reads?read=%2Fapi%2Fv1%2Fissues%2FINFRA-5206%2Fsummary",
+    row: "a resize of an opened approval raises no window error, at 360 and 1440 px",
   }
 );
 

@@ -13,18 +13,21 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
+    request:
+      "GET /api/v1/issues/CORE-1/asks?document=09e07721-7463-46ad-84b4-652ab5519de2&include_issue_open=1&state=all",
     row: "a comment deep link keeps the compact review-panel toggle hit-testable",
-    request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
   },
   {
     project: "stub",
+    request:
+      "PUT /api/v1/me/issues/CORE-1/state body:e1af0a1110da8c4086e0b464cd1a92c577ebc4eb2d9ba82e02115af8469db725",
     row: "a comment deep link keeps the compact review-panel toggle hit-testable",
-    request: "PUT /api/v1/me/issues/CORE-1/state",
   },
   {
     project: "stub",
+    request:
+      "GET /api/v1/issues/CORE-1/asks?document=63e6bdab-c2a5-40e0-b6c9-e9f93a9edf2a&include_issue_open=1&state=all",
     row: "tablet keeps the Conversation readable and exposes the review sheet",
-    request: "GET /api/v1/issues/CORE-1/asks?document={uuid}&include_issue_open=1&state=all",
   }
 );
 

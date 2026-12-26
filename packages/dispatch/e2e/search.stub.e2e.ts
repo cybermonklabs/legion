@@ -26,28 +26,36 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    row: "each palette group is named by its owner row",
     request: "GET /api/v1/search?q=conversation",
+    row: "each palette group is named by its owner row",
   },
   {
     project: "stub",
-    row: "no results and short queries are stated, not silent",
     request: "GET /api/v1/search?q=zzqqxx",
+    row: "no results and short queries are stated, not silent",
   },
   {
     project: "stub",
-    row: "the rail Search control opens the palette and Escape returns focus to it",
     request: "GET /api/v1/search?q=astrolabe",
+    row: "the rail Search control opens the palette and Escape returns focus to it",
   },
   {
     project: "stub-phone",
+    request:
+      "GET /api/v1/issues/CORE-2/asks?document=3ee3bba5-47de-47e6-8ebe-b1efcfc53d15&include_issue_open=1&state=all",
     row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
-    request: "GET /api/v1/issues/CORE-2/asks?document={uuid}&include_issue_open=1&state=all",
   },
   {
     project: "stub-phone",
+    request:
+      "POST /api/v1/search-records/8f94db80-8811-4798-81e3-7e1362165698/opened-hits body:1cc67130b7efced9b23606f29eb9ac687115399daef8a8b170c13388863eb6e1",
     row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
-    request: "POST /api/v1/search-records/{uuid}/opened-hits",
+  },
+  {
+    project: "stub-phone",
+    request:
+      "POST /api/v1/search-records/8f94db80-8811-4798-81e3-7e1362165698/opened-hits body:c61c9ac76bd3c996a08fec955e6f74be529d14faf13a2ae8c21003050e4f4e2e",
+    row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
   }
 );
 

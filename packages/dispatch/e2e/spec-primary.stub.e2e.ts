@@ -13,8 +13,8 @@ import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses({
   project: "stub-phone",
-  row: "on a phone the issue's open asks come up behind the review panel toggle @phone @phone-only",
   request: "GET /api/v1/issues/SPEC-1/asks?state=all",
+  row: "on a phone the issue's open asks come up behind the review panel toggle @phone @phone-only",
 });
 
 const session = {
