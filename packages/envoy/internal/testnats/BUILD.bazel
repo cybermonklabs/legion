@@ -36,6 +36,7 @@ go_library(
         "procnet.go",
         "proxy.go",
         "relay.go",
+        "replicated_stream.go",
         "replicating_write.go",
         "reply_hold.go",
         "responsetimer.go",

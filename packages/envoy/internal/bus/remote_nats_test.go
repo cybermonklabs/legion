@@ -43,7 +43,7 @@ func TestConnectOwningStreamStillReconcilesTheDeployedStream(t *testing.T) {
 	uri := testnats.URL(t)
 	js := deployStream(t, uri)
 
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect owning the stream: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T
 
 	t.Setenv(bus.AllowRemoteEnvVar, "1")
 	proxy := reachThroughTestProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{remote})
+	client, err := bus.ConnectOwningStream([]string{remote}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect owning the stream on %s with %s=1: %v", remote, bus.AllowRemoteEnvVar, err)
 	}
@@ -115,7 +115,7 @@ func TestDialRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 	}
 	checkRefusal(t, err, remote)
 
-	conn, err := bus.Dial("relay", []string{uri}, os.LookupEnv)
+	conn, err := bus.Dial("relay", []string{uri}, os.LookupEnv, bus.StartDeadline(t))
 	if err != nil {
 		t.Fatalf("dial this machine's NATS: %v", err)
 	}
@@ -155,7 +155,7 @@ func TestConnectReachesANonLocalNATSWhenTheRunSaysSo(t *testing.T) {
 
 	remote := remoteLookingURL(t, uri)
 	proxy := reachThroughTestProxy(t, uri)
-	client, err := bus.Connect([]string{remote})
+	client, err := bus.Connect([]string{remote}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect to %s with %s=1: %v", remote, bus.AllowRemoteEnvVar, err)
 	}
@@ -206,28 +206,28 @@ func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
 
 func TestASetProxyIsRemoteReach(t *testing.T) {
 	t.Parallel()
-	uri := testnats.URL(t)
+	uri := bus.PasswordServer(t)
 	if !bus.LocalNATSURL(uri) {
 		t.Fatalf("the test server's URL %s is not a loopback URL", uri)
 	}
 	fake := testsocks5.Start(t, hostOf(t, uri))
 	connects := map[string]func(func(string) (string, bool)) error{
 		"Connect": func(environment func(string) (string, bool)) error {
-			client, err := bus.Connect([]string{uri}, bus.WithEnvironment(environment))
+			client, err := bus.Connect([]string{uri}, bus.StartDeadline(t), bus.HandshakesUntilTheGiveUp(t), bus.WithEnvironment(environment))
 			if err == nil {
 				client.Close()
 			}
 			return err
 		},
 		"ConnectOwningStream": func(environment func(string) (string, bool)) error {
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithEnvironment(environment))
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment), bus.HandshakesUntilTheGiveUp(t))...)
 			if err == nil {
 				client.Close()
 			}
 			return err
 		},
 		"Dial": func(environment func(string) (string, bool)) error {
-			conn, err := bus.Dial("proxied", []string{uri}, environment)
+			conn, err := bus.Dial("proxied", []string{uri}, environment, bus.StartDeadline(t), bus.HandshakesUntilTheGiveUp(t))
 			if err == nil {
 				conn.Close()
 			}

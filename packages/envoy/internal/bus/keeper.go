@@ -33,11 +33,27 @@ func WithPullExpires(d time.Duration) ConnectOption {
 }
 
 func withKeeperStepGuard(guard time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.keeperStepGuard = guard })
+	return clientOption(func(o *connectOpts) { o.keeperStepGuard = setWait{span: guard} })
+}
+
+func withKeeperStepGuardUntil(end clock.Deadline) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.keeperStepGuard = setWait{end: end} })
 }
 
 func WithStartHangGuard(d time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.startGuard = d })
+	return clientOption(func(o *connectOpts) { o.startGuard = setWait{span: d} })
+}
+
+// WithStartHangGuardUntil is WithStartHangGuard with the guard ending at end: each step that arms
+// it takes the time left to end as the step starts, so a step that starts after the options were
+// read, as a bucket's open after the client's first read of the deployed subjects does, still ends
+// at end, and one that starts at end or later ends at once. The zero Deadline sets nothing, and no
+// end at all, a test's under -timeout 0, has each step take noEnd. A test's client whose start the
+// row needs answered sets the test's give-up here (clock.DeadlineAt(testwait.GiveUpAt(t))); no
+// deployment sets it, and production keeps startHangGuard's 36 s. Of it and WithStartHangGuard,
+// the later wins.
+func WithStartHangGuardUntil(end clock.Deadline) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.startGuard = setWait{end: end} })
 }
 
 func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval time.Duration) {
@@ -109,8 +125,8 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 
 func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) error) error {
 	guard := c.ownStartGuard()
-	if c.keeperStepGuard > 0 {
-		guard = c.keeperStepGuard
+	if step := c.keeperStepGuard.left(); step > 0 {
+		guard = step
 	}
 	ctx, cancel := hangGuard(withWaitClock(ctx, c.ownClock()), guard)
 	defer cancel()

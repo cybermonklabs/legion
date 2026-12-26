@@ -59,6 +59,19 @@ func (d Deadline) WithTimeout(c Bounded, ctx context.Context, production time.Du
 	return c.WithTimeout(ctx, span)
 }
 
+// WithWallDeadline uses the exact wall end, adds no expiry for an explicitly
+// unbounded deadline, and uses production from now when the deadline is unset.
+func (d Deadline) WithWallDeadline(ctx context.Context, production time.Duration) (context.Context, context.CancelFunc) {
+	switch {
+	case d.unbounded:
+		return context.WithCancel(ctx)
+	case !d.at.IsZero():
+		return context.WithDeadline(ctx, d.at)
+	default:
+		return context.WithTimeout(ctx, production)
+	}
+}
+
 func (d Deadline) Within(c interface{ Now() time.Time }, production time.Duration) (time.Duration, bool) {
 	switch {
 	case d.unbounded:

@@ -17,15 +17,12 @@ import (
 
 func TestAKeyValueHandleRefusesAKeyNATSWouldRefuse(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answeredOnTheWallClock(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
+	js := jetStreamUntilTheGiveUp(t, client.Conn)
 	created, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: "kv_key_check", Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)
@@ -142,15 +139,12 @@ func requireKeysChecked(t *testing.T, client *Client, kv KeyValue, letter string
 
 func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answeredOnTheWallClock(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
+	js := jetStreamUntilTheGiveUp(t, client.Conn)
 	const bucket = "kv_refuses_read"
 	raw, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
@@ -224,15 +218,12 @@ func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 
 func TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
+	js := jetStreamUntilTheGiveUp(t, client.Conn)
 	const bucket = "kv_refuses_write"
 	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
@@ -291,15 +282,12 @@ func TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers(t *testing.T) {
 
 func TestADeleteCountsItsSendExactlyWhenItsKeyIsNotRefused(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
+	js := jetStreamUntilTheGiveUp(t, client.Conn)
 	const bucket = "kv_delete_send_counts"
 	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
@@ -353,15 +341,12 @@ func TestADeleteCountsItsSendExactlyWhenItsKeyIsNotRefused(t *testing.T) {
 
 func TestAKeyAnEarlierListenerStoredStaysListableAndDeletable(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answeredOnTheWallClock(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
+	js := jetStreamUntilTheGiveUp(t, client.Conn)
 	raw, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "kv_legacy", Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)

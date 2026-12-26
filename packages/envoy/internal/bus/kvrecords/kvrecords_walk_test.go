@@ -63,7 +63,7 @@ func serveStream(t *testing.T, nc *nats.Conn, bucket string, info func() fakeInf
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = getSub.Unsubscribe() })
-	require.NoError(t, nc.Flush())
+	require.NoError(t, nc.FlushWithContext(testnats.Context(t)))
 }
 
 func holdWalkClock(t *testing.T) {

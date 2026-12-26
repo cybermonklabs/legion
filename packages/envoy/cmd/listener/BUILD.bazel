@@ -775,6 +775,7 @@ go_test(
         "profile_server_test.go",
         "proxy_port_test.go",
         "publish_in_process_reconnect_test.go",
+        "publish_in_process_rig_test.go",
         "publish_in_process_test.go",
         "publish_lanes_test.go",
         "publish_payload_after_budget_test.go",

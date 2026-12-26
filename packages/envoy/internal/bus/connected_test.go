@@ -17,7 +17,7 @@ const connectedAnswerWithin = 100 * time.Millisecond
 func TestConnectedAnswersWhileAReconnectDialHangs(t *testing.T) {
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.WithName(t.Name()))
+	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithName(t.Name()))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

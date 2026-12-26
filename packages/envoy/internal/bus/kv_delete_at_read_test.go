@@ -123,15 +123,12 @@ func TestADeleteAtReadWhoseRecordTheServerReplacedAnswersTheServersMessage(t *te
 
 func TestADeleteAtReadKeepsTheRowWrittenAfterItsReadFoundNone(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answeredOnTheWallClock(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
+	js := jetStreamUntilTheGiveUp(t, client.Conn)
 	const bucket = "kv_delete_at_read"
 	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {

@@ -46,10 +46,7 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 	publishStored(t, owner, agent, "held")
 	pull := pullSession(t, consumers, session)
 	msg := next(t, pull)
-	handed, err := owner.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open a JetStream context of the test's own: %v", err)
-	}
+	handed := jetStreamUntilTheGiveUp(t, owner.Conn)
 	created, err := handed.CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket})
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)

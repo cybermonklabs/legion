@@ -1,3 +1,5 @@
+//go:build odatrace
+
 package bus
 
 import (
@@ -15,28 +17,22 @@ import (
 
 var replicatedConflict = &nats.APIError{ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant}
 
-func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each race's rewrite at every member's store of it (testnats.Cluster.HoldRace).
+func TestForcedOrderAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	hooks := testnats.Hook(t)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_conflict_test"
-	kv, err := EnsureKeyValue(t.Context(), conn, deadlineHandles(t, conn, js), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
+	opened, err := EnsureKeyValue(t.Context(), conn, deadlineHandles(t, conn, js), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
-	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
-	shortJS, err := conn.JetStream(nats.MaxWait(500 * time.Millisecond))
+	rowJS := jetStreamUntilTheGiveUp(t, conn)
+	legacy, err := rowJS.KeyValue(bucket)
 	if err != nil {
-		t.Fatalf("open JetStream with a short wait: %v", err)
+		t.Fatalf("open the bucket: %v", err)
 	}
-	shortLegacy := testwait.Until(t, "an open of the bucket with a short wait to be answered", func() (nats.KeyValue, bool) {
-		handle, err := shortJS.KeyValue(bucket)
-		if err != nil && !unanswered(err) {
-			t.Fatalf("open the bucket with a short wait: %v", err)
-		}
-		return handle, err == nil
-	})
-	short := NewKeyValue(shortLegacy, kv.WatchHandle(), kv.Streams())
+	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
 	for _, row := range []struct {
 		name      string
 		key       string
@@ -44,7 +40,7 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 		keyExists bool
 	}{
 		{"a create of the key", "create", func(key string, _ uint64) error {
-			_, err := short.Create(key, []byte("x"))
+			_, err := kv.Create(key, []byte("x"))
 			return err
 		}, true},
 		{"an update at the key's revision", "update", func(key string, revision uint64) error {
@@ -59,10 +55,10 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			revision := testnats.PutFixture(t, row.key, kv.WatchHandle(), row.key, []byte("v"))
-			release := cluster.HoldReplicatingWrite(t, "KV_"+bucket, "$KV."+bucket+"."+row.key)
-			err := row.write(row.key, revision)
-			release()
+			revision := testnats.PutFixture(t, row.key, opened.WatchHandle(), row.key, []byte("v"))
+			err := cluster.HoldRace(t, hooks, "KV_"+bucket, "$KV."+bucket+"."+row.key).Lose(t, 1, func() error {
+				return row.write(row.key, revision)
+			})
 			if !errors.Is(err, replicatedConflict) {
 				t.Fatalf("the write = %v, want the replicated stream's wrong last sequence, 10164", err)
 			}
@@ -76,30 +72,23 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	}
 }
 
-func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the race's rewrite at every member's store of it (testnats.Cluster.HoldRace).
+func TestForcedOrderACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	hooks := testnats.Hook(t)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_marker_test"
 	opened, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
-	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream for the bucket: %v", err)
-	}
-	info, err := bucketJS.StreamInfo("KV_" + bucket)
-	if err != nil {
-		t.Fatalf("read the bucket's stream: %v", err)
-	}
-	undirected := info.Config
-	undirected.AllowDirect = false
-	testnats.UpdateStream(t, bucketJS, undirected)
-	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
+	proxy := testnats.StartProxy(t, cluster.Servers[0].URL())
+	proxied := testnats.Connect(t, proxy.URL())
+	t.Cleanup(proxied.Close)
+	bucketJS := jetStreamUntilTheGiveUp(t, proxied)
 	legacy, err := bucketJS.KeyValue(bucket)
 	if err != nil {
-		t.Fatalf("open the bucket with no direct gets: %v", err)
+		t.Fatalf("open the bucket through the proxy: %v", err)
 	}
 	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
 	testnats.PutFixture(t, "the key", opened.WatchHandle(), "marked", []byte("v"))
@@ -110,9 +99,22 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	}
 	cluster.AwaitReplicated(t, "KV_"+bucket)
 
-	release := cluster.HoldReplicatingWrite(t, "KV_"+bucket, "$KV."+bucket+".marked")
-	_, err = kv.Create("marked", []byte("x"))
-	release()
+	subject := "$KV." + bucket + ".marked"
+	marker, err := bucketJS.GetLastMsg("KV_"+bucket, subject)
+	if err != nil {
+		t.Fatalf("read the key's delete marker: %v", err)
+	}
+	again := proxy.Withhold(subject, fmt.Sprintf("%s: %d\r\n", nats.ExpectedLastSubjSeqHdr, marker.Sequence))
+	created := make(chan error, 1)
+	go func() {
+		_, err := kv.Create("marked", []byte("x"))
+		created <- err
+	}()
+	testwait.Receive(t, "the Create's write at the delete marker's revision to reach the proxy", again.Held())
+	err = cluster.HoldRace(t, hooks, "KV_"+bucket, subject).Lose(t, 1, func() error {
+		again.Release()
+		return <-created
+	})
 	if !errors.Is(err, replicatedConflict) {
 		t.Fatalf("the create = %v, want the replicated stream's wrong last sequence, 10164", err)
 	}
@@ -134,24 +136,15 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	}
 }
 
-func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
-	t.Parallel()
-	for _, err := range []error{nil, nats.ErrKeyNotFound, nats.ErrStreamNotFound, nats.ErrTimeout, errors.New("nats: no responders available for request")} {
-		if IsCASConflict(err) {
-			t.Errorf("IsCASConflict(%v) = true, want false", err)
-		}
-	}
-}
-
-func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the race's rewrite at every member's store of it (testnats.Cluster.HoldRace).
+func TestForcedOrderACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	hooks := testnats.Hook(t)
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), acknowledgementsUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
 	t.Cleanup(client.Close)
-	cluster.MoveStreamLeader(t, Stream, 0)
 	ctx := testwait.Context(t)
 	subject := KeptRoleCursorSubject("replicated-cursor")
 	data := []byte(`{"kept":1}`)
@@ -159,9 +152,10 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 		return client.PublishCursorAt(ctx, subject, data, 0)
 	}, ErrCursorMoved)
 
-	release := cluster.HoldReplicatingWrite(t, Stream, subject)
-	_, err = client.PublishCursorAt(ctx, subject, []byte(`{"kept":2}`), first)
-	release()
+	err = cluster.HoldRace(t, hooks, Stream, subject).Lose(t, 1, func() error {
+		_, err := client.PublishCursorAt(ctx, subject, []byte(`{"kept":2}`), first)
+		return err
+	})
 	if !errors.Is(err, replicatedConflict) {
 		t.Fatalf("the cursor write = %v, want the replicated stream's wrong last sequence, 10164", err)
 	}
@@ -170,15 +164,15 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // routes frozen past the 4 s election timeout let a follower campaign.
-func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
-	cluster := testnats.StartCluster(t, 3)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the race's rewrite at every member's store of it (testnats.Cluster.HoldRace).
+func TestForcedOrderATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	hooks := testnats.Hook(t)
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), acknowledgementsUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
 	t.Cleanup(client.Close)
-	cluster.MoveStreamLeader(t, Stream, 0)
 	ctx := testwait.Context(t)
 	subject := TakeoverSubject("replicated-takeover", "ses_previous", "attempt")
 	record := TakeoverRecord{Role: "replicated-takeover", Previous: "ses_previous", ClaimedAt: 1}
@@ -192,9 +186,10 @@ func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
 
 	read := StoredTakeoverRecord{Subject: subject, Sequence: first, Record: record}
 	record.Next = 2
-	release := cluster.HoldReplicatingWrite(t, Stream, subject)
-	_, err = client.WriteTakeoverRecordAt(ctx, read, record)
-	release()
+	err = cluster.HoldRace(t, hooks, Stream, subject).Lose(t, 1, func() error {
+		_, err := client.WriteTakeoverRecordAt(ctx, read, record)
+		return err
+	})
 	if !errors.Is(err, replicatedConflict) {
 		t.Fatalf("the takeover record write = %v, want the replicated stream's wrong last sequence, 10164", err)
 	}

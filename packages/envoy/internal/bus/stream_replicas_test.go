@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,7 +41,7 @@ func clusterConn(t *testing.T, cluster *testnats.Cluster) *nats.Conn {
 
 func startOnCluster(t *testing.T, cluster *testnats.Cluster, options ...ConnectOption) *Client {
 	t.Helper()
-	client, err := ConnectOwningStream(cluster.URLs(), options...)
+	client, err := ConnectOwningStream(cluster.URLs(), answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("start with %d options: %v", len(options), err)
 	}
@@ -288,7 +289,8 @@ func TestAStartGivesItsByteLimitToAStreamWithNone(t *testing.T) {
 func TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage(t *testing.T) {
 	t.Parallel()
 	const limit = 16 << 10
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithStreamMaxBytes(limit))
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithStreamMaxBytes(limit), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))...)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -418,7 +420,7 @@ func TestTwoStartsRaisingOneStreamAtOnceBothSucceed(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			client, err := ConnectOwningStream(cluster.URLs(), WithReplicas(3))
+			client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3))...)
 			if err != nil {
 				errs[i] = err
 				return
@@ -447,7 +449,7 @@ func TestARefusedRaiseNamesTheReplicaSetting(t *testing.T) {
 	const bucket = "envoy_refused_test"
 	cluster.CreateKeyValue(t, clusterConn(t, cluster), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
 
-	client, err := ConnectOwningStream(cluster.URLs(), WithReplicas(5))
+	client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(5))...)
 	if err == nil {
 		client.Close()
 		t.Fatal("a start raised the stream to five copies on three servers")
@@ -562,7 +564,8 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	stopped := stopAFollower(t, cluster)
-	client, err := ConnectOwningStream(cluster.URLs(), WithReplicas(3))
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(3), WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))...)
 	if err != nil {
 		t.Fatalf("start at three copies with %s, a follower in the JetStream meta group, stopped: %v", cluster.Name(stopped), err)
 	}
@@ -605,13 +608,13 @@ func TestARefusedStreamNamesTheSettingsItCarried(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			_, uri := testnats.StartConfig(t, boundedStoreConfig, []string{"-js"}, true)
 			if row.deploy {
-				client, err := ConnectOwningStream([]string{uri})
+				client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 				if err != nil {
 					t.Fatalf("deploy the stream: %v", err)
 				}
 				client.Close()
 			}
-			client, err := ConnectOwningStream([]string{uri}, row.options...)
+			client, err := ConnectOwningStream([]string{uri}, answered(t, row.options...)...)
 			if err == nil {
 				client.Close()
 				t.Fatal("the server took the stream")
@@ -631,7 +634,7 @@ var boundedStoreConfig = fmt.Sprintf("jetstream {\n  max_file_store: %d\n  max_m
 func TestASecondStartOnASingleServerWritesNothing(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("first start: %v", err)
 	}

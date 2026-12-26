@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
@@ -21,6 +22,8 @@ func AfterSeverResetForTest(reset func()) (restore func()) {
 	previous := severResetHook.Swap(&reset)
 	return func() { severResetHook.Store(previous) }
 }
+
+var pauseTaken atomic.Pointer[func(ctx context.Context)]
 
 type streamReadStep uint8
 

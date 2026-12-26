@@ -24,10 +24,7 @@ func deniedRelayedClientWith(t *testing.T, options []ConnectOption, dropped stri
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyDenied(t, public, deny...)
-	admin, err := nats.Connect(uri)
-	if err != nil {
-		t.Fatalf("connect as the server's admin: %v", err)
-	}
+	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
 	relay := testnats.StartUnansweredRelayOn(t, uri, dropped)
 	client, err := Connect([]string{relay.URL()}, answered(t, append([]ConnectOption{WithEnvironment(testnats.SeedOnly(seed))}, options...)...)...)

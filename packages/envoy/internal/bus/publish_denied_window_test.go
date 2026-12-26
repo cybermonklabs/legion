@@ -35,7 +35,7 @@ func windowAnswer(t *testing.T, topic string, outcome <-chan error) error {
 
 //nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in jetStreamGrantedClient).
 func TestAWindowAnswersEachDeniedJetStreamSendItsOwnDenial(t *testing.T) {
-	window := jetStreamGrantedClient(t).WindowUntil(nil)
+	window := jetStreamGrantedClient(t, nil).WindowUntil(nil)
 	issue := window.PublishAsync(streamEnvelope(deniedIssueTopic))
 	session := window.PublishAsync(streamEnvelope(deniedSessionTopic))
 
@@ -64,7 +64,7 @@ func TestAWindowAnswersEachDeniedJetStreamSendItsOwnDenial(t *testing.T) {
 		}
 	}
 
-	granted := jetStreamGrantedClient(t, "notifications.dispatch.>", "notifications.agent.>").WindowUntil(nil)
+	granted := jetStreamGrantedClient(t, nil, "notifications.dispatch.>", "notifications.agent.>").WindowUntil(nil)
 	issue = granted.PublishAsync(streamEnvelope(deniedIssueTopic))
 	session = granted.PublishAsync(streamEnvelope(deniedSessionTopic))
 	for _, send := range []struct {
@@ -90,7 +90,7 @@ func batchEnvelope(topic, event string) contracts.Envelope {
 
 //nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in jetStreamGrantedClient).
 func TestAWindowAnswersEachDeniedSendOfOneSubjectItsOwnDenial(t *testing.T) {
-	window := jetStreamGrantedClient(t).WindowUntil(nil)
+	window := jetStreamGrantedClient(t, nil).WindowUntil(nil)
 	first := window.PublishAsync(batchEnvelope(deniedIssueTopic, "comment-1"))
 	second := window.PublishAsync(batchEnvelope(deniedIssueTopic, "comment-2"))
 
@@ -115,7 +115,7 @@ func TestAWindowAnswersEachDeniedSendOfOneSubjectItsOwnDenial(t *testing.T) {
 		}
 	}
 
-	client := jetStreamGrantedClient(t, "notifications.dispatch.>")
+	client := jetStreamGrantedClient(t, nil, "notifications.dispatch.>")
 	granted := client.WindowUntil(nil)
 	first = granted.PublishAsync(batchEnvelope(deniedIssueTopic, "comment-1"))
 	second = granted.PublishAsync(batchEnvelope(deniedIssueTopic, "comment-2"))

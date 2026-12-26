@@ -252,7 +252,7 @@ func TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_create"
 	start := time.Now()
-	fake := clocktest.New(start)
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), createSubject(bucket))
 	conn, js := relayedJetStream(t, relay, fake)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
@@ -396,7 +396,7 @@ func TestAnUnansweredAccountInfoIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_unanswered_info"
 	start := time.Now()
-	fake := clocktest.New(start)
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), accountInfoSubject())
 	conn, js := relayedJetStream(t, relay, fake)
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
@@ -437,7 +437,7 @@ func unansweredKeyValue(t *testing.T, relay *testnats.UnansweredRelay, fake *clo
 func TestAnUnansweredHandleOpenIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	fake := clocktest.New(start)
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), openSubject(unansweredBucket))
 	conn, _, kv := unansweredKeyValue(t, relay, fake)
 

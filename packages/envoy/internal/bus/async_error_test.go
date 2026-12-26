@@ -200,10 +200,7 @@ func TestAWriteThePeersCloseFailedIsAWarning(t *testing.T) {
 		t.Fatalf("the kernel failed the writes to the connection its peer reset with %v, want EPIPE last", reset)
 	}
 	_, uri := testnats.Start(t)
-	connected, err := nats.Connect(uri)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
+	connected := testnats.Connect(t, uri)
 	t.Cleanup(connected.Close)
 	if status := connected.Status(); status != nats.CONNECTED {
 		t.Fatalf("client is %v, want CONNECTED", status)

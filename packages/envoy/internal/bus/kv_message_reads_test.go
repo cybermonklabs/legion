@@ -20,22 +20,19 @@ func TestAClientWithStreamMessageReadsReadsAndCreatesWithNoDirectGet(t *testing.
 	const key = "ses_live"
 	stream := "KV_" + bucket
 	uri := testnats.URL(t)
-	client, err := Connect([]string{uri}, WithStreamMessageReads())
+	client, err := Connect([]string{uri}, answered(t, WithStreamMessageReads())...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
+	js := jetStreamUntilTheGiveUp(t, client.Conn)
 	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create bucket %s: %v", bucket, err)
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 
-	watcher, err := Connect([]string{uri})
+	watcher, err := Connect([]string{uri}, answeredOnTheWallClock(t)...)
 	if err != nil {
 		t.Fatalf("connect the second connection: %v", err)
 	}
@@ -89,10 +86,7 @@ func TestAClientWithStreamMessageReadsReadsAndCreatesWithNoDirectGet(t *testing.
 		t.Fatalf("the client that reads with stream message gets sent no stream message get of %s", stream)
 	}
 
-	other, err := watcher.Conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
+	other := jetStreamUntilTheGiveUp(t, watcher.Conn)
 	plain, err := OpenKeyValue(t.Context(), watcher.Conn, other, bucket)
 	if err != nil {
 		t.Fatalf("open %s on the second connection: %v", bucket, err)

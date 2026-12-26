@@ -25,7 +25,7 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			owner, consumers := sessionConsumersOnStream(t)
+			owner, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 			consumers.pullExpires = pastTheDeadline(t)
 			ctx := testwait.Context(t)
 			subjects := [...]string{contracts.LegacyAgentSubject(scanSession), contracts.AgentSubject("INFRA", scanSession)}

@@ -18,7 +18,7 @@ import (
 func TestAnEnsureHookAcrossAReconnectDecidesNothingOnTheEmptyVersion(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	conn, err := nats.Connect(uri, nats.Name(t.Name()), nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond))
+	conn, err := nats.Connect(uri, nats.Name(t.Name()), nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond), nats.Timeout(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestAFlapRunsTheSecondDisconnectHookAtOnce(t *testing.T) {
 		}
 		return natsversion.ConnectedVersion(ctx, conn)
 	}
-	client, err := ConnectOwningStream([]string{uri}, WithName(t.Name()), withConnectedVersion(read))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithName(t.Name()), withConnectedVersion(read))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

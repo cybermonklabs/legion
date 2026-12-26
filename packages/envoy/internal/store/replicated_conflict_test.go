@@ -1,3 +1,5 @@
+//go:build odatrace
+
 package store
 
 import (
@@ -19,7 +21,7 @@ import (
 
 func openReplicatedRegistry(t *testing.T, options ...OpenOption) (*testnats.Cluster, *Registry) {
 	t.Helper()
-	cluster := testnats.StartCluster(t, 3)
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
 	conn := bustest.Fixture(bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection())
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -29,7 +31,6 @@ func openReplicatedRegistry(t *testing.T, options ...OpenOption) (*testnats.Clus
 		if _, err := bus.EnsureKeyValue(testwait.Context(t), conn, js, &natsgo.KeyValueConfig{Bucket: bucket, Replicas: 3, Storage: natsgo.FileStorage}); err != nil {
 			t.Fatalf("create the %s bucket at three copies: %v", bucket, err)
 		}
-		cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
 	}
 	reg, err := openOnScanClock(t, t.Context(), conn, append(options, WithReplicas(3))...)
 	if err != nil {
@@ -51,17 +52,18 @@ func (kv *racedHeaderDeleteKV) DeleteWithHeader(ctx context.Context, key string,
 	return kv.base.DeleteWithHeader(ctx, key, revision, header)
 }
 
-func raceRoles(t *testing.T, cluster *testnats.Cluster, reg *Registry) *testnats.RacedKeyValue {
+func raceRoles(t *testing.T, cluster *testnats.Cluster, hooks *testnats.Hooks, reg *Registry) *testnats.RacedKeyValue {
 	t.Helper()
 	base := reg.roleKV
-	race := cluster.RaceKeyValue(t, base.Legacy(), 1)
+	race := cluster.RaceKeyValue(t, hooks, base.Legacy(), 1)
 	reg.roleKV = withTwin(&racedHeaderDeleteKV{RacedKeyValue: race, base: base}, base)
 	return race
 }
 
-func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
-	t.Parallel()
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each race's rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
+func TestForcedOrderAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 	cluster, reg := openReplicatedRegistry(t)
+	hooks := testnats.Hook(t)
 	ctx := context.Background()
 	putRecord := func(t *testing.T, sessionID string) (Interest, []byte, uint64) {
 		t.Helper()
@@ -88,7 +90,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 	t.Run("a conditional delete of an interest record keeps the record", func(t *testing.T) {
 		const sessionID = "ses_replicated_interest_delete"
 		_, _, revision := putRecord(t, sessionID)
-		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
+		race := cluster.RaceKeyValue(t, hooks, reg.watcher.KV().Legacy(), 1)
 		useKV(t, reg, race)
 
 		deleted, err := reg.deleteInterestAt(ctx, sessionID, revision, kvchunk.Layout{}, nil)
@@ -106,7 +108,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 	t.Run("a conditional write of an interest record is refused for a plan over the new row", func(t *testing.T) {
 		const sessionID = "ses_replicated_interest_write"
 		row, value, revision := putRecord(t, sessionID)
-		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
+		race := cluster.RaceKeyValue(t, hooks, reg.watcher.KV().Legacy(), 1)
 		useKV(t, reg, race)
 
 		written, _, err := reg.putInterestAt(ctx, sessionID, row, value, revision, kvchunk.Layout{}, nil)
@@ -121,7 +123,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 	t.Run("a renewal of a role claim is dropped", func(t *testing.T) {
 		const role = "replicated-renewal"
 		claim(t, holder, roleClaimInstance, role)
-		race := raceRoles(t, cluster, reg)
+		race := raceRoles(t, cluster, hooks, reg)
 
 		renewed, _, err := reg.renewRoleClaim(ctx, role, holder, roleClaimInstance, 0, roleEpochStatement{})
 		if err != nil || renewed {
@@ -136,7 +138,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		const role = "replicated-expired"
 		claim(t, holder, roleClaimInstance, role)
 		read := storedRoleClaim(t, reg, role)
-		race := raceRoles(t, cluster, reg)
+		race := raceRoles(t, cluster, hooks, reg)
 
 		release, err := reg.releaseReadExpiredRoleClaim(ctx, role, read, 0)
 		if err != nil || release != ExpiredRoleClaimSuperseded {
@@ -154,7 +156,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		const role = "replicated-release"
 		claim(t, holder, roleClaimInstance, role)
 		read := storedRoleClaim(t, reg, role)
-		race := raceRoles(t, cluster, reg)
+		race := raceRoles(t, cluster, hooks, reg)
 
 		stands, err := reg.releaseReadRoleClaim(ctx, holder, role, read, RoleReleaseAuthority{ClientInstanceID: roleClaimInstance})
 		if err != nil || stands {
@@ -172,7 +174,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 	t.Run("an outright claim of a held role writes again over the claim it reads again", func(t *testing.T) {
 		const role = "replicated-outright"
 		claim(t, holder, roleClaimInstance, role)
-		race := raceRoles(t, cluster, reg)
+		race := raceRoles(t, cluster, hooks, reg)
 
 		if _, _, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{SessionID: claimant, MachineID: "m1", Role: role, ClientInstanceID: roleClaimSecondInstance}); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, claimant, err)
@@ -190,7 +192,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		const role = "replicated-conditional"
 		claim(t, holder, roleClaimInstance, role)
 		required := storedRoleClaim(t, reg, role).Revision
-		race := raceRoles(t, cluster, reg)
+		race := raceRoles(t, cluster, hooks, reg)
 
 		_, _, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{SessionID: claimant, MachineID: "m1", Role: role, ClientInstanceID: roleClaimSecondInstance, IfClaimRevision: &required})
 		var mismatch *ErrRoleClaimRevisionMismatch
@@ -207,10 +209,12 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite(t *testing.T) {
-	t.Parallel()
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the race's rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
+func TestForcedOrderTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite(t *testing.T) {
 	logs, logger := ownLogs()
-	cluster := testnats.StartCluster(t, 3)
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	hooks := testnats.Hook(t)
 	conn := bustest.Fixture(bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection())
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -220,7 +224,6 @@ func TestTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite
 	if err != nil {
 		t.Fatalf("create the %s bucket at three copies: %v", bus.RoleClaimBucket, err)
 	}
-	cluster.MoveStreamLeader(t, "KV_"+bus.RoleClaimBucket, 0)
 	fake := clocktest.New(registryClockStart)
 	reg := &Registry{requestWait: untilGiveUp(t), roleKV: roleKV, log: logger, now: fake.Now, timers: fake}
 	_, role := testnats.LegacyKeys(bus.RoleClaimBucket, "u")
@@ -230,7 +233,7 @@ func TestTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite
 	}
 	testnats.PutFixture(t, fmt.Sprintf("the claim of the %d-byte role", len(role)), reg.roleKV.WatchHandle(), role, claim)
 	cluster.AwaitReplicated(t, "KV_"+bus.RoleClaimBucket)
-	race := raceRoles(t, cluster, reg)
+	race := raceRoles(t, cluster, hooks, reg)
 
 	sweep, err := reg.ReapRoleClaims(context.Background(), func(string) bool { return false }, 0, 0)
 	if err != nil {

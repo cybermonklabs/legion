@@ -14,7 +14,7 @@ import (
 func proxiedClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-	client, err := Connect([]string{hold.URL()}, options...)
+	client, err := Connect([]string{hold.URL()}, answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
@@ -60,13 +60,13 @@ func TestASessionConsumerCallDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_held_handshake"
 	url := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{url}, WithReplicas(1))
+	owner, err := ConnectOwningStream([]string{url}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	hold := testnats.StartHandshakeHold(t, url)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the session consumers through the handshake hold: %v", err)
 	}

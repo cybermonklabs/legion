@@ -11,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -23,17 +24,17 @@ const (
 	deniedRole  = "notifications.role.denied"
 )
 
-func grantedClient(t *testing.T) (*bus.Client, *natsgo.Conn) {
+func grantedClient(t *testing.T, options ...bus.ConnectOption) (*bus.Client, *natsgo.Conn) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, grantedRole, "_INBOX.>").URL
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.Connect([]string{uri}, bustest.Answered(t)...)
+	client, err := bus.Connect([]string{uri}, bustest.Answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	subscriber, err := bus.Dial("role-subscriber", []string{uri}, os.LookupEnv)
+	subscriber, err := bus.Dial("role-subscriber", []string{uri}, os.LookupEnv, bus.StartDeadline(t))
 	if err != nil {
 		t.Fatalf("connect subscriber: %v", err)
 	}
@@ -54,7 +55,7 @@ func roleEnvelope(topic string) contracts.Envelope {
 
 //nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
 func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
-	client, subscriber := grantedClient(t)
+	client, subscriber := grantedClient(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	received, err := subscriber.SubscribeSync(grantedRole)
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
@@ -79,12 +80,12 @@ func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 	}
 }
 
-func jetStreamGrantedClient(t *testing.T, allow ...string) *bus.Client {
+func jetStreamGrantedClient(t *testing.T, options []bus.ConnectOption, allow ...string) *bus.Client {
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, append([]string{"$JS.API.>", "_INBOX.>"}, allow...)...).URL
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := bus.ConnectOwningStream([]string{uri}, bustest.Answered(t)...)
+	client, err := bus.ConnectOwningStream([]string{uri}, bustest.Answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}
@@ -104,7 +105,8 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 		IssuedAt:      contracts.NowMillis(),
 	}
 
-	err := jetStreamGrantedClient(t).Publish(envelope)
+	deniedClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+	err := jetStreamGrantedClient(t, []bus.ConnectOption{bus.WithClock(deniedClock), bus.WithPublishAcknowledgementClock(deniedClock)}).Publish(envelope)
 	if !errors.Is(err, bus.ErrPublishDenied) || !errors.Is(err, natsgo.ErrPermissionViolation) {
 		t.Fatalf("denied JetStream publish returned %v, want ErrPublishDenied wrapping the permissions violation", err)
 	}
@@ -115,7 +117,8 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 		t.Fatalf("denied JetStream publish error %q does not carry the server's violation for %s", err, topic)
 	}
 
-	granted := jetStreamGrantedClient(t, "notifications.dispatch.>")
+	grantedClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+	granted := jetStreamGrantedClient(t, []bus.ConnectOption{bus.WithClock(grantedClock), bus.WithPublishAcknowledgementClock(grantedClock)}, "notifications.dispatch.>")
 	if err := granted.Publish(envelope); err != nil {
 		t.Fatalf("granted JetStream publish returned %v", err)
 	}
@@ -214,7 +217,7 @@ func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T
 	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the re-sent subscription: %v", err)
 	}
-	publisher, err := bus.Dial("refusal-publisher", []string{uri}, os.LookupEnv)
+	publisher, err := bus.Dial("refusal-publisher", []string{uri}, os.LookupEnv, bus.StartDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -311,7 +314,7 @@ func TestResendRefusedCoreWaitsForTheMessagesTheRevokedSubscriptionHolds(t *test
 	if err := client.Conn.FlushWithContext(flushes); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
-	publisher, err := bus.Dial("resend-publisher", []string{uri}, os.LookupEnv)
+	publisher, err := bus.Dial("resend-publisher", []string{uri}, os.LookupEnv, bus.StartDeadline(t))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}

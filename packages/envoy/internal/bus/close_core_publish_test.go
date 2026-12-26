@@ -3,9 +3,11 @@ package bus_test
 import (
 	"errors"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -15,7 +17,7 @@ import (
 func TestACorePublishWhoseFlushADropFailedIsLostOnARunningClient(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
-	client, err := bus.Connect([]string{hold.URL()}, bus.Answered(t)...)
+	client, err := bus.Connect([]string{hold.URL()}, bus.Answered(t, bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}

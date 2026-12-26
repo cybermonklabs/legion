@@ -81,9 +81,9 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 	for name, connect := range map[string]clientConnect{"Connect": bus.Connect, "ConnectOwningStream": bus.ConnectOwningStream} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			uri := testnats.URL(t)
+			uri := bus.PasswordServer(t)
 			fake := testsocks5.Start(t, hostOf(t, uri))
-			client, err := connect([]string{withHost(t, uri, unresolvable)}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.WithReconnectWait(shortReconnectWait))...)
+			client, err := connect([]string{withHost(t, uri, unresolvable)}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.HandshakesUntilTheGiveUp(t), bus.WithReconnectWait(shortReconnectWait))...)
 			if err != nil {
 				t.Fatalf("connect through the proxy: %v", err)
 			}
@@ -128,9 +128,9 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 
 	t.Run("Dial", func(t *testing.T) {
 		t.Parallel()
-		uri := testnats.URL(t)
+		uri := bus.PasswordServer(t)
 		fake := testsocks5.Start(t, hostOf(t, uri))
-		conn, err := bus.Dial("socks5-test", []string{withHost(t, uri, unresolvable)}, proxied(fake.Addr), bus.WithReconnectWait(shortReconnectWait))
+		conn, err := bus.Dial("socks5-test", []string{withHost(t, uri, unresolvable)}, proxied(fake.Addr), bus.StartDeadline(t), bus.HandshakesUntilTheGiveUp(t), bus.WithReconnectWait(shortReconnectWait))
 		if err != nil {
 			t.Fatalf("dial through the proxy: %v", err)
 		}
@@ -168,14 +168,14 @@ func TestSOCKS5ProxyCarriesEveryConnectionWithTheHostUnresolved(t *testing.T) {
 
 func TestSOCKS5ProxyIsHandedANameTheResolverKnows(t *testing.T) {
 	t.Parallel()
-	uri := testnats.URL(t)
+	uri := bus.PasswordServer(t)
 	server := hostOf(t, uri)
 	_, port, err := net.SplitHostPort(server)
 	if err != nil {
 		t.Fatalf("read the test server's port from %s: %v", server, err)
 	}
 	fake := testsocks5.Start(t, server)
-	client, err := bus.Connect([]string{withHost(t, uri, net.JoinHostPort("localhost", port))}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)))...)
+	client, err := bus.Connect([]string{withHost(t, uri, net.JoinHostPort("localhost", port))}, bus.Answered(t, bus.WithEnvironment(proxied(fake.Addr)), bus.HandshakesUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestSOCKS5ProxyIsHandedANameTheResolverKnows(t *testing.T) {
 
 func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 	// Not parallel: it sets ENVOY_NATS_SOCKS5_PROXY and ENVOY_ALLOW_REMOTE_NATS on the process
-	uri := testnats.URL(t)
+	uri := bus.PasswordServer(t)
 	server := hostOf(t, uri)
 	_, serverPort, err := net.SplitHostPort(server)
 	if err != nil {
@@ -207,7 +207,7 @@ func TestNoProxyIsDialedWhenTheSettingIsUnset(t *testing.T) {
 	}
 
 	t.Setenv(bus.AllowRemoteEnvVar, "1")
-	throughProxy, err := bus.Connect([]string{uri}, bus.Answered(t)...)
+	throughProxy, err := bus.Connect([]string{uri}, bus.Answered(t, bus.HandshakesUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("connect on the process environment: %v", err)
 	}

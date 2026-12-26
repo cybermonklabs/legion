@@ -15,7 +15,7 @@ import (
 func TestARequestWhileTheConnectionIsDownIsNotSentAndIsSentOnceItIsBack(t *testing.T) {
 	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{proxy.URL()}, WithReplicas(1), withLossAtOnce())
+	client, err := ConnectOwningStream([]string{proxy.URL()}, answered(t, WithReplicas(1), withLossAtOnce())...)
 	if err != nil {
 		t.Fatalf("connect through the proxy: %v", err)
 	}

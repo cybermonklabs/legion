@@ -419,7 +419,7 @@ func TestADeniedBucketOpenNamesTheRefusedSubject(t *testing.T) {
 	const bucket = "envoy_denied_open"
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, accountInfoSubject(), "_INBOX.>")
-	client, err := Connect([]string{grant.URL}, WithEnvironment(testnats.SeedOnly(seed)))
+	client, err := Connect([]string{grant.URL}, answered(t, WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
 		t.Fatalf("connect the client whose connection opens the bucket: %v", err)
 	}

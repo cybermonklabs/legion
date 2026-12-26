@@ -18,7 +18,7 @@ func TestANkeyConnectionRefusedTwiceClosesAsAtTheMergeBase(t *testing.T) {
 	seed, public := testnats.User(t)
 	_, other := testnats.User(t)
 	server, url := testnats.StartNkeyAuthorizedServer(t, public)
-	nc, err := bus.Dial("nkey-refusal-test", []string{url}, testnats.SeedOnly(seed))
+	nc, err := bus.Dial("nkey-refusal-test", []string{url}, testnats.SeedOnly(seed), bus.StartDeadline(t))
 	require.NoError(t, err)
 	defer nc.Close()
 	require.True(t, nc.IsConnected())

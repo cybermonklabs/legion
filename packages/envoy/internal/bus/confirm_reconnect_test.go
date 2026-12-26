@@ -80,6 +80,7 @@ func TestConfirmPublishedRefusesADenialAReconnectCleared(t *testing.T) {
 	conn, err := nats.Connect(denyThenDrop(t, subject, false),
 		nats.ReconnectWait(time.Hour),
 		nats.MaxReconnects(-1),
+		nats.Timeout(untilGiveUp(t)),
 		nats.DisconnectErrHandler(func(*nats.Conn, error) { once.Do(func() { close(disconnected) }) }),
 	)
 	if err != nil {
@@ -109,6 +110,7 @@ func TestConfirmPublishedRefusesADenialACompletedReconnectCleared(t *testing.T) 
 	conn, err := nats.Connect(denyThenDrop(t, subject, true),
 		nats.ReconnectWait(10*time.Millisecond),
 		nats.MaxReconnects(-1),
+		nats.Timeout(untilGiveUp(t)),
 		nats.ReconnectHandler(func(*nats.Conn) { once.Do(func() { close(reconnected) }) }),
 	)
 	if err != nil {
@@ -206,7 +208,7 @@ func answeringServer(t *testing.T, deny string, ack string) *nats.Conn {
 			}
 		}
 	}()
-	conn, err := nats.Connect("nats://"+listener.Addr().String(), nats.MaxReconnects(0))
+	conn, err := nats.Connect("nats://"+listener.Addr().String(), nats.MaxReconnects(0), nats.Timeout(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

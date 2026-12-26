@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  Bus callers can retain an absolute wall-clock deadline across legacy JetStream
+  calls, key-value handles and subscription setup without restarting it for each
+  request. A fallback deadline leaves explicit operation spans and deployed
+  defaults unchanged. Default real-clock synchronous publishes select the fallback
+  without a shorter five-second child; explicit publish and acknowledgement
+  policies stay separate.
+  Async window publishes with a fallback deadline keep their pending
+  acknowledgements separate from the public JetStream publisher, and client
+  teardown cleans up their private publisher. clock.Deadline.WithWallDeadline
+  preserves exact deadlines and explicit unbounded mode.
+  Span census retains safe duration-value copies, refuses visibly address-exposed
+  defaults and incomplete recognized policy paths, and sorts policy defaults by
+  their source file and numeric line.
+time: 2026-12-25T20:40:00Z
+custom:
+  Issue: INFRA-8447

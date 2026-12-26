@@ -16,7 +16,7 @@ func TestARegistrationWriteLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_registration_write_lost"
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+sessionID)
-	client, err := bus.Connect([]string{relay.URL()})
+	client, err := bus.Connect([]string{relay.URL()}, bustest.AnsweredOnTheWallClock(t)...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -41,7 +41,7 @@ func TestARegistrationWriteLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 func registeredBehindALeaderReadRelay(t *testing.T, sessionID string) (*testnats.UnansweredRelay, *bus.Client, *session.SessionRegistry, session.SessionEntry) {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
-	client, err := bus.Connect([]string{relay.URL()})
+	client, err := bus.Connect([]string{relay.URL()}, bustest.AnsweredOnTheWallClock(t)...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}

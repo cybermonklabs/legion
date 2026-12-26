@@ -40,7 +40,7 @@ func TestSubjectsCaptureMatchesByNATSWildcardRules(t *testing.T) {
 
 func TestReadStreamSubjectsReadsASubjectAddedAtRuntime(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithReplicas(1))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

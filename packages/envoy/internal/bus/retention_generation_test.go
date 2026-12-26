@@ -1,18 +1,21 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
-	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -324,11 +327,76 @@ func TestAnOlderBuildBesideANewerChangesNothingTheNewerHolds(t *testing.T) {
 	requireStored(t, js, stored)
 }
 
-const twoStartsBound = 15 * time.Second
+const tapEnd = "test.tap.end"
+
+func tapJetStreamRequests(t *testing.T, uri string) <-chan *nats.Msg {
+	t.Helper()
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	tapped := make(chan *nats.Msg, 1024)
+	for _, subject := range []string{"$JS.API.>", tapEnd} {
+		if _, err := conn.ChanSubscribe(subject, tapped); err != nil {
+			t.Fatalf("tap %s: %v", subject, err)
+		}
+	}
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the tap's subscriptions: %v", err)
+	}
+	return tapped
+}
+
+func tappedRequestsOf(t *testing.T, tapped <-chan *nats.Msg, conns []*nats.Conn) [][]string {
+	t.Helper()
+	of := map[string]int{}
+	for i, conn := range conns {
+		inbox := conn.NewRespInbox()
+		of[responsePrefix(inbox)] = i
+		if err := conn.PublishRequest(tapEnd, inbox, nil); err != nil {
+			t.Fatalf("send the end of a start's requests: %v", err)
+		}
+	}
+	sent := make([][]string, len(conns))
+	ended := make([]bool, len(conns))
+	for left := len(conns); left > 0; {
+		msg := testwait.Receive(t, "the tap to see each start's end of its requests", tapped)
+		i, ok := of[responsePrefix(msg.Reply)]
+		switch {
+		case !ok:
+			t.Fatalf("the tap saw %s with reply %q, which neither start's response prefix names", msg.Subject, msg.Reply)
+		case ended[i]:
+		case msg.Subject == tapEnd:
+			ended[i] = true
+			left--
+		default:
+			sent[i] = append(sent[i], msg.Subject)
+		}
+	}
+	return sent
+}
+
+func responsePrefix(reply string) string {
+	if i := strings.LastIndexByte(reply, '.'); i >= 0 {
+		return reply[:i]
+	}
+	return reply
+}
+
+func pausesUnder(t *testing.T, c clock.Clock) *atomic.Int64 {
+	var pauses atomic.Int64
+	taken := func(ctx context.Context) {
+		if waitClockOf(ctx) == c {
+			pauses.Add(1)
+		}
+	}
+	pauseTaken.Store(&taken)
+	t.Cleanup(func() { pauseTaken.Store(nil) })
+	return &pauses
+}
 
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it sets pauseTaken, which every pause in the package calls.
 func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
-	t.Parallel()
 	cluster, js := startClusterJetStream(t)
 	cfg := *streamCfg
 	cfg.Replicas = 1
@@ -338,22 +406,20 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	}
 	logs := captureLogs()
 	logger := slog.New(slog.NewMultiHandler(logs.logger.Handler(), slog.NewTextHandler(os.Stderr, nil)))
+	urls := cluster.URLs()
+	held := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	dialClock := clocktest.New(time.Now())
+	tapped := tapJetStreamRequests(t, urls[0])
+	pauses := pausesUnder(t, held)
 	var wg sync.WaitGroup
 	gate := make(chan struct{})
 	clients := make(chan *Client, 2)
 	failures := make(chan error, 2)
-	took := make(chan time.Duration, 2)
-	watchdog := time.AfterFunc(twoStartsBound, func() {
-		fmt.Fprintf(os.Stderr, "%s: a start is still running after %s; every goroutine:\n", t.Name(), twoStartsBound)
-		_ = pprof.Lookup("goroutine").WriteTo(os.Stderr, 2)
-	})
-	defer watchdog.Stop()
 	for range 2 {
 		wg.Go(func() {
 			<-gate
-			began := time.Now()
-			client, err := ConnectOwningStream(cluster.URLs(), answered(t, withRetentionDurable(), WithLogger(logger))...)
-			took <- time.Since(began)
+			client, err := ConnectOwningStream(urls, answered(t, withRetentionDurable(), WithLogger(logger), WithClock(held), WithDialClock(dialClock),
+				WithKeepClock(clocktest.New(time.Now())), WithStreamSubjectsRefresh(untilGiveUp(t)), handshakesUntilTheGiveUp(t), WithRequestWait(untilGiveUp(t)))...)
 			if err != nil {
 				failures <- err
 				return
@@ -362,23 +428,65 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 		})
 	}
 	close(gate)
-	wg.Wait()
+	returned := runCall(func() (struct{}, error) {
+		wg.Wait()
+		return struct{}{}, nil
+	})
+	if armed := testwait.Until(t, "both starts to return, or one to wait on the dial clock for a try after its first", func() ([]time.Time, bool) {
+		if returned.ended() {
+			return nil, true
+		}
+		armed := dialClock.Armed()
+		return armed, len(armed) > 0
+	}); len(armed) > 0 {
+		t.Fatalf("a start's first try failed: it waits on the dial clock, which nothing moves, for its next (armed: %v)", armed)
+	}
 	close(clients)
 	close(failures)
-	close(took)
+	var conns []*nats.Conn
 	for client := range clients {
 		t.Cleanup(client.Close)
+		conn := client.Connection()
+		conns = append(conns, conn)
+		if got := conn.ConnectedUrl(); got != urls[0] {
+			t.Errorf("a start connected to %s, want %s: its dial to the first server failed and its try went on to the next", got, urls[0])
+		}
+		if n := conn.Stats().Reconnects; n != 0 {
+			t.Errorf("a start's connection reconnected %d times, want none: a start that lost its connection waits out nats.go's reconnect wait", n)
+		}
 	}
 	for err := range failures {
 		t.Errorf("start: %v", err)
 	}
-	for d := range took {
-		if d > twoStartsBound {
-			t.Errorf("a start took %s; want each within %s", d, twoStartsBound)
-		}
-	}
 	if t.Failed() {
 		return
+	}
+	want := []string{
+		jsAPI("STREAM.INFO", Stream),
+		jsAPI("CONSUMER.CREATE", Stream, RetentionDurable),
+		jsAPI("STREAM.INFO", Stream),
+		jsAPI("STREAM.INFO", Stream),
+		jsAPI("CONSUMER.INFO", Stream, RetentionDurable),
+	}
+	for generation := 1; generation < streamConfigGeneration; generation++ {
+		want = append(want, jsAPI("CONSUMER.INFO", Stream, retentionDurableName(generation)))
+	}
+	update := jsAPI("STREAM.UPDATE", Stream)
+	updated := slices.Insert(slices.Clone(want), 3, update)
+	updates := 0
+	for _, sent := range tappedRequestsOf(t, tapped, conns) {
+		switch {
+		case slices.Equal(sent, updated):
+			updates++
+		case !slices.Equal(sent, want):
+			t.Errorf("a start sent the JetStream API\n%s\nwant\n%s\nor that with %s after the third", strings.Join(sent, "\n"), strings.Join(want, "\n"), update)
+		}
+	}
+	if updates == 0 {
+		t.Errorf("neither start sent %s, want one at least: the stream had no ID, so the start that read it first writes one", update)
+	}
+	if n := pauses.Load(); n != 0 {
+		t.Errorf("the starts took %d wall-clock pauses, want none: a pause follows only a request sent again or an answer that said not yet", n)
 	}
 	if _, err := js.ConsumerInfo(Stream, fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)); err != nil {
 		t.Fatalf("this generation's retention durable: %v", err)

@@ -27,8 +27,8 @@ func TestABucketReadWhoseWatchIsReadOnceItsConnectionDroppedIsLostAtTheDrop(t *t
 	t.Cleanup(report)
 	t.Cleanup(readDone)
 	var armed atomic.Bool
-	fake := clocktest.New(time.Now())
-	client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
 		WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 			o.watchRead = func(take func() connWatch) connWatch {
 				if !armed.CompareAndSwap(true, false) {
@@ -39,7 +39,7 @@ func TestABucketReadWhoseWatchIsReadOnceItsConnectionDroppedIsLostAtTheDrop(t *t
 				readDone()
 				return watch
 			}
-		}))
+		}))...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
@@ -77,8 +77,8 @@ func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTh
 			t.Cleanup(func() { close(ended) })
 			var armed atomic.Bool
 			var reconnecting chan nats.Status
-			fake := clocktest.New(time.Now())
-			client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
+			fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+			client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1), WithReconnectWait(10*time.Millisecond),
 				WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 					o.watchRead = func(take func() connWatch) connWatch {
 						if !armed.CompareAndSwap(true, false) {
@@ -90,16 +90,13 @@ func TestTheFirstWatchedCallOnAConnectionWhoseWatchIsReadOnceItDroppedIsLostAtTh
 						}
 						return take()
 					}
-				}))
+				}))...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}
 			t.Cleanup(client.Close)
 			conn := client.Connection()
-			js, err := conn.JetStream()
-			if err != nil {
-				t.Fatalf("open a JetStream context of nats.go's own on the client's connection: %v", err)
-			}
+			js := jetStreamUntilTheGiveUp(t, conn)
 			legacy, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.MemoryStorage})
 			if err != nil {
 				t.Fatalf("create the bucket: %v", err)
@@ -156,11 +153,11 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 			t.Parallel()
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
 			t.Cleanup(hold.Restore)
-			fake := clocktest.New(time.Now())
+			fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 			var armed atomic.Bool
 			watched := make(chan struct{})
 			watchRead := sync.OnceFunc(func() { close(watched) })
-			client, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1), WithReconnectWait(time.Hour),
+			client, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1), WithReconnectWait(time.Hour),
 				WithClock(fake), WithKeepClock(fake), WithStreamSubjectsRefresh(time.Hour), clientOption(func(o *connectOpts) {
 					o.watchRead = func(take func() connWatch) connWatch {
 						if !armed.CompareAndSwap(true, false) {
@@ -170,7 +167,7 @@ func TestACallMadeWhileItsConnectionIsDownAnswersItsRefusalOrTheLossWhicheverCom
 						watchRead()
 						return watch
 					}
-				}))
+				}))...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}

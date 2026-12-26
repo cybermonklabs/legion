@@ -75,7 +75,7 @@ func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 				srv, uri := testnats.Start(t)
 				clock := &steppedClock{now: time.Now()}
 				logs := captureLogs()
-				client, err := Connect([]string{uri}, WithName(t.Name()), WithReconnectErrClock(clock.Now), WithLogger(logs.logger), WithReconnectWait(shortReconnectWait))
+				client, err := Connect([]string{uri}, answered(t, WithName(t.Name()), WithReconnectErrClock(clock.Now), WithLogger(logs.logger), WithReconnectWait(shortReconnectWait))...)
 				if err != nil {
 					t.Fatalf("connect: %v", err)
 				}
@@ -139,7 +139,7 @@ func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 func TestARunWhoseConnectionLeftConnectedIsSuperseded(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	conn, err := nats.Connect(uri, nats.Name(t.Name()), nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond))
+	conn, err := nats.Connect(uri, nats.Name(t.Name()), nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond), nats.Timeout(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

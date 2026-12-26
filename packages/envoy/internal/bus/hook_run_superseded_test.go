@@ -46,7 +46,7 @@ func TestASupersededRunKeepsNoErrorAndLogsNoWarning(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
 	logs := captureLogs()
-	client, err := Connect([]string{uri}, WithName(t.Name()), WithLogger(logs.logger), WithReconnectWait(shortReconnectWait))
+	client, err := Connect([]string{uri}, answered(t, WithName(t.Name()), WithLogger(logs.logger), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestASupersededRunLeavesEveryHookDue(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			srv, uri := testnats.Start(t)
-			client, err := Connect([]string{uri}, WithName(t.Name()), WithReconnectWait(shortReconnectWait))
+			client, err := Connect([]string{uri}, answered(t, WithName(t.Name()), WithReconnectWait(shortReconnectWait))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}

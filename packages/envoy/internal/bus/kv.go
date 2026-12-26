@@ -23,6 +23,7 @@ type KeyValue struct {
 	watch           jetstream.KeyValue
 	streams         jetstream.JetStream
 	owner           *Client
+	retained        *retainedWait
 	noStreamWait    time.Duration
 	sends           Sent
 	createConfirmed bool
@@ -36,7 +37,18 @@ func (kv KeyValue) DefaultWait() time.Duration {
 const RequestTimeout = 10 * time.Second
 
 func WithBucketReadTimeout(d time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = d })
+	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = setWait{span: d} })
+}
+
+// WithBucketReadTimeoutUntil is WithBucketReadTimeout with the bound ending at end: each read that
+// arms it takes the time left to end as it is sent, so a read sent after the options were read
+// still ends at end, and one sent at end or later ends at once. The zero Deadline sets nothing, and
+// no end at all, a test's under -timeout 0, has each read take noEnd. A test's client that keeps the
+// real clock and whose bucket reads the row needs answered sets the test's give-up here
+// (clock.DeadlineAt(testwait.GiveUpAt(t))); no deployment sets it. Of it and WithBucketReadTimeout,
+// the later wins.
+func WithBucketReadTimeoutUntil(end clock.Deadline) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = setWait{end: end} })
 }
 
 func WithJetStreamDefaultTimeout(d time.Duration) ConnectOption {
@@ -91,7 +103,17 @@ const (
 func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
 	logger := loggerOwning(conn)
 	owner := clientOwning(conn)
-	js, err := jetstream.New(conn, append(owner.jetStreamOptions(), opts...)...)
+	retained := legacyPolicy(kv).onOwner(owner)
+	kv = retainLegacyPolicy(kv, retained)
+	options := owner.jetStreamOptions()
+	if retained != nil {
+		wait := retained.jetstream.left()
+		if wait <= 0 {
+			wait = RequestTimeout
+		}
+		options = []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(wait)}
+	}
+	js, err := jetstream.New(conn, append(options, opts...)...)
 	if err != nil {
 		return KeyValue{}, err
 	}
@@ -103,10 +125,18 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		}
 	}
 	open := func() (jetstream.KeyValue, error) {
-		ctx, cancel := clock.WithShownTimeout(owner.ownClock(), ctx, owner.ownBucketReadTimeout())
+		handle := KeyValue{owner: owner, retained: retained}
+		ctx, cancel := handle.bucketContext(ctx)
 		defer cancel()
 		return refusedBy(owner, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, func() (jetstream.KeyValue, error) {
-			return watchedOn(context.Background(), owner, conn, func() (jetstream.KeyValue, error) { return js.KeyValue(ctx, kv.Bucket()) })
+			read := func() (jetstream.KeyValue, error) {
+				return watchedOn(context.Background(), owner, conn, func() (jetstream.KeyValue, error) { return js.KeyValue(ctx, kv.Bucket()) })
+			}
+			if retained != nil && !retained.bucket.end.IsZero() {
+				value, _, err := Bounded(ctx, nil, read)
+				return value, err
+			}
+			return read()
 		})
 	}
 	if sendAgain {
@@ -122,15 +152,18 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	if err != nil {
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
 	}
-	return KeyValue{legacy: kv, watch: watch, streams: js, owner: owner}, nil
+	return KeyValue{legacy: kv, watch: watch, streams: js, owner: owner, retained: retained}, nil
 }
 
 func NewKeyValue(kv nats.KeyValue, watch jetstream.KeyValue, streams jetstream.JetStream) KeyValue {
+	retained := legacyPolicy(kv)
 	var owner *Client
 	if streams != nil {
 		owner = clientOwning(streams.Conn())
 	}
-	return KeyValue{legacy: kv, watch: watch, streams: streams, owner: owner}
+	retained = retained.onOwner(owner)
+	kv = retainLegacyPolicy(kv, retained)
+	return KeyValue{legacy: kv, watch: watch, streams: streams, owner: owner, retained: retained}
 }
 
 func (kv KeyValue) Legacy() nats.KeyValue {
@@ -187,9 +220,22 @@ func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ..
 }
 
 func (kv KeyValue) watchWithin(ctx context.Context, create func(context.Context) (jetstream.KeyWatcher, error)) (jetstream.KeyWatcher, error) {
-	wait := kv.owner.RequestWait()
+	policy := kv.owner.effectiveRequestWait()
+	if kv.retained != nil {
+		policy = kv.retained.request
+	}
+	wait := time.Duration(0)
+	if kv.owner != nil && kv.owner.requestWait.span != 0 {
+		wait = kv.owner.requestWait.span
+	}
+	if kv.owner != nil && !kv.owner.requestWait.end.IsZero() {
+		return kv.watchUntil(ctx, policy, create)
+	}
 	if wait <= 0 {
 		wait = kv.defaultWait
+	}
+	if wait <= 0 && !policy.end.IsZero() {
+		return kv.watchUntil(ctx, policy, create)
 	}
 	if wait <= 0 {
 		return create(ctx)
@@ -280,10 +326,10 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 	if !errors.As(err, &apiErr) || apiErr.ErrorCode != jsStreamMessageExceedsMaximum {
 		return err
 	}
-	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), context.Background(), kv.owner.ownBucketReadTimeout())
+	ctx, cancel := kv.bucketContext(kv.lifetime())
 	defer cancel()
 	bucket := kv.Bucket()
-	stream, streamErr := watchedOn(ctx, kv.owner, kv.Conn(), func() (jetstream.Stream, error) {
+	stream, streamErr := kvModernCall(kv, ctx, func() (jetstream.Stream, error) {
 		return kv.streams.Stream(ctx, "KV_"+bucket)
 	})
 	if streamErr != nil {
@@ -364,6 +410,10 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 		message, err = leaderGet(kv.owner, context.Background(), kv.owner.jetStreamWait(), "KV_"+kv.Bucket(), func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
 			return kv.newestMessage(key, opt)
 		})
+	} else if kv.retained != nil {
+		ctx, cancel := kv.requestContext(kv.lifetime())
+		defer cancel()
+		message, err = kv.newestMessage(key, nats.Context(ctx), nats.DirectGet())
 	} else {
 		message, err = kv.newestMessage(key, nats.MaxWait(kv.owner.jetStreamWait()), nats.DirectGet())
 	}
@@ -866,6 +916,8 @@ func existsOnMismatch(err error) error {
 }
 
 func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	ctx, cancel := kv.operationContext(ctx)
+	defer cancel()
 	if kv.readsFromLeader() {
 		return kv.GetFromLeader(ctx, key)
 	}
@@ -873,7 +925,7 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 		return nil, err
 	}
 	entry, err := refusedAfterOn(kv, kv.getSubjects(key), func() (jetstream.KeyValueEntry, error) {
-		return watchedOn(ctx, kv.owner, kv.Conn(), func() (jetstream.KeyValueEntry, error) { return kv.watch.Get(ctx, key) })
+		return kvModernCall(kv, ctx, func() (jetstream.KeyValueEntry, error) { return kv.watch.Get(ctx, key) })
 	})
 	if err != nil {
 		return nil, kvAnswer(key, legacyAnswer(err))
@@ -882,11 +934,13 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 }
 
 func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
+	ctx, cancel := kv.operationContext(ctx)
+	defer cancel()
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
 	create := func(sends context.Context) (uint64, error) {
-		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Create(sends, key, value) })
+		return kvModernCall(kv, sends, func() (uint64, error) { return kv.watch.Create(sends, key, value) })
 	}
 	if kv.readsFromLeader() || kv.sends != nil {
 		create = func(sends context.Context) (uint64, error) { return kv.createOverMarker(sends, key, value) }
@@ -897,7 +951,7 @@ func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (
 
 func (kv KeyValue) createOverMarker(ctx context.Context, key string, value []byte) (uint64, error) {
 	update := func(last uint64) (uint64, error) {
-		return watchedOn(ctx, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Update(ctx, key, value, last) })
+		return kvModernCall(kv, ctx, func() (uint64, error) { return kv.watch.Update(ctx, key, value, last) })
 	}
 	revision, err := update(0)
 	if err == nil {
@@ -931,21 +985,25 @@ func (kv KeyValue) newestMarkerWithin(ctx context.Context, key string) (uint64, 
 }
 
 func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	ctx, cancel := kv.operationContext(ctx)
+	defer cancel()
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
-		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
+		return kvModernCall(kv, sends, func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
 	})
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
 }
 
 func (kv KeyValue) PutWithin(ctx context.Context, key string, value []byte) (uint64, error) {
+	ctx, cancel := kv.operationContext(ctx)
+	defer cancel()
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
-		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Put(sends, key, value) })
+		return kvModernCall(kv, sends, func() (uint64, error) { return kv.watch.Put(sends, key, value) })
 	})
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err)))
 }
@@ -1016,6 +1074,8 @@ type HeaderDeletes interface {
 }
 
 func (kv KeyValue) DeleteWithHeader(ctx context.Context, key string, revision uint64, header nats.Header) error {
+	ctx, cancel := kv.operationContext(ctx)
+	defer cancel()
 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
@@ -1046,11 +1106,13 @@ func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
 }
 
 func (kv KeyValue) DeleteWithin(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
+	ctx, cancel := kv.operationContext(ctx)
+	defer cancel()
 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
 	_, err := writtenWithin(kv, ctx, key, func(sends context.Context) (struct{}, error) {
-		return watchedOn(sends, kv.owner, kv.Conn(), func() (struct{}, error) {
+		return kvModernCall(kv, sends, func() (struct{}, error) {
 			return struct{}{}, kv.watch.Delete(sends, key, opts...)
 		})
 	})
@@ -1286,11 +1348,15 @@ func (s StreamState) Unchanged(other StreamState) bool {
 }
 
 func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
-	ctx, cancel := clock.WithShownTimeout(kv.owner.ownClock(), ctx, kv.owner.ownBucketReadTimeout())
+	ctx, cancel := kv.bucketContext(ctx)
 	defer cancel()
-	stream, err := refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, watched(kv, func() (jetstream.Stream, error) {
-		return kv.streams.Stream(ctx, "KV_"+kv.Bucket())
-	}))
+	stream, err := refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, func() (jetstream.Stream, error) {
+		read := func() (jetstream.Stream, error) { return kv.streams.Stream(ctx, "KV_"+kv.Bucket()) }
+		if kv.retained != nil || !kv.owner.effectiveBucketWait().end.IsZero() {
+			return kvModernCall(kv, ctx, read)
+		}
+		return watched(kv, read)()
+	})
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
 		return StreamState{}, fmt.Errorf("read the stream of KV bucket %s: %w: %w", kv.Bucket(), nats.ErrStreamNotFound, err)
 	}

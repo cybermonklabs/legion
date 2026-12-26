@@ -98,9 +98,9 @@ func TestKeepForTakesOnlyWholeMinutes(t *testing.T) {
 	}
 }
 
-func keptClient(t *testing.T) *bus.Client {
+func keptClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.Answered(t, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -251,7 +251,7 @@ func TestDirectSendProofKeepsItsFirstHandlingWhenTheWriteAnswerIsLost(t *testing
 
 func TestPublishStoredAsKeepsTheEnvelopesOwnTopicAndCollapsesRepeats(t *testing.T) {
 	t.Parallel()
-	client := keptClient(t)
+	client := keptClient(t, bus.AcknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const role = "kept-writer"
 	subject := bus.KeptRoleSubject(role)
@@ -290,7 +290,7 @@ func TestPublishStoredAsKeepsTheEnvelopesOwnTopicAndCollapsesRepeats(t *testing.
 
 func TestPublishCursorAtRefusesAWriteWhoseCursorMoved(t *testing.T) {
 	t.Parallel()
-	client := keptClient(t)
+	client := keptClient(t, bus.AcknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	subject := bus.KeptRoleCursorSubject("cursor-racer")
 

@@ -20,9 +20,9 @@ var ciTestEnvelope = contracts.Envelope{
 	IssuedAt: 1, PayloadSummary: "workflow_job completed", TraceID: "trace-ci",
 }
 
-func ciCountedClient(t *testing.T) (*Client, *countedPublisher) {
+func ciCountedClient(t *testing.T, options ...ConnectOption) (*Client, *countedPublisher) {
 	t.Helper()
-	client, counted := countedClient(t)
+	client, counted := countedClient(t, options...)
 	for _, store := range topology.Declared() {
 		if store.Name() == topology.CIEventsStream {
 			config := store.Config()
@@ -38,7 +38,7 @@ func ciCountedClient(t *testing.T) (*Client, *countedPublisher) {
 
 func TestACIPublishNoStreamTookDuringALeaderChangeIsSentAgainAndStored(t *testing.T) {
 	t.Parallel()
-	client, counted := ciCountedClient(t)
+	client, counted := ciCountedClient(t, acknowledgementsUntilTheGiveUp(t))
 	counted.after = func(n int, err error) {
 		if n == 1 && errors.Is(err, nats.ErrNoStreamResponse) {
 			counted.off.Store(false)

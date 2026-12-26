@@ -20,9 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *consumernames.KVStore) {
+func freshSessionConsumersOnStream(t *testing.T, consumerOptions ...ConnectOption) (*Client, *SessionConsumers, *consumernames.KVStore) {
 	t.Helper()
-	owner, consumers, conn := freshSessionConsumersWithoutBucket(t)
+	owner, consumers, conn := freshSessionConsumersWithoutBucket(t, consumerOptions...)
 	store, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1})
 	if err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
@@ -30,7 +30,7 @@ func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *c
 	return owner, consumers, store
 }
 
-func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumers, *natsgo.Conn) {
+func freshSessionConsumersWithoutBucket(t *testing.T, consumerOptions ...ConnectOption) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
@@ -38,7 +38,7 @@ func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumer
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh))...)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, append([]ConnectOption{WithConsumerNames(consumernames.ModeFresh)}, consumerOptions...)...)...)
 	if err != nil {
 		t.Fatalf("connect session consumers in the fresh mode: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 
 func TestTheFreshModeCreatesAFreshNameAtEachCreation(t *testing.T) {
 	t.Parallel()
-	owner, consumers, store := freshSessionConsumersOnStream(t)
+	owner, consumers, store := freshSessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_fresh_names"
 	agent := contracts.LegacyAgentSubject(session)
@@ -402,7 +402,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	t.Run("the fresh mode", func(t *testing.T) {
-		owner, consumers, _ := freshSessionConsumersOnStream(t)
+		owner, consumers, _ := freshSessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 		spyConn := testnats.Connect(t, testnats.URL(t))
 		t.Cleanup(spyConn.Close)
 		spy := spyOnConsumerCalls(t, spyConn)

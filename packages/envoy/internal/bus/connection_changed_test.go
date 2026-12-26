@@ -7,6 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -16,11 +17,12 @@ import (
 func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
-	client, err := Connect([]string{url})
+	client, err := Connect([]string{url}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+	client.publishBoundClock = movedAtTheGiveUp(t, clocktest.New(time.Now()))
 	client.mu.Lock()
 	conn := client.Conn
 	client.mu.Unlock()

@@ -48,15 +48,12 @@ func TestPublishAsyncKeepsSendOrder(t *testing.T) {
 	t.Parallel()
 	const count = 500
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	reader, err := natsgo.Connect(url)
-	if err != nil {
-		t.Fatalf("connect the reader: %v", err)
-	}
+	reader := testnats.Connect(t, url)
 	t.Cleanup(reader.Close)
 
 	window := client.WindowUntil(nil)
@@ -70,10 +67,7 @@ func TestPublishAsyncKeepsSendOrder(t *testing.T) {
 		}
 	}
 
-	js, err := reader.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
+	js := bustest.JetStream(t, reader)
 	info, err := js.StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
@@ -95,15 +89,12 @@ func TestPublishAsyncKeepsSendOrder(t *testing.T) {
 func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	reader, err := natsgo.Connect(url)
-	if err != nil {
-		t.Fatalf("connect the reader: %v", err)
-	}
+	reader := testnats.Connect(t, url)
 	t.Cleanup(reader.Close)
 	received, err := reader.SubscribeSync(uncapturedTopic)
 	if err != nil {
@@ -185,7 +176,7 @@ func TestAWindowStoresADaemonOutboxEnvelopeOncePerContent(t *testing.T) {
 func TestAWindowWhoseConnectionIsLostAnswersUnavailableBeforeSending(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -214,7 +205,7 @@ func TestAWindowWhoseConnectionIsLostAnswersUnavailableBeforeSending(t *testing.
 func TestAWindowAnswersNoRespondersOnACurrentConnectionAsNotAcknowledged(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -237,7 +228,7 @@ func TestAWindowAnswersAnUnacknowledgedPublishOnACurrentConnectionAsNotAcknowled
 	server, url := testnats.Start(t)
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithPublishAcknowledgementClock(clock))
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t, bus.WithPublishAcknowledgementClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -299,15 +290,12 @@ func windowWithAnotherStream(t *testing.T, subject string) (*bus.Client, natsgo.
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
 	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{subject}})
-	client, err := bus.Connect([]string{url})
+	client, err := bus.Connect([]string{url}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the window's client: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := admin.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open the admin's JetStream context: %v", err)
-	}
+	js := bustest.JetStream(t, admin)
 	bustest.RemoveStream(t, js)
 	testnats.AwaitStreamDeleteCleanups(t)
 	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: alternateWindowStream, Subjects: []string{subject}})

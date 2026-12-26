@@ -69,7 +69,7 @@ func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
-			client, err := bus.ConnectOwningStream([]string{hold.URL()}, bustest.Answered(t, bus.WithReplicas(1),
+			client, err := bus.ConnectOwningStream([]string{hold.URL()}, bustest.AnsweredOnTheWallClock(t, bus.WithReplicas(1),
 				bus.WithKeepInterval(time.Hour), bus.WithStreamSubjectsRefresh(time.Hour))...)
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)

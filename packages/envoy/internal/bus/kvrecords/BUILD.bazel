@@ -17,6 +17,7 @@ go_test(
     name = "kvrecords_test",
     size = "small",  # keep
     srcs = [
+        "kvrecords_deadline_test.go",
         "kvrecords_line_test.go",
         "kvrecords_loss_test.go",
         "kvrecords_test.go",
@@ -26,11 +27,13 @@ go_test(
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//require",
     ],
 )

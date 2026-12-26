@@ -90,12 +90,12 @@ func TestAPullTheDropEndedIsSentAgainOnlyOnceItsConnectionIsBack(t *testing.T) {
 	sends := testnats.StartUnansweredRelayOn(t, url, next)
 	proxy := testnats.StartProxy(t, sends.URL())
 	hold := testnats.StartReplyHold(t, proxy.URL())
-	owner, err := ConnectOwningStream([]string{url}, WithReplicas(1))
+	owner, err := ConnectOwningStream([]string{url}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the session consumers through the relays: %v", err)
 	}

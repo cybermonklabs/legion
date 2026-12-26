@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
+
+go_library(
+    name = "spancensus_lib",
+    srcs = [
+        "census.go",
+        "defaults.go",
+        "doc.go",
+        "elapsed.go",
+        "forms.go",
+        "index.go",
+        "main.go",
+        "requests.go",
+        "types.go",
+        "wrappers.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/measurebounds/spancensus",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "spancensus",
+    embed = [":spancensus_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)

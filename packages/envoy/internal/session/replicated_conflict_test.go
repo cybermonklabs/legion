@@ -1,3 +1,5 @@
+//go:build odatrace
+
 package session
 
 import (
@@ -14,7 +16,7 @@ import (
 
 func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) {
 	t.Helper()
-	cluster := testnats.StartCluster(t, 3)
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
 	conn := bustest.Connect(t, cluster.Servers[0].URL())
 	t.Cleanup(conn.Close)
 	reg, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(3), WithSessionTTL(10*time.Second))
@@ -22,7 +24,6 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 		t.Fatalf("OpenSessionRegistry: %v", err)
 	}
 	t.Cleanup(reg.StopWatch)
-	cluster.MoveStreamLeader(t, "KV_"+bus.SessionBucket, 0)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := reg.WaitForCacheReady(ctx); err != nil {
@@ -31,9 +32,10 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 	return cluster, reg
 }
 
-func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
-	t.Parallel()
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each race's rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
+func TestForcedOrderASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 	cluster, reg := openReplicatedRegistry(t)
+	hooks := testnats.Hook(t)
 	const instanceID = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
 	replicated := func(t *testing.T) { cluster.AwaitReplicated(t, "KV_"+bus.SessionBucket) }
 
@@ -41,7 +43,7 @@ func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		const sessionID = "ses_replicated_delete_if"
 		putForInstanceDelete(t, reg, sessionID, instanceID)
 		replicated(t)
-		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
+		race := cluster.RaceKeyValue(t, hooks, reg.watcher.KV().Legacy(), 1)
 		useKV(t, reg, race)
 
 		outcome, err := reg.DeleteIf(context.Background(), sessionID, DeleteConditions{ClientInstanceID: instanceID})
@@ -68,7 +70,7 @@ func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the registration: %v", err)
 		}
-		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
+		race := cluster.RaceKeyValue(t, hooks, reg.watcher.KV().Legacy(), 1)
 		useKV(t, reg, race)
 
 		deleted, err := reg.deleteGone(context.Background(), goneCandidate{sessionID: sessionID, revision: entry.Revision()}, nil)

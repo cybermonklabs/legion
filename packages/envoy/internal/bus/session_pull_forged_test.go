@@ -21,10 +21,7 @@ type forger struct{ conn *nats.Conn }
 
 func newForger(t *testing.T) *forger {
 	t.Helper()
-	conn, err := nats.Connect(testnats.URL(t))
-	if err != nil {
-		t.Fatalf("connect the forger: %v", err)
-	}
+	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
 	return &forger{conn: conn}
 }
@@ -79,6 +76,7 @@ func TestAPullDropsAMessageItsConsumerDidNotDeliver(t *testing.T) {
 	owner, consumers, logs := sessionConsumersLogging(t)
 	pullClock := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	consumers.pullClock = pullClock
+	consumers.pullExpires = pastTheDeadline(t)
 	ctx := testwait.Context(t)
 	const session = "ses_inboxed"
 	agent := contracts.LegacyAgentSubject(session)

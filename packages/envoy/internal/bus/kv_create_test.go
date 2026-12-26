@@ -18,19 +18,13 @@ import (
 func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	conn, err := nats.Connect(uri)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
+	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	watcher, err := nats.Connect(uri)
-	if err != nil {
-		t.Fatalf("connect the watcher: %v", err)
-	}
+	watcher := testnats.Connect(t, uri)
 	t.Cleanup(watcher.Close)
 	start := time.Unix(1_700_000_000, 0)
 	for index, row := range []struct {

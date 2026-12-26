@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -29,7 +30,7 @@ type startClock interface {
 
 const startTryLateness = time.Second
 
-func waitOutCredentialRefusals(bound time.Duration, refused func(err error, next time.Duration), clock startClock, try func() (*Client, error)) (*Client, error) {
+func waitOutCredentialRefusals(ctx context.Context, tries int, bound time.Duration, refused func(err error, next time.Duration), clock startClock, try func() (*Client, error)) (*Client, error) {
 	end := clock.Now().Add(bound)
 	retry := credentialRetryFirst
 	var lastRefusal error
@@ -45,8 +46,10 @@ func waitOutCredentialRefusals(bound time.Duration, refused func(err error, next
 		}
 		if !credentialRefusal(err) {
 			others++
-			<-clock.After(connectRetryWait)
-			if others == connectTries {
+			if !waitedOut(ctx, clock.After(connectRetryWait)) {
+				return nil, withLastRefusal(ctx.Err(), lastRefusal)
+			}
+			if others == tries {
 				return nil, withLastRefusal(err, lastRefusal)
 			}
 			continue
@@ -66,10 +69,21 @@ func waitOutCredentialRefusals(bound time.Duration, refused func(err error, next
 		if refused != nil {
 			refused(err, next)
 		}
-		<-clock.After(next)
+		if !waitedOut(ctx, clock.After(next)) {
+			return nil, withLastRefusal(ctx.Err(), lastRefusal)
+		}
 		if late := clock.Now().Sub(end); late > 0 && (!atBound || late > startTryLateness) {
 			return nil, credentialWaitEnded(bound, err)
 		}
+	}
+}
+
+func waitedOut(ctx context.Context, wait <-chan time.Time) bool {
+	select {
+	case <-wait:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 

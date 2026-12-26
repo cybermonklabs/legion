@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -33,11 +34,14 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 			logs := captureBusLogs()
 
 			name := t.Name()
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))
+			client, err := bus.ConnectOwningStream([]string{uri}, bustest.AnsweredOnTheWallClock(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
+			// A start whose stream request draws no answer in time logs a WARN as it sends it again,
+			// and a late answer is no fault of the drain: the row reads what is logged from here on.
+			logs = logs.fromHere()
 			kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: "drain_kv_watcher"})
 			if err != nil {
 				t.Fatalf("create bucket: %v", err)
@@ -85,7 +89,7 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 func TestDrainRunsItsHooksWhileTheConnectionCarriesRequests(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

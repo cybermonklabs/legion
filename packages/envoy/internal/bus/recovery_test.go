@@ -965,7 +965,8 @@ func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus
 	}
 
 	logs := captureBusLogs()
-	options := bus.Answered(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))
+	heldClock := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+	options := bus.Answered(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger), bus.WithClock(heldClock), bus.WithPublishAcknowledgementClock(heldClock))
 	if through != nil {
 		options = append(options, through(uri)...)
 	} else {

@@ -59,6 +59,7 @@ type SessionPull struct {
 	clock                             clock.Clock
 	wake                              chan struct{}
 	beforeWait                        func()
+	detachClock                       clock.Clock
 	detachMu                          sync.Mutex
 	detachInitiated                   chan struct{}
 	detachConfirmed                   bool
@@ -197,7 +198,8 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*S
 	p := &SessionPull{
 		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
 		ack: "$JS.ACK." + Stream + "." + name + ".", request: request, logger: s.logger, heartbeat: s.pullHeartbeat,
-		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull,
+		clock: cmp.Or(s.pullClock, clock.Real()), detachClock: cmp.Or(s.detachClock, clock.Real()), wake: make(chan struct{}, 1),
+		flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull,
 		observer: observer,
 	}
 	if observer != nil {
@@ -435,7 +437,7 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 	if begins {
 		p.detachInitiated = make(chan struct{})
 		p.detachReconnects = p.watch.conn.Stats().Reconnects
-		p.detachBegan = time.Now()
+		p.detachBegan = p.detachClock.Now()
 	}
 	initiated := p.detachInitiated
 	p.detachMu.Unlock()
@@ -473,10 +475,10 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 	bound := began.Add(sessionPullFlushBound)
 	var flushErr error
 	if !confirmed && (begins || ctx.Err() == nil) {
-		if time.Now().Before(bound) {
+		if p.detachClock.Now().Before(bound) {
 			flushErr = p.flushWithin(ctx, bound)
 		}
-		if flushErr == nil && !time.Now().Before(bound) {
+		if flushErr == nil && !p.detachClock.Now().Before(bound) {
 			flushErr = fmt.Errorf("%w: nats.go's initial flush bound, %s from the drain's start, passed before Detach read the server's answer. After that bound, nats.go may remove the inbox subscription without that answer and drop later deliveries", errSessionPullLateConfirmation, sessionPullFlushBound)
 		}
 		if flushErr == nil {
@@ -522,7 +524,10 @@ func (p *SessionPull) detachEnded(err error) error {
 }
 
 func (p *SessionPull) flushWithin(ctx context.Context, bound time.Time) error {
-	bounded, cancel := context.WithDeadline(ctx, bound)
+	// FlushWithContext refuses a context that reports no deadline. A deadline armed on a fake
+	// detachClock reports only its parent's, so the parent is ctx as shown with one.
+	shown, _ := clock.WithShownDeadline(ctx)
+	bounded, cancel := p.detachClock.WithDeadline(shown, bound)
 	defer cancel()
 	err := p.watch.conn.FlushWithContext(bounded)
 	if p.flushEnded != nil {

@@ -50,7 +50,13 @@ type refusalReads struct {
 }
 
 func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalReads) (T, error)) (T, error) {
-	return watchedRequest(namedRequests{conn: r.conn, unwatched: r.unwatched}, ctx, func() (T, error) {
+	retained := jetStreamPolicy(r.JetStreamContext)
+	if retained != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = retained.context(ctx, retained.request)
+		defer cancel()
+	}
+	return watchedRequest(namedRequests{conn: r.conn, unwatched: r.unwatched, retained: retained}, ctx, func() (T, error) {
 		r.unwatched = true
 		r.JetStreamContext = unwatchedJetStream(r.JetStreamContext)
 		return send(r)

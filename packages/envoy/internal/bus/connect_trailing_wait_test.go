@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -81,12 +82,13 @@ func TestAConnectThatFailsEveryTryWaitsAfterItsLastAsBefore(t *testing.T) {
 
 func TestTheRetryAfterAFailedFirstDialWaitsOnTheDialClock(t *testing.T) {
 	t.Parallel()
-	relayed, dials, closeNext := closingDial(t)
-	closeNext()
+	listener := closingDial(t, passwordServer(t))
+	listener.closeNext(1)
+	dials := listener.dials
 	start := time.Now()
 	dialClock := clocktest.New(start)
 	returned := runCall(func() (*Client, error) {
-		return Connect([]string{relayed}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithDialClock(dialClock))...)
+		return Connect([]string{listener.url}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), handshakesUntilTheGiveUp(t), WithDialClock(dialClock))...)
 	})
 	testwait.Receive(t, "the constructor's first dial", dials)
 	end := start.Add(connectRetryWait)
@@ -107,9 +109,30 @@ func TestTheRetryAfterAFailedFirstDialWaitsOnTheDialClock(t *testing.T) {
 	}
 }
 
-func closingDial(t *testing.T) (string, chan struct{}, func()) {
+func withConnectTimeoutUntil(end clock.Deadline) DialOption {
+	return func(o *connectOpts) { o.connectTimeout = setWait{end: end} }
+}
+
+func handshakesUntilTheGiveUp(t *testing.T) DialOption {
+	return withConnectTimeoutUntil(clock.DeadlineAt(testwait.GiveUpAt(t)))
+}
+
+func passwordServer(t *testing.T) string {
 	t.Helper()
-	server, err := url.Parse(testnats.URL(t))
+	const user, password = "dialer", "dialer-password"
+	config := fmt.Sprintf("jetstream {}\nauthorization {\n  timeout: %q\n  user: %q\n  password: %q\n}\n", testwait.UntilGiveUp(t).String(), user, password)
+	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
+	parsed, err := url.Parse(uri)
+	if err != nil {
+		t.Fatalf("read the test server's URL %s: %v", uri, err)
+	}
+	parsed.User = url.UserPassword(user, password)
+	return parsed.String()
+}
+
+func closingDial(t *testing.T, uri string) *closingListener {
+	t.Helper()
+	server, err := url.Parse(uri)
 	if err != nil {
 		t.Fatalf("read the test server's URL: %v", err)
 	}
@@ -118,25 +141,42 @@ func closingDial(t *testing.T) (string, chan struct{}, func()) {
 		t.Fatalf("listen: %v", err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	dials := make(chan struct{}, connectTries+1)
-	var closing atomic.Bool
+	relayed := *server
+	relayed.Host = listener.Addr().String()
+	l := &closingListener{url: relayed.String(), dials: make(chan struct{}, connectTries+1)}
 	go func() {
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			dials <- struct{}{}
-			if closing.CompareAndSwap(true, false) {
+			l.taken.Add(1)
+			select {
+			case l.dials <- struct{}{}:
+			default:
+			}
+			// Only this loop takes from closing, so a count it reads above zero is still above zero
+			// when it takes one.
+			if l.closing.Load() > 0 {
+				l.closing.Add(-1)
 				_ = conn.Close()
 				continue
 			}
 			go relayTo(conn, server.Host)
 		}
 	}()
-	relayed := *server
-	relayed.Host = listener.Addr().String()
-	return relayed.String(), dials, func() { closing.Store(true) }
+	return l
+}
+
+type closingListener struct {
+	url     string
+	dials   chan struct{}
+	taken   atomic.Int64
+	closing atomic.Int64
+}
+
+func (l *closingListener) closeNext(n int64) {
+	l.closing.Add(n)
 }
 
 func relayTo(conn net.Conn, host string) {
@@ -178,10 +218,11 @@ func callOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string
 
 func TestAReplacementDialWaitsBetweenItsTriesOnTheDialClock(t *testing.T) {
 	t.Parallel()
-	relayed, dials, closeNext := closingDial(t)
+	listener := closingDial(t, passwordServer(t))
+	dials := listener.dials
 	dialClock := clocktest.New(time.Now())
 	client, err := callOnDialClock(t, dialClock, "the constructor", func() (*Client, error) {
-		return Connect([]string{relayed}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), WithClock(clocktest.Held()), WithDialClock(dialClock))...)
+		return Connect([]string{listener.url}, answered(t, WithName(t.Name()), WithEnvironment(lookupOf(nil)), handshakesUntilTheGiveUp(t), WithClock(clocktest.Held()), WithDialClock(dialClock))...)
 	})
 	if err != nil {
 		t.Fatalf("connect through a listener that relays every dial: %v", err)
@@ -191,7 +232,7 @@ func TestAReplacementDialWaitsBetweenItsTriesOnTheDialClock(t *testing.T) {
 		<-dials
 	}
 	start := dialClock.Now()
-	closeNext()
+	listener.closeNext(1)
 	first := client.Connection()
 	first.Close()
 	testwait.Receive(t, "the replacement's first dial, which the listener closes", dials)

@@ -24,7 +24,7 @@ var natsgoClosedAnswer = nats.ErrConnectionClosed
 func TestARequestAForcedReconnectCutOffIsLostOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	gate := newLifeEndHold()
-	client, err := Connect([]string{testnats.URL(t)}, withLifeEndGate(gate.gate))
+	client, err := Connect([]string{testnats.URL(t)}, answered(t, withLifeEndGate(gate.gate))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

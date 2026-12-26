@@ -11,13 +11,15 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -82,10 +84,11 @@ type sizeRig struct {
 	maxPayload int
 }
 
-func newSizeRig(t *testing.T) sizeRig {
+func newSizeRig(t *testing.T, options ...ConnectOption) sizeRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{url})
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream([]string{url}, answered(t, append([]ConnectOption{WithClock(heldClock), WithPublishAcknowledgementClock(heldClock)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -395,14 +398,20 @@ func mustEncode(t *testing.T, item contracts.Envelope) []byte {
 
 func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext(t *testing.T) {
 	t.Parallel()
-	rig := newSizeRig(t)
+	// The windows' deadlines and their first sends' waits for a connection run on a window clock
+	// that stands still until the test's give-up (WithWindowClock, movedAtTheGiveUp), and the live
+	// request's pre-send read and its wait for the stream's answer take the time left to the give-up
+	// (RequestOptions.Timeout), so no five-second bound on the wall clock decides a control.
+	windows := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	rig := newSizeRig(t, WithWindowClock(windows))
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
+	windowEnd := windows.Now().Add(untilGiveUp(t))
 	freshWindow := func() *window {
-		return rig.client.WindowUntil(func() time.Time { return time.Now().Add(time.Minute) }).(*window)
+		return rig.client.WindowUntil(func() time.Time { return windowEnd }).(*window)
 	}
-	spentWindow := rig.client.WindowUntil(func() time.Time { return time.Now().Add(-time.Second) })
-	consumers, err := ConnectSessionConsumers([]string{rig.url}, 0, nil)
+	spentWindow := rig.client.WindowUntil(func() time.Time { return windows.Now().Add(-time.Second) })
+	consumers, err := ConnectSessionConsumers([]string{rig.url}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the session consumers: %v", err)
 	}
@@ -449,7 +458,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		}, sent, pinned},
 		{"a publish window's request", "its deadline live", core, windowHeader(forwardID), func(payload string) error {
 			lastWindow = freshWindow()
-			return <-lastWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})
+			return <-lastWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID, Timeout: untilGiveUp(t)})
 		}, sent, pinned},
 		{"a relay frame", "its connection up", "", frame, func(data string) error {
 			return consumers.Publish(ended, &nats.Msg{Subject: DeliverSubject("ses_spent_time"), Header: frame, Data: []byte(data)})

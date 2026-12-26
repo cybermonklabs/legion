@@ -16,6 +16,8 @@ import (
 	"fmt"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 // StreamConsumerNamesSubject is the subject of a request for one page of the notification stream's
@@ -51,7 +53,6 @@ type consumerNamesPages func(ctx context.Context, offset int) (consumerNamesPage
 // request wait (WithRequestWait), the wait of each request of the context the start sends its other
 // requests through. An owner nil, a connection no client owns, reads no record.
 func consumerNamesOn(owner *Client, conn *nats.Conn) consumerNamesPages {
-	wait := owner.jetStreamWait()
 	return func(ctx context.Context, offset int) (consumerNamesPage, error) {
 		request, err := json.Marshal(struct {
 			Offset int `json:"offset"`
@@ -59,7 +60,7 @@ func consumerNamesOn(owner *Client, conn *nats.Conn) consumerNamesPages {
 		if err != nil {
 			return consumerNamesPage{}, err
 		}
-		ctx, cancel := context.WithTimeout(ctx, wait)
+		ctx, cancel := owner.effectiveRequestWait().withContext(clock.Real(), ctx, RequestTimeout)
 		defer cancel()
 		answer, err := refusedBy(owner, []string{StreamConsumerNamesSubject}, func() (*nats.Msg, error) {
 			return conn.RequestWithContext(ctx, StreamConsumerNamesSubject, request)

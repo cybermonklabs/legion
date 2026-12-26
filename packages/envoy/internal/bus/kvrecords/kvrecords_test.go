@@ -21,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -64,8 +65,7 @@ func newRig(t *testing.T) *rig {
 	admin, err := testnats.ConnectSeed(t, url, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
-	js, err := admin.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
+	js := bustest.JetStream(t, admin)
 	operator, err := testnats.ConnectSeed(t, url, operatorSeed, nats.CustomInboxPrefix(natsgrant.OperatorInbox))
 	require.NoError(t, err)
 	t.Cleanup(operator.Close)
@@ -178,7 +178,7 @@ func TestARecordsCopyRoundTrips(t *testing.T) {
 	want := r.storedMessages(t, "KV_"+bucket)
 	dir := filepath.Join(t.TempDir(), "copy")
 
-	manifest, err := kvrecords.Write(t.Context(), r.operator, bucket, dir, r.key)
+	manifest, err := kvrecords.Write(testwait.Context(t), r.operator, bucket, dir, r.key)
 	require.NoError(t, err, "the released operator's copy of %s", bucket)
 	info, err := r.js.StreamInfo("KV_" + bucket)
 	require.NoError(t, err)
@@ -271,7 +271,7 @@ func TestARestoreTakesKeysWrittenWithARevision(t *testing.T) {
 	require.NoError(t, kv.Delete("s-deleted", nats.LastRevision(revision)))
 
 	dir := filepath.Join(t.TempDir(), "copy")
-	written, err := kvrecords.Write(t.Context(), r.operator, bucket, dir, r.key)
+	written, err := kvrecords.Write(testwait.Context(t), r.operator, bucket, dir, r.key)
 	require.NoError(t, err)
 	_, records, err := kvrecords.Read(dir, bucket, r.keys, written.ManifestSHA256)
 	require.NoError(t, err)
@@ -312,7 +312,7 @@ func TestAKeyRewrittenDuringTheWalkIsInTheCopy(t *testing.T) {
 	captured := r.captureWalk(t, "s-01500")
 
 	dir := filepath.Join(t.TempDir(), "copy")
-	manifest, err := kvrecords.Write(t.Context(), r.operator, bucket, dir, r.key)
+	manifest, err := kvrecords.Write(testwait.Context(t), r.operator, bucket, dir, r.key)
 	require.NoError(t, err)
 	gets, err := r.js.StreamInfo(captured)
 	require.NoError(t, err)
@@ -345,7 +345,7 @@ func TestAMessageStoredUnderAForeignSubjectIsListedNotCopied(t *testing.T) {
 	_, err = r.js.Publish("notifications.roles.x", []byte("a notification"))
 	require.NoError(t, err)
 	require.NoError(t, r.daemon.PublishRequest("$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.daemon-d1", "$KV."+bucket+".victim", []byte(`{"batch":1}`)))
-	require.NoError(t, r.daemon.Flush())
+	require.NoError(t, r.daemon.FlushWithContext(testnats.Context(t)))
 	foreign := testwait.Until(t, "the daemon's pull to store its notification in the bucket's stream, without which the row tests nothing", func() (uint64, bool) {
 		info, err := r.js.StreamInfo("KV_" + bucket)
 		if err != nil || info.State.LastSeq < 4 {
@@ -359,7 +359,7 @@ func TestAMessageStoredUnderAForeignSubjectIsListedNotCopied(t *testing.T) {
 	})
 
 	dir := filepath.Join(t.TempDir(), "copy")
-	manifest, err := kvrecords.Write(t.Context(), r.operator, bucket, dir, r.key)
+	manifest, err := kvrecords.Write(testwait.Context(t), r.operator, bucket, dir, r.key)
 	require.NoError(t, err, "the walk stopped on the notification stored in the bucket's stream")
 	require.Equal(t, []kvrecords.ForeignMessage{{Seq: foreign, Subject: "notifications.roles.x"}}, manifest.Foreign)
 	read, records, err := kvrecords.Read(dir, bucket, r.keys, manifest.ManifestSHA256)
@@ -380,7 +380,7 @@ func TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten(t *testing.T) {
 	r := newRig(t)
 	r.fillBucket(t)
 	source := filepath.Join(t.TempDir(), "copy")
-	copied, err := kvrecords.Write(t.Context(), r.operator, bucket, source, r.key)
+	copied, err := kvrecords.Write(testwait.Context(t), r.operator, bucket, source, r.key)
 	require.NoError(t, err)
 	_, _, err = kvrecords.Read(source, bucket, r.keys, copied.ManifestSHA256)
 	require.NoError(t, err, "the genuine copy")
@@ -578,11 +578,11 @@ func TestAnOlderCopyInANewersPlaceIsRefused(t *testing.T) {
 	require.NoError(t, err)
 	base := t.TempDir()
 	older, newer := filepath.Join(base, "older"), filepath.Join(base, "newer")
-	olderCopy, err := kvrecords.Write(t.Context(), r.operator, bucket, older, r.key)
+	olderCopy, err := kvrecords.Write(testwait.Context(t), r.operator, bucket, older, r.key)
 	require.NoError(t, err)
 	_, err = kv.PutString("s-a", "new")
 	require.NoError(t, err)
-	newerCopy, err := kvrecords.Write(t.Context(), r.operator, bucket, newer, r.key)
+	newerCopy, err := kvrecords.Write(testwait.Context(t), r.operator, bucket, newer, r.key)
 	require.NoError(t, err)
 	require.NotEqual(t, olderCopy.ManifestSHA256, newerCopy.ManifestSHA256)
 	require.NoError(t, os.RemoveAll(newer))

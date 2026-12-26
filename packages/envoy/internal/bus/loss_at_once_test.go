@@ -24,13 +24,13 @@ func TestASessionConsumerCallWhileTheConnectionIsClosedAnswersAtOnce(t *testing.
 func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
 	t.Helper()
 	url := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{url}, WithReplicas(1))
+	owner, err := ConnectOwningStream([]string{url}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	proxy := testnats.StartProxy(t, url)
-	consumers, err := ConnectSessionConsumers([]string{proxy.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{proxy.URL()}, 0, nil, answered(t, acknowledgementsUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("connect the session consumers through the proxy: %v", err)
 	}

@@ -6,14 +6,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/stretchr/testify/require"
 )
 
 func TestADialRequiresExplicitAuthorizationForRemoteNATS(t *testing.T) {
 	t.Parallel()
-	parsed, err := url.Parse(testnats.URL(t))
+	parsed, err := url.Parse(bus.PasswordServer(t))
 	require.NoError(t, err)
 	proxy := testsocks5.Start(t, parsed.Host)
 	parsed.Host = "configured.example.invalid:4222"
@@ -27,7 +26,8 @@ func TestADialRequiresExplicitAuthorizationForRemoteNATS(t *testing.T) {
 	require.ErrorIs(t, err, bus.ErrRemoteNATS)
 	_, err = bus.Dial(t.Name(), []string{parsed.String()}, lookup, bus.WithRemoteNATSAuthorization(false))
 	require.ErrorIs(t, err, bus.ErrRemoteNATS)
-	conn, err := bus.Dial(t.Name(), []string{parsed.String()}, lookup, bus.WithRemoteNATSAuthorization(true))
+	require.Empty(t, proxy.Requests(), "a refused Dial reached the proxy")
+	conn, err := bus.Dial(t.Name(), []string{parsed.String()}, lookup, bus.StartDeadline(t), bus.HandshakesUntilTheGiveUp(t), bus.WithRemoteNATSAuthorization(true))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	require.True(t, conn.IsConnected())
@@ -36,7 +36,7 @@ func TestADialRequiresExplicitAuthorizationForRemoteNATS(t *testing.T) {
 			return "1", true
 		}
 		return lookup(name)
-	})
+	}, bus.StartDeadline(t), bus.HandshakesUntilTheGiveUp(t))
 	require.NoError(t, err)
 	t.Cleanup(legacy.Close)
 	require.Len(t, proxy.Requests(), 2)

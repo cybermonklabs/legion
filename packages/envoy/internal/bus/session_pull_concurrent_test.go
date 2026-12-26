@@ -30,6 +30,8 @@ func (c *detachContextEntry) Done() <-chan struct{} {
 func TestAConcurrentDetachWaitsForDrainInitiationBeforeConfirming(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	holdDetachClock(t, consumers)
+	pullsGetOnlyDeliveries(t, consumers)
 	const session = "ses_concurrent_detach"
 	agent := contracts.LegacyAgentSubject(session)
 	if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {
@@ -131,6 +133,7 @@ func TestAConcurrentDetachWaitsForDrainInitiationBeforeConfirming(t *testing.T) 
 func TestAConcurrentDetachThatEndsLastAnswersTheOutcomeAlreadyRecorded(t *testing.T) {
 	t.Parallel()
 	_, consumers := sessionConsumersOnStream(t)
+	holdDetachClock(t, consumers)
 	const session = "ses_concurrent_detach_outcome"
 	agent := contracts.LegacyAgentSubject(session)
 	if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {

@@ -16,7 +16,7 @@ func setRecordFault(consumers *SessionConsumers, fault func(sessionID string) er
 
 func TestADeleteWhoseResumeRecordCouldNotBeWrittenDeletesNothing(t *testing.T) {
 	t.Parallel()
-	owner, consumers := sessionConsumersOnStream(t)
+	owner, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
 	const session = "ses_delete_unrecorded"

@@ -10,7 +10,6 @@
 ["TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker"]	270
 ["TestAFreshSessionKeyHoldingAStreamInfoAnswerIsRefusedForThatSessionAlone"]	270
 ["TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery"]	270
-["TestAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate"]	270
 ["TestAHandoverEndsAtAWalkTheGrantRefusesWhileItsHolderReadFailed"]	270
 ["TestAHandoverOfAClaimedRoleRetriesAHolderResolutionThatFailed"]	270
 ["TestAHandoverPassReadsAStoreThatCannotAnswerAsAnError"]	270
@@ -40,7 +39,6 @@
 ["TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait"]	270
 ["TestARepeatWhoseCopyReadDoesNotAnswerAnswers503"]	270
 ["TestARepositoryGapSentForgetsOnlyTheMarkTheFrameCarried"]	270
-["TestAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMaybeStored"]	270
 ["TestARetryAfterTheHourLeavesACopyAnotherSessionReceivedStanding"]	270
 ["TestARetryDuringItsFramesWithdrawalIsAnsweredBeforeTheMarkLands"]	270
 ["TestARetryOfALateForwardATakeoverCopiedFirstForwardsNothingMore"]	270
@@ -68,7 +66,6 @@
 ["TestRelayRunExitReportsOnlyAWakeItsRestartDidNotRead"]	270
 ["TestSessionConsumerBurstOfRestartsDeliversEveryBacklog"]	270
 ["TestSessionConsumerUnsubscribeShrinksTheFilter"]	270
-["TestTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess"]	270
 ["TestTheCountAndTheFilterJudgeAStoredTopicByOneRule"]	270
 ["TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce"]	270
 ["TestTheListenersNATSClientReportsASilentCutWithinSeconds"]	270

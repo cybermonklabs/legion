@@ -52,8 +52,28 @@ func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	return answered(t, options...)
 }
 
+func AnsweredFailingDials(t *testing.T, options ...ConnectOption) []ConnectOption {
+	return answeredFailingDials(t, options...)
+}
+
+func StartDeadline(t testing.TB) DialOption {
+	return startDeadline(t)
+}
+
+func HandshakesUntilTheGiveUp(t *testing.T) DialOption {
+	return handshakesUntilTheGiveUp(t)
+}
+
+func PasswordServer(t *testing.T) string {
+	return passwordServer(t)
+}
+
 func MovedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 	return movedAtTheGiveUp(t, fake)
+}
+
+func AcknowledgementsUntilTheGiveUp(t testing.TB) ConnectOption {
+	return acknowledgementsUntilTheGiveUp(t)
 }
 
 func WithReconnectWaitTick(tick func()) ConnectOption {

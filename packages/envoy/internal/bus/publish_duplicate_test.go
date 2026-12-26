@@ -4,9 +4,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -14,7 +16,8 @@ import (
 
 func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -84,7 +87,7 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 
 func TestPublishRetainedKeepsOneCopyPerMsgID(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, acknowledgementsUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

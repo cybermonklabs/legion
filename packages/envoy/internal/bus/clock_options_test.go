@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -37,10 +38,10 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 			var (
 				conn *nats.Conn
 				js   nats.JetStreamContext
-				want time.Duration
+				wait func() time.Duration
 			)
 			if row.unowned {
-				want = RequestTimeout
+				wait = func() time.Duration { return RequestTimeout }
 				conn = testnats.Connect(t, uri)
 				t.Cleanup(conn.Close)
 				var err error
@@ -48,24 +49,26 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 					t.Fatalf("open the legacy jetstream context: %v", err)
 				}
 			} else {
-				client, err := Connect([]string{uri}, answered(t, WithName(t.Name()))...)
+				client, err := Connect([]string{uri}, answered(t, WithFallbackWaitUntil(clock.Deadline{}), WithName(t.Name()))...)
 				if err != nil {
 					t.Fatalf("connect: %v", err)
 				}
 				t.Cleanup(func() { closeClient(t, client) })
 				conn, js = client.Connection(), client.JS()
-				want = client.jetStreamWait()
+				wait = client.jetStreamWait
 			}
 			bucket := "jetstream_default_" + strings.NewReplacer(" ", "_").Replace(row.name)
+			before := wait()
 			kv, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+			after := wait()
 			if err != nil {
 				t.Fatalf("open the bucket: %v", err)
 			}
-			if want == natsGosDefaultTimeout {
+			if before == natsGosDefaultTimeout {
 				t.Fatalf("control: the row's expected bound is nats.go's own %s, which the bus no longer leaves on a handle", natsGosDefaultTimeout)
 			}
-			if got := kv.Streams().Options().DefaultTimeout; got != want {
-				t.Fatalf("the handle's jetstream default timeout = %s, want %s", got, want)
+			if got := kv.Streams().Options().DefaultTimeout; got > before || got < after {
+				t.Fatalf("the handle's jetstream default timeout = %s, want the client's request wait as the handle opened: %s read before the open, %s after it", got, before, after)
 			}
 		})
 	}
@@ -240,8 +243,8 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 			options []ConnectOption
 			ends    time.Duration
 		}{
-			{name: "RequestTimeout", ends: RequestTimeout},
-			{name: "WithBucketReadTimeout(0)", options: []ConnectOption{WithBucketReadTimeout(0)}, ends: RequestTimeout},
+			{name: "RequestTimeout", options: []ConnectOption{WithFallbackWaitUntil(clock.Deadline{})}, ends: RequestTimeout},
+			{name: "WithBucketReadTimeout(0)", options: []ConnectOption{WithBucketReadTimeout(0), WithFallbackWaitUntil(clock.Deadline{})}, ends: RequestTimeout},
 			{name: "WithBucketReadTimeout(1m)", options: []ConnectOption{WithBucketReadTimeout(time.Minute)}, ends: time.Minute},
 		} {
 			t.Run(row.name+" on "+bound.name, func(t *testing.T) {
@@ -444,12 +447,41 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 }
 
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
-	end, bounded := testwait.GiveUpAt(t)
-	if !bounded {
-		return options
+	giveUp := testnats.GiveUpDeadline(t)
+	return append([]ConnectOption{WithFallbackWaitUntil(giveUp), WithStartDeadline(giveUp)}, options...)
+}
+
+func answeredFailingDials(t *testing.T, options ...ConnectOption) []ConnectOption {
+	return append([]ConnectOption{WithFallbackWaitUntil(testnats.GiveUpDeadline(t))}, options...)
+}
+
+func startDeadline(t testing.TB) DialOption {
+	return WithStartDeadline(testnats.GiveUpDeadline(t))
+}
+
+func answeredOnTheWallClock(t *testing.T, options ...ConnectOption) []ConnectOption {
+	return answered(t, options...)
+}
+
+func jetStreamUntilTheGiveUp(t testing.TB, conn *nats.Conn, opts ...nats.JSOpt) nats.JetStreamContext {
+	t.Helper()
+	js, err := JetStreamUntil(testwait.Context(t), conn, testnats.GiveUpDeadline(t), opts...)
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
 	}
-	left := time.Until(end)
-	return append([]ConnectOption{WithStartHangGuard(left), WithRequestWait(left)}, options...)
+	return js
+}
+
+// acknowledgementsUntilTheGiveUp is the client's acknowledgement clock
+// (WithPublishAcknowledgementClock) a fake that nothing moves before the test's give-up
+// (movedAtTheGiveUp), for a client whose stored publishes the row needs acknowledged: each stored
+// publish's bound (PublishBound) and each wait for a stream acknowledgement in a publish window run
+// on that clock, and their spans on the wall clock, PublishBound's five seconds among them, are
+// margins a loaded runner can pass, which would end a publish acknowledged after them as one
+// nobody answered. A publish left unanswered ends at the give-up, where the row fails naming the
+// move. Under -timeout 0 nothing moves the fake.
+func acknowledgementsUntilTheGiveUp(t testing.TB) ConnectOption {
+	return WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now())))
 }
 
 func movedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
@@ -604,3 +636,13 @@ type namedBucket struct {
 }
 
 func (b namedBucket) Bucket() string { return b.name }
+
+// readsUntilTheGiveUp is ctx with a run of reads (withReadLimit) whose read limits run on a fake
+// that nothing moves before the test's give-up (movedAtTheGiveUp), for a row that holds a read's
+// reply until the drop of the connection reaches the client. On the wall clock, once a read of the
+// run is answered, each later read's limit is at most RequestTimeout's ten seconds
+// (readLimit.answered), whatever first limit the row gave (firstReadLimitKey), so a held read
+// would end there, before the drop it waits for. Under -timeout 0 nothing moves the fake.
+func readsUntilTheGiveUp(t testing.TB, ctx context.Context) context.Context {
+	return startReads(ctx, movedAtTheGiveUp(t, clocktest.New(time.Now())))
+}

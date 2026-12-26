@@ -15,6 +15,8 @@ import (
 func TestAReleaseWhoseConnectionReconnectsDuringDrainReportsTheReconnectAndReturnsItsMessages(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	holdDetachClock(t, consumers)
+	pullsGetOnlyDeliveries(t, consumers)
 	const session = "ses_reconnect_during_drain"
 	agent := contracts.LegacyAgentSubject(session)
 	if _, err := consumers.Ensure(rowWait(t), session, []string{agent}, 0); err != nil {

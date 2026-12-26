@@ -23,7 +23,7 @@ func ownWait(t *testing.T) time.Duration { return testwait.Remaining(t, ownWaitS
 func heldClient(t *testing.T, opts ...ConnectOption) (*Client, *testnats.ReplyHold) {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
-	client, err := ConnectOwningStream([]string{hold.URL()}, append([]ConnectOption{WithReplicas(1)}, opts...)...)
+	client, err := ConnectOwningStream([]string{hold.URL()}, answeredOnTheWallClock(t, append([]ConnectOption{WithReplicas(1)}, opts...)...)...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
@@ -170,12 +170,12 @@ func lostReplyBucket(t *testing.T, c *Client) KeyValue {
 func TestAStreamReadTheDropCutOffReleasesTheCallsWaitingOnIt(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
-	owner, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1))
+	owner, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the session consumers: %v", err)
 	}
@@ -203,12 +203,12 @@ func TestAStreamReadTheDropCutOffReleasesTheCallsWaitingOnIt(t *testing.T) {
 func TestAPullWhoseConnectionDropsEndsAtTheDrop(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
-	owner, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1))
+	owner, err := ConnectOwningStream([]string{hold.URL()}, answered(t, WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the session consumers: %v", err)
 	}

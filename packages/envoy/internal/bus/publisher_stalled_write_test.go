@@ -52,13 +52,10 @@ func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	testnats.RequireSocketQueues(t)
 	start := time.Now()
-	fake := clocktest.New(start)
-	client, hold := heldHandshakeClient(t, WithClock(fake))
+	fake := movedAtTheGiveUp(t, clocktest.New(start))
+	client, hold := heldHandshakeClient(t, WithClock(fake), WithBucketReadTimeout(RequestTimeout))
 	conn := client.Connection()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
+	js := jetStreamUntilTheGiveUp(t, conn)
 	const bucket, key, valueBound = "kv_stalled_size", "large", 4096
 	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage, MaxValueSize: valueBound})
 	if err != nil {
@@ -198,8 +195,8 @@ func TestTheMaxPayloadDiagnosticFollowsTheInstalledConnection(t *testing.T) {
 
 func TestABackgroundInstallDoesNotWaitForAHeldHandshake(t *testing.T) {
 	t.Parallel()
-	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-	conn, err := nats.Connect(hold.URL(), nats.ReconnectWait(10*time.Millisecond))
+	hold := testnats.StartHandshakeHold(t, unauthenticatedServer(t))
+	conn, err := nats.Connect(hold.URL(), nats.ReconnectWait(10*time.Millisecond), nats.Timeout(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}

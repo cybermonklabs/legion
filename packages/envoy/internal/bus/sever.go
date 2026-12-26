@@ -15,9 +15,10 @@ import (
 var errSevered = errors.New("bus: the connection was severed")
 
 type severableDialer struct {
-	dial     func(ctx context.Context, network, address string) (net.Conn, error)
-	severing context.Context
-	cancel   context.CancelFunc
+	dial      func(ctx context.Context, network, address string) (net.Conn, error)
+	severing  context.Context
+	cancel    context.CancelFunc
+	handshake setWait
 
 	mu        sync.Mutex
 	open      []weak.Pointer[severableConn]
@@ -43,7 +44,7 @@ func (d *severableDialer) Dial(network, address string) (net.Conn, error) {
 	if socket == nil {
 		socket = conn
 	}
-	kept := &severableConn{Conn: conn, socket: socket}
+	kept := &severableConn{Conn: conn, socket: socket, handshake: d.handshake}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	kept.marked = d.marking
@@ -127,7 +128,8 @@ func (d *severableDialer) marked() bool {
 
 type severableConn struct {
 	net.Conn
-	socket net.Conn
+	socket    net.Conn
+	handshake setWait
 
 	// first is read only by Read, which nats.go calls from one goroutine at a time; info is
 	// written once, from first, and read by a HubGate.
@@ -147,6 +149,15 @@ func (c *severableConn) Read(b []byte) (int, error) {
 		}
 	}
 	return n, err
+}
+
+func (c *severableConn) SetDeadline(t time.Time) error {
+	if !t.IsZero() && !c.handshake.end.IsZero() {
+		if end := time.Now().Add(c.handshake.left()); end.Before(t) {
+			t = end
+		}
+	}
+	return c.Conn.SetDeadline(t)
 }
 
 func (c *severableConn) Write(b []byte) (int, error) {
