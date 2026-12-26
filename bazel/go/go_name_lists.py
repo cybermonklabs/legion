@@ -4,8 +4,8 @@
 The Go test targets split a package's tests between them by name: a part (bazel/go/defs.bzl's
 go_test_part) runs the tests its `-test.run` names, and its package's own `<dir>_test` skips
 them (the alone rows, the plugin-pack tests, the store-form counts, the web fixture, the test
-groups), or a plain part runs what the race build cannot run (the `!race` rows, the claim model,
-the source guards, the pg_stat_statements rows). The lists are written by hand, so a test that is
+groups), or a plain part runs what the race build cannot run (the `!race` rows, the source
+guards, the pg_stat_statements rows). The lists are written by hand, so a test that is
 renamed, moved or added later would leave a list naming nothing, or would run in no target or in
 two, and stay green. This program holds the targets' lists, read from Bazel, to these rules:
 
@@ -68,7 +68,7 @@ shell service test holds no inner Go test, so it is no target here either.
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
 module's), and a by-name file (a _test.go file whose tests a plain part's -test.run names, such as
-the claim model's or the pg_stat_statements rows') that lost its `//go:build !race` (its tests
+the pg_stat_statements rows') that lost its `//go:build !race` (its tests
 would then run twice, in the race target and in their part, not nowhere).
 
 Usage: go_name_lists.py [--rules FILE] [--findings FILE]   (run from the repository's root)
@@ -424,14 +424,16 @@ def top_level_spans(code: str, path) -> list:
 
 
 def race_impossible_tests_of(path: Path) -> set:
-    """The tests of one _test.go file that only a plain run covers: every test of a file the race
-    build does not compile (`//go:build !race`), and every test whose own body reads raceEnabled.
-    The constant's declaration, and a mention in a comment or a string, count for nothing. A
-    `//go:build` that names race in another form, and a raceEnabled no top-level test encloses (a
-    helper's, which a later test may be the one caller of), are problems of the file."""
+    """The tests of one _test.go file that only a plain run covers: every test of a file tagged
+    `!race`, `!race && testhooks` or `linux && !race && testhooks`, and every test whose own body
+    reads raceEnabled. The constant's declaration, and a mention in a comment or a string, count
+    for nothing. A `//go:build` that names race in another form, and a raceEnabled no top-level
+    test encloses (a helper's, which a later test may be the one caller of), are problems of the file."""
     text = path.read_text(errors="replace")
     found = GO_BUILD_LINE.search(text)
     constraint = found.group(1) if found else ""
+    if constraint in ("!race && testhooks", "linux && !race && testhooks"):
+        constraint = "!race"
     if constraint not in ("", "race", "!race") and re.search(r"\brace\b", constraint):
         raise ValueError(f"{path}: `//go:build {constraint}` names race in a form this check does not read; "
                          "teach race_impossible_tests_of() the form, or the plain run loses the file's tests")
