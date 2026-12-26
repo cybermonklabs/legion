@@ -691,7 +691,7 @@ func testClusteredNatsHubWebsocketReconnect(t *testing.T, initialRefusals, recon
 		natsgo.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
 			p, err := cipherclient.ConnectionProof(key, token, string(nonce))
 			return []byte(p), err
-		}), natsgo.Token(token), natsgo.ReconnectWait(50*time.Millisecond), natsgo.MaxReconnects(-1),
+		}), natsgo.Token(token), natsgo.ReconnectWait(50 * time.Millisecond), natsgo.MaxReconnects(-1),
 		natsgo.ReconnectErrHandler(func(_ *natsgo.Conn, err error) { recordRetryError(err, true) }),
 		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { recordRetryError(err, false) }),
 		natsgo.ReconnectHandler(func(*natsgo.Conn) { reconnect() }),
