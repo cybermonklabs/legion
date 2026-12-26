@@ -153,6 +153,8 @@ func (s *server) forwardBoundCompletion(w http.ResponseWriter, r *http.Request, 
 	if !capable {
 		return reportDecision{}, false
 	}
+	unlock := s.issueLocks.Lock(position.issue.Key)
+	defer unlock()
 	var launch record.ReportLaunch
 	var found bool
 	err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
