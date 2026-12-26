@@ -213,8 +213,8 @@ func pgxLevelName(level pgx.TxIsoLevel) string {
 
 // A raise (RaiseFence) to an epoch above the fence writes it, with when and by whom, while it holds
 // the project's gate exclusively; a raise to the fence's own epoch or below it changes nothing and
-// answers the fence as it stands; a raise of one project leaves another's fence at 0, which reads
-// with no time and no raiser (ReadFence).
+// answers the fence as it stands; a raise of one project leaves another's fence as it was. A
+// fence of 0 reads with no time and no raiser (ReadFence).
 func TestARaiseMovesTheFenceOnlyUp(t *testing.T) {
 	t.Parallel()
 	database := fenceRig(t)
@@ -274,8 +274,8 @@ func insertEarlierBuild(ctx context.Context, q interface {
 // passes. From then on the database refuses such a build's registration (the trigger of migration
 // 20261208055908): a new row (SQLStateActivationBesideAFence, naming the fence), and an insert whose
 // conflict would take the existing row of such a process, one that stood before the fence, as a
-// heartbeat, since Postgres fires a BEFORE INSERT trigger for that statement too. A registration
-// at another level than read committed is refused whatever the fences
+// heartbeat, since Postgres fires a BEFORE INSERT trigger for that statement too. Such a
+// build's registration at another level than read committed is refused whatever the fences
 // (SQLStateActivationIsolation), and one of this build, which writes its fence registration first,
 // is admitted.
 func TestNoRaiseBesideAnEarlierBuildAndNoEarlierBuildBesideAFence(t *testing.T) {

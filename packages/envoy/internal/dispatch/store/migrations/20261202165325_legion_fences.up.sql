@@ -4,8 +4,9 @@
 --
 -- A write of a Legion daemon names its epoch (Legion-Epoch), and Dispatch refuses an epoch below
 -- the fence of the daemon's project with 409 STALE_EPOCH, before the write has any effect and again
--- before each transaction of it that wrote commits (internal/dispatch/legion/fence.go,
--- TransactionStep). A new daemon leader raises the fence to its epoch (legion.RaiseFence).
+-- before each transaction opened on its context that wrote commits
+-- (internal/dispatch/legion/fence.go, TransactionStep). A new daemon leader raises the fence to its
+-- epoch (legion.RaiseFence).
 --
 -- legion_fences is one row for each project whose fence a raise set, and legion.RaiseFence is its
 -- only writer: the epoch the fence stands at (from 1), when the raise that set it wrote it (holding
@@ -29,8 +30,8 @@
 --
 -- The table has no foreign key to server_processes: adding one takes SHARE ROW EXCLUSIVE on
 -- server_processes, which waits on the heartbeats. Where an earlier build deletes a
--- server_processes row (its prune), that process's row here stays, and readers ignore it, since each
--- reads from server_processes rows.
+-- server_processes row (its prune), that process's row here stays, and
+-- processes.EarlierFenceBuilds ignores it, since it reads from server_processes rows.
 --
 -- legion_fence_activation is the function of the trigger server_processes_legion_fence_activation,
 -- which migration 20261208055908_server_processes_legion_fence_trigger creates on server_processes,
@@ -46,7 +47,7 @@
 --   - LF001, a transaction at an isolation level other than read committed, whatever the fences
 --     are: at repeatable read or serializable its read of legion_fences below would read the
 --     transaction's snapshot, which can be older than a raise that committed while it waited for the
---     activation lock. No deployment runs another level, so this fails closed and costs nothing.
+--     activation lock.
 --   - LF002, a row while legion_fences holds any fence, named in the message: a process of a build
 --     that does not check the fence would commit a deposed daemon's writes. A build registers its
 --     process before it serves (cmd/dispatch's joinRegistry), so such a build cannot start once a
@@ -59,12 +60,12 @@
 -- registration of an earlier build and a raise cannot both pass on what the other has not
 -- committed: the registration waits for each raise that holds the lock and then reads the fence it
 -- committed, a raise waits for a registration that holds it and then reads its row, and raises of
--- two projects take it together, waiting on each other only where such a registration waits for
--- it between them: PostgreSQL queues a later raise's shared request behind that registration's
--- exclusive one. The read is a statement after the lock, which at read
--- committed reads what committed during the wait. Only raises hold the lock shared, and each bounds
--- each of its own lock waits at 5 seconds (lock_timeout), so a registration waits for it about that
--- long at most, as the owner lock gate's registration (migration 20261115200014) is bounded at 5.
+-- two projects take it together, waiting on each other for it only where such a registration waits
+-- for it between them: PostgreSQL queues a later raise's shared request behind that registration's
+-- exclusive one. The read is a statement after the lock, which at read committed reads what
+-- committed during the wait. Only raises hold the lock shared, and each bounds each of its own lock
+-- waits at 5 seconds (lock_timeout), so a registration waits for it about that long at most, as the
+-- owner lock gate's registration (migration 20261115200014) is bounded at 5.
 --
 -- Every table in the function is written with its schema, and every function it calls with
 -- pg_catalog: it runs under the caller's search_path, and a login that can create objects in schema

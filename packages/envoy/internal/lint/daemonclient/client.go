@@ -58,17 +58,17 @@ func Shape(method, pattern string) string {
 // each operand or verb standing for one wildcard, a query dropped. A path may be a call of a
 // function of the same directory's package (pathHelpers) that returns one such expression; a call
 // of any identifier of a helper's name, a local or a parameter that shadows it included, is read
-// as a call of that helper. A transport call whose method is no http.Method* name or whose path
-// it cannot read is a problem, named by its file and line, and so is each of these shapes of a
-// send that no transport call
-// shows: a request built or sent outside the bodies of the client's transports (sends, called or
-// used as a value, and an http.Request literal), but a RoundTrip in a method named RoundTrip,
-// through which a RoundTripper hands on a request; a method named like a transport on another type
-// than clientType or outside Dir's own package; a transport used other than as the function
-// of a call; and a dot import of net/http. It reads no route: a caller matches each call to the
-// route whose Shape is the call's method and pattern. It reads no data flow either, so it trusts a
-// send in a transport's body to go to the method and path the transport's callers give, and a
-// RoundTrip method to hand on the request it is handed unchanged.
+// as a call of that helper. A transport call whose method is no http.Method* name, and one with
+// another method than Get whose path it cannot read, is a problem, named by its file and line, and
+// so is each of these shapes of a send that no transport call shows: a request built or sent
+// outside the bodies of the client's transports (sends, called or used as a value, and an
+// http.Request literal), but a RoundTrip in a method named RoundTrip, through which a RoundTripper
+// hands on a request; a method named like a transport on another type than clientType or outside
+// Dir's own package; a transport used other than as the function of a call; and a dot import of
+// net/http. It reads no route: a caller matches each call to the route whose Shape is the call's
+// method and pattern. It reads no data flow either, so it trusts a send in a transport's body to go
+// to the method and path the transport's callers give, and a RoundTrip method to hand on the
+// request it is handed unchanged.
 func Read(root string) ([]Call, []string, error) {
 	dir := filepath.Join(root, filepath.FromSlash(Dir))
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {

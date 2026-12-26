@@ -16,7 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each write of legion_fences outside Writer, and a Writer that holds another
+// Analyzer reports each write of legion_fences that a non-test file outside Writer makes in SQL the
+// fold can read, and a Writer that holds another
 // number of distinct writes of the table than WriterWrites.
 var Analyzer = &analysis.Analyzer{
 	Name:     "fencewriter",
@@ -28,7 +29,7 @@ var Analyzer = &analysis.Analyzer{
 // Writer is the one file of the module allowed to write a row of legion_fences, by its path
 // within packages/envoy, and WriterWrites is the writes of the table it holds: RaiseFence's
 // insert. A count the fold sees change (a statement moved, or was written around a value the fold
-// cannot resolve) is reported, so the rule never passes by seeing nothing.
+// cannot resolve) is reported, so the rule never passes Writer by seeing nothing.
 const (
 	Writer       = "internal/dispatch/legion/fence.go"
 	WriterWrites = 1

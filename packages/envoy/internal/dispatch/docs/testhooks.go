@@ -337,8 +337,8 @@ func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 	s.beforeSettleStart = hook
 }
 
-// AfterConditionalEditAdmissionForTest sets the hook a conditional edit runs once its admission's
-// transaction has ended, committed or refused, and before AcquireConditionalEdit returns to the
+// AfterConditionalEditAdmissionForTest sets the hook a conditional edit runs once its admission
+// has ended, stored or refused, and before AcquireConditionalEdit returns to the
 // request, whose own transaction begins after (afterConditionalEditAdmission). Tests in package api
 // read the document's queue rows there, to see whether an admission a raise of the Legion fence
 // refused stored anything, which the request's later release would hide. It is set before the

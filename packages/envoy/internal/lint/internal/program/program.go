@@ -235,8 +235,8 @@ const (
 	FromStep
 )
 
-// Origin is one place a context may come from; a list of them is every place one expression's
-// context may come from.
+// Origin is one place a context may come from; a list of them is each place the
+// summary follows one expression's context to.
 // For a call of a function of no body in the module (another module's, package context's, a
 // function value), the context it returns comes from its first context argument. So does the one
 // a clock returns from each method of clock.Clock that returns a context, called on an interface of

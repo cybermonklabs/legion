@@ -38,40 +38,6 @@ func at(file string, line int, function, what string) string {
 	return fmt.Sprintf("cmd/tool: internal/dispatch/%s:%d: fencewrite: a route a Legion daemon's write reaches runs, in %s, %s", file, line, function, what)
 }
 
-// From the write routes a Legion daemon's credential reaches the fence's wrapper on (a POST of a
-// route file, one that needs the legion-status scope the daemon holds, one any credential may call,
-// a row of the settings scope that names the controller rule, and the rows of /api/v1 and
-// /api/v2), each bare write is reported where it is made: in a handler; in the work a handler hands
-// the server's background tracker; in the Replay a call in a row's declaration builds, and in the
-// callback a call that call is handed returns (replayUpload's), and so in each replay keyedReplays
-// builds (replayKeptUpload's), which no route's declaration names; in the Reread, the RefuseKey,
-// the KeyedFor, the AuthorizeRequestKey and the AuthorizeStoredSuccess a row's declaration names
-// (rereadCommentReply, refuseClaimKey, patchIssueKeyedRoute, authorizeClaimKey,
-// authorizeStoredIssue); in a function written into a field of keyedRoute that no call reaches
-// (refuseStatusKey); in a layer
-// routeLayers puts inside fenceDaemonWrites, in one whose call's result is only handed to such a
-// layer (reportsContextEnd), and in one handed in turn to that one (routeOwnHandler's
-// timesHandler); in a function a call returns that a struct field of another package holds
-// (going.Request's Search); in a function reached only through the field a constructor's
-// parameter fills, handed on from the constructor that names it (newMentionSender to
-// newMentionSenderOn); in one a helper returns into a variable that is handed to that constructor
-// (startStoredMentionSender) or to the one that hands it on (startForwardedMentionSender), the
-// variable passed first through a function that returns its parameter (startWrappedMentionSender),
-// one passed through a method that returns its parameter, called as a method expression, whose
-// receiver is its first argument (startExpressedMentionSender), or a call through a variable that
-// holds what a helper returns (startCalledMentionSender); and in
-// one handed on from one package's first function to another's (relay.Forward to lane.New). What
-// the rule leaves is not: a read; a GET; the raise; a route whose OAuth scopes the daemon lacks,
-// that only a person signed in at a browser may call, or that belongs to the deployment; a layer
-// outside the fence's check, also where a layer inside it
-// hands back the handler it is handed (passReads); the stops; the allowed functions; the shared
-// pool's transactions on the request's context; the Replay a declaration names that writes in a
-// transaction; the AuthorizeRequestKey and AuthorizeStoredSuccess callbacks that write in
-// transactions (authorizeFencedClaim, authorizeFencedStoredIssue); a callback held in a variable of
-// the same name that fills a field no route runs
-// (startMentionLog); and one handed to an interface method whose one implementation stores it in
-// the field a route runs (startLater), since a call of an interface method fills no
-// implementation's field.
 func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), func(line string) bool {
@@ -113,34 +79,6 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 	linttest.Expect(t, got, want...)
 }
 
-// Each transaction of the shared pool a daemon route's walk reaches is reported where its context
-// is not the request's: one begun on context.Background(), through a method value of the pool or a
-// method expression handed it; on store.WithFenceStep with a nil step and with the step of a
-// context made from nothing; on a context a function of another package returns made from nothing
-// (docs.Service.Detach); pgx's BeginFunc and BeginTxFunc handed the pool and context.Background();
-// a transaction of another package whose context parameter a daemon route hands
-// context.Background() (docs.Service.Apply); a retry whose write, held in a variable, runs on the
-// server's lifetime, a field no reached function fills (retryRecord); the mention sender's lane,
-// whose context is such a field (mentionSender.serve's), in each callback a constructor's parameter
-// fills its field with; a struct literal whose embedded context is made from nothing; a function
-// handed a context made in a function fencewrite.Allowed names and one made in another, which is
-// judged by the other (refreshStats); context.Background() handed through a method expression,
-// whose receiver is its first argument, to a method that begins a transaction on it (server.begin)
-// and to a function of another package that derives the context it returns (docs.Service.Derive);
-// context.Background() in the reread keyedRereads names for a /api/v1 route (rereadMessageReply);
-// context.Background() in a goroutine's literal of a function Allowed does not name
-// (docs.Service.closeElsewhere); and context.Background() handed to a clock's WithTimeout through
-// the clock interface. Not reported: the request's context, through a method value or a method
-// expression, one derived from it in another package (docs.Service.Derive), through
-// store.WithoutBeforeCommit or by a struct literal that embeds it, store.WithFenceStep with
-// legion.TransactionStep's step or with the step store.FenceStepOf reads off the request's context
-// (retryRecordFenced), a function only an allowed function hands its context (refreshTerms), one
-// handed only the context a goroutine's literal of an allowed function makes
-// (docs.Service.closeRoom), and the context a clock's WithTimeout or WithDeadline derives from the
-// request's, through the clock interface and through a function of package clock that takes a
-// narrower interface of its own (postClocked): the clock the server holds is the fake, whose
-// contexts embed no context, and the clock's contract, not the fake, decides what the context
-// derives from.
 func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), func(line string) bool {

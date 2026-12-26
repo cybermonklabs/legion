@@ -771,9 +771,9 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 // A commit that a step refused before its COMMIT (a *store.BeforeCommitError, as the Legion
 // fence's step refuses one) is known to have rolled back, which a commit that failed otherwise is
 // not: the room the write was made on, whose cursor the commit advanced through the write's version
-// before it committed (takeRoomCursors), stands where it stood and holds its text, no room fails,
-// and the write's slot is released. A commit that failed otherwise still fails the room, which
-// reloads the durable document (TestFailedLiveWritesReloadTheDurableDocument).
+// before it committed (takeRoomCursors), stands where it stood and holds its text, that
+// room does not fail, and the write's slot is released. A commit that failed otherwise still fails
+// the room, which reloads the durable document (TestFailedLiveWritesReloadTheDurableDocument).
 func TestACommitRefusedBeforeItsCOMMITLeavesItsRoomAsItWas(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

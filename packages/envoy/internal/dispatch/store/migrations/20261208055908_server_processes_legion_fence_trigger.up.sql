@@ -14,11 +14,11 @@
 --
 -- Locks: every statement here is a `set` or a `create or replace trigger`, so no row of any
 -- existing table is read or rewritten. `create or replace trigger`
--- takes SHARE ROW EXCLUSIVE on `server_processes` alone (waits for writers only, never for
--- readers), under a 500ms `lock_timeout`. While its lock request waits for a writer already in
--- flight, a heartbeat or a registration, every later writer of `server_processes` queues behind
--- it. The bound keeps that queue to half a second; then the runner rolls the attempt back and
--- applies the migration again.
+-- takes SHARE ROW EXCLUSIVE on `server_processes` alone (waits for writers, vacuums and
+-- index builds, never for readers), under a 500ms `lock_timeout`. While its lock request waits for
+-- a writer already in flight, a heartbeat or a registration, every later writer of
+-- `server_processes` queues behind it. The bound keeps that queue to half a second; then the runner
+-- rolls the attempt back and applies the migration again.
 set local lock_timeout = '500ms';
 
 create or replace trigger server_processes_legion_fence_activation before insert on public.server_processes

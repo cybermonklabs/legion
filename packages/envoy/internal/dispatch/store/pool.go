@@ -1883,8 +1883,8 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // (docs.Service.admitConditionalEdit), since it commits before the request's write and a crash
 // between the two must leave the key for the repeat to run rather than answer it KEY_COMMITTED for
 // a write nobody made, and so do the records of a write's related checks and suggestions (api's
-// insertRelatedChecks and persistSuggestions) and of a going run's posts and searches (api's
-// execRecord). The writing check's events log opens the transaction of each row with it
+// insertRelatedChecks and persistSuggestions) and of a going run's posts and of each search
+// (api's execRecord). The writing check's events log opens the transaction of each row with it
 // (Store.InsertWritingCheckEvent): the row is the check's record of the request's write and no
 // part of that write, so its transaction must not take the step that marks the request's key
 // committed. It leaves the fence's step (WithFenceStep): the conditional-edit queue's and the

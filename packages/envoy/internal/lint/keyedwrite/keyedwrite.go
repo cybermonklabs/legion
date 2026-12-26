@@ -361,8 +361,8 @@ type Guard struct {
 }
 
 // NewGuard is a walk of p that follows nothing past a function stops names and refuses no
-// statement of a function allowed names. With followDetached it follows the work a call hands the
-// server's background tracker as well.
+// statement it judges against a function allowed names (Judge). With followDetached it follows the
+// work a call hands the server's background tracker as well.
 func NewGuard(p *program.Program, stops, allowed []Exception, followDetached bool) *Guard {
 	return &Guard{
 		program:        p,
@@ -377,9 +377,9 @@ func NewGuard(p *program.Program, stops, allowed []Exception, followDetached boo
 	}
 }
 
-// Walk marks fn and everything it runs reached: its own calls, a go statement's and a deferred
-// one's, and every function it hands any call, written in place or stored in a variable it is
-// handed; with followDetached, the work it hands the server's background tracker too.
+// Walk marks fn and everything it runs, but the stops, reached: its own calls, a go statement's and
+// a deferred one's, and every function it hands any call, written in place or stored in a variable
+// it is handed; with followDetached, the work it hands the server's background tracker too.
 func (g *Guard) Walk(fn *program.Func) {
 	if g.reached[fn] {
 		return
@@ -403,13 +403,14 @@ func (g *Guard) Walk(fn *program.Func) {
 }
 
 // Reaches reports whether the walk reached fn, Stopped whether it met fn among its stops, and
-// Allowed whether fn is one of the functions whose statements it refuses none of.
+// Allowed whether fn is one of the functions it refuses no statement against.
 func (g *Guard) Reaches(fn *program.Func) bool { return g.reached[fn] }
 func (g *Guard) Stopped(fn *program.Func) bool { return g.stopped[fn] }
 func (g *Guard) Allowed(fn *program.Func) bool { return g.allowed[fn] }
 
 // Judge reports, in pass, each statement of a reached function the rule refuses, with refusal,
-// whose two verbs are the function it is made in and what it is, and answers the reached
+// whose two verbs are the function it is judged against (the one it is made in, or the caller that
+// hands that one its SQL) and what it is, and answers the reached
 // functions in the program's order.
 func (g *Guard) Judge(pass *analysis.Pass, refusal string) []*program.Func {
 	reached := g.reachedInOrder()
@@ -418,8 +419,8 @@ func (g *Guard) Judge(pass *analysis.Pass, refusal string) []*program.Func {
 	return reached
 }
 
-// PoolStatements is how many bare pool statements, write or not, the reached functions make, as
-// Judge counts them.
+// PoolStatements is how many bare Exec, Query and QueryRow statements of a pool, write or not, the
+// reached functions make, as Judge counts them.
 func (g *Guard) PoolStatements() int {
 	count := 0
 	for _, statements := range g.pool {

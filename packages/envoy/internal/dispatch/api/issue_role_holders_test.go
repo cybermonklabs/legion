@@ -956,18 +956,18 @@ func inRoleOrder(holders []issueRoleHolder) []issueRoleHolder {
 // deletes a pair, or changes a pair's role or session, raises it by one, an update in place, which no
 // build writes, included; a change of a by-session pair's claim, works_step or daemon_proven alone
 // leaves it. Each /api/v1 publication of the release before this one, which knows no revision,
-// deletes and inserts the whole set, so it raises the revision by one, also with the stored pairs,
-// and the read answers the pairs it stored; its publication of no holder over a fold whose copy in
-// issue_role_holders is gone raises it by one too. A republication of the stored pairs by this
-// release, a change of daemon_proven and an update that writes each pair as it was leave it. A
-// write that changes the answered fold where issue_role_holders does not move, as after a roll left
-// a session in the by-session set alone, raises it by one too; a write of this release that repairs
-// a copy left behind and keeps the answered fold leaves it, where the statement that left the copy
-// behind, which changed a pair of issue_role_holders, raised it by one. A cleared set keeps its
-// row, and an issue's delete takes the row with it and fails nothing. A PUT that names
-// expected_revision stores only at the stored revision: at another it answers 409
-// ROLE_HOLDERS_CHANGED and stores nothing, also with the stored pairs, and of two PUTs at once that
-// name one revision and each change the pairs, one stores and the other is refused.
+// deletes and inserts the whole set, so one that moves a row raises the revision by one, also with
+// the stored pairs, and the read answers the pairs it stored; its publication of no holder over a
+// fold whose copy in issue_role_holders is gone raises it by one too. A republication of the stored
+// pairs by this release, a change of daemon_proven and an update that writes each pair as it was
+// leave it. A role-holder publication that changes the answered fold where issue_role_holders does
+// not move, as after a roll left a session in the by-session set alone, raises it by one too; a
+// write of this release that repairs a copy left behind and keeps the answered fold leaves it,
+// where the statement that left the copy behind, which changed a pair of issue_role_holders, raised
+// it by one. A cleared set keeps its row, and an issue's delete takes the row with it and fails
+// nothing. A PUT that names expected_revision stores only at the stored revision: at another it
+// answers 409 ROLE_HOLDERS_CHANGED and stores nothing, also with the stored pairs, and of two PUTs
+// at once that name one revision and each change the pairs, one stores and the other is refused.
 func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)

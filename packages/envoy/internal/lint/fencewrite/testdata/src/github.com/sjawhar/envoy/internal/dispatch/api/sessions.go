@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// postSession begins transactions of the shared pool on contexts of every origin.
+// postSession begins transactions of the shared pool on contexts of several origins.
 func (s *server) postSession(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	commit(s.pool.Begin(context.Background()))

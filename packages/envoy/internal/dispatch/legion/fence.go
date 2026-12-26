@@ -46,10 +46,10 @@ const (
 	// process, one with no row in server_process_fence_protocols at 1
 	// (public.legion_fence_activation, which spells the keys again), so the two never both pass on
 	// what the other has not committed. Raises of two projects take it shared together and wait on
-	// each other only where such a registration waits for it between them: PostgreSQL queues a new
-	// shared request behind a waiting exclusive one, so a raise that comes later waits behind that
-	// registration, which waits for the raise that holds the lock, and the later raise waits up to
-	// RaiseLockTimeout.
+	// each other for it only where such a registration waits for it between them: PostgreSQL queues
+	// a new shared request behind a waiting exclusive one, so a raise that comes later waits behind
+	// that registration, which waits for the raise that holds the lock, and the later raise waits
+	// up to RaiseLockTimeout.
 	FenceActivationNamespace int32 = 0x46454E41
 	FenceActivationKey       int32 = 0
 )
@@ -67,13 +67,13 @@ const (
 
 // RaiseLockTimeout bounds each lock wait of a raise (RaiseFence): the activation lock, the gate and
 // the fence's row. It is the lock wait Dispatch gives a migration's statements (pgmigrate.LockTimeout,
-// spelled again here so this package does not take the migration runner). A raise whose wait
+// spelled again here). A raise whose wait
 // outlasts it answers ErrFenceBusy.
 const RaiseLockTimeout = 5 * time.Second
 
 // StaleEpochError is a daemon write's transaction refused because its project's fence stands above
-// the write's epoch: a newer daemon leader raised it, so this write's daemon is deposed. The API
-// answers it 409 STALE_EPOCH.
+// the write's epoch. The API answers it 409 STALE_EPOCH where it reaches the handler as the write's
+// own refusal.
 type StaleEpochError struct {
 	Project string
 	Epoch   int64
@@ -88,7 +88,8 @@ func (e *StaleEpochError) Error() string {
 // ErrFenceIsolation is a daemon write's transaction that wrote at an isolation level other than
 // read committed, where the fence's check cannot hold: its read of the fence would read the
 // transaction's snapshot, which can be older than a raise that committed while it waited for the
-// gate. A FenceIsolationError, which names the level, is it (errors.Is). The API answers it 500.
+// gate. A FenceIsolationError, which names the level, is it (errors.Is). The API answers it 500
+// where it reaches the handler.
 var ErrFenceIsolation = errors.New("a Legion daemon's write wrote in a transaction at an isolation level other than read committed, where the fence's check cannot hold")
 
 // FenceIsolationError is ErrFenceIsolation for one transaction: the project whose fence refused it
@@ -127,8 +128,8 @@ func (e *FenceNotCheckedError) Error() string {
 }
 
 // ErrFenceBusy is a raise whose wait for one of its locks outlasted RaiseLockTimeout: a daemon
-// write's transaction or another raise held the gate, or a registration held the activation lock,
-// for longer. The raise changed nothing. The API answers it 503 FENCE_BUSY.
+// write's transaction or another raise held the gate, or a registration held the activation lock
+// or waited for it, for longer. The raise changed nothing. The API answers it 503 FENCE_BUSY.
 var ErrFenceBusy = errors.New("the raise of the Legion fence waited longer than its bound for a lock")
 
 const selectFence = `select epoch, raised_at, raised_by from legion_fences where project_key = $1`
@@ -169,8 +170,8 @@ const (
 	OutcomeIsolation  = "isolation"
 )
 
-// TransactionStep is the step of the Legion fence that each transaction of a daemon write of
-// project at epoch, other than the raise of the fence, takes before its COMMIT
+// TransactionStep is the step of the Legion fence that each transaction opened on the context of a
+// daemon write of project at epoch, other than the raise of the fence, takes before its COMMIT
 // (store.WithFenceStep): epoch is the write's Legion-Epoch, 0 for a write that names none. A
 // transaction that wrote nothing, a read-only snapshot inside the write among them, commits as it
 // would with no step, and is counted nowhere.
@@ -179,8 +180,8 @@ const (
 //
 //   - at an isolation level other than read committed it is refused (*FenceIsolationError, which
 //     is ErrFenceIsolation), counted OutcomeIsolation, whatever its epoch, and logged with the
-//     project, the write's epoch, the fence and the level: the API answers it 500 and logs nothing
-//     of it, since a handler's error can carry a caller's words;
+//     project, the write's epoch, the fence and the level: where it reaches the handler, the API
+//     answers it 500 and logs nothing of it, since a handler's error can carry a caller's words;
 //   - below the fence it is refused (*StaleEpochError), counted OutcomeStaleEpoch and handed to
 //     count with that refusal, whose project, epoch and fence the API's refusal line names;
 //   - at or above it, it is counted OutcomePassed, and testAfterGate, when not nil, runs then,

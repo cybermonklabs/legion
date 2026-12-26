@@ -835,8 +835,8 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 	return nil
 }
 
-// Deregister stops the heartbeat, deletes the process's row and its registration rows
-// (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
+// Deregister stops the heartbeat, deletes the process's row and, with it, its registration
+// rows (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
 // ended, and at most once.
 func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
@@ -917,11 +917,11 @@ const pruneStatement = `
 	)
 	select count(*) from pruned`
 
-// Prune is one pass of RunPrune (pruneStatement), on the shared pool or a transaction its caller
-// holds, and answers how many processes it pruned. RunPrune's leased pass (runPruneOn) is its one
-// caller outside tests; a test of another package calls it to prune at a moment of its own beside
-// a registration's heartbeat, in a transaction it holds open as a barrier where it needs one (api's
-// fence tests of a checking build's registration).
+// Prune is one pass of RunPrune (pruneStatement), on the shared pool, or a connection or
+// transaction its caller holds, and answers how many processes it pruned. RunPrune's leased pass
+// (runPruneOn) is its one caller outside tests; a test of another package calls it to prune at a
+// moment of its own beside a registration's heartbeat, in a transaction it holds open as a barrier
+// where it needs one (api's fence tests of a checking build's registration).
 func Prune(ctx context.Context, db store.Queryer) (int64, error) {
 	var pruned int64
 	if err := db.QueryRow(ctx, pruneStatement, PruneAge.Seconds()).Scan(&pruned); err != nil {

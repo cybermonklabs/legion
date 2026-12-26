@@ -9,8 +9,8 @@ import (
 )
 
 // PoolStatementReceivers are the types whose statement methods run SQL outside any transaction of
-// the shared pool: the shared pool's own bare statements, and every pool or connection handed out
-// beside it.
+// the shared pool: the shared pool's own bare statements, and those of pgx's pools and
+// connections.
 var PoolStatementReceivers = []string{
 	SharedPool,
 	"github.com/jackc/pgx/v5/pgxpool.Pool",

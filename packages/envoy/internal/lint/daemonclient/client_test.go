@@ -18,13 +18,6 @@ func readClient(t *testing.T) ([]daemonclient.Call, []string) {
 	return calls, problems
 }
 
-// Each write call of the daemon's client is read with its file, line, transport, method and
-// pattern: in any non-test file of the client and through any receiver, a variable or a field,
-// with a path a local variable holds, a function of the client's package returns or a fmt.Sprintf
-// of a literal format builds, and through each of its six transports, the two that take an
-// *http.Client before the method (requestThrough, callThrough) among them, its method and pattern
-// the Shape of the route it calls. A GET, a call in a transport's own body and a call in a test
-// file of the client are not.
 func TestTheClientReaderReadsEachWriteCallOfTheClient(t *testing.T) {
 	t.Parallel()
 	calls, _ := readClient(t)
@@ -55,21 +48,6 @@ func TestTheClientReaderReadsEachWriteCallOfTheClient(t *testing.T) {
 	}
 }
 
-// Each write of the daemon's client the reader cannot read is a problem naming its file and line.
-// So is each of these shapes of a send that no transport call shows: a method named like a
-// transport on another type than HTTPClient (retry's call), and the request it builds and sends; a
-// transport used as a value; a method of HTTPClient that builds and sends its own request; a send
-// through a method of *http.Client other than Do (Post); a send of *http.Client or of net/http
-// used as a value (client.Post and http.Post stored and called); a request a RoundTripper builds as
-// a literal, which its RoundTrip hands on (poster's); a send in a file of a subdirectory of the
-// client's package; a method value of a variable named http in a file that imports no net/http,
-// the variable declared in another file of its package (names/send.go); and a request built
-// through the first of two names a file imports net/http under (names/twice.go). A transport call
-// whose fmt.Sprintf path holds a % the reader cannot read as a verb (an [n] index) is one it cannot
-// read.
-// The sends in a transport's own body (callThrough's), a RoundTrip call in a RoundTrip method
-// (bearer's), a call in a transport's body, and a file under testdata, which the go command
-// ignores, are not.
 func TestEachSendTheClientReaderCannotReadIsAProblem(t *testing.T) {
 	t.Parallel()
 	_, problems := readClient(t)

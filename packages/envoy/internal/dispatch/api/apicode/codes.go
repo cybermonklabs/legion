@@ -806,7 +806,8 @@ var (
 	// EpochInput refuses a Legion daemon's write whose Legion-Epoch does not parse, is sent twice,
 	// or names another project than the daemon's own.
 	EpochInput = both("EPOCH_INPUT", http.StatusBadRequest)
-	// FenceInput refuses a raise of a project's Legion fence whose epoch is no whole number from 1.
+	// FenceInput refuses a raise of a project's Legion fence whose epoch is no integer literal from
+	// 1 to 9223372036854775807.
 	FenceInput = both("FENCE_INPUT", http.StatusBadRequest)
 	// FenceWriter refuses a raise of a project's Legion fence by a caller that is not that
 	// project's daemon: a credential that proves no session legion-daemon:{key}, holds no

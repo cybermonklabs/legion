@@ -112,9 +112,8 @@ func (s *server) reportsContextEnd(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// passReads, a layer inside the fence's check, hands a read back the handler it is handed, which
-// holds every layer routeLayers stores in its variable, outerGate among them: the walk takes only
-// the literal it makes.
+// passReads, a layer inside the fence's check, hands a read back the handler it is handed; the
+// walk takes only the literal it makes.
 func (s *server) passReads(route routeRow, next http.HandlerFunc) http.HandlerFunc {
 	if route.Method == http.MethodGet {
 		return next

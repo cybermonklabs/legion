@@ -1786,11 +1786,9 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 	rig.requireChecksCounted(t, "the close", checks, map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 1})
 }
 
-// TestEveryBookkeepingTransactionOfADaemonWriteIsFenced: no option that a bookkeeping transaction
-// of a daemon write takes removes the fence's check. The transactions such a write opens with the
-// commit mark taken off (store.WithoutBeforeCommit), admitConditionalEdit's and
-// insertRelatedChecks' among them, each still run the fence's step, and under a raise each is
-// refused with the fence's STALE_EPOCH and stores nothing.
+// TestEveryBookkeepingTransactionOfADaemonWriteIsFenced: each bookkeeping transaction below, which
+// a daemon write opens with the commit mark taken off (store.WithoutBeforeCommit), still runs the
+// fence's step, and under a raise it is refused with the fence's STALE_EPOCH and stores nothing.
 //
 //   - admitConditionalEdit's (docs' AcquireConditionalEdit), the first transaction of a document
 //     edit that names a precondition, POST /api/v1/artifacts/{id}/edits by FENCEA's daemon: held
@@ -2397,15 +2395,16 @@ func blockIDsOf(t *testing.T, document *crdt.Doc) []string {
 }
 
 // TestARefusedCloseSettlementLeavesItsRoom: a close of FENCEA's issue by FENCEA's daemon at
-// FENCEA/2 first settles the issue's documents in a transaction of its own (settleIssueBeforeClose),
-// and a raise that refuses that settlement at its step fails no room. The issue's document has a
-// live room with a browser connected (connectBrowserPeer), whose typed paragraph the room has
-// stored, carries no block id, and no settlement has versioned, so the settlement stamps an id into
-// the room before its commit (applyStamp's suppressed update) and reconciles nothing. Held once it
-// has queued its version, the fence is raised from 2 to 3; released, the settlement's commit is
-// refused at its step, and so is the close's own transaction: the close answers 409 STALE_EPOCH, the
-// issue stays open, no room failed (the document service logs each failure), and the room's text
-// and the browser's are as they were. The store holds the stamp, in a transaction of its own (docs'
+// FENCEA/2 first settles the issue's documents in a transaction of its own
+// (settleIssueBeforeClose), and a raise that refuses at its step a settlement that reconciled
+// nothing fails no room. The issue's document has a live room with a browser connected
+// (connectBrowserPeer), whose typed paragraph the room has stored, carries no block id, and no
+// settlement has versioned, so the settlement stamps an id into the room before its commit
+// (applyStamp's suppressed update) and reconciles nothing. Held once it has queued its version, the
+// fence is raised from 2 to 3; released, the settlement's commit is refused at its step, and so is
+// the close's own transaction: the close answers 409 STALE_EPOCH, the issue stays open, no room
+// failed (the document service logs each failure), and the room's text and the browser's are as
+// they were. The store holds the stamp, in a transaction of its own (docs'
 // settlement.storeStampAlone): one more update, after which the stored document carries the block
 // ids the room and the browser carry and reads as they do, and no more versions or asks, the
 // settlement still owed. A paragraph the browser types next is stored, and a close at FENCEA/3

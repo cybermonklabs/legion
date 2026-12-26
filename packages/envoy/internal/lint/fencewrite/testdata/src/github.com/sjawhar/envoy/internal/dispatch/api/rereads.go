@@ -9,8 +9,8 @@ var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/messag
 
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/reply", Handler: (*server).postCommentReply, WriteClass: scopeProject})
 
-// keyedRereads names the reread of each /api/v1 route-file declaration by its method and pattern,
-// as routes() puts it on the route's row; the comment reply's is no method.
+// keyedRereads names the rereads of the two /api/v1 replies by their methods and patterns, as
+// routes() puts them on the routes' rows; the comment reply's is no method.
 var keyedRereads = map[string]keyedReread{
 	http.MethodPost + " /api/v1/messages/{id}/reply": (*server).rereadMessageReply,
 	http.MethodPost + " /api/v1/comments/{id}/reply": func(s *server, w http.ResponseWriter, r *http.Request, id string) {},

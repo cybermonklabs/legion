@@ -110,10 +110,10 @@ func fenceWalkPath(route apiRoute, fixture projectFixture) string {
 
 // TestEveryWriteRouteIsBehindTheFence walks every write route both versions mount, the test hooks
 // in (served.routes()), each built into its own chain as register builds it (routeHandler) with
-// its handler replaced by one that fails the test, and sends it the FENCEA daemon's write at
-// Legion-Epoch FENCEA/1 while FENCEA's fence stands at 2, with an Idempotency-Key, on the daemon's
-// own broker token (fenceDaemonToken).
-// Each answers 409 STALE_EPOCH, runs no handler and stores no request_keys row, but:
+// its handler replaced by one that fails the test for any row but a raise, and sends it the FENCEA
+// daemon's write at Legion-Epoch FENCEA/1 while FENCEA's fence stands at 2, with an
+// Idempotency-Key, on the daemon's own broker token (fenceDaemonToken). Each answers 409
+// STALE_EPOCH, runs no handler and stores no request_keys row, but:
 //
 //   - the two raise rows (fenceRaiseRoutes), sent a raise to 3 and no key, whose handler runs:
 //     the comparison passes over them, and their caller check admits the project's daemon;

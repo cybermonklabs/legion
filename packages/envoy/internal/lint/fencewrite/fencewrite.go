@@ -3,7 +3,7 @@
 // request's context, one derived from it, or one store.WithFenceStep gives the request's step),
 // since only there does the fence's check run before the commit. A function Allowed names may
 // write outside such a transaction, each for a reason that its write is no change a raise must
-// order.
+// order, and the rule does not follow the functions Stops and keyedwrite.PoolStops name.
 // Relevant database methods selected as values are unsupported throughout the analyzed server's
 // included non-test module source, independent of route reachability and direct-effect exceptions.
 package fencewrite
@@ -20,9 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
 
-// Analyzer reports unsupported database method values in the non-test module source of each root
-// whose closure holds api, each direct write a daemon route reaches outside its fenced transaction,
-// and every census entry the rule no longer sees as it says.
+// Analyzer runs the rule over the program that program.Analyzer reads.
 var Analyzer = &analysis.Analyzer{
 	Name:     "fencewrite",
 	Doc:      "reports unsupported database method values in the analyzed server's included non-test Envoy-module source; each bare pool write, CopyFrom, SendBatch, unreadable statement or non-read-only transaction on another pool, each such statement sent through an interface that may hold a pool, and each transaction begun on the shared pool, or on an interface that may hold it, on a context that is not the request's, that a write route a Legion daemon's credential reaches the fence's wrapper on runs in the non-test files of the program, so outside the transactions the fence's step runs in; and a stale entry of fencewrite's censuses",
@@ -37,8 +35,8 @@ type (
 	Exception = keyedwrite.Exception
 )
 
-// Stops are the functions the rule does not follow from a daemon route's handler, Replay or inner
-// layer, each with the reason what it runs is no write of the daemon's that the fence must check;
+// Stops are the functions the rule does not follow from any function it walks for a daemon's
+// route, each with the reason what it runs is no write of the daemon's that the fence must check;
 // beside them the rule stops at keyedwrite.PoolStops.
 var Stops = []Exception{
 	{Function: Function{File: "internal/dispatch/api/server.go", Name: "server.optionalActor"}, Reason: "the caller's own bookkeeping, resolved before the fence's first check"},
@@ -48,11 +46,10 @@ var Stops = []Exception{
 	{Function: Function{File: "internal/dispatch/refs/reply_blocks.go", Name: "ReplyBlocks"}, Reason: "reads the blocks replies name with a select built from the item kind's tables"},
 }
 
-// Allowed are the functions whose bare writes of the store's pool a daemon route may make outside
-// a transaction, or that make the context of a transaction from no request, themselves or in a
-// function literal they declare, each with the reason it is no change of the write's own that a
-// raise must order (what can follow a raise is not the write's own change: the display trees of a
-// text a committed write stored, sent outside a transaction).
+// Allowed are the functions whose own bare writes of the store's pool a daemon route may make
+// outside a transaction, or that make, themselves or in a function literal they declare, the
+// context of a transaction from no request. Each has the reason it is no change of the write's own
+// that a raise must order.
 var Allowed = []Exception{
 	{Function: Function{File: "internal/dispatch/texttrees/texttrees.go", Name: "Table.storeTrees"}, Reason: "the display trees of a text a committed write stored, after its fenced commit"},
 	{Function: Function{File: "internal/dispatch/docs/conditional_edit_queue.go", Name: "Service.releaseConditionalEdit"}, Reason: "the conditional-edit queue's own count, as an edit leaves it, committed or refused, on a context not derived from the request"},
@@ -211,8 +208,8 @@ const (
 	ProjectCheck Refusal = "the project check"
 )
 
-// OuterRefusal is the layer outside the fence's wrapper that refuses a Legion daemon's write to
-// route first, in the order the server runs them, and "" where none does.
+// OuterRefusal is the first layer outside the fence's wrapper, in the order the server runs them,
+// that refuses every Legion daemon's write to route, and "" where none refuses them all.
 func OuterRefusal(route Route) Refusal {
 	switch {
 	case route.Browser:

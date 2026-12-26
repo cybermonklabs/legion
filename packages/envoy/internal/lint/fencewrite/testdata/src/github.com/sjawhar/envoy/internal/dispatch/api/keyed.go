@@ -12,8 +12,8 @@ type keyedRoute struct {
 	refuse func(w http.ResponseWriter, r *http.Request, err error)
 }
 
-// keyedReplays builds the replay of each keyed route whose declaration names none: the upload's
-// through a call that returns the callback, which is the one place it writes bare.
+// keyedReplays builds a replay that no route's declaration names, through a call that returns the
+// callback, which is the one place it writes bare.
 func (s *server) keyedReplays() map[string]keyedRoute {
 	upload := replayRecovered(s, s.replayKeptUpload(s.replayedUpload))
 	return map[string]keyedRoute{

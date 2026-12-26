@@ -13,10 +13,8 @@
 -- of works_step, of daemon_proven or of recorded_at alone raises nothing. The function raises the
 -- revision once per transaction, whichever table's rows it changes, and nothing for a
 -- transaction that set legion.role_holder_revision: a role-holder write of this build, which
--- raises it itself where the fold it answers changes a pair (api/issue_role_holders.go). A write
--- of another build that adds or removes a session the fold does not answer raises it too; the
--- release before this one deletes and inserts every pair at each publication, so it raises it
--- there anyway.
+-- raises it itself where the per-role fold changes a pair (api/issue_role_holders.go). A write
+-- of another build that adds or removes a session the fold leaves out raises it too.
 --
 -- Locks: the migration takes issue_role_session_holders SHARE ROW EXCLUSIVE, the lock each CREATE
 -- TRIGGER takes, before the first one, and no other table. It takes one lock, so no order of a

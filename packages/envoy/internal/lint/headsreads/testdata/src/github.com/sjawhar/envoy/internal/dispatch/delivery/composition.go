@@ -138,7 +138,7 @@ func RegisteredWhitespaceComposition() string { // want `^headsreads: Registered
 
 var registeredCommentComposition = "/* select /* nested with */ comment */ -- select\n" + headStoredAtWriterRead
 
-// RegisteredCommentComposition adds only SQL comments to the underlying statement.
+// RegisteredCommentComposition adds only SQL comments to headStoredAtWriterRead.
 func RegisteredCommentComposition() string { // want `^headsreads: RegisteredCommentComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
 	return registeredCommentComposition
 }

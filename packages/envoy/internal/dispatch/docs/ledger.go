@@ -745,8 +745,8 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 // returns the *store.BeforeCommitError that holds the step's error, the live writes are
 // dropped, and nothing reaches a room but one whose load had already taken in the transaction's
 // versions, which is failed and reloads the durable document. When the commit itself returns any
-// other error its outcome is unknown, so the rooms the transaction wrote are failed and reload the
-// durable document.
+// other error its outcome is taken as unknown, so the rooms the transaction wrote are failed and
+// reload the durable document.
 func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }

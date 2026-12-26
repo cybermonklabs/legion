@@ -1,4 +1,4 @@
-// Package legion holds legion.RaiseFence, the one writer of a row of legion_fences.
+// Package legion holds legion.RaiseFence, the one writer, outside tests, of a row of legion_fences.
 package legion
 
 import "github.com/jackc/pgx/v5"

@@ -11,7 +11,7 @@ import (
 // Service is the document service.
 type Service struct{ pool *store.Pool }
 
-// Apply writes in a transaction on ctx, which api hands it made from nothing.
+// Apply begins and commits a transaction on ctx, which api hands it made from nothing.
 func (s *Service) Apply(ctx context.Context) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -20,7 +20,7 @@ func (s *Service) Apply(ctx context.Context) error {
 	return tx.Commit(ctx)
 }
 
-// Save writes in a transaction on ctx, which api hands it from the request.
+// Save begins and commits a transaction on ctx, which api hands it from the request.
 func (s *Service) Save(ctx context.Context) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {

@@ -13,8 +13,6 @@ func seedFence(query func(string, ...any)) {
 	_ = "insert into legion_fences (project_key, epoch) values ($1, 1)" // want `^fencewriter: a write of legion_fences outside legion\.RaiseFence \(internal/dispatch/legion/fence\.go\): "insert into legion_fences \(project_key, epoch\) values \(\$1, 1\)"\. Raise a fence through legion\.RaiseFence instead`
 }
 
-// names holds a write under each name and each shape a statement gives the table, each reported,
-// and a statement of each shape that is no write of the table, which the rule allows.
 func names(query func(string, ...any)) {
 	query(`INSERT INTO public.legion_fences (project_key) values ($1)`)                   // want `^fencewriter: a write of legion_fences outside`
 	query(`insert into "legion_fences" (project_key) values ($1)`)                        // want `^fencewriter: a write of legion_fences outside`
@@ -34,7 +32,7 @@ func names(query func(string, ...any)) {
 	query(`truncate request_keys *, legion_fences`)                                       // want `^fencewriter: a write of legion_fences outside`
 	query(`insert into legion_fences_archive (project_key) values ($1)`)                  // allowed: another table whose name starts the same way
 	query(`select coalesce((select epoch from legion_fences where project_key = $1), 0)`) // allowed: a read
-	query("insert into " + fenceTable() + " (project_key) values ($1)")                   // allowed: a table name built at run time is beyond the rule
+	query("insert into " + fenceTable() + " (project_key) values ($1)")                   // allowed: the call of fenceTable holds no literal for the rule to read
 }
 
 // fenceTable is the table's name, as a call returns it at run time.
@@ -45,5 +43,5 @@ var (
 	others = pgx.Identifier{"legion_fences_archive"} // allowed: an identifier naming another table
 )
 
-// fenceWrite is the rule's own pattern, its words apart by \s+.
+// fenceWrite is a pattern like the rule's, its words apart by \s+.
 var fenceWrite = regexp.MustCompile(`\b(?:insert\s+into|update)\s+legion_fences\b`) // allowed: the pattern folds to no write of the table

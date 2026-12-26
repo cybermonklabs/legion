@@ -303,9 +303,9 @@ func (p *Program) site(pkg *Package, ref CallRef) *CallSite {
 	return fn.Calls[ref.Call]
 }
 
-// Returned is each function a call returns: each function a return of a body the call runs gives
-// as a value, what the call hands a parameter such a return gives (Argument), and what a call a
-// return gives returns in turn, three calls deep.
+// Returned is each function the summary sees a call return: each function a return of a body the
+// call runs gives as a value, what the call hands a parameter such a return gives (Argument), and
+// what a call a return gives returns in turn, three calls deep.
 func (p *Program) Returned(site *CallSite) []*Func {
 	return p.returnedFrom(site, 3, true)
 }
@@ -466,10 +466,11 @@ func (p *Program) Package(path string) *Package {
 }
 
 // Fields is what the closure stores in the fields of the struct type typ ("<package path>.<type
-// name>"), and in the fields of each unnamed struct type one of them has: each function a field
-// holds, written in place or named, returned by a call stored there or handed to a parameter that
-// fills it; and each call stored in a field of a function type (by an assignment of one value to
-// each target or as a keyed element of a composite literal), whose arguments a rule can read too.
+// name>"), and in the fields of each unnamed struct type one of them has: each function
+// assigned or keyed into a field, written in place or named, returned by a call stored there or
+// handed to a parameter that fills it; and each call stored in a field of a function type (by an
+// assignment of one value to each target or as a keyed element of a composite literal), whose
+// arguments a rule can read too.
 func (p *Program) Fields(typ string) (funcs []*Func, calls []*CallSite) {
 	prefix := typ + "."
 	var keys []string

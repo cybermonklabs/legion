@@ -180,8 +180,8 @@ func (t *Table) String() string {
 	return fmt.Sprintf("%d declarations: %s", len(t.Declarations), strings.Join(parts, "; "))
 }
 
-// Declaration is one route as its file declares it, with the reread that keyedRereads, in
-// package api's request_keys.go, names for it (Reread).
+// Declaration is one route as its file declares it. The Reread of a routeDecl is the one that
+// keyedRereads, in package api's request_keys.go, names for it.
 type Declaration struct {
 	Site                   report.Site
 	Row                    bool
@@ -251,9 +251,8 @@ func (t *Table) Unread(fields ...string) iter.Seq[Unread] {
 	}
 }
 
-// String names the declaration as a fact row of a test reads it: "row " for a routeRow, the
-// method, the pattern, the handler, each mark it names but ControllerRule, and each type it names,
-// with the paths of packages left out.
+// String names the declaration as a fact row of a test reads it, with the paths of packages left
+// out.
 func (d *Declaration) String() string {
 	var text strings.Builder
 	if d.Row {
