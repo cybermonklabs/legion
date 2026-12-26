@@ -1,0 +1,188 @@
+package runtimetest
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const (
+	unfencedFault     = "unfenced"
+	staleStopFault    = "stale-stop"
+	staleReportFault  = "stale-report"
+	wrongHarnessFault = "wrong-harness"
+)
+
+// staleReportDelay is how long after both live reports the stale-report control sends the
+// replaced incarnation's Alive: within every fixture's stop grace, and after a watch that
+// stops reading as soon as both reports arrive has already cancelled.
+const staleReportDelay = 20 * time.Millisecond
+
+var suiteFault = flag.String("runtimetest.fault", "", "runtime suite control fault: unfenced, stale-stop, stale-report or wrong-harness")
+
+func checkSuiteControl(t *testing.T, fault string, backend runtime.Backend, want string) {
+	t.Helper()
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := strings.Split(t.Name(), "/")
+	for i, part := range name {
+		name[i] = "^" + regexp.QuoteMeta(part) + "$"
+	}
+	cmd := exec.CommandContext(testwait.Context(t), bin, "-test.run="+strings.Join(name, "/")+"/^"+regexp.QuoteMeta(string(backend))+"$", "-test.timeout="+testwait.Remaining(t).String(), "-runtimetest.fault="+fault)
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), want) {
+		t.Fatalf("runtime suite control %s: want failure %q, got %v\n%s", fault, want, err, out)
+	}
+	t.Logf("runtime suite control %s failed at the intended assertion:\n%s", fault, out)
+}
+
+type trackedRuntime struct {
+	runtime.Runtime
+	first, replacement, peer runtime.Locator
+}
+
+func (r *trackedRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	loc, err := r.Runtime.Spawn(ctx, spec)
+	if err != nil {
+		return loc, err
+	}
+	switch {
+	case spec.Role == claim.RoleTester && spec.Generation == 1:
+		r.first = loc
+	case spec.Role == claim.RoleTester:
+		r.replacement = loc
+	default:
+		r.peer = loc
+	}
+	return loc, nil
+}
+
+func sameIncarnation(a, b runtime.Locator) bool {
+	return a.Claim == b.Claim && a.Incarnation == b.Incarnation
+}
+
+type unfencedRuntime struct{ trackedRuntime }
+
+func (r *unfencedRuntime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
+	in, err := r.Runtime.Observe(ctx)
+	if err != nil {
+		return nil, err
+	}
+	first, replacement := r.first, r.replacement
+	out := make(chan runtime.Observation)
+	go func() {
+		defer close(out)
+		for obs := range in {
+			if obs.Kind == runtime.Alive && sameIncarnation(obs.Locator, replacement) {
+				obs.Locator = first
+			}
+			select {
+			case out <- obs:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out, nil
+}
+
+type staleStopRuntime struct {
+	trackedRuntime
+	pending bool
+}
+
+func (r *staleStopRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
+	err := r.Runtime.Suspend(ctx, loc)
+	if err != nil || r.replacement.Incarnation == "" || !sameIncarnation(loc, r.first) {
+		return err
+	}
+	r.pending = true
+	return nil
+}
+
+func (r *staleStopRuntime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
+	obs, err := r.Runtime.Probe(ctx, loc)
+	if err != nil || !r.pending || !sameIncarnation(loc, r.replacement) {
+		return obs, err
+	}
+	r.pending = false
+	if err := r.Runtime.Suspend(ctx, loc); err != nil {
+		return obs, fmt.Errorf("stale-stop control could not end the replacement: %w", err)
+	}
+	return obs, nil
+}
+
+// staleReportRuntime sends one Alive for the replaced incarnation shortly after its watch has
+// reported both the replacement and the peer Alive.
+type staleReportRuntime struct{ trackedRuntime }
+
+func (r *staleReportRuntime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
+	in, err := r.Runtime.Observe(ctx)
+	if err != nil {
+		return nil, err
+	}
+	first, replacement, peer := r.first, r.replacement, r.peer
+	out := make(chan runtime.Observation)
+	go func() {
+		defer close(out)
+		send := func(obs runtime.Observation) bool {
+			select {
+			case out <- obs:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
+		var replacementAlive, peerAlive bool
+		var stale <-chan time.Time
+		armed := replacement.Incarnation != ""
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stale:
+				stale = nil
+				if !send(runtime.Observation{Locator: first, Kind: runtime.Alive, At: time.Now()}) {
+					return
+				}
+			case obs, ok := <-in:
+				if !ok || !send(obs) {
+					return
+				}
+				if obs.Kind == runtime.Alive {
+					replacementAlive = replacementAlive || sameIncarnation(obs.Locator, replacement)
+					peerAlive = peerAlive || sameIncarnation(obs.Locator, peer)
+				}
+				if armed && replacementAlive && peerAlive {
+					armed = false
+					stale = time.After(staleReportDelay)
+				}
+			}
+		}
+	}()
+	return out, nil
+}
+
+// wrongHarnessRuntime starts Oh My Pi when it is asked for Claude Code.
+type wrongHarnessRuntime struct{ trackedRuntime }
+
+func (r *wrongHarnessRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if runtime.Of(spec.Backend) == runtime.BackendClaude {
+		spec.Backend = runtime.BackendOmp
+	}
+	return r.trackedRuntime.Spawn(ctx, spec)
+}

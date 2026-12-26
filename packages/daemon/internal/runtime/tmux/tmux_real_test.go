@@ -230,23 +230,25 @@ func (d *fakeDaemon) resolve(bootToken string) (bootClaim, bool) {
 
 func (d *fakeDaemon) awaitReady(t *testing.T, bootToken string) claim.RegisterRequest {
 	t.Helper()
-	var registration claim.RegisterRequest
-	testwait.Eventually(t, "the agent to register and declare ready", func() bool {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		for _, r := range d.registers {
-			if r.BootToken == bootToken {
-				registration = r.RegisterRequest
-				for _, ready := range d.readies {
-					if ready.Secret == r.secret && ready.SessionID == r.SessionID {
-						return true
-					}
-				}
+	return testwait.Until(t, "the agent to register and declare ready", func() (claim.RegisterRequest, bool) {
+		return d.readyRegistration(bootToken)
+	})
+}
+
+func (d *fakeDaemon) readyRegistration(bootToken string) (claim.RegisterRequest, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, r := range d.registers {
+		if r.BootToken != bootToken {
+			continue
+		}
+		for _, ready := range d.readies {
+			if ready.Secret == r.secret && ready.SessionID == r.SessionID {
+				return r.RegisterRequest, true
 			}
 		}
-		return false
-	})
-	return registration
+	}
+	return claim.RegisterRequest{}, false
 }
 
 type streamStub struct {
@@ -1763,11 +1765,7 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 
 func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	t.Parallel()
-	fakeClaude := filepath.Join(t.TempDir(), "claude")
-	if err := testexec.WriteFile(fakeClaude, []byte("#!/bin/sh\nexec sleep 300\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	claude := NewClaudeLauncher(ClaudeLaunch{Binary: fakeClaude, PluginDir: t.TempDir(), Bun: "/bin/true"})
+	claude := standinClaudeLauncher(t)
 	r := newRig(t, func(o *Options) { o.Launchers[runtime.BackendClaude] = claude })
 	ctx := testwait.Context(t)
 	spec := r.spec("LEGION-2", "LEGION-2", claim.RoleImplementer)
@@ -1787,7 +1785,7 @@ func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	if obs := probe(t, r.rt, loc); obs.Kind != runtime.Alive {
 		t.Fatalf("Probe with both launchers = %+v, want alive", obs)
 	}
-	env := procEnviron(t, descendant(t, pid, "sleep"))
+	env := procEnviron(t, standinClaudePID(t, pid, r.workspace(spec.Issue), spec))
 	secrets := filepath.Join(r.stateDir, "secrets")
 	for name, want := range map[string]string{
 		"PATH":                 filepath.Join(r.stateDir, "bin") + ":/legion-test-path-marker:" + os.Getenv("PATH"),

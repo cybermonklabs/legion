@@ -33,6 +33,11 @@ type Runtime interface {
 	CleanupTree(ctx context.Context, tree string) error
 }
 
+type Freezer interface {
+	Freeze(ctx context.Context, loc Locator) error
+	Thaw(ctx context.Context, loc Locator) error
+}
+
 type RepositoryCacheSweeper interface {
 	SweepRepositoryCaches(ctx context.Context) error
 }
