@@ -21,14 +21,23 @@ export function TooltipPopup({
   onPointerLeave,
 }: TooltipPopupProps) {
   const placement = usePopupLayer();
+  // Keep the visual gap inside the hover target when we own the trigger outside Base UI.
+  const bridge =
+    anchor === undefined
+      ? ""
+      : "data-[side=bottom]:pt-1 data-[side=left]:pr-1 data-[side=right]:pl-1 data-[side=top]:pb-1";
   return (
     <BaseTooltip.Portal container={placement.container}>
-      <BaseTooltip.Positioner anchor={anchor} className={placement.layer} sideOffset={4}>
+      <BaseTooltip.Positioner
+        anchor={anchor}
+        className={bridge === "" ? placement.layer : `${placement.layer} ${bridge}`}
+        onPointerEnter={onPointerEnter}
+        onPointerLeave={onPointerLeave}
+        sideOffset={anchor === undefined ? 4 : 0}
+      >
         <BaseTooltip.Popup
           className="flex items-center gap-2 rounded-lg border border-border bg-surface px-2 py-1 text-xs text-text"
           id={id}
-          onPointerEnter={onPointerEnter}
-          onPointerLeave={onPointerLeave}
           role="tooltip"
         >
           {label}

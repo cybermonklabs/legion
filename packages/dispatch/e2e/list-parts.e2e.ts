@@ -550,7 +550,7 @@ test("the Inbox priority tooltip dismisses without moving focus from its tag", a
   const seeded = await seedMatrix();
   const alice = await asUser(browser, READER);
   try {
-    const page = await readerPage(alice);
+    const page = await readerPage(alice, seeded.clock);
     await page.goto("/");
     const row = rowFrame(inboxListFrame(page), seeded.asks.inherits.id);
     const tag = listForm(row, "priority", "tag");
@@ -565,6 +565,18 @@ test("the Inbox priority tooltip dismisses without moving focus from its tag", a
     await expect(tag).toBeFocused();
 
     await tag.hover();
+    await expect(tooltip).toBeVisible();
+    const tagBox = await tag.boundingBox();
+    const tooltipBox = await tooltip.boundingBox();
+    if (tagBox === null || tooltipBox === null) throw new Error("the tooltip or tag is not drawn");
+    const below = tooltipBox.y > tagBox.y;
+    const gapTop = below ? tagBox.y + tagBox.height : tooltipBox.y + tooltipBox.height;
+    const gapBottom = below ? tooltipBox.y : tagBox.y;
+    expect(gapBottom).toBeGreaterThan(gapTop);
+    await page.mouse.move(tagBox.x + tagBox.width / 2, (gapTop + gapBottom) / 2);
+    await page.clock.runFor(300);
+    await expect(tooltip).toBeVisible();
+    await tooltip.hover();
     await expect(tooltip).toBeVisible();
     await page.mouse.move(0, 0);
     await expect(tooltip).toHaveCount(0);

@@ -1,6 +1,6 @@
 import {
-  cloneElement,
   type ComponentPropsWithRef,
+  cloneElement,
   lazy,
   type ReactElement,
   Suspense,
