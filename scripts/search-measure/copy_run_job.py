@@ -38,7 +38,7 @@ from copy_frames import FrameWriter, start_heartbeat
 from copy_rates import CACHE_PORT, DEADLINE_SECONDS, DEFAULT_AZURE_DEPLOYMENT
 from dispatch_read import ReadOnlyDispatch
 from quality_dispatch import ItemReads, jsonl_object_lines
-from quality_set import item_key
+from quality_set import held_out, item_key
 
 SCRATCH = Path("/scratch")
 PG_BIN = Path("/usr/lib/postgresql/18/bin")
@@ -64,7 +64,7 @@ PLACEHOLDER = re.compile(
     r"\{(url|database_url|token_file|binary|tree|main_tree|out|gateway_token_file|cache_endpoint|azure_token_file)\}")
 
 RUN_REFUSAL = re.compile(
-    rb"query [A-Za-z0-9._-]{1,64}: last try "
+    rb"query (?P<id>[A-Za-z0-9._-]{1,64}): last try "
     rb"(?:[A-Za-z_][A-Za-z0-9_]*(?: [0-9]{3})?|HTTP status [0-9]{3})")
 TABLE_LINES = tuple(line.split() for line in (TOOL_TREE / "packages/envoy/scripts/corpus-copy-tables.txt")
                     .read_text(encoding="ascii").splitlines())
@@ -925,8 +925,12 @@ class CopyJob:
                 tail = deque(stream, maxlen=1)
             last_line = tail[0].removesuffix(b"\r\n").removesuffix(b"\n") if tail else b""
             name = build["name"]
-            if RUN_REFUSAL.fullmatch(last_line):
-                raise JobError(f"{name} {mode}: {last_line.decode('ascii')}")
+            if match := RUN_REFUSAL.fullmatch(last_line):
+                message = last_line.decode("ascii")
+                if self.plan.get("blind_gate") and held_out(match["id"].decode("ascii")):
+                    start, end = match.span("id")
+                    message = f"{message[:start]}<held-out>{message[end:]}"
+                raise JobError(f"{name} {mode}: {message}")
             raise JobError(f"score_set.py run failed for {name} {mode} (status {status})")
         saved = quality_run.read_saved_run(path)
         self.emit("saved_run", build=build["name"], mode=mode, lines=[{"saved_run": saved.header}, *saved.lines])

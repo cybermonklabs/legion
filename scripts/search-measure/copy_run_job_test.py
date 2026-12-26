@@ -11,8 +11,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 from contextlib import redirect_stderr
+from http.server import HTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -21,6 +23,7 @@ from copy_frames import MAX_LINE_BYTES, FrameWriter, read_frames
 from copy_run import Refused, encode_run_plan, environment_parts, load_profile, load_spec
 from quality_dispatch import read_seeded_items
 from quality_run import read_saved_run, write_saved_run
+from quality_run_test import SearchHandler, write_rows
 
 HERE = Path(__file__).resolve().parent
 
@@ -577,6 +580,38 @@ class RunRefusalTest(JobFixture):
                 self.assertEqual(records[-1], {"kind": "error", "step": "search",
                                                "message": f"main {mode}: {line.decode().rstrip()}"})
                 self.assertNotIn(progress.decode().strip(), json.dumps(records))
+
+    def test_v3_comparison_worker_hides_a_held_out_id_after_a_real_http_403(self):
+        server = self.enterContext(HTTPServer(("127.0.0.1", 0), SearchHandler))
+        server.requests = []
+        server.answers = [(403, {"error": "denied"})] * 2
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.plan["blind_gate"] = True
+        self.plan["set"]["version"] = 3
+        build = self.build("main")
+        set_path = self.scratch / "set.jsonl.gz"
+        write_rows(set_path, {"meta": {"version": 3}}, {"id": "q1", "text": "blue parcel", "filters": {}})
+        output = io.StringIO()
+
+        def run_set(run):
+            directory = run.work / "build-1"
+            directory.mkdir()
+            with run.stage("search"):
+                run.run_mode(build, f"http://127.0.0.1:{server.server_port}", directory, set_path, "full")
+
+        with (patch.object(job.CopyJob, "run", run_set),
+              patch("copy_run.decode_run_plan", return_value=self.plan),
+              patch.object(job, "installed_versions", return_value={"kind": "versions"}),
+              patch.object(job, "resources", return_value={"kind": "resources"})):
+            self.assertEqual(job.main(["plan"], out=output, scratch=self.scratch), 1)
+        self.assertEqual([request[1] for request in server.requests], ["/api/v1/search/results"] * 2)
+        records = read_frames(output.getvalue().splitlines())
+        self.assertNotIn("q1", json.dumps(records))
+        self.assertEqual(records[-1], {"kind": "error", "step": "search",
+                                       "message": "main full: query <held-out>: last try HTTPError 403"})
 
     def test_frames_generic_failure_without_unrecognized_stderr(self):
         refusal = b"query q1: last try HTTPError 401"

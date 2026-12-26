@@ -85,6 +85,10 @@ class SetArtifacts:
         return None
 
     def _read(self, data, version, *, blind_gate=False):
+        if blind_gate and version < 3:
+            declared = read_set_header(data).get("version")
+            if type(declared) is int and declared >= 3:
+                raise SetRefused(f"{self.issue}/set-v{version}.jsonl.gz: header declares set version {declared}")
         try:
             query_set = read_set(data, self.issue)
         except SetRefused:

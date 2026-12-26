@@ -1128,21 +1128,24 @@ class RefusalTest(CommandTest):
                                  refusal, client=client)
         self.assertFalse(self.uploads)
 
-    def test_v3_gate_preflight_hides_ids_from_invalid_set_diagnostics(self):
+    def test_v3_gate_preflight_hides_ids_from_invalid_sets_and_filters(self):
         client = reference_set()
         qid = next(f"H{i:03d}" for i in range(100) if quality_set_test.held_out(f"H{i:03d}"))
-        row = quality_set_test.sourced(quality_set_test.agent(qid, held_out=False))
-        valid_rows = (quality_set_test.sourced(quality_set_test.agent(f"A{i:03d}")) for i in range(299))
-        client.files["set-v3.jsonl.gz"] = ("set-v3-jsonl-gz", quality_set_test.data(
-            row, *valid_rows, meta=quality_set_test.header(3)))
+        valid_rows = [quality_set_test.sourced(quality_set_test.agent(f"A{i:03d}")) for i in range(299)]
         request = spec(builds=[build("main", "main"), build("change")],
                        gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE})
-        with patch("copy_run.start_check"):
-            self.assertEqual(self.invoke(request, client=client), 1)
-        self.assertNotIn(qid, self.error)
-        self.assertIn("set-v3.jsonl.gz: invalid frozen set", self.error)
-        self.assertFalse(self.runner.kube)
-        self.assertFalse(self.uploads)
+        for row, reason in (
+            (quality_set_test.agent(qid, held_out=False), "set-v3.jsonl.gz: invalid frozen set"),
+            (quality_set_test.agent(qid, filters={"kind": "issue"}), "query <held-out>: the runner only accepts"),
+        ):
+            with self.subTest(reason=reason), patch("copy_run.start_check"):
+                client.files["set-v3.jsonl.gz"] = ("set-v3-jsonl-gz", quality_set_test.data(
+                    quality_set_test.sourced(row), *valid_rows, meta=quality_set_test.header(3)))
+                self.assertEqual(self.invoke(request, client=client), 1)
+                self.assertNotIn(qid, self.error)
+                self.assertIn(reason, self.error)
+                self.assertFalse(self.runner.kube)
+                self.assertFalse(self.uploads)
 
     def test_an_unknown_row_and_DISPATCH_TEST_HOOKS_reach_the_build_unchanged(self):
         rows = AZURE | {"FUTURE_SETTING": " keep this $literal ", "DISPATCH_TEST_HOOKS": "1"}
@@ -1300,6 +1303,24 @@ class ScoringJoinTest(CommandTest):
         self.assertLess(self.out.index("Recorded\nGate verdict: fail"), self.out.index("Recorded\nDry run verdict: pass"))
         self.assertEqual(sum(cmd[0] == "create" and "--dry-run=server" not in cmd for cmd in self.runner.kube), 1)
         self.assertEqual(self.error, "")
+
+    def test_only_a_v3_comparison_marks_the_worker_diagnostics_blind(self):
+        client = reference_set()
+        client.files["set-v3.jsonl.gz"] = ("set-v3-jsonl-gz", quality_set_test.data(
+            *(quality_set_test.sourced(quality_set_test.agent(f"A{i:03d}")) for i in range(300)),
+            meta=quality_set_test.header(3)))
+        builds = [build("main", "main"), build("change")]
+        with patch("copy_run.start_check"):
+            for version, comparison, blind in ((2, True, False), (3, False, False), (3, True, True)):
+                with self.subTest(version=version, comparison=comparison):
+                    self.runner = Runner(self.kubeconfig)
+                    self.uploads.clear()
+                    self.assertEqual(self.invoke(spec(
+                        builds=builds, set={"issue": REFERENCE_SET_ISSUE, "version": version},
+                        gate={"issue": "ACME-9", "aim": ["short"]} if comparison else None),
+                        client=client if version == 3 else reference_set()), 0, self.error)
+                    plan = copy_run.decode_run_plan(container(self.runner.manifests[-1])["args"][0])
+                    self.assertEqual(plan.get("blind_gate", False), blind)
 
     def test_every_scored_run_uploads_the_answers_named_in_its_run_record(self):
         comparison = {"issue": "ACME-9", "aim": ["short"]}

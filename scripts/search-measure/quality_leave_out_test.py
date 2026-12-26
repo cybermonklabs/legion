@@ -318,6 +318,27 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertNotIn(qid, err)
         self.assertEqual(self.records, {})
 
+    def test_v3_gate_hides_an_earlier_held_out_id_from_a_stray_answer(self):
+        self.version_three()
+        older = "older"
+        self.assertTrue(held_out(older))
+        path = self.paths["main", "full"]
+        write_saved_run(path, {"mode": "full", "set_version": 3},
+                        [answer(qid, ITEM) for qid in [*self.ids, older]])
+        out, err = self.gate(status=1)
+        self.assertEqual(out, "")
+        self.assertIn("answer for query <held-out> not in the set", err)
+        self.assertNotIn(older, err)
+
+    def test_gate_hides_ids_when_a_v3_header_uses_an_older_artifact_name(self):
+        qid = self.held[0]
+        self.client.routes[f"/api/v1/issues/{ISSUE}/artifacts/set-v2-jsonl-gz/versions/1"] = data(
+            sourced(agent(qid, held_out=False)), meta=header(3))
+        out, err = self.gate(status=1)
+        self.assertEqual(out, "")
+        self.assertIn("set-v2.jsonl.gz: header declares set version 3", err)
+        self.assertNotIn(qid, err)
+
     def test_v4_gate_requires_the_earlier_v3_to_be_frozen(self):
         self.version_three()
         prefix = f"/api/v1/issues/{ISSUE}/artifacts"

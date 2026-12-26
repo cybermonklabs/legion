@@ -37,7 +37,7 @@ from quality_run import (
 from quality_score import (ScoreRefused, UngradedItems, bootstrap_summary, format_failed_counts, group_failure_counts,
                            keep_items, merge_candidate, paired_differences, prepare_rankings, query_half_summary,
                            score_runs, validate_run_queries)
-from quality_set import CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, SetRefused, read_set, select_half
+from quality_set import CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, SetRefused, held_out, read_set, select_half
 
 
 def _answers_name(label):
@@ -577,6 +577,8 @@ def _gate(args):
         versions = range(1, query_set.version)
         references = _cases_references([_DEFAULT_LEAVE_OUT_CASES])
     sources = _leave_out(versions, artifacts, client, references, defaults=defaults, blind_gate=blind_gate)
+    if blind_gate:
+        args.blind_ids.extend(qid for _, queries in sources for qid, _ in queries if held_out(qid))
     left_out, leave_out_numbers = leave_out_queries(query_set, sources)
 
     meta = query_set.meta

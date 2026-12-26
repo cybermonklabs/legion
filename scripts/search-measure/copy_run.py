@@ -554,12 +554,13 @@ def decode_run_plan(argument):
     return plan
 
 
-def strip_set(query_set, *, seeded):
+def strip_set(query_set, *, seeded, blind_gate=False):
     """Keep only the runner's inputs and, on seeded runs, the pooled item keys."""
     lines = [json.dumps({"meta": {"version": query_set.version}})]
     for query in query_set.queries:
         if query.filters.keys() - {"project"}:
-            raise Refused(f"query {query.id}: the runner only accepts a project filter")
+            identifier = "<held-out>" if blind_gate and query.held_out else query.id
+            raise Refused(f"query {identifier}: the runner only accepts a project filter")
         row = {"id": query.id, "text": query.text, "filters": query.filters}
         if seeded:
             row["pool"] = list(query.pool)
@@ -1211,12 +1212,17 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
         raise Refused("set --session, PI_SESSION_ID or DISPATCH_SESSION_ID before starting a Job")
     query_set = select_set(spec, builds, main, read_dispatch)
     environment = []
+    blind_gate = (query_set is not None and query_set.version >= 3
+                  and (spec["gate"] is not None or spec["dry_run"] is not None))
     if query_set is not None:
         spec["set"]["version"] = query_set.version
-        environment = environment_parts(strip_set(query_set, seeded=spec["source"]["kind"] == "seeded"))
+        environment = environment_parts(strip_set(
+            query_set, seeded=spec["source"]["kind"] == "seeded", blind_gate=blind_gate))
     plan = build_run_plan(profile, spec, pack_script_files(builds, environment), estimate,
                           tool_commit=tool, main_commit=main,
                           session_id=session, run_id=uuid.uuid4().hex)
+    if blind_gate:
+        plan["blind_gate"] = True
     entry = Path(entry_path or HERE / "copy_run_entry.sh").read_text(encoding="utf-8")
     manifest = build_manifest(profile, spec, plan, estimate, environment=environment, entry_script=entry,
                               title=args.title or "Dispatch search copy run")
