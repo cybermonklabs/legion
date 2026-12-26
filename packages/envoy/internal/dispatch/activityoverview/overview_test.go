@@ -13,6 +13,7 @@ type stubPulls struct {
 	rows       []IssueRow
 	open       NotMerged
 	production Production
+	gap        string
 	err        error
 }
 
@@ -20,6 +21,7 @@ func (s stubPulls) Merged(context.Context, Selection) (int, []IssueRow, error) {
 	return s.merged, s.rows, s.err
 }
 func (s stubPulls) Open(context.Context, Selection) (NotMerged, error) { return s.open, s.err }
+func (s stubPulls) MergedGap() string                                  { return s.gap }
 func (s stubPulls) Production(context.Context, Selection) (Production, error) {
 	return s.production, s.err
 }
@@ -78,7 +80,7 @@ func isNil(value any) bool {
 }
 
 func TestAPullReadThatFailsLeavesItsFigureUnknownWithWhatFailed(t *testing.T) {
-	answer := readWith(t, &Reader{Pulls: stubPulls{err: errors.New("the store did not answer")}}, current())
+	answer := readWith(t, &Reader{Merges: stubPulls{err: errors.New("the store did not answer")}, Open: stubPulls{err: errors.New("the store did not answer")}, Deploys: stubPulls{err: errors.New("the store did not answer")}}, current())
 	if answer.Claims.Merged.State != Unknown || answer.Claims.Merged.Detail == nil {
 		t.Fatalf("merged = %+v, want unknown with its reason", answer.Claims.Merged)
 	}
@@ -93,7 +95,7 @@ func TestAPullReadThatFailsLeavesItsFigureUnknownWithWhatFailed(t *testing.T) {
 func TestNothingPlacedWithSomethingNotKnownIsUnknownNotAZero(t *testing.T) {
 	pulls := stubPulls{production: Production{NotKnown: 4,
 		Reasons: []ProductionReason{{Reason: "the mirror does not hold the merge commit", Merges: 4}}}}
-	answer := readWith(t, &Reader{Pulls: pulls}, current())
+	answer := readWith(t, &Reader{Merges: pulls, Open: pulls, Deploys: pulls}, current())
 	if answer.Production != nil {
 		t.Fatalf("production = %+v, want none: 0/0/0 with four merges not known is no zero to show", answer.Production)
 	}
@@ -105,7 +107,7 @@ func TestNothingPlacedWithSomethingNotKnownIsUnknownNotAZero(t *testing.T) {
 func TestAPlacedProductionFigureKeepsItsCountsAndReasons(t *testing.T) {
 	pulls := stubPulls{production: Production{InProduction: 2, Partly: 1, Waiting: 1, NotKnown: 1,
 		Reasons: []ProductionReason{{Reason: "a changed path lies outside every program folder", Merges: 1}}}}
-	answer := readWith(t, &Reader{Pulls: pulls}, current())
+	answer := readWith(t, &Reader{Merges: pulls, Open: pulls, Deploys: pulls}, current())
 	if answer.Production == nil {
 		t.Fatal("production = none, want the counts of a figure that placed merges")
 	}
@@ -119,7 +121,7 @@ func TestAPlacedProductionFigureKeepsItsCountsAndReasons(t *testing.T) {
 
 func TestARowWhoseTimeIsNotMeasuredKeepsNoneRatherThanAZero(t *testing.T) {
 	rows := []IssueRow{{Key: "DEMO-1"}, {Key: "DEMO-2"}}
-	answer := readWith(t, &Reader{Pulls: stubPulls{rows: rows}, Hours: stubHours{"DEMO-1": 3_600_000}}, current())
+	answer := readWith(t, &Reader{Merges: stubPulls{rows: rows}, Hours: stubHours{"DEMO-1": 3_600_000}}, current())
 	if answer.Rows == nil || len(*answer.Rows) != 2 {
 		t.Fatalf("rows = %v, want the two the merges name", answer.Rows)
 	}
@@ -206,11 +208,34 @@ func TestTheRowsAndTheDoneListTellNoneExistFromNotRead(t *testing.T) {
 		t.Errorf("rowsTotal = %d, want none: a total of zero over rows nobody read is a number that says more than the data", *unread.RowsTotal)
 	}
 	// A source that answers with nothing is the other case: the lists are empty, not absent.
-	quiet := readWith(t, &Reader{Pulls: stubPulls{}}, current())
+	quiet := readWith(t, &Reader{Merges: stubPulls{}, Open: stubPulls{}, Deploys: stubPulls{}}, current())
 	if quiet.Rows == nil || len(*quiet.Rows) != 0 {
 		t.Errorf("rows = %v, want an empty list: the source answered, and it names no row", quiet.Rows)
 	}
 	if quiet.RowsTotal == nil || *quiet.RowsTotal != 0 {
 		t.Errorf("rowsTotal = %v, want 0: the source answered", quiet.RowsTotal)
+	}
+}
+
+// The merge figure states the limit of its source rather than reading complete over it: the
+// credit at merge is not read here, and a reader must be able to tell that from a figure that
+// has nothing to state.
+func TestTheMergeFigureStatesItsCreditGapAndNeverReadsComplete(t *testing.T) {
+	gapped := readWith(t, &Reader{Merges: stubPulls{merged: 4, gap: creditMovedGap}}, current())
+	if gapped.Claims.Merged.State != Partial {
+		t.Fatalf("claims.merged = %q, want partial: its source cannot answer the credit at merge",
+			gapped.Claims.Merged.State)
+	}
+	detail := gapped.Claims.Merged.Detail
+	if detail == nil || !strings.Contains(*detail, "credited to when it merged") {
+		t.Errorf("detail = %v, want it to name the credit at merge", detail)
+	}
+	if gapped.Done == nil || gapped.Done.Merged != 4 {
+		t.Errorf("done = %+v, want the merge count beside the gap: a stated limit is not a silence", gapped.Done)
+	}
+	// A source with nothing to state reads complete, so the gap means something.
+	clean := readWith(t, &Reader{Merges: stubPulls{merged: 4}}, current())
+	if clean.Claims.Merged.State != Complete {
+		t.Errorf("claims.merged = %q with no gap, want complete", clean.Claims.Merged.State)
 	}
 }

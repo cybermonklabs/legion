@@ -166,18 +166,33 @@ type Selection struct {
 // the figures the derived tables do not hold.
 type Reader struct {
 	Tables *Tables
-	// Pulls answers the pull request figures; nil where no source of them is configured, and
-	// those figures are then unknown with that reason, never zeros.
-	Pulls PullReader
+	// Merges answers what merged in the period; nil where no source of it is configured, and
+	// that figure is then unknown with that reason, never a zero. Each card has a source of its
+	// own, so one that lands does not wait on the others.
+	Merges MergeReader
+	// Open answers the Not merged groups, and Deploys how far each merge has reached the running
+	// builds; both nil until their source is built.
+	Open    OpenReader
+	Deploys DeployReader
 	// Hours answers each tree's agent time; nil where none is configured.
 	Hours HoursReader
 }
 
-// PullReader answers the pull request figures of one selection: what merged, what is open and how
-// far each merge has reached the running builds.
-type PullReader interface {
+// MergeReader answers what merged in the period, one row for each issue that merged something.
+type MergeReader interface {
 	Merged(ctx context.Context, selection Selection) (int, []IssueRow, error)
+	// MergedGap is what the merge figure must state about itself, empty where it has nothing to
+	// state: a limit of the source is a gap of the figure, not a silence.
+	MergedGap() string
+}
+
+// OpenReader answers the Not merged groups, whose counts sum to the open total.
+type OpenReader interface {
 	Open(ctx context.Context, selection Selection) (NotMerged, error)
+}
+
+// DeployReader answers how far each merge has reached the running builds.
+type DeployReader interface {
 	Production(ctx context.Context, selection Selection) (Production, error)
 }
 
@@ -241,19 +256,25 @@ func (r *Reader) assemble(ctx context.Context, selection Selection, pass Source,
 
 // readPulls fills the pull request figures, or leaves each unknown with the reason it is.
 func (r *Reader) readPulls(ctx context.Context, selection Selection, pass Source, answer *Overview) {
-	if r.Pulls == nil {
-		for _, claim := range []*Coverage{&answer.Claims.Merged, &answer.Claims.OpenPulls, &answer.Claims.Production} {
-			*claim = figure("GitHub pull requests", selection.To, nil, pullsAbsent, nil)
-		}
+	if r.Open == nil {
+		answer.Claims.OpenPulls = figure("GitHub pull requests", selection.To, nil, pullsAbsent, nil)
+	}
+	if r.Deploys == nil {
+		answer.Claims.Production = figure("deploy records", selection.To, nil, pullsAbsent, nil)
+	}
+	if r.Merges == nil {
+		answer.Claims.Merged = figure("GitHub pull requests", selection.To, nil, pullsAbsent, nil)
 		answer.dropDone(selection.To, pullsAbsent)
+		r.readOpen(ctx, selection, pass, answer)
 		return
 	}
-	merged, rows, err := r.Pulls.Merged(ctx, selection)
+	merged, rows, err := r.Merges.Merged(ctx, selection)
 	if err != nil {
 		answer.Claims.Merged = figure("GitHub pull requests", selection.To, nil, err.Error(), nil)
 		answer.dropDone(selection.To, err.Error())
 	} else {
-		answer.Claims.Merged = figure("GitHub pull requests", selection.To, []Source{pass}, "", nil)
+		answer.Claims.Merged = figure("Dispatch pull request attribution", selection.To, []Source{pass}, "",
+			[]string{r.Merges.MergedGap()})
 		if answer.Done != nil {
 			answer.Done.Merged = merged
 		}
@@ -266,14 +287,22 @@ func (r *Reader) readPulls(ctx context.Context, selection Selection, pass Source
 		done := make([]DoneIssue, 0, len(rows))
 		answer.DoneByIssue = &done
 	}
-	open, err := r.Pulls.Open(ctx, selection)
+	r.readOpen(ctx, selection, pass, answer)
+}
+
+// readOpen fills the Not merged groups and the production card from their own sources.
+func (r *Reader) readOpen(ctx context.Context, selection Selection, pass Source, answer *Overview) {
+	if r.Open == nil && r.Deploys == nil {
+		return
+	}
+	open, err := r.Open.Open(ctx, selection)
 	if err != nil {
 		answer.Claims.OpenPulls = figure("GitHub pull requests", selection.To, nil, err.Error(), nil)
 	} else {
 		answer.Claims.OpenPulls = figure("GitHub pull requests", selection.To, []Source{pass}, "", nil)
 		answer.NotMerged = &open
 	}
-	production, err := r.Pulls.Production(ctx, selection)
+	production, err := r.Deploys.Production(ctx, selection)
 	switch {
 	case err != nil:
 		answer.Claims.Production = figure("deploy records", selection.To, nil, err.Error(), nil)

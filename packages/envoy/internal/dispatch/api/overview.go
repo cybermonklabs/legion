@@ -4,9 +4,10 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/activityoverview"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 // overviewWindow is the window a read covers when it names none: the day before its cut, which is
@@ -36,7 +37,11 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 		}
 		to = parsed.UTC()
 	}
-	reader := &activityoverview.Reader{Tables: &activityoverview.Tables{Pool: s.deps.Store.Pool}}
+	tables := &activityoverview.Tables{Pool: s.deps.Store.Pool}
+	// The merges come from Dispatch's own attribution rows, through delivery's exported read.
+	reader := &activityoverview.Reader{Tables: tables, Merges: &activityoverview.Merges{
+		Pool: s.deps.Store.Pool, Source: delivery.NewAttributor(), Tables: tables,
+	}}
 	answer, err := reader.Read(r.Context(), activityoverview.Selection{
 		Project: project, Checkpoint: to.Add(-overviewWindow), To: to,
 	})
