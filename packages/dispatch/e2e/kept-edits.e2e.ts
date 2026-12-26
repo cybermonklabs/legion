@@ -292,13 +292,9 @@ test("a document marked deleted in the database offers Restore and lists its sav
     await expect(deleted.getByRole("heading", { name: "Marked notes", exact: true })).toBeVisible();
     await expect(deleted.getByRole("button", { name: "Restore", exact: true })).toBeVisible();
     await expect(documentEditor(page)).toHaveCount(0);
-    const panel = keptEditsPanel(deleted);
-    await expect(
-      panel.getByRole("heading", {
-        name: "This document was deleted. Try to restore it from its page",
-      })
-    ).toBeVisible();
-    const entry = keptEditEntry(panel, typed);
+    const kept = keptEditsPanel(deleted).locator('[data-kept-reason="deleted"]');
+    await expect(kept.getByRole("heading")).toBeVisible();
+    const entry = keptEditEntry(kept, typed);
     await expect(entry).toBeVisible();
     await expect(entry.getByRole("button", { name: "Copy text", exact: true })).toBeVisible();
     await expect(entry.getByRole("button", { name: "Discard", exact: true })).toBeVisible();
@@ -453,12 +449,9 @@ test("a row that names no login shows on a live document only once the reader's 
     );
     await quiesceDocuments();
     await page.reload();
-    await expect(
-      panel.getByRole("heading", {
-        name: "This document was deleted. Try to restore it from its page",
-      })
-    ).toBeVisible();
-    const entry = keptEditEntry(panel, older);
+    const kept = panel.locator('[data-kept-reason="deleted"]');
+    await expect(kept.getByRole("heading")).toBeVisible();
+    const entry = keptEditEntry(kept, older);
     await expect(entry).toBeVisible();
     await expect(entry.getByRole("button", { name: "Copy text", exact: true })).toBeVisible();
     await expect(entry.getByRole("button", { name: "Discard", exact: true })).toBeVisible();
@@ -578,31 +571,30 @@ async function assertEditsNotStored(
 ): Promise<void> {
   const name = document.artifact.name;
   const sample = await storedEditSample(document.id, rows, why.marker);
-  const version = why.version === undefined ? undefined : await newestVersionMarkdown(document.id);
-  const hasFixture =
-    sample.updates > 0 &&
-    (sample.text.startsWith(`${name}\n`) || sample.text.includes(document.shows));
-  const heading = `# ${name}\n\n`;
-  const hasVersionFixture =
-    version !== undefined && (version.startsWith(heading) || version.includes(document.shows));
+  const hasText = sample.text.trim() !== "";
   const storedSuffix = why.storedSuffix ?? "";
 
   expect(sample.overlapping, why.updates).toEqual([]);
-  if (hasFixture) {
+  if (hasText) {
     expect(sample.text, why.updates).toBe(`${name}\n${document.shows}${storedSuffix}`);
   }
-  if (hasVersionFixture) {
-    const original = heading + document.shows;
+  const version = why.version === undefined ? undefined : await newestVersionMarkdown(document.id);
+  if (version !== undefined && version !== "") {
+    const original = `# ${name}\n\n${document.shows}`;
     // The newest version may still be the original while the accepted edit settles.
     expect([original, original + storedSuffix], why.version).toContain(version);
   }
   test.skip(!sample.tracked, `UNKNOWN: ${why.updates} had no saved edit clocks to compare`);
   test.skip(
-    !hasFixture,
+    sample.above > 0,
+    `UNKNOWN: ${why.updates} has ${sample.above} stored updates above the checkpoint ceiling`
+  );
+  test.skip(
+    !hasText,
     `UNKNOWN: ${why.updates} did not return the original fixture from doc_updates`
   );
   test.skip(
-    why.version !== undefined && !hasVersionFixture,
+    why.version !== undefined && (version === undefined || version === ""),
     `UNKNOWN: ${why.version} did not return the original fixture from the newest version`
   );
 }

@@ -15,7 +15,7 @@ import {
 } from "@playwright/test";
 
 import { baseUrl, userHeaders } from "./api";
-import { type ClientClockRange, carriesClocks, updateClocks } from "./document-frames";
+import { type ClientClockRange, updateClocks } from "./document-frames";
 import {
   connectedDot,
   documentEditor,
@@ -26,7 +26,7 @@ import {
 import { type HeldRequests, holdRequests } from "./held-press";
 import { sql } from "./psql";
 import { textInUpdate, textItemsInUpdate } from "./witness/doc-wire";
-import { docOf, documentText } from "./witness/shadow";
+import { clocksIn, documentText, readStored } from "./witness/shadow";
 
 export interface StoredEditRow {
   readonly artifactId: string;
@@ -443,13 +443,20 @@ export async function captureTypedRows(
 
 export async function typeRows(page: Page, id: string, text: string): Promise<StoredEditRow[]> {
   const typed = await captureTypedRows(page, id, text);
+  let rows: StoredEditRow[] = [];
   await expect
-    .poll(async () => (await typed()).length, {
-      intervals: [50, 50, 100, 200, 500],
-      message: "the store holds a row of the tab's for each character typed",
-    })
+    .poll(
+      async () => {
+        rows = await typed();
+        return rows.length;
+      },
+      {
+        intervals: [50, 50, 100, 200, 500],
+        message: "the store holds a row of the tab's for each character typed",
+      }
+    )
     .toBeGreaterThanOrEqual(text.length);
-  return typed();
+  return rows;
 }
 
 /**
@@ -707,21 +714,18 @@ export async function storedEditSample(
   id: string,
   rows: readonly StoredEditRow[],
   marker: string | undefined
-): Promise<{ text: string; updates: number; overlapping: ClientClockRange[]; tracked: boolean }> {
-  // An offline batch can include a derived item that was durable before typing began.
+): Promise<{ above: number; text: string; overlapping: ClientClockRange[]; tracked: boolean }> {
   const wanted =
     marker === undefined
       ? rows.flatMap(({ update }) => updateClocks(Uint8Array.from(update)).clocks)
       : (savedTextClocks(rows, marker) ?? []);
-  const updates = await storedUpdates(id);
-  const clocks = updates.flatMap((update) => updateClocks(update).clocks);
-  const doc = docOf(updates);
+  const { above, doc } = await readStored(id);
   try {
     return {
-      overlapping: wanted.filter((range) => carriesClocks({ clocks }, range)),
+      above,
+      overlapping: clocksIn(doc, wanted),
       tracked: wanted.length > 0,
       text: documentText(doc),
-      updates: updates.length,
     };
   } finally {
     doc.destroy();

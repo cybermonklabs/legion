@@ -2139,6 +2139,8 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
         }
       });
       rows = await ours.type(typed);
+      if (rows.length === 0)
+        unknown("A's page did not return the original rows typed on the lost edit");
       await ours.page.close();
       otherTransport.hold();
       const liveAtKill = await liveProcesses();
@@ -3275,33 +3277,45 @@ async function witnessOldReplay(
 
 async function checkEarlierRefusal(id: string, returnedAt: number): Promise<string | undefined> {
   const why = "build A did not answer the earlier page's document upgrade after it returned";
+  const message = "build B's socket upgrade, refused as a failed handshake";
   const capture = await pollReading(async () => {
-    const refusal = (await refusedUpgrades()).find((entry) => {
-      const url = new URL(entry.path, baseUrl);
-      return (
-        entry.upstream === "a" &&
-        entry.at >= returnedAt &&
-        isDocumentSocketUrl(url, id) &&
-        !url.searchParams.has(WEB_CAPABILITIES_PARAM)
+    const [upgrades, sockets] = await Promise.allSettled([
+      refusedUpgrades(),
+      documentSockets(baseUrl, id),
+    ]);
+    const refusal =
+      upgrades.status === "fulfilled"
+        ? upgrades.value.find((entry) => {
+            const url = new URL(entry.path, baseUrl);
+            return (
+              entry.upstream === "a" &&
+              entry.at >= returnedAt &&
+              isDocumentSocketUrl(url, id) &&
+              !url.searchParams.has(WEB_CAPABILITIES_PARAM)
+            );
+          })
+        : undefined;
+    const opened =
+      sockets.status === "fulfilled"
+        ? sockets.value.find(
+            (socket) =>
+              socket.upstream === "a" &&
+              socket.openedAt >= returnedAt &&
+              !new URL(socket.path, baseUrl).searchParams.has(WEB_CAPABILITIES_PARAM)
+          )
+        : undefined;
+    if (opened !== undefined)
+      expect("101 Switching Protocols", message).toBe("409 EARLIER_PAGE_REFUSED");
+    if (refusal !== undefined) {
+      expect(`${refusal.status} ${refusal.body.split(":")[0]}`, message).toBe(
+        "409 EARLIER_PAGE_REFUSED"
       );
-    });
-    const opened = (await documentSockets(baseUrl, id)).find(
-      (socket) =>
-        socket.upstream === "a" &&
-        socket.openedAt >= returnedAt &&
-        !new URL(socket.path, baseUrl).searchParams.has(WEB_CAPABILITIES_PARAM)
-    );
-    if (opened !== undefined) return "101 Switching Protocols";
-    return refusal === undefined ? undefined : `${refusal.status} ${refusal.body.split(":")[0]}`;
-  }, 60_000)
-    .then((answer) => ({ answer }))
-    .catch((error: unknown) => ({ error }));
-  if ("error" in capture) return `${why}: ${String(capture.error)}`;
-  if (capture.answer === undefined) return why;
-  expect(capture.answer, "build B's socket upgrade, refused as a failed handshake").toBe(
-    "409 EARLIER_PAGE_REFUSED"
-  );
-  return undefined;
+    }
+    if (upgrades.status === "rejected") return { missing: `${why}: ${String(upgrades.reason)}` };
+    if (sockets.status === "rejected") return { missing: `${why}: ${String(sockets.reason)}` };
+    return refusal === undefined ? undefined : { missing: undefined };
+  }, 60_000);
+  return capture === undefined ? why : capture.missing;
 }
 
 async function openWritable(context: BrowserContext, document: SavedEditDocument): Promise<Page> {
@@ -3521,6 +3535,17 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
       if (textAnswer === undefined) {
         return "build B's open editor did not read the text from build A after coming online";
       }
+      const message = restored
+        ? "its open editor reads the restored text"
+        : "its open editor's text read gets 410 ARTIFACT_DELETED";
+      expect(textAnswer.status(), message).toBe(restored ? 200 : 410);
+      const body = await textAnswer.body().catch(() => undefined);
+      if (body === undefined) return "could not read the body of build B's returning text response";
+      expect(JSON.parse(body.toString("utf8")), message).toMatchObject(
+        restored
+          ? { markdown: expect.stringContaining(document.shows) }
+          : { code: "ARTIFACT_DELETED" }
+      );
       const capture = await proxiedRequests()
         .then((requests) =>
           matchProxyResponse(textAnswer, requests, { method: "GET", process: "a" })
@@ -3533,25 +3558,6 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
       }
       if (read === null) return "the proxy did not record build B's returning text read on A";
       note("returning text read", JSON.stringify({ read, status: textAnswer.status() }));
-      const message = restored
-        ? "its open editor reads the restored text"
-        : "its open editor's text read gets 410 ARTIFACT_DELETED";
-      expect(textAnswer.status(), message).toBe(restored ? 200 : 410);
-      const body: unknown = await textAnswer.json().catch(() => undefined);
-      const field = restored ? "markdown" : "code";
-      if (
-        body === null ||
-        typeof body !== "object" ||
-        !(field in body) ||
-        typeof (body as Record<string, unknown>)[field] !== "string"
-      ) {
-        return `build B's returning text read had no readable ${field}`;
-      }
-      expect(body, message).toMatchObject(
-        restored
-          ? { markdown: expect.stringContaining(document.shows) }
-          : { code: "ARTIFACT_DELETED" }
-      );
       return undefined;
     };
     const waitForOlder = pollReading(

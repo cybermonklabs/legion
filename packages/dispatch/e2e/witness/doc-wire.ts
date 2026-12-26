@@ -297,19 +297,6 @@ export function authenticationOutcome(
   return undefined;
 }
 
-export function authenticationScope(
-  socket: PageDocumentSocket | undefined,
-  id: string
-): string | undefined {
-  if (socket === undefined) return undefined;
-  for (const frame of socket.received) {
-    if (frame.kind === "auth" && frame.subtype === "authenticated" && frame.document === id) {
-      return frame.text;
-    }
-  }
-  return undefined;
-}
-
 export function sentChanges(socket: PageDocumentSocket | undefined, id: string): SyncFrame[] {
   const changes: SyncFrame[] = [];
   if (socket === undefined) return changes;
