@@ -9,7 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/poolguard"
@@ -27,12 +31,17 @@ func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 type seeded struct {
 	database *store.Store
 	tables   *Tables
+	horizon  *events.Horizon
 }
 
 func openSeeded(t *testing.T) seeded {
 	t.Helper()
 	database := storetest.Open(t)
-	return seeded{database: database, tables: &Tables{Pool: database.Pool}}
+	return seeded{database: database, tables: &Tables{Pool: database.Pool}, horizon: events.NewHorizon(database.Pool)}
+}
+
+func (s seeded) fill(ctx context.Context, now time.Time) (int, bool, error) {
+	return s.tables.fill(ctx, func() time.Time { return now }, s.horizon)
 }
 
 // project writes one project and returns its key.
@@ -80,9 +89,23 @@ func TestTheFillRunsAgainstTheMigratedSchema(t *testing.T) {
 	seed := openSeeded(t)
 	project := seed.project(t, "OVR")
 	seed.issue(t, project, "OVR-1", "open")
-	if _, _, err := seed.tables.fill(context.Background(), time.Now().UTC()); err != nil {
+	if _, _, err := seed.fill(context.Background(), time.Now().UTC()); err != nil {
 		t.Fatalf("the pass does not run against this schema: %v", err)
 	}
+}
+
+func TestOverviewCursorWaitsPastTheRolesDefault(t *testing.T) {
+	seed := openSeeded(t)
+	if _, _, err := seed.fill(t.Context(), time.Now().UTC()); err != nil {
+		t.Fatalf("initialize the production cursor: %v", err)
+	}
+	lock := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := lockCursor(ctx, tx)
+		return err
+	}
+	storetest.RequireLockWaitsPastTheRolesDefault(t, seed.database, []storetest.LockWait{
+		{Name: "the Overview cursor row", Hold: lock, Wait: lock},
+	})
 }
 
 // TestBlockedIsALinkWhoseTargetIsStillOpen holds the blocker rule against the real issue_links:
@@ -98,7 +121,7 @@ func TestBlockedIsALinkWhoseTargetIsStillOpen(t *testing.T) {
 	onlyDone := seed.issue(t, project, "BLK-4", "open")
 	seed.blocks(t, waiting, openTarget)
 	seed.blocks(t, onlyDone, doneTarget)
-	if _, _, err := seed.tables.fill(ctx, time.Now().UTC()); err != nil {
+	if _, _, err := seed.fill(ctx, time.Now().UTC()); err != nil {
 		t.Fatalf("fill: %v", err)
 	}
 	selection := Selection{Project: project, To: time.Now().UTC().Add(time.Hour), Reads: Access{All: true}}
@@ -115,7 +138,7 @@ func TestBlockedIsALinkWhoseTargetIsStillOpen(t *testing.T) {
 		`delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, waiting); err != nil {
 		t.Fatalf("remove the link: %v", err)
 	}
-	if _, _, err := seed.tables.fill(ctx, time.Now().UTC()); err != nil {
+	if _, _, err := seed.fill(ctx, time.Now().UTC()); err != nil {
 		t.Fatalf("fill after the link went: %v", err)
 	}
 	after, err := seed.tables.Counts(ctx, selection)
@@ -138,7 +161,7 @@ func TestNoFigureCountsAProjectTheCallerCannotSee(t *testing.T) {
 	seed.issue(t, seen, "SEEN-1", "open")
 	seed.issue(t, hidden, "HIDDEN-1", "open")
 	seed.issue(t, hidden, "HIDDEN-2", "open")
-	if _, _, err := seed.tables.fill(ctx, time.Now().UTC()); err != nil {
+	if _, _, err := seed.fill(ctx, time.Now().UTC()); err != nil {
 		t.Fatalf("fill: %v", err)
 	}
 	to := time.Now().UTC().Add(time.Hour)
@@ -208,14 +231,14 @@ func TestAFailedAttemptNeverMarksAnotherProcessesPass(t *testing.T) {
 	}
 	// One pass finishes; a worker reads it, and while that worker runs another process finishes
 	// a later pass. The first worker's failure must not mark the pass it never ran.
-	if _, _, err := seed.tables.fill(ctx, time.Now().UTC()); err != nil {
+	if _, _, err := seed.fill(ctx, time.Now().UTC()); err != nil {
 		t.Fatalf("fill: %v", err)
 	}
 	stale, err := seed.tables.LastPass(ctx)
 	if err != nil || stale.Missing {
 		t.Fatalf("the pass a worker reads = %+v, %v; want a pass", stale, err)
 	}
-	if _, _, err := seed.tables.fill(ctx, time.Now().UTC().Add(time.Minute)); err != nil {
+	if _, _, err := seed.fill(ctx, time.Now().UTC().Add(time.Minute)); err != nil {
 		t.Fatalf("the later pass: %v", err)
 	}
 	published, err := seed.tables.LastPass(ctx)
@@ -265,7 +288,7 @@ func TestOneOpenPullLinkedToTwoIssuesIsCountedOnce(t *testing.T) {
 	project := seed.project(t, "DUP")
 	first := seed.issue(t, project, "DUP-1", "open")
 	second := seed.issue(t, project, "DUP-2", "open")
-	if _, _, err := seed.tables.fill(ctx, time.Now().UTC()); err != nil {
+	if _, _, err := seed.fill(ctx, time.Now().UTC()); err != nil {
 		t.Fatalf("fill: %v", err)
 	}
 	shared := delivery.AttributedHead{Repo: "acme/widgets", Number: 7, Open: true}
@@ -332,7 +355,7 @@ func TestFinishedReadsTheCompletionEvidenceNotTheDoneCount(t *testing.T) {
 	seed.issue(t, project, "FIN-3", "open")
 	seed.moved(t, inPeriod, "done", now.Add(-time.Hour), 1)
 	seed.moved(t, earlier, "done", now.Add(-72*time.Hour), 1)
-	if _, _, err := seed.tables.fill(ctx, now); err != nil {
+	if _, _, err := seed.fill(ctx, now); err != nil {
 		t.Fatalf("fill: %v", err)
 	}
 	reader := &Finished{Tables: seed.tables}
@@ -383,7 +406,7 @@ func TestTheAnswerTakesItsDoneCountFromTheEvidence(t *testing.T) {
 	seed.issue(t, project, "ANS-2", "done")
 	seed.issue(t, project, "ANS-3", "open")
 	seed.moved(t, inPeriod, "done", now.Add(-time.Hour), 1)
-	if _, _, err := seed.tables.fill(ctx, now); err != nil {
+	if _, _, err := seed.fill(ctx, now); err != nil {
 		t.Fatalf("fill: %v", err)
 	}
 	reader := &Reader{
@@ -428,7 +451,7 @@ func TestACutBeforeThePassIsNotAnsweredWithPresentData(t *testing.T) {
 	seed.issue(t, project, "CUT-1", "open")
 	seed.issue(t, project, "CUT-2", "open")
 	passAt := time.Now().UTC()
-	if _, _, err := seed.tables.fill(ctx, passAt); err != nil {
+	if _, _, err := seed.fill(ctx, passAt); err != nil {
 		t.Fatalf("fill: %v", err)
 	}
 	reader := &Reader{Tables: seed.tables}
@@ -470,7 +493,7 @@ func TestAFigureStatesTheAgeOfItsRowsRatherThanAssumingFreshness(t *testing.T) {
 	project := seed.project(t, "AGE")
 	seed.issue(t, project, "AGE-1", "open")
 	passAt := time.Now().UTC().Add(-90 * time.Minute)
-	if _, _, err := seed.tables.fill(ctx, passAt); err != nil {
+	if _, _, err := seed.fill(ctx, passAt); err != nil {
 		t.Fatalf("fill: %v", err)
 	}
 	reader := &Reader{Tables: seed.tables}
@@ -512,7 +535,7 @@ func TestThePassCarriesTheChangedIssuesAndResumes(t *testing.T) {
 	}
 	// The first pass carries one batch and no more, so the catch-up is resumable rather than one
 	// unbounded scan.
-	first, firstBacklog, err := seed.tables.fill(ctx, time.Now().UTC())
+	first, firstBacklog, err := seed.fill(ctx, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("the first pass: %v", err)
 	}
@@ -523,7 +546,7 @@ func TestThePassCarriesTheChangedIssuesAndResumes(t *testing.T) {
 		t.Error("a pass that filled its batch reported no backlog: the loop would wait for the timed tick, and a bound on the batch would become a stall")
 	}
 	// The next pass resumes at the cursor and carries the rest, not the ones already read.
-	second, _, err := seed.tables.fill(ctx, time.Now().UTC())
+	second, _, err := seed.fill(ctx, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("the second pass: %v", err)
 	}
@@ -532,7 +555,7 @@ func TestThePassCarriesTheChangedIssuesAndResumes(t *testing.T) {
 			second)
 	}
 	// A pass with nothing changed carries nothing: that is the constant-cost liveness pass.
-	third, thirdBacklog, err := seed.tables.fill(ctx, time.Now().UTC())
+	third, thirdBacklog, err := seed.fill(ctx, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("the third pass: %v", err)
 	}
@@ -543,11 +566,28 @@ func TestThePassCarriesTheChangedIssuesAndResumes(t *testing.T) {
 		t.Error("a pass with nothing changed reported a backlog")
 	}
 	// One issue changes; the next pass carries that issue alone.
-	if _, err := seed.database.Pool.Exec(ctx,
-		`update issues set status = 'done', last_event_at = now() where key = 'CUR-3'`); err != nil {
+	tx, err := seed.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	key := "CUR-3"
+	if _, err := tx.Exec(ctx, `update issues set status = 'done' where key = $1`, key); err != nil {
 		t.Fatalf("change one issue: %v", err)
 	}
-	fourth, _, err := seed.tables.fill(ctx, time.Now().UTC())
+	if _, err := events.NewBroker().Append(ctx, tx, model.Event{
+		IssueKey: &key, Type: "issue.closed", Actor: model.Actor{Kind: "user", ID: "seed"},
+		Payload: map[string]any{"status": "done", "changed": []string{"status"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.horizon.Await(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fourth, _, err := seed.fill(ctx, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("the fourth pass: %v", err)
 	}
@@ -572,7 +612,7 @@ func TestReadAnswersThePullFiguresWhileTheSnapshotIsHeld(t *testing.T) {
 	ctx := poolguard.WithTransactionTracking(context.Background())
 	project := seed.project(t, "SNAP")
 	issue := seed.issue(t, project, "SNAP-1", "open")
-	if _, _, err := seed.tables.fill(ctx, time.Now().UTC()); err != nil {
+	if _, _, err := seed.fill(ctx, time.Now().UTC()); err != nil {
 		t.Fatalf("fill: %v", err)
 	}
 	attributor := delivery.NewAttributor()

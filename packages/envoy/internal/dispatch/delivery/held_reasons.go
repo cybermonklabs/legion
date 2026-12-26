@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// PullRequestRef names one pull request: the repository as pull_request_heads names it, and the
-// number.
+// PullRequestRef identifies one pull request. HeldReasons returns it with a lowercase repository.
 type PullRequestRef struct {
 	Repo   string
 	Number int
@@ -27,17 +27,13 @@ const (
 	// HeldByChangesRequested is a reviewer's requested change that no later review of theirs took
 	// back. A dismissal cancels only the review of the reviewer it names, which is why the
 	// decision is read per reviewer and not per pull request.
-	//
-	// A read that takes any dismissal for the whole pull request passes every fixture holding
-	// ONE reviewer, which is most fixtures: the fault appears only when one reviewer dismisses
-	// while another's change request stands. Both this rule and the head rule above were real
-	// defects in a reader of GitHub's own records before they were found again here, so a reader
-	// of these rows anywhere meets them.
 	HeldByChangesRequested HeldReason = "changes_requested"
 	// HeldOutOfQueue is a pull request a merge queue removed, as pull_request_closes recorded it.
 	HeldOutOfQueue HeldReason = "out_of_queue"
 	// HeldAsDraft is a pull request still a draft.
 	HeldAsDraft HeldReason = "draft"
+	// HeldReasonUnknown is a pull whose current draft state has not been read.
+	HeldReasonUnknown HeldReason = "reason_not_known"
 	// HeldApprovedNotMerged is an approved pull request nothing else holds: it waits to merge.
 	HeldApprovedNotMerged HeldReason = "approved"
 	// HeldNoApproval is a pull request with no approval recorded and nothing else holding it.
@@ -70,13 +66,13 @@ func HeldReasons(ctx context.Context, q store.Queryer, pulls []PullRequestRef) (
 		repos = append(repos, pull.Repo)
 		numbers = append(numbers, int32(pull.Number))
 	}
-	// One statement answers every pull request of the set, so the card makes one read whatever
-	// the repositories are. Each leg reads one of this package's tables at the row's own head.
+	// Draft and check results describe a head. A push or an unread mark invalidates their use.
 	rows, err := q.Query(ctx, `
-		with asked as (select unnest($1::text[]) as repo, unnest($2::int[]) as number)
-		select h.repo, h.number, h.draft,
-			(select c.failed_checks from pull_request_window_checks c
-				where c.repo = h.repo and c.number = h.number and c.head_sha = h.head_sha) as failed,
+		with asked as (
+			select distinct lower(p.repo) as repo, p.number
+			from unnest($1::text[], $2::int[]) as p(repo, number)
+		)
+		select a.repo, h.number, f.draft, c.failed_checks,
 			(select count(*) from pull_request_reviews r
 				where r.repo = h.repo and r.number = h.number and r.state = 'CHANGES_REQUESTED') as changes,
 			(select r.reviewer from pull_request_reviews r
@@ -86,15 +82,19 @@ func HeldReasons(ctx context.Context, q store.Queryer, pulls []PullRequestRef) (
 				where r.repo = h.repo and r.number = h.number and r.state = 'APPROVED' and r.write_access) as approvals,
 			(select count(*) from pull_request_closes x
 				where x.repo = h.repo and x.number = h.number and x.dropped_at is not null) as dropped
-		from pull_request_heads h join asked a on lower(a.repo) = lower(h.repo) and a.number = h.number
-		where h.state <> 'merged' and h.read_via is null`, repos, numbers)
+		from pull_request_heads h join asked a on a.repo = lower(h.repo) and a.number = h.number
+		left join pull_request_window_facts f on f.repo = a.repo and f.number = h.number
+			and f.head_sha = h.head_sha and not ($3 = any(f.unread))
+		left join pull_request_serving_window_checks c on c.repo = a.repo and c.number = h.number
+			and c.head_sha = h.head_sha and not c.unread
+		where h.state = 'open' and h.read_via is null and `+HeadWinsItsSpellings, repos, numbers, mergewindow.UnreadState)
 	if err != nil {
 		return nil, fmt.Errorf("read what holds %d pull requests: %w", len(pulls), err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var ref PullRequestRef
-		var draft bool
+		var draft *bool
 		var failed []string
 		var changes, approvals, dropped int
 		var changedBy *string
@@ -112,7 +112,7 @@ func HeldReasons(ctx context.Context, q store.Queryer, pulls []PullRequestRef) (
 // heldBy is the one reason a pull request's rows give it, in the order a reader decides it: a
 // record that holds it first, then its state, then its review decision. The order is the one the
 // Overview's Not merged card states, so two readers of these rows name the same reason.
-func heldBy(draft bool, failed []string, changes int, changedBy *string, approvals, dropped int) Held {
+func heldBy(draft *bool, failed []string, changes int, changedBy *string, approvals, dropped int) Held {
 	switch {
 	case len(failed) > 0:
 		return Held{Reason: HeldByFailingCheck, Detail: failed[0]}
@@ -124,7 +124,9 @@ func heldBy(draft bool, failed []string, changes int, changedBy *string, approva
 		return Held{Reason: HeldByChangesRequested, Detail: reviewer}
 	case dropped > 0:
 		return Held{Reason: HeldOutOfQueue}
-	case draft:
+	case draft == nil:
+		return Held{Reason: HeldReasonUnknown, Detail: "delivery has not read the draft state at this pull request's current head"}
+	case *draft:
 		return Held{Reason: HeldAsDraft}
 	case approvals > 0:
 		return Held{Reason: HeldApprovedNotMerged}

@@ -54,7 +54,8 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
-	to := time.Now().UTC()
+	now := time.Now().UTC()
+	to := now
 	if query.To != nil {
 		to = query.To.UTC()
 	}
@@ -74,11 +75,13 @@ func (s *server) overview(w http.ResponseWriter, r *http.Request) {
 		Merges: &activityoverview.Merges{Pool: s.deps.Store.Pool, Source: attributor, Tables: tables},
 		Open: &activityoverview.Open{Pool: s.deps.Store.Pool, Source: attributor, Tables: tables,
 			Held: delivery.HeldReasons},
-		Moves: &activityoverview.ShouldMoveReader{Tables: tables},
+		Moves:       &activityoverview.ShouldMoveReader{Tables: tables},
+		Completions: &activityoverview.Finished{Tables: tables},
 	}
 	answer, err := reader.Read(r.Context(), activityoverview.Selection{
 		Project: project, Checkpoint: checkpoint, To: to,
-		Reads: activityoverview.Access{All: viewer.All, Sees: viewer.Sees},
+		Historical: query.To != nil && to.Before(now),
+		Reads:      activityoverview.Access{All: viewer.All, Sees: viewer.Sees},
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)

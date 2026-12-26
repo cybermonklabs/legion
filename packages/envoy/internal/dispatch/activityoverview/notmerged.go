@@ -22,31 +22,22 @@ type Open struct {
 	Pool   *store.Pool
 	Source HeadSource
 	Tables *Tables
-	// Held answers why each open pull request is not merged; nil leaves every one of them
-	// reason_not_known with why, as this card read before delivery exported the set-read.
+	// Held may be nil when no reader of delivery's facts is configured.
 	Held heldSource
 }
 
-// The reasons this build can tell apart. The others - a failing check, a requested change, a
-// removal from the merge queue, a draft, an approval with no merge - are decided by rows
-// (pull_request_reviews, pull_request_window_checks, pull_request_closes) that their owner
-// exports no read of, so a pull request this build cannot place reads reason_not_known with
-// why, never a group it might not belong to.
+// The issue blocker takes precedence over reasons owned by delivery.
 const (
 	reasonWaitsForIssue NotMergedReason = "waits_for_issue"
-	reasonNotKnown      NotMergedReason = "reason_not_known"
+	reasonNotKnown      NotMergedReason = NotMergedReason(delivery.HeldReasonUnknown)
 )
 
 // heldSource answers why each pull request of a set is not merged, from delivery's own rows.
 // It is delivery.HeldReasons in the server.
 type heldSource func(ctx context.Context, q store.Queryer, pulls []delivery.PullRequestRef) (map[delivery.PullRequestRef]delivery.Held, error)
 
-// reasonUnreadable is why a pull request has no group of its own here. It names the rows and
-// that no read of them is exported, so a reader can tell "Dispatch cannot know" from "this build
-// does not read it".
-const reasonUnreadable = "not read here yet: the review decisions, the check results and the merge-queue " +
-	"removals are rows of delivery (pull_request_reviews, pull_request_window_checks, pull_request_closes) " +
-	"that it exports no read of, so this build cannot tell a failing check from a requested change"
+const reasonUnreadable = "the reason is not read here yet because no reader is configured for delivery's review " +
+	"decisions (pull_request_reviews) or check records (pull_request_window_checks)"
 
 // labels are each group's words on the card.
 var labels = map[NotMergedReason]string{
@@ -73,17 +64,10 @@ func (o *Open) Open(ctx context.Context, selection Selection) (NotMerged, error)
 		return NotMerged{}, err
 	}
 	groups := map[NotMergedReason][]OpenPull{}
-	total := 0
-	// Every open pull request of the selection, so delivery answers them in one read rather than
-	// one read per issue.
-	// One pull request is counted once over the whole selection, not once per issue it is
-	// linked to. The owner's read answers the pulls attributed to an issue and the ones linked
-	// to it from elsewhere, so a pull linked to two selected issues comes back twice; a seen set
-	// held per issue would count it twice and let the last issue overwrite its association.
-	// The key is the canonical repository and number, because a repository's name differs only
-	// in case between two rows of the same pull request.
+	// A pull can be attributed to one issue and linked from another whose prerequisite
+	// still blocks it. Keep both associations while counting the pull once.
 	var refs []delivery.PullRequestRef
-	byIssue := map[delivery.PullRequestRef]string{}
+	byIssue := map[delivery.PullRequestRef][]string{}
 	for _, key := range keys {
 		heads, err := o.Source.HeadsAttributedTo(ctx, o.Tables.queryer(), key, delivery.HeadAnswers{}, nil, nil)
 		if err != nil {
@@ -94,14 +78,10 @@ func (o *Open) Open(ctx context.Context, selection Selection) (NotMerged, error)
 				continue
 			}
 			ref := delivery.PullRequestRef{Repo: strings.ToLower(head.Repo), Number: head.Number}
-			if _, counted := byIssue[ref]; counted {
-				// Already counted under the first issue of the selection that names it, which is
-				// the association its reason keeps: the issue that waits on it.
-				continue
+			if _, counted := byIssue[ref]; !counted {
+				refs = append(refs, ref)
 			}
-			refs = append(refs, ref)
-			byIssue[ref] = key
-			total++
+			byIssue[ref] = append(byIssue[ref], key)
 		}
 	}
 	var reasons map[delivery.PullRequestRef]delivery.Held
@@ -120,24 +100,22 @@ func (o *Open) Open(ctx context.Context, selection Selection) (NotMerged, error)
 			Hold:       &hold,
 		})
 	}
-	return NotMerged{Total: total, Groups: groupsOf(groups)}, nil
+	return NotMerged{Total: len(refs), Groups: groupsOf(groups)}, nil
 }
 
-// reasonOf is the one reason a pull request is not merged, in the order the card decides it: the
-// open prerequisite of its issue, which these rows hold and delivery's do not, then what
-// delivery's rows say holds the pull request itself. One that neither answers is not known, with
-// why, rather than a group it might not belong to.
-func (o *Open) reasonOf(ref delivery.PullRequestRef, issue string, blocked map[string]bool,
+func (o *Open) reasonOf(ref delivery.PullRequestRef, issues []string, blocked map[string]bool,
 	reasons map[delivery.PullRequestRef]delivery.Held) (NotMergedReason, string) {
-	if blocked[issue] {
-		return reasonWaitsForIssue, issue + " waits on an open prerequisite"
+	for _, issue := range issues {
+		if blocked[issue] {
+			return reasonWaitsForIssue, issue + " waits on an open prerequisite"
+		}
 	}
 	if o.Held == nil {
 		return reasonNotKnown, reasonUnreadable
 	}
 	held, found := reasons[ref]
 	if !found {
-		return reasonNotKnown, "delivery holds no open row of this pull request, so nothing of it says what holds it"
+		return reasonNotKnown, "delivery has no open row it can use to tell what holds this pull request"
 	}
 	return NotMergedReason(held.Reason), held.Detail
 }

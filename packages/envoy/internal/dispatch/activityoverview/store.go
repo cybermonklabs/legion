@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -65,17 +66,13 @@ const noPass = "no pass has read the issue rows yet"
 func (t *Tables) LastPass(ctx context.Context) (Source, error) {
 	ctx, cancel := context.WithTimeout(ctx, passTimeout)
 	defer cancel()
-	// The pass row alone says what the last pass read. An earlier form also selected
-	// max(changed_at) over the issue rows and scanned it into a non-nullable time: a pass that
-	// finished over an empty table answers null there, so a successful empty fill made every
-	// read of this surface fail. The aggregate decided nothing, so it is gone rather than given
-	// an empty case.
 	var observed time.Time
 	var completeFrom *time.Time
 	var reason *string
+	var pending bool
 	err := t.queryer().QueryRow(ctx,
-		`select observed_at, complete_from, failed_reason from activity_overview_pass`).
-		Scan(&observed, &completeFrom, &reason)
+		`select observed_at, complete_from, failed_reason, pending from activity_overview_pass`).
+		Scan(&observed, &completeFrom, &reason, &pending)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		// No pass has published. Where an attempt failed, that is why, and a reader is told so
@@ -84,7 +81,7 @@ func (t *Tables) LastPass(ctx context.Context) (Source, error) {
 	case err != nil:
 		return Source{}, err
 	}
-	source := Source{Observed: observed, CompleteFrom: completeFrom}
+	source := Source{Observed: observed, CompleteFrom: completeFrom, Pending: pending}
 	if reason != nil {
 		// The pass that failed left the rows of the pass before it, so the figures keep their
 		// numbers and say how old they are, rather than showing nothing.
@@ -143,42 +140,49 @@ func (t *Tables) Counts(ctx context.Context, selection Selection) (counts, error
 	return read, nil
 }
 
-// fill rewrites the derived rows of every issue that changed since the last pass, and records the
-// pass. It runs in one transaction, so a read sees one pass or the one before it, never a mix.
-//
-// It reads the `issues` table directly, which is this server's pattern for that table rather
-// than an exception to the ownership rule: 172 files of other modules read it, among them
-// delivery, access, going and the api package, and dispatch-issues exports no issue-row reader
-// to use instead. The pass reads six of its columns: the key, the project, the status, the
-// priority, whether a session holds it now (the claim, never the assignee) and when it last
-// changed.
-func (t *Tables) fill(ctx context.Context, now time.Time) (carried int, backlog bool, err error) {
+func (t *Tables) fill(ctx context.Context, clock func() time.Time, horizon *events.Horizon) (int, bool, error) {
+	safe, err := horizon.Safe(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	return t.fillThrough(ctx, clock, safe, horizon.HeldBack(safe))
+}
+
+func (t *Tables) fillThrough(ctx context.Context, clock func() time.Time, safe int64, heldBack bool) (int, bool, error) {
 	tx, err := t.Pool.Begin(ctx)
 	if err != nil {
 		return 0, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	cursor, err := readCursor(ctx, tx)
+	from, err := lockCursor(ctx, tx)
 	if err != nil {
 		return 0, false, err
 	}
-	// The batch is named before it is written, so the cursor advances over exactly the issues
-	// this pass carried - including the ones whose rows did not change. A cursor taken from the
-	// rows instead would stand still on a batch that changed nothing and read it again for ever.
-	batch, edge, err := nextBatch(ctx, tx, cursor)
+	now := clock().UTC()
+	batch, backlog, err := from.next(ctx, tx, safe)
 	if err != nil {
 		return 0, false, err
 	}
+	changed, err := writeIssues(ctx, tx, now, batch)
+	if err != nil {
+		return 0, false, err
+	}
+	if err := from.save(ctx, tx); err != nil {
+		return 0, false, err
+	}
+	backlog = backlog || heldBack
+	if err := recordPass(ctx, tx, now, backlog); err != nil {
+		return 0, false, err
+	}
+	return changed, backlog, tx.Commit(ctx)
+}
+
+func writeIssues(ctx context.Context, tx pgx.Tx, now time.Time, batch []string) (int, error) {
 	if len(batch) == 0 {
-		// Nothing has changed since the cursor. The pass still records itself, so a reader can
-		// see when it last ran, and it writes no issue row: this is the constant-cost liveness.
-		if err := recordPass(ctx, tx, now); err != nil {
-			return 0, false, err
-		}
-		return 0, false, tx.Commit(ctx)
+		return 0, nil
 	}
 	tag, err := tx.Exec(ctx, `insert into activity_overview_issue
-			(issue_key, project_key, state, blocked, filed_at, changed_at, priority, claimed, changed_at_source)
+			(issue_key, project_key, state, filed_at, changed_at, priority, claimed, changed_at_source)
 		select i.key, i.project_key,
 			case
 				when i.status = 'done' then 'done'
@@ -186,61 +190,23 @@ func (t *Tables) fill(ctx context.Context, now time.Time) (carried int, backlog 
 				when i.status is null or i.status = '' then 'unknown'
 				else 'open'
 			end,
-			-- An issue waits on an open prerequisite: a blocked_by link whose target issue is
-			-- itself not done and not closed. This rule is derived from this schema, not carried
-			-- over from the database the preview read.
-			--
-			-- What stood here read issue_blockers with cleared_at is null, and this schema has
-			-- neither: no such relation, and no such column. The missing relation was the lesser
-			-- half. Had only the name been wrong, replacing it would have produced a wrong number
-			-- rather than a failing query, and a wrong number is the harder fault: it runs, it
-			-- looks like data, and nothing fails. A prerequisite here is cleared by removing the
-			-- link, so the link's existence is not the answer; a link to an issue that is done
-			-- blocks nothing, and counting links alone would have read as a blocked count.
-			--
-			-- A target whose status is null is not proof the prerequisite finished, so it blocks;
-			-- a link whose target row is gone cannot be shown as open, so it does not.
-			exists (
-				select 1 from issue_links l join issues t on t.key = l.target_key
-				where l.issue_key = i.key and l.kind = 'blocked_by'
-					and (t.status is null or t.status not in ('done', 'canceled', 'duplicate', 'rejected'))
-			),
 			i.created_at, $1, i.priority, i.claimed_by is not null, coalesce(i.last_event_at, i.created_at)
 		from issues i where i.key = any($2::text[])
 		on conflict (issue_key) do update set project_key = excluded.project_key,
-			state = excluded.state, blocked = excluded.blocked, filed_at = excluded.filed_at,
+			state = excluded.state, filed_at = excluded.filed_at,
 			changed_at = excluded.changed_at, priority = excluded.priority, claimed = excluded.claimed,
 			changed_at_source = excluded.changed_at_source
-		where (activity_overview_issue.state, activity_overview_issue.blocked,
+		where (activity_overview_issue.state,
 			activity_overview_issue.project_key, activity_overview_issue.filed_at,
 			activity_overview_issue.priority, activity_overview_issue.claimed,
 			activity_overview_issue.changed_at_source)
-			is distinct from (excluded.state, excluded.blocked, excluded.project_key, excluded.filed_at,
+			is distinct from (excluded.state, excluded.project_key, excluded.filed_at,
 			excluded.priority, excluded.claimed, excluded.changed_at_source)`,
 		now, batch)
 	if err != nil {
-		return 0, false, fmt.Errorf("fill the overview's issue rows: %w", err)
+		return 0, fmt.Errorf("fill the overview's issue rows: %w", err)
 	}
-	if err := advanceCursor(ctx, tx, edge, len(batch)); err != nil {
-		return 0, false, fmt.Errorf("move the overview's cursor: %w", err)
-	}
-	// The rows of issues that are gone are dropped only once the cursor has caught up, because
-	// a catch-up pass has read a prefix of the issues and everything beyond it would look gone.
-	if _, err := tx.Exec(ctx, `delete from activity_overview_issue a
-		where (select caught_up from activity_overview_cursor)
-			and not exists (select 1 from issues i where i.key = a.issue_key)`); err != nil {
-		return 0, false, fmt.Errorf("drop the overview rows of issues that are gone: %w", err)
-	}
-	if err := recordPass(ctx, tx, now); err != nil {
-		return 0, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, false, err
-	}
-	// A batch that came back full means more issues changed than one pass carries. The loop is
-	// told, so it wakes again at once: a bound on the batch must not become a wait for the
-	// timed tick, which would turn a backlog into fifteen-minute stalls.
-	return int(tag.RowsAffected()), len(batch) == fillBatch, nil
+	return int(tag.RowsAffected()), nil
 }
 
 // failureWriteTimeout bounds the failure write on its own. The pass it describes has already run
@@ -280,94 +246,90 @@ func (t *Tables) recordFailure(ctx context.Context, saw Source, reason string, a
 // a pass follows the changes, not the size of the project.
 const fillBatch = 500
 
-// cursor is how far a committed pass has read the issues: the newest last_event_at it carried
-// and the key that breaks that moment's tie, with whether the first full read has caught up.
 type cursor struct {
-	through  *time.Time
-	key      *string
+	eventID  *int64
+	key      string
 	caughtUp bool
 }
 
-func readCursor(ctx context.Context, q store.Queryer) (cursor, error) {
+func lockCursor(ctx context.Context, tx pgx.Tx) (cursor, error) {
+	if _, err := tx.Exec(ctx, `insert into activity_overview_cursor (one) values (true) on conflict do nothing`); err != nil {
+		return cursor{}, err
+	}
+	// The cursor lock orders both the batch read and the pass receipt across workers.
+	if err := store.ExecLockWait(ctx, tx, `select 1 from activity_overview_cursor where one for update`); err != nil {
+		return cursor{}, fmt.Errorf("lock the overview's cursor: %w", err)
+	}
 	var read cursor
-	err := q.QueryRow(ctx, `select through, key, caught_up from activity_overview_cursor`).
-		Scan(&read.through, &read.key, &read.caughtUp)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		// No pass has read anything, so the next one starts at the beginning. That is the
-		// catch-up at boot: it is the same path as the catch-up after a reconnect.
-		return cursor{}, nil
-	case err != nil:
+	err := tx.QueryRow(ctx, `select event_id, key, caught_up from activity_overview_cursor where one`).
+		Scan(&read.eventID, &read.key, &read.caughtUp)
+	if err != nil {
 		return cursor{}, fmt.Errorf("read the overview's cursor: %w", err)
 	}
 	return read, nil
 }
 
-// The cursor moves in the same transaction as the rows it describes, so a pass that fails for
-// any reason - including a failure to move the cursor - leaves both alone and the next pass reads
-// the same issues again. That is the deliberate choice: a cursor that moved without its rows
-// would step over issues that were never carried, and no later pass would read them, so the page
-// would be wrong with nothing to show for it. Losing a batch costs one pass; losing an issue
-// costs a reader who cannot tell.
-
 // recordPass publishes this pass: what it read and through when, and that it did not fail. A
 // pass that carried no issue records itself too, so a reader can see when the loop last ran.
-func recordPass(ctx context.Context, tx pgx.Tx, now time.Time) error {
-	if _, err := tx.Exec(ctx, `insert into activity_overview_pass (one, observed_at, complete_from, failed_reason)
-		values (true, $1, null, null)
+func recordPass(ctx context.Context, tx pgx.Tx, now time.Time, pending bool) error {
+	if _, err := tx.Exec(ctx, `insert into activity_overview_pass (one, observed_at, pending)
+		values (true, $1, $2)
 		on conflict (one) do update set observed_at = excluded.observed_at,
-			complete_from = excluded.complete_from, failed_reason = null`, now); err != nil {
+			complete_from = null, failed_reason = null, pending = excluded.pending`, now, pending); err != nil {
 		return fmt.Errorf("record the overview's pass: %w", err)
 	}
 	return nil
 }
 
-// batchEdge is the last issue of a batch in the pass's order: the cursor the next pass resumes
-// at.
-type batchEdge struct {
-	at  time.Time
-	key string
-}
-
-// nextBatch names the issues that changed since the cursor, oldest change first, bounded to one
-// batch, and the edge the cursor moves to.
-func nextBatch(ctx context.Context, q store.Queryer, from cursor) ([]string, batchEdge, error) {
-	// last_event_at is nullable, and an issue that has never had an event still has to be
-	// carried and ordered, so the change moment is that or the filing: one definite moment per
-	// issue, the same one the row stores and the cursor walks.
-	rows, err := q.Query(ctx, `select key, coalesce(last_event_at, created_at) as at from issues
-		where ($1::timestamptz is null
-				or coalesce(last_event_at, created_at) > $1
-				or (coalesce(last_event_at, created_at) = $1 and key > $2::text))
-		order by at, key
-		limit $3`, from.through, from.key, fillBatch)
-	if err != nil {
-		return nil, batchEdge{}, fmt.Errorf("read the issues that changed since the overview's cursor: %w", err)
-	}
-	defer rows.Close()
-	var keys []string
-	var edge batchEdge
-	for rows.Next() {
-		var key string
-		var at time.Time
-		if err := rows.Scan(&key, &at); err != nil {
-			return nil, batchEdge{}, err
+func (from *cursor) next(ctx context.Context, tx pgx.Tx, safe int64) ([]string, bool, error) {
+	if !from.caughtUp {
+		if from.eventID == nil {
+			from.eventID = new(safe)
 		}
-		keys = append(keys, key)
-		edge = batchEdge{at: at, key: key}
+		return from.nextIssues(ctx, tx, safe)
 	}
-	return keys, edge, rows.Err()
+	if *from.eventID >= safe {
+		return nil, false, nil
+	}
+	// Limit the event page before selecting unique issue keys, so unrelated events also count
+	// toward the bound. A later pass can process everything the horizon has not yet proven.
+	var keys []string
+	var count int
+	var edge int64
+	err := tx.QueryRow(ctx, `
+		select coalesce(max(id), $1), count(*),
+			coalesce(array_agg(distinct issue_key) filter (where issue_key is not null), '{}'::text[])
+		from (select id, issue_key from events where id > $1 and id <= $2 order by id limit $3) as batch`,
+		*from.eventID, safe, fillBatch).Scan(&edge, &count, &keys)
+	if err != nil {
+		return nil, false, fmt.Errorf("read events after the overview's cursor: %w", err)
+	}
+	if count < fillBatch {
+		edge = safe
+	}
+	from.eventID = new(edge)
+	return keys, edge < safe, nil
 }
 
-// advanceCursor moves the cursor to the last issue this batch carried, in the same transaction
-// as the rows, so a pass that does not commit leaves the cursor where it was and the next pass
-// reads the same issues again rather than stepping over them. A batch short of its bound means
-// the pass caught up with the issues, which is when rows of issues that are gone may be dropped.
-func advanceCursor(ctx context.Context, tx pgx.Tx, edge batchEdge, carried int) error {
-	_, err := tx.Exec(ctx, `insert into activity_overview_cursor (one, through, key, caught_up)
-		values (true, $1, $2, $3)
-		on conflict (one) do update set through = excluded.through, key = excluded.key,
-			caught_up = activity_overview_cursor.caught_up or excluded.caught_up`,
-		edge.at, edge.key, carried < fillBatch)
+func (from *cursor) nextIssues(ctx context.Context, tx pgx.Tx, safe int64) ([]string, bool, error) {
+	rows, err := tx.Query(ctx, `select key from issues where key > $1 order by key limit $2`, from.key, fillBatch)
+	if err != nil {
+		return nil, false, fmt.Errorf("read the overview's initial issue batch: %w", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, false, err
+	}
+	if len(keys) > 0 {
+		from.key = keys[len(keys)-1]
+	}
+	from.caughtUp = len(keys) < fillBatch
+	return keys, !from.caughtUp || *from.eventID < safe, nil
+}
+
+func (from cursor) save(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `update activity_overview_cursor set event_id = $1, key = $2, caught_up = $3
+		where one and (event_id, key, caught_up) is distinct from ($1, $2, $3)`,
+		from.eventID, from.key, from.caughtUp)
 	return err
 }

@@ -27,7 +27,7 @@ func TestHeldByDecidesOneReasonInOneOrder(t *testing.T) {
 		{name: "no approval recorded and nothing holding it", want: HeldNoApproval},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			held := heldBy(c.draft, c.failed, c.changes, &reviewer, c.approvals, c.dropped)
+			held := heldBy(&c.draft, c.failed, c.changes, &reviewer, c.approvals, c.dropped)
 			if held.Reason != c.want {
 				t.Errorf("reason = %q, want %q", held.Reason, c.want)
 			}
@@ -41,7 +41,13 @@ func TestHeldByDecidesOneReasonInOneOrder(t *testing.T) {
 // A failure read against an older head is no hold: the statement reads the checks row of the
 // pull request's current head_sha, so an empty failed list is a pull request nothing fails on.
 func TestNoFailedCheckOnTheCurrentHeadHoldsNothing(t *testing.T) {
-	if held := heldBy(false, nil, 0, nil, 1, 0); held.Reason != HeldApprovedNotMerged {
+	if held := heldBy(new(false), nil, 0, nil, 1, 0); held.Reason != HeldApprovedNotMerged {
 		t.Errorf("reason = %q, want the approval: no check fails on this head", held.Reason)
+	}
+}
+
+func TestAnUnreadDraftStateDoesNotBecomeReadyToMerge(t *testing.T) {
+	if held := heldBy(nil, nil, 0, nil, 1, 0); held.Reason != HeldReasonUnknown || held.Detail == "" {
+		t.Errorf("hold = %+v, want an unknown draft state with an explanation", held)
 	}
 }

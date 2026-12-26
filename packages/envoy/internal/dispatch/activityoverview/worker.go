@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
 const (
@@ -28,16 +29,14 @@ const (
 // Run keeps the Overview's derived rows from the issue changes `wake` names, with a pass at boot
 // and after each LISTEN, as every derived table of this server is kept. It returns when ctx ends.
 func Run(ctx context.Context, tables *Tables, wake <-chan struct{}) {
-	pass := &pass{tables: tables}
+	pass := &pass{tables: tables, horizon: events.NewHorizon(tables.Pool)}
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Wake:   wake,
 		MinGap: PassGap,
 		Pass: func(ctx context.Context) time.Time {
 			next := time.Now().Add(LivenessInterval)
 			if backlog := pass.run(ctx); backlog {
-				// The batch came back full, so more changed than one pass carries. The next pass
-				// is due at once rather than at the timed tick: the batch bounds the work of a
-				// pass, and it must not become a wait for the clock.
+				// A full batch or a held event needs another pass even if no write wakes it.
 				return time.Now()
 			}
 			return next
@@ -46,8 +45,9 @@ func Run(ctx context.Context, tables *Tables, wake <-chan struct{}) {
 }
 
 type pass struct {
-	tables *Tables
-	behind bool
+	tables  *Tables
+	horizon *events.Horizon
+	behind  bool
 }
 
 // run fills the rows once. A pass that fails leaves the rows of the pass before it and says why,
@@ -61,7 +61,7 @@ func (p *pass) run(ctx context.Context) (backlog bool) {
 	if read != nil {
 		saw = Source{Missing: true}
 	}
-	changed, backlog, err := p.tables.fill(passCtx, time.Now().UTC())
+	changed, backlog, err := p.tables.fill(passCtx, time.Now, p.horizon)
 	switch {
 	case ctx.Err() != nil:
 		return false

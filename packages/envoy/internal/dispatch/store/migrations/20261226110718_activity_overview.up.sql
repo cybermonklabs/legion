@@ -13,14 +13,11 @@ create table activity_overview_issue (
 );
 create index activity_overview_issue_scope on activity_overview_issue (project_key, filed_at);
 
--- One row, so a read takes one pass's state. observed_at is the moment that pass read;
--- complete_from is the first moment its rows are complete from while a first fill still loads
--- earlier ones, null when nothing is loading; failed_reason is why the rows are the ones of an
--- earlier pass, null when the last pass finished. These are the claim's own columns: a read
--- computes no claim of its own from scratch.
+-- A read takes the pass state from the same snapshot as the issue rows it describes.
 create table activity_overview_pass (
     one boolean primary key default true check (one),
     observed_at timestamptz not null,
     complete_from timestamptz,
-    failed_reason text
+    failed_reason text,
+    pending boolean not null default false
 );

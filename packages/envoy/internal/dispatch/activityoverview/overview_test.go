@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -334,24 +333,18 @@ func TestShouldMoveShowsItsCountsWithTheGapTheyCarry(t *testing.T) {
 	}
 }
 
-// At the edge of the retained rows the card shows no count at all: a zero there reads as
-// "nothing is ignored" exactly where the rows can see least.
-func TestShouldMoveShowsNoCountWhenTheCheckpointReachesPastTheRows(t *testing.T) {
-	oldest := cut.Add(-48 * time.Hour)
-	answer := readWith(t, &Reader{Moves: stubMoves{unknown: retentionRefusal(oldest)}}, current())
+func TestShouldMoveShowsNoCountWhenItsReaderHasNoEvidence(t *testing.T) {
+	const reason = "The issue population is unavailable."
+	answer := readWith(t, &Reader{Moves: stubMoves{unknown: reason}}, current())
 	if answer.ShouldMove != nil {
-		t.Fatalf("shouldMove = %+v, want no count at the edge of the rows", answer.ShouldMove)
+		t.Fatalf("shouldMove = %+v, want no count when its reader has no evidence", answer.ShouldMove)
 	}
 	claim := answer.Claims.ShouldMove
 	if claim.State != Unknown {
 		t.Fatalf("claims.shouldMove = %q, want unknown", claim.State)
 	}
-	if claim.Detail == nil || !strings.Contains(*claim.Detail, "oldest change") {
-		t.Errorf("detail = %v, want it to name the oldest change the rows hold", claim.Detail)
-	}
-	// The refusal names the moment, so a reader can tell how far back the rows reach.
-	if !strings.Contains(retentionRefusal(oldest), moment(oldest)) {
-		t.Error("the refusal does not name the oldest change's time")
+	if claim.Detail == nil || *claim.Detail != reason {
+		t.Errorf("detail = %v, want the reader's reason %q", claim.Detail, reason)
 	}
 }
 
@@ -381,7 +374,7 @@ func TestTheHeldReadGivesEachOpenPullRequestItsOwnReason(t *testing.T) {
 	failing := delivery.PullRequestRef{Repo: "acme/x", Number: 1}
 	absent := delivery.PullRequestRef{Repo: "acme/x", Number: 2}
 	// With no set-read every reason is not known, which is how the card read before it landed.
-	if reason, why := reader.reasonOf(failing, "DEMO-1", blocked, nil); reason != reasonNotKnown ||
+	if reason, why := reader.reasonOf(failing, []string{"DEMO-1"}, blocked, nil); reason != reasonNotKnown ||
 		!strings.Contains(why, "not read here yet") {
 		t.Errorf("with no held read: reason = %q (%q), want reason_not_known naming the absent read", reason, why)
 	}
@@ -391,19 +384,19 @@ func TestTheHeldReadGivesEachOpenPullRequestItsOwnReason(t *testing.T) {
 			waiting: {Reason: delivery.HeldAsDraft},
 		}, nil
 	}
-	if reason, why := reader.reasonOf(failing, "DEMO-1", blocked, map[delivery.PullRequestRef]delivery.Held{
+	if reason, why := reader.reasonOf(failing, []string{"DEMO-1"}, blocked, map[delivery.PullRequestRef]delivery.Held{
 		failing: {Reason: delivery.HeldByFailingCheck, Detail: "build"},
 	}); reason != NotMergedReason(delivery.HeldByFailingCheck) || why != "build" {
 		t.Errorf("reason = %q (%q), want the failing check and its name", reason, why)
 	}
 	// The issue's open prerequisite decides before delivery's own hold.
-	if reason, _ := reader.reasonOf(waiting, "DEMO-9", blocked, map[delivery.PullRequestRef]delivery.Held{
+	if reason, _ := reader.reasonOf(waiting, []string{"DEMO-9"}, blocked, map[delivery.PullRequestRef]delivery.Held{
 		waiting: {Reason: delivery.HeldAsDraft},
 	}); reason != reasonWaitsForIssue {
 		t.Errorf("reason = %q, want the open prerequisite, which delivery's rows do not know", reason)
 	}
 	// A pull request delivery holds no open row of is not known, with why, never a guessed group.
-	reason, why := reader.reasonOf(absent, "DEMO-2", blocked, map[delivery.PullRequestRef]delivery.Held{})
+	reason, why := reader.reasonOf(absent, []string{"DEMO-2"}, blocked, map[delivery.PullRequestRef]delivery.Held{})
 	if reason != reasonNotKnown || !strings.Contains(why, "no open row") {
 		t.Errorf("reason = %q (%q), want reason_not_known naming that delivery holds no row", reason, why)
 	}

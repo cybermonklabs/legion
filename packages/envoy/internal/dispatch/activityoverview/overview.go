@@ -176,6 +176,7 @@ type Selection struct {
 	Project    string
 	Checkpoint time.Time
 	To         time.Time
+	Historical bool
 	Reads      Access
 }
 
@@ -280,25 +281,13 @@ const (
 	// reader goes looking for a reader of the transcript store that Dispatch does not have.
 	hoursAbsent = "no source in Dispatch: agent session times are in the transcript store, " +
 		"another database, which Dispatch's server does not read"
-	// shouldMoveAbsent names the conditions the derived rows cannot apply. The card counts the
-	// unclaimed issues of resolved priority 0 or 1, not done or closed, waiting on no open
-	// prerequisite, that nothing has moved since the checkpoint; these rows carry an issue's
-	// state and whether it waits on another issue, and none of the other three conditions.
 	// completionsAbsent says why the Done card shows nothing where no source of the completion
 	// evidence is configured: the figure is unknown, which an answered empty list is not.
 	completionsAbsent = "no source in Dispatch yet: what reached done in the period is read from the " +
 		"status-change events, and no reader of them is configured here"
-	// cutBeforeThePass is why the figures of the derived rows cannot answer a cut earlier than
-	// the pass that filled them. The rows carry one state for each issue, the state the last
-	// pass read, and no history: there is nothing in them to answer "as the project stood at
-	// noon" with. Answering the present under an earlier asOf would be the worse fault - a
-	// reader would take current data for the state at their cut and could not tell - so the
-	// figures of those rows read unknown and say this, and asOf reports the pass's own time.
-	cutBeforeThePass = "this cut is before the pass that filled these rows, and the rows carry one state for " +
-		"each issue rather than a history, so they cannot say how the project stood then"
-	shouldMoveAbsent = "not built in this branch: the card counts the unclaimed issues of resolved priority 0 " +
-		"or 1 that nothing has moved since the checkpoint, and the Overview's derived rows carry neither an " +
-		"issue's resolved priority, nor its live claims, nor when it last changed"
+	historicalCut    = "the Overview reads current issue and pull request state, and cannot reconstruct this cut"
+	pendingIssues    = "the Overview is still loading issues or catching up with committed changes"
+	shouldMoveAbsent = "no reader is configured to check issue priority, claims, open prerequisites, or the latest change"
 )
 
 // Read answers one Overview. It reads the derived tables once, so every figure of one answer
@@ -313,9 +302,12 @@ func (r *Reader) Read(ctx context.Context, selection Selection) (Overview, error
 		if err != nil {
 			return fmt.Errorf("read the overview's last pass: %w", err)
 		}
-		counts, err := tables.Counts(ctx, selection)
-		if err != nil {
-			return fmt.Errorf("read the overview's issue counts: %w", err)
+		var counts counts
+		if unavailableIssues(selection, pass) == "" {
+			counts, err = tables.Counts(ctx, selection)
+			if err != nil {
+				return fmt.Errorf("read the overview's issue counts: %w", err)
+			}
 		}
 		within := *r
 		within.Tables = tables
@@ -346,55 +338,58 @@ func (r *Reader) Read(ctx context.Context, selection Selection) (Overview, error
 	return answer, nil
 }
 
-// assemble is the whole answer from one pass and its counts: every claim, every card and the
-// lists. It holds the rules, so a test of a rule runs this and not a copy of it.
 func (r *Reader) assemble(ctx context.Context, selection Selection, pass Source, counts counts) Overview {
-	issueData := gap(pass, "The issue data", time.Time{}, selection.To)
-	// The age of the rows is stated, never assumed. A pass publishes when it commits, and a
-	// running pass holds the next wake, so there is no deadline by which a change has reached
-	// these rows - and where passes keep failing there is none at all. So a figure whose rows
-	// are older than the cut is partial and names the moment they are from, rather than reading
-	// complete on the strength of the loop having succeeded recently.
-	if !pass.Missing && pass.Observed.Before(selection.To) {
-		age := fmt.Sprintf("The issue data is what the pass of %s read; a change since then reaches these rows "+
-			"when the next pass commits, and no deadline makes that sooner.", moment(pass.Observed))
-		if issueData == "" {
-			issueData = age
-		} else {
-			issueData += " " + age
+	answer := Overview{Checkpoint: selection.Checkpoint, AsOf: selection.To}
+	if !pass.Missing && pass.Observed.After(answer.AsOf) {
+		answer.AsOf = pass.Observed
+	}
+	if reason := unavailableIssues(selection, pass); reason != "" {
+		answer.Claims = Claims{
+			Counts:     figure("Dispatch issues", selection.To, nil, reason, nil),
+			ShouldMove: figure("Dispatch issues", selection.To, nil, reason, nil),
+			Finished:   figure("Dispatch issue events", selection.To, nil, reason, nil),
+			Merged:     figure("Dispatch pull request attribution", selection.To, nil, reason, nil),
+			OpenPulls:  figure("GitHub pull requests", selection.To, nil, reason, nil),
+			Production: figure("deploy records", selection.To, nil, reason, nil),
+			AgentHours: figure("session hours", selection.To, nil, hoursAbsent, nil),
 		}
+		return answer
 	}
-	// asOf is the moment the answer is true through, never the moment the caller asked for: a
-	// cut earlier than the pass is answered by no row of these tables, so the answer says when
-	// its data is from and the figures of those rows read unknown.
-	asOf := selection.To
-	if !pass.Missing && pass.Observed.After(asOf) {
-		asOf = pass.Observed
+	issueData := gap(pass, "The issue data", time.Time{}, selection.To)
+	if pass.Observed.Before(selection.To) {
+		if issueData != "" {
+			issueData += " "
+		}
+		issueData += fmt.Sprintf("The issue data is what the pass of %s read. A change since then reaches these rows "+
+			"when the next pass commits, and no deadline makes that sooner.", moment(pass.Observed))
 	}
-	answer := Overview{Checkpoint: selection.Checkpoint, AsOf: asOf}
-	if !pass.Missing && selection.To.Before(pass.Observed) {
-		pass = Source{Missing: true, Reason: cutBeforeThePass}
-		issueData = gap(pass, "The issue data", time.Time{}, selection.To)
-		counts.Total, counts.Open, counts.Done, counts.ClosedOther, counts.Unknown, counts.Blocked = 0, 0, 0, 0, 0, 0
-	}
-	answer.Claims.Counts = figure("Dispatch issues", selection.To, []Source{pass},
-		missing(pass, issueData), []string{issueData})
-	answer.Claims.Finished = answer.Claims.Counts
-	if !pass.Missing {
-		answer.OpenWork = &OpenWork{Open: counts.Open, Blocked: counts.Blocked}
-	}
-	// The Done card's finished half is the period's completions, read from the status-change
-	// evidence, never the count of issues that are done now: that answers done at all.
-	r.readFinished(ctx, selection, pass, &answer)
-	r.readShouldMove(ctx, selection, pass, &answer)
-	r.readPulls(ctx, selection, pass, &answer)
+	answer.Claims.Counts = figure("Dispatch issues", selection.To, []Source{pass}, "", []string{issueData})
+	answer.OpenWork = &OpenWork{Open: counts.Open, Blocked: counts.Blocked}
+	r.readFinished(ctx, selection, pass, issueData, &answer)
+	r.readShouldMove(ctx, selection, pass, issueData, &answer)
+	r.readPulls(ctx, selection, pass, issueData, &answer)
 	r.readHours(ctx, selection, &answer)
 	return answer
 }
 
+func unavailableIssues(selection Selection, pass Source) string {
+	switch {
+	case selection.Historical, !pass.Missing && selection.To.Before(pass.Observed):
+		return historicalCut
+	case pass.Missing:
+		return gap(pass, "The issue data", time.Time{}, selection.To)
+	case pass.Pending && pass.Behind:
+		return pendingIssues + ". " + gap(pass, "The issue data", time.Time{}, selection.To)
+	case pass.Pending:
+		return pendingIssues + "."
+	default:
+		return ""
+	}
+}
+
 // readFinished fills the Done card's finished half and the Done list from the completion
 // evidence, or leaves both unknown with the reason.
-func (r *Reader) readFinished(ctx context.Context, selection Selection, pass Source, answer *Overview) {
+func (r *Reader) readFinished(ctx context.Context, selection Selection, pass Source, issueData string, answer *Overview) {
 	if r.Completions == nil {
 		answer.Claims.Finished = figure("Dispatch issue events", selection.To, nil, completionsAbsent, nil)
 		return
@@ -404,32 +399,24 @@ func (r *Reader) readFinished(ctx context.Context, selection Selection, pass Sou
 		answer.Claims.Finished = figure("Dispatch issue events", selection.To, nil, err.Error(), nil)
 		return
 	}
-	answer.Claims.Finished = figure("Dispatch issue events", selection.To, []Source{pass}, "", nil)
+	answer.Claims.Finished = figure("Dispatch issue events", selection.To, []Source{pass}, "", []string{issueData})
 	answer.Done = &Done{Finished: finished}
 	answer.DoneByIssue = &rows
 }
 
 // readPulls fills the pull request figures, or leaves each unknown with the reason it is.
-func (r *Reader) readPulls(ctx context.Context, selection Selection, pass Source, answer *Overview) {
-	if r.Open == nil {
-		answer.Claims.OpenPulls = figure("GitHub pull requests", selection.To, nil, pullsAbsent, nil)
-	}
-	if r.Deploys == nil {
-		answer.Claims.Production = figure("deploy records", selection.To, nil, pullsAbsent, nil)
-	}
+func (r *Reader) readPulls(ctx context.Context, selection Selection, pass Source, issueData string, answer *Overview) {
 	if r.Merges == nil {
-		answer.Claims.Merged = figure("GitHub pull requests", selection.To, nil, pullsAbsent, nil)
 		answer.dropDone(selection.To, pullsAbsent)
-		r.readOpen(ctx, selection, pass, answer)
+		r.readOpen(ctx, selection, pass, issueData, answer)
 		return
 	}
 	merged, rows, err := r.Merges.Merged(ctx, selection)
 	if err != nil {
-		answer.Claims.Merged = figure("GitHub pull requests", selection.To, nil, err.Error(), nil)
 		answer.dropDone(selection.To, err.Error())
 	} else {
 		answer.Claims.Merged = figure("Dispatch pull request attribution", selection.To, []Source{pass}, "",
-			[]string{r.Merges.MergedGap()})
+			[]string{issueData, r.Merges.MergedGap()})
 		if answer.Done != nil {
 			answer.Done.Merged = merged
 		}
@@ -437,22 +424,52 @@ func (r *Reader) readPulls(ctx context.Context, selection Selection, pass Source
 		if rows == nil {
 			rows = []IssueRow{}
 		}
+		rows = includeCompletedRows(rows, answer.DoneByIssue)
 		total := len(rows)
 		answer.Rows, answer.RowsTotal = &rows, &total
-		// The Done list belongs to the completion evidence, which readFinished has already
-		// answered: a merge read that wrote an empty list here hid what reached done.
 	}
-	r.readOpen(ctx, selection, pass, answer)
+	r.readOpen(ctx, selection, pass, issueData, answer)
+}
+
+func includeCompletedRows(rows []IssueRow, done *[]DoneIssue) []IssueRow {
+	if done == nil {
+		return rows
+	}
+	remaining := make(map[string]*DoneIssue, len(*done))
+	for i := range *done {
+		item := &(*done)[i]
+		remaining[item.Key] = item
+	}
+	for i := range rows {
+		row := &rows[i]
+		item, found := remaining[row.Key]
+		row.Done = new(found)
+		if found {
+			row.Title = item.Title
+			if row.Merges != nil {
+				item.Merges = *row.Merges
+			}
+			delete(remaining, row.Key)
+		}
+	}
+	for _, item := range *done {
+		if remaining[item.Key] != nil {
+			rows = append(rows, IssueRow{
+				Key: item.Key, Title: item.Title, Href: item.Href, Done: new(true), Merges: new(0),
+			})
+		}
+	}
+	return rows
 }
 
 // readOpen fills the Not merged groups and the production card from their own sources.
-func (r *Reader) readOpen(ctx context.Context, selection Selection, pass Source, answer *Overview) {
+func (r *Reader) readOpen(ctx context.Context, selection Selection, pass Source, issueData string, answer *Overview) {
 	if r.Open == nil {
 		answer.Claims.OpenPulls = figure("GitHub pull requests", selection.To, nil, pullsAbsent, nil)
 	} else if open, err := r.Open.Open(ctx, selection); err != nil {
 		answer.Claims.OpenPulls = figure("GitHub pull requests", selection.To, nil, err.Error(), nil)
 	} else {
-		answer.Claims.OpenPulls = figure("GitHub pull requests", selection.To, []Source{pass}, "", nil)
+		answer.Claims.OpenPulls = figure("GitHub pull requests", selection.To, []Source{pass}, "", []string{issueData})
 		answer.NotMerged = &open
 	}
 	if r.Deploys == nil {
@@ -468,15 +485,12 @@ func (r *Reader) readOpen(ctx context.Context, selection Selection, pass Source,
 		answer.Claims.Production = figure("deploy records", selection.To, nil,
 			"none of this selection's merges could be placed in a running build", nil)
 	default:
-		answer.Claims.Production = figure("deploy records", selection.To, []Source{pass}, "", nil)
+		answer.Claims.Production = figure("deploy records", selection.To, []Source{pass}, "", []string{issueData})
 		answer.Production = &production
 	}
 }
 
-// readShouldMove fills the Should move card, or leaves it with no count and the reason. A
-// checkpoint older than the rows refuses both counts rather than showing a zero where the rows
-// can see least.
-func (r *Reader) readShouldMove(ctx context.Context, selection Selection, pass Source, answer *Overview) {
+func (r *Reader) readShouldMove(ctx context.Context, selection Selection, pass Source, issueData string, answer *Overview) {
 	if r.Moves == nil {
 		answer.Claims.ShouldMove = figure("Dispatch issues", selection.To, nil, shouldMoveAbsent, nil)
 		return
@@ -489,7 +503,7 @@ func (r *Reader) readShouldMove(ctx context.Context, selection Selection, pass S
 		answer.Claims.ShouldMove = figure("Dispatch issues", selection.To, nil, unknown, nil)
 	default:
 		answer.ShouldMove = card
-		answer.Claims.ShouldMove = figure("Dispatch issues", selection.To, []Source{pass}, "", []string{gap})
+		answer.Claims.ShouldMove = figure("Dispatch issues", selection.To, []Source{pass}, "", []string{issueData, gap})
 	}
 }
 

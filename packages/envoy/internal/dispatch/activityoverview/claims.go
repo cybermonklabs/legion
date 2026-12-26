@@ -1,15 +1,5 @@
-// The invariant of this module: **the loop keeps only what it can keep current.** A pass carries
-// the issues whose change moment moved past its cursor, so anything derived from a fact the
-// cursor cannot observe changing must be read inside the answer's snapshot, never stored.
-//
-// The example that makes it concrete: a prerequisite link is added and removed without ever
-// touching its issue, so a bounded cursor would never carry that change and a stored `blocked`
-// column would freeze — with nothing failing, and no figure saying so. It is read, not stored,
-// for that reason (store.go's counts, notmerged.go, shouldmove.go).
-//
-// This belongs beside the code rather than in the module's architecture note because a note of
-// this repository holds front matter only: `TestEveryNoteHoldsOnlyItsFrontMatter` reports
-// "a note has front matter only" for any note with a body.
+// The projection keeps only facts its event cursor can observe changing. Prerequisite links
+// are read in the request's snapshot because their writers need not change either issue row.
 //
 // Package activityoverview answers the Overview: for a set of issues at a cut, how many there
 // are, how many are open, done, closed otherwise or of no known state, and what each of those
@@ -45,6 +35,8 @@ const (
 type Source struct {
 	// Missing is a source that prepared nothing a figure may read; Reason says why.
 	Missing bool
+	// Pending means the worker still owes part of the initial scan or event catch-up.
+	Pending bool
 	// Behind is a source whose rows are from an earlier pass than the one the read asked for.
 	Behind bool
 	// Reason is why the source is missing or behind, in the words a reader is shown.
