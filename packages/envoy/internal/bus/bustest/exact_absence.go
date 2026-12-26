@@ -213,6 +213,10 @@ func ExactAbsenceCases() []ExactAbsenceCase {
 		{Name: "unsorted_deleted", Change: func(r map[string]any) { deleted(r); state(r)["deleted"] = []uint64{4, 2} }},
 		{Name: "deleted_outside_span", Change: func(r map[string]any) { deleted(r); state(r)["deleted"] = []uint64{0, 4} }},
 		{Name: "inconsistent_deleted_count", Change: func(r map[string]any) { deleted(r); state(r)["messages"] = 8 }},
+		{Name: "deleted_first_sequence", Change: func(r map[string]any) {
+			s := state(r)
+			s["first_seq"], s["last_seq"], s["messages"], s["num_deleted"], s["deleted"] = 4, 9, 5, 1, []uint64{4}
+		}},
 		{Name: "messages_exceed_span", Change: func(r map[string]any) { deleted(r); state(r)["messages"] = 10 }},
 		{Name: "reversed_bounds", Change: func(r map[string]any) { deleted(r); state(r)["first_seq"] = 10 }},
 		{Name: "span_overflow", Change: func(r map[string]any) {
@@ -229,6 +233,10 @@ func ExactAbsenceCases() []ExactAbsenceCase {
 		{Name: "invalid_lost_entries", Change: func(r map[string]any) {
 			deleted(r)
 			state(r)["lost"] = map[string]any{"msgs": []any{"4"}, "bytes": 100}
+		}},
+		{Name: "null_lost_entry", Change: func(r map[string]any) {
+			deleted(r)
+			state(r)["lost"] = map[string]any{"msgs": []any{nil}, "bytes": 100}
 		}},
 	}
 }

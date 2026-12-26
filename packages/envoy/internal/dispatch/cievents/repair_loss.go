@@ -345,7 +345,7 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 	var proofIndex []int
 	if interiorThrough != 0 {
 		var selected int
-		page, proofIndex, selected = selectInteriorReceipts(page, requests, seen, interiorThrough)
+		proofIndex, selected = selectInteriorReceipts(page, seen, interiorThrough)
 		if selected != 0 {
 			targets := make([]bus.SequenceTarget, selected)
 			for i, r := range page {
@@ -354,20 +354,29 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 				}
 			}
 			proofs = s.Publisher.Bus.ReadSequencePresence(ctx, bus.SequenceBinding{Epoch: page[0].epoch}, targets)
+			if cause := ctx.Err(); cause != nil {
+				for _, proof := range proofs {
+					if errors.Is(proof.Err, cause) {
+						return 0, 0, proof.Err
+					}
+				}
+				return 0, 0, cause
+			}
 		}
 	}
+	retryBefore := len(page)
 	for i, r := range page {
 		if ctx.Err() != nil || started == requests {
 			break
 		}
 		if interiorThrough != 0 && proofIndex[i] >= 0 {
 			if proof := proofs[proofIndex[i]]; proof.Presence == bus.SequenceUnknown {
-				return processed, started, proof.Err
+				return min(processed, retryBefore), started, proof.Err
 			}
 		}
 		if r.skippable {
 			if err := s.skipLossReceipt(ctx, r.receiptDebt); err != nil {
-				return processed, started, err
+				return min(processed, retryBefore), started, err
 			}
 		} else if key := receiptObjectKey(r.object); !seen[key] {
 			if interiorThrough != 0 {
@@ -384,7 +393,10 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 			}
 			seen[key] = true
 			started++
-			if err := s.readExpiredReceipt(ctx, r.receiptDebt, interiorThrough != 0); err != nil {
+			if sent, err := s.readExpiredReceipt(ctx, r.receiptDebt, interiorThrough != 0); err != nil {
+				if interiorThrough != 0 && !sent {
+					retryBefore = min(retryBefore, i)
+				}
 				s.log().Warn("dispatch ci loss recovery: receipt remains unread", "kind", r.object.Kind,
 					"repo", r.object.Repo, "sha", r.object.HeadSHA, "object_id", r.object.ID,
 					"attempt", r.object.Attempt, "context", r.object.Name, "error", err)
@@ -392,12 +404,14 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 		}
 		processed++
 	}
-	return processed, started, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return min(processed, retryBefore), started, err
+	}
+	return processed, started, nil
 }
 
-func selectInteriorReceipts(page []lossReceipt, requests int, seen map[lanerepair.Object]bool, through int64) ([]lossReceipt, []int, int) {
+func selectInteriorReceipts(page []lossReceipt, seen map[lanerepair.Object]bool, through int64) ([]int, int) {
 	indexes := make([]int, len(page))
-	selected := make(map[lanerepair.Object]bool)
 	count := 0
 	for i, r := range page {
 		indexes[i] = -1
@@ -405,16 +419,10 @@ func selectInteriorReceipts(page []lossReceipt, requests int, seen map[lanerepai
 		if r.skippable || seen[key] || r.rawSeq <= 0 || r.receiptSeq <= r.rawSeq || r.receiptSeq > through {
 			continue
 		}
-		if !selected[key] {
-			if len(selected) == requests {
-				return page[:i], indexes[:i], count
-			}
-			selected[key] = true
-		}
 		indexes[i] = count
 		count++
 	}
-	return page, indexes, count
+	return indexes, count
 }
 
 func (s *RepairStep) legacyReceiptsReady(ctx context.Context, c lossCursor, stream bus.NotificationStreamState) (bool, error) {

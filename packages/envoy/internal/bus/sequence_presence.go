@@ -253,8 +253,8 @@ func decodeSequenceSnapshot(data []byte, binding SequenceBinding) (sequenceSnaps
 		}
 	}
 	for i, seq := range snapshot.deleted {
-		if seq < first || seq > last || i > 0 && seq <= snapshot.deleted[i-1] {
-			return sequenceSnapshot{}, errors.New("deleted sequences are not strictly increasing within the stream bounds")
+		if seq <= first || seq > last || i > 0 && seq <= snapshot.deleted[i-1] {
+			return sequenceSnapshot{}, errors.New("deleted sequences must increase strictly, exceed the retained first sequence, and not exceed the final tail")
 		}
 	}
 	if len(state.Lost) != 0 {
@@ -270,6 +270,9 @@ func decodeSequenceSnapshot(data []byte, binding SequenceBinding) (sequenceSnaps
 		}
 		snapshot.lost = make(map[uint64]struct{}, len(*lost.Messages))
 		for _, seq := range *lost.Messages {
+			if seq == 0 {
+				return sequenceSnapshot{}, errors.New("lost stream metadata contains an invalid or null sequence")
+			}
 			snapshot.lost[seq] = struct{}{}
 		}
 	}

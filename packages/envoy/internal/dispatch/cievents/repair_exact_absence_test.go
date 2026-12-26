@@ -45,7 +45,9 @@ type exactCIRepairRig struct {
 	app      *readerRig
 	logs     *logtest.Buffer
 	epoch    int64
+	tail     uint64
 	objects  atomic.Int32
+	status   atomic.Int32
 	receipts []exactCIReceipt
 }
 
@@ -118,7 +120,7 @@ func newExactCIRepairRig(t *testing.T, receipts ...exactCIReceipt) *exactCIRepai
 	fault := bustest.StartUnreadableReads(t, info.URL())
 	client := bustest.Client(t, fault.URL(), bustest.Answered(t)...)
 	rig := &exactCIRepairRig{pool: pool, js: js, fault: fault, info: info,
-		epoch: epoch, logs: &logtest.Buffer{}, receipts: receipts}
+		epoch: epoch, tail: last, logs: &logtest.Buffer{}, receipts: receipts}
 	rig.app = newReaderRig(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/octo-org/octo-repo/installation":
@@ -129,6 +131,11 @@ func newExactCIRepairRig(t *testing.T, receipts ...exactCIReceipt) *exactCIRepai
 				time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/octo-org/octo-repo/check-runs/"):
 			rig.objects.Add(1)
+			if status := rig.status.Load(); status != 0 {
+				w.WriteHeader(int(status))
+				fmt.Fprint(w, `{"message":"object read refused"}`)
+				return
+			}
 			id := strings.TrimPrefix(r.URL.Path, "/repos/octo-org/octo-repo/check-runs/")
 			fmt.Fprintf(w, `{"id":%s,"head_sha":%q,"status":"completed"}`, id, readerSHA)
 		default:
@@ -183,7 +190,7 @@ func (r *exactCIRepairRig) applyRepairAnswers(t *testing.T, want int) {
 		t.Fatal(err)
 	}
 	var answers []Raw
-	for seq := uint64(10); seq <= stream.State.LastSeq; seq++ {
+	for seq := r.tail + 1; seq <= stream.State.LastSeq; seq++ {
 		msg, err := r.js.GetMsg(bus.Stream, seq)
 		if err != nil {
 			t.Fatal(err)
@@ -533,43 +540,167 @@ func TestCIExactProofKeepsReceiptScanBudget(t *testing.T) {
 	}
 }
 
-func TestCIExactProofKeepsCredentialRequestBudget(t *testing.T) {
+func TestCIReadableCopiesDoNotSpendRepairRequestAllowance(t *testing.T) {
 	t.Parallel()
-	rig := newExactCIRepairRig(t,
-		exactCIReceipt{raw: 4, receipt: 6, id: 91, guid: "budget-first"},
-		exactCIReceipt{raw: 5, receipt: 7, id: 92, guid: "budget-second"})
-	for _, seq := range []uint64{4, 5} {
+	receipts := make([]exactCIReceipt, 102)
+	for i := range receipts {
+		id := int64(i + 91)
+		if i >= 100 {
+			id = 191
+		}
+		receipts[i] = exactCIReceipt{raw: uint64(i + 4), receipt: uint64(i + 106), id: id, guid: fmt.Sprintf("readable-budget-%03d", i)}
+	}
+	rig := newExactCIRepairRig(t, receipts...)
+	for _, seq := range []uint64{104, 105} {
 		if err := rig.js.DeleteMsg(bus.Stream, seq); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rig.step.ReadsPerPass = 2
+	var mu sync.Mutex
+	var events []uint64
+	rig.fault.Before(func(read bustest.StoredRead) {
+		if read.Kind == bustest.SequenceRead {
+			mu.Lock()
+			events = append(events, read.Seq)
+			mu.Unlock()
+		}
+	})
+	rig.info.Hooks(func(detailed bool) error {
+		if detailed {
+			mu.Lock()
+			events = append(events, 0)
+			mu.Unlock()
+		}
+		return nil
+	}, nil)
 	if err := rig.pass(t); err != nil {
-		t.Errorf("credential-limited repair pass: %v", err)
+		t.Errorf("repair after readable copies: %v", err)
 	}
-	if requests := rig.app.requests(); len(requests) != 2 {
-		t.Errorf("two-request budget sent %+v, want installation lookup and token mint only", requests)
-	}
-	if got := rig.objects.Load(); got != 0 {
-		t.Errorf("credential-exhausted budget started %d object reads, want zero", got)
-	}
-	var answered, claimed int
-	if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) filter (where answered_through <> 0),
-		count(*) filter (where claimed_through <> 0) from ci_receipt_debts`).Scan(&answered, &claimed); err != nil {
-		t.Fatal(err)
-	}
-	if answered != 0 || claimed != 0 {
-		t.Errorf("unsent object requests retained claims or answers: claimed=%d answered=%d", claimed, answered)
+	mu.Lock()
+	got := slices.Clone(events)
+	mu.Unlock()
+	if len(got) != 103 {
+		t.Errorf("proof events = %v, want 102 exact GETs followed by one snapshot", got)
+	} else {
+		for i := range 102 {
+			if got[i] != uint64(i+4) {
+				t.Errorf("proof event %d = %d, want exact GET %d before the final snapshot", i, got[i], i+4)
+			}
+		}
+		if got[102] != 0 {
+			t.Errorf("last proof event = %d, want final snapshot", got[102])
+		}
 	}
 	if got := rig.info.Detailed(); got != 1 {
-		t.Errorf("credential-limited pass used %d detailed snapshots, want one", got)
+		t.Errorf("readable-before-deleted pass used %d detailed snapshots, want one", got)
 	}
-	rig.step.ReadsPerPass = 100
-	if err := rig.pass(t); err != nil {
-		t.Errorf("retry after credential budget: %v", err)
+	if got := rig.objects.Load(); got != 1 {
+		t.Errorf("deleted copies after 100 readable objects started %d object reads, want one deduplicated repair", got)
 	}
-	if got := rig.objects.Load(); got != 2 {
-		t.Errorf("budget retry started %d object reads, want two", got)
+	if requests := rig.app.requests(); len(requests) != 3 ||
+		requests[2].path != "/repos/octo-org/octo-repo/check-runs/191" {
+		t.Errorf("readable-before-deleted pass sent %+v, want credentials and one read of object 191", requests)
+	}
+	rig.applyRepairAnswers(t, 2)
+}
+
+func TestCIExactProofKeepsCredentialRequestBudget(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		unreadable bool
+	}{
+		{name: "both_deleted"},
+		{name: "later_unreadable", unreadable: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExactCIRepairRig(t,
+				exactCIReceipt{raw: 4, receipt: 6, id: 91, guid: "budget-first"},
+				exactCIReceipt{raw: 5, receipt: 7, id: 92, guid: "budget-second"})
+			for _, seq := range []uint64{4, 5} {
+				if seq == 5 && row.unreadable {
+					continue
+				}
+				if err := rig.js.DeleteMsg(bus.Stream, seq); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.unreadable {
+				rig.fault.Fail(bustest.SequenceRead, "", -1)
+			}
+			rig.step.ReadsPerPass = 2
+			err := rig.pass(t)
+			if row.unreadable {
+				requireUnresolvedCISequence(t, 5, err)
+			} else if err != nil {
+				t.Errorf("credential-limited repair pass: %v", err)
+			}
+			if requests := rig.app.requests(); len(requests) != 2 ||
+				requests[0].path != "/repos/octo-org/octo-repo/installation" ||
+				requests[1].path != "/app/installations/1/access_tokens" {
+				t.Errorf("two-request budget sent %+v, want installation lookup and token mint only", requests)
+			}
+			if got := rig.objects.Load(); got != 0 {
+				t.Errorf("credential-exhausted budget started %d object reads, want zero", got)
+			}
+			var answered, claimed, checked int
+			if err := rig.pool.QueryRow(testwait.Context(t), `select count(*) filter (where answered_through <> 0),
+				count(*) filter (where claimed_through <> 0), count(*) filter (where recovery_checked)
+				from ci_receipt_debts`).Scan(&answered, &claimed, &checked); err != nil {
+				t.Fatal(err)
+			}
+			if answered != 0 || claimed != 0 || checked != 0 {
+				t.Errorf("unsent object requests changed debts: claimed=%d answered=%d recovery_checked=%d", claimed, answered, checked)
+			}
+			if got := rig.info.Detailed(); got != 1 {
+				t.Errorf("credential-limited pass used %d detailed snapshots, want one", got)
+			}
+			if row.unreadable {
+				var after int64
+				if err := rig.pool.QueryRow(testwait.Context(t), `select coalesce(max(after_raw),0)
+					from ci_loss_interior_scan where stream_epoch=$1`, rig.epoch).Scan(&after); err != nil {
+					t.Fatal(err)
+				}
+				if after >= 4 {
+					t.Errorf("unknown sequence 5 saved cursor after unsent repair 4: after_raw=%d", after)
+				}
+			} else {
+				rig.step.ReadsPerPass = 100
+			}
+			before := len(rig.fault.Reads())
+			err = rig.pass(t)
+			wantObjects := int32(2)
+			if row.unreadable {
+				wantObjects = 1
+				requireUnresolvedCISequence(t, 5, err)
+				reads := rig.fault.Reads()[before:]
+				if len(reads) != 2 || reads[0].Seq != 4 || reads[1].Seq != 5 || !reads[1].Unread {
+					t.Errorf("warm-credential retry reads=%+v, want repair 4 retried while 5 stays unreadable", reads)
+				}
+				var after, receipt int64
+				var guid string
+				if err := rig.pool.QueryRow(testwait.Context(t), `select after_raw,after_receipt,after_guid
+					from ci_loss_interior_scan where stream_epoch=$1`, rig.epoch).Scan(&after, &receipt, &guid); err != nil {
+					t.Fatal(err)
+				}
+				if after != 4 || receipt != 6 || guid != "budget-first" {
+					t.Errorf("successful retry saved cursor %d/%d/%q, want 4/6/budget-first", after, receipt, guid)
+				}
+			} else if err != nil {
+				t.Errorf("retry after credential budget: %v", err)
+			}
+			if got := rig.objects.Load(); got != wantObjects {
+				t.Errorf("budget retry started %d object reads, want %d", got, wantObjects)
+			}
+			if row.unreadable {
+				if requests := rig.app.requests(); len(requests) != 3 ||
+					requests[2].path != "/repos/octo-org/octo-repo/check-runs/91" {
+					t.Errorf("warm-credential retry sent %+v, want one read of object 91 after the two credential requests", requests)
+				}
+				rig.applyRepairAnswers(t, 1)
+			}
+		})
 	}
 }
 
@@ -629,6 +760,47 @@ func TestCIMixedProgressAdvancesOnlyPastProvenPrefixAndRetriesUnresolved(t *test
 	rig.applyRepairAnswers(t, 2)
 }
 
+func TestCISentFailedRepairBeforeUnknownKeepsClaimAndProgress(t *testing.T) {
+	t.Parallel()
+	rig := newExactCIRepairRig(t,
+		exactCIReceipt{raw: 4, receipt: 6, id: 91, guid: "sent-first"},
+		exactCIReceipt{raw: 5, receipt: 7, id: 92, guid: "unknown-second"})
+	if err := rig.js.DeleteMsg(bus.Stream, 4); err != nil {
+		t.Fatal(err)
+	}
+	rig.fault.Fail(bustest.SequenceRead, "", -1)
+	rig.status.Store(http.StatusForbidden)
+	requireUnresolvedCISequence(t, 5, rig.pass(t))
+	if requests := rig.app.requests(); len(requests) != 3 ||
+		requests[2].path != "/repos/octo-org/octo-repo/check-runs/91" {
+		t.Errorf("sent failed repair requests=%+v, want credentials and one object 91 request", requests)
+	}
+	var claimed, answered, later int
+	if err := rig.pool.QueryRow(testwait.Context(t), `select
+		count(*) filter (where raw_seq=4 and claimed_through >= raw_seq),
+		count(*) filter (where answered_through <> 0),
+		count(*) filter (where raw_seq=5 and (claimed_through <> 0 or answered_through <> 0 or recovery_checked))
+		from ci_receipt_debts`).Scan(&claimed, &answered, &later); err != nil {
+		t.Fatal(err)
+	}
+	if claimed != 1 || answered != 0 || later != 0 {
+		t.Errorf("sent failed repair debts: claimed=%d answered=%d later_changed=%d, want 1/0/0", claimed, answered, later)
+	}
+	var after, receipt int64
+	var guid string
+	if err := rig.pool.QueryRow(testwait.Context(t), `select after_raw,after_receipt,after_guid
+		from ci_loss_interior_scan where stream_epoch=$1`, rig.epoch).Scan(&after, &receipt, &guid); err != nil {
+		t.Fatal(err)
+	}
+	if after != 4 || receipt != 6 || guid != "sent-first" {
+		t.Errorf("sent failed repair cursor=%d/%d/%q, want 4/6/sent-first", after, receipt, guid)
+	}
+	requireUnresolvedCISequence(t, 5, rig.pass(t))
+	if got := rig.objects.Load(); got != 1 {
+		t.Errorf("later unknown repeated a request that reached GitHub: %d object reads", got)
+	}
+}
+
 func TestCICancelledCollectionDoesNotClaimDebtOrAdvanceCursor(t *testing.T) {
 	t.Parallel()
 	rig := newExactCIRepairRig(t,
@@ -644,6 +816,37 @@ func TestCICancelledCollectionDoesNotClaimDebtOrAdvanceCursor(t *testing.T) {
 	err := rig.step.recoverLoss(githubreads.WithBudget(ctx, 100))
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled collection returned %v, want context cancellation", err)
+	}
+	requireUnresolvedCISequence(t, 5, err)
+	if err != nil && !strings.Contains(err.Error(), context.Canceled.Error()) {
+		t.Errorf("cancelled collection error lost its cause: %v", err)
+	}
+	logCtx, logCancel := context.WithCancel(testwait.Context(t))
+	defer logCancel()
+	rig.fault.Before(func(read bustest.StoredRead) {
+		if read.Kind == bustest.SequenceRead && read.Seq == 5 {
+			logCancel()
+		}
+	})
+	deadline, ok := logCtx.Deadline()
+	if !ok {
+		deadline = time.Date(2200, time.January, 1, 0, 0, 0, 0, time.UTC)
+	}
+	rig.step.Run(logCtx, deadline)
+	var failures int
+	for line := range strings.SplitSeq(strings.TrimSpace(rig.logs.String()), "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) != nil || record["msg"] != "dispatch ci loss recovery: pass failed" {
+			continue
+		}
+		failures++
+		cause, _ := record["error"].(string)
+		if record["level"] != "ERROR" || !strings.Contains(cause, "5") || !strings.Contains(cause, context.Canceled.Error()) {
+			t.Errorf("cancelled pass log lost sequence 5 or cancellation cause: %s", line)
+		}
+	}
+	if failures != 1 {
+		t.Errorf("cancelled pass logged %d failures, want one:\n%s", failures, rig.logs.String())
 	}
 	rig.requireUntouchedDebt(t)
 	if requests := rig.app.requests(); len(requests) != 0 {
