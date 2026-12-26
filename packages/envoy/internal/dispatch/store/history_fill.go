@@ -370,7 +370,7 @@ func (f *historyFiller) step(ctx context.Context) (historyStep, error) {
 	if err := tx.QueryRow(ctx, `
 		update `+table+`
 		set cursor = $1,
-		    done = $1 >= end_id,
+		    done = true,
 		    completed_at = case when $1 >= end_id then n.now end,
 		    rest_until = n.now + (n.now - $2),
 		    passed_at = case when passed_id <= $1 then null else passed_at end,

@@ -638,6 +638,13 @@ func versionsBeforeTheHistoryAnswerAtTheirCut(t *testing.T, tables ...string) {
 						return
 					}
 					base := openHistoryRuleRun(t, entity, rule, nil)
+					if writer != nil {
+						t.Run(writer.name, func(t *testing.T) {
+							r := base.on(t)
+							writer.vary(r.w)
+							r.requireTheRule(rule, *writer)
+						})
+					}
 					if len(readOnly) > 0 {
 						t.Run("read-only variants", func(t *testing.T) {
 							for _, variant := range readOnly {
@@ -645,13 +652,6 @@ func versionsBeforeTheHistoryAnswerAtTheirCut(t *testing.T, tables ...string) {
 									base.on(t).requireTheRule(rule, variant)
 								})
 							}
-						})
-					}
-					if writer != nil {
-						t.Run(writer.name, func(t *testing.T) {
-							r := base.on(t)
-							writer.vary(r.w)
-							r.requireTheRule(rule, *writer)
 						})
 					}
 				})

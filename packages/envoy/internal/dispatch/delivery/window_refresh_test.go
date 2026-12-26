@@ -368,7 +368,7 @@ func startWindowRun(t *testing.T, r *WindowReconcile, wake <-chan struct{}) *win
 	}
 	var readinessLeases, sweepLeases duty.Leases
 	if len(r.readiness) != 0 {
-		readinessLeases, err = callers.For(windowReadinessRepairLease)
+		readinessLeases, err = callers.For(windowReconcileLease)
 		if err != nil {
 			t.Fatal(err)
 		}

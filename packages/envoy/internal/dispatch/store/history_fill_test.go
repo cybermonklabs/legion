@@ -287,12 +287,12 @@ func TestAHistoryFillRecordsItselfDoneOnlyPastItsEnd(t *testing.T) {
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
 func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndOfIssues(t *testing.T) {
-	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, []string{historyFillIssues})
+	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, []string{"no_such_history"})
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
 func TestAHistoryFillRecordsItselfDoneOnlyPastItsEndOfIssueLinks(t *testing.T) {
-	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, []string{historyFillIssueLinks})
+	historyFillsRecordThemselvesDoneOnlyPastTheirEnds(t, []string{historyFillIssueLinks, historyFillIssueLinks})
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.

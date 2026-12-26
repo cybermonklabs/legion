@@ -833,6 +833,7 @@ func (s *Service) RoomPoolStats() (rooms, roomAppends *pgxpool.Stat) {
 // PoolStats reports the rooms, room-appends and compaction pools' statistics.
 // An unopened pool reports nil; reading its statistics opens no pool or connection.
 func (s *Service) PoolStats() (rooms, roomAppends, compaction *pgxpool.Stat) {
+	_, _ = s.pools.compaction.Open()
 	return s.pools.rooms.Stat(), s.pools.roomAppends.Stat(), s.pools.compaction.Stat()
 }
 

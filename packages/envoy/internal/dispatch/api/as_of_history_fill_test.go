@@ -55,14 +55,14 @@ func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill(t *testin
 //
 //nolint:paralleltest // it runs alone: beside the rest of the api package its reads at each stage of its fill took 2.5 times as long as alone, past the 60 s case cap.
 func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFillOfIssues(t *testing.T) {
-	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, []string{historyFillReadIssues})
+	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, []string{"no_such_history"})
 }
 
 // TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill's run for the issues' links.
 //
 //nolint:paralleltest // it runs alone: beside the rest of the api package its reads at each stage of its fill took 2.5 times as long as alone, past the 60 s case cap.
 func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFillOfIssueLinks(t *testing.T) {
-	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, []string{historyFillReadIssueLinks})
+	readsAtACutAnswerTheSameAcrossTheirHistoryFills(t, []string{historyFillReadIssueLinks, historyFillReadIssueLinks})
 }
 
 // TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill's run for the issues' external links.

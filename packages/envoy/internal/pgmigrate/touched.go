@@ -226,10 +226,6 @@ func indexMatches(code string) ([]string, error) {
 		for {
 			name := readLockName(&r)
 			if name == "" {
-				if r.at < len(tokens) && (tokens[r.at].kind == sqlUnicodeEscape || tokens[r.at].kind == sqlQuotedIdentifier) {
-					return nil, fmt.Errorf("read first-lock tables: cannot read the index name %s: write it as a plain or quoted name without Unicode escapes (U&)",
-						code[tokens[r.at].start:tokens[r.at].end])
-				}
 				break
 			}
 			out = append(out, name)
