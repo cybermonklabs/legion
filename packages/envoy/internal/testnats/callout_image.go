@@ -2,14 +2,16 @@
 
 package testnats
 
-import "testing"
+import (
+	"cmp"
+	"os"
+	"testing"
+)
 
-// StartImageWithCallout runs HubImage, the nats-server the hub deploys, as a test container whose
-// configuration is CalloutConfig, with JetStream, removed when the test ends, and returns its
-// client URL once it admits the service's own user (awaitSeed).
 func StartImageWithCallout(t testing.TB, keys CalloutKeys, static ...StaticUser) (url string) {
 	t.Helper()
-	url = startImage(t, HubImage, CalloutConfig(keys, static...), []string{"-js"})
+	image := cmp.Or(os.Getenv("LEGION_TEST_NATS_IMAGE_2_15_4"), HubImage)
+	url = startImage(t, image, CalloutConfig(keys, static...), []string{"-js"})
 	awaitSeed(t, url, keys.ServiceSeed)
 	return url
 }

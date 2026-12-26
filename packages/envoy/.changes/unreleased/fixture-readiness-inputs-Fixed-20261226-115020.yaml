@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  Register the known-session window fixture before refreshing it. Declare the
+  callout expiry test's pinned NATS image and Docker requirement so its container
+  starts from the loaded image. Keep fixture readiness polling bounded without
+  hiding DDL transport errors or shortening the interval after a slow probe.
+  Prepare the unknown-interval migration fixture without waiting for its initial
+  invalidation timestamps to age.
+  Read pull-request attribution through a public package backed by the listener's
+  existing parser, preserving versioned inputs and unread-versus-empty lists.
+  Observe readiness concurrency through the event backend's actual lock wait.
+time: 2026-12-26T11:50:20Z
