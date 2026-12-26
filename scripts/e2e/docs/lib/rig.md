@@ -26,6 +26,8 @@ Each item below names a function, then what it does.
   Each Docker wait keeps a private journal.
   Before a bounded call starts, it registers an identifier that belongs to its poll.
   The wait closes registration before it checks the results.
+  A poll's context survives an ordinary child shell that sources the same adapter.
+  A caller that deliberately clears its environment, for example with `env -i`, is outside what the wait can see.
   The wait accepts success or retries only if each registered call has exactly one valid, complete result and there are no other results.
   A poll with no registered calls and no results can still retry.
   The wait removes its journal before it returns or reports failure.

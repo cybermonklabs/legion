@@ -51,24 +51,18 @@ pinned_bun() {
 until_true() {
   local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS last=0 succeeded=0
   local reason_dir=${rig_docker_reason_dir:-} wait_dir= abort_note=
-  local rig_docker_reason_file= rig_docker_registration_file= rig_docker_poll_id= rig_docker_registration_error_fd=
+  local rig_docker_reason_file=
+  local -x rig_docker_registration_file= rig_docker_poll_id= rig_docker_poll_result_file= rig_docker_registration_error_fd=
   if [ -z "$reason_dir" ] && [ "${rig_backend:-}" = docker ]; then
     reason_dir=${work:-${TMPDIR:-/tmp}}
   fi
   shift 2
   until_true_stop=
   if [ -n "$reason_dir" ]; then
-    # A failed registration must reach this shell even if the callback ignores its status.
-    if ! exec {rig_docker_registration_error_fd}<> <(:); then
-      fail "could not open a Docker registration failure channel before waiting for $what"
-      return 1
-    fi
     wait_dir=$(mktemp -d "$reason_dir/rig-docker-wait.XXXXXXXX") || {
-      exec {rig_docker_registration_error_fd}>&-
       fail "could not create a Docker journal before waiting for $what"
       return 1
     }
-    rig_docker_reason_file=$wait_dir/results
   fi
   if [ -n "${until_true_deadline:-}" ]; then limit=$((until_true_deadline - SECONDS)); fi
   note "waiting up to ${limit}s for $what"
@@ -83,8 +77,12 @@ until_true() {
     if [ -n "$wait_dir" ]; then
       rig_docker_poll_id=p.${wait_dir##*.}.$polls
       rig_docker_registration_file=$wait_dir/register.$polls
-      if ! { : >"$rig_docker_registration_file" && : >"$rig_docker_reason_file"; }; then
-        until_true_stop="could not open the Docker poll journal"
+      rig_docker_reason_file=$wait_dir/results.$polls
+      rig_docker_poll_result_file=$rig_docker_reason_file
+      # Keep the failure pipe private to this poll even if a child outlives it.
+      if ! { : >"$rig_docker_registration_file" && : >"$rig_docker_reason_file" &&
+        exec {rig_docker_registration_error_fd}<> <(:); }; then
+        until_true_stop="could not open the Docker poll context"
         break
       fi
     fi
@@ -99,6 +97,9 @@ until_true() {
         succeeded=0
         break
       fi
+      exec {rig_docker_registration_error_fd}>&-
+      rig_docker_registration_error_fd=
+      rm -f -- "$rig_docker_reason_file"
     fi
     if ((succeeded)); then break; fi
     if [ -n "$until_true_stop" ] || ((last)); then break; fi
@@ -109,7 +110,7 @@ until_true() {
     sleep 0.5
   done
   if [ -n "$wait_dir" ]; then
-    exec {rig_docker_registration_error_fd}>&-
+    if [ -n "$rig_docker_registration_error_fd" ]; then exec {rig_docker_registration_error_fd}>&-; fi
     rm -rf -- "$wait_dir"
   fi
   if [ -n "$abort_note" ]; then

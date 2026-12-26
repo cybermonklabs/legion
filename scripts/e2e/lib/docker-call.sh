@@ -39,11 +39,16 @@ docker_call() {
   if [ "$call" = docker ] && [ "$#" -gt 1 ]; then call=$call/$2; fi
   docker_call_sequence=$((${docker_call_sequence:-0} + 1))
   identity=adapter.$BASHPID.$docker_call_sequence
-  if [ -n "${rig_docker_registration_file:-}" ]; then
-    identity=$rig_docker_poll_id.$BASHPID.$docker_call_sequence
-    if ! docker_call_register "$identity"; then
-      if ! read -t 0 -u "$rig_docker_registration_error_fd"; then
-        printf '\n' >&"$rig_docker_registration_error_fd"
+  if [[ -n ${rig_docker_poll_id:-}${rig_docker_registration_file:-}${rig_docker_poll_result_file:-}${rig_docker_registration_error_fd:-} ]]; then
+    local registration_fd=${rig_docker_registration_error_fd:-}
+    if [[ ! $registration_fd =~ ^[0-9]+$ || ! -p /dev/fd/$registration_fd ]]; then
+      return "$docker_call_status"
+    fi
+    identity=${rig_docker_poll_id:-}.$BASHPID.$docker_call_sequence
+    if [[ -z ${rig_docker_poll_id:-} || -z ${rig_docker_registration_file:-} || ! -f ${rig_docker_poll_result_file:-} ]] ||
+      ! docker_call_register "$identity"; then
+      if ! read -t 0 -u "$registration_fd"; then
+        printf '\n' >&"$registration_fd"
       fi
       return "$docker_call_status"
     fi
@@ -108,7 +113,14 @@ docker_call() {
     if [ -n "$saved" ]; then eval "$saved"; else trap -- - "$sig"; fi
   done
   if [ -n "$received" ]; then
+    # A returning caller trap can run another call and replace the shell's result.
+    local saved_status=$docker_call_status saved_how=$docker_call_how saved_output=$docker_call_output
+    local saved_complete=$rig_docker_complete saved_reason=$rig_docker_reason
+    local saved_id=${docker_call_id-} had_id=${docker_call_id+x}
     kill -s "$received" "$BASHPID"
+    docker_call_status=$saved_status docker_call_how=$saved_how docker_call_output=$saved_output
+    rig_docker_complete=$saved_complete rig_docker_reason=$saved_reason
+    if [ -n "$had_id" ]; then docker_call_id=$saved_id; else unset -v docker_call_id; fi
   fi
   return "$docker_call_status"
 }
@@ -159,14 +171,15 @@ docker_call_decode() {
 
 docker_call_publish() {
   local identity=$1 seconds=$2 call=$3 bound_name=${docker_call_bound_name:--} status=$docker_call_status
+  local file=${rig_docker_poll_result_file:-${rig_docker_reason_file:-}}
   local token='^[a-zA-Z0-9_/.-]{1,64}$'
   rig_docker_reason="$docker_call_how, output $docker_call_output"
-  [ -n "${rig_docker_reason_file:-}" ] || return 0
+  [ -n "$file" ] || return 0
   [[ $seconds =~ ^[0-9.eE+-]{1,24}$ ]] || seconds=-
   [[ $call =~ $token ]] || call=command
   [[ $bound_name =~ $token ]] || bound_name=-
   if ! printf 'v1 %s %s %s %s %s %s %s %s\n' "$identity" "$docker_call_how" "$docker_call_output" \
-    "$docker_call_status" "$rig_docker_complete" "$seconds" "$call" "$bound_name" >>"$rig_docker_reason_file"; then
+    "$docker_call_status" "$rig_docker_complete" "$seconds" "$call" "$bound_name" >>"$file"; then
     docker_call_unreported
     if ((status != 0)); then docker_call_status=$status; fi
   fi

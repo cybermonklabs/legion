@@ -423,20 +423,88 @@ until_true 25 "result fixture" sample`
   });
 });
 
-test("a call cannot launch after its poll has closed", () => {
+for (const mode of ["fork-only", "fresh Bash"] as const) {
+  test(`a ${mode} callback cannot hide a terminal Docker call`, () => {
+    const client = `${dockerCallSource}
+status=0
+docker_call 12 '' docker ps >"$STATE/bytes" || status=$?
+printf 'client %s %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output" "$rig_docker_complete" "$(<"$STATE/bytes")" >>"$LOG"
+exit "$status"`;
+    const invoke = mode === "fork-only" ? `(${client})` : `bash -c ${shellQuote(client)}`;
+    const ran = run(
+      scene(`printf partial\nkill -TERM "$$"`),
+      `${untilTrue}
+work=$STATE evidence=$STATE rig_backend=docker timeout_hook=
+note() { :; }
+fail() { printf '%s\\n' "$until_true_stop" >>"$LOG"; return 1; }
+sample() {
+  local status=0
+  printf 'poll\\n' >>"$LOG"
+  [ ! -e "$STATE/first" ] || return 0
+  : >"$STATE/first"
+  ${invoke} || status=$?
+  printf 'callback masked %s\\n' "$status" >>"$LOG"
+  return 1
+}
+until_true 28 "result fixture" sample`
+    );
+    const refusal = ran.lines.at(-1) ?? "";
+    expect({ code: ran.code, events: ran.lines.slice(0, -1) }).toEqual({
+      code: 1,
+      events: ["poll", "docker ps", "client 143 signal complete no partial", "callback masked 143"],
+    });
+    expect(namesCallAndBound(refusal, "docker ps", "12")).toBe(true);
+    expect(refusal).toMatch(/\bsignal\b/);
+    expect(refusal).toMatch(/\b143\b/);
+  });
+}
+
+test("a standalone child Bash can still call Docker without poll context", () => {
+  const client = `${dockerCallSource}
+status=0
+docker_call 12 '' docker ps >"$STATE/bytes" || status=$?
+printf 'standalone %s %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output" "$rig_docker_complete" "$(<"$STATE/bytes")" >>"$LOG"
+exit "$status"`;
+  const ran = run(scene("printf payload"), `bash -c ${shellQuote(client)}`);
+  expect({ code: ran.code, events: ran.lines }).toEqual({
+    code: 0,
+    events: ["docker ps", "standalone 0 exit complete yes payload"],
+  });
+});
+
+test("a child Bash with only part of a poll context cannot launch", () => {
+  const client = `${dockerCallSource}
+status=0
+docker_call 12 '' docker ps || status=$?
+printf 'incomplete %s %s %s\\n' "$status" "$docker_call_how" "$rig_docker_complete" >>"$LOG"
+exit "$status"`;
   const ran = run(
     scene("printf payload"),
-    `${untilTrue}
+    `export rig_docker_poll_result_file=$STATE/results
+bash -c ${shellQuote(client)}`
+  );
+  expect({ code: ran.code, events: ran.lines }).toEqual({
+    code: 125,
+    events: ["incomplete 125 unknown no"],
+  });
+});
+
+for (const mode of ["fork-only", "fresh Bash"] as const) {
+  test(`a ${mode} call cannot launch after its poll has closed`, () => {
+    const client = `${dockerCallSource}
+status=0
+while [ ! -e "$STATE/release" ]; do sleep 0.02; done
+docker_call 8 '' docker ps || status=$?
+printf 'late result %s %s %s\\n' "$status" "$docker_call_how" "$rig_docker_complete" >>"$LOG"`;
+    const invoke = mode === "fork-only" ? `(${client})` : `bash -c ${shellQuote(client)}`;
+    const ran = run(
+      scene("printf payload"),
+      `${untilTrue}
 work=$STATE evidence=$STATE rig_backend=docker timeout_hook=
 note() { :; }
 fail() { return 1; }
 sample() {
-  (
-    status=0
-    while [ ! -e "$STATE/release" ]; do sleep 0.02; done
-    docker_call 8 '' docker ps || status=$?
-    printf 'late result %s %s %s\\n' "$status" "$docker_call_how" "$rig_docker_complete" >>"$LOG"
-  ) &
+  ${invoke} &
   late_pid=$!
 }
 status=0
@@ -444,10 +512,75 @@ until_true 25 "result fixture" sample || status=$?
 printf 'wait result %s\\n' "$status" >>"$LOG"
 : >"$STATE/release"
 wait "$late_pid"`
+    );
+    expect({ code: ran.code, events: ran.lines }).toEqual({
+      code: 0,
+      events: ["wait result 0", "late result 125 unknown no"],
+    });
+  });
+}
+
+test("concurrent waits with child shells keep their registrations and results separate", () => {
+  const child = `bash -c ${shellQuote(`${dockerCallSource}\ndocker_call 12 '' docker "$@"`)} bash`;
+  const ran = run(
+    scene(`case "$1" in
+  build)
+    : >"$STATE/build-started"
+    while [ ! -e "$STATE/version-started" ]; do sleep 0.02; done
+    printf partial
+    kill -TERM "$$" ;;
+  version)
+    : >"$STATE/version-started"
+    while [ ! -e "$STATE/build-started" ]; do sleep 0.02; done
+    printf ready ;;
+esac`),
+    `${untilTrue}
+work=$STATE evidence=$STATE rig_backend=docker timeout_hook=
+note() { :; }
+fail() { return 1; }
+sample() {
+  local call=$1 status=0 version id how output recorded complete rest
+  printf '%s poll\\n' "$call" >>"$LOG"
+  [ ! -e "$STATE/$call-polled" ] || return 0
+  : >"$STATE/$call-polled"
+  ${child} "$call" >"$STATE/$call-bytes" || status=$?
+  printf '%s client %s %s\\n' "$call" "$status" "$(<"$STATE/$call-bytes")" >>"$LOG"
+  if read -r version id how output recorded complete rest <"$rig_docker_reason_file"; then
+    printf '%s record %s %s %s %s\\n' "$call" "$how" "$output" "$recorded" "$complete" >>"$LOG"
+    printf '%s\\n' "$id" >"$STATE/$call-id"
+  else
+    printf '%s record missing\\n' "$call" >>"$LOG"
+  fi
+  return "$status"
+}
+run_wait() {
+  local status=0
+  until_true 28 "$1 fixture" sample "$1" || status=$?
+  printf '%s wait %s\\n' "$1" "$status" >>"$LOG"
+}
+run_wait build & build_wait=$!
+run_wait version & version_wait=$!
+wait "$build_wait" "$version_wait"
+if [ -s "$STATE/build-id" ] && [ -s "$STATE/version-id" ] &&
+  [ "$(<"$STATE/build-id")" != "$(<"$STATE/version-id")" ]; then
+  printf 'distinct records\\n' >>"$LOG"
+fi`
   );
-  expect({ code: ran.code, events: ran.lines }).toEqual({
+  expect({ code: ran.code, events: ran.lines.sort() }).toEqual({
     code: 0,
-    events: ["wait result 0", "late result 125 unknown no"],
+    events: [
+      "build client 143 partial",
+      "build poll",
+      "build record signal complete 143 no",
+      "build wait 1",
+      "distinct records",
+      "docker build",
+      "docker version",
+      "version client 0 ready",
+      "version poll",
+      "version record exit complete 0 yes",
+      "version wait 0",
+    ],
   });
 });
 
@@ -757,6 +890,60 @@ rig_docker ps 2>&-`
     stderr: "",
   });
 });
+
+for (const mode of ["only logs", "calls Docker"] as const) {
+  test(`a returning TERM trap that ${mode} preserves the interrupted result`, () => {
+    const dir = scene(`case "$1" in
+  build)
+    printf partial
+    kill -TERM "$SIGNAL_TARGET"
+    exec sleep 600 ;;
+  version) printf ready ;;
+esac`);
+    const nested =
+      mode === "calls Docker"
+        ? `docker_call 12 '' docker version >"$STATE/version-bytes" || nested=$?
+  printf 'nested %s %s %s %s %s\\n' "$nested" "$docker_call_how" "$docker_call_output" "$rig_docker_complete" "$(<"$STATE/version-bytes")" >>"$LOG"`
+        : "";
+    const ran = run(
+      dir,
+      `rig_docker_reason_file=$STATE/results
+on_term() {
+  local nested=0
+  interrupt_id=$docker_call_id
+  printf 'caller trap\\n' >>"$LOG"
+  ${nested}
+  return 0
+}
+trap on_term TERM
+status=0
+SIGNAL_TARGET=$BASHPID docker_call 12 '' docker build >"$STATE/build-bytes" || status=$?
+printf 'build %s %s %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output" "$docker_call_status" "$rig_docker_complete" "$(<"$STATE/build-bytes")" >>"$LOG"
+printf 'reason %s\\n' "$rig_docker_reason" >>"$LOG"
+if [ "$docker_call_id" = "$interrupt_id" ]; then printf 'original runner identity\\n' >>"$LOG"; fi
+while read -r _ identity how output status complete _ call _; do
+  printf 'journal %s %s %s %s %s\\n' "$call" "$how" "$output" "$status" "$complete" >>"$LOG"
+  printf '%s\\n' "$identity" >"$STATE/\${call##*/}-id"
+done <"$rig_docker_reason_file"`
+    );
+    expect(ran.lines).toEqual([
+      "docker build",
+      "caller trap",
+      ...(mode === "calls Docker" ? ["docker version", "nested 0 exit complete yes ready"] : []),
+      "build 143 interrupt complete 143 no partial",
+      "reason interrupt, output complete",
+      "original runner identity",
+      "journal docker/build interrupt complete 143 no",
+      ...(mode === "calls Docker" ? ["journal docker/version exit complete 0 yes"] : []),
+    ]);
+    if (mode === "calls Docker") {
+      expect(readFileSync(path.join(dir, "state/build-id"), "utf8")).not.toBe(
+        readFileSync(path.join(dir, "state/version-id"), "utf8")
+      );
+    }
+    expect(ran.code).toBe(0);
+  });
+}
 
 test("a signal just before control cleanup does not leave its directory", () => {
   const dir = scene("exit 0");
