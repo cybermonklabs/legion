@@ -35,6 +35,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	replyArgs := func(extra ...any) []any {
 		return append([]any{"alice", "", nil, viewer}, extra...)
 	}
+	var reader any
 	agentArgs := func(extra ...any) []any {
 		return append([]any{"alice", "alice", nil}, extra...)
 	}
@@ -47,14 +48,14 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		noSortOn string
 	}{
 		{"the unread count", myRepliesCountQuery, replyArgs(), "user_threads_unread_covering", "user_threads", ""},
-		{"every unread row", myRepliesPageQuery, replyArgs(everyRow), "user_threads_unread_covering", "user_threads", ""},
-		{"one issue's unread set", myRepliesPageQuery, []any{"alice", "TEST-1", nil, viewer, &oneIssuesPage}, "user_threads_unread_covering", "user_threads", ""},
+		{"every unread row", myRepliesPageQuery, replyArgs(everyRow, reader), "user_threads_unread_covering", "user_threads", ""},
+		{"one issue's unread set", myRepliesPageQuery, []any{"alice", "TEST-1", nil, viewer, &oneIssuesPage, reader}, "user_threads_unread_covering", "user_threads", ""},
 		{"the inbox count", myRepliesInboxCountQuery, replyArgs(), "user_threads_inbox", "user_threads", ""},
-		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs(everyRow), "user_threads_inbox", "user_threads", ""},
-		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage), "user_threads_dismissed_covering", "user_threads", ""},
+		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs(everyRow, reader), "user_threads_inbox", "user_threads", ""},
+		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage, reader), "user_threads_dismissed_covering", "user_threads", ""},
 		{
 			"a page under state=dismissed from its cursor", myRepliesDismissedFromQuery,
-			replyArgs(&dismissedPage, cursorAt, cursorThread), "user_threads_dismissed_covering", "user_threads", "",
+			replyArgs(&dismissedPage, cursorAt, cursorThread, reader), "user_threads_dismissed_covering", "user_threads", "",
 		},
 		{
 			"the agent rows under state=inbox", myAgentInboxRowsQuery, agentArgs(everyRow),
@@ -139,7 +140,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		filteredReplyArgs := []any{"alice", "", nil, cursorAt, nil, true, []string{"TEST"}, []string{"comment"}, credential}
 		reads := []read{
 			{"Reply page after its cursor", myRepliesDismissedForwardQuery(nil), "user_threads", "thread_id",
-				replyIndex, withAfter(replyArgs(&dismissedPage), after)},
+				replyIndex, append(withAfter(replyArgs(&dismissedPage), after), reader)},
 			{"Agent page after its cursor", myAgentDismissedForwardQuery(nil), "user_agent_thread_dismissed", "message_id",
 				agentIndex, withAfter(agentArgs(&dismissedPage), after)},
 			{"filtered Reply restore", inboxRestoreReplyThreads, "user_threads", "", replyIndex, filteredReplyArgs},
