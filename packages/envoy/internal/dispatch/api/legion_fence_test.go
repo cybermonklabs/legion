@@ -43,12 +43,12 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// TestTheLegionEpochHeaderParses holds parseLegionEpoch to the header's grammar, one row
-// each, on a write of the FENCEA daemon: each request is read off the wire by net/http
-// (http.ReadRequest), so a value is what net/http's own trim of a field line leaves. FENCEA/1,
-// FENCEA/2 with a space before and after it, and FENCEA/9223372036854775807 take; no field line is
-// a write that names no epoch; and every other value, two field lines, and another project's
-// epoch on a FENCEA session each give 400 EPOCH_INPUT.
+// TestTheLegionEpochHeaderParses holds parseLegionEpoch to the header's grammar, one row each, on a
+// write of the FENCEA daemon: each request is read off the wire by net/http (http.ReadRequest), so
+// a value is what net/http's own trim of a field line leaves. FENCEA/1, FENCEA/2 with a space
+// before and after it, and FENCEA/9223372036854775807 take; no field line is a write that names no
+// epoch; and every other row's value, two field lines, and another project's epoch on a FENCEA
+// session each give 400 EPOCH_INPUT.
 func TestTheLegionEpochHeaderParses(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -969,7 +969,7 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 // TestACheckingBuildReadmissionSurvivesConcurrentPrune: a process of this build
 // (processes.Register) whose heartbeat is older than processes.PruneAge is re-admitted by its
 // heartbeat (processes' renew, started by a tick of the registration's fake clock) while the
-// registry's prune (processes.Prune) deletes it, in both orders, each held at a barrier.
+// registry's prune (processes.Prune) runs against it, in both orders, each held at a barrier.
 // Admission first: the admission is held once it has written its fence row and before it upserts
 // its server_processes row (processes.Instance.AfterFenceRow), the prune then waits on the row lock
 // the admission took first, and, released, the admission commits and the prune reads the heartbeat
@@ -979,10 +979,10 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 // deadlock, 40P01, among the failures), the process is live with its fence row at 1, no
 // server_processes row is without one, and a raise to a higher epoch answers 200 at each version.
 //
-// Negative control: processes' admit without its row lock (its `select 1 … for update`):
-// admission first, the prune deletes the row and its fence row while the admission is held, since
-// the fence row's on conflict do nothing locks nothing, and the admission writes the
-// server_processes row again with no fence row: the test fails naming that process.
+// Negative control: processes' admit without its row lock (its `select 1 … for update`): admission
+// first, the prune deletes the row and its fence row while the admission is held, since the fence
+// row's on conflict do nothing locks nothing, and the admission writes the server_processes row
+// again with no fence row: the test fails naming that process.
 func TestACheckingBuildReadmissionSurvivesConcurrentPrune(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
@@ -1193,20 +1193,20 @@ func TestARaiseOfOneProjectLeavesAnother(t *testing.T) {
 	rig.requireRaisesCounted(t, before, map[string]int64{"raised": 6, "unchanged": 2})
 }
 
-// TestTheFenceRead: GET /projects/{key}/legion/fence at both versions answers
-// epoch 0 with raised_at and raised_by null before any raise, and the raised fence after. A raise to
-// 2 under a key at /api/v2, then a raise to 3: a repeat under that key answers the first call's
-// answer, epoch 2, as a replay that counts nothing, and the GET answers 3. A read counts nothing of
-// either counter.
+// TestTheFenceRead: GET /projects/{key}/legion/fence at both versions answers epoch 0 with
+// raised_at and raised_by null before any raise, and the raised fence after. A raise to 2 under a
+// key at /api/v2, then a raise to 3: a repeat under that key answers the first call's answer, epoch
+// 2, as a replay that counts nothing, and the GET answers 3. A read counts nothing of either
+// counter.
 //
 // The read holds a private project to the callers that see it, by the request's one read of what
 // its caller sees (the sight gate, sightPath, and getLegionFence): its owner at a browser and a
 // token of the owner that lists it read its fence; another person at a browser, a token of the
 // owner that lists another project, and another project's daemon are each answered 404
 // PROJECT_NOT_FOUND, with the body of a key no project holds, as a write's project check answers a
-// private project's object as one that does not exist (project_scope.go) and the going POST
-// answers such a project (createGoingRequestFrom), and with the code each of those callers gets
-// from another read of the project, GET /projects/{key}/artifacts.
+// private project's object as one that does not exist (project_scope.go) and the going POST answers
+// a project-scoped credential for such a project (createGoingRequestFrom), and with the code each
+// of those callers gets from another read of the project, GET /projects/{key}/artifacts.
 func TestTheFenceRead(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRig(t)
@@ -1364,23 +1364,23 @@ type fenceRouteWrite struct {
 	reads   bool
 }
 
-// TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each route the Legion daemon's client calls
-// (daemonClientWriteRoutes, which the table here is held to), a write of FENCEA's daemon at
-// FENCEA/2 that would store something passes the first check under fence 2 and is held there
-// (afterFenceCheck), before its first transaction asks for the gate; FENCEA's fence is raised to 3;
-// released, the write answers 409 STALE_EPOCH and stores nothing of its own: every row of the
-// database is as it stood once the raise had answered (databaseFingerprint). The extra scenarios
-// retain the per-role publication at /api/v1, reply in a comment's thread (reply_to) beside the
-// primary's reply on an ask (ask_id), send an acceptance PATCH at /api/v1, the by-session
-// publication and a message POST at /api/v2 under keys whose rows hold the 409 without a commit
-// mark, and upload a file, which leaves at most its object in the file store, which no row names.
-// The marked status write at /api/v2 also runs under a key, with a fresh write_id and the issue's
-// current sequence, as the daemon sends it. The outage join and the handoff write also run under an
-// Idempotency-Key, and their key rows hold the 409 without a commit mark. The delivery rank's POST,
-// which the daemon's client sends and which writes nothing, answers 200 once released and stores
-// nothing, its read-only transaction counted nowhere. Each other write moves the request counter's
-// passed and the transaction counter's stale_epoch by one: its one transaction that wrote was
-// refused at its step.
+// TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each mounted write route the Legion daemon's
+// client calls (daemonClientWriteRoutes, which the table here is held to), a write of FENCEA's
+// daemon at FENCEA/2 that would store something passes the first check under fence 2 and is held
+// there (afterFenceCheck), before its first transaction asks for the gate; FENCEA's fence is raised
+// to 3; released, the write answers 409 STALE_EPOCH and stores nothing of its own: every row
+// databaseFingerprint reads, a keyed write's request_keys row aside, is as it stood once the raise
+// had answered. The extra scenarios retain the per-role publication at /api/v1, reply in a
+// comment's thread (reply_to) beside the primary's reply on an ask (ask_id), send an acceptance
+// PATCH at /api/v1, the by-session publication and a message POST at /api/v2 under keys whose rows
+// hold the 409 without a commit mark, and upload a file, which leaves at most its object in the
+// file store, which no row names. The marked status write at /api/v2 also runs under a key, with a
+// fresh write_id and the issue's current sequence, as the daemon sends it. The outage join and the
+// handoff write also run under an Idempotency-Key, and their key rows hold the 409 without a commit
+// mark. The delivery rank's POST, which the daemon's client sends and which writes nothing, answers
+// 200 once released and stores nothing, its read-only transaction counted nowhere. Each other write
+// moves the request counter's passed and the transaction counter's stale_epoch by one: its one
+// transaction that wrote was refused at its step.
 func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	t.Parallel()
 	memory := filestest.NewMemory()
@@ -1788,7 +1788,8 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 
 // TestEveryBookkeepingTransactionOfADaemonWriteIsFenced: each bookkeeping transaction below, which
 // a daemon write opens with the commit mark taken off (store.WithoutBeforeCommit), still runs the
-// fence's step, and under a raise it is refused with the fence's STALE_EPOCH and stores nothing.
+// fence's step, and one that wrote is refused under a raise with the fence's STALE_EPOCH and stores
+// nothing.
 //
 //   - admitConditionalEdit's (docs' AcquireConditionalEdit), the first transaction of a document
 //     edit that names a precondition, POST /api/v1/artifacts/{id}/edits by FENCEA's daemon: held
@@ -1797,29 +1798,28 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 //     transaction (docs' AfterConditionalEditAdmissionForTest) reads the document's conditional
 //     edit queue there and finds no row, so the admission stored nothing. Nothing read after the
 //     edit could show that: the request's release clears a row the admission stored, and the
-//     request's own transaction, refused at its step in turn, is counted as the admission's
-//     refusal would be. The edit answers 409 STALE_EPOCH, the document is as it was and the queue
-//     holds no row of it. An edit at the fence's own epoch, 3, is then stored, its admission and
-//     its own transaction each counted passed.
+//     request's own transaction, refused at its step in turn, is counted as the admission's refusal
+//     would be. The edit answers 409 STALE_EPOCH, the document is as it was and the queue holds no
+//     row of it. An edit at the fence's own epoch, 3, is then stored, its admission and its own
+//     transaction each counted passed.
 //   - writeNearCopyCheckApart's, insertRelatedChecks' and persistSuggestions', the records of the
-//     near-copy gate, of the related-item check and of the issues the check offered, that an issue
+//     near-copy gate, of the related-item check and of the items the check offered, that an issue
 //     create writes once its own transaction has committed, POST /api/v1/issues by FENCEA's daemon:
 //     the create's transaction held at afterFenceGate makes a raise from 3 to 4 wait on the gate,
 //     which it takes the moment the create commits, so each record's transaction, which asks for
 //     the gate after, reads 4 and is refused at its step: the issue is created with the related
-//     issues it offered, and no near_copy_checks, related_checks or write_suggestions row records
-//     its checks.
-//     Then a create whose near-copy record's first attempt, and the persistSuggestions transaction
-//     that runs before the related-check record on the same bounded context, wait at the gate
-//     behind a raise from 4 to 5 held once it holds the gate (afterRaiseGate), past their bound;
-//     the related-check record's first attempt then begins on that expired context and fails
+//     items it offered, and no near_copy_checks, related_checks or write_suggestions row records
+//     its checks. Then a create whose near-copy record's first attempt, and the persistSuggestions
+//     transaction that runs before the related-check record on the same bounded context, wait at
+//     the gate behind a raise from 4 to 5 held once it holds the gate (afterRaiseGate), past their
+//     bound; the related-check record's first attempt then begins on that expired context and fails
 //     before any statement. Each of the two records is retried in the background (retryRecord;
 //     persistSuggestions logs its failure and is not retried); released, the raise commits 5, and
 //     each retry, which takes the create's fence step over, reads 5 and is refused: no row of
 //     either commits after the raise returned.
 //
 // A control of each at the fence's own epoch, with no raise, stores the edit, the near-copy check,
-// the related check and a row for each issue the check offered, so each refusal is the fence's.
+// the related check and a row for each item the check offered, so each refusal is the fence's.
 func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 	t.Parallel()
 	type admissionRows struct {
@@ -1980,9 +1980,9 @@ func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 }
 
 // TestARefusedConditionalEditLeavesItsQueueAsItWas: a conditional edit that a raise refuses after
-// its admission leaves the document's conditional edit queue as it stood before the admission. Its
-// release lowers this process's count of the document's queued edits and writes this process's
-// doc_conditional_edit_queue row on a context not derived from the request (docs'
+// its admission leaves this process's count of the document's queued edits and its queue row as
+// they stood before the admission. Its release lowers that count and writes that row
+// (doc_conditional_edit_queue) on a context not derived from the request (docs'
 // releaseConditionalEdit), whatever the fence did to the edit. FENCEA's daemon edits a document
 // with a precondition at FENCEA/2; at the seam after its admission (docs'
 // AfterConditionalEditAdmissionForTest) the count is 1 and the row is there, and the fence is
@@ -2125,14 +2125,14 @@ func TestAKeyedDaemonWriteKeepsItsCommitMark(t *testing.T) {
 
 // TestTheFenceStepRefusesAnotherIsolationLevel: on a server pool each of whose connections starts
 // its transactions at REPEATABLE READ (default_transaction_isolation, set on each connection the
-// pool hands out once the rig has filed its issues, since an issue's create runs triggers that
-// take only READ COMMITTED), with FENCEA's fence at 2 and every write at FENCEA/2:
+// pool hands out once the rig has filed its issues, since an issue's create runs triggers that take
+// only READ COMMITTED), with FENCEA's fence at 2 and every write at FENCEA/2:
 //
 //   - a write whose transaction names no level and writes (PUT /api/v1/issues/{key}/role-holders)
 //     is refused at its step: 500, counted isolation, and nothing of it stored;
 //   - a write whose transaction names no level and only reads (the release of a claim the issue
 //     does not hold, which commits a transaction that changed nothing) commits as it would with no
-//     fence, counted nowhere;
+//     fence, its transaction counted nowhere;
 //   - a write whose transaction names READ COMMITTED (a status PATCH, writeIssue) is stored and
 //     counted passed, so the step judges the transaction's own level, not the database's.
 func TestTheFenceStepRefusesAnotherIsolationLevel(t *testing.T) {
