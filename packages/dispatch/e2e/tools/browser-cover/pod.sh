@@ -21,6 +21,10 @@ git init -q "$W/repo" && git -C "$W/repo" fetch -q --depth 1 --no-tags "$repo" "
   || { cat "$W/fetch.log"; fail_setup "git fetch of $BS_SHA"; }
 tree=$W/tree
 git -C "$W/repo" worktree add -q --detach "$tree" "$BS_SHA" || fail_setup "worktree"
+suite_driver=packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh
+if ! git -C "$tree" cat-file -e "$BS_SHA:$suite_driver"; then
+  fail_setup "$BS_SHA does not contain the archived browser shard driver; choose a baseline revision"
+fi
 
 gover=$(awk '$1 == "toolchain" {sub(/^go/, "", $2); print $2; exit}' "$tree/go.work")
 [ -n "$gover" ] || gover=$(awk '$1 == "go" {print $2; exit}' "$tree/go.work")
@@ -197,7 +201,7 @@ if [ "$BS_SHARD" = 1 ]; then
   bun e2e/browser-select-closure.ts "$W/res/closure.json" "${specs[@]}" > "$W/closure.log" 2>&1 || say "closure failed: $(tail -c 400 "$W/closure.log")"
 fi
 
-export BROWSERSELECT_OUT=$W/cov BROWSERSELECT_COVER_DIR=$W/gocover GOCOVERDIR=$W/goexit TEST_UNDECLARED_OUTPUTS_DIR=$W/out RUNNER_TEMP=$W/rt
+export BROWSERSELECT_OUT=$W/cov BROWSERSELECT_COVER_DIR=$W/gocover GOCOVERDIR=$W/goexit TEST_UNDECLARED_OUTPUTS_DIR=$W/out RUNNER_TEMP=$W/rt DISPATCH_E2E_CPU_BUDGET=4
 mkdir -p "$W/gocover" "$W/rt"
 if [ "$BS_STACK" = real ]; then
   suite=(--target $((900 + BS_SHARD)) real --split "$BS_SHARD/$BS_SHARDS" -- "${specs[@]}")
@@ -207,7 +211,7 @@ else
 fi
 t=$(date +%s)
 say "suite starts"
-timeout -k 60 "${BS_RUN_TIMEOUT:-3000}" bash "$tree/.github/scripts/dispatch-browser-shard-suite.sh" "${suite[@]}" > "$W/suite.log" 2>&1
+timeout -k 60 "${BS_RUN_TIMEOUT:-3000}" bash "$tree/$suite_driver" "${suite[@]}" > "$W/suite.log" 2>&1
 suite_exit=$?
 suite_seconds=$(( $(date +%s) - t ))
 say "suite exit $suite_exit after $suite_seconds s"

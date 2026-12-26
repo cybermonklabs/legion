@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt` now runs the existing `store_wait` listener test build (`secondListenerBinary`), which sets `main.storeRequestWaitBuild=2h0m0s` for the listener's HTTP header, read and write deadlines and registration budgets without adding a production setting or changing any assertion or retry policy.
+time: 2026-12-25T18:38:00Z
+custom:
+  Issue: INFRA-8444

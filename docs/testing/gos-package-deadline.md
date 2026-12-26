@@ -19,6 +19,20 @@ A command that runs one of its tests by name (`-run`) needs no deadline of its o
 Run it alone rather than beside the module's other Postgres-backed packages:
 together they share one database service and the machine's CPU, and on a small machine `api` and `docs` then each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
 
+To run a named Dispatch API test on the build service, send one Bazel label to the launcher:
+
+```sh
+"$LEGION_REMOTE_TEST" --ref "$sha" --owner "$owner" --project "$project" \
+  --bazel //packages/envoy/internal/dispatch/api:api_test \
+  --test-arg '-test.run=^TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader$'
+```
+
+Set `sha` to the full pushed commit ID, `owner` to the responsible team or login, and `project` to the lowercase Dispatch project key.
+On `api_test`, the name filter selects tests from the whole binary, not just the first shard.
+The target still applies its configured exclusions and starts its own PostgreSQL.
+Bazel's `--test_filter` selects the same test when you run Bazel directly on `api_test`.
+A name filter that matches no test in `api_test` fails rather than returning a pass.
+
 `packages/envoy/internal/dispatch/legion`, the Legion state intake, waits rather than computes:
 while its tests waited on the real clock, the whole package used 2 % of one core over the 913 s it took alone on a four-CPU CI runner (`/usr/bin/time -v`, job 140689032093).
 So a test here waits on an event or on a fake clock, but for the few waits through a span of real time named below, and the tests run beside each other, `storetest.DefaultParallel` of them at once (the package's `TestMain` calls `storetest.SetDefaultParallel`).
@@ -94,7 +108,7 @@ The `targets` job of `.github/workflows/ci.yaml` selects them from the graph, ea
 
 Envoy's Go tests run the same way: each package's tests are the targets of its `BUILD.bazel`, which the `targets` job selects from the graph, so a new, renamed or moved Envoy package needs no CI edit beyond its `BUILD.bazel` either.
 The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/store` set `race = "on"`; a part such as `delivery_alone_test` runs the rows the race build cannot judge in a plain build.
-`bazel/test-inventory.sh`, which the graph checks run (`.github/scripts/graph-checks.sh`), checks that every test file is in a test target.
+`bazel/test-inventory.sh` checks that every test file has a target and that each declared deadline fits its Bazel timeout and runner.
 
 To check the store race tests as CI does, use the remote runner for all 30 shards plus `store_down_files_test` and `store_drop_index_wait_test`, which run separately.
 `store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_30` each run one of the other shards.
@@ -128,7 +142,7 @@ Set `owner` to the login or team responsible for the run.
 CI runs its tests under the race detector, the plugin-pack and step-models parts apart: `daemon_test` sets `race = "on"` and `shards`, so `daemon_test` and `daemon_test_shard_2` to `daemon_test_shard_<N>` each run the tests whose place in the binary's list falls to that shard, and the test job of their class runs each.
 `//packages/daemon:go_vet_e2e` still compiles it without the detector.
 A test you add, rename or delete lands in a shard with no edit of any list; `daemon_test_shards_test` holds every test the binary lists to exactly one shard.
-For a Go target configured with `shards`, its `<target>_shards_test` writes one `shard-partition-check: deal <shard> <test>` line per listed test to `test.log`, with shard numbers starting at 1.
+By default, `<target>_shards_test` writes one `shard-partition-check: deal <shard> <test>` line per listed test to `test.log`, with shard numbers starting at 1. [Ask the checker for one case](running-tests-with-bazel.md#case-time-caps).
 Each shard has its own PostgreSQL and NATS servers.
 `daemon_project_move_test` runs the serial cross-cluster move on its own with that same binary.
 On a busy machine it takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 30m`.
