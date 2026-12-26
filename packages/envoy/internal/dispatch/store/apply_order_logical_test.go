@@ -425,10 +425,10 @@ func TestTheApplyOrderTestAlignsColumnPropertiesByNamePostludes(t *testing.T) {
 	t.Parallel()
 	one, other := columnPostludeStores(t)
 	logicalObservation(t, one, other, `select string_agg(attname || ':' || attstattarget::text || ':' || attstorage::text || ':' ||
-		attcompression::text || ':' || attoptions::text, ',' order by attname) from pg_attribute
-		where attrelid = 't'::regclass and attname in ('a_text','z_text')`,
-		"a_text:17:e:p:{n_distinct=0.25},z_text:29:m:l:{n_distinct=0.5}",
-		"a_text:17:e:p:{n_distinct=0.25},z_text:29:m:l:{n_distinct=0.5}")
+		attcompression::text || ':' || (select option_value from pg_options_to_table(attoptions) where option_name = 'n_distinct'),
+		',' order by attname) from pg_attribute where attrelid = 't'::regclass and attname in ('a_text','z_text')`,
+		"a_text:17:e:p:0.25,z_text:29:m:l:0.5",
+		"a_text:17:e:p:0.25,z_text:29:m:l:0.5")
 	logicalObservation(t, one, other, "select row(id,a_text,z_text)::text from t", "(1,alpha,zulu)", "(1,alpha,zulu)")
 	logicalEquality(t, one, other)
 }
@@ -464,7 +464,7 @@ func TestTheApplyOrderTestKeepsLogicalDifferencesColumnCompression(t *testing.T)
 func TestTheApplyOrderTestKeepsLogicalDifferencesColumnOptions(t *testing.T) {
 	t.Parallel()
 	keepColumnPostlude(t, "alter table t alter column a_text set (n_distinct = 0.5); alter table t alter column z_text set (n_distinct = 0.25)",
-		"select attoptions::text from pg_attribute where attrelid = 't'::regclass and attname = 'a_text'", "{n_distinct=0.25}", "{n_distinct=0.5}", "n_distinct")
+		"select option_value from pg_attribute cross join lateral pg_options_to_table(attoptions) where attrelid = 't'::regclass and attname = 'a_text' and option_name = 'n_distinct'", "0.25", "0.5", "n_distinct")
 }
 
 func TestTheApplyOrderTestAlignsColumnPropertiesByNameNotNullComments(t *testing.T) {
