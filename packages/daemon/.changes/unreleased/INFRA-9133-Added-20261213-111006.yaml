@@ -6,8 +6,9 @@ body: |-
 
   `POST /legion/v1/reviews/assign` records one assignment per issue in `review_assignments`. The
   assignment is bound to the issue's generation, its tree's run, and the issue's own pull request.
-  A later assignment replaces it. The route requires a grant from the tree's architect and verifies
-  the requested pull request and head against GitHub.
+  A later assignment replaces it. A repository rename updates the assignment to the new name.
+  The route requires a grant from the tree's architect and verifies the requested pull request and
+  head against GitHub.
 time: 2026-12-13T11:10:06.879587630Z
 custom:
     Issue: INFRA-9133
