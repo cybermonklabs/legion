@@ -105,13 +105,13 @@ export function useGrowingBox(
       );
     };
     let pending = 0;
-    const ease = (): void => {
+    const ease = (settled = false): void => {
       const to = naturalHeight();
       const from = box.getBoundingClientRect().height;
       if (to <= 0 || Math.abs(to - from) <= 0.5) return;
-      if (to < from) {
+      if (to < from && !settled) {
         window.clearTimeout(pending);
-        pending = window.setTimeout(ease, SHRINK_WAIT_MS);
+        pending = window.setTimeout(() => ease(true), SHRINK_WAIT_MS);
         return;
       }
       window.clearTimeout(pending);
@@ -120,7 +120,7 @@ export function useGrowingBox(
       box.getBoundingClientRect();
       easeTo(box, to, reduced);
     };
-    const watch = new ResizeObserver(ease);
+    const watch = new ResizeObserver(() => ease());
     const follow = (): void => {
       watch.disconnect();
       const child = box.firstElementChild;
