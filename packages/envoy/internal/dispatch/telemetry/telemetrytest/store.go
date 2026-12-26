@@ -199,6 +199,7 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	if len(servers) != replicas {
 		t.Fatalf("the store's servers are %d, want %d: %v", len(servers), replicas, servers)
 	}
+	startedNATS := time.Now()
 	conn, err := nats.Connect(natsURL)
 	if err != nil {
 		t.Fatalf("connect to the store's NATS at %s: %v", natsURL, err)
@@ -212,8 +213,11 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	if err != nil {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
+	fmt.Fprintf(os.Stderr, "TASK42_PHASE case=%s phase=nats-setup ns=%d\n", t.Name(), time.Since(startedNATS).Nanoseconds())
 	admin := telemetry.NewClient(clickHouse, Admin)
+	startedStore := time.Now()
 	if options.prebuilt && started.ID == "" && (options.KeepStore || !prebuiltLeased.Swap(true)) {
+		fmt.Fprintf(os.Stderr, "TASK42_BEGIN case=%s phase=prepared-readiness\n", t.Name())
 		prebuiltLeased.Store(true)
 		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
 			ready, err := PrebuiltStoreReady(ctx, admin)
@@ -222,8 +226,13 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 			}
 			return fmt.Sprint(ready), ready
 		})
-	} else if err := ResetStore(ctx, admin, servers); err != nil {
-		t.Fatal(err)
+		fmt.Fprintf(os.Stderr, "TASK42_PHASE case=%s phase=prepared-readiness ns=%d\n", t.Name(), time.Since(startedStore).Nanoseconds())
+	} else {
+		fmt.Fprintf(os.Stderr, "TASK42_BEGIN case=%s phase=store-reset\n", t.Name())
+		if err := ResetStore(ctx, admin, servers); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(os.Stderr, "TASK42_PHASE case=%s phase=store-reset ns=%d\n", t.Name(), time.Since(startedStore).Nanoseconds())
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
@@ -395,16 +404,21 @@ func (s *Store) acted(t testing.TB, name string) {
 func (s *Store) Migrate(t testing.TB) []int {
 	t.Helper()
 	applied := s.MigrateSchema(t)
+	startedReader := time.Now()
 	s.StartReader(t)
+	fmt.Fprintf(os.Stderr, "TASK42_PHASE case=%s phase=start-reader ns=%d\n", t.Name(), time.Since(startedReader).Nanoseconds())
 	return applied
 }
 
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
+	startedMigration := time.Now()
+	fmt.Fprintf(os.Stderr, "TASK42_BEGIN case=%s phase=schema-migration\n", t.Name())
 	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}
+	fmt.Fprintf(os.Stderr, "TASK42_PHASE case=%s phase=schema-migration ns=%d applied=%d\n", t.Name(), time.Since(startedMigration).Nanoseconds(), len(applied))
 	return applied
 }
 
