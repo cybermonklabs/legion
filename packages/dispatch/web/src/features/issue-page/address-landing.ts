@@ -1,6 +1,6 @@
 import { type RefObject, useCallback, useEffect, useRef } from "react";
 
-import { useDrawing } from "./drawing";
+import { useDrawing, useDrawingClaim } from "./drawing";
 import { landOnRow } from "./IssueTree";
 import { actsFollowing, useFollowing } from "./slots/following";
 
@@ -25,17 +25,26 @@ export function useLandingLifecycle({
 }): void {
   const following = useFollowing();
   const drawing = useDrawing();
+  const claimDrawing = useDrawingClaim();
+  const drawnFor = useRef(drawing);
   const taken = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (id === undefined) return;
     const landingKey = `${drawing}:${following}:${id}`;
     if (taken.current === landingKey) return;
     const row = find(id);
-    if (row === null) return;
+    const again = drawnFor.current !== drawing;
+    if (row === null) {
+      // The page draws no row for this address, so the drawing is not this landing's to take.
+      if (again) drawnFor.current = drawing;
+      return;
+    }
+    drawnFor.current = drawing;
     taken.current = landingKey;
     if (acts?.current?.signal.aborted === true) return;
+    if (again && !claimDrawing("address")) return;
     place(row);
-  }, [acts, drawing, drawn, find, following, id, place]);
+  }, [acts, claimDrawing, drawing, drawn, find, following, id, place]);
 }
 
 /** For a view whose rows are tree items: `landOnRow` scrolls the row and holds it on screen, and

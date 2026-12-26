@@ -1,4 +1,3 @@
-import { READER_ACTS } from "../../components/reader-acts";
 import {
   createContext,
   type ReactNode,
@@ -11,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { READER_ACTS } from "../../components/reader-acts";
 
 /**
  * The shell hides the page the reader leaves under its one Suspense fallback while a route's code
@@ -24,14 +24,45 @@ import {
  * themselves. A remount that is not a drawing - the margin changing its host, say - places
  * nothing, because no drawing was counted for it.
  */
+/** Which placing a drawing belongs to. The page decides this from the address it is at and from
+ *  what it draws, so the order in which effects run cannot change the answer. */
+export type Placing = "address" | "foot" | "stage";
+
 interface Drawing {
   /** Counts the drawings the page could not give a control back for, so a destination places. */
   readonly count: number;
-  /** Takes this drawing's one placing, or answers false where it is spent or the reader acted. */
-  readonly claim: () => boolean;
+  /** Takes this drawing's one placing, for callers whose placing it is. */
+  readonly claim: (placing: Placing) => boolean;
 }
 
 const Drawings = createContext<Drawing>({ count: 0, claim: () => false });
+
+/** The row an address names, where the page draws it: a block address names its node by suffix,
+ *  a comment or an ask names it outright. */
+function addressedRow(page: HTMLElement, at: { hash: string; search: string }): boolean {
+  const block = /^#([bc]-.+)$/.exec(at.hash)?.[1];
+  if (block !== undefined) {
+    return page.querySelector(`[data-node-row][data-node-id$="#${block}"]`) !== null;
+  }
+  const named =
+    new URLSearchParams(at.search).get("comment") ?? new URLSearchParams(at.search).get("ask");
+  if (named === null || named === "") return false;
+  return page.querySelector(`[data-node-row][data-node-id="${CSS.escape(named)}"]`) !== null;
+}
+
+/** Whose placing this drawing is. An address takes its named row where the page draws it; a page
+ *  that draws no row leaves it to a foot that asks for it; otherwise the stage owns it. */
+function placingOf(page: HTMLElement | null, at: { hash: string; search: string }): Placing {
+  if (page === null) return "stage";
+  if (addressedRow(page, at)) return "address";
+  if (
+    page.querySelector("[data-node-row]") === null &&
+    page.querySelector("[data-decisions-foot] button") !== null
+  ) {
+    return "foot";
+  }
+  return "stage";
+}
 
 export function PageDrawings({
   children,
@@ -54,11 +85,16 @@ export function PageDrawings({
     main.addEventListener("focusin", note);
     return () => main.removeEventListener("focusin", note);
   }, [page]);
-  const claim = useCallback(() => {
-    if (spent.current) return false;
-    spent.current = true;
-    return true;
-  }, []);
+  const claim = useCallback(
+    (placing: Placing) => {
+      if (spent.current) return false;
+      // Read the address from the committed navigation state, not from a render of a caller's.
+      if (placingOf(page.current, window.location) !== placing) return false;
+      spent.current = true;
+      return true;
+    },
+    [page]
+  );
   useLayoutEffect(() => {
     if (!drawnBefore.current) {
       drawnBefore.current = true;
@@ -109,6 +145,6 @@ export function useDrawing(): number {
 
 /** Answers true once for the drawing a destination is placing for: it is read as the placing
  *  runs, since the reader may have acted since the drawing was counted. */
-export function useDrawingClaim(): () => boolean {
+export function useDrawingClaim(): (placing: Placing) => boolean {
   return useContext(Drawings).claim;
 }

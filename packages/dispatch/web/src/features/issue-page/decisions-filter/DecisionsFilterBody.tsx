@@ -32,7 +32,7 @@ import {
 import { parseNodeReference } from "../../refs/routes";
 import { focusIsLoose, focusOnDocument } from "../../shell/roving";
 import { useLandingLifecycle } from "../address-landing";
-import { useDrawing } from "../drawing";
+import { useDrawing, useDrawingClaim } from "../drawing";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
@@ -317,6 +317,7 @@ export function DecisionsFilterBody({
   );
   // The foot is what this view opens on where it draws no row.
   const footDrawing = useDrawing();
+  const claimFoot = useDrawingClaim();
   const footReached = useRef<number | undefined>(undefined);
   const footAgain = useRef<number | undefined>(undefined);
   useEffect(() => {
@@ -331,7 +332,10 @@ export function DecisionsFilterBody({
       return;
     }
     if (!readsHeld) return;
+    const again = footReached.current !== undefined && footReached.current !== footDrawing;
     footReached.current = footDrawing;
+    // The foot asks for the placing only where it is the control the page would open on.
+    if (again && !claimFoot("foot")) return;
     if (!placeFoot()) return;
     footAgain.current = requestAnimationFrame(() => {
       footAgain.current = undefined;

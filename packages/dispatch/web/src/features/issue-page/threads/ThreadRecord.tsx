@@ -108,7 +108,7 @@ export function OpenedRecord({
     const again = drawnFor.current !== drawing;
     drawnFor.current = drawing;
     if (addressActs?.current?.signal.aborted === true) return;
-    if (again && !claimDrawing()) return;
+    if (again && !claimDrawing("address")) return;
     if (article.current !== null) placeInView(article.current, { block: "nearest" });
     focused.current?.focus();
   }, [addressActs, claimDrawing, drawing]);
