@@ -237,3 +237,61 @@ func TestASecondProjectCanQueueAHeldCopyAfterTheFirstProjectDrains(t *testing.T)
 		t.Errorf("retirement attempted to publish to %v, want no attempts", got)
 	}
 }
+
+func TestOldWorkerQuestionsAndDecisionsDoNotReachTheController(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	clock := func() time.Time { return now }
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+	listener := newControllerRoleListener()
+	listener.answer("ses_controller", notify.StateLive)
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	runner := &outbox{
+		log: quietLogger(), pool: pool, records: records, notices: notify.New(server.URL, ""),
+		project: "legion", dispatchProject: "LEGION", now: clock, coreNow: clock,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+	}
+
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", historicalControllerQuestion("LEGION-1"), now))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{
+		Kind: "agent-decision", Role: "tester",
+		AgentDecision: &record.AgentDecision{ID: "legacy-decision", Issue: "LEGION-2", Session: "ses_tester",
+			Asker: "user:operator", Ref: "dispatch://LEGION-2/comment/legacy-answer", Text: "Use the second option."},
+	}, now))
+	enqueueOutbox(t, pool, records, record.OutboxRow{
+		Kind: record.OutboxKindControllerNotice, Issue: "LEGION-3", NextAt: now,
+		Payload: json.RawMessage(`{"kind":"agent-question","root":"LEGION-3","question":{"id":"legacy-question","issue":"LEGION-3","session":"ses_tester","text":"Did the review start?"}}`),
+	})
+	const addressed = "Please review the project priorities."
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-4",
+		record.RoleMessage{Role: "legion-legion-controller", Body: addressed}, now))
+	if rows := outboxRows(t, pool); rows != 4 {
+		t.Fatalf("queued %d rows, want the three historical copies and the addressed message", rows)
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var explicit int
+	for _, p := range listener.publishes() {
+		if p.Topic == "notifications.role.legion-legion-controller" && p.Message == addressed {
+			explicit++
+			t.Logf("explicit controller delivery on %s: %s", p.Topic, p.Message)
+		} else {
+			t.Errorf("unexpected automatic controller delivery on %s: %s", p.Topic, p.Message)
+		}
+	}
+	if explicit != 1 {
+		t.Errorf("explicitly addressed controller deliveries = %d, want one", explicit)
+	}
+	if got := listener.attemptedTopics(); !slices.Equal(got, []string{"notifications.role.legion-legion-controller"}) {
+		t.Errorf("publish attempts = %v, want only the explicitly addressed message", got)
+	}
+	if got := outboxIDs(t, pool); len(got) != 0 {
+		t.Errorf("rows after the drain = %v, want no pending or retried historical copies", got)
+	}
+}
