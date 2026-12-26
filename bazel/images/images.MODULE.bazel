@@ -178,6 +178,5 @@ worker_notice_sources = use_repo_rule("//bazel/images:worker_notice_sources.bzl"
 worker_notice_sources(
     name = "worker_notice_sources",
     codegraph_install = "@codegraph_cli_deps//:package.json",
-    dockerfile = "//packages/daemon:docker/worker.Dockerfile",
     omp_pin = "//:.omp-pin",
 )

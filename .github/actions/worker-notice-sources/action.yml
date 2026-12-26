@@ -13,7 +13,7 @@ runs:
         path: ${{ runner.temp }}/worker-notice-repository-cache
         key: >-
           worker-notice-repository-${{ runner.os }}-${{ runner.arch }}-${{
-          hashFiles('bazel/images/worker_notice_sources.bzl', '.omp-pin', 'packages/daemon/docker/worker.Dockerfile',
+          hashFiles('bazel/images/worker_notice_sources.bzl', '.omp-pin',
           'packages/daemon/docker/codegraph/package.json', 'packages/daemon/docker/codegraph/bun.lock') }}
         restore-keys: worker-notice-repository-${{ runner.os }}-${{ runner.arch }}-
     - name: Build the worker notice source context
