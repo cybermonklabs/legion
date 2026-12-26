@@ -212,6 +212,12 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	if err != nil {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
+	if os.Getenv("TASK42_STALE") == "1" {
+		if !options.prebuilt {
+			t.Fatal("TASK42_STALE control needs a prepared service")
+		}
+		options.KeepStore = true
+	}
 	admin := telemetry.NewClient(clickHouse, Admin)
 	if options.prebuilt && started.ID == "" && (options.KeepStore || !prebuiltLeased.Swap(true)) {
 		prebuiltLeased.Store(true)

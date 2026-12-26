@@ -416,6 +416,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_private_credit_refresh_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_review_rounds_read_test": ("clickhouse_volume", 1500),
     "telemetry_containers_spec_lock_segments_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_stage_segments_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_farm_issue_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_figures_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_legion_issue_test": _EXPANDED_CLICKHOUSE,
