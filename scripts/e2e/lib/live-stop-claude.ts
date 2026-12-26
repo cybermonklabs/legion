@@ -15,7 +15,13 @@ import http, { type Server } from "node:http";
 import https from "node:https";
 import { join } from "node:path";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
-import { type ModEvent, modSocketPath } from "../../../packages/claude-envoy/hooks/mod-protocol";
+import {
+  type ModCallResults,
+  type ModEvent,
+  type ModRequestsBody,
+  type ModResultsBody,
+  modSocketPath,
+} from "../../../packages/claude-envoy/hooks/mod-protocol";
 import { claudeExecutable, readLines, record } from "../claude-bridge-stop-probe";
 import { expect, fail, type Rig, until } from "./session-settings-common";
 import type { Services } from "./session-settings-services";
@@ -52,6 +58,21 @@ interface SeenEvent {
   at: number;
   event: ModEvent;
 }
+interface StopAcknowledgment {
+  requestId: string;
+  requestedAt: number;
+  acknowledgedAt: number;
+}
+
+function* traceRows(file: string, since: number, channels: readonly string[]) {
+  const trace = readPresent(file);
+  if (trace === undefined) return;
+  for (const line of trace.split("\n").slice(0, -1)) {
+    const row = JSON.parse(line) as { ms: number; channel: string; line: string };
+    if (row.ms >= since && channels.includes(row.channel)) yield row;
+  }
+}
+
 type ClaudeRig = Pick<
   Rig,
   | "evidence"
@@ -798,13 +819,75 @@ export class ClaudeHost {
     return existsSync(join(this.cwd, `${name}.sh.started`));
   }
 
+  async stopAcknowledgment(turn: string, since: number): Promise<StopAcknowledgment> {
+    return this.kind === "bridge"
+      ? until("Claude's native interrupt control response", 5_000, () =>
+          this.#bridgeStopAcknowledgment(since)
+        )
+      : until("the native mod's withdrawal arm acknowledgment", 5_000, () =>
+          this.#tmuxStopAcknowledgment(turn, since)
+        );
+  }
+
+  #bridgeStopAcknowledgment(since: number): StopAcknowledgment | undefined {
+    const requests = new Map<string, number>();
+    for (const row of traceRows(this.trace, since, ["claude.in", "claude.out"])) {
+      const frame = JSON.parse(row.line) as {
+        type?: string;
+        request_id?: string;
+        request?: { subtype?: string };
+        response?: { request_id?: string; subtype?: string };
+      };
+      if (
+        row.channel === "claude.in" &&
+        frame.type === "control_request" &&
+        frame.request?.subtype === "interrupt" &&
+        frame.request_id !== undefined
+      ) {
+        requests.set(frame.request_id, row.ms);
+      }
+      if (
+        row.channel === "claude.out" &&
+        frame.type === "control_response" &&
+        frame.response?.subtype === "success" &&
+        frame.response.request_id !== undefined
+      ) {
+        const requestId = frame.response.request_id;
+        const requestedAt = requests.get(requestId);
+        if (requestedAt !== undefined) return { requestId, requestedAt, acknowledgedAt: row.ms };
+      }
+    }
+  }
+
+  #tmuxStopAcknowledgment(turn: string, since: number): StopAcknowledgment | undefined {
+    const requests = new Map<string, number>();
+    const trace = join(this.evidence, "mod.jsonl");
+    for (const row of traceRows(trace, since, ["response:/requests", "request:/results"])) {
+      if (row.channel === "response:/requests") {
+        const { requests: calls } = JSON.parse(row.line) as ModRequestsBody;
+        for (const call of calls) {
+          if (call.call === "session.withdraw" && call.args.turnId === turn) {
+            requests.set(call.id, row.ms);
+          }
+        }
+      } else {
+        const { results } = JSON.parse(row.line) as ModResultsBody;
+        for (const result of results) {
+          const requestedAt = requests.get(result.id);
+          if (requestedAt === undefined || !result.ok) continue;
+          const value = result.value as ModCallResults["session.withdraw"];
+          if (value.armed === true) {
+            return { requestId: result.id, requestedAt, acknowledgedAt: row.ms };
+          }
+        }
+      }
+    }
+  }
+
   async aborted(turn: string, from: number, since: number): Promise<number> {
     if (this.kind === "bridge") {
       return until("the native Claude aborted result behind the bridge", 5_000, () => {
-        if (!existsSync(this.trace)) return undefined;
-        for (const line of readFileSync(this.trace, "utf8").split("\n").filter(Boolean)) {
-          const row = JSON.parse(line) as { ms: number; channel: string; line: string };
-          if (row.ms < since || row.channel !== "claude.out") continue;
+        for (const row of traceRows(this.trace, since, ["claude.out"])) {
           const frame = JSON.parse(row.line) as {
             type?: string;
             terminal_reason?: string;

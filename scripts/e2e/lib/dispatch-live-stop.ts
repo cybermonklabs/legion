@@ -128,6 +128,16 @@ interface QueueEvidence {
 
 class QueueLeak extends Error {}
 class NoResponderWarning extends Error {}
+class ClaudeStopAcknowledgmentLate extends Error {
+  constructor(
+    readonly clickedAt: number,
+    readonly acknowledgedAt: number
+  ) {
+    super(
+      `Claude acknowledged Stop in ${acknowledgedAt - clickedAt} ms (limit ${STOP_LIMIT_MS} ms)`
+    );
+  }
+}
 
 const STOPPED = "The turn stopped.";
 const NOTHING = "There was nothing to stop.";
@@ -1999,9 +2009,26 @@ async function claudeStop(
     clickedAt: press.clickedAt,
     requests: firstAfterClick < 0 ? host.requests.length : firstAfterClick,
   };
-  const endedAt = await host.aborted(turn.id, turn.events, turn.startedAt);
-  const elapsed = endedAt - press.clickedAt;
-  expect(elapsed >= 0 && elapsed <= STOP_LIMIT_MS, `Claude's real aborted end took ${elapsed} ms`);
+  const [acknowledgment, endedAt] = await Promise.all([
+    host.stopAcknowledgment(turn.id, press.clickedAt),
+    host.aborted(turn.id, turn.events, turn.startedAt),
+  ]);
+  const pressToAcknowledgmentMs = acknowledgment.acknowledgedAt - press.clickedAt;
+  const pressToTurnEndMs = endedAt - press.clickedAt;
+  recordClaude(host, "stop-timing", {
+    turn: turn.id,
+    early: turn.early,
+    withdrawn: messages.length,
+    clickedAt: press.clickedAt,
+    acknowledgment,
+    endedAt,
+    pressToAcknowledgmentMs,
+    pressToTurnEndMs,
+  });
+  note(
+    `${host.label}: browser Stop ${turn.id}, acknowledgment ${pressToAcknowledgmentMs} ms, turn end ${pressToTurnEndMs} ms (early=${turn.early}, withdrawn=${messages.length})`
+  );
+  expect(pressToTurnEndMs >= 0, "Claude's native turn ended before the Stop press");
   const answer = await press.result;
   await turn.sent;
   const ids = messages.map((message) => message.id).sort();
@@ -2033,15 +2060,54 @@ async function claudeStop(
     clickedAt: press.clickedAt,
     requests: boundary.requests,
     endedAt,
-    elapsed,
+    elapsed: pressToTurnEndMs,
     answer,
     ids,
     frameAt: turn.frameAt,
     frameToClickMs: press.clickedAt - turn.frameAt,
     early: turn.early,
   });
-  note(`${host.label}: browser Stop ${elapsed} ms, withdrew ${ids.join(", ") || "none"}`);
+  if (pressToAcknowledgmentMs > STOP_LIMIT_MS) {
+    throw new ClaudeStopAcknowledgmentLate(press.clickedAt, acknowledgment.acknowledgedAt);
+  }
   return boundary;
+}
+
+async function claudeStopAcknowledgmentControl(
+  proof: Proof,
+  kind: "bridge" | "tmux"
+): Promise<void> {
+  const host = await claudeHost(proof, kind, `claude-stop-ack-control-${kind}`);
+  const path = `**/api/v1/agents/${host.id}/interrupts`;
+  try {
+    const turn = await claudeStart(proof, host, "late-acknowledgment");
+    let continuedAt: number | undefined;
+    await proof.page.route(
+      path,
+      async (route) => {
+        await sleep(STOP_LIMIT_MS + 100);
+        continuedAt = Date.now();
+        await route.continue();
+      },
+      { times: 1 }
+    );
+    try {
+      await claudeStop(proof, host, turn, []);
+    } catch (error) {
+      if (!(error instanceof ClaudeStopAcknowledgmentLate) || continuedAt === undefined)
+        throw error;
+      expect(
+        continuedAt - error.clickedAt > STOP_LIMIT_MS && error.acknowledgedAt >= continuedAt,
+        "The late acknowledgment did not include the browser's held Stop request"
+      );
+      note(`EXPECTED FAILURE: ${error.message}`);
+      return;
+    }
+    fail(`The ${kind} Stop passed with its browser request held for more than ${STOP_LIMIT_MS} ms`);
+  } finally {
+    await proof.page.unroute(path);
+    await host.close();
+  }
 }
 
 async function claudeCapture(
@@ -2713,6 +2779,14 @@ const checks = [
   ["stop-log-line", logLines],
   ["claude-bridge-live", (proof: Proof) => claudeLive(proof, "bridge")],
   ["claude-tmux-live", (proof: Proof) => claudeLive(proof, "tmux")],
+  [
+    "claude-stop-ack-control-bridge",
+    (proof: Proof) => claudeStopAcknowledgmentControl(proof, "bridge"),
+  ],
+  [
+    "claude-stop-ack-control-tmux",
+    (proof: Proof) => claudeStopAcknowledgmentControl(proof, "tmux"),
+  ],
   ["claude-tmux-command-after-stop", claudeCommandAfterStop],
   ["claude-tmux-note-control", (proof: Proof) => claudeLive(proof, "tmux", true)],
   [
