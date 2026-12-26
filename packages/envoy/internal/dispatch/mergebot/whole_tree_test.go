@@ -77,6 +77,21 @@ func TestMergeBotWholeTreeTarget(t *testing.T) {
 	})
 	testWholeTreeNamedPaths(t)
 	testWholeTreeExistingBase(t)
+	testWholeTreeBuildBase(t)
+	t.Run("github_failed_staging_base_match_holds", func(t *testing.T) {
+		r := markdownWholeTreeRig(t, 1)
+		r.setWholeTreeChange(1, wholeTreeDesign)
+		const baseRun = 701
+		r.recordBaseStagingRun(t, baseRun)
+		r.g.baseRuns = map[int64]mergebot.GroupRun{baseRun: {ID: baseRun, Attempt: 1, Completed: true}}
+		r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CICheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure",
+			Steps: 1, FailedSteps: 1, FailedInGroupsStep: true}}
+		r.g.failures[100] = wholeTreeFailures(mergebot.CICheck, wholeTreeLegFile(t))
+		r.g.failures[baseRun] = wholeTreeFailures(mergebot.CICheck, wholeTreeLegFile(t))
+		r.step(t)
+		requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftOwnFailure, wholeTreeGazelle, 1)
+		requireWholeTreeRecord(t, r, mergebot.CauseLeaves, []string{wholeTreeGazelle}, nil)
+	})
 }
 
 const (
@@ -226,7 +241,7 @@ func testWholeTreeExistingBase(t *testing.T) {
 		}},
 		{name: "leg_list_missing_stays_incomplete", file: wholeTreeMarkdown, incomplete: true, edit: func(group, _ *mergebot.FailedTargetsFile) { group.LegDefects = nil }},
 		{name: "base_other_leg_not_used", leg: "test-arm64 (11)", noCompare: true},
-		{name: "base_options_differ_not_used", noCompare: true, edit: func(_, base *mergebot.FailedTargetsFile) {
+		{name: "legacy_github_base_options_differ_not_used", noCompare: true, edit: func(_, base *mergebot.FailedTargetsFile) {
 			base.BazelOptions = []string{"--config=ci", "--test_filter=other"}
 		}},
 		{name: "base_newest_attempt_used", attempt: 2, edit: func(_, base *mergebot.FailedTargetsFile) {
@@ -238,7 +253,7 @@ func testWholeTreeExistingBase(t *testing.T) {
 		{name: "base_invalid_file_not_used", noCompare: true, edit: func(_, base *mergebot.FailedTargetsFile) {
 			base.Infrastructure = "the remote executor was unavailable"
 		}},
-		{name: "base_run_not_ended_no_wait", running: true, noCompare: true},
+		{name: "legacy_github_base_run_not_ended_no_wait", running: true, noCompare: true},
 		{name: "ordinary_target_extra_record_names", edit: func(group, base *mergebot.FailedTargetsFile) {
 			for _, f := range []*mergebot.FailedTargetsFile{group, base} {
 				target := &f.Targets[0]

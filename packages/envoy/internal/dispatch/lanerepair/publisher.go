@@ -3,6 +3,8 @@ package lanerepair
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -245,4 +247,32 @@ func (p *Publisher) publishOne(ctx context.Context, subject string, in *contract
 	item = contracts.GithubCIRepairEnvelope(*in)
 	item.Topic = subject
 	return p.Bus.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID)
+}
+
+// PublishBuildTargetReports stores every segment on the CI repair subject before accepting the run.
+func (p *Publisher) PublishBuildTargetReports(ctx context.Context, repo, run, commit string, body []byte) error {
+	const size = contracts.BuildTargetReportChunkBytes
+	count := (len(body) + size - 1) / size
+	if count == 0 || count > contracts.MaxBuildTargetReportChunks {
+		return fmt.Errorf("target reports for build run %s have %d bytes, outside the CI batch bound", run, len(body))
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(body))
+	for index := range count {
+		data := body[index*size : min((index+1)*size, len(body))]
+		chunk := contracts.BuildTargetReportChunk{Run: run, Digest: digest, Index: index, Count: count, Data: data}
+		raw, err := json.Marshal(chunk)
+		if err != nil {
+			return err
+		}
+		item := contracts.GithubCIRepairEnvelope(contracts.RepairInput{
+			Kind: contracts.BuildTargetReportsKind, Repo: repo, HeadSHA: commit,
+			Reason: contracts.RepairColdStart, Body: raw, EventID: newID(),
+		})
+		item.SourceEventID = chunk.MessageID(repo)
+		item.DedupeKey = item.SourceEventID
+		if _, err := p.Bus.PublishStoredAck(ctx, item.Topic, item, item.SourceEventID); err != nil {
+			return fmt.Errorf("store target reports for build run %s, segment %d of %d: %w", run, index+1, count, err)
+		}
+	}
+	return nil
 }

@@ -1,0 +1,793 @@
+package mergebot_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"path"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+)
+
+const (
+	testerReachedTarget   = "//pkg:x_test"
+	testerUnrelatedTarget = "//z:z_test"
+	testerFailureRecord   = "expected a ready widget, got a pending widget"
+)
+
+func TestMergeBotRedGroupByTester(t *testing.T) {
+	requireDatabaseInCI(t)
+
+	t.Run("github_passed_no_land", func(t *testing.T) {
+		r, g := testerGitHubStaging(t, "success")
+		r.step(t)
+		r.step(t)
+		s := r.first(t)
+		if s.Tester != mergebot.TesterGitHub || s.Verdict != mergebot.StagingPassed || s.EndedAt.IsZero() || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
+			t.Fatalf("staging = %+v; want a recorded pass of GitHub run 100 in stage mode", s)
+		}
+		requireNoTesterGitHubWrites(t, g)
+	})
+
+	t.Run("github_one_job_unrelated_failure_holds", func(t *testing.T) {
+		r, g := testerGitHubStaging(t, "failure")
+		r.g.failures[100] = testerGitHubFailure(t, testerUnrelatedTarget)
+		requireGitHubFailureHeld(t, r, g, testerUnrelatedTarget)
+	})
+
+	t.Run("github_one_job_base_match_holds", func(t *testing.T) {
+		r, g := testerGitHubStaging(t, "failure")
+		r.g.failures[100] = testerGitHubFailure(t, testerReachedTarget)
+		const baseRun = 701
+		base := mergebot.GroupRun{ID: baseRun, Attempt: 1, Completed: true, Conclusion: "failure"}
+		r.g.mainBaseSHA = r.group.BaseSHA
+		r.g.mainRuns = []mergebot.StagingRun{{GroupRun: base, Branch: "main"}}
+		r.g.baseRuns = map[int64]mergebot.GroupRun{baseRun: base}
+		r.g.mainInputs = map[int64]json.RawMessage{baseRun: json.RawMessage(`{}`)}
+		r.g.jobs[baseRun] = slices.Clone(r.g.jobs[100])
+		r.g.jobs[baseRun][0].HeadSHA = r.group.BaseSHA
+		r.g.failures[baseRun] = testerGitHubFailure(t, testerReachedTarget)
+		requireGitHubFailureHeld(t, r, g, testerReachedTarget)
+	})
+
+	t.Run("github_named_leaves", func(t *testing.T) {
+		r, g := testerGitHubLeg(t, true)
+		r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CICheck, Status: "in_progress"}}
+		r.step(t)
+		requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftOwnFailure, testerReachedTarget, 2)
+		s := r.first(t)
+		if s.Tester != mergebot.TesterGitHub || s.EndedMode != mergebot.ModeStage || s.EndedAt.IsZero() || len(s.Halves) != 0 {
+			t.Fatalf("staging = %+v; want a terminal stage verdict without splitting", s)
+		}
+		requireWholeTreeRecord(t, r, mergebot.CauseLeaves, []string{testerReachedTarget}, nil)
+
+		r.step(t)
+		all := r.all(t)
+		if len(all) != 2 || all[1].Tester != mergebot.TesterGitHub || all[1].HalfOf != uuid.Nil ||
+			!slices.Equal(stagedNumbers(all[1]), []int{1, 3, 4}) || len(all[1].Pushes) != 1 || all[1].Pushes[0].SentAt.IsZero() || len(r.builder.sent) != 2 {
+			t.Fatalf("stagings = %+v, %d pushes sent; want one regroup with only #1, #3 and #4", all, len(r.builder.sent))
+		}
+		requireNoTesterGitHubWrites(t, g)
+	})
+
+	t.Run("github_missing_records_split", func(t *testing.T) {
+		r, g := testerGitHubLeg(t, false)
+		r.step(t)
+		requireTesterSplit(t, r, mergebot.TesterGitHub, mergebot.ModeStage)
+		requireWholeTreeRecord(t, r, mergebot.CauseVerdict("unknown"), nil, nil)
+		requireNoTesterGitHubWrites(t, g)
+	})
+
+	t.Run("build_unrelated_failure_lands", func(t *testing.T) {
+		r, g, records, finish := testerBuildStaging(t)
+		r.step(t)
+		started := r.first(t)
+		finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+		r.step(t)
+		r.step(t)
+		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+		if err := finishFailureRecords(t, r); err != nil {
+			t.Fatal(err)
+		}
+
+		result, events := testerBuildResult(t, r, records, started, "failed", testerUnrelatedTarget)
+		if len(result.FailedParts) != 1 || result.FailedParts[0].File == nil {
+			t.Fatalf("result = %+v; want one accepted failed-target file", result)
+		}
+		part := result.FailedParts[0]
+		if targets := part.File.Targets; len(targets) != 1 || targets[0].Label != testerUnrelatedTarget || !slices.Equal(targets[0].Records, []string{testerFailureRecord}) {
+			t.Fatalf("failed targets = %+v; want %s with its failure record", targets, testerUnrelatedTarget)
+		}
+		evidence := testerFailureLink(t, r.b.BuildTester.Settings, events, part.Job)
+		if len(records.writes) != 1 {
+			t.Fatalf("main failure writes = %+v; want one for %s with evidence %s", records.writes, testerUnrelatedTarget, evidence)
+		}
+		got := records.writes[0]
+		want := map[string]string{testerUnrelatedTarget: evidence}
+		if got.repo != stagingRepo || got.staging != started.ID || got.push != 1 || got.commit != g.main || !maps.Equal(got.failures, want) {
+			t.Fatalf("main failure write = %+v; want %s staging %s push 1 at merged commit %s with %v", got, stagingRepo, started.ID, g.main, want)
+		}
+	})
+
+	t.Run("build_base_match_lands", func(t *testing.T) {
+		r, g, records, finish := testerBuildStaging(t)
+		base := recordTesterBuildBase(t, r, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		r.step(t)
+		started := r.first(t)
+		finish(started, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		r.step(t)
+		r.step(t)
+		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+		_, events := testerBuildResult(t, r, records, started, "failed", testerReachedTarget)
+		requireTesterBuildBase(t, events, base)
+		if err := finishFailureRecords(t, r); err != nil {
+			t.Fatal(err)
+		}
+		if len(records.writes) != 0 {
+			t.Fatalf("the base's known failure was reported as new: %+v", records.writes)
+		}
+	})
+
+	t.Run("build_named_leaves", func(t *testing.T) {
+		r, g, records, finish := testerBuildStaging(t)
+		r.step(t)
+		started := r.first(t)
+		finish(started, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		r.step(t)
+		requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftOwnFailure, testerReachedTarget, 2)
+		testerBuildResult(t, r, records, started, "failed", testerReachedTarget)
+
+		r.step(t)
+		r.step(t)
+		all := r.all(t)
+		if len(all) != 2 || all[1].Tester != mergebot.TesterBuild || all[1].HalfOf != uuid.Nil ||
+			!slices.Equal(stagedNumbers(all[1]), []int{1, 3, 4}) || len(all[1].Pushes) != 1 || all[1].Pushes[0].SentAt.IsZero() || len(r.builder.sent) != 2 {
+			t.Fatalf("stagings = %+v, %d pushes sent; want one regroup with only #1, #3 and #4", all, len(r.builder.sent))
+		}
+		requireNoTesterGitHubWrites(t, g)
+	})
+
+	t.Run("build_incomplete_records_split", func(t *testing.T) {
+		r, g, records, finish := testerBuildStaging(t)
+		r.step(t)
+		started := r.first(t)
+		file := testerBuildFailure(testerUnrelatedTarget, "z/z.go")
+		file.Targets = append(file.Targets, file.Targets[0])
+		finish(started, file)
+		r.step(t)
+		requireTesterSplit(t, r, mergebot.TesterBuild, mergebot.ModeLand)
+
+		result, events := testerBuildResult(t, r, records, started, "failed", testerUnrelatedTarget)
+		parts := result.FailedParts
+		if len(parts) != 1 || parts[0].File != nil || !strings.Contains(parts[0].DecodeError, "repeated target "+testerUnrelatedTarget) {
+			t.Fatalf("failed parts = %+v; want the failed part's repeated %s record rejected", parts, testerUnrelatedTarget)
+		}
+		testerFailureLink(t, r.b.BuildTester.Settings, events, parts[0].Job)
+		requireNoTesterGitHubWrites(t, g)
+	})
+
+	t.Run("build_fix_group_lands", func(t *testing.T) {
+		r, g, records, finish := testerBuildStaging(t)
+		recordTesterBuildBase(t, r, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		r.step(t)
+		started := r.first(t)
+		finish(started, nil)
+		r.step(t)
+		r.step(t)
+		requireBuildTesterLanding(t, r, g, mergebot.StagingPassed)
+		testerBuildResult(t, r, records, started, "passed", "")
+		if err := finishFailureRecords(t, r); err != nil {
+			t.Fatal(err)
+		}
+		if len(records.writes) != 0 {
+			t.Fatalf("a passing fix group wrote failures: %+v", records.writes)
+		}
+	})
+
+	t.Run("main_run_red_merges_on", func(t *testing.T) {
+		r, g, records, finish := testerBuildStaging(t)
+		next := r.group.Members[1]
+		r.group.Members = r.group.Members[:1]
+		g.members = 1
+		r.recordGroup(t)
+		r.step(t)
+		first := r.first(t)
+		finish(first, nil)
+		r.step(t)
+		r.step(t)
+		landed := g.main
+		if g.commits[landed].Tree != first.Tree || landed == first.SHA || len(g.merges()) != 1 {
+			t.Fatalf("first landing = %s, %v; want exactly one merge to the staged tree", landed, g.merges())
+		}
+		testerBuildResult(t, r, records, first, "passed", "")
+		intents, err := r.s.MainBuildIntents(t.Context(), stagingRepo, first.ID)
+		if err != nil || len(intents) != 1 {
+			t.Fatalf("main build intents = %+v, %v; want exactly one after landing", intents, err)
+		}
+		main := intents[0]
+		if main.MainCommit != landed || main.MainBase != g.commits[landed].Parents[0] ||
+			main.MainTree != g.commits[landed].Tree || main.Push <= first.Pushes[0].N {
+			t.Fatalf("main intent = %+v; want distinct run of landed %s and its parent", main, landed)
+		}
+		tester := r.b.BuildTester
+		requireSubmittedMainPlan(t, r, main)
+		r.b.BuildTester = &mergebot.BuildTester{
+			Settings: tester.Settings, Manager: tester.Manager, Worker: tester.Worker, Bucket: tester.Bucket,
+			Journal: r.s, MainRunsAt: r.s.MainBuildRunsAt, PredecessorRunAt: r.s.PredecessorBuildRunAt,
+			PublishTargetReports: tester.PublishTargetReports,
+		}
+		failure := testerBuildFailure(testerReachedTarget, "pkg/x.go")
+		mainStaging := mergebot.Staging{Repo: stagingRepo, ID: first.ID, SHA: landed, BaseSHA: main.MainBase, Tree: main.MainTree,
+			Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: main.Push, SentAt: main.At, Ref: "refs/heads/main"}}}
+		finish(mainStaging, failure)
+		calls := slices.Clone(g.calls)
+		r.b.Modes[stagingRepo], r.b.NewStagingTester = mergebot.ModeStage, mergebot.TesterGitHub
+		mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+		if !slices.Equal(g.calls, calls) {
+			t.Fatalf("recovering the owed main run in stage mode made GitHub writes: %v", g.calls)
+		}
+		r.b.Modes[stagingRepo], r.b.NewStagingTester = mergebot.ModeLand, mergebot.TesterBuild
+		mainEvents, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, main.Push)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mainRun := mergebot.BuildRunRef{Staging: first.ID, Push: main.Push}
+		if runs, err := r.s.MainBuildRunsAt(t.Context(), stagingRepo, landed); err != nil || !slices.Equal(runs, []mergebot.BuildRunRef{mainRun}) {
+			t.Fatalf("accepted main builds = %v, %v; want %v", runs, err, mainRun)
+		}
+		if err := finishFailureRecords(t, r); err != nil {
+			t.Fatal(err)
+		}
+		if len(records.writes) != 1 || records.writes[0].commit != landed || records.writes[0].push != main.Push {
+			t.Fatalf("main failure writes = %+v; want only the landed full run", records.writes)
+		}
+		mainResult := slices.IndexFunc(mainEvents, func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildResult })
+		if mainResult < 0 || slices.ContainsFunc(mainEvents[mainResult+1:], func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildResult }) {
+			t.Fatalf("main build events = %+v; want precisely one accepted result", mainEvents)
+		}
+		result := mainEvents[mainResult]
+		if result.Result != "failed" || result.Staging != first.ID || result.Push != main.Push ||
+			result.MainCommit != landed || result.MainBase != main.MainBase || result.MainTree != main.MainTree || result.MissingTestOutput != "" ||
+			result.TargetReportsDigest != "" || len(records.targetReports) != 1 {
+			t.Fatalf("main result = %+v, group publications = %v; want the distinct main receipt without a group publication", result, slices.Sorted(maps.Keys(records.targetReports)))
+		}
+		parts := result.FailedParts
+		if len(parts) != 1 || records.writes[0].failures[testerReachedTarget] != testerFailureLink(t, tester.Settings, mainEvents, parts[0].Job) {
+			t.Fatalf("main failure record did not use the exact accepted part: %+v", records.writes[0])
+		}
+
+		g.applied = nil
+		r.group.BaseSHA = landed
+		r.group.Members = []mergebot.Member{next}
+		r.recordGroup(t)
+		r.step(t)
+		all := r.all(t)
+		if len(all) != 2 || all[1].BaseSHA != landed {
+			t.Fatalf("stagings = %+v; want the next staging on red main %s", all, landed)
+		}
+		second := all[1]
+		finish(second, failure)
+		r.step(t)
+		r.step(t)
+		all = r.all(t)
+		if all[1].Verdict != mergebot.StagingLands || all[1].EndedAt.IsZero() || g.main == landed ||
+			!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge #2 head-2"}) {
+			t.Fatalf("next staging = %+v, main = %s, merges = %v; want only the next tested head merged", all[1], g.main, g.merges())
+		}
+		_, events := testerBuildResult(t, r, records, second, "failed", testerReachedTarget)
+		if len(records.targetReports) != 2 {
+			t.Fatalf("group publications = %v; want one from each staging", slices.Sorted(maps.Keys(records.targetReports)))
+		}
+		requireTesterBuildBase(t, events, mainRun)
+	})
+}
+
+func requireSubmittedMainPlan(t *testing.T, r *stagingRig, main mergebot.BuildEvent) {
+	t.Helper()
+	submitted, err := r.s.BuildEvents(t.Context(), main.Repo, main.Staging, main.Push)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan mergebot.BuildEvent
+	plans := 0
+	for _, event := range submitted {
+		if event.Kind == mergebot.BuildJobIntent && event.Role == mergebot.BuildRolePlan {
+			plan = event
+			plans++
+		}
+	}
+	if plans != 1 {
+		t.Fatalf("the landed main intent submitted %d plan Jobs before worker evidence; want one", plans)
+	}
+	idx := slices.IndexFunc(submitted, func(event mergebot.BuildEvent) bool {
+		return event.Kind == mergebot.BuildJobCreated && event.Job == plan.Job && event.UID != ""
+	})
+	if idx < 0 {
+		t.Fatalf("the landed main intent has no accepted manager create for its plan Job %q", plan.Job)
+	}
+	created := submitted[idx]
+	tester := r.b.BuildTester
+	job, found, err := tester.Manager.GetJob(t.Context(), created.Name)
+	if err != nil || !found || job.UID != created.UID || plan.Token == "" ||
+		job.Labels[tester.Settings.TokenLabel] != plan.Token {
+		t.Fatalf("the manager did not hold the exact main plan Job: journal=%+v job=%+v found=%t err=%v", created, job, found, err)
+	}
+	ref, command := mergebot.BuildPlanCheckoutForTest(t, tester, created.Name)
+	if ref != main.MainCommit || !strings.HasPrefix(command, "MB_ROLE='plan'\n") ||
+		!strings.Contains(command, "\nMB_BASE='"+main.MainBase+"'\n") {
+		t.Fatalf("the manager request did not pin the landed squash %q and its first parent %q: ref=%q", main.MainCommit, main.MainBase, ref)
+	}
+}
+
+func TestMergeBotRecordsLostMainBuildAsUnknownWithoutRelaunch(t *testing.T) {
+	requireDatabaseInCI(t)
+	r, g, _, finish := testerBuildStaging(t)
+	r.step(t)
+	first := r.first(t)
+	finish(first, nil)
+	r.step(t)
+	r.step(t)
+	intent := requireActualMainIntent(t, r, g, g.main)
+	events, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, intent.Push)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := slices.IndexFunc(events, func(e mergebot.BuildEvent) bool {
+		return e.Kind == mergebot.BuildJobIntent && e.Role == mergebot.BuildRolePlan
+	})
+	if plan < 0 {
+		t.Fatalf("no plan Job for the confirmed main run: %+v", events)
+	}
+	const reason = "the worker removed the admitted Job without a receipt"
+	if err := r.s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: stagingRepo, Staging: first.ID,
+		Push: intent.Push, Kind: mergebot.BuildJobLost, Job: events[plan].Job, Reason: reason}); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	r.step(t)
+	after, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, intent.Push)
+	if err != nil || len(after) != len(events)+2 {
+		t.Fatalf("a lost main run should retain its loss and one result without resubmitting: before=%+v after=%+v err=%v", events, after, err)
+	}
+	result := after[len(after)-1]
+	if result.Kind != mergebot.BuildResult || result.Result != "none" || !strings.Contains(result.Reason, reason) ||
+		result.MainCommit != intent.MainCommit || result.MainBase != intent.MainBase || result.MainTree != intent.MainTree {
+		t.Fatalf("lost main result = %+v; want its exact identity and diagnostic", result)
+	}
+	if found, err := r.s.MainBuildRunsAt(t.Context(), stagingRepo, intent.MainCommit); err != nil || len(found) != 0 {
+		t.Fatalf("lost main build supplied base evidence: %v, %v", found, err)
+	}
+	if log := r.logs.String(); !strings.Contains(log, "landed main build has no accepted result") || !strings.Contains(log, reason) {
+		t.Fatalf("the lost main run should be diagnosed as unknown: %s", log)
+	}
+}
+
+func TestMergeBotRedGroupRetriesTheFailureRecordAfterMerging(t *testing.T) {
+	requireDatabaseInCI(t)
+	r, g, records, finish := testerBuildStaging(t)
+	records.refuse = true
+	r.step(t)
+	started := r.first(t)
+	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+	r.step(t)
+	r.step(t)
+	requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+	_ = finishFailureRecords(t, r)
+	if records.attempts == 0 || len(records.writes) != 0 {
+		t.Fatalf("while the failure document refused writes: attempts=%d writes=%v", records.attempts, records.writes)
+	}
+	records.refuse = false
+	for range 2 {
+		if err := finishFailureRecords(t, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(records.writes) != 1 || records.writes[0].commit != g.main || records.writes[0].staging != started.ID || len(g.merges()) != len(started.Members) {
+		t.Fatalf("retry wrote %+v and called merges %v", records.writes, g.merges())
+	}
+}
+
+func TestMergeBotRedGroupKeepsTheFailureRecordAfterMainMoves(t *testing.T) {
+	requireDatabaseInCI(t)
+	r, g, records, finish := testerBuildStaging(t)
+	r.step(t)
+	started := r.first(t)
+	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+	r.step(t)
+	requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+	landed := g.main
+	g.pushMain()
+	if landed == g.main {
+		t.Fatal("the control did not advance main after the confirmed landing")
+	}
+	r.b = &mergebot.Bot{Stagings: records, StagingGitHub: g, Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}}
+	if err := finishFailureRecords(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if len(records.writes) != 1 || records.writes[0].commit != landed {
+		t.Fatalf("confirmed landing at %s received no private record after main advanced: %+v", landed, records.writes)
+	}
+}
+
+func TestMergeBotRedGroupOnlyRecordsTheRecoveredLastSquashAfterConfirmation(t *testing.T) {
+	requireDatabaseInCI(t)
+	r, g, records, finish := testerBuildStaging(t)
+	var landed string
+	records.beforeConfirm = func(layers []mergebot.MergeLayer) error {
+		for _, layer := range layers {
+			if layer.Number == 4 {
+				landed = layer.Commit
+				records.beforeConfirm = nil
+				return fmt.Errorf("the process stopped before recording the last merge")
+			}
+		}
+		return nil
+	}
+	r.step(t)
+	started := r.first(t)
+	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+	r.step(t)
+	if len(g.merges()) != len(started.Members) || landed == "" || g.main != landed || !r.first(t).EndedAt.IsZero() {
+		t.Fatalf("control did not interrupt the last confirmation: merges=%v main=%s landed=%s", g.merges(), g.main, landed)
+	}
+	calls := slices.Clone(g.calls)
+	if err := finishFailureRecords(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if len(records.writes) != 0 || !slices.Equal(g.calls, calls) || !r.first(t).EndedAt.IsZero() {
+		t.Fatalf("the reporter handled an unsettled landing: records=%+v writes=%v", records.writes, g.calls)
+	}
+	posts, merges := g.posts(), g.merges()
+	r.step(t)
+	requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+	if !slices.Equal(g.posts(), posts) || !slices.Equal(g.merges(), merges) {
+		t.Fatalf("confirming the last squash repeated a GitHub write: posts=%v merges=%v", g.posts(), g.merges())
+	}
+	calls = slices.Clone(g.calls)
+	r.b = &mergebot.Bot{Stagings: records, StagingGitHub: g, Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}}
+	if err := finishFailureRecords(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if len(records.writes) != 1 || records.writes[0].commit != landed || !slices.Equal(g.calls, calls) {
+		t.Fatalf("the confirmed landing gave records=%+v and GitHub writes=%v, want a record at %s with no new GitHub write", records.writes, g.calls, landed)
+	}
+}
+
+func TestMergeBotRedGroupKeepsTheAcceptedEvidenceLocation(t *testing.T) {
+	requireDatabaseInCI(t)
+	r, g, records, finish := testerBuildStaging(t)
+	lease := r.b.WindowLease
+	r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
+	r.step(t)
+	started := r.first(t)
+	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+	r.step(t)
+	result, events := testerBuildResult(t, r, records, started, "failed", testerUnrelatedTarget)
+	want := testerFailureLink(t, r.b.BuildTester.Settings, events, result.FailedParts[0].Job)
+	r.b.BuildTester.Settings.Bucket = "other-bucket"
+	r.b.BuildTester.Settings.Prefix = "other-prefix/"
+	r.b.WindowLease = lease
+	r.step(t)
+	r.step(t)
+	requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+	if err := finishFailureRecords(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if len(records.writes) != 1 || records.writes[0].failures[testerUnrelatedTarget] != want {
+		t.Fatalf("private record = %+v, want accepted object %s", records.writes, want)
+	}
+}
+
+func TestMergeBotRedGroupLandingDoesNotWriteTheDocument(t *testing.T) {
+	requireDatabaseInCI(t)
+	r, g, records, finish := testerBuildStaging(t)
+	r.step(t)
+	started := r.first(t)
+	finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+	r.step(t)
+	r.step(t)
+	requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+	if records.attempts != 0 {
+		t.Fatalf("the staging step tried %d private document writes before the record worker ran", records.attempts)
+	}
+	if err := finishFailureRecords(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if len(records.writes) != 1 {
+		t.Fatalf("record worker writes = %+v, want one", records.writes)
+	}
+}
+
+func finishFailureRecords(t *testing.T, r *stagingRig) error {
+	t.Helper()
+	return r.b.RecordMainFailureStep(t.Context(), stagingRepo)
+}
+
+func testerGitHubStaging(t *testing.T, conclusion string) (*stagingRig, *landingGitHub) {
+	t.Helper()
+	r := newStagingRig(t)
+	g := wireLandingGitHub(r)
+	r.b.NewStagingTester = mergebot.TesterGitHub
+	job := mergebot.RunJob{Name: mergebot.CICheck, HeadSHA: "sha", Status: "completed", Conclusion: conclusion, Steps: 1}
+	if conclusion == "failure" {
+		job.FailedSteps, job.FailedInGroupsStep = 1, true
+	}
+	r.g.jobs[100] = []mergebot.RunJob{job}
+	return r, g
+}
+
+func testerGitHubLeg(t *testing.T, artifact bool) (*stagingRig, *landingGitHub) {
+	t.Helper()
+	r := newStagingRig(t)
+	g := wireLandingGitHub(r)
+	r.b.NewStagingTester = mergebot.TesterGitHub
+	setupEvidence(t, r, mergebot.FailedTargetsStep, "", artifact)
+	return r, g
+}
+
+func testerGitHubFailure(t *testing.T, label string) mergebot.RunFailures {
+	t.Helper()
+	bep := fmt.Sprintf(`{"id":{"started":{}},"started":{"uuid":"d6250b80-231d-4d24-9bd9-f634c58ce028","command":"test"}}
+{"id":{"testSummary":{"label":%q,"configuration":{"id":"k8"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":1,"runCount":1,"attemptCount":1}}
+{"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}}}
+{"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`, label)
+	file, err := mergebot.FailedTargetsFromBEP(strings.NewReader(bep))
+	if err != nil || file == nil {
+		t.Fatalf("one-job Bazel evidence = %+v, %v", file, err)
+	}
+	file.OOMKills = &mergebot.OOMKills{Machine: new(0)}
+	return wholeTreeFailures(mergebot.CICheck, file)
+}
+
+func requireGitHubFailureHeld(t *testing.T, r *stagingRig, g *landingGitHub, label string) {
+	t.Helper()
+	r.step(t)
+	requireTesterSplit(t, r, mergebot.TesterGitHub, mergebot.ModeStage)
+	requireWholeTreeRecord(t, r, mergebot.CauseSplits, []string{label}, nil)
+	requireNoTesterGitHubWrites(t, g)
+}
+
+func requireTesterSplit(t *testing.T, r *stagingRig, tester, mode string) {
+	t.Helper()
+	requireDepartures(t, r, mergebot.StagingSplits)
+	s := r.first(t)
+	if s.Tester != tester || s.EndedMode != mode || s.EndedAt.IsZero() || len(s.Pushes) != 1 || len(s.Cancels) != 0 ||
+		!reflect.DeepEqual(s.Halves, [][]int{{1, 2}, {3, 4}}) {
+		t.Fatalf("staging = %+v; want %s to split after one run in %s, into #1 and #2, then #3 and #4", s, tester, mode)
+	}
+}
+
+func requireNoTesterGitHubWrites(t *testing.T, g *landingGitHub) {
+	t.Helper()
+	if merges, posts := g.merges(), g.posts(); len(merges) != 0 || len(posts) != 0 || g.main != "base" {
+		t.Fatalf("main = %s, merges = %v, check writes = %v; want main unchanged and no merge or check writes", g.main, merges, posts)
+	}
+}
+
+func testerBuildFailure(label, input string) *mergebot.FailedTargetsFile {
+	return &mergebot.FailedTargetsFile{
+		Version:      mergebot.FailedTargetsVersion,
+		Complete:     true,
+		GlobalNames:  []string{"MODULE.bazel"},
+		Packages:     []string{"", "pkg", "other", "z"},
+		BazelOptions: []string{"--config=ci"},
+		LegDefects:   &[]string{},
+		Targets: []mergebot.FailedTarget{{
+			Label: label, Status: "FAILED", Inputs: []string{path.Dir(input) + "/BUILD.bazel", input}, Records: []string{testerFailureRecord},
+		}},
+	}
+}
+
+type testerMainFailureWrite struct {
+	repo     string
+	staging  uuid.UUID
+	push     int
+	commit   string
+	failures map[string]string
+}
+
+type testerMainFailureStore struct {
+	*mergebotstore.Store
+	writes        []testerMainFailureWrite
+	attempts      int
+	refuse        bool
+	beforeConfirm func([]mergebot.MergeLayer) error
+	targetReports map[string]json.RawMessage
+}
+
+func (s *testerMainFailureStore) RecordMainFailures(_ context.Context, staging mergebot.Staging, push int, commit string, failures map[string]string) error {
+	s.attempts++
+	if s.refuse {
+		return fmt.Errorf("the configured failure document is unavailable")
+	}
+	s.writes = append(s.writes, testerMainFailureWrite{staging.Repo, staging.ID, push, commit, maps.Clone(failures)})
+	return nil
+}
+
+func (s *testerMainFailureStore) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.MergeLayer, found bool) error {
+	if s.beforeConfirm != nil {
+		if err := s.beforeConfirm(layers); err != nil {
+			return err
+		}
+	}
+	return s.Store.ConfirmMerge(ctx, id, layers, found)
+}
+
+func testerBuildStaging(t *testing.T) (*stagingRig, *landingGitHub, *testerMainFailureStore, func(mergebot.Staging, *mergebot.FailedTargetsFile)) {
+	t.Helper()
+	r := newStagingRig(t)
+	g := wireLandingGitHub(r)
+	records := &testerMainFailureStore{Store: r.s, targetReports: map[string]json.RawMessage{}}
+	r.b.Stagings = records
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.b.NewStagingTester = mergebot.TesterBuild
+	r.g.noRuns = true
+	tester, finish := mergebot.NewBuildLandingRigForTest(t, r.s, []string{"--config=ci"}, testerReachedTarget, testerUnrelatedTarget)
+	tester.MainRunsAt = r.s.MainBuildRunsAt
+	tester.PredecessorRunAt = r.s.PredecessorBuildRunAt
+	publish := tester.PublishTargetReports
+	tester.PublishTargetReports = func(ctx context.Context, repo, run, commit string, body []byte) error {
+		if err := publish(ctx, repo, run, commit, body); err != nil {
+			return err
+		}
+		if _, ok := records.targetReports[run]; ok {
+			return fmt.Errorf("published reports twice for staging run %s", run)
+		}
+		records.targetReports[run] = slices.Clone(body)
+		return nil
+	}
+	r.b.BuildTester = tester
+	return r, g, records, finish
+}
+
+func recordTesterBuildBase(t *testing.T, r *stagingRig, file *mergebot.FailedTargetsFile) mergebot.BuildRunRef {
+	t.Helper()
+	id := uuid.Must(uuid.NewV7())
+	_, err := r.p.Exec(t.Context(), `insert into merge_bot_stagings
+		(repo,id,group_id,base_sha,members,sha,tree,commits,started_at,ended_at,started_mode,ended_mode,verdict,tester)
+		values ($1,$2,$3,'earlier','[{"number":99,"head":"prior-head"}]','earlier-staging-tip','base-tree','["earlier-staging-tip"]',now()-interval '2 days',now()-interval '1 day','land','land','lands','build')`,
+		stagingRepo, id, uuid.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.p.Exec(t.Context(), `insert into merge_bot_staging_pushes (repo,staging,n,ref,reason,sent_at)
+		values ($1,$2,1,$3,'first',now()-interval '2 days')`, stagingRepo, id, "automation/merge-bot/"+id.String()+"/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.p.Exec(t.Context(), `insert into merge_bot_merges (repo,staging,action,main_before,confirmed_at,layers)
+		values ($1,$2,'found_done','earlier',now()-interval '1 day',
+			jsonb_build_array(jsonb_build_object('number',99,'head','prior-head','commit',$3::text,'parent','earlier','tree','base-tree')))`,
+		stagingRepo, id, r.group.BaseSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := mergebot.BuildRunRef{Staging: id, Push: 2}
+	intent := mergebot.BuildEvent{Repo: stagingRepo, Staging: id, Push: ref.Push, Kind: mergebot.BuildMainIntent,
+		MainCommit: r.group.BaseSHA, MainBase: "earlier", MainTree: "base-tree"}
+	if err := r.s.AppendBuildEvent(t.Context(), intent); err != nil {
+		t.Fatal(err)
+	}
+	result := intent
+	result.Kind, result.Result = mergebot.BuildResult, "failed"
+	result.FailedParts = []mergebot.BuildFailedPart{{Job: "base-p2", File: file}}
+	if err := r.s.AppendBuildEvent(t.Context(), result); err != nil {
+		t.Fatal(err)
+	}
+	return ref
+}
+
+func requireTesterBuildBase(t *testing.T, events []mergebot.BuildEvent, base mergebot.BuildRunRef) {
+	t.Helper()
+	want := []mergebot.BuildRunRef{base}
+	for _, event := range events {
+		if cause := event.Cause; cause != nil {
+			if !slices.Equal(cause.BaseBuilds, want) || len(cause.Omitted) != 1 ||
+				cause.Omitted[0].Label != testerReachedTarget || !slices.Equal(cause.Omitted[0].BaseBuilds, want) {
+				t.Fatalf("recorded cause = %+v; want %s omitted using %+v", cause, testerReachedTarget, want)
+			}
+			return
+		}
+	}
+	t.Fatal("the build journal did not retain the accepted cause")
+}
+
+func requireBuildTesterLanding(t *testing.T, r *stagingRig, g *landingGitHub, verdict mergebot.StagingVerdict) {
+	t.Helper()
+	requireDepartures(t, r, verdict)
+	s := r.first(t)
+	want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+	if merges := g.merges(); !slices.Equal(merges, want) {
+		t.Fatalf("merge calls = %v; want %v; %s", merges, want, r.logs.String())
+	}
+	if s.Tester != mergebot.TesterBuild || s.EndedAt.IsZero() || landingFailure(t, r) != "" || g.main == s.BaseSHA || g.commits[g.main].Tree != s.Tree {
+		t.Fatalf("build staging = %+v, main = %s (%+v); want successful landing on the tested tree; %s", s, g.main, g.commits[g.main], r.logs.String())
+	}
+	for _, head := range []string{"head-1", "head-2", "head-3", "head-4"} {
+		if got := g.check(head); got != "success" {
+			t.Fatalf("merge-bot check on %s = %q; want success", head, got)
+		}
+	}
+}
+
+func testerBuildResult(t *testing.T, r *stagingRig, records *testerMainFailureStore, staging mergebot.Staging, want, failedTarget string) (mergebot.BuildEvent, []mergebot.BuildEvent) {
+	t.Helper()
+	if len(staging.Pushes) != 1 {
+		t.Fatalf("staging pushes = %+v; want one Build Service run", staging.Pushes)
+	}
+	push := staging.Pushes[0].N
+	events, err := r.s.BuildEvents(t.Context(), staging.Repo, staging.ID, push)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var results []mergebot.BuildEvent
+	for _, e := range events {
+		if e.Kind == mergebot.BuildResult {
+			results = append(results, e)
+		}
+	}
+	if len(results) != 1 || results[0].Result != want {
+		t.Fatalf("build results = %+v; want exactly one %q result; %s", results, want, r.logs.String())
+	}
+	run := fmt.Sprintf("%s/%d", staging.ID, push)
+	body := records.targetReports[run]
+	result := results[0]
+	if len(body) == 0 || result.TargetReportsDigest != fmt.Sprintf("%x", sha256.Sum256(body)) ||
+		result.Staging != staging.ID || result.Push != push || result.MainCommit != "" || result.MissingTestOutput != "" {
+		t.Fatalf("build result = %+v, report bytes for %s = %s; want the accepted group publication", result, run, body)
+	}
+	var batch mergebot.BuildTargetReportBatch
+	if err := json.Unmarshal(body, &batch); err != nil {
+		t.Fatal(err)
+	}
+	members := make([]mergebot.BuildReportMember, 0, len(staging.Members))
+	for _, member := range staging.Members {
+		members = append(members, mergebot.BuildReportMember{Number: member.Number, Head: member.Head})
+	}
+	targets := []string{testerReachedTarget, testerUnrelatedTarget}
+	expected := mergebot.BuildTargetReportBatch{
+		Run: run, Commit: staging.SHA,
+		Selection: &mergebot.BuildTargetSelection{
+			Commit: staging.SHA, Base: staging.BaseSHA, Reached: targets, Universe: targets, NotSelected: []string{}, Members: members,
+		},
+	}
+	for _, target := range targets {
+		status := "PASSED"
+		if target == failedTarget {
+			status = "FAILED"
+		}
+		expected.Reports = append(expected.Reports, mergebot.BuildTargetReport{
+			Target: target, Result: status, Members: members,
+			Cases: []cievidence.BuildTestCase{{Name: "fixture.WorkerTest.TestReportCase", Status: status}},
+		})
+	}
+	if !reflect.DeepEqual(batch, expected) {
+		t.Fatalf("published target reports = %s; want selection %+v and reports %+v", body, expected.Selection, expected.Reports)
+	}
+	return result, events
+}
+
+func testerFailureLink(t *testing.T, settings mergebot.BuildSettings, events []mergebot.BuildEvent, job string) string {
+	t.Helper()
+	for _, e := range events {
+		if e.Kind == mergebot.BuildEvidence && e.Job == job {
+			for _, object := range e.Objects {
+				if object.Name == mergebot.BuildFailedObject && object.Generation > 0 {
+					return fmt.Sprintf("https://console.cloud.google.com/storage/browser/_details/%s/%s/%s/failed-targets.json;generation=%d",
+						settings.Bucket, strings.Trim(settings.Prefix, "/"), job, object.Generation)
+				}
+			}
+		}
+	}
+	t.Fatalf("job %q had no accepted failed-targets.json generation", job)
+	return ""
+}

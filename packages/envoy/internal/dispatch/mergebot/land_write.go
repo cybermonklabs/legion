@@ -94,6 +94,8 @@ type MergeLayer struct {
 	Number   int       `json:"number"`
 	Head     string    `json:"head"`
 	Commit   string    `json:"commit"`
+	Parent   string    `json:"parent,omitempty"`
+	Tree     string    `json:"tree,omitempty"`
 	LandedAt time.Time `json:"landed_at,omitzero"`
 }
 
@@ -119,6 +121,7 @@ func (a MergeAction) of(unit []Member) bool {
 }
 
 type LandStore interface {
+	mainFailureRecords
 	Merges(ctx context.Context, repo string, staging uuid.UUID) ([]MergeAction, error)
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
 	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)
@@ -133,6 +136,8 @@ type LandStore interface {
 	LandingFailure(context.Context, string, uuid.UUID) (string, error)
 	FailLanding(context.Context, string, uuid.UUID, string) error
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
+	NextMainBuild(context.Context, string) (BuildEvent, bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
 	RecordLandingDeparture(context.Context, StagingLeft) error
+	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)
 }

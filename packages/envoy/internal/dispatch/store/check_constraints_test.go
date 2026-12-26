@@ -116,10 +116,12 @@ var checkKinds = map[string]checkClass{
 	"issue_filings.issue_filings_class_check":                                  words("metrics.FilingClasses", metrics.FilingClasses, false),
 	"kept_delivery_expiries.kept_delivery_expiries_post_kind_check":            words("bus.ValidDispatchPost's kinds, listenerwire.DispatchPostComment and DispatchPostMessage", func() []string { return []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} }, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
+	"merge_bot_build_journal.merge_bot_build_journal_kind_check":               words("mergebot.BuildEventKinds", goWords(&mergebot.BuildEventKinds), false),
 	"merge_bot_merges.merge_bot_merges_action_check":                           words("mergebot.MergeActions", goWords(&mergebot.MergeActions), false),
 	"merge_bot_merges.merge_bot_merges_refused_kind_check":                     words("mergebot.RefusalKinds, and \"\" for a row no refusal stopped", mergeBotRefusalKinds, false),
 	"merge_bot_outcomes.merge_bot_outcomes_kind_check":                         words("mergebot.Outcome kinds", mergeBotOutcomeKinds, false),
 	"merge_bot_run_causes.merge_bot_run_causes_verdict_check":                  words("mergebot.Bot.recordCause stores CauseVerdict values or unknown", mergeBotRunCauseVerdicts, false),
+	"merge_bot_stagings.merge_bot_stagings_tester":                             words("mergebot.Testers", goWords(&mergebot.Testers), false),
 	"merge_group_cancel_calls.merge_group_cancel_calls_state_check":            words("cancel.CallStates", goWords(&cancel.CallStates), false),
 	"merge_group_cancel_events.merge_group_cancel_events_action_check":         words("cancel.Actions", goWords(&cancel.Actions), false),
 	"message_deliveries.message_deliveries_accepted_as_check":                  words("api.MessageDeliveryAcceptances", goWords(&api.MessageDeliveryAcceptances), true),
@@ -184,7 +186,11 @@ var checkKinds = map[string]checkClass{
 
 	"merge_bot_pull_request_claims.merge_bot_pull_request_claims_body_issue_key_check": testedIn("delivery.dispatchClaimKey: the stored key is its answer for a body's standalone Dispatch line, or \"\" for none", "delivery.TestTheCheckRowsAgreeWithDispatchClaimKey"),
 
-	"merge_bot_run_causes.merge_bot_run_causes_check": testedIn("mergebot.Bot.recordCause names members only for leaves or splits", "mergebot.TestRunCauseKeepsVerdictMembersTestsAndCancellation"),
+	"merge_bot_run_causes.merge_bot_run_causes_check":                                 testedIn("mergebot.Bot.recordCause names members only for leaves or splits", "mergebot.TestRunCauseKeepsVerdictMembersTestsAndCancellation"),
+	"merge_bot_target_report_chunks.merge_bot_target_report_chunks_check":             testedIn("cievents.applyBuildTargetReportChunk requires an index within the declared chunk count", "cievents.TestBuildTargetReportChunkChecksMatchIntake"),
+	"merge_bot_target_report_chunks.merge_bot_target_report_chunks_chunk_count_check": testedIn("cievents.applyBuildTargetReportChunk limits the number of chunks", "cievents.TestBuildTargetReportChunkChecksMatchIntake"),
+	"merge_bot_target_report_chunks.merge_bot_target_report_chunks_data_check":        testedIn("cievents.applyBuildTargetReportChunk requires a nonempty chunk within the byte limit", "cievents.TestBuildTargetReportChunkChecksMatchIntake"),
+	"merge_bot_target_report_chunks.merge_bot_target_report_chunks_push_check":        testedIn("cievents.applyBuildTargetReportChunk requires a positive push number", "cievents.TestBuildTargetReportChunkChecksMatchIntake"),
 	"message_deliveries.message_deliveries_command_outcome_check": {
 		kind: predicate, reason: "model.SessionAnswerCommandOutcome.Terminal, as used by api.answerMessageDelivery",
 		rows: commandOutcomeRows, unmirroredClause: "command_outcome/command_outcome_at null pairing and non-null accepted_at for a recorded outcome",

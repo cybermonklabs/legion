@@ -411,7 +411,29 @@ func passedLanding(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *
 	if len(g.calls) != 0 {
 		t.Fatalf("the bot wrote to GitHub without the window lease: %v", g.calls)
 	}
+	acceptBuildPassForLanding(t, r, r.first(t))
 	return r, g
+}
+
+func acceptBuildPassForLanding(t *testing.T, r *stagingRig, staging mergebot.Staging) {
+	t.Helper()
+	if staging.StartedMode != mergebot.ModeLand || staging.Verdict != mergebot.StagingPassed || staging.SHA == "" || len(staging.Pushes) != 1 || staging.Pushes[0].SentAt.IsZero() {
+		t.Fatalf("fixture did not test the land staging: %+v", staging)
+	}
+	if err := r.s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{
+		Repo: staging.Repo, Staging: staging.ID, Push: staging.Pushes[0].N, Kind: mergebot.BuildResult, Result: "passed",
+		TargetReportsDigest: "c4f4cf9ca930cc49fa45fc6b5f3f0c0a65f12ba4d91ece0eaa762287b80126a2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := r.p.Exec(t.Context(), `update merge_bot_stagings
+		set tester='build', ended_at=null, ended_mode='land'
+		where repo=$1 and id=$2 and sha=$3 and verdict='passed' and started_mode='land' and tester='github'`,
+		staging.Repo, staging.ID, staging.SHA)
+	if err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("accept build verdict for %s: %v, %v", staging.ID, changed, err)
+	}
+	r.b.BuildTester = &mergebot.BuildTester{Journal: r.s}
 }
 
 func landed(t *testing.T, r *stagingRig) bool {
@@ -654,6 +676,24 @@ func TestMergeBotLandsDirectNothingBeforeTheStagingPasses(t *testing.T) {
 	}
 }
 
+func TestMergeBotLandsDirectWaitsForTheBuildTester(t *testing.T) {
+	r, g := newLandingRig(t)
+	staging := r.first(t)
+	tester := r.b.BuildTester
+	r.b.BuildTester = nil
+	r.step(t)
+	if len(g.calls) != 0 || !r.first(t).EndedAt.IsZero() {
+		t.Fatalf("a staging whose build tester is unavailable reached GitHub: calls=%v staging=%+v", g.calls, r.first(t))
+	}
+	r.b.BuildTester = tester
+	r.step(t)
+	intents, err := r.s.MainBuildIntents(t.Context(), stagingRepo, staging.ID)
+	if err != nil || !landed(t, r) || len(intents) != 1 || intents[0].MainCommit != g.main {
+		t.Fatalf("the recovered landing did not queue the exact main build: landed=%t main=%s intents=%+v err=%v",
+			landed(t, r), g.main, intents, err)
+	}
+}
+
 func TestMergeBotLandsDirectNothingOnceMainMoved(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.pushMain()
@@ -804,6 +844,90 @@ func TestMergeBotLandsDirectCheckingMainsTreeAfterTheLastMerge(t *testing.T) {
 	if len(g.merges()) != len(r.group.Members) || landed(t, r) || !strings.Contains(r.logs.String(), "another-tree") {
 		t.Fatalf("an untested tree on main landed: merges=%v staging=%+v logs=%s", g.merges(), r.first(t), r.logs.String())
 	}
+	requireActualMainIntent(t, r, g, g.main)
+}
+
+func TestMergeBotRunsMainAfterItsLastSquashUsesAnUnexpectedParent(t *testing.T) {
+	r, g := newLandingRig(t)
+	r.b.BuildTester, _ = mergebot.NewBuildLandingRigForTest(t, r.s, nil, "//pkg:core_test")
+	const outside = "outside-last-parent"
+	last := r.group.Members[len(r.group.Members)-1]
+	g.onPost = func(post githubapp.CheckRunPost) {
+		if post.HeadSHA == last.Head && post.Conclusion == "success" {
+			g.commits[outside] = mergebot.Commit{Tree: "outside-tree", Parents: []string{g.main}}
+			g.main = outside
+		}
+	}
+	r.step(t)
+	if g.main == outside || landed(t, r) || !strings.Contains(landingFailure(t, r), "main moved under the merge") {
+		t.Fatalf("the race did not fail staging: tip=%s verdict=%s failure=%s", g.main, r.first(t).Verdict, landingFailure(t, r))
+	}
+	intent := requireActualMainIntent(t, r, g, g.main)
+	if intent.MainBase != outside {
+		t.Fatalf("the main build uses %q instead of the squash's actual parent %q", intent.MainBase, outside)
+	}
+	requireSubmittedMainPlan(t, r, intent)
+}
+
+func TestMergeBotDoesNotHoldTheStagingSlotForAnUnboundMainIntent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{name: "confirmed before intent metadata existed", want: "could not be closed after its confirmed merge"},
+		{name: "direct response was not a squash", want: "is not a squash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			first := r.first(t)
+			last := r.group.Members[len(r.group.Members)-1]
+			if tc.name == "direct response was not a squash" {
+				g.onMerge = func() {
+					if len(g.applied) == g.members {
+						commit := g.commits[g.main]
+						commit.Parents = append(commit.Parents, "another-parent")
+						g.commits[g.main] = commit
+					}
+				}
+			} else {
+				g.lose[last.Number] = true
+				r.step(t)
+				tag, err := r.p.Exec(t.Context(), `update merge_bot_merges
+					set action='found_done', confirmed_at=clock_timestamp(),
+						layers=jsonb_set(layers,'{0,commit}',to_jsonb($4::text))
+					where repo=$1 and staging=$2 and layers->0->>'head'=$3 and confirmed_at is null`,
+					stagingRepo, first.ID, last.Head, g.pulls[last.Number].mergeCommit)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("the legacy final merge fixture updated %d rows: %v", tag.RowsAffected(), err)
+				}
+			}
+			r.step(t)
+			activeStaging, _, active, err := r.s.InFlightStaging(t.Context(), stagingRepo)
+			if err != nil || active && activeStaging.ID == first.ID ||
+				!strings.Contains(landingFailure(t, r), tc.want) || landed(t, r) {
+				t.Fatalf("an unbound merge did not release the staging slot as failed: active=%t error=%v failure=%s",
+					active, err, landingFailure(t, r))
+			}
+			if intents, err := r.s.MainBuildIntents(t.Context(), stagingRepo, first.ID); err != nil || len(intents) != 0 {
+				t.Fatalf("an unbound merge produced main intents %+v, %v", intents, err)
+			}
+		})
+	}
+}
+
+func requireActualMainIntent(t *testing.T, r *stagingRig, g *landingGitHub, sha string) mergebot.BuildEvent {
+	t.Helper()
+	staging := r.first(t)
+	commit := g.commits[sha]
+	if len(commit.Parents) != 1 {
+		t.Fatalf("fixture did not produce a squash at %s", sha)
+	}
+	intents, err := r.s.MainBuildIntents(t.Context(), stagingRepo, staging.ID)
+	if err != nil || len(intents) != 1 || intents[0].MainCommit != sha ||
+		intents[0].MainBase != commit.Parents[0] || intents[0].MainTree != commit.Tree {
+		t.Fatalf("main intents = %+v, %v; want actual squash %s, tree %s, parent %s", intents, err, sha, commit.Tree, commit.Parents[0])
+	}
+	return intents[0]
 }
 
 func TestMergeBotLandsDirectAStackWithOneMergeAsyncOnTheTopLayer(t *testing.T) {

@@ -115,6 +115,7 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 			delete(r.g.jobs, 100)
 			r.g.mu.Unlock()
 			r.step(t)
+			acceptBuildPassForLanding(t, r, r.first(t))
 			r.step(t)
 			if posts, merges := g.posts()[swept:], g.merges(); len(posts) != 0 || len(merges) != 0 {
 				t.Fatalf("with the rules back before the cutover the bot posted %v and merged %v", posts, merges)

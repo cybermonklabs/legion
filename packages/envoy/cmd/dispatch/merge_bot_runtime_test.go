@@ -313,7 +313,8 @@ func runtimeLand(t *testing.T) {
 
 func runtimeLandTestedHeads(t *testing.T) {
 	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "land"})
-	staging := h.awaitStaging("the staging to pass", func(s mergebot.Staging) bool { return s.Verdict == mergebot.StagingPassed })
+	staging := h.awaitStaging("the GitHub staging pass to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+	h.acceptBuildPassForLanding(staging)
 	landed := h.awaitLanded(staging)
 	h.assert("tested-heads-merged", "c-writer", []string{"skip-merge"}, len(landed) == len(h.pulls) && len(staging.Members) == len(h.pulls), landed)
 	parent := staging.BaseSHA
@@ -372,16 +373,17 @@ func runtimeLandOpenGatesOnly(t *testing.T) {
 	held := len(group.LeftOut) == 1 && group.LeftOut[0].Number == 2 && group.LeftOut[0].Reason == mergebot.LeftOutDesignGateNotOpen
 	h.assert("closed-gate-left-out", "c-staging-runtime", []string{"gate-admits-closed"}, held && len(group.Members) == 1 && group.Members[0].Number == 1, group)
 	var staging mergebot.Staging
-	testwait.Until(t, "a staging to pass", func() (withOutput[string], bool) {
+	testwait.Until(t, "a GitHub staging pass to end", func() (withOutput[string], bool) {
 		rows := h.stagings()
 		for _, row := range rows {
-			if row.Verdict == mergebot.StagingPassed {
+			if row.Verdict == mergebot.StagingPassed && !row.EndedAt.IsZero() {
 				staging = row
 				return readWith(fmt.Sprintf("%+v", rows), h.process.Output), true
 			}
 		}
 		return readWith(fmt.Sprintf("%+v", rows), h.process.Output), false
 	})
+	h.acceptBuildPassForLanding(staging)
 	landed := h.awaitLanded(staging)
 	h.mu.Lock()
 	closed := h.pulls[1]

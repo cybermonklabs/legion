@@ -17,6 +17,18 @@ import (
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheStagingLocksWaitPastTheRolesDefault(t *testing.T) {
 	database := storetest.Open(t)
+	ctx := t.Context()
+	const staging = "10000000-0000-7000-8000-000000000001"
+	if _, err := database.Pool.Exec(ctx, `insert into merge_bot_stagings (repo,id,group_id,base_sha,members,commits)
+		values ('example/merge',$1,$1,'base','[]','[]')`, staging); err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	if err := database.Pool.QueryRow(ctx, `insert into merge_bot_merges (repo,staging,action)
+		values ('example/merge',$1,'merge') returning id`, staging).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	confirm := func(ctx context.Context, tx pgx.Tx) error { return lockMergeStaging(ctx, tx, id) }
 	starts := func(ctx context.Context, tx pgx.Tx) error { return lockStagingStarts(ctx, tx, "example/wait") }
 	pulls := func(ctx context.Context, tx pgx.Tx) error {
 		return lockStagingPullRequests(ctx, tx, "example/wait", []int64{7, 8})
@@ -24,5 +36,6 @@ func TestTheStagingLocksWaitPastTheRolesDefault(t *testing.T) {
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a repository's staging starts (lockStagingStarts)", Hold: starts, Wait: starts},
 		{Name: "a staging half's pull requests (lockStagingPullRequests)", Hold: pulls, Wait: pulls},
+		{Name: "a confirmed merge's staging row (lockMergeStaging)", Hold: confirm, Wait: confirm},
 	})
 }

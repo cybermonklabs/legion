@@ -50,6 +50,8 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		reads = reads.WithWriterApp(brokertokens.WriterAppID, brokertokens.WriterAppSlug)
 	}
 	stagingReads := reads.ForStaging(slog.Default())
+	teller := api.NewMergeBotTeller(deps)
+	records = records.WithMainFailureWriter(teller.MainFailureWriter(boot.MergeBotMainFailureDocument, reads.LastPackageCommit))
 	bot := &mergebot.Bot{
 		Modes:         boot.MergeBotModes,
 		GroupSizes:    boot.MergeBotGroupSizes,
@@ -59,9 +61,10 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Stagings:      records,
 		StagingGitHub: &stagingReads,
 		Results:       gate.ResultsAt,
+		GroupTargets:  records.GroupTargetReports,
 		Log:           slog.Default(),
 		Tokens:        mergeBotTokens{writer: writer},
-		Teller:        api.NewMergeBotTeller(deps),
+		Teller:        teller,
 		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer),
 	}
 	if boot.MergeBotFast {
@@ -70,6 +73,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	if worker != nil {
 		bot.Builder = worker
 	}
+	withBuildTester(bot, boot, records)
 	if gitHub != nil {
 		bot.OwnCI = reads.OwnCI
 	}

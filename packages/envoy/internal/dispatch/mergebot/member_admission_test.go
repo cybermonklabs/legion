@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,10 +43,40 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 				if ready || !judged || len(notReady) != 1 || notReady[0].Number != 1 || notReady[0].Reason != LeftNotReady || notReady[0].Run != 7 || notReady[0].Test != tc.fact {
 					t.Fatalf("conclusion = %+v, ready %t, judged %t; want #1 alone, not ready at run 7 for %q", notReady, ready, judged, tc.fact)
 				}
-				if err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0]); err == nil || !strings.Contains(err.Error(), tc.landing) {
+				if _, err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0]); err == nil || !strings.Contains(err.Error(), tc.landing) {
 					t.Fatalf("landing recheck = %v, want a refusal naming %q", err, tc.landing)
 				}
 			})
 		}
+	}
+}
+
+func TestOnlyBuildAdmissionDefersStagingTargetChecks(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	pr := mergewindow.PullRequest{Number: 7, Rank: mergewindow.DeliveryRank{IssueKey: "BUG-1", HasIssue: true}}
+	for _, tc := range []struct {
+		tester string
+		want   []string
+	}{
+		{TesterGitHub, []string{"staging-test", "direct-check"}},
+		{TesterBuild, []string{"direct-check"}},
+	} {
+		t.Run(tc.tester, func(t *testing.T) {
+			t.Parallel()
+			b := &Bot{
+				Modes: Modes{repo: ModePrint}, NewStagingTester: tc.tester, BuildTester: &BuildTester{},
+				Results: func(context.Context, string, string, string, string, int) (IssueResults, error) {
+					return IssueResults{
+						Read: true, Failing: []string{"staging-test", "direct-check"},
+						GroupTargets: []GroupTargetCheck{{ID: "staging-test", Target: "//pkg:test"}},
+					}, nil
+				},
+			}
+			results, err := b.readIssue(t.Context(), repo, pr, "head", "base")
+			if err != nil || !results.Read || !slices.Equal(results.Failing, tc.want) {
+				t.Fatalf("read issueresults = %+v, %v; want failures %v", results, err, tc.want)
+			}
+		})
 	}
 }

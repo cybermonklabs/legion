@@ -650,6 +650,42 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 		t.Fatalf("seed inactive push: %t %v", intended, err)
 	}
 }
+
+func (h *mergeBotRuntime) acceptBuildPassForLanding(s mergebot.Staging) {
+	h.t.Helper()
+	if s.Repo != runtimeRepo || s.Tester != mergebot.TesterGitHub || s.StartedMode != mergebot.ModeLand ||
+		s.EndedMode != mergebot.ModeStage || s.Verdict != mergebot.StagingPassed || s.EndedAt.IsZero() ||
+		s.SHA == "" || len(s.Pushes) != 1 {
+		h.t.Fatalf("want a terminal GitHub staging pass in land mode: %+v", s)
+	}
+	push := s.Pushes[0]
+	ctx := h.t.Context()
+	event := mergebot.BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push.N, Kind: mergebot.BuildResult, Result: "passed"}
+	inserted, err := h.database.Pool.Exec(ctx, `with reopened as (
+		update merge_bot_stagings s set tester='build', ended_at=null, ended_mode='land'
+		from merge_bot_staging_pushes p
+		where s.repo=$1 and s.id=$2 and s.sha=$3 and s.ended_at=$4
+		  and s.tester='github' and s.started_mode='land' and s.ended_mode='stage' and s.verdict='passed'
+		  and s.discarded_at is null and s.landing_failure=''
+		  and p.repo=s.repo and p.staging=s.id and p.n=$5 and p.run=$6
+		  and p.sent_at is not null and p.completed_at is not null and p.retry='[]'::jsonb
+		  and not exists (select 1 from merge_bot_merges m where m.repo=s.repo and m.staging=s.id)
+		returning s.repo,s.id,p.n
+	)
+	insert into merge_bot_build_journal(repo,staging,push,kind,job,payload)
+	select repo,id,n,$7,'',$8 from reopened`, s.Repo, s.ID, s.SHA, s.EndedAt, push.N, push.Run, event.Kind, runtimeJSON(h.t, event))
+	if err != nil || inserted.RowsAffected() != 1 {
+		h.t.Fatalf("record accepted build pass for %s at %s: %v, %v", s.ID, s.SHA, inserted, err)
+	}
+	events, err := mergebotstore.New(h.database.Pool).BuildEvents(ctx, s.Repo, s.ID, push.N)
+	at := slices.IndexFunc(events, func(event mergebot.BuildEvent) bool {
+		return event.Kind == mergebot.BuildResult
+	})
+	if err != nil || at < 0 || events[at].Result != "passed" {
+		h.t.Fatalf("accepted build result at %s for staging %s push %d: %v, %v", s.SHA, s.ID, push.N, events, err)
+	}
+}
+
 func (h *mergeBotRuntime) startServer() {
 	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",

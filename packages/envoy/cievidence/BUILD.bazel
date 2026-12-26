@@ -4,6 +4,7 @@ go_library(
     name = "cievidence",
     srcs = [
         "conclusion.go",
+        "junit.go",
         "names.go",
         "order.go",
         "record.go",
@@ -11,6 +12,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/cievidence",
     visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/junit"],
 )
 
 go_test(

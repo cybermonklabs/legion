@@ -129,6 +129,29 @@ func TestLandReadsTheCommitsTreeParentsCommitterDateAndMessage(t *testing.T) {
 	}
 }
 
+func TestMainFailureOwnerReadsThePackageAtTheLandedCommit(t *testing.T) {
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.URL.Path != "/repos/acme/widgets/commits" || query.Get("sha") != head ||
+			query.Get("path") != "some/package" || query.Get("per_page") != "1" {
+			t.Errorf("commit history request = %s", r.URL)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `[{"sha":%q}]`, other)
+	})
+	reads, ok := any(mergebotgithub.New(client)).(interface {
+		LastPackageCommit(context.Context, string, string, string) (string, error)
+	})
+	if !ok {
+		t.Fatal("the merge bot cannot identify the last change to a failed target's package")
+	}
+	got, err := reads.LastPackageCommit(t.Context(), repo, head, "some/package")
+	if err != nil || got != other {
+		t.Fatalf("last package commit = %q, %v; want %q", got, err, other)
+	}
+}
+
 func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	var bodies []map[string]any
 	status := http.StatusOK

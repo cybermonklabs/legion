@@ -229,8 +229,9 @@ admits current ready members or re-read beyond-size heads, not a head excluded b
 
 The bot reads a pull request's issue results only after Ready passed at the head its checks were read at.
 In legacy serving, the bot uses the merge window's snapshot of that head's checks, not a separate GitHub listing.
-After [`ci-lane serve`](/legion/dispatch/server/ci-lane/) switches readers, each `before_merge` check that CI proves (`ci_check`) instead reads Dispatch's CI record of that head.
+After [`ci-lane serve`](/legion/dispatch/server/ci-lane/) switches readers, each `before_merge` check that names a CI job in `ci_check` reads Dispatch's CI record of that head.
 It uses the same selection as the results routes and the stored check states and makes no GitHub check-run listing.
+
 Only the [CI intake](/legion/dispatch/server/ci-intake/) writes that record, from CI deliveries, repairs and backfill:
 
 - only a run of the App that the repository's `.dispatch/ci-checks.yaml` gives the name counts
@@ -258,6 +259,17 @@ requests and of branches, stay `read_failed`, which leaves the results not read.
 read decides is logged at INFO as
 `dispatch: merge gate: a read that failed decides a check, so the issue's results are not read`,
 with the check, the read that decided it (`at head`) and the `cause` that read carries.
+
+For a check that the build-service staging run must prove, set
+`ci_check="bazel://package:target"`. Add `#TestCase` for a specific case, as in
+`ci_check="bazel://package:target#TestCase"`. Use the case name from the target report,
+including its class prefix when present. The check still needs a `negative_control`.
+Its `branches` and `ci_repo` scopes apply as they do for a check that names a job.
+The build-service bot takes eligible heads without a direct result for this staging check.
+Before its first merge, it reads each applicable check whose target the accepted staging run selected.
+A reached failure or missing result holds the member at its tested head.
+If landing resumes after a merge, it stops when a remaining member's staging checks differ
+from the checks recorded before the first merge.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
 branch from the issue's stored pull request heads, with no read of GitHub: a check that names
@@ -419,6 +431,12 @@ rule.
 - `runs_again` applies to cancellation when no member is uniquely named and no shared failure
   requires a split.
 
+The build-service tester reads `failed-targets.json` from the accepted manifest of each failed part.
+The deployment pins a released writer for each architecture, and the part checks the archive's digest before using it to collect evidence from the staging checkout.
+Missing or unusable evidence leaves the cause unknown.
+The plan must account for every test before the bot prepares the part Jobs. If a test has no compatible runner or a part's Job template is missing or unusable, the bot records no result before creating any part Job. The record names the affected tests and retains the authenticated plan and target inventory.
+The bot also records no result when every failed part shows a recognized worker setup failure or a lost action result, with no evidence that a test ran in that part. The reason distinguishes a failure before the action was sent to the worker from loss of its result. The bot retries the whole staging within its existing limit; a real compile or test failure still goes through failure attribution.
+
 For a recorded split run, the reader uses `failed-targets.json` in each failed test leg's
 `bazel-failed-<check run id>` artifact. The file must explain the job's failed `Judge this leg`
 step. The aggregate `ci-ok` does not itself supply target evidence. An action's own failure,
@@ -441,18 +459,33 @@ The file records `vmstat.before` and `vmstat.after` for the runner and `cgroup.b
 This describes the staging result, not a file-based match to a member.
 The job listing supplies separate setup and cancellation evidence.
 
-For a base comparison, the bot reads existing failed-target files from stagings at the exact
-base commit and recorded dispatches of `ci.yaml` on `main` at that commit. It starts no base run
-and does not wait for one. It reads only a completed run's newest attempt. A dispatch must have
-readable event fields and may set only `request_id`, `migration-base`, `fresh=false`,
-`daily-comparison=false`, or an empty `job` or `two-builds-previous`.
+For a build-service staging, the bot can compare its failure with evidence it already accepted from a full build-service run at the exact base commit.
+An accepted run is either the recorded full run on that commit of `main` or the run of an explicitly linked predecessor that is still in flight.
+A checkout with no persisted predecessor link supplies no predecessor evidence.
+Each failed part's file must be readable without an unknown cause.
+The bot matches the target and Bazel options across both runs.
+The target can be in a different part of the base run.
+The bot decides with the evidence available when the staging ends.
 
-A file counts only when it is readable and explains the failure of the same leg with the
-same recorded Bazel options. A `FAILED` target with one or more failure records is left
-out when the base contains every record at least as many times. Record order does not
-matter. If sources disagree on the target, neither clears it. Build failures, timeouts and
-flaky results stay in the verdict. After leaving out a target, known-empty leg defects and
-no defects in the remaining failed targets are required for complete evidence.
+When Dispatch confirms the final squash of a build-service group in land mode, it records a full run for that commit, its tree and its first parent.
+The same tester runs that exact commit without pushing a new staging ref, even if `main` advances or the final tree check fails the staging.
+The staging response lists the run under `main_runs`, separately from the group's tested push.
+An unfinished or lost run supplies no base evidence and does not hold the next group.
+Dispatch records a lost run as `none` with its diagnostic. It does not submit a replacement automatically.
+Drain build-service land stagings before upgrading from a version that did not record the confirmed squash's parent and tree.
+A red run records its failed tests with their fix owners.
+Set `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` before configuring a Build Service tester in land mode.
+The document records failures only after a confirmed landing has finished or its full run on `main` reports a failure.
+
+A `FAILED` target with one or more failure records leaves the verdict when the base contains every record at least as many times.
+Record order can differ.
+If base sources disagree on the target, it stays in the verdict.
+Build failures, timeouts and flaky results also stay in the verdict.
+After leaving out a target, the bot needs an empty list of leg defects and no defects in the remaining failed targets to treat the evidence as complete.
+
+The historical split-workflow replay compares the same leg and Bazel options of a completed GitHub run's newest attempt.
+A recorded dispatch must have readable event fields and may set only `request_id`, `migration-base`, `fresh=false`, `daily-comparison=false`, or an empty `job` or `two-builds-previous`.
+The one-job GitHub staging is judged on its own run's evidence.
 
 The current `ci` and `main-cache` jobs each publish `bazel-bep` for their own run. Neither
 that artifact nor a cache hit supplies a failed input key or authorizes a merge.
@@ -765,9 +798,16 @@ prunes that repository's reads older than **30 days** when recording a new read.
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 Departure/comment records preserve their reporting outcome. Stored endings and cooldown counts
 derive infrastructure retry deadlines; the current staging API does not return those deadlines.
-`GET /api/v2/merge-bot/staging` returns each push's `base_runs`; an empty list means the
-recorded verdict used no base run.
-Roll back the reader before running the down migration that removes `base_runs`.
+`GET /api/v2/merge-bot/staging` returns GitHub base comparisons in each push's `base_runs`, with the run and attempt numbers.
+For a build-service comparison, `build.result.base_runs` names each source by staging UUID and push number.
+An absent build-result list or an empty GitHub list means the verdict compared no base evidence.
+Each staging records the tester that started it, `github` or `build` (`merge_bot_stagings.tester`),
+and a restart tests the same commit under that tester. The build-service tester writes each run
+to `merge_bot_build_journal`, one insert-only row per event: each Job's name and run token before
+its create, the manager and worker UIDs, each pod Dispatch saw on the worker and its end, each
+loss, each delete it sent, each delete it refused because the Job was not its own, the evidence a
+result took and the result. `GET /api/v2/merge-bot/staging` returns each staging's `tester` and,
+for each push of a `build` staging, `build`: its Jobs and pods and its `result` with `recorded_at`.
 `merge_bot_merges` is the merge journal: one row for each unit the bot lands, a pull request or a
 GitHub stack's unit, written before the bot posts `merge-bot` success on its heads. A row holds its
 staging, its action (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), the

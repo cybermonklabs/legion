@@ -15,20 +15,22 @@ type BaseRun struct {
 type BaseFile struct {
 	Run     int64
 	Attempt int
+	Build   BuildRunRef
 	Job     string
 	File    *FailedTargetsFile
 }
 
 type OmittedTarget struct {
-	Job      string
-	Label    string
-	BaseRuns []BaseRun
+	Job        string
+	Label      string
+	BaseRuns   []BaseRun
+	BaseBuilds []BuildRunRef
 }
 
 func validBaseFiles(base []BaseFile) []BaseFile {
 	var valid []BaseFile
 	for _, b := range base {
-		if b.Run <= 0 || b.Attempt <= 0 || b.Job == "" || b.File == nil || b.File.Version != FailedTargetsVersion || b.File.TargetsOnly || len(b.File.BazelOptions) == 0 {
+		if !b.validRun() || b.Job == "" || b.File == nil || b.File.Version != FailedTargetsVersion || b.File.TargetsOnly || len(b.File.BazelOptions) == 0 {
 			continue
 		}
 		if FindCause([]FailedJob{{Evidence: FailedTargetEvidence{File: b.File}}}, nil).Unknown == "" {
@@ -38,8 +40,20 @@ func validBaseFiles(base []BaseFile) []BaseFile {
 	return valid
 }
 
+func (b BaseFile) validRun() bool {
+	if b.Build.valid() {
+		return b.Run == 0 && b.Attempt == 0
+	}
+	return b.Build == (BuildRunRef{}) && b.Run > 0 && b.Attempt > 0
+}
+
+type baseRef struct {
+	run   BaseRun
+	build BuildRunRef
+}
+
 type baseFailure struct {
-	ref    BaseRun
+	ref    baseRef
 	status string
 	parts  []string
 }
@@ -50,13 +64,16 @@ func baseFailuresOf(job string, options []string, base []BaseFile) map[string][]
 	}
 	var failures map[string][]baseFailure
 	for _, b := range base {
-		if b.Job != job || !slices.Equal(b.File.BazelOptions, options) {
+		if (!b.Build.valid() && b.Job != job) || !slices.Equal(b.File.BazelOptions, options) {
 			continue
 		}
 		if failures == nil {
 			failures = make(map[string][]baseFailure)
 		}
-		ref := BaseRun{Run: b.Run, Attempt: b.Attempt}
+		ref := baseRef{run: BaseRun{Run: b.Run, Attempt: b.Attempt}}
+		if b.Build.valid() {
+			ref = baseRef{build: b.Build}
+		}
 		for _, target := range b.File.Targets {
 			failures[target.Label] = append(failures[target.Label], baseFailure{ref, target.Status, target.Records})
 		}
@@ -64,11 +81,11 @@ func baseFailuresOf(job string, options []string, base []BaseFile) map[string][]
 	return failures
 }
 
-func compareBaseFailure(parts []string, base []baseFailure) (bool, []BaseRun) {
+func compareBaseFailure(parts []string, base []baseFailure) (bool, []baseRef) {
 	if len(base) == 0 {
 		return false, nil
 	}
-	refs := make([]BaseRun, len(base))
+	refs := make([]baseRef, len(base))
 	baseline := recordCounts(base[0].parts)
 	consistent := base[0].status == "FAILED"
 	for i, candidate := range base {
@@ -78,15 +95,15 @@ func compareBaseFailure(parts []string, base []baseFailure) (bool, []BaseRun) {
 		}
 	}
 	if !consistent {
-		return false, uniqueBaseRuns(refs)
+		return false, uniqueBaseRefs(refs)
 	}
 	for _, part := range parts {
 		if baseline[part] == 0 {
-			return false, uniqueBaseRuns(refs)
+			return false, uniqueBaseRefs(refs)
 		}
 		baseline[part]--
 	}
-	return true, uniqueBaseRuns(refs)
+	return true, uniqueBaseRefs(refs)
 }
 
 func recordCounts(parts []string) map[string]int {
@@ -97,9 +114,37 @@ func recordCounts(parts []string) map[string]int {
 	return counts
 }
 
+func uniqueBaseRefs(refs []baseRef) []baseRef {
+	slices.SortFunc(refs, func(a, b baseRef) int {
+		return cmp.Or(cmp.Compare(a.run.Run, b.run.Run), cmp.Compare(a.run.Attempt, b.run.Attempt),
+			cmp.Compare(a.build.Staging.String(), b.build.Staging.String()), cmp.Compare(a.build.Push, b.build.Push))
+	})
+	return slices.Compact(refs)
+}
+
+func splitBaseRefs(refs []baseRef) ([]BaseRun, []BuildRunRef) {
+	var runs []BaseRun
+	var builds []BuildRunRef
+	for _, ref := range refs {
+		if ref.build.valid() {
+			builds = append(builds, ref.build)
+			continue
+		}
+		runs = append(runs, ref.run)
+	}
+	return runs, builds
+}
+
 func uniqueBaseRuns(refs []BaseRun) []BaseRun {
 	slices.SortFunc(refs, func(a, b BaseRun) int {
 		return cmp.Or(cmp.Compare(a.Run, b.Run), cmp.Compare(a.Attempt, b.Attempt))
+	})
+	return slices.Compact(refs)
+}
+
+func uniqueBaseBuilds(refs []BuildRunRef) []BuildRunRef {
+	slices.SortFunc(refs, func(a, b BuildRunRef) int {
+		return cmp.Or(cmp.Compare(a.Staging.String(), b.Staging.String()), cmp.Compare(a.Push, b.Push))
 	})
 	return slices.Compact(refs)
 }

@@ -403,6 +403,10 @@ func (r *stagingRig) first(t *testing.T) mergebot.Staging {
 func TestPassedLandStagingRemainsInFlightUntilLandingEnds(t *testing.T) {
 	r := newStagingRig(t)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	tester, finish := mergebot.NewBuildLandingRigForTest(t, r.s, []string{"--config=ci"}, "//pkg:x_test", "//z:z_test")
+	r.b.BuildTester, r.b.NewStagingTester = tester, mergebot.TesterBuild
+	r.step(t)
+	finish(r.first(t), nil)
 	r.step(t)
 	staging := r.first(t)
 	if staging.Verdict != mergebot.StagingPassed || !staging.EndedAt.IsZero() {

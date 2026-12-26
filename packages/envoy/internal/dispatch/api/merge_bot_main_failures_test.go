@@ -1,0 +1,104 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+)
+
+func TestMergeBotMainFailureRecord(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	record := createInteractionIssue(t, handler, "TEST", "Main failure record", "Existing failure history.\n")
+	fixIssue := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": "TEST", "title": "Owner of the tested package", "spec": "Package owner.\n",
+	}, "alice")
+	if fixIssue.Code != http.StatusCreated {
+		t.Fatalf("create the fix issue: %d %s", fixIssue.Code, fixIssue.Body.String())
+	}
+	fix := decodeBody[struct {
+		Key string `json:"key"`
+	}](t, fixIssue)
+	ctx := t.Context()
+	for key, owner := range map[string]string{record.Key: "fallback@example.test", fix.Key: "fix@example.test"} {
+		if _, err := database.Pool.Exec(ctx, `update issues set assignee=$2 where key=$1`, key, owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `update issues set claimed_by=$2, claimed_at=now() where key=$1`,
+		fix.Key, []byte(`{"kind":"user","id":"fix-holder@example.test"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	const repo = "acme/widgets"
+	commit := strings.Repeat("a", 40)
+	lastChanged := strings.Repeat("b", 40)
+	if _, err := database.Pool.Exec(ctx, `insert into pull_request_heads
+		(repo,number,head_sha,base_ref,state,issue_key,checked_at,merge_commit_sha,merged_at,attribution_complete)
+		values ($1,21,$2,'main','merged',$3,now(),$4,now(),true)`, "acme/Widgets", strings.Repeat("c", 40), fix.Key, lastChanged); err != nil {
+		t.Fatal(err)
+	}
+	lookup := func(_ context.Context, gotRepo, gotCommit, pkg string) (string, error) {
+		if gotRepo != repo || gotCommit != commit {
+			t.Fatalf("read owner of %s at %s, want %s at %s", gotRepo, gotCommit, repo, commit)
+		}
+		switch pkg {
+		case "pkg":
+			return lastChanged, nil
+		case "other":
+			return strings.Repeat("d", 40), nil
+		default:
+			t.Fatalf("unexpected package %q", pkg)
+			return "", nil
+		}
+	}
+
+	factory, ok := any(NewMergeBotTeller(deps)).(interface {
+		MainFailureWriter(string, func(context.Context, string, string, string) (string, error)) func(context.Context, mergebot.Staging, int, string, map[string]string) error
+	})
+	if !ok {
+		t.Fatal("the Dispatch merge bot cannot yet write main's failure record")
+	}
+	write := factory.MainFailureWriter(record.PrimaryArtifactID, lookup)
+	staging := mergebot.Staging{Repo: repo, ID: uuid.Must(uuid.NewV7()), Group: uuid.Must(uuid.NewV7())}
+	const object = "https://console.cloud.google.com/storage/browser/_details/test-bucket/out/builds/accepted/failed-targets.json;generation=17"
+	failures := map[string]string{"//pkg:one_test": object, "//other:two_test": object}
+	for range 2 {
+		if err := write(ctx, staging, 1, commit, failures); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := deps.Docs.Text(ctx, record.PrimaryArtifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "Existing failure history.") {
+		t.Fatalf("the write removed the rest of the document: %s", got)
+	}
+	for label, owner := range map[string]string{"//pkg:one_test": "fix-holder@example.test", "//other:two_test": "fallback@example.test"} {
+		var found []string
+		for line := range strings.Lines(got) {
+			if strings.HasPrefix(line, "|") && strings.Contains(line, label) {
+				found = append(found, line)
+			}
+		}
+		if len(found) != 1 || !strings.Contains(found[0], owner) || !strings.Contains(found[0], object) || !strings.Contains(found[0], commit) || !strings.Contains(found[0], staging.ID.String()+"/1") {
+			t.Fatalf("rows for %s = %v, want one row at %s with its accepted object, staging run, and owner %s", label, found, commit, owner)
+		}
+	}
+
+	closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+record.Key, map[string]string{"status": "done"}, "alice")
+	if closed.Code != http.StatusOK {
+		t.Fatalf("close failure record issue: %d %s", closed.Code, closed.Body.String())
+	}
+	if err := write(ctx, staging, 2, commit, failures); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("closed record write error = %v, want a closed issue refusal", err)
+	}
+	if after, err := deps.Docs.Text(ctx, record.PrimaryArtifactID); err != nil || after != got {
+		t.Fatalf("closed document changed: %v\n%s", err, after)
+	}
+}

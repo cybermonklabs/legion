@@ -226,6 +226,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/graphstore/scope.go":                          {"lockScopeNodes"},
 	"internal/dispatch/legion/store.go":                              {"QueueLockObservations"},
 	"internal/dispatch/legionfacts/feeds.go":                         {"lockCursors"},
+	"internal/dispatch/mergebot/mergebotstore/landing.go":            {"lockMergeStaging"},
 	"internal/dispatch/mergebot/mergebotstore/staging.go":            {"lockStagingStarts"},
 	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go": {"lockStagingPullRequests"},
 	"internal/dispatch/mergewindow/evaluator_state.go":               {"lockPostBudget"},
