@@ -26,6 +26,7 @@ go_test(
 nogo_receipt(
     name = "validation",
     analyzer = "barriercensus",
+    census_sources = "//packages/daemon:go_tree",
     module = "//packages/daemon:go_validations",
     required = [
         "//packages/daemon/internal/api",

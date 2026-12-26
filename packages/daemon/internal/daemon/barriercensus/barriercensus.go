@@ -9,6 +9,7 @@ import (
 	"go/types"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -47,87 +48,39 @@ var lifecycleTakes = map[string]bool{
 	"treelifecycle.ReserveCleanup": true, "treelifecycle.CheckReservation": true, "treelifecycle.ConfirmCleanup": true,
 }
 
-var census = []string{
-	"internal/corerun/apply.go Runner.ApplyJudged store.TransactScoped(treelock.Exclusive())",
-	"internal/corerun/apply.go Runner.DeliverPoint store.TransactScoped(treelock.Exclusive())",
-	"internal/corerun/workflowcore/composed.go composedCore.LockComposition treelock.Ensure(treelock.Ensure)",
-	"internal/api/pod_release.go server.confirmPodRelease store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/backfill.go fillRepositories store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/backfill.go nameRepositories store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/conflict_notice.go outbox.conflictRoleMessage store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/design_news.go workflowRuntime.queueDesignNews store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/late_count_boot.go workflowRuntime.recoverLateCounts store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/notice_exceptions.go outbox.noReaderNoticeDelivered store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/notice_exceptions.go outbox.noReaderRecordEnded store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/notice_exceptions.go outbox.reholdNotice store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/outbox.go outbox.endRefusedNoReader store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/outbox.go outbox.settling store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/outbox_close_wait.go outbox.closeWaitPublish store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/parked_decision.go outbox.settleUnderFacts store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/rename_pass.go renamePass.write store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/repositories.go workflowRuntime.followListing store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/repositories.go workflowRuntime.refreshLive store.ReadScoped(treelock.Exclusive())",
-	"internal/daemon/supervisor.go supervision.countLateFinal store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/wait.go workflowRuntime.waitHolds store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/workflow.go workflowRuntime.reconcileListing store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/workflow_boot.go workflowRuntime.openUncountedRuns store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/workflow_boot.go workflowRuntime.repairOpenChecks store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/workflow_lifecycle.go workflowRuntime.connect store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/workflow_root_tasks.go workflowRuntime.rootTask store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/workspace_check.go outbox.checkLeftPodWorkspace store.TransactScoped(treelock.Exclusive())",
-	"internal/intake/facts.go applyFactAttempt store.TransactScoped(treelock.Exclusive())",
-	"internal/intake/facts.go recordDuplicate store.TransactScoped(treelock.Exclusive())",
-	"internal/pause/pause.go Service.Pause store.TransactScoped(treelock.Exclusive())",
-	"internal/pause/pause.go Service.Resume store.TransactScoped(treelock.Exclusive())",
-	"internal/store/idle.go Store.ReleaseIdleIssue TransactScoped(treelock.Exclusive())",
-	"internal/store/idle.go Store.declinePodDelete TransactScoped(treelock.Exclusive())",
-	"internal/store/idle.go releaseIdleIssueTx treelock.Ensure(treelock.Ensure)",
-	"internal/store/issue_suspend.go Store.IssueSuspension ReadScoped(treelock.Exclusive())",
-	"internal/store/pause.go Store.Pause TransactScoped(treelock.Exclusive())",
-	"internal/store/project_release.go Store.StartProjectRelease TransactScoped(treelock.Exclusive())",
-	"internal/store/retired_outbox.go Store.RetireMergeForwardAtBoot TransactScoped(treelock.Exclusive())",
-	"internal/store/tree_lifecycle.go Store.AdmitClaim TransactScoped(treelock.Exclusive())",
-	"internal/store/tree_lifecycle.go Store.CheckLaunch TransactScoped(treelock.Exclusive())",
-	"internal/store/tree_lifecycle.go Store.CleanupReservedTree TransactScoped(treelock.Exclusive())",
-	"internal/store/tree_lifecycle.go Store.ReopenTreeForRetro TransactScoped(treelock.Exclusive())",
-	"internal/store/tree_lifecycle.go Store.ReserveOperatorTreeCleanup TransactScoped(treelock.Exclusive())",
-	"internal/store/tree_lifecycle.go Store.ReserveWorkflowTreeCleanup TransactScoped(treelock.Exclusive())",
-	"internal/store/tree_lifecycle.go Store.openTreeLifecycle TransactScoped(treelock.Exclusive())",
-	"internal/store/workspace_no_reader_notice.go ReopenNoReaderNoticeTx treelock.Ensure(treelock.Ensure)",
-	"internal/store/workspace_release.go EndNoReaderNoticeTx treelock.Ensure(treelock.Ensure)",
-	"internal/store/workspace_release.go Store.ConfirmPodRelease TransactScoped(treelock.Exclusive())",
-	"internal/store/workspace_release.go Store.PodReleaseConfirmationNow ReadScoped(treelock.Exclusive())",
-	"internal/store/workspace_release.go Store.UsePodReleaseConfirmation TransactScoped(treelock.Exclusive())",
-	"internal/treelifecycle/lifecycle.go BindWork treelock.RequireTrees(treelock.RequireTrees)",
-	"internal/treelifecycle/lifecycle.go CheckReservation treelock.RequireTrees(treelock.RequireTrees)",
-	"internal/treelifecycle/lifecycle.go ConfirmCleanup treelock.RequireTrees(treelock.RequireTrees)",
-	"internal/treelifecycle/lifecycle.go Open treelock.RequireTrees(treelock.RequireTrees)",
-	"internal/treelifecycle/lifecycle.go ReserveCleanup treelock.RequireTrees(treelock.RequireTrees)",
-}
+// An untagged source file makes the table an input to the owning package's
+// analyzer in both Bazel and native Go builds.
+const censusFile = "barrier_census.go"
 
-func rowDir(row string) string {
-	file, _, _ := strings.Cut(row, " ")
-	return path.Dir(file)
-}
-
-func RequiredPackages() []string {
-	var dirs []string
-	for _, row := range census {
-		if dir := rowDir(row); !slices.Contains(dirs, dir) {
-			dirs = append(dirs, dir)
+func censusRows(dir string, file *ast.File) ([]string, error) {
+	if len(file.Decls) == 1 {
+		if decl, ok := file.Decls[0].(*ast.GenDecl); ok && decl.Tok == token.CONST && len(decl.Specs) == 1 {
+			spec := decl.Specs[0].(*ast.ValueSpec)
+			if len(spec.Names) == 1 && spec.Names[0].Name == "barrierCensus" && len(spec.Values) == 1 {
+				if literal, ok := spec.Values[0].(*ast.BasicLit); ok && literal.Kind == token.STRING {
+					table, err := strconv.Unquote(literal.Value)
+					if err == nil && strings.TrimSpace(table) != "" {
+						return parseRows(dir, table)
+					}
+				}
+			}
 		}
 	}
-	slices.Sort(dirs)
-	return dirs
+	return nil, fmt.Errorf("%s/%s must declare only const barrierCensus with a nonempty string literal", dir, censusFile)
 }
 
-func Receipt() string {
-	var receipt strings.Builder
-	receipt.WriteString(Analyzer.Name + " validated\n")
-	for _, dir := range RequiredPackages() {
-		receipt.WriteString("packages/daemon/" + dir + "\n")
+func parseRows(dir, table string) ([]string, error) {
+	rows := strings.Split(strings.TrimSpace(table), "\n")
+	for i, row := range rows {
+		file, call, _ := strings.Cut(row, " ")
+		if path.Dir(file) != dir || call == "" || !walked(dir, file) {
+			return nil, fmt.Errorf("barrier census: invalid row for %s: %q", dir, row)
+		}
+		if slices.Contains(rows[:i], row) {
+			return nil, fmt.Errorf("barrier census: duplicate row: %s", row)
+		}
 	}
-	return receipt.String()
+	return rows, nil
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -173,6 +126,7 @@ func Check(dir string, files []*ast.File, ignored []string, info *types.Info, fs
 	inStore := dir == "internal/store"
 	var at token.Pos
 	var sites []site
+	var census []string
 	var wrapped, untyped []problem
 	for _, file := range files {
 		filename := fset.File(file.FileStart).Name()
@@ -181,6 +135,13 @@ func Check(dir string, files []*ast.File, ignored []string, info *types.Info, fs
 		}
 		if at == token.NoPos {
 			at = file.Package
+		}
+		if path.Base(filename) == censusFile {
+			var err error
+			census, err = censusRows(dir, file)
+			if err != nil {
+				report(analysis.Diagnostic{Pos: file.Package, Message: err.Error()})
+			}
 		}
 		found, marks := walkFile(path.Join(dir, path.Base(filename)), file, info, fset, inStore)
 		sites = append(sites, found...)
@@ -191,7 +152,7 @@ func Check(dir string, files []*ast.File, ignored []string, info *types.Info, fs
 			continue
 		}
 		name := path.Join(dir, path.Base(filename))
-		if inStore {
+		if inStore || path.Base(filename) == censusFile {
 			untyped = append(untyped, problem{message: fmt.Sprintf("barrier census: %s is outside the typed Go build", name)})
 		}
 		src, err := read(filename)
@@ -230,7 +191,7 @@ func Check(dir string, files []*ast.File, ignored []string, info *types.Info, fs
 		}
 	}
 	for _, row := range census {
-		if rowDir(row) == dir && !got[row] {
+		if !got[row] {
 			report(analysis.Diagnostic{Pos: at, Message: "a site of the table takes neither barrier: " + row})
 		}
 	}
