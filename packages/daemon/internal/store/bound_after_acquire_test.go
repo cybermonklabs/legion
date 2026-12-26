@@ -19,40 +19,58 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 	t.Parallel()
 	ctx := context.Background()
 	const write, held = 500 * time.Millisecond, 1500 * time.Millisecond
-	one := secondStore(t, migratedStore(t), func(config *pgxpool.Config) { config.MaxConns = 1 })
+	diagnostic := newClaimWriteDiagnostic(t)
+	one := secondStore(t, migratedStore(t), func(config *pgxpool.Config) {
+		config.MaxConns = 1
+		diagnostic.configure(config)
+	})
 	c := supervise.Claim{Token: "legion-legion-legion-209-implementer", Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-209", Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle}
-	if err := one.PutClaim(ctx, c); err != nil {
+	seed := diagnostic.beginCall(t, ctx, "seed_claim")
+	err := one.PutClaim(ctx, c)
+	diagnostic.endCall(seed, err)
+	if err != nil {
 		t.Fatalf("seed the claim: %v", err)
 	}
 	holdTheConnection := func(t *testing.T) (<-chan error, time.Time) {
 		t.Helper()
 		holding, ended := make(chan time.Time, 1), make(chan error, 1)
+		holderCtx := pg.ForConcurrentWorker(ctx)
+		holder := diagnostic.beginCall(t, holderCtx, "holder")
 		go func() {
-			ended <- Transact(pg.ForConcurrentWorker(ctx), one.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			err := Transact(holderCtx, one.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				diagnostic.observe(ctx, tx.Conn(), holder, "holder", "holder_enter", nil, nil)
 				holding <- time.Now()
 				_, err := tx.Exec(ctx, "select pg_sleep($1)", held.Seconds())
 				return err
 			})
+			diagnostic.endCall(holder, err)
+			ended <- err
 		}()
 		return ended, testwait.Receive(t, "the holder to take the pool's one connection", holding)
 	}
 	stored := func(t *testing.T) supervise.ClaimState {
 		t.Helper()
 		var state string
-		if err := one.Pool().QueryRow(ctx, `select state from claims where token = $1`, c.Token).Scan(&state); err != nil {
+		read := diagnostic.beginCall(t, ctx, "state_read")
+		err := one.Pool().QueryRow(ctx, `select state from claims where token = $1`, c.Token).Scan(&state)
+		diagnostic.endCall(read, err)
+		if err != nil {
 			t.Fatalf("read the claim: %v", err)
 		}
 		return supervise.ClaimState(state)
 	}
 
 	t.Run("the bound over the whole write cuts it in the queue", func(t *testing.T) {
+		diagnostic.leaf(t)
 		ended, _ := holdTheConnection(t)
 		bounded, cancel := context.WithTimeout(pg.ForConcurrentWorker(ctx), write)
 		defer cancel()
 		queued := c
 		queued.State = supervise.StateQueued
+		call := diagnostic.beginCall(t, bounded, "put_claim")
 		err := one.PutClaim(bounded, queued)
+		diagnostic.endCall(call, err)
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("a write queued %s behind the pool's one connection under a %s bound over the whole write = %v, want the deadline: the queue alone outlasts it", held, write, err)
 		}
@@ -65,12 +83,16 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 	})
 
 	t.Run("the bound after the connection lets it wait and land", func(t *testing.T) {
+		diagnostic.leaf(t)
 		ended, heldAt := holdTheConnection(t)
 		bounded, cancel := pg.BoundAfterAcquire(pg.ForConcurrentWorker(ctx), 10*time.Second, write)
 		defer cancel()
 		queued := c
 		queued.State = supervise.StateQueued
-		if err := one.PutClaim(bounded, queued); err != nil {
+		call := diagnostic.beginCall(t, bounded, "put_claim")
+		err := one.PutClaim(bounded, queued)
+		diagnostic.endCall(call, err)
+		if err != nil {
 			t.Fatalf("a write queued %s behind the pool's one connection, bounded %s after it holds one = %v, want it landed", held, write, err)
 		}
 		if waited := time.Since(heldAt); waited < held {
@@ -85,13 +107,17 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 	})
 
 	t.Run("the bound after the connection still cuts a slow write", func(t *testing.T) {
+		diagnostic.leaf(t)
 		bounded, cancel := pg.BoundAfterAcquire(pg.ForConcurrentWorker(ctx), 10*time.Second, write)
 		defer cancel()
 		started := time.Now()
+		call := diagnostic.beginCall(t, bounded, "slow_write")
 		err := Transact(bounded, one.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			diagnostic.observe(ctx, tx.Conn(), call, "slow_write", "body_enter", nil, nil)
 			_, err := tx.Exec(ctx, "select pg_sleep($1)", held.Seconds())
 			return err
 		})
+		diagnostic.endCall(call, err)
 		if err == nil {
 			t.Fatalf("a write that holds its connection %s under a %s bound answered nil, want it cut", held, write)
 		}
@@ -104,12 +130,15 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 	})
 
 	t.Run("the acquire bound ends a wait nobody frees", func(t *testing.T) {
+		diagnostic.leaf(t)
 		ended, _ := holdTheConnection(t)
 		bounded, cancel := pg.BoundAfterAcquire(pg.ForConcurrentWorker(ctx), 300*time.Millisecond, write)
 		defer cancel()
 		queued := c
 		queued.State = supervise.StateIdle
+		call := diagnostic.beginCall(t, bounded, "put_claim")
 		err := one.PutClaim(bounded, queued)
+		diagnostic.endCall(call, err)
 		if !errors.Is(err, pg.ErrAcquireBound) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("a write that waited its whole 300ms for the pool's one connection = %v, want the acquire bound's error naming the deadline", err)
 		}
