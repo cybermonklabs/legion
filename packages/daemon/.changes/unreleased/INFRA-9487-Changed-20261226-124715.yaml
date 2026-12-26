@@ -5,7 +5,8 @@ body: >-
   Merges in separate repositories get separate notices even when they have the same pull request number and commit.
   A scoped check uses an alternate repository name only when the recorded merge,
   verified transfer, and comparison identify the same GitHub repository.
-  Merges recorded without an ID require an exact repository-name match.
+  The rename pass saves evidence for merges whose stored ID matches the verified redirect.
+  Merges without an ID or transfer evidence still require an exact repository-name match.
 time: 2026-12-26T12:47:15Z
 custom:
   Issue: INFRA-9487

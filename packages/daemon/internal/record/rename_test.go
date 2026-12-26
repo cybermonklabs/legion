@@ -96,7 +96,8 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 		want := []RenameCandidate{
 			{Issue: "LEGION-1", Rows: map[RenameTable]int{RenameTableIssues: 1, RenameTablePullRequests: 1, RenameTableClearedPullRequests: 1,
 				RenameTableProductionChecks: 1, RenameTableRepoNotes: 1, RenameTableMergeSnapshot: 1},
-				Spellings: []string{"SJAWHAR/Legion", "Sjawhar/legion"}},
+				Spellings: []string{"SJAWHAR/Legion", "Sjawhar/legion"},
+				Merges:    []Merge{{Number: 7, SHA: "merge-7", Repo: "Sjawhar/legion"}}},
 			{Issue: "LEGION-3", Rows: map[RenameTable]int{RenameTableMergeSnapshot: 1}},
 			{Issue: "LEGION-9", Rows: map[RenameTable]int{RenameTableRepoNotes: 1}, Spellings: []string{from}},
 		}

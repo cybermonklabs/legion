@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,10 +72,23 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 				if err != nil || !written {
 					return fmt.Errorf("seed pre-transfer merge: written=%t, err=%v", written, err)
 				}
+				if tc.untrusted {
+					// This second merge is recorded only on a linked pull request.
+					const linkedNumber = 44
+					if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
+						Issue: issue, Linked: true, Repo: oldRepo, Number: linkedNumber, Branch: "fix/linked",
+						State: record.PullRequestMerged, Base: "main", HeadSHA: strings.Repeat("8", 40),
+						MergeSHA: strings.Repeat("9", 40), MergedAt: merge.MergedAt.Add(-time.Minute),
+					}); err != nil {
+						return err
+					}
+					return r.records.ReplacePullRequestLinks(ctx, tx, issue, []record.PullRequestLink{{Repo: oldRepo, Number: linkedNumber}})
+				}
 				return nil
 			}); err != nil {
 				t.Fatal(err)
 			}
+			var sourceMerges []record.Merge
 			runRename := func(from, to, oldAnswer string, installed, keep bool) {
 				t.Helper()
 				renames := ghrepo.MustRenames(ghrepo.MustRename(from, to))
@@ -97,6 +111,17 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 					},
 					written: func() {}, log: quietLogger()}
 				if tc.untrusted {
+					if oldAnswer == "301 "+to {
+						candidates, err := pass.candidates(ctx, from, []string{issue})
+						if err != nil {
+							t.Fatal(err)
+						}
+						for _, candidate := range candidates {
+							if candidate.Issue == issue {
+								sourceMerges = candidate.Merges
+							}
+						}
+					}
 					pass.run(ctx, nil)
 					return
 				}
@@ -174,10 +199,29 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 			}
 			var trusted map[string]record.Merge
 			if tc.untrusted {
-				var count int
-				if err := r.pool.QueryRow(ctx, `select count(*) from close_check_merge_renames`).Scan(&count); err != nil || count != 0 {
-					t.Fatalf("an unfilled candidate wrote evidence: rows=%d, err=%v", count, err)
+				var evidence []record.CloseCheckMergeRename
+				if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					evidence, err = r.records.CloseCheckMergeRenames(ctx, tx, issue)
+					return err
+				}); err != nil {
+					t.Fatal(err)
 				}
+				t.Logf("verified rename to %s; close_check_merge_renames readback for %s: %+v", tc.recorded, issue, evidence)
+				if len(evidence) != 0 {
+					t.Errorf("a merge without a recorded ID wrote transfer evidence: %+v", evidence)
+				}
+				wantSnapshot := merge
+				wantSnapshot.Repo = oldRepo
+				if !containsMerge(sourceMerges, wantSnapshot) {
+					t.Errorf("rename candidate lacks issue merge %+v: %+v", wantSnapshot, sourceMerges)
+				}
+				wantLinked := record.Merge{Repo: oldRepo, Number: 44, Base: "main", Head: strings.Repeat("8", 40),
+					SHA: strings.Repeat("9", 40), MergedAt: merge.MergedAt.Add(-time.Minute)}
+				if !containsMerge(sourceMerges, wantLinked) {
+					t.Errorf("rename candidate lacks linked merge %+v: %+v", wantLinked, sourceMerges)
+				}
+				t.Logf("rename candidate source merges: %+v", sourceMerges)
 			} else {
 				observed := merge
 				observed.RepositoryID = repositoryID
@@ -310,4 +354,13 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Compare the merge time by instant: the pull reader can return a different location.
+func containsMerge(merges []record.Merge, want record.Merge) bool {
+	return slices.ContainsFunc(merges, func(got record.Merge) bool {
+		sameTime := got.MergedAt.Equal(want.MergedAt)
+		got.MergedAt = want.MergedAt
+		return sameTime && got == want
+	})
 }

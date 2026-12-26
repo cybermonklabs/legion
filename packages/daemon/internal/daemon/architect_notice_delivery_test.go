@@ -806,11 +806,17 @@ type overdueReadInput struct {
 	Design           config.DesignGate
 	Answers          map[string]record.CheckReadAnswer
 	Rename           [2]string
-	TrustedMerges    map[string]record.Merge
+	// TrustedMerges supplies observations to the test-only reader.
+	TrustedMerges map[string]record.Merge
 }
 
+// overdueFixtureStore is a test-only reader. It adds a fixture repository ID
+// to a matching issue merge so the test can exercise the overdue notice matcher.
+// The end-to-end production path remains unproven until #14441 supplies the ID
+// from storage.
 type overdueFixtureStore struct {
 	record.Store
+	// merges holds the test-only observations, keyed by issue.
 	merges map[string]record.Merge
 }
 

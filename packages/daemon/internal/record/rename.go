@@ -41,7 +41,7 @@ type RenameCandidate struct {
 	Issue     string
 	Rows      map[RenameTable]int
 	Spellings []string
-	// Merges holds trusted source observations, not identities inferred from Spellings.
+	// Merges holds recorded source merges; the writer checks their repository IDs.
 	Merges []Merge
 }
 
@@ -117,6 +117,40 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 			return nil, fmt.Errorf("read the %s rows of %s that name %s: %w", read.table, project, from, err)
 		}
 	}
+	var snapshotKeys, pullKeys []string
+	for key, candidate := range byIssue {
+		if candidate.Rows[RenameTableMergeSnapshot] != 0 {
+			snapshotKeys = append(snapshotKeys, key)
+		}
+		if candidate.Rows[RenameTablePullRequests] != 0 {
+			pullKeys = append(pullKeys, key)
+		}
+	}
+	records := NewStore()
+	issues, err := records.IssuesOf(ctx, tx, project, snapshotKeys)
+	if err != nil {
+		return nil, err
+	}
+	for i := range issues {
+		if merge := issues[i].Merge; merge.Merged() && merge.SHA != "" && strings.EqualFold(merge.Repo, from) {
+			candidate := byIssue[issues[i].Key]
+			candidate.Merges = append(candidate.Merges, merge)
+		}
+	}
+	pulls, err := records.PullRequestSetsOf(ctx, tx, pullKeys)
+	if err != nil {
+		return nil, err
+	}
+	for key, set := range pulls {
+		candidate := byIssue[key]
+		for i := range set {
+			pull := &set[i]
+			if IssueMerged(pull) && pull.MergeSHA != "" && strings.EqualFold(pull.Repo, from) {
+				candidate.Merges = append(candidate.Merges, pull.MergeSnapshot())
+			}
+		}
+	}
+
 	candidates := make([]RenameCandidate, 0, len(byIssue))
 	for _, candidate := range byIssue {
 		slices.Sort(candidate.Spellings)
