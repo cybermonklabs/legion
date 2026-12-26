@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,19 +23,26 @@ import (
 )
 
 const (
-	daemonNoticeReplayModel = "tests/models/notice-delivery/notice_delivery_daemon_replay.qnt"
-	daemonNoticeReplayIssue = "LEGION-1"
-	daemonNoticeReplayTopic = "notifications.role.legion-legion-legion-1-architect"
+	daemonNoticeReplayModel  = "tests/models/notice-delivery/notice_delivery_daemon_replay.qnt"
+	daemonNoticeReplayIssue  = "LEGION-1"
+	daemonNoticeReplayTopic  = "notifications.role.legion-legion-legion-1-architect"
+	daemonNoticeNoHTTPReply  = 0
+	daemonNoticeFirstBackoff = time.Second
 )
 
 func TestNoticeDeliveryDaemonModelReplay(t *testing.T) {
 	quint := modelreplay.Quint(t)
 	for _, tc := range []struct {
 		name, module string
-		lostAnswer   bool
+		firstStatus  int
+		firstErrors  []string
 	}{
-		{name: "deliveredOnRepublish", module: "notice_delivery_daemon_republish"},
-		{name: "maybeStored", module: "notice_delivery_daemon_maybe_stored", lostAnswer: true},
+		{name: "deliveredOnRepublish", module: "notice_delivery_daemon_republish", firstStatus: http.StatusNotFound,
+			firstErrors: []string{"listener returned 404", "holds no role"}},
+		{name: "maybeStored", module: "notice_delivery_daemon_maybe_stored", firstStatus: http.StatusServiceUnavailable,
+			firstErrors: []string{"listener returned 503", "maybe_stored"}},
+		{name: "lostHTTPReply", module: "notice_delivery_daemon_maybe_stored", firstStatus: daemonNoticeNoHTTPReply,
+			firstErrors: []string{"EOF"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := modelreplay.RunOptions{Main: daemonNoticeReplayModel, Module: tc.module, Seed: "0x3570", Traces: 1, Samples: 256, Steps: 12}
@@ -47,7 +55,7 @@ func TestNoticeDeliveryDaemonModelReplay(t *testing.T) {
 				t.Fatalf("Quint trace %s did not reach %s at seed %s (last state %d)", trace.Name, tc.name, opts.Seed, last.Index)
 			}
 			t.Logf("Quint trace %s reached %s at seed %s", trace.Name, tc.name, opts.Seed)
-			replayDaemonNotice(t, trace, tc.lostAnswer)
+			replayDaemonNotice(t, trace, tc.firstStatus, tc.firstErrors)
 		})
 	}
 }
@@ -67,26 +75,32 @@ func daemonNoticeValue[T any](t *testing.T, state modelreplay.State, name string
 	return zero
 }
 
-func replayDaemonNotice(t *testing.T, trace modelreplay.Trace, lostAnswer bool) {
+func replayDaemonNotice(t *testing.T, trace modelreplay.Trace, firstStatus int, firstErrors []string) {
 	t.Helper()
 	delivery := newCatchUpDelivery(t)
-	delivery.putSpecGate(t, "artifact-spec", 7)
+	delivery.putSpecGate(t, "artifact-spec", 6)
 	clock := delivery.now.UTC().Truncate(time.Microsecond)
 	delivery.runner.now = func() time.Time { return clock }
-	listener := &daemonNoticeReplayEndpoint{}
+	listener := &daemonNoticeReplayEndpoint{
+		readFirstPublish: func(ctx context.Context, rowID int64) (record.FirstPublish, error) {
+			var first record.FirstPublish
+			err := delivery.pool.QueryRow(ctx, "select first_publish from outbox where id = $1", rowID).Scan(&first)
+			return first, err
+		},
+	}
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
 	delivery.runner.notices = notify.New(server.URL, "")
 
 	var rowID int64
 	var rowKeyOnWire, firstBody string
+	var firstPublish record.FirstPublish
 	var retryAt time.Time
 	var publishes int64
-	var firstStatus int
 
 	run := func(status int, sends int) daemonNoticeReplayRequest {
 		t.Helper()
-		before := listener.respondWith(status)
+		before := listener.respondWith(status, rowID)
 		if err := delivery.runner.RunOnce(t.Context()); err != nil {
 			t.Fatalf("run daemon outbox at %v: %v", clock, err)
 		}
@@ -99,6 +113,50 @@ func replayDaemonNotice(t *testing.T, trace modelreplay.Trace, lostAnswer bool) 
 		}
 		return requests[0]
 	}
+	observeProducer := func() error {
+		wantRows := 0
+		if rowID != 0 && publishes < 2 {
+			wantRows = 1
+		}
+		if got := outboxRows(t, delivery.pool); got != wantRows {
+			return fmt.Errorf("outbox has %d rows, want %d after %d HTTP sends for row %d", got, wantRows, publishes, rowID)
+		}
+		if wantRows == 0 {
+			return nil
+		}
+		var attempts int64
+		var nextAt time.Time
+		var leaseToken, lastError string
+		var hasFirst bool
+		var first record.FirstPublish
+		err := delivery.pool.QueryRow(t.Context(), `select attempts, next_at, lease_token, last_error,
+			first_publish is not null, coalesce(first_publish, '{}'::jsonb)
+			from outbox where id = $1`, rowID).Scan(&attempts, &nextAt, &leaseToken, &lastError, &hasFirst, &first)
+		if err != nil {
+			return fmt.Errorf("read retained outbox row %d: %w", rowID, err)
+		}
+		if attempts != publishes || leaseToken != "" {
+			return fmt.Errorf("row %d has attempts=%d lease=%q, want %d released attempts", rowID, attempts, leaseToken, publishes)
+		}
+		if publishes == 0 {
+			if hasFirst || nextAt.After(clock) || lastError != "" {
+				return fmt.Errorf("unsent row %d has first publish=%v next_at=%v last_error=%q", rowID, hasFirst, nextAt, lastError)
+			}
+			return nil
+		}
+		if !nextAt.Equal(retryAt) {
+			return fmt.Errorf("row %d retries at %v after the first send, want %v", rowID, nextAt, retryAt)
+		}
+		for _, expected := range firstErrors {
+			if !strings.Contains(lastError, expected) {
+				return fmt.Errorf("row %d retained error %q after the first send, want %q", rowID, lastError, expected)
+			}
+		}
+		if !hasFirst || first != firstPublish {
+			return fmt.Errorf("row %d did not preserve its first publish in PostgreSQL: %+v", rowID, first)
+		}
+		return nil
+	}
 	publish := func(status int) {
 		t.Helper()
 		got := run(status, 1)
@@ -107,8 +165,13 @@ func replayDaemonNotice(t *testing.T, trace modelreplay.Trace, lostAnswer bool) 
 			t.Fatalf("publish carried %s %s with body %q, read error %v", got.method, got.path, got.body, got.err)
 		}
 		if request.Topic != daemonNoticeReplayTopic || request.DedupeKey != rowKeyOnWire || request.Keep == nil || *request.Keep ||
-			request.KeepFor != "" || request.Handoff == nil || *request.Handoff || request.Message != "catch-up on LEGION-1" || request.Payload == nil {
+			request.KeepFor != "" || request.SourceSession != "" || request.Handoff == nil || *request.Handoff ||
+			request.Message != "catch-up on LEGION-1" || request.Payload == nil {
 			t.Fatalf("publish of row %d under %s sent the wrong role envelope: %s", rowID, rowKeyOnWire, got.body)
+		}
+		want := record.FirstPublish{DedupeKey: rowKeyOnWire, Message: request.Message, Payload: *request.Payload}
+		if got.recordErr != nil || got.recorded != want {
+			t.Fatalf("row %d had first publish %+v when the HTTP request arrived, want %+v (read error %v)", rowID, got.recorded, want, got.recordErr)
 		}
 		publishes++
 		if publishes != 1 {
@@ -117,34 +180,16 @@ func replayDaemonNotice(t *testing.T, trace modelreplay.Trace, lostAnswer bool) 
 			}
 			return
 		}
-		firstBody = got.body
 		if !strings.Contains(*request.Payload, `"artifact":"artifact-spec","version":7`) {
 			t.Fatalf("first catch-up omits spec version 7: %s", *request.Payload)
 		}
 		if status == http.StatusOK {
 			t.Fatal("the trace reached a successful publish without a refused or ambiguous first publish")
 		}
-		var attempts int
-		var leaseToken, lastError string
-		var first record.FirstPublish
-		err := delivery.pool.QueryRow(t.Context(), `select attempts, next_at, lease_token, last_error, first_publish
-			from outbox where id = $1`, rowID).Scan(&attempts, &retryAt, &leaseToken, &lastError, &first)
-		if err != nil {
-			t.Fatalf("first publish answered %d: read retained outbox row %d: %v", status, rowID, err)
-		}
-		noHolder := status == http.StatusNotFound
-		if attempts != 1 || leaseToken != "" || !retryAt.After(clock) ||
-			!strings.Contains(lastError, fmt.Sprintf("listener returned %d", status)) ||
-			strings.Contains(lastError, "holds no role") != noHolder ||
-			strings.Contains(lastError, "maybe_stored") == noHolder {
-			t.Fatalf("first publish answered %d: row %d has attempts=%d lease=%q next_at=%v last_error=%q; want one released attempt with a future retry and its classified refusal",
-				status, rowID, attempts, leaseToken, retryAt, lastError)
-		}
-		if first.DedupeKey != rowKeyOnWire || first.Message != request.Message || first.Payload != *request.Payload {
-			t.Fatalf("row %d did not preserve its first publish in PostgreSQL: %+v", rowID, first)
-		}
+		firstBody = got.body
+		firstPublish = want
+		retryAt = clock.Add(daemonNoticeFirstBackoff)
 		delivery.putSpecGate(t, "artifact-spec", 8)
-		run(http.StatusOK, 0)
 	}
 
 	modelreplay.Replay(t, trace, func(state modelreplay.State) error {
@@ -152,7 +197,11 @@ func replayDaemonNotice(t *testing.T, trace modelreplay.Trace, lostAnswer bool) 
 		if daemonNoticeValue[bool](t, state, "keepFor") || notice["target"] != "role" {
 			return fmt.Errorf("expected a notice to the role using keep false, got %v", notice)
 		}
-		if rowID == 0 && notice["phase"] == "waiting" {
+		modelRows := daemonNoticeValue[modelreplay.Set](t, state, "rows")
+		if rowID == 0 && len(modelRows) != 0 {
+			if len(modelRows) != 1 || notice["phase"] != "waiting" {
+				return fmt.Errorf("expected one new model row for a waiting notice, got %v and %v", modelRows, notice)
+			}
 			keptCatchUp(t, delivery.pool, delivery.records, daemonNoticeReplayIssue, 1, clock)
 			rows := catchUpRows(t, delivery.pool, daemonNoticeReplayIssue)
 			if len(rows) != 1 {
@@ -160,10 +209,17 @@ func replayDaemonNotice(t *testing.T, trace modelreplay.Trace, lostAnswer bool) 
 			}
 			rowID = rows[0].ID
 			rowKeyOnWire = rowKey(t, delivery.pool, rowID)
+			delivery.putSpecGate(t, "artifact-spec", 7)
 		}
 		answers := daemonNoticeValue[modelreplay.Set](t, state, "answers")
 		if len(answers) == 0 {
-			return nil
+			if publishes == 1 {
+				clock = retryAt.Add(-time.Microsecond)
+			}
+			if publishes != 0 {
+				run(http.StatusOK, 0)
+			}
+			return observeProducer()
 		}
 		if len(answers) != 1 || rowID == 0 {
 			return fmt.Errorf("expected one answer to a queued notice, got %v for row %d", answers, rowID)
@@ -175,29 +231,35 @@ func replayDaemonNotice(t *testing.T, trace modelreplay.Trace, lostAnswer bool) 
 		}
 		role := daemonNoticeValue[modelreplay.Record](t, state, "role")
 		switch {
-		case publishes == 0 && !lostAnswer && role["live"] == false && answer["outcome"] == "failed":
-			firstStatus = http.StatusNotFound
+		case publishes == 0 && firstStatus == http.StatusNotFound && role["live"] == false && answer["outcome"] == "failed":
 			publish(firstStatus)
-		case publishes == 0 && lostAnswer && role["live"] == true && answer["outcome"] == "held":
-			firstStatus = http.StatusServiceUnavailable
+		case publishes == 0 && firstStatus != http.StatusNotFound && role["live"] == true && answer["outcome"] == "held":
 			publish(firstStatus)
 		case publishes == 1 && firstStatus == http.StatusNotFound && role["live"] == true && answer["outcome"] == "stored":
+			if notice["phase"] != "waiting" {
+				return fmt.Errorf("the stored answer must precede the model's receipt: %v", notice)
+			}
 			clock = retryAt
 			publish(http.StatusOK)
 		default:
 			return fmt.Errorf("unexpected role answer %v with holder %v after %d publishes", answer, role, publishes)
 		}
-		if publishes == 2 && outboxRows(t, delivery.pool) != 0 {
-			return fmt.Errorf("successful publish did not settle outbox row %d before the model's take", rowID)
-		}
-		return nil
+		return observeProducer()
 	})
-	if lostAnswer && publishes == 1 && firstStatus == http.StatusServiceUnavailable {
+	last := trace.States[len(trace.States)-1]
+	if firstStatus != http.StatusNotFound && publishes == 1 {
+		notice := daemonNoticeValue[modelreplay.Record](t, last, "notice")
+		if notice["phase"] != "waiting" || notice["held"] != true {
+			t.Fatalf("the model must wait for a receipt after a lost answer: %v", notice)
+		}
 		clock = retryAt
 		publish(http.StatusOK)
 	}
-	if left := outboxRows(t, delivery.pool); publishes != 2 || left != 0 {
-		t.Fatalf("after replay, sent %d publishes with %d outbox rows left, want two attempts of row %d and no rows left", publishes, left, rowID)
+	if publishes != 2 {
+		t.Fatalf("after replay, sent %d publishes, want two attempts of row %d", publishes, rowID)
+	}
+	if err := observeProducer(); err != nil {
+		t.Fatal(err)
 	}
 	clock = clock.Add(outboxLease + time.Minute)
 	run(http.StatusOK, 0)
@@ -206,18 +268,23 @@ func replayDaemonNotice(t *testing.T, trace modelreplay.Trace, lostAnswer bool) 
 type daemonNoticeReplayRequest struct {
 	method, path, body string
 	err                error
+	recorded           record.FirstPublish
+	recordErr          error
 }
 
 type daemonNoticeReplayEndpoint struct {
-	mu       sync.Mutex
-	status   int
-	requests []daemonNoticeReplayRequest
+	mu               sync.Mutex
+	status           int
+	rowID            int64
+	requests         []daemonNoticeReplayRequest
+	readFirstPublish func(context.Context, int64) (record.FirstPublish, error)
 }
 
-func (e *daemonNoticeReplayEndpoint) respondWith(status int) int {
+func (e *daemonNoticeReplayEndpoint) respondWith(status int, rowID int64) int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.status = status
+	e.rowID = rowID
 	return len(e.requests)
 }
 
@@ -230,12 +297,20 @@ func (e *daemonNoticeReplayEndpoint) requestsSince(before int) []daemonNoticeRep
 func (e *daemonNoticeReplayEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	e.mu.Lock()
-	e.requests = append(e.requests, daemonNoticeReplayRequest{method: r.Method, path: r.URL.Path, body: string(body), err: err})
-	status := e.status
+	status, rowID := e.status, e.rowID
+	e.mu.Unlock()
+	first, recordErr := e.readFirstPublish(r.Context(), rowID)
+	e.mu.Lock()
+	e.requests = append(e.requests, daemonNoticeReplayRequest{
+		method: r.Method, path: r.URL.Path, body: string(body), err: err, recorded: first, recordErr: recordErr,
+	})
 	e.mu.Unlock()
 	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
 		http.Error(w, "unexpected request", http.StatusNotFound)
 		return
+	}
+	if status == daemonNoticeNoHTTPReply {
+		panic(http.ErrAbortHandler)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if status == http.StatusServiceUnavailable {

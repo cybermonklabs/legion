@@ -1852,13 +1852,15 @@
         "packages/daemon/internal/daemon/notice_exceptions.go",
         "packages/daemon/internal/daemon/outbox.go",
         "packages/daemon/internal/notify/notify.go",
+        "packages/daemon/internal/record/store_outbox_leases.go",
         "packages/envoy/cmd/listener/api.go",
         "packages/envoy/cmd/listener/confirmed.go",
         "packages/envoy/cmd/listener/relay_receipt.go",
         "packages/envoy/cmd/listener/role_keep.go",
         "packages/envoy/cmd/listener/role_takeover.go",
         "packages/envoy/cmd/listener/send_role.go",
-        "packages/envoy/cmd/listener/session_relay.go"
+        "packages/envoy/cmd/listener/session_relay.go",
+        "packages/envoy/internal/bus/nats.go"
       ],
       "quint": {
         "main": "notice_delivery_checks.qnt",

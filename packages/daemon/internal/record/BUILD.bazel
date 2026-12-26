@@ -441,3 +441,9 @@ go_test_part(
     package_test_files = False,
     services = ["postgres"],
 )
+
+# keep
+exports_files(
+    ["store_outbox_leases.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

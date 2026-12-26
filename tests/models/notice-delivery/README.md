@@ -147,15 +147,16 @@ One notice, one role and the controller; upgrade notices, the issue write and th
 
 ## Replay against the listener and daemon
 
-Quint generates four timed-publish traces for the listener.
+Quint generates five timed-publish traces for the listener.
 The replay drives the listener's publish and role-claim routes, reads the stored frame and its deadline from JetStream, and exercises delivery to the current or next holder.
-The replay checks that the listener stores the sender's receipt after the session answers `done` and before it acknowledges the JetStream message.
+When an HTTP reply is lost, retrying the same key leaves exactly one frame with the original event ID.
+The replay checks that the listener stores one sender receipt for the event after the session answers `done` and before it acknowledges the JetStream message.
 At expiry, the listener advances the kept-lane cursor and writes the sender a dead letter for the original notice.
 
 The daemon replay starts an outbox notice in PostgreSQL and runs the current executor and HTTP publisher.
-A test endpoint returns Envoy's publish responses for the role state in the trace.
-The replay checks that a missing holder leaves the notice pending and that a later attempt keeps the same key and request body.
-The daemon sends a boolean `keep` field, and this path sets it to false.
+A test endpoint returns Envoy's publish responses for the role state in the trace or closes the connection without a response.
+The replay reads the first publish from PostgreSQL when the HTTP request arrives, checks the pending row through retry backoff, and checks that HTTP 200 settles it.
+The daemon sends `keep: false`. A missing holder, an ambiguous response or a lost reply leaves the row pending. The eventual retry sends the same key and request bytes.
 Quint models the historical daemon's timed retries, fallback to the controller on an expired copy, and receipt-driven completion.
 Issue comments use a separate outbox handler.
 

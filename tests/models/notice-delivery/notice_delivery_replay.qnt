@@ -57,3 +57,30 @@ module notice_delivery_takeover_replay {
 module notice_delivery_expiry_replay {
   import notice_delivery_replay_path(PATH = "expiry").*
 }
+
+module notice_delivery_lost_reply_replay {
+  import notice_delivery(BUDGET = { churn: 0, ctrl: 0, losses: 1 }, SKEWS = Set(1)) as M from "./notice_delivery"
+  var phase: int
+  var requestKeep: int
+
+  action init = all { M::init, phase' = 0, requestKeep' = 0 }
+
+  action step = all {
+    phase' = phase + 1,
+    if (phase == 3) {
+      nondet r = M::rows.oneOf()
+      all { M::carry(r, false, true), requestKeep' = M::keepLeft(r) }
+    } else all {
+      requestKeep' = requestKeep,
+      any {
+        all { phase == 0, M::keepFor, M::role.live, M::tellHolder(M::ROLE) },
+        all { phase == 1, M::tellHolder(M::CTRL) },
+        all { phase == 2, M::raise },
+        all { phase == 4, nondet a = M::answers.oneOf() M::answer(a) },
+        all { phase == 5, nondet c = M::copies.oneOf() M::ack(c) },
+        all { phase == 6, M::tick },
+        all { phase == 7, nondet p = M::reports.oneOf() M::report(p) },
+      },
+    },
+  }
+}

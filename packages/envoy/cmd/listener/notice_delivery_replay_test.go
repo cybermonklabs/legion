@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -33,15 +35,17 @@ func TestNoticeDeliveryModelReplay(t *testing.T) {
 	runner := modelreplay.Quint(t)
 	for _, row := range []struct {
 		witness, module, watch string
-		samples                int
+		samples, steps         int
+		replay                 func(*testing.T, modelreplay.Trace)
 	}{
-		{"keptCopyTaken", "notice_delivery_kept_replay", "keptTaken", 64},
-		{"receiptEndedIt", "notice_delivery_stored_replay", "receipted", 64},
-		{"storedFrameTakenOver", "notice_delivery_takeover_replay", "takenOver", 256},
-		{"keptCopyExpired", "notice_delivery_expiry_replay", "", 64},
+		{"keptCopyTaken", "notice_delivery_kept_replay", "keptTaken", 64, 10, replayNoticeDelivery},
+		{"receiptEndedIt", "notice_delivery_stored_replay", "receipted", 64, 10, replayNoticeDelivery},
+		{"storedFrameTakenOver", "notice_delivery_takeover_replay", "takenOver", 256, 10, replayNoticeDelivery},
+		{"keptCopyExpired", "notice_delivery_expiry_replay", "", 64, 10, replayNoticeDelivery},
+		{"lostReplySettlesOnce", "notice_delivery_lost_reply_replay", "receipted", 64, 8, replayNoticeLostReply},
 	} {
 		t.Run(row.witness, func(t *testing.T) {
-			options := modelreplay.RunOptions{Main: noticeReplayModel, Module: row.module, Seed: "0x3570", Traces: 1, Samples: row.samples, Steps: 10}
+			options := modelreplay.RunOptions{Main: noticeReplayModel, Module: row.module, Seed: "0x3570", Traces: 1, Samples: row.samples, Steps: row.steps}
 			traces := runner.Run(t, options)
 			if len(traces) != options.Traces {
 				t.Fatalf("Quint generated %d traces for %s, want %d", len(traces), row.witness, options.Traces)
@@ -52,7 +56,7 @@ func TestNoticeDeliveryModelReplay(t *testing.T) {
 				t.Fatalf("Quint trace %s did not reach %s at seed %s", trace.Name, row.witness, options.Seed)
 			}
 			t.Logf("Quint witness %s in %s at seed %s", row.witness, trace.Name, options.Seed)
-			replayNoticeDelivery(t, trace)
+			row.replay(t, trace)
 		})
 	}
 }
@@ -162,19 +166,163 @@ func replayNoticeDelivery(t *testing.T, trace modelreplay.Trace) {
 	}
 }
 
-func replayNoticePublish(t *testing.T, rig *copiesRig, holder string, copy, answer modelreplay.Record, keep time.Duration, now, skew int64) (string, time.Time) {
+func replayNoticeLostReply(t *testing.T, trace modelreplay.Trace) {
 	t.Helper()
+	if len(trace.States) != 9 {
+		t.Fatalf("Quint generated %d states for the lost reply, want 9", len(trace.States))
+	}
+	carried, answered, taken, reported := trace.States[4], trace.States[5], trace.States[6], trace.States[8]
+	copies := noticeTraceValue[modelreplay.Set](t, carried, "copies")
+	answers := noticeTraceValue[modelreplay.Set](t, carried, "answers")
+	spent := noticeTraceValue[modelreplay.Record](t, carried, "spent")
+	keep := time.Duration(noticeTraceValue[*big.Int](t, carried, "requestKeep").Int64()) * noticeReplayUnit
+	if len(copies) != 1 || len(answers) != 1 || spent["losses"].(*big.Int).Int64() != 1 || keep <= 0 ||
+		!noticeTraceValue[bool](t, carried, "keepFor") {
+		t.Fatalf("expected a timed role publish with one lost reply, got copies %v, answers %v, spent %v, keep %s", copies, answers, spent, keep)
+	}
+	copy := copies[0].(modelreplay.Record)
+	answer := answers[0].(modelreplay.Record)
+	waiting := noticeTraceValue[modelreplay.Record](t, answered, "notice")
+	rows := noticeTraceValue[modelreplay.Set](t, answered, "rows")
+	standing := noticeTraceValue[modelreplay.Set](t, answered, "copies")
+	if copy["lane"] != "role" || copy["state"] != "stored" || answer["outcome"] != "held" ||
+		waiting["phase"] != "waiting" || waiting["held"] != true || waiting["outstanding"] != false ||
+		len(standing) != len(copies) || len(rows) != 1 || waiting["attempts"].(*big.Int).Int64() != 1 ||
+		len(noticeTraceValue[modelreplay.Set](t, answered, "answers")) != 0 {
+		t.Fatalf("lost reply did not leave one stored copy and the original notice waiting: copy=%v answer=%v notice=%v rows=%v standing=%v", copy, answer, waiting, rows, standing)
+	}
+	stillStored := standing[0].(modelreplay.Record)
+	if stillStored["state"] != "stored" || stillStored["lane"] != copy["lane"] || noticeReplayKey(stillStored) != noticeReplayKey(copy) {
+		t.Fatalf("model changed the original copy when it answered the lost reply: before=%v after=%v", copy, stillStored)
+	}
+	takenCopies := noticeTraceValue[modelreplay.Set](t, taken, "copies")
+	expected := noticeTraceValue[modelreplay.Set](t, taken, "reports")
+	pending := noticeTraceValue[modelreplay.Set](t, answered, "reports")
+	reached := noticeTraceValue[modelreplay.Record](t, reported, "notice")
+	if len(takenCopies) != len(copies) || takenCopies[0].(modelreplay.Record)["state"] != "taken" ||
+		len(pending) != 0 || len(expected) != 1 || reached["phase"] != "reached" ||
+		len(noticeTraceValue[modelreplay.Set](t, reported, "reports")) != 0 {
+		t.Fatalf("model did not take and report exactly once: copies=%v pending=%v reports=%v notice=%v", takenCopies, pending, expected, reached)
+	}
+
+	rig := newCopiesRig(t)
+	gate := holdNoticeReplayReceipt(t, rig)
+	defer gate.release()
+	const holderID = "ses_notice_replay_holder"
+	holder := startCopiesStandIn(t, rig.url, holderID, nil)
+	rig.register(t, holderID, nil)
+	rig.claim(t, holderID, noticeReplayRole, false)
+
 	key := noticeReplayKey(copy)
+	subject := contracts.LegacyAgentSubject(holderID)
+	publish, discarded := noticeReplayLossClient(t, rig, noticeReplayPublishBody(t, key, keep))
+	skew := noticeTraceValue[*big.Int](t, carried, "skew").Int64()
+	rig.listenerClock.pin(time.Now().Add(-time.Duration(skew) * noticeReplayUnit))
+	response, err := publish()
+	if response != nil {
+		_ = response.Body.Close()
+	}
+	if response != nil || !errors.Is(err, io.EOF) {
+		t.Fatalf("first publish under %s returned response=%v error=%v, want a lost HTTP reply", key, response, err)
+	}
+	if status := testwait.Receive(t, "the listener's discarded publish status", discarded); status != http.StatusOK {
+		t.Fatalf("discarded publish under %s returned status %d, want 200", key, status)
+	}
+	stored := rig.stored(t, subject)
+	if len(stored) != len(copies) {
+		t.Fatalf("JetStream holds %d frames for %s after the lost reply, want model count %d", len(stored), key, len(copies))
+	}
+	first := stored[0]
+	if first.seq == 0 || first.item.EventID == "" || first.item.DedupeKey != roleForwardDedupePrefix+key ||
+		first.item.Topic != contracts.RoleTopicPrefix+noticeReplayRole || first.item.SourceSession != receiptDaemon {
+		t.Fatalf("JetStream stored %+v, want a role frame from %s under %s", first.item, receiptDaemon, key)
+	}
+	now := noticeTraceValue[*big.Int](t, carried, "now").Int64()
+	base, _ := noticeReplayKeepEnd(t, rig, first, copy, now, skew)
+	frame := holder.receive(t, 1)[0]
+	if frame.seq != first.seq || frame.item.EventID != first.item.EventID || frame.item.DedupeKey != first.item.DedupeKey {
+		t.Fatalf("relayed frame %d %+v differs from stored frame %d %+v", frame.seq, frame.item, first.seq, first.item)
+	}
+	if before := reportsOn(t, rig.harness.client, receiptReports); len(before) != len(pending) {
+		t.Fatalf("receipt count before retry of %s = %d, want model count %d", key, len(before), len(pending))
+	}
+
+	rig.listenerClock.pin(base.Add(time.Duration(noticeTraceValue[*big.Int](t, answered, "now").Int64()) * noticeReplayUnit))
+	response, err = publish()
+	if err != nil {
+		t.Fatalf("retry publish under %s: %v", key, err)
+	}
+	defer response.Body.Close()
+	stored = rig.stored(t, subject)
+	if len(stored) != len(standing) || stored[0].seq != first.seq || stored[0].item.EventID != first.item.EventID ||
+		stored[0].item.DedupeKey != first.item.DedupeKey {
+		t.Fatalf("retry under %s left %d frames on %s, want only the original frame at sequence %d for event %s", key, len(stored), subject, first.seq, first.item.EventID)
+	}
+	var duplicate listenerwire.PublishResponse
+	err = json.NewDecoder(response.Body).Decode(&duplicate)
+	if err != nil || response.StatusCode != http.StatusOK || duplicate.Kept || !duplicate.Duplicate ||
+		duplicate.Holder != holderID || duplicate.DedupeKey != key || duplicate.EventID != first.item.EventID {
+		t.Fatalf("retry under %s returned %d %+v (%v), want the duplicate reply for event %s and holder %s", key, response.StatusCode, duplicate, err, first.item.EventID, holderID)
+	}
+	info, err := rig.consumers.Info(testwait.Context(t), holderID)
+	if err != nil {
+		t.Fatalf("read %s's consumer after retry under %s: %v", holderID, key, err)
+	}
+	if info.NumAckPending != len(standing) || info.AckFloor.Stream >= frame.seq {
+		t.Fatalf("after retry under %s consumer has %d pending and ack floor %d, want the original frame %d still pending",
+			key, info.NumAckPending, info.AckFloor.Stream, frame.seq)
+	}
+
+	rig.listenerClock.pin(base.Add(time.Duration(noticeTraceValue[*big.Int](t, taken, "now").Int64()) * noticeReplayUnit))
+	replayNoticeTake(t, rig, holder, frame, holderID, first.item.EventID, expected, gate)
+}
+
+func noticeReplayLossClient(t *testing.T, rig *copiesRig, body string) (func() (*http.Response, error), <-chan int) {
+	t.Helper()
+	discarded := make(chan int, 1)
+	var first atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(noticeReplayPublishContext(r.Context()))
+		if first.CompareAndSwap(false, true) {
+			recorder := httptest.NewRecorder()
+			rig.mux.ServeHTTP(recorder, r)
+			discarded <- recorder.Code
+			panic(http.ErrAbortHandler)
+		}
+		rig.mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return func() (*http.Response, error) {
+		r, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, server.URL+"/v1/messages/publish", strings.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		r.Header.Set("Content-Type", "application/json")
+		return server.Client().Do(r)
+	}, discarded
+}
+
+func noticeReplayPublishBody(t *testing.T, key string, keep time.Duration) string {
+	t.Helper()
 	request := listenerwire.PublishRequest{
 		MessageBody: listenerwire.MessageBody{Source: "agent", SourceSession: receiptDaemon, Message: noticeReplayText, DedupeKey: key, Handoff: new(false)},
 		Topic:       contracts.RoleTopicPrefix + noticeReplayRole,
 		Keep:        new(true),
 		KeepFor:     keep.String(),
 	}
-	body := string(mustJSON(t, request))
-	r := postJSON("/v1/messages/publish", body).WithContext(withBrokerCaller(t.Context(), ciphertoken.Caller{
+	return string(mustJSON(t, request))
+}
+
+func noticeReplayPublishContext(ctx context.Context) context.Context {
+	return withBrokerCaller(ctx, ciphertoken.Caller{
 		Session: receiptDaemon, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"EXAMPLE"}, LegionStatus: true,
-	}))
+	})
+}
+
+func replayNoticePublish(t *testing.T, rig *copiesRig, holder string, copy, answer modelreplay.Record, keep time.Duration, now, skew int64) (string, time.Time) {
+	t.Helper()
+	key := noticeReplayKey(copy)
+	r := postJSON("/v1/messages/publish", noticeReplayPublishBody(t, key, keep)).WithContext(noticeReplayPublishContext(t.Context()))
 	recorder := httptest.NewRecorder()
 	rig.listenerClock.pin(time.Now().Add(-time.Duration(skew) * noticeReplayUnit))
 	rig.mux.ServeHTTP(recorder, r)
@@ -200,19 +348,25 @@ func replayNoticePublish(t *testing.T, rig *copiesRig, holder string, copy, answ
 	if len(stored) != 1 || stored[0].item.EventID != response.EventID {
 		t.Fatalf("%s holds %v, want a single copy of %s", subject, stored, response.EventID)
 	}
-	base := stored[0].at.Add(-time.Duration(now+skew) * noticeReplayUnit)
-	until := base.Add(time.Duration(copy["until"].(*big.Int).Int64()) * noticeReplayUnit)
-	raw, err := rig.harness.client.JS().GetMsg(bus.Stream, stored[0].seq)
-	if err != nil {
-		t.Fatalf("read stored event %s at sequence %d: %v", response.EventID, stored[0].seq, err)
-	}
-	if got := raw.Time.Add(bus.KeepOf(raw.Header).For); !got.Equal(until) {
-		t.Fatalf("event %s has stream keep end %s, want model window ending at %s", response.EventID, got, until)
-	}
+	base, until := noticeReplayKeepEnd(t, rig, stored[0], copy, now, skew)
 	if response.Kept && response.KeptUntil != until.UnixMilli() {
 		t.Fatalf("kept answer ends at %d, want model window ending at %d", response.KeptUntil, until.UnixMilli())
 	}
 	return response.EventID, base
+}
+
+func noticeReplayKeepEnd(t *testing.T, rig *copiesRig, stored storedEnvelope, copy modelreplay.Record, now, skew int64) (time.Time, time.Time) {
+	t.Helper()
+	base := stored.at.Add(-time.Duration(now+skew) * noticeReplayUnit)
+	until := base.Add(time.Duration(copy["until"].(*big.Int).Int64()) * noticeReplayUnit)
+	raw, err := rig.harness.client.JS().GetMsg(bus.Stream, stored.seq)
+	if err != nil {
+		t.Fatalf("read stored event %s at sequence %d: %v", stored.item.EventID, stored.seq, err)
+	}
+	if got := raw.Time.Add(bus.KeepOf(raw.Header).For); !got.Equal(until) {
+		t.Fatalf("event %s has stream keep end %s, want model window ending at %s", stored.item.EventID, got, until)
+	}
+	return base, until
 }
 
 func replayNoticeTakeover(t *testing.T, rig *copiesRig, eventID string, keep time.Duration, wantUntil time.Time) {
@@ -333,7 +487,7 @@ func replayNoticeTake(t *testing.T, rig *copiesRig, holder *sessionStandIn, fram
 	if err != nil || stored.Sequence != frame.seq || stored.MsgID == "" {
 		t.Fatalf("read the stored frame of %s at %d: got sequence %d, message ID %q, error %v", eventID, frame.seq, stored.Sequence, stored.MsgID, err)
 	}
-	wantReceiptID := receiptKeyPrefix + noticeReplayRole + "." + stored.MsgID
+	wantReceiptID := "envoy.receipt." + noticeReplayRole + "." + stored.MsgID
 	holder.reply(frame, bus.RelayReplyReceived)
 	fence := rig.noneThroughMarker(t, holder, holderID)
 	holder.reply(fence, bus.RelayReplyReceived)
@@ -368,26 +522,30 @@ func replayNoticeTake(t *testing.T, rig *copiesRig, holder *sessionStandIn, fram
 			t.Fatalf("read %s's consumer while the receipt for %s is withheld: %v", holderID, eventID, err)
 		}
 		if ackStarted.Load() || info.NumAckPending != 1 || info.AckFloor.Stream >= frame.seq {
-			t.Fatalf("acknowledgement of %s started=%t, pending=%d, ack floor=%d; want sequence %d still pending while the receipt write is withheld",
+			t.Fatalf("consumer acknowledged %s before the receipt write succeeded: started=%t pending=%d ack floor=%d frame=%d",
 				eventID, ackStarted.Load(), info.NumAckPending, info.AckFloor.Stream, frame.seq)
 		}
 		if before := reportsOn(t, rig.harness.client, receiptReports); len(before) != 0 {
 			t.Fatalf("reports while the receipt write for %s is withheld: %+v, want none", eventID, before)
 		}
-		gate.release()
 	}
+	gate.release()
 	awaitAcked(t, rig.consumers, holderID, frame.seq)
+	if !rig.relays.lines.wait(testwait.Context(t)) {
+		t.Fatalf("receipt work for %s did not finish after session acknowledgement", eventID)
+	}
 	t.Logf("%s acknowledged %s at stream sequence %d", holderID, eventID, frame.seq)
 
 	actual := reportsOn(t, rig.harness.client, receiptReports)
 	if len(actual) != len(expected) {
 		t.Fatalf("receipt count after session acknowledgement of %s = %d, want model count %d", eventID, len(actual), len(expected))
 	}
-	if !withheld {
-		t.Fatalf("consumer acknowledged %s before the relay reached the receipt write", eventID)
-	}
-	if ackBeforeReceipt.Load() {
+	if !withheld || ackBeforeReceipt.Load() {
 		t.Fatalf("consumer acknowledged %s before the receipt write succeeded", eventID)
+	}
+	receiptFrame, err := rig.harness.client.LastStoredMessage(testwait.Context(t), receiptReports)
+	if err != nil || receiptFrame.MsgID != wantReceiptID {
+		t.Fatalf("stored receipt of %s has message ID %q, want %q (read error %v)", eventID, receiptFrame.MsgID, wantReceiptID, err)
 	}
 	for i, value := range expected {
 		want := value.(modelreplay.Record)
