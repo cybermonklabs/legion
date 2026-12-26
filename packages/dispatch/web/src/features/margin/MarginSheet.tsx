@@ -435,7 +435,7 @@ export function MarginSheet({
             // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes where the focus first came into the compose from, for the compose's hand-off as it closes (`useFocusHandOff`), so the box needs no role of its own.
             <div
               className="contents"
-              key={`${composer.anchor.artifact}:${composer.seq ?? ""}`}
+              key={`${composer.artifact}:${composer.seq ?? ""}`}
               onFocus={composeOpener.onFocus}
               ref={composeRef}
             >
