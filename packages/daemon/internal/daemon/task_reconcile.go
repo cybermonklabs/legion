@@ -174,6 +174,15 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if snapshot.Revision < hint.Revision {
 		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
 	}
+	var foldErr error
+	if snapshot.Project == q.work.dispatchProject && snapshot.Status == record.DoneStatus && q.work.records != nil {
+		recorded, err := q.work.recordOf(ctx, snapshot.Issue)
+		if err != nil {
+			foldErr = err
+		} else {
+			foldErr = q.work.applyCommittedTaskFold(ctx, recorded, snapshot.Revision)
+		}
+	}
 	var resumed bool
 	if snapshot.Project == q.work.dispatchProject {
 		if snapshot.Open && snapshot.Status == "todo" && snapshot.Parent != nil {
@@ -237,14 +246,17 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			q.wakeOutsideIssue(source)
 		}
 	}
-	return q.apply(ctx, snapshot, hint)
+	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
 }
 
 func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
 	q.work.engine.UseTaskSynchronize()
 	spec.OutsideIssue = q.tracksOutsideIssue
 	spec.HandoffIssue = q.offer
-	spec.DispatchGap = q.requestRoster
+	spec.DispatchGap = func() {
+		q.requestRoster()
+		q.work.wakeIssueRelist()
+	}
 	spec.SelectedTaskWorkflow = q.selectedTaskWorkflow
 }
 
@@ -1346,6 +1358,11 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 	managed := snapshot.Labeled || snapshot.Parent != nil
 	closed := snapshot.Status == "done"
 	stopped := local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !managed && !closed
+	taskSlots := snapshot.Tasks
+	releasingPlan := snapshot.PlanTask != nil && snapshot.PlanTask.ReleaseRequired && team != "" && snapshot.PlanTask.TeamRun == team
+	if releasingPlan {
+		taskSlots = slices.Concat(taskSlots, []dispatch.WorkflowTaskSlot{*snapshot.PlanTask})
+	}
 	origin := snapshot.OpeningGitHubReference
 	facts := taskgraph.Issue{
 		Runnable:       snapshot.Open && !stopped && !closed && snapshot.Status != "todo" && snapshot.Status != "triage",
@@ -1354,9 +1371,9 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		Admitted:       local.admitted,
 		Approved:       !snapshot.Approval.Required || snapshot.Approval.Approved,
 		Selected:       snapshot.Plan != nil || snapshot.PlanTask != nil && snapshot.PlanTask.TeamRun != "" && snapshot.PlanTask.TeamRun != team,
-		DefaultBlocked: origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot),
+		DefaultBlocked: releasingPlan || origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot),
 		TeamRun:        team,
-		Slots:          make([]taskgraph.Slot, 0, len(snapshot.Tasks)),
+		Slots:          make([]taskgraph.Slot, 0, len(taskSlots)),
 		SelectedWork:   selectedTaskWork(snapshot),
 		AllTasksCancelled: snapshot.Plan != nil && snapshot.Plan.Source == "owner" &&
 			snapshot.Plan.ArtifactID != nil && snapshot.Plan.Version != nil &&
@@ -1372,15 +1389,16 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 			definitions[task.ID] = task
 		}
 	}
-	slots := make(map[string]dispatch.WorkflowTaskSlot, len(snapshot.Tasks))
-	for _, slot := range snapshot.Tasks {
+	slots := make(map[string]dispatch.WorkflowTaskSlot, len(taskSlots))
+	for _, slot := range taskSlots {
 		if attempt, found := taskAttemptOf(snapshot, slot.Attempt); found && attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
 			continue
 		}
 		task := definitions[slot.ID]
 		facts.Slots = append(facts.Slots, taskgraph.Slot{
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role), Type: task.Type,
-			Ready: slot.Ready, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled, Releasing: slot.ClosedAt != nil,
+			Ready: slot.Ready, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled,
+			Releasing: slot.ClosedAt != nil || slot.ReleaseRequired,
 		})
 		slots[slot.Key] = slot
 	}

@@ -14,10 +14,13 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 const custodyTestIssue = "LEGION-209"
@@ -31,6 +34,68 @@ func taskCustodyTestStore(t *testing.T) *store.Store {
 		t.Fatal(err)
 	}
 	return st
+}
+
+func TestFoldCleanupWaitsForALiveTaskAndAccountsForTheGoneLocator(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	lifecycle, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, machine, _ := readyExecutionWorker(t, r, lifecycle.Epoch, "fold-outbox-worker")
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	id := claim.TaskLaunch{Issue: custodyTestIssue, Task: take.Task, Attempt: custodyTestAttempt, Launch: 1}
+	launch, err := st.ReserveTaskLaunch(ctx, id, take.TeamRun, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := machine.View().Claim
+	if held.Locator == nil {
+		t.Fatalf("the registered worker %s has no locator", worker)
+	}
+	if err := st.BindTaskProcess(ctx, launch, held.Generation); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskSession(ctx, launch, held.Session); err != nil {
+		t.Fatal(err)
+	}
+
+	var woken []string
+	runner := &outbox{supervisor: r.sup, wakeFoldTasks: func(issue string) { woken = append(woken, issue) }}
+	if err := runner.waitForFoldTaskRelease(ctx, custodyTestIssue); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("fold cleanup with a live process answered %v, want a wait", err)
+	}
+	if !reflect.DeepEqual(woken, []string{custodyTestIssue}) || len(r.rt.CallsOf("Stop")) != 0 {
+		t.Fatalf("live custody woke %v and made %d stops, want reconciliation of the owning issue and no stop", woken, len(r.rt.CallsOf("Stop")))
+	}
+
+	if err := r.rt.Stop(ctx, *held.Locator); err != nil {
+		t.Fatal(err)
+	}
+	stillOwed, err := st.ReadTaskLaunch(ctx, id, take.TeamRun)
+	if err != nil || stillOwed.EndedAt != nil {
+		t.Fatalf("the gone process's local launch is %+v, error %v, want no end yet", stillOwed, err)
+	}
+	if err := runner.waitForFoldTaskRelease(ctx, custodyTestIssue); err != nil {
+		t.Fatalf("fold cleanup with an observed gone process answered %v, want the old custody settled", err)
+	}
+	ended, err := st.ReadTaskLaunch(ctx, id, take.TeamRun)
+	if err != nil || ended.EndedAt == nil || ended.TaskLaunchProof != stillOwed.TaskLaunchProof ||
+		!reflect.DeepEqual(ended.ProcessLocator, held.Locator) || len(woken) != 1 || len(r.rt.CallsOf("Stop")) != 1 {
+		t.Fatalf("fold cleanup changed the binding or tried to stop the absent process: launch %+v, error %v, wakes %v, stops %d",
+			ended, err, woken, len(r.rt.CallsOf("Stop")))
+	}
+	assertExecutionCount(t, st, 1)
 }
 
 type lostTakeResponse struct {

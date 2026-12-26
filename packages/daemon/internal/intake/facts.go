@@ -99,6 +99,9 @@ type DispatchIssue struct {
 	TaskRootHistory *TaskRootHistoryRead `json:",omitempty"`
 	TaskCloseRetros []TaskCloseRetro     `json:"-"`
 
+	CancelledCloseSeq int64
+	FoldedCloseSeq    int64
+
 	LabelSetter string
 
 	OutdatedBy int64
@@ -174,7 +177,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(),
-		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true}
+		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true, CancelledCloseSeq: issue.CancelledCloseSeq}
 }
 
 func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
@@ -205,7 +208,7 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	}
 	return DispatchIssue{Key: issue.Key, CreatedAt: issue.CreatedAt, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
-		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
+		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread, CancelledCloseSeq: issue.CancelledCloseSeq}
 }
 
 func dispatchPriority(level *int) record.Priority {
@@ -613,13 +616,14 @@ func (p DispatchConsumerPosition) Reached(target int64) bool {
 type IssueStatus struct {
 	Key string
 
-	Project      string
-	Status       string
-	Blockers     []string
-	Seq          int64
-	RankRevision *int64
-	ClaimedBy    string
-	ClaimKnown   bool
+	Project           string
+	Status            string
+	CancelledCloseSeq int64
+	Blockers          []string
+	Seq               int64
+	RankRevision      *int64
+	ClaimedBy         string
+	ClaimKnown        bool
 
 	Parent string
 

@@ -896,6 +896,7 @@ type Issue struct {
 	CreatedAt              time.Time       `json:"created_at"`
 	UpdatedAt              time.Time       `json:"updated_at"`
 	ClosedAt               *time.Time      `json:"closed_at"`
+	CancelledCloseSeq      int64           `json:"cancelled_close_seq,omitempty"`
 	PrimaryArtifactID      string          `json:"primary_artifact_id"`
 	VerificationArtifactID string          `json:"verification_artifact_id"`
 	PlanArtifactID         string          `json:"plan_artifact_id"`
@@ -2542,14 +2543,18 @@ type OpeningGitHubReference struct {
 }
 
 const (
-	IssueCloseVerified = "verified"
-	IssueCloseOrdinary = "ordinary"
+	IssueCloseVerified  = "verified"
+	IssueCloseOrdinary  = "ordinary"
+	IssueCloseCancelled = "cancelled"
 )
 
 type IssueCloseMark struct {
 	Disposition string  `json:"disposition"`
 	RequestID   *string `json:"request_id"`
 	Actor       Actor   `json:"actor"`
+	FoldedInto  string  `json:"folded_into,omitempty"`
+	Reason      string  `json:"reason,omitempty"`
+	ExpectedSeq int64   `json:"expected_sequence,omitempty"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between

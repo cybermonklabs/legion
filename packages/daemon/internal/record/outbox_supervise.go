@@ -48,6 +48,7 @@ type SuperviseRequest struct {
 	TurnStart            *time.Time     `json:"turnStart,omitempty"`
 	CutsTurn             bool           `json:"cutsTurn,omitempty"`
 	Release              bool           `json:"release,omitempty"`
+	FoldedClose          bool           `json:"foldedClose,omitempty"`
 	CheckLook            int            `json:"checkLook,omitempty"`
 	CheckOpenedAt        time.Time      `json:"checkOpenedAt,omitzero"`
 	LookID               string         `json:"lookId,omitempty"`

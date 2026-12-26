@@ -1412,3 +1412,76 @@ func (e *Engine) keptDecisionOfAClosedTree(ctx context.Context, root, ref, issue
 	e.warnOnCommit(ctx, "workflow: the tree closed while it still owed a person's decision to an architect; the controller already has its parked-decision notice",
 		"ref", ref, "root", root, "issue", issue, "where", where)
 }
+
+func (e *Engine) leaveFoldedChild(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	const status = record.DoneStatus
+	left, err := e.observedIssue(ctx, tx, issue, fact)
+	if err != nil {
+		return err
+	}
+	if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
+		return err
+	}
+	if err := e.endIssueWork(ctx, tx, &left, status); err != nil {
+		return err
+	}
+	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, left.Key)
+	if err != nil {
+		return err
+	}
+	for _, check := range checks {
+		if err := e.markCheckClosed(ctx, tx, &check, record.CheckNotRun, ""); err != nil {
+			return err
+		}
+	}
+	stored, err := storedWaitOf(left)
+	if err != nil {
+		return err
+	}
+	now := e.now()
+	stored.Closed, stored.ClosedAtSeq = &now, fact.FoldedCloseSeq
+	if err := putStoredWait(&left, stored); err != nil {
+		return err
+	}
+	left.Status, left.NextChange = status, 0
+	if err := e.endTaskWithLeave(ctx, tx, &left, "cancelled"); err != nil {
+		return err
+	}
+	if err := e.superviseIssueClaims(ctx, tx, issue, record.SuperviseRequest{
+		Op: "issue_close", CutsTurn: true, FoldedClose: true, Reason: fmt.Sprintf("%s was cancelled by its managing parent", issue.Key),
+	}); err != nil {
+		return err
+	}
+	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	if err != nil {
+		return err
+	}
+	if root != nil {
+		if err := e.enqueue(ctx, tx, issue.Key, record.IssueSuspend{
+			Tree: issue.Tree, Generation: issue.Generation, TreeGeneration: root.TreeRun(),
+		}); err != nil {
+			return err
+		}
+	}
+	return e.dropUnreadRows(ctx, tx, issue.Key, status)
+}
+
+func (e *Engine) endIssueWork(ctx context.Context, tx pgx.Tx, issue *record.Issue, status string) error {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) && status != record.DoneStatus {
+		if err := e.store.EndTreeFlowRuns(ctx, tx, *issue, e.now(), status); err != nil {
+			return err
+		}
+	} else if err := e.store.EndFlowRun(ctx, tx, *issue, e.now(), status); err != nil {
+		return err
+	}
+	if err := e.endSlotBinding(ctx, tx, issue); err != nil {
+		return err
+	}
+	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
+		return fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
+	}
+	if err := e.untellUnresumedChanges(ctx, tx, *issue); err != nil {
+		return err
+	}
+	return e.clearForwardReads(ctx, tx, issue.Key, nil)
+}

@@ -46,7 +46,7 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			row := rows[key]
 			for _, link := range row.Blockers {
 				kind := row.Accepted[link]
-				if kind == "merge" || kind != "done" && (!ordinary || rows[link].Status == record.DoneStatus) {
+				if kind == "merge" || kind != "done" && (!ordinary || rows[link].completedByClose()) {
 					continue
 				}
 				if reads.MergeReads == nil {

@@ -406,6 +406,53 @@ func (e dispatchEvent) daemonActor() bool {
 	return e.Actor.Kind == "session" && e.Actor.ID == dispatch.DaemonSession(e.IssueKey)
 }
 
+func (e dispatchEvent) foldedCloseSeq(status string, raw json.RawMessage) (int64, error) {
+	if e.Type != "issue.closed" || len(raw) == 0 {
+		return 0, nil
+	}
+	var close struct {
+		Disposition string          `json:"disposition"`
+		FoldedInto  json.RawMessage `json:"folded_into"`
+		Reason      json.RawMessage `json:"reason"`
+		Actor       dispatch.Actor  `json:"actor"`
+		RequestID   json.RawMessage `json:"request_id"`
+	}
+	if err := json.Unmarshal(raw, &close); err != nil {
+		return 0, fmt.Errorf("decode the close mark of Dispatch event %d: %w", e.Seq, err)
+	}
+	if close.Disposition != "cancelled" {
+		return 0, nil
+	}
+	malformed := fmt.Errorf("invalid cancelled close mark on Dispatch event %d", e.Seq)
+	if status != record.DoneStatus || e.Seq <= 0 || close.Actor.Kind != "session" || close.Actor.ID == "" {
+		return 0, malformed
+	}
+	fold := string(close.RequestID) == "null"
+	if fold && len(close.FoldedInto) == 0 && len(close.Reason) == 0 {
+		return e.Seq, nil
+	}
+	var reason string
+	if err := json.Unmarshal(close.Reason, &reason); err != nil || strings.TrimSpace(reason) == "" || strings.ContainsRune(reason, 0) {
+		return 0, malformed
+	}
+	if fold {
+		var target string
+		if err := json.Unmarshal(close.FoldedInto, &target); err != nil || !claim.IsIssueKey(target) || target == e.IssueKey {
+			return 0, malformed
+		}
+		return e.Seq, nil
+	}
+	var requestID string
+	if len(close.FoldedInto) != 0 || json.Unmarshal(close.RequestID, &requestID) != nil || len(requestID) != 36 {
+		return 0, malformed
+	}
+	id, err := uuid.Parse(requestID)
+	if err != nil || id.Version() < 1 || id.Version() > 8 || id.Variant() != uuid.RFC4122 {
+		return 0, malformed
+	}
+	return e.Seq, nil
+}
+
 type dispatchDecoded struct {
 	fact    Fact
 	unread  []string
@@ -466,27 +513,25 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 	if IsIssueEvent(event.Type) {
 		var issue struct {
-			Key              string                     `json:"key"`
-			CreatedAt        dispatch.IssueCreationTime `json:"created_at"`
-			Status           string                     `json:"status"`
-			Title            string                     `json:"title"`
-			Parent           *string                    `json:"parent"`
-			Rank             string                     `json:"rank"`
-			RankRevision     *int64                     `json:"rank_revision"`
-			Priority         json.RawMessage            `json:"priority"`
-			ResolvedPriority json.RawMessage            `json:"resolved_priority"`
-			PriorityFrom     *string                    `json:"priority_from"`
-			Changed          []string                   `json:"changed"`
-			Labels           []string                   `json:"labels"`
-			ResolvedRepo     json.RawMessage            `json:"resolved_repo"`
-			BlockedBy        []string                   `json:"blocked_by"`
-			Claim            json.RawMessage            `json:"claim"`
-			ExternalLinks    json.RawMessage            `json:"external_links"`
-			ClosedAt         *time.Time                 `json:"closed_at"`
-			Close            *struct {
-				Disposition string `json:"disposition"`
-				RequestID   string `json:"request_id"`
-			} `json:"close"`
+			Key               string                     `json:"key"`
+			CreatedAt         dispatch.IssueCreationTime `json:"created_at"`
+			Status            string                     `json:"status"`
+			Title             string                     `json:"title"`
+			Parent            *string                    `json:"parent"`
+			Rank              string                     `json:"rank"`
+			RankRevision      *int64                     `json:"rank_revision"`
+			Priority          json.RawMessage            `json:"priority"`
+			ResolvedPriority  json.RawMessage            `json:"resolved_priority"`
+			PriorityFrom      *string                    `json:"priority_from"`
+			Changed           []string                   `json:"changed"`
+			Labels            []string                   `json:"labels"`
+			ResolvedRepo      json.RawMessage            `json:"resolved_repo"`
+			BlockedBy         []string                   `json:"blocked_by"`
+			Claim             json.RawMessage            `json:"claim"`
+			ExternalLinks     json.RawMessage            `json:"external_links"`
+			CancelledCloseSeq int64                      `json:"cancelled_close_seq"`
+			ClosedAt          *time.Time                 `json:"closed_at"`
+			Close             json.RawMessage            `json:"close"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -516,18 +561,30 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		personActor := personOf(dispatch.Actor(event.Actor))
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
+		closeSeq, err := event.foldedCloseSeq(issue.Status, issue.Close)
+		if err != nil {
+			return nil, err
+		}
 		var verifiedCloseAt *time.Time
-		if event.Type == "issue.closed" && issue.Status == record.DoneStatus && issue.Close != nil &&
-			issue.Close.Disposition == "verified" && uuid.Validate(issue.Close.RequestID) == nil &&
-			issue.ClosedAt != nil && !issue.ClosedAt.IsZero() {
-			verifiedCloseAt = issue.ClosedAt
+		if event.Type == "issue.closed" && issue.Status == record.DoneStatus && issue.ClosedAt != nil && !issue.ClosedAt.IsZero() {
+			var close struct {
+				Disposition string `json:"disposition"`
+				RequestID   string `json:"request_id"`
+			}
+			if json.Unmarshal(issue.Close, &close) == nil && close.Disposition == "verified" && uuid.Validate(close.RequestID) == nil {
+				verifiedCloseAt = issue.ClosedAt
+			}
+		}
+		cancelledCloseSeq := issue.CancelledCloseSeq
+		if event.Type == "issue.closed" {
+			cancelledCloseSeq = closeSeq
 		}
 		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			StatusChanged: statusChanged(event.Type, issue.Changed), VerifiedCloseAt: verifiedCloseAt}, nil
+			StatusChanged: statusChanged(event.Type, issue.Changed), VerifiedCloseAt: verifiedCloseAt, FoldedCloseSeq: closeSeq, CancelledCloseSeq: cancelledCloseSeq}, nil
 	}
 	switch event.Type {
 	case report.Event:

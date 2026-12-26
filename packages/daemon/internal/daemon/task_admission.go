@@ -51,7 +51,22 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 	}
 	for _, summary := range listed {
-		if issue := records[summary.Key]; issue != nil && issue.Project == w.dispatchProject && !record.OutOfWorkflow(issue.Status) {
+		issue := records[summary.Key]
+		if summary.Status == record.DoneStatus && summary.Parent != nil {
+			if err := w.applyCommittedTaskFold(ctx, issue, summary.LastSeq); err != nil {
+				w.log.Warn("could not reconcile a committed child fold", "issue", summary.Key, "error", err)
+				if w.taskIssues != nil {
+					w.taskIssues.deferRead(intake.IssueHint{Issue: summary.Key, Revision: summary.LastSeq, Reload: true})
+				}
+			}
+			if summary.CancelledCloseSeq > 0 {
+				summaries = append(summaries, summary)
+				if issue == nil {
+					candidates = append(candidates, intake.ListedIssue(summary))
+				}
+			}
+		}
+		if issue != nil && issue.Project == w.dispatchProject && !record.OutOfWorkflow(issue.Status) {
 			keys[summary.Key] = struct{}{}
 		}
 		fact := intake.ListedIssue(summary)
@@ -217,6 +232,40 @@ func (w *workflowRuntime) taskRootIssueAt(ctx context.Context, key, project, sta
 			issue.Key, issue.Project, issue.LastSeq, issue.Status, key, project, revision, status)
 	}
 	return issue, nil
+}
+
+func (w *workflowRuntime) applyCommittedTaskFold(ctx context.Context, recorded *record.Issue, revision int64) error {
+	if recorded == nil || recorded.Project != w.dispatchProject || !recorded.Behind(revision) {
+		return nil
+	}
+	current, err := w.dispatch.IssueRow(ctx, recorded.Key)
+	if dispatch.Missing(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the closed issue %s from Dispatch: %w", recorded.Key, err)
+	}
+	if current.LastSeq < revision {
+		return fmt.Errorf("Dispatch issue %s is at revision %d, need at least %d", recorded.Key, current.LastSeq, revision)
+	}
+	if current.Status != record.DoneStatus || current.Parent == nil {
+		return nil
+	}
+	fact := intake.ObservedIssue(current)
+	change, err := w.listedWrite(ctx, *recorded, fact, false)
+	if err != nil || change == nil || change.FoldedCloseSeq == 0 {
+		return err
+	}
+	fact.FoldedCloseSeq = change.FoldedCloseSeq
+	// The committed event decides the close. The current row supplies its issue fields.
+	fact.Observed = false
+	fact, err = w.prepareIssueOn(ctx, fact, recorded, true)
+	if err != nil {
+		return err
+	}
+	id := fmt.Sprintf("fold-close:%s:%d", recorded.Key, fact.Seq)
+	_, err = intake.ApplyFact(ctx, w.pool, "dispatch", id, fact, w.handlers...)
+	return err
 }
 
 func (w *workflowRuntime) readAdmittedTask(issue string) {

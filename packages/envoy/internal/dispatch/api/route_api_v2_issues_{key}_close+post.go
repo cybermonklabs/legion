@@ -81,16 +81,12 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var project string
-	if err := pool.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); errors.Is(err, pgx.ErrNoRows) {
+	var parent *string
+	if err := pool.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &parent); errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	} else if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	if !writer.provesProjectDaemon(project) && !writer.credential.IsPerson() {
-		writeError(w, r, apicode.CloseCallerForbidden,
-			"only the issue's proven project daemon or a person can close an issue on Dispatch's verified basis")
 		return
 	}
 	input := v2Body[issueCloseInput](r)
@@ -102,20 +98,33 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.CloseInput, "expected_revision is required: the issue's revision (its last_seq) the caller read, zero or more")
 		return
 	}
-	input.RequestID = strings.ToLower(input.RequestID)
-	actor := closeActorOf(writer.actor)
-	if held, found, err := readCloseRecord(ctx, pool, key, input.RequestID); err != nil {
+	request := &issueCloseRequest{requestID: strings.ToLower(input.RequestID), expected: *input.ExpectedRevision,
+		actor: closeActorOf(writer.actor), sees: closeSight(ctx)}
+	if input.Reason != nil {
+		request.reason = *input.Reason
+		if strings.TrimSpace(request.reason) == "" || strings.ContainsRune(request.reason, 0) {
+			writeError(w, r, apicode.CloseInput, "reason must contain text without a NUL character")
+			return
+		}
+	}
+	request.parentOnly = request.reason != "" || (!writer.provesProjectDaemon(project) && !writer.credential.IsPerson())
+	held, found, err := readCloseRecord(ctx, pool, key, request.requestID)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
-	} else if found {
-		if err := refuseChangedCloseRequest(held, *input.ExpectedRevision, actor); err != nil {
+	}
+	if err := request.authorize(ctx, pool, writer, key, project, parent, held, found); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if found {
+		if err := request.refuseChangedRequest(held); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		s.writeCloseRecord(w, held)
 		return
 	}
-	request := &issueCloseRequest{requestID: input.RequestID, expected: *input.ExpectedRevision, actor: actor, sees: closeSight(ctx)}
 	done := "done"
 	if _, err := s.writeIssue(ctx, issueWriteCall{
 		writer: writer, key: key, fields: updateIssueInput{Status: &done},

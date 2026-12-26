@@ -23,14 +23,19 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if fact, err = SettleRetainedRepository(fact, issue); err != nil {
 		return intake.Result{}, err
 	}
+	cancelledAt := max(fact.FoldedCloseSeq, fact.CancelledCloseSeq)
+	cancelled := fact.Status == record.DoneStatus && fact.Parent != "" && cancelledAt > 0 && cancelledAt <= fact.Seq
 	if issue == nil {
 		if fact.OutdatedBy != 0 {
 			return intake.Result{}, nil
 		}
+		if cancelled {
+			return intake.Result{}, e.wakeParentOfCancelledChild(ctx, tx, fact.Parent)
+		}
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
 	}
-	if e.TaskRootStatusWaitsForHistory(*issue, fact) ||
-		e.NeedsTaskRootReopen(*issue) && fact.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq) {
+	if !cancelled && (e.TaskRootStatusWaitsForHistory(*issue, fact) ||
+		e.NeedsTaskRootReopen(*issue) && fact.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq)) {
 		return intake.Result{}, nil
 	}
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
@@ -66,11 +71,26 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if err := e.askAncestorsReadOnShownChange(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
 	}
+	if cancelled {
+		if issue.Outdates(record.EventSeq, cancelledAt) {
+			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+		}
+		if fact.LinksKnown {
+			if _, err := e.takeLinks(ctx, tx, *issue, fact.Links, false, true); err != nil {
+				return intake.Result{}, err
+			}
+		}
+		if err := e.wakeParentOfCancelledChild(ctx, tx, fact.Parent); err != nil {
+			return intake.Result{}, err
+		}
+		fact.FoldedCloseSeq = cancelledAt
+		return intake.Result{}, e.leaveFoldedChild(ctx, tx, *issue, fact)
+	}
 	if err := e.pendingRequestEvent(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
 	}
 	if fact.LinksKnown {
-		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links, true)
+		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links, true, false)
 		if err != nil || moved {
 			return intake.Result{}, err
 		}
@@ -395,4 +415,17 @@ func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	e.logOnCommit(ctx, "workflow: rejected stale hand-over event", "issue", issue.Key, "tree", handover.Tree, "linger", handover.Generation)
 	return true, nil
+}
+
+func (e *Engine) wakeParentOfCancelledChild(ctx context.Context, tx pgx.Tx, parentKey string) error {
+	parent, err := e.store.Issue(ctx, tx, parentKey)
+	if err != nil || parent == nil {
+		return err
+	}
+	if parent.Phase == phase.Verifying {
+		if err := e.askCloseRead(ctx, tx, *parent); err != nil {
+			return err
+		}
+	}
+	return e.askAncestorsRead(ctx, tx, *parent)
 }

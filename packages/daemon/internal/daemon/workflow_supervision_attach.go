@@ -61,6 +61,7 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 	runner.closeReadClock = w.clockNow
 	if w.taskIssues != nil {
 		runner.readAffectedIssue = w.readAffectedTaskIssue
+		runner.wakeFoldTasks = w.readAdmittedTask
 		runner.releaseOutsideForTeam = w.releaseExecutingTeamTasks
 	}
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0

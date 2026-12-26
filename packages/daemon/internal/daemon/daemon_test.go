@@ -1254,6 +1254,7 @@ type daemon struct {
 	transport *http.Transport
 	client    *http.Client
 	base      string
+	logs      *syncBuffer
 	stopped   atomic.Bool
 	storeOnce sync.Once
 	st        *store.Store
@@ -1299,6 +1300,7 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	d := &daemon{
 		t: t, cfg: cfg, cancel: cancel, done: make(chan error, 1), transport: transport,
 		client: &http.Client{Transport: transport},
+		logs:   kept,
 		base:   "http://127.0.0.1:" + strconv.Itoa(cfg.Port),
 	}
 	serving := make(chan struct{})
@@ -2424,7 +2426,7 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 		body = []any{}
 	case r.URL.Path == "/api/v1/projects":
 		body = []map[string]string{{"key": project}}
-	case r.URL.Path == "/api/v2/projects/" + project + "/outside-task-grants":
+	case r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
 		body = map[string]any{"grants": []any{}}
 	default:
 		return false

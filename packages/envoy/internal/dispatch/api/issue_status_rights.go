@@ -72,11 +72,12 @@ var childStatusScopeSQL = `with recursive ` + issueChainSQL(`
 `) + `, root as (
 	select max(c.depth) as depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
 )
-select root.depth is not null, coalesce(holder.eligible, false), holder.unproven_issue
+select root.depth is not null, coalesce(holder.eligible, false), holder.unproven_issue, coalesce(holder.proven_parent, false)
 from root
 cross join lateral (
 	select bool_or(` + roleHolderEligibleSQL + `) as eligible,
-		(array_agg(c.key order by c.depth) filter (where not ` + roleHolderEligibleSQL + `))[1] as unproven_issue
+		(array_agg(c.key order by c.depth) filter (where not ` + roleHolderEligibleSQL + `))[1] as unproven_issue,
+		bool_or(c.depth = 1 and h.daemon_proven) as proven_parent
 	from chain c join issue_role_session_holders h on h.issue_key = c.key
 	join projects p on p.key = c.project_key
 	where c.depth between 1 and root.depth and h.session = $4 and h.role = $5
@@ -84,19 +85,23 @@ cross join lateral (
 
 type childStatusScope struct {
 	managed, architect     bool
+	provenParent           bool
 	unprovenArchitectIssue *string
 }
 
 func readChildStatusScope(ctx context.Context, q queryer, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
 	var scope childStatusScope
 	if err := q.QueryRow(ctx, childStatusScopeSQL, key, parent, labels, session, specWriterArchitectRole).
-		Scan(&scope.managed, &scope.architect, &scope.unprovenArchitectIssue); err != nil {
+		Scan(&scope.managed, &scope.architect, &scope.unprovenArchitectIssue, &scope.provenParent); err != nil {
 		return childStatusScope{}, fmt.Errorf("read the Legion status authority on %s: %w", key, err)
 	}
 	return scope, nil
 }
 
 func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string, attribute bool) (statusAuthorization, error) {
+	if step.fold {
+		return authorizeChildFold(ctx, q, writer, step)
+	}
 	if !step.changesStatus() || !s.deps.ParentStatusRule.holds(step.project) {
 		return statusAuthorization{}, nil
 	}

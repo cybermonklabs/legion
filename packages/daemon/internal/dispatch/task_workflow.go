@@ -223,6 +223,7 @@ type WorkflowTaskSlot struct {
 	Attempt                string                    `json:"attempt,omitempty"`
 	TeamRun                string                    `json:"team_run,omitempty"`
 	ReleaseID              string                    `json:"release_id,omitempty"`
+	ReleaseRequired        bool                      `json:"release_required,omitempty"`
 	ClosedAt               *time.Time                `json:"closed_at,omitempty"`
 	CompletedWithoutCommit bool                      `json:"completed_without_commit,omitempty"`
 	Cancelled              bool                      `json:"cancelled"`
