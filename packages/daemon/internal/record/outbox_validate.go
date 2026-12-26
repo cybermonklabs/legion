@@ -56,10 +56,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Cancel && (value.Launch == 0 || value.Receipt != "") {
 			return fmt.Errorf("a report cancellation names a launch, not a receipt")
 		}
-	case TaskAttestationRead:
-		if value.Task == "" {
-			return fmt.Errorf("a task attestation read names the task whose inputs it reads")
-		}
 	case WaitDue:
 		if value.ID == "" {
 			return fmt.Errorf("a wait's time names no declaration: a wait_due row requires the id of the wait it ends")
@@ -72,16 +68,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Parent == "" || value.Tree == "" || value.Ran == "" {
 			return fmt.Errorf("a re-parent seed names the root's new parent, the live tree that parent is in and why the root stays a tree of its own")
 		}
-	case CloseRead:
-		if value.Generation == 0 {
-			return fmt.Errorf("a read of the checks names the generation it was queued for")
-		}
-	case CloseWaitPublish:
-		if value.Generation == 0 {
-			return fmt.Errorf("a publish of the close's wait names the generation whose wait it writes")
-		}
-	case MergeRead:
-		return validMergeRead(issue, value)
 	case IssueSuspend:
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
 			return fmt.Errorf("issue suspension requires its tree and both workflow generations")
@@ -513,26 +499,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Text == "" {
 			return fmt.Errorf("an update ask carries the text the sweep built for its round")
 		}
-	case MergeQueueRead:
-		if value.Number < 1 || value.Head == "" {
-			return fmt.Errorf("a merge-queue read names the pull request it reads and the head that left the queue; it names #%d at %q", value.Number, value.Head)
-		}
-	case MergeQueueRemoval:
-		if value.Number < 1 || value.Head == "" {
-			return fmt.Errorf("a merge-queue removal names the pull request that left the queue and the head it left at; it names #%d at %q", value.Number, value.Head)
-		}
-	case ConflictConfirm:
-		if value.Number < 1 || value.Head == "" {
-			return fmt.Errorf("a conflict confirm names the pull request it reads again and the head the first read found conflicting; it names #%d at %q", value.Number, value.Head)
-		}
-		if value.FirstReadAt.IsZero() {
-			return fmt.Errorf("a conflict confirm names when the first read it reads again was made; its read of #%d at %q names no time", value.Number, value.Head)
-		}
-	case ForwardMergeRead:
-		if value.ID == "" || value.Number < 1 || value.Generation == 0 || value.Head == "" {
-			return fmt.Errorf("a forward-merge read names its identity, generation, pull request and new head; it names %q, %d, #%d at %q",
-				value.ID, value.Generation, value.Number, value.Head)
-		}
 	case AgentMessage:
 		if !claim.IsRole(value.Role) {
 			return fmt.Errorf("a message for a released agent names the agent's role on the issue; %q is no role", value.Role)
@@ -613,16 +579,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case GatewayClass:
 		if err := value.Validate(); err != nil {
 			return err
-		}
-	case PullRequestLinkRead:
-		if value.Repo == "" || value.Number < 1 {
-			return fmt.Errorf("a linked pull request's read names the repository and the number of the pull request it reads; it names %q#%d",
-				value.Repo, value.Number)
-		}
-	case PullRequestBranchRead:
-		if value.Generation == 0 || value.Repo == "" || value.Number < 1 || len(value.Branches) == 0 || slices.Contains(value.Branches, "") {
-			return fmt.Errorf("a branch read names the generation, the pull request that closed and each branch it reads; it names generation %d, %q#%d and %q",
-				value.Generation, value.Repo, value.Number, value.Branches)
 		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)

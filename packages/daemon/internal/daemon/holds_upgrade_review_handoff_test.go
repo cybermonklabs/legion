@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -53,14 +52,11 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	report := record.PhaseRow{Issue: key, Role: role, Claim: token, StepTask: task, StepPlace: place, CompletedAt: now,
 		HandoffRecord: "review-1", HandoffVersion: 1, HandoffCommit: head,
 		HandoffSession: session, HandoffReport: "Reviewed this head.", Summary: "reviewed"}
-	var submitted record.SubmittedReview
 	if state == "approved" {
 		approvalAt := time.Now().UTC()
-		submitted = record.SubmittedReview{Request: strings.Repeat("a", 64), Issue: key, Repo: repo, Number: number,
-			Head: head, Event: record.ReviewApprove, Claim: token, Session: session, Entry: entry,
-			ReviewID: 11, SubmittedAt: approvalAt, RecordedAt: approvalAt}
-		order := record.ReviewOrder{ID: submitted.ReviewID, SubmittedAt: approvalAt}
-		decision := record.ReviewDecision{State: state, Head: head, Body: "Approved.", ReviewID: submitted.ReviewID}
+		const reviewID = 11
+		order := record.ReviewOrder{ID: reviewID, SubmittedAt: approvalAt}
+		decision := record.ReviewDecision{State: state, Head: head, Body: "Approved.", ReviewID: reviewID}
 		pr.ReviewSeen, pr.ReviewApplied = order, order
 		pr.DirectReview = &record.DirectReview{Order: order, Head: head, Decision: &decision}
 		decisionOfRun := decision
@@ -111,11 +107,6 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 	}
 
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if state == "approved" {
-			if err := records.PutSubmittedReview(ctx, tx, submitted); err != nil {
-				return err
-			}
-		}
 		if err := records.PutPhase(ctx, tx, report); err != nil {
 			return err
 		}

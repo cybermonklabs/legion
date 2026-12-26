@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -95,20 +94,6 @@ func nextChangeDiagnosisAllPass(r *doneByChecksRig, stage string) {
 	if r.t.Failed() {
 		r.t.FailNow()
 	}
-}
-
-func nextChangeDiagnosisHoldReads(r *doneByChecksRig) {
-	r.t.Helper()
-	r.heldOutbox.hold(r.key, record.OutboxKindCloseRead)
-	testwait.WithinPolling(r.t, stepRecordsWait, testwait.Poll, "earlier close reads to finish before changing attribution or results", func() bool {
-		var idle bool
-		if err := r.st.Pool().QueryRow(context.Background(), `select not exists (
-			select 1 from outbox where issue = $1 and kind = $2 and coalesce(lease_token, '') <> '')`,
-			r.key, string(record.OutboxKindCloseRead)).Scan(&idle); err != nil {
-			r.t.Fatal(err)
-		}
-		return idle
-	})
 }
 
 type nextChangeDiagnosisState struct {

@@ -128,19 +128,6 @@ func assertSpared(t *testing.T, pool *pgxpool.Pool, key string, mark int64, role
 	}
 }
 
-func branchReadsOf(t *testing.T, pool *pgxpool.Pool, key string) []record.PullRequestBranchRead {
-	t.Helper()
-	var reads []record.PullRequestBranchRead
-	for _, row := range issueOutboxOf(t, pool, key, string(record.OutboxKindPullRequestBranchRead)) {
-		payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindPullRequestBranchRead, Issue: key, Payload: row.payload})
-		if err != nil {
-			t.Fatalf("decode the branch read row %d of %s: %v", row.id, key, err)
-		}
-		reads = append(reads, payload.(record.PullRequestBranchRead))
-	}
-	return reads
-}
-
 const changeGeneration = waitGeneration + 1
 
 func checkOf43(t *testing.T, r *retroRig, after string) {
@@ -623,9 +610,6 @@ func toldNoClose(t *testing.T, pool *pgxpool.Pool, key, after string) {
 			t.Fatalf("after %s %s's architect holds %s %+v, want none: the work it holds merged", after, key, kind, told)
 		}
 	}
-	if reads := branchReadsOf(t, pool, key); len(reads) != 0 {
-		t.Fatalf("after %s the outbox holds the branch reads %+v, want none: nothing of a close without a merge is left to decide", after, reads)
-	}
 }
 
 func twoMergeChecks(t *testing.T, phaseAt phase.Phase, status string) (*waitRig, record.ProductionCheck, record.ProductionCheck) {
@@ -924,37 +908,6 @@ func (r *waitRig) logTo() *testlog.Buffer {
 	logged := &testlog.Buffer{}
 	r.engine.log = slog.New(slog.NewTextHandler(logged, nil))
 	return logged
-}
-
-func (r *waitRig) pendingRead(issue string) (record.MergeRead, bool) {
-	r.t.Helper()
-	rows := issueOutboxOf(r.t, r.pool, issue, string(record.OutboxKindMergeRead))
-	switch len(rows) {
-	case 0:
-		return record.MergeRead{}, false
-	case 1:
-	default:
-		r.t.Fatalf("%s holds %d merge_read rows, want at most one", issue, len(rows))
-	}
-	var read record.MergeRead
-	if err := json.Unmarshal(rows[0].payload, &read); err != nil {
-		r.t.Fatalf("decode the merge_read row of %s: %v", issue, err)
-	}
-	return read, true
-}
-
-func (r *waitRig) waitsOn(issue string, requester claim.Role) record.MergeRead {
-	r.t.Helper()
-	got := r.issue(issue)
-	if got.Generation != waitGeneration || got.Phase != phase.Done || got.Status != "todo" || got.NextChange != 0 {
-		r.t.Fatalf("%s stands at generation %d in %s with status %s and change %d, want generation %d at done with todo and no change: the request waits for its merge read",
-			issue, got.Generation, got.Phase, got.Status, got.NextChange, waitGeneration)
-	}
-	read, standing := r.pendingRead(issue)
-	if !standing || read.Generation != waitGeneration || read.Requester != requester || read.Request == "" {
-		r.t.Fatalf("%s's merge read = %+v (standing %t), want one of generation %d asked by %s with its text", issue, read, standing, waitGeneration, requester)
-	}
-	return read
 }
 
 func (r *waitRig) observe(fact intake.DispatchIssue) {

@@ -1,10 +1,6 @@
 package api
 
-import (
-	"slices"
-
-	"github.com/sjawhar/legion/daemon/internal/record"
-)
+import "slices"
 
 // 20261220050804 blocked-cycle-and-merge-read: the state names two waits it served under the words
 // of other waits. Two surfaces of `GET
@@ -45,7 +41,7 @@ func init() {
 		},
 		enumeratedValues: []enumeratedValues{
 			{answer: AnswerState, keyPath: "admission.held.*.reason", values: []EnumeratedValue{
-				{Value: string(record.HeldRootMergeRead), Since: blockedCycleAndMergeReadContract},
+				{Value: "root_merge_read", Since: blockedCycleAndMergeReadContract},
 			}},
 		},
 	})

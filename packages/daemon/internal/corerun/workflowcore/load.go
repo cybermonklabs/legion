@@ -669,7 +669,6 @@ func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
 		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision), CommentReviews: c.flow.CommentReviews()}
-	read.CleanReviewFrom, read.PendingReviewFrom = pr.ReviewForward()
 	for _, push := range pr.Pushes {
 		read.Pushes = append(read.Pushes, workflow.Push{Before: push.Before, SHA: push.SHA})
 	}

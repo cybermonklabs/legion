@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
@@ -50,15 +48,10 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 			return fmt.Errorf("%s: encode the head run: %w", describe, err)
 		}
 	}
-	var conflictRead, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
+	var conflictRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
 	if pr.ConflictRead != nil {
 		if conflictRead, err = json.Marshal(pr.ConflictRead); err != nil {
 			return fmt.Errorf("%s: encode the first conflicting read: %w", describe, err)
-		}
-	}
-	if pr.ForwardRead != nil {
-		if forwardRead, err = json.Marshal(pr.ForwardRead); err != nil {
-			return fmt.Errorf("put pull request for %s: encode the forward-merge read: %w", pr.Issue, err)
 		}
 	}
 	if pr.ConflictNotice != nil {
@@ -90,10 +83,10 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
-		forward_read, conflict_notice, merged_at, merged_as_own,
+		conflict_notice, merged_at, merged_as_own,
 		review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences, fix_attempts, blocked_attempts, head_counted)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, coalesce($38::bigint[], '{}'), $39, $40, $41, $42, $43, 0, 0, '')
+		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, coalesce($37::bigint[], '{}'), $38, $39, $40, $41, $42, 0, 0, '')
 		on conflict ((lower(repo)), number) do update set repo = excluded.repo, branch = excluded.branch,
 		base = excluded.base, base_moved = excluded.base_moved,
 		head_sha = excluded.head_sha, head_updated_at = excluded.head_updated_at,
@@ -107,7 +100,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		null_mergeable_since = excluded.null_mergeable_since, evidence_read_at = excluded.evidence_read_at,
 		state_read_at = excluded.state_read_at,
 		conflicting_head = excluded.conflicting_head, merge_sha = excluded.merge_sha,
-		conflict_read = excluded.conflict_read, forward_read = excluded.forward_read,
+		conflict_read = excluded.conflict_read,
 		conflict_notice = excluded.conflict_notice,
 		merged_at = excluded.merged_at,
 		merged_as_own = excluded.merged_as_own,
@@ -123,7 +116,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.State, pr.CheckedHead,
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
 		pr.StateReadAt,
-		pr.ConflictingHead, pr.MergeSHA, conflictRead, forwardRead, conflictNotice, mergedAt, pr.MergedAsOwn, reviewDecision,
+		pr.ConflictingHead, pr.MergeSHA, conflictRead, conflictNotice, mergedAt, pr.MergedAsOwn, reviewDecision,
 		pr.DismissedReviewIDs, pr.ReviewApplied.ID, pr.ReviewApplied.SubmittedAt, pr.ReviewAppliedHead, directReview, reviewFences,
 	).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -191,19 +184,6 @@ func (s *Postgres) MarkPullRequestMergeStateUnread(ctx context.Context, tx pgx.T
 	return writePullRequestOf(ctx, tx, fmt.Sprintf("mark the merge state of pull request %s#%d unread", repo, number),
 		`update pull_requests set `+unreadMergeState+` where lower(repo) = lower($2) and number = $3 and state = $4 returning issue`,
 		time.Now().UTC(), repo, number, PullRequestOpen)
-}
-
-func (s *Postgres) MarkProjectPullRequestMergeStatesUnread(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return err
-	}
-	tag, err := tx.Exec(ctx, `update pull_requests set `+unreadMergeState+`
-		where state = $2 and issue in (select key from issues where project = $3)`, time.Now().UTC(), PullRequestOpen, project)
-	if err != nil {
-		return fmt.Errorf("mark %s's open pull requests unread after a GitHub consumer gap: %w", project, err)
-	}
-	noteRowsWritten(ctx, tag)
-	return nil
 }
 
 func (s *Postgres) MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int, to string) error {

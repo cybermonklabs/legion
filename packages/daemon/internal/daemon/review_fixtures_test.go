@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -46,10 +45,6 @@ func seedReviewerSession(t *testing.T, pool *store.Pool, project, issue, session
 		string(token), project, issue, session, sessionFile); err != nil {
 		t.Fatalf("seed the reviewer's claim session: %v", err)
 	}
-}
-
-func submittedFor(by claim.Token, head string, entry int64) *record.SubmittedReview {
-	return &record.SubmittedReview{Claim: by, Head: head, Entry: entry}
 }
 
 type githubReviews struct {

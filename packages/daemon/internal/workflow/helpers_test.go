@@ -51,19 +51,6 @@ const (
 	headThree   = "3333333333333333333333333333333333333333"
 )
 
-func reviewerSubmitted(head string) *record.SubmittedReview {
-	return submittedAt(reviewClaim, head, 0)
-}
-
-func submittedAt(by claim.Token, head string, entry int64) *record.SubmittedReview {
-	return &record.SubmittedReview{Claim: by, Head: head, Entry: entry}
-}
-
-func roundSubmitted(t *testing.T, pool *pgxpool.Pool, by claim.Token, head string) *record.SubmittedReview {
-	t.Helper()
-	return submittedAt(by, head, entryOf(t, pool, "LEGION-208", claim.RoleReviewer).Entry.Entry)
-}
-
 func mergingEngine() *Engine {
 	return mergingEngineAt(time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC))
 }

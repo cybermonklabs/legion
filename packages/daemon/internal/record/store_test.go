@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	. "github.com/sjawhar/legion/daemon/internal/record"
@@ -410,98 +409,6 @@ func TestRepoNoteRoundTrips(t *testing.T) {
 	})
 }
 
-func TestAForwardReadRoundTripsWithoutReadingOrWritingTheLegacyAsk(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	st := migratedStore(t)
-	records := NewStore()
-	issue := issueFixture("LEGION-208")
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
-	})
-	pending := ForwardRead{ForwardMergeRead: ForwardMergeRead{ID: "obs-store", Generation: issue.Generation,
-		Repo: "acme/widgets", Number: 42, BaseBranch: "main", From: "approved", Head: "pushed"}}
-	answered := pending
-	answered.Answer = &dispatch.ForwardMergeAnswer{Read: true, Base: "base", From: "approved", To: "pushed",
-		ForwardMergeOnly: true, ConflictMerges: []string{}}
-	answered.Clean = true
-	const legacyAsk = `"not a merge-forward object"`
-	pr := PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(issue.Key),
-		Base: "main", HeadSHA: "pushed", State: PullRequestOpen, Failing: []string{}}
-	for _, tc := range []struct {
-		name   string
-		read   *ForwardRead
-		legacy bool
-	}{
-		{name: "no read"},
-		{name: "pending", read: &pending},
-		{name: "answered", read: &answered},
-		{name: "pending beside a legacy value", read: &pending, legacy: true},
-		{name: "cleared beside a legacy value", legacy: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pr.ForwardRead = tc.read
-			inTx(t, st, func(tx pgx.Tx) {
-				if tc.legacy {
-					_, err := tx.Exec(ctx, `update pull_requests set merge_forward = $2::jsonb where issue = $1`, issue.Key, legacyAsk)
-					must(t, err)
-				}
-				must(t, records.PutPullRequest(ctx, tx, pr))
-			})
-			inTx(t, st, func(tx pgx.Tx) {
-				got, err := records.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
-				must(t, err)
-				if got == nil || !reflect.DeepEqual(got.ForwardRead, tc.read) {
-					t.Fatalf("stored pull request = %+v, want forward read %+v", got, tc.read)
-				}
-				var readNull, legacyKept bool
-				must(t, tx.QueryRow(ctx, `select forward_read is null, merge_forward is not distinct from
-					(case when $2 then $3::jsonb else null end) from pull_requests where issue = $1`,
-					issue.Key, tc.legacy, legacyAsk).Scan(&readNull, &legacyKept))
-				if readNull != (tc.read == nil) || !legacyKept {
-					t.Fatalf("SQL null for read = %t, want %t; legacy value unchanged = %t, want true", readNull, tc.read == nil, legacyKept)
-				}
-			})
-		})
-	}
-	for _, tc := range []struct {
-		name  string
-		clear func(pgx.Tx) error
-	}{
-		{name: "ClearGeneration", clear: func(tx pgx.Tx) error {
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
-			return err
-		}},
-		{name: "ClearTreeGeneration", clear: func(tx pgx.Tx) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
-			return err
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pr.ForwardRead = &pending
-			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutPullRequest(ctx, tx, pr))
-			})
-			inTx(t, st, func(tx pgx.Tx) {
-				must(t, tc.clear(tx))
-			})
-			inTx(t, st, func(tx pgx.Tx) {
-				got, err := records.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
-				must(t, err)
-				if got == nil || got.ForwardRead != nil {
-					t.Fatalf("after %s the pull request = %+v, want the open row with no forward read", tc.name, got)
-				}
-				var unchanged bool
-				must(t, tx.QueryRow(ctx, `select merge_forward is not distinct from $2::jsonb from pull_requests where issue = $1`,
-					issue.Key, legacyAsk).Scan(&unchanged))
-				if !unchanged {
-					t.Errorf("%s changed the legacy merge_forward column", tc.name)
-				}
-			})
-		})
-	}
-}
-
 func TestANewGenerationClearsThePullRequestsDirectReview(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -597,10 +504,6 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		EvidenceReadAt:     updatedAt.Add(-time.Minute),
 		ConflictingHead:    "a0b1c2",
 		ConflictRead:       &ConflictRead{Head: "b1c2d3", Base: "main", At: updatedAt.Add(2 * time.Minute)},
-		ForwardRead: &ForwardRead{ForwardMergeRead: ForwardMergeRead{ID: "obs-round-trip", Generation: 4, Task: "default",
-			Repo: "sjawhar/legion", Number: 1243, BaseBranch: "main", From: "a0b1c2", Head: "b1c2d3"},
-			Answer: &dispatch.ForwardMergeAnswer{Read: true, Base: "f0e1d2", From: "a0b1c2", To: "b1c2d3",
-				ForwardMergeOnly: true, ConflictMerges: []string{}}, Clean: true},
 		ConflictNotice: &ConflictNoticeState{Head: "b1c2d3", Generation: 1, Phase: phase.Reviewing,
 			Owner: "legion-legion-208-reviewer", Delivered: true, SentLaunch: 4},
 		ReviewDecision: &ReviewDecision{State: "approved", Body: "ship it", Head: "b1c2d3", ToldStuckHead: "b1c2d3",
@@ -1121,7 +1024,6 @@ func samePullRequest(got, want PullRequest) bool {
 		got.ConflictingHead == want.ConflictingHead &&
 		got.StateReadAt.Equal(want.StateReadAt) &&
 		reflect.DeepEqual(got.ConflictRead, want.ConflictRead) &&
-		reflect.DeepEqual(got.ForwardRead, want.ForwardRead) &&
 		reflect.DeepEqual(got.ConflictNotice, want.ConflictNotice) &&
 		reflect.DeepEqual(got.ReviewDecision, want.ReviewDecision) &&
 		reflect.DeepEqual(got.DismissedReviewIDs, want.DismissedReviewIDs) &&
@@ -1634,7 +1536,7 @@ func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
 	now := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	var id int64
 	inTx(t, st, func(tx pgx.Tx) {
-		row, err := NewOutboxRow("LEGION-208", MergeQueueRead{Number: 86, Head: "sha-1"}, now)
+		row, err := NewOutboxRow("LEGION-208", CheckLook{Look: 1}, now)
 		must(t, err)
 		must(t, records.Enqueue(ctx, tx, row))
 		must(t, tx.QueryRow(ctx, "select id from outbox").Scan(&id))
@@ -1715,87 +1617,6 @@ func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
 	})
 }
 
-func TestClaimRowReEvaluatesTheOrderingRulesAtTheClaim(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	var publish, status OutboxRow
-	inTx(t, st, func(tx pgx.Tx) {
-		row, err := NewOutboxRow("LEGION-208", CloseWaitPublish{Generation: 1}, now.Add(time.Minute))
-		must(t, err)
-		must(t, records.Enqueue(ctx, tx, row))
-		row, err = NewOutboxRow("LEGION-208", OrdinaryStatusWrite("done", "in_progress", ""), now)
-		must(t, err)
-		must(t, records.Enqueue(ctx, tx, row))
-		rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, now.Add(time.Hour))
-		must(t, err)
-		if len(rows) != 1 || rows[0].Kind != OutboxKindCloseWaitPublish {
-			t.Fatalf("due rows = %v, want the older close-wait publish alone", outboxKeys(rows))
-		}
-		publish = rows[0]
-		must(t, tx.QueryRow(ctx, "select id from outbox where kind = $1", string(OutboxKindDispatchStatus)).Scan(&status.ID))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		if _, ok, err := records.ClaimRow(ctx, tx, status.ID, now, time.Minute); err != nil || ok {
-			t.Fatalf("claim of the status write while publication backs off = %v, %v, want refused", ok, err)
-		}
-		leased, ok, err := records.ClaimRow(ctx, tx, publish.ID, now.Add(time.Minute), time.Minute)
-		must(t, err)
-		if !ok {
-			t.Fatal("the close-wait publish was not claimed")
-		}
-		must(t, records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		if _, ok, err := records.ClaimRow(ctx, tx, status.ID, now.Add(time.Minute), time.Minute); err != nil || !ok {
-			t.Fatalf("claim of the status write once publication finished = %v, %v, want claimed", ok, err)
-		}
-	})
-}
-
-func TestRenewOutboxLeaseRenewsOnlyUnderItsToken(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	now := time.Date(2026, 9, 22, 16, 0, 0, 0, time.UTC)
-	var leased OutboxRow
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindSupervise, Issue: "LEGION-208", Payload: json.RawMessage(`{"op":"suspend"}`), NextAt: now}))
-		claimed := claimEachDue(t, records, tx, "LEGION", now)
-		if len(claimed) != 1 {
-			t.Fatalf("claimed %v, want the one row", outboxKeys(claimed))
-		}
-		leased = claimed[0]
-	})
-	dueAt := func(tx pgx.Tx, at time.Time) bool {
-		due, err := records.DueRows(ctx, tx, "LEGION", "", nil, at)
-		must(t, err)
-		return len(due) == 1
-	}
-	inTx(t, st, func(tx pgx.Tx) {
-		renewed, gone, err := records.RenewOutboxLease(ctx, tx, leased.ID, "another-lane", now.Add(5*time.Minute))
-		must(t, err)
-		if renewed || gone || !dueAt(tx, now.Add(2*time.Minute)) {
-			t.Fatalf("renewal under a wrong token = %v, gone %v, and the row due at two minutes = %v, want false, false and true",
-				renewed, gone, dueAt(tx, now.Add(2*time.Minute)))
-		}
-		renewed, gone, err = records.RenewOutboxLease(ctx, tx, leased.ID, leased.LeaseToken, now.Add(5*time.Minute))
-		must(t, err)
-		if !renewed || gone || dueAt(tx, now.Add(2*time.Minute)) || !dueAt(tx, now.Add(6*time.Minute)) {
-			t.Fatalf("renewal under the lease's token = %v, gone %v, want true, false and the row due only after five minutes", renewed, gone)
-		}
-		must(t, records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken))
-		renewed, gone, err = records.RenewOutboxLease(ctx, tx, leased.ID, leased.LeaseToken, now.Add(9*time.Minute))
-		must(t, err)
-		if renewed || !gone {
-			t.Fatalf("a finished row's renewal = %v, gone %v, want false and true", renewed, gone)
-		}
-	})
-}
-
 func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1821,9 +1642,9 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 		runningSuspend = enqueue(tx, "LEGION-208", suspend, now)
 		removal = enqueue(tx, "LEGION-208", WorkspaceRemove{Linger: 1}, now)
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("done", "in_progress", ""), now)
-		runningRead = enqueue(tx, "LEGION-209", TaskAttestationRead{Generation: 1, Task: "review", Attempt: 1}, now)
+		runningRead = enqueue(tx, "LEGION-209", CheckLook{Look: 1}, now)
 		fencedStart = enqueue(tx, "LEGION-209", start, now.Add(-time.Minute))
-		enqueue(tx, "LEGION-210", TaskAttestationRead{Generation: 1, Task: "review", Attempt: 1}, now.Add(time.Minute))
+		enqueue(tx, "LEGION-210", CheckLook{Look: 1}, now.Add(time.Minute))
 		enqueue(tx, "LEGION-210", SuperviseRequest{Op: "start", Tree: "LEGION-210", Role: claim.RoleArchitect, Generation: 1}, now)
 		enqueue(tx, "LEGION-211", LingerClose{Generation: 1}, now)
 		otherSuspend := enqueue(tx, "OTHER-7", SuperviseRequest{Op: "suspend", Tree: "OTHER-7", Role: claim.RolePlanner, Generation: 1}, now)
@@ -2002,7 +1823,7 @@ func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("testing", "in_progress", ""))
 		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("retro", "testing", ""))
-		enqueue(tx, "LEGION-208", TaskAttestationRead{Generation: 1, Task: "review", Attempt: 1})
+		enqueue(tx, "LEGION-208", CheckLook{Look: 1})
 		enqueue(tx, "LEGION-208", SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 1})
 		enqueue(tx, "LEGION-209", Notice{Kind: "phase-finished", Role: claim.RoleTester, Summary: "Tests passed"})
 	})
@@ -2012,13 +1833,13 @@ func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 		return outboxKeys(rows)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:testing", "task_attestation_read:LEGION-208", "supervise:LEGION-208:start", "notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
+		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:testing", "check_look:LEGION-208", "supervise:LEGION-208:start", "notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows = %v, want %v", got, want)
 		}
 		if got, want := due(tx, "LEGION-209", nil), []string{"notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows of LEGION-209 = %v, want %v", got, want)
 		}
-		if got, want := due(tx, "", []OutboxKind{OutboxKindTaskAttestationRead, OutboxKindNotice}), []string{"task_attestation_read:LEGION-208", "notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
+		if got, want := due(tx, "", []OutboxKind{OutboxKindCheckLook, OutboxKindNotice}), []string{"check_look:LEGION-208", "notice:LEGION-209"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due ancestry read and notice rows = %v, want %v", got, want)
 		}
 		if got, want := due(tx, "LEGION-208", LaneKinds(LaneBoard)), []string{"dispatch_status:LEGION-208:testing"}; !reflect.DeepEqual(got, want) {
@@ -2038,58 +1859,6 @@ func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		if got, want := due(tx, "", nil), []string{"dispatch_status:LEGION-208:retro"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("due rows once the older ones finished = %v, want %v", got, want)
-		}
-	})
-}
-
-func TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	enqueue := func(tx pgx.Tx, issue string, payload OutboxPayload) {
-		row, err := NewOutboxRow(issue, payload, now)
-		must(t, err)
-		must(t, records.Enqueue(ctx, tx, row))
-	}
-	due := func(tx pgx.Tx, at time.Time) []OutboxRow {
-		rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, at)
-		must(t, err)
-		return rows
-	}
-	inTx(t, st, func(tx pgx.Tx) {
-		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("testing", "retro", ""))
-		enqueue(tx, "LEGION-208", CloseWaitPublish{Generation: 3})
-		enqueue(tx, "LEGION-208", OrdinaryStatusWrite("done", "testing", ""))
-		enqueue(tx, "LEGION-209", OrdinaryStatusWrite("done", "testing", ""))
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		if got, want := outboxKeys(due(tx, now)), []string{"dispatch_status:LEGION-208:testing", "close_wait_publish:LEGION-208", "dispatch_status:LEGION-209:done"}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("due rows = %v, want %v: 208's done behind its older status write and its publish", got, want)
-		}
-		for _, row := range claimEachDue(t, records, tx, "LEGION", now) {
-			switch row.Kind {
-			case OutboxKindCloseWaitPublish:
-				must(t, records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, now.Add(time.Minute), "Dispatch unavailable", nil))
-			default:
-				must(t, records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken))
-			}
-		}
-	})
-	inTx(t, st, func(tx pgx.Tx) {
-		if got := outboxKeys(due(tx, now)); len(got) != 0 {
-			t.Fatalf("due rows while the publish waits for its retry = %v, want none: 208's done waits behind it", got)
-		}
-		later := now.Add(time.Minute)
-		if got, want := outboxKeys(due(tx, later)), []string{"close_wait_publish:LEGION-208"}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("due rows at the publish's retry = %v, want %v", got, want)
-		}
-		for _, row := range claimEachDue(t, records, tx, "LEGION", later) {
-			must(t, records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken))
-		}
-		if got, want := outboxKeys(due(tx, later)), []string{"dispatch_status:LEGION-208:done"}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("due rows once the publish finished = %v, want %v", got, want)
 		}
 	})
 }
@@ -4209,46 +3978,6 @@ func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
 			})
 		}
 	}
-}
-
-func TestIssueReadsPendingMergeReadBesideRunningSteps(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	issue := issueFixture("LEGION-300")
-	other := issueFixture("LEGION-301")
-	inTx(t, st, func(tx pgx.Tx) {
-		seedAt(t, tx, issue, issue.Phase)
-		seedAt(t, tx, other, other.Phase)
-		before, err := records.Issue(ctx, tx, issue.Key)
-		must(t, err)
-		if before.MergeReadWaits || len(before.Running) == 0 {
-			t.Fatalf("before queueing, issue reads wait=%t, running=%+v; want no wait and a running step", before.MergeReadWaits, before.Running)
-		}
-		queued, err := records.QueueMergeRead(ctx, tx, MergeRead{Issue: issue.Key, Generation: issue.Generation,
-			Requester: RequesterPerson, Request: "new work"}, time.Now())
-		if err != nil || !queued {
-			t.Fatalf("queue merge read = %t, %v, want queued", queued, err)
-		}
-		after, err := records.Issue(ctx, tx, issue.Key)
-		must(t, err)
-		if !after.MergeReadWaits || !reflect.DeepEqual(after.Running, before.Running) ||
-			!reflect.DeepEqual(after.JoinedReviewTasks, before.JoinedReviewTasks) {
-			t.Fatalf("with merge read, issue = %+v, want wait and unchanged running and joined steps", after)
-		}
-		unrelated, err := records.Issue(ctx, tx, other.Key)
-		must(t, err)
-		if unrelated.MergeReadWaits {
-			t.Fatal("the other issue reads a merge wait, want none")
-		}
-		must(t, records.CancelMergeRead(ctx, tx, issue.Key))
-		cleared, err := records.Issue(ctx, tx, issue.Key)
-		must(t, err)
-		if cleared.MergeReadWaits || !reflect.DeepEqual(cleared.Running, before.Running) {
-			t.Fatalf("after cancelling, issue = %+v, want no wait and unchanged running steps", cleared)
-		}
-	})
 }
 
 func sameFences(got, want map[string]ReviewOrder) bool {

@@ -426,16 +426,6 @@ func (r *doneByChecksRig) openRequest(issue string) (record.Defect, bool) {
 	return record.Defect{}, false
 }
 
-func (r *doneByChecksRig) mergeReads(issue string) int {
-	r.t.Helper()
-	var count int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2`,
-		issue, string(record.OutboxKindMergeRead)).Scan(&count); err != nil {
-		r.t.Fatalf("count the merge reads of %s: %v", issue, err)
-	}
-	return count
-}
-
 func (r *doneByChecksRig) controllerRequest(issue string) int {
 	t := r.t
 	t.Helper()
@@ -493,9 +483,6 @@ func requestTaken(r *doneByChecksRig, issue string, gates map[record.DesignStep]
 	if history := r.mergeHistoryOf(issue); history.Class != record.MergeHistoryAnswered || !history.Evidence.Snapshot {
 		t.Fatalf("%s's merge history after the request is %s from %+v, want ANSWERED by its saved snapshot", issue, history.Class, history.Evidence)
 	}
-	if reads := r.mergeReads(issue); reads != 0 {
-		t.Fatalf("the outbox holds %d merge reads of %s, want none: an ANSWERED history reads no candidate", reads, issue)
-	}
 	after, _ := r.standIn.requestsSince(sent)
 	if candidate := slices.IndexFunc(after, func(request string) bool {
 		return strings.HasPrefix(request, "daemon GET /repos/"+liveRepo+"/commits/") && strings.HasSuffix(request, "/pulls")
@@ -541,7 +528,6 @@ func endedOnTheOwnersWithdrawal(r *doneByChecksRig, issue string) {
 	if lastLaunch(t, r.rt, architect.token).BootToken != architect.bootToken {
 		r.relaunched(architect)
 	}
-	r.heldOutbox.hold(issue, record.OutboxKindCloseWaitPublish)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/defects/withdraw", api.DefectWithdrawRequest{GrantID: architect.grant(), Issue: issue,
 		Defect: strconv.FormatInt(request.ID, 10), Reason: "The widgets report their merge on main: the check after the merge passes there."}, false)
 	var withdrawn api.DefectWithdrawResponse
@@ -560,7 +546,6 @@ func endedOnTheOwnersWithdrawal(r *doneByChecksRig, issue string) {
 	if ended := r.storedWait(issue).Ended; ended == nil || ended.Generation != 2 || ended.PullRequest != 0 {
 		t.Fatalf("%s's stored wait after the withdrawal names the end %+v, want change 2 ended with no pull request", issue, ended)
 	}
-	r.heldOutbox.releaseKind(issue, record.OutboxKindCloseWaitPublish)
 }
 
 func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.ProductionCheck) {

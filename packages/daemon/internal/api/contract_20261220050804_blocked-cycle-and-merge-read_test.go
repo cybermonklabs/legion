@@ -22,7 +22,7 @@ func cycleAndMergeReadState() State {
 		Admission: Admission{
 			Blocked: []BlockedIssue{cycleRow(), {Issue: "LEGION-313", BlockedBy: []string{"LEGION-900"}}},
 			Held: []HeldIssue{
-				{Issue: "LEGION-312", Reason: record.HeldRootMergeRead, HeldBy: []string{"LEGION-300"}},
+				{Issue: "LEGION-312", Reason: record.HeldReason("root_merge_read"), HeldBy: []string{"LEGION-300"}},
 				{Issue: "LEGION-314", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-315"}},
 			},
 		},
@@ -102,7 +102,7 @@ func TestACycleAndAMergeReadWordAreServedBelowTheirContractAsTheyWere(t *testing
 			}
 			want := HeldIssue{Issue: "LEGION-312", Reason: record.HeldTreeClosed, HeldBy: []string{"LEGION-300"}}
 			if tc.current {
-				want.Reason = record.HeldRootMergeRead
+				want.Reason = record.HeldReason("root_merge_read")
 			}
 			if got := held["LEGION-312"]; got.Reason != want.Reason || !slices.Equal(got.HeldBy, want.HeldBy) {
 				t.Errorf("LEGION-312's held row is served as %+v, want %+v", got, want)
@@ -116,7 +116,7 @@ func TestACycleAndAMergeReadWordAreServedBelowTheirContractAsTheyWere(t *testing
 	if got := state.Admission.Blocked[0].Cycle; got != "LEGION-310" {
 		t.Errorf("the source blocked row's cycle = %q, want LEGION-310 left as it was", got)
 	}
-	if got := state.Admission.Held[0].Reason; got != record.HeldRootMergeRead {
+	if got := state.Admission.Held[0].Reason; got != record.HeldReason("root_merge_read") {
 		t.Errorf("the source held reason = %s, want root_merge_read left as it was", got)
 	}
 }

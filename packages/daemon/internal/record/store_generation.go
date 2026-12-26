@@ -177,9 +177,6 @@ func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssue
 	if err := clearNeverMergedConfirmations(ctx, tx, where, key, describe); err != nil {
 		return nil, err
 	}
-	if err := clearReviewAssignments(ctx, tx, where, key, describe); err != nil {
-		return nil, err
-	}
 	if err := s.clearSlotBindings(ctx, tx, by, key); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -197,9 +194,6 @@ func (s *Postgres) ClearChangeGeneration(ctx context.Context, tx pgx.Tx, issue s
 		return err
 	}
 	if err := clearNeverMergedConfirmations(ctx, tx, where, issue, describe); err != nil {
-		return err
-	}
-	if err := clearReviewAssignments(ctx, tx, where, issue, describe); err != nil {
 		return err
 	}
 	phases := where + " and not (role = '" + string(claim.RoleArchitect) +
@@ -222,7 +216,7 @@ func runStatements(where, phases string) []string {
 	return []string{
 		"update pull_requests set " +
 			"head_run = null, planned_red = false, checked_head = '', failing = '[]'::jsonb, cancelled = '[]'::jsonb, " +
-			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, forward_read = null, review_decision = null, direct_review = null where " + where,
+			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, review_decision = null, direct_review = null where " + where,
 		"update pull_request_links set told_at = null, cleared_read = false where (told_at is not null or cleared_read) and " + where,
 		"delete from phases where " + phases + " and (issue, role, step_task, step_place) not in " +
 			"(select distinct on (issue, role) issue, role, step_task, step_place from phases where " + phases +
@@ -240,15 +234,6 @@ func clearNeverMergedConfirmations(ctx context.Context, tx pgx.Tx, where, key, d
 		and key in (select issue from (select key as issue from issues) covered where `+where+`)`, key)
 	if err != nil {
 		return fmt.Errorf("%s: reset the never-merged confirmation: %w", describe, err)
-	}
-	noteRowsWritten(ctx, tag)
-	return nil
-}
-
-func clearReviewAssignments(ctx context.Context, tx pgx.Tx, where, key, describe string) error {
-	tag, err := tx.Exec(ctx, "delete from review_assignments where "+where, key)
-	if err != nil {
-		return fmt.Errorf("%s: delete the review assignments: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil

@@ -116,13 +116,11 @@ type PullRequest struct {
 	Head  string
 	Draft bool
 
-	Repo              string
-	Number            int64
-	Task              string
-	Branch            string
-	WorkingCopy       string
-	CleanReviewFrom   string
-	PendingReviewFrom string
+	Repo        string
+	Number      int64
+	Task        string
+	Branch      string
+	WorkingCopy string
 
 	Pushes             []Push
 	MergeState         string

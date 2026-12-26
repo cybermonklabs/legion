@@ -69,7 +69,6 @@ type Issue struct {
 	JoinedReviewTasks     []string
 	ObservedStepRole      claim.Role
 	ClaimLeft             *ClaimLeft
-	MergeReadWaits        bool
 }
 
 type IssueState string

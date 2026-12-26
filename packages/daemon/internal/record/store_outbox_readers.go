@@ -173,20 +173,6 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, ki
 	return queued, nil
 }
 
-func (s *Postgres) PullRequestBranchReadPending(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
-	var pending bool
-	err := tx.QueryRow(ctx, `select exists (
-		select 1 from outbox o
-		where o.issue = $1 and o.kind = $2 and o.payload->>'generation' = $3::bigint::text
-		  and not exists (
-			select 1 from processed_events e where e.source = 'outbox' and e.event_id = $4 || o.id::text))`,
-		issue, string(OutboxKindPullRequestBranchRead), int64(generation), pullRequestBranchReadEventPrefix(issue)).Scan(&pending)
-	if err != nil {
-		return false, fmt.Errorf("read whether %s's pull request branch read has answered: %w", issue, err)
-	}
-	return pending, nil
-}
-
 func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
@@ -210,15 +196,6 @@ func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role
 		return OutboxRow{}, false, fmt.Errorf("read the oldest role message of %s for %s: %w", issue, role, err)
 	}
 	return row, true, nil
-}
-
-func (s *Postgres) ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error) {
-	var queued bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
-		and payload->>'id' = $3)`, issue, string(OutboxKindForwardMergeRead), id).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read whether the forward-merge read %s of %s is queued: %w", id, issue, err)
-	}
-	return queued, nil
 }
 
 func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error) {
@@ -381,8 +358,6 @@ func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Toke
 			return ""
 		}
 		return token
-	case OutboxKindMergeQueueRemoval:
-		role = string(claim.RoleMerger)
 	case OutboxKindRoleMessage:
 		if _, ok := claim.Token(role).Slot(); ok {
 			return claim.Token(role)
@@ -394,14 +369,8 @@ func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Toke
 			return ""
 		}
 		return payload.(CapPrompt).Claim
-	default:
-		return ""
 	}
-	token, err := claim.NewToken(project, row.Issue, claim.Role(role))
-	if err != nil {
-		return ""
-	}
-	return token
+	return ""
 }
 
 func (s *Postgres) WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error) {

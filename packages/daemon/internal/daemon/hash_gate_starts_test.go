@@ -230,7 +230,8 @@ func releasedMergerOf(t *testing.T, sup *supervisor, trees *store.Store, issue s
 func (r *startsRig) heldWake(role claim.Role) error {
 	r.t.Helper()
 	const number, head = 42, "head"
-	removal := mustOutboxRow(r.t, startsRoot, record.MergeQueueRemoval{Number: number, Head: head}, r.clock)
+	message := mustOutboxRow(r.t, startsRoot, record.RoleMessage{Role: string(mustClaimToken(r.t, startsRoot, claim.RoleMerger)),
+		Body: "Pull request acme/widgets#42 stands at head " + head + "."}, r.clock)
 	if role == claim.RoleMerger {
 		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: startsRoot,
@@ -238,9 +239,9 @@ func (r *startsRig) heldWake(role claim.Role) error {
 		}); err != nil {
 			r.t.Fatalf("record the open pull request of %s: %v", startsRoot, err)
 		}
-		return r.runner.execute(r.ctx, removal)
+		return r.runner.execute(r.ctx, message)
 	}
-	return r.runner.deliverHeld(r.ctx, removal, heldMessage{issue: *readIssue(r.t, r.pool, startsRoot), token: mustClaimToken(r.t, startsRoot, role),
+	return r.runner.deliverHeld(r.ctx, message, heldMessage{issue: *readIssue(r.t, r.pool, startsRoot), token: mustClaimToken(r.t, startsRoot, role),
 		role: role, what: "the held message of " + startsRoot, message: "a held message", claimEnded: "ended", delivered: "delivered",
 		reviews: reviewsOf(r.t, r.runner.supervisor, startsRoot, role)})
 }

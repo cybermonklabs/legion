@@ -208,11 +208,11 @@ func pullRound(at core.Time, row Row, d ReviewDecision, pr *PullRequest, own boo
 }
 
 func approvalStands(pr PullRequest, reviewed string) bool {
-	return reviewed != "" && (reviewed == pr.Head || reviewed == pr.CleanReviewFrom) && !codeOnItsWay(pr)
+	return reviewed != "" && reviewed == pr.Head && !codeOnItsWay(pr)
 }
 
 func approvalSetAside(pr PullRequest, reviewed string) bool {
-	return reviewed != "" && reviewed != pr.Head && reviewed != pr.CleanReviewFrom && reviewed != pr.PendingReviewFrom && !codeOnItsWay(pr)
+	return reviewed != "" && reviewed != pr.Head && !codeOnItsWay(pr)
 }
 
 func codeOnItsWay(pr PullRequest) bool {

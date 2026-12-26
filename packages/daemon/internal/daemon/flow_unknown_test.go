@@ -145,21 +145,7 @@ func TestFlowReadingStaysUnknownWhileRepositoryFollowIsReading(t *testing.T) {
 
 func TestFlowReadingStaysKnownForUncountedRules(t *testing.T) {
 	t.Parallel()
-	link := record.PullRequestLink{Repo: "acme/linked", Number: 47}
-	holdLink := func(refusal record.LinkRefusal) func(*flowDeliveryRig, *workflowRuntime) {
-		return func(r *flowDeliveryRig, _ *workflowRuntime) {
-			r.write(func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.records.ReplacePullRequestLinks(ctx, tx, r.issue.Key, []record.PullRequestLink{link}); err != nil {
-					return err
-				}
-				if refusal != record.LinkRefusedNone {
-					return r.records.SetPullRequestLinkRefused(ctx, tx, link.Repo, link.Number, refusal)
-				}
-				return r.engine.Enqueue(ctx, tx, r.issue.Key, record.PullRequestLinkRead{Repo: link.Repo, Number: link.Number})
-			})
-		}
-	}
-	closedRunMarker := func(confirm bool) func(*flowDeliveryRig, *workflowRuntime) {
+	closedRunMarker := func() func(*flowDeliveryRig, *workflowRuntime) {
 		return func(r *flowDeliveryRig, _ *workflowRuntime) {
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				issue := runningRoot("FLOW-40", phase.Done)
@@ -171,12 +157,7 @@ func TestFlowReadingStaysKnownForUncountedRules(t *testing.T) {
 					values ($1, $2, $3, 'admission', $3, 'done')`, issue.Project, issue.Key, r.now); err != nil {
 					return err
 				}
-				if confirm {
-					return r.records.ConfirmNeverMerged(ctx, tx, issue.Key)
-				}
-				_, err := r.records.QueueMergeRead(ctx, tx, record.MergeRead{Issue: issue.Key, Generation: issue.Generation,
-					Requester: record.RequesterPerson, Request: "new work", Person: "person-1"}, r.now)
-				return err
+				return r.records.ConfirmNeverMerged(ctx, tx, issue.Key)
 			})
 		}
 	}
@@ -194,11 +175,7 @@ func TestFlowReadingStaysKnownForUncountedRules(t *testing.T) {
 			w.unread = map[string]string{r.issue.Repo: "GitHub did not answer"}
 			w.silenced = map[string]map[string]bool{r.issue.Repo: {"FLOW-41": true}}
 		}},
-		{"closed run waiting on a merge read", closedRunMarker(false)},
-		{"never-merged confirmation", closedRunMarker(true)},
-		{"linked pull request waiting on its row", holdLink(record.LinkRefusedNone)},
-		{"unserved link", holdLink(record.LinkRefusedUnserved)},
-		{"unreadable link", holdLink(record.LinkRefusedUnreadable)},
+		{"never-merged confirmation", closedRunMarker()},
 		{"boot has not taken merge facts", func(r *flowDeliveryRig, _ *workflowRuntime) {
 			r.engine.AwaitBoot("daemon", "boot:FLOW:1")
 		}},

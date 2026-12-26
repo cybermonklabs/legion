@@ -1,0 +1,19 @@
+kind: Removed
+body: |-
+  The daemon's record keeps no row, table or column of the GitHub readers that decided its
+  workflow. Ten outbox kinds go with their payloads, their validation, their lane and pause lists
+  and their store methods: `merge_queue_read`, `merge_queue_removal`, `conflict_confirm`,
+  `close_read`, `close_wait_publish`, `merge_read`, `forward_merge_read`, `task_attestation_read`,
+  `pull_request_link_read` and `pull_request_branch_read`. With the merge read go the record's
+  merge-read wait and the `root_merge_read` word of `admission.held`, which the daemon serves no
+  more; a tree whose root lingers reads `tree_closed` instead, and contract entry
+  `20261225232131` records it. The review assignment and the submitted review the daemon wrote for
+  itself on GitHub go with their tables, and so does a pull request's forward-merge observation,
+  with the carry way back that moved its rows. One store migration deletes every queued row of the
+  ten kinds, drops `review_assignments`, `submitted_reviews`, `blocker_merge_reads`,
+  `blocker_merge_acceptances` and `pull_requests.forward_read`, and cuts the outbox's due index
+  without the deleted kind; its way back restores the index predicate, the four tables empty and
+  the column null.
+time: 2026-12-26T00:05:31Z
+custom:
+    Issue: INFRA-3570

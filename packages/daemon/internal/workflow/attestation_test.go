@@ -703,9 +703,6 @@ func TestTheTaskThatMergesHasItsHeadReadAtTheGateWhileAnotherTaskRuns(t *testing
 	onTask(t, f.pool, f.engine, f.issue.Key, "m", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 		return f.engine.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, record.PhaseRow{}, &pr, "")
 	})
-	if _, queued := f.queuedRead("m"); !queued {
-		t.Fatal("no ancestry read of M's head was queued at the merge's gate while X runs")
-	}
 	if m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]; m.State != record.TaskRunning || m.StepWait != record.StepWaitAttestation {
 		t.Fatalf("M at the gate while X runs = %+v, want it waiting for attestation", m)
 	}
@@ -826,9 +823,6 @@ func TestAPassedTaskWithNoStoredRunReturnsToItsImplementation(t *testing.T) {
 	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
 		return f.engine.coreEvents.Settle(ctx, tx, f.issue.Key, "settle:"+f.issue.Key)
 	})
-	if _, queued := f.queuedRead("c"); queued {
-		t.Fatal("a read of C's head was queued with no run to fence it")
-	}
 	if c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) || c.Counts.Pass != 1 {
 		t.Fatalf("C with no stored run = %+v, want it running at its implementation step, one pass counted", c)
 	}
@@ -905,20 +899,6 @@ func TestAPassedAttesterWithNoStoredRunJoinsAgain(t *testing.T) {
 		c.Place != stepPlace(1) || c.Counts.Pass != 1 || c.JoinAttempt <= before {
 		t.Fatalf("C, an attester with no stored run, after a settle = %+v, want it joined again at its step, one pass counted", c)
 	}
-}
-
-func (f *attestationFixture) queuedRead(id string) (record.TaskAttestationRead, bool) {
-	f.t.Helper()
-	for _, row := range issueOutboxOf(f.t, f.pool, f.issue.Key, string(record.OutboxKindTaskAttestationRead)) {
-		payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindTaskAttestationRead, Issue: f.issue.Key, Payload: row.payload})
-		if err != nil {
-			f.t.Fatal(err)
-		}
-		if read := payload.(record.TaskAttestationRead); read.Task == id {
-			return read, true
-		}
-	}
-	return record.TaskAttestationRead{}, false
 }
 
 func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testing.T) {

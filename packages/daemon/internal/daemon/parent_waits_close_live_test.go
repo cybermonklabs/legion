@@ -115,9 +115,6 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 			if row.Issue != r.child {
 				return false
 			}
-			if row.Kind == record.OutboxKindCloseRead && r.holdReads.Load() {
-				return true
-			}
 			write, ok := statusWriteOf(row)
 			if ok && r.holdChangeWrites.Load() && write.Kind != record.NextChangeStatusRow {
 				return true
