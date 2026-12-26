@@ -210,10 +210,29 @@ func TestTheJudgeJudgesTheRoutesTheRunPlanned(t *testing.T) {
 
 func copyWithIssues(t *testing.T, n int) (*store.Store, http.Handler, []string) {
 	t.Helper()
-	database := storetest.Open(t)
-	handler := newAgentTestServer(t, database)
+	database := storetest.OpenFilled(t, storetest.Filled{Key: fmt.Sprintf("loadtest-copy-with-%d-issues", n), Fill: func(_ context.Context, database *store.Store) error {
+		handler, stop := newStoppableAgentTestServer(t, database, func(*dispatchapi.DepsInput) {})
+		defer stop()
+		populateIssueCopy(t, handler, n)
+		return nil
+	}})
+	rows, err := database.Pool.Query(context.Background(), `select key from issues where project_key = 'ACME' order by number`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != n {
+		t.Fatalf("the issue fixture holds %d issues, want %d", len(keys), n)
+	}
+	return database, newAgentTestServer(t, database), keys
+}
+
+func populateIssueCopy(t *testing.T, handler http.Handler, n int) {
+	t.Helper()
 	copyTestPost(t, handler, "/api/v1/projects", `{"key":"ACME","name":"Acme"}`)
-	var keys []string
 	for i := range n {
 		created := copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":"ACME","title":"Issue %d","spec":"# Spec %d\n\nText.\n"}`, i, i))
 		var issue struct {
@@ -222,12 +241,10 @@ func copyWithIssues(t *testing.T, n int) (*store.Store, http.Handler, []string) 
 		if err := json.Unmarshal(created, &issue); err != nil {
 			t.Fatal(err)
 		}
-		keys = append(keys, issue.Key)
 	}
 	for _, content := range []string{"# Charter\n\nOne.\n", "# Charter\n\nTwo.\n"} {
 		copyTestPost(t, handler, "/api/v1/projects/ACME/artifacts", fmt.Sprintf(`{"name":"charter.md","content":%q}`, content))
 	}
-	return database, handler, keys
 }
 
 func spreadOf(hole string, values []string) mixKeySpread {

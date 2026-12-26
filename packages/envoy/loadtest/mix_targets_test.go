@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"math/rand/v2"
@@ -9,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,12 +30,52 @@ type targetCopy struct {
 
 func writeTargetCopy(t *testing.T) targetCopy {
 	t.Helper()
-	database := storetest.OpenFilled(t, storetest.Filled{Key: "loadtest-write-target-copy", Fill: func(_ context.Context, database *store.Store) error {
+	return openTargetCopy(t, storetest.OpenFilled(t, targetCopyFilled(t)))
+}
+
+func targetCopyFilled(t *testing.T) storetest.Filled {
+	t.Helper()
+	return storetest.Filled{Key: "loadtest-write-target-copy", Fill: func(_ context.Context, database *store.Store) error {
 		handler, stop := newStoppableEditTestServer(t, database, 0)
 		defer stop()
 		populateTargetCopy(t, database, handler)
 		return nil
-	}})
+	}}
+}
+
+var multipliedTargetRecords sync.Map
+
+func multipliedTargetCopy(t *testing.T, multiple int) (targetCopy, copyRecord) {
+	t.Helper()
+	base := targetCopyFilled(t)
+	database := storetest.OpenFilled(t, storetest.Filled{Key: fmt.Sprintf("loadtest-write-target-copy-m%d", multiple), From: &base,
+		Fill: func(ctx context.Context, database *store.Store) error {
+			rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+				Multiple: multiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+			})
+			if err != nil {
+				return err
+			}
+			raw, err := json.Marshal(rec)
+			if err != nil {
+				return err
+			}
+			multipliedTargetRecords.Store(multiple, raw)
+			return nil
+		}})
+	raw, ok := multipliedTargetRecords.Load(multiple)
+	if !ok {
+		t.Fatal("the multiplied target template has no copy record")
+	}
+	var rec copyRecord
+	if err := json.Unmarshal(raw.([]byte), &rec); err != nil {
+		t.Fatal(err)
+	}
+	return openTargetCopy(t, database), rec
+}
+
+func openTargetCopy(t *testing.T, database *store.Store) targetCopy {
+	t.Helper()
 	ctx := context.Background()
 	c := targetCopy{handler: newEditTestServer(t, database, 0), database: database}
 	c.server = httptest.NewServer(c.handler)
@@ -787,15 +830,11 @@ func TestTheReplaysSecondRunOnOneDatabaseWritesNewRecords(t *testing.T) {
 // before, each sent and landing.
 func TestTheReplaysArrivalsWithNoTargetAreOfferedAndNotSent(t *testing.T) {
 	t.Parallel()
-	c := writeTargetCopy(t)
+	c, rec := multipliedTargetCopy(t, 10)
 	ctx := context.Background()
-	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, c.database), copyOptions{Multiple: 10, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
-	if err != nil {
-		t.Fatal(err)
-	}
 	route := targetRoute("POST /api/v1/asks/{id}/answer", mixPersonKind, landing)
 	route.RequestsPerDay = 40 * 86400
-	mr, d := c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{route}}, *rec)
+	mr, d := c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{route}}, rec)
 	r := rand.New(rand.NewPCG(5, 7))
 	answered := 0
 	for range 40 {

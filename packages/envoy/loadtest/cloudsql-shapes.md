@@ -143,13 +143,151 @@ A prepared pass also requires the retained head, main, version and stage-bound b
 A full claim, an exceeded allowance, missing required evidence or an integrity mismatch permits no pass.
 The claim survives every Job exit and ordinary `down` deletion and wait/list selectors; admission counts its requested bytes and claim count against both quota and the campaign cap after its Job ends.
 An explicit claim or namespace deletion can still reach the storage class's reclaim policy; no automatic claim deletion or upload is implemented.
+The explicit `loadgen recall-dispose` command below is separate from campaign execution, collection and ordinary teardown.
 
 The default unmeasured allowance is 20 GiB for evidence and 1 GiB for source, executable and outcome bytes, with 30% free, rounded up to a 30 GiB claim.
 Storage cost for the claim comes from the campaign's supplied pricing or the issue's evidence, not from this harness.
 No actual A56 output-size or cold-time measurement follows from synthetic controls.
-The existing-reader authorization and evidence lifetime remain unresolved, and the production campaign path refuses prepared execution without creating a claim or Job.
-No seven-day dump expiry, instance lifetime, acceptance-time deletion or indefinite retention rule is assigned to this evidence.
+The existing-reader authorization and review of the disposition route remain prerequisites, and the production campaign path refuses prepared execution without creating a claim or Job.
+The root's recorded all-consumer last use, not a seven-day dump expiry, instance lifetime or producer acceptance, determines when an attempt may be disposed of.
 The code's 35-hour instance life and recall time plus 30-minute fit remain separate from the rehearsal's 30-hour/$1500 disposition.
+
+### Recorded last use and exact-volume disposition
+
+This route applies to every retained attempt, including failed attempts and explicit evidence absence.
+It does not authorize a real deletion or recall, remove the live prepared-execution custody refusal, or establish that the existing worker or readers are authorized.
+An existing authorized worker must first read the exact root last-use decision and every public record version through its existing Dispatch access.
+The root decision must cover testing, review, diagnosis, comparison, collection retry and acceptance for this exact attempt.
+If work stops before last use, preserve the claim and send the preservation-or-destruction question through the root to the person; this command does not implement that decision.
+
+Before deletion, the worker uses the existing Dispatch document/artifact route to durably publish the four original public source files, an identity record, the complete non-private `recall.json` outcome, `recall-evidence.json` collection receipt and the retained-file digest inventory.
+Only names, identities, byte/row counts, SHA-256 values and exact record references belong in these inputs.
+Do not publish private rows, raw stdout/stderr or executable bytes.
+An issue-pod staging copy is not a durable record.
+The worker verifies each stored version's bytes and hash before supplying the attestation; the command checks the declared inventory against local campaign receipts, not the Dispatch server or the root's identity.
+
+The interface is:
+
+```sh
+loadgen recall-dispose \
+  -state /absolute/campaign-state \
+  -attestation /absolute/last-use.json \
+  -operator-state /absolute/persistent-worker/disposition-original-uid
+```
+
+Use one persistent operator directory per original claim UID and keep it through receipt publication.
+It must be on the existing worker's persistent storage, not disposable issue-pod staging.
+The strict attestation object has these fields:
+
+- `schema`: `recall-disposition-attestation-v1`.
+- `identity`: `campaign`, `attempt`, `namespace`, `claim`, `uid`, `resource_version`, `content_version`, `file_version`, `binary_sha256`, `head_commit`, `main_commit`, and `source_files`.
+  `source_files` maps the four original basenames to SHA-256 values; head/main use full commits.
+  The claim UID and resourceVersion come from a fresh exact claim read.
+- `root_issue`: the root issue key the existing worker verified.
+- `root_last_use`: `{"uri":"dispatch://<ROOT-ISSUE>/comment/<record>","content_sha256":"<64 lowercase hex>"}` or an exact root ask reference.
+  The URI must belong to `root_issue`; the digest binds the content the worker read back.
+  Comments and asks do not have artifact version numbers, so a root `version` is refused.
+- `last_use`: `recorded-all-consumers`.
+- `consumers`: an object with exactly `testing`, `review`, `diagnosis`, `comparison`, `collection_retry` and `acceptance`, all `true`.
+  `true` means that use no longer needs this attempt's retained bytes.
+- `stopped_before_last_use`: `false`.
+- `worker_verified_authorization`, `worker_read_root_record`, `worker_verified_public_records`, `worker_verified_no_future_mounts`: all `true`, after the existing worker performs those checks.
+  No JSON boolean authenticates that worker, proves root authority or proves publication.
+- `artifact_inventory`: exactly the 18 retained artifact names below, each mapped to `present` or `absent`.
+  The command checks this inventory against the collected file list and the digest-verified retained `outcome/artifacts` manifest in `-state/recall-private/<attempt>`.
+  A completed or evidence-producing attempt requires every source and executable identity artifact; a completed attempt also requires its stdout, stderr, exit, start, end and free-space artifacts.
+- `public_records`: exactly four source records and one each for `identities`, `outcome`, `collection` and `digests`.
+  Every record has `kind`, `name`, `sha256`, `bytes`, and `record: {"uri":"dispatch://<ISSUE>/artifact/<artifact>","version":1}`.
+  Source records use `kind: "source"` and the original basename as `name`; every other `name` equals its `kind`.
+  Use the exact version and digest of each durable record, never a staging path.
+
+The identity record is compact UTF-8 JSON of `identity`, with fields in the order listed above and `source_files` keys sorted, with no trailing newline.
+The digests record is compact UTF-8 JSON of `{"files": [...], "artifacts": {...}}`.
+Its `files` preserves the collection receipt's array order and each entry's `name`, `bytes`, `sha256` field order; `artifacts` is `artifact_inventory` with sorted keys.
+It has no trailing newline.
+The outcome and collection record digests cover the exact original file bytes, including their trailing newline if present.
+For example, after writing the identity fields and fetching the local receipts, this local-only preparation writes the two canonical public records:
+
+```sh
+python3 - /absolute/last-use.json /absolute/campaign-state/runs/<attempt>/recall-evidence.json /absolute/public-records <<'PY'
+import json, pathlib, sys
+a = json.loads(pathlib.Path(sys.argv[1]).read_text())
+c = json.loads(pathlib.Path(sys.argv[2]).read_text())
+out = pathlib.Path(sys.argv[3])
+out.mkdir(mode=0o700, parents=True, exist_ok=True)
+keys = ("campaign", "attempt", "namespace", "claim", "uid", "resource_version",
+        "content_version", "file_version", "binary_sha256", "head_commit",
+        "main_commit", "source_files")
+i = {k: a["identity"][k] for k in keys}
+i["source_files"] = dict(sorted(i["source_files"].items()))
+files = [{k: f[k] for k in ("name", "bytes", "sha256")} for f in c["files"]]
+digests = {"files": files, "artifacts": dict(sorted(a["artifact_inventory"].items()))}
+for name, value in (("identities", i), ("digests", digests)):
+    (out / (name + ".json")).write_bytes(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode())
+PY
+```
+
+The worker publishes these public records and the existing source/outcome/collection files through `dispatch artifact --issue <ISSUE> --name <unique-name>.json --path <path>` (keeping original source extensions for source files), reads back their exact versions and fills `public_records`.
+A failed attempt need not have produced every private file; the collection and retained inventories must describe actual presence and explicit absence, not fabricate files.
+The exact `artifact_inventory` keys are:
+
+```text
+source/meaning-recall-check.md
+source/meaning-recall-check.sh
+source/api__meaning_recall_check_test.go
+source/meaning_recall_contract_test.go.txt
+executable/meaning-recall.test
+executable/recall-head.txt
+executable/recall-main.txt
+executable/recall-version.txt
+executable/recall-binary.sha256
+outcome/stdout
+outcome/stderr
+outcome/exit
+outcome/started
+outcome/ended
+outcome/ready.log
+outcome/signal
+outcome/free_bytes
+output/evidence.jsonl
+```
+
+The collector's file list also includes `outcome/artifacts` itself where produced.
+An empty, never-started failed/lost attempt may have no retained manifest; it requires a complete all-absent inventory, successful collection showing no files, and no pod/start/end/exit receipt.
+An uncollected outcome, an inconsistent inventory or a conflicting recorded identity refuses deletion.
+
+The command compares the state-recorded attempt arguments and original source map with the outcome, collection and claim metadata.
+It refuses an incorrect UID/resourceVersion, owner reference, terminal annotation or source/executable annotation.
+It reads all pods and Jobs in the namespace and refuses any reference to the claim, including an idle collector or a Job that could recreate a writer.
+It never deletes a writer or collector to make disposition succeed.
+The existing worker must exclude new or future mounts under the existing authorization boundary; these two inventory reads are not an atomic admission lock.
+Deletion uses the Kubernetes API's `DeleteOptions.preconditions.uid` and `resourceVersion`, not name-only `kubectl delete` or a selector.
+Claim deletion confirmation means the original UID is absent; it does not prove physical disk erasure or that the storage class reclaimed the backing disk.
+
+The persistent `journal.json` records deletion intent before the request, then confirmation before `receipt.json`.
+Deletion refusal, conflict or transport failure returns an error and preserves recovery state.
+Resume with the same command and attestation.
+If Kubernetes still exposes the original UID after an accepted deletion, the command reports pending confirmation and sends no second delete.
+If the original revision changed, it refuses rather than refreshing the precondition.
+If the original UID disappeared after a lost response, resume records that observed absence honestly.
+A same-name replacement is never deleted on resume.
+
+Exit 5 means the confirmed deletion receipt exists locally but still needs durable publication.
+The receipt binds the original UID and attempt, the root record's read-back digest, public artifact versions, terminal identity, file digests, artifact presence/absence and the manual verification boundary.
+Publish only this non-private file through the existing route:
+
+```sh
+dispatch artifact --issue <ISSUE> --name <unique-deletion-receipt>.json \
+  --path /absolute/persistent-worker/disposition-original-uid/receipt.json
+```
+
+Read back the exact stored version and verify its bytes and SHA-256.
+Then write a strict publication attestation with `schema: "recall-disposition-publication-v1"`, `receipt_sha256`, `record: {"uri":"dispatch://<ISSUE>/artifact/<artifact>","version":1}`, and `worker_verified_record: true`.
+Run the same command with `-publication /absolute/publication.json`.
+Exit 0 records the worker's verified-publication assertion, not an independent Dispatch read.
+If publication or writing the local receipt fails, keep the operator directory and resume; confirmation survives in the journal and no replacement is deleted.
+No calendar expiry, new bucket, custodian, reader, token or grant follows from this route.
+
 
 ## What the judge adds
 

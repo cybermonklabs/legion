@@ -9,3 +9,5 @@ Prepared recall code consumes externally versioned original source bytes and a s
 Private evidence belongs to an attempt PVC rather than the Job, issue-pod staging or public result store.
 The submitter's existing Kubernetes exec route collects through a bounded tokenless read-only pod; no cloud-storage or Cloud SQL administration grant crosses this boundary.
 Source and executable identities and collection receipts are public; row-level evidence and raw process output are not.
+An explicit existing-worker disposition preserves each volume until recorded last use across every consumer and durable public source, identity, digest and non-private outcome records.
+It fences deletion to the original claim UID and resourceVersion and keeps deletion confirmation distinct from receipt publication; ordinary cleanup never invokes it.

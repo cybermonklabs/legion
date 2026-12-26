@@ -77,6 +77,7 @@ var loadgenCommands = []struct {
 	{"shapes-report", "Judge each candidate Cloud SQL shape's runs at ten times, apply the late-run rules and name the shape or the next wave", runShapesReport},
 	{"campaign-plan", "Plan one dump's shape runs: its restores, each wave's start and end, and whether each replay starts within 24 hours of the dump's snapshot", runCampaignPlan},
 	{"campaign", "Run the campaign of candidate Cloud SQL shapes at ten times from the issue pod: its copies, its waves of shape runs as Jobs, their judging and the next wave, taken up again from its state", runCampaign},
+	{"recall-dispose", "Dispose of one retained recall claim after recorded all-consumer last use and durable public records", runRecallDispose},
 	{"effects", "Check write, numbering, cycle and frame-order invariants", runEffects},
 	{"prod-latency", "Compare production p95 from metrics and request logs", runProdLatency},
 	{"pg-statements", "Record Postgres statement deltas and lock waits", runPGStatements},
