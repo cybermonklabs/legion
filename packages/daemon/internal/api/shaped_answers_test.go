@@ -108,11 +108,11 @@ func wantStandIns(t *testing.T, body []byte) {
 func wantThisContract(t *testing.T, body []byte) {
 	t.Helper()
 	served := shapeOf(t, body)
-	if served.pullRequests == 0 || served.checks == 0 {
-		t.Fatalf("the fixture's state %s carries no pull request or no check; this proves nothing", body)
+	if served.checks == 0 {
+		t.Fatalf("the fixture's state %s carries no check; this proves nothing", body)
 	}
-	if len(served.fixAttempts) != 0 {
-		t.Errorf("%d pull requests of %s carry `fixAttempts`, which this contract no longer writes", len(served.fixAttempts), body)
+	if served.pullRequests != 0 {
+		t.Errorf("%d issues of %s carry a pull request, which this contract fills for no issue", served.pullRequests, body)
 	}
 	if served.maxFixAttempts != nil {
 		t.Errorf("`max_fix_attempts` = %d in %s, which this contract no longer writes", *served.maxFixAttempts, body)
@@ -135,7 +135,7 @@ func TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := &bytes.Buffer{}
-			handler := shapedServer(t, populatedState(t), tc.claims, logs, true)
+			handler := shapedServer(t, carriedState(t), tc.claims, logs, true)
 
 			wantStandIns(t, stateStating(t, handler, tc.remote, tc.stated))
 
@@ -146,7 +146,7 @@ func TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole(t *testing.T) {
 	}
 
 	logs := &bytes.Buffer{}
-	handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs, true)
+	handler := shapedServer(t, carriedState(t), podClaims(DaemonAPIVersion()), logs, true)
 	wantThisContract(t, stateStating(t, handler, statePodAddr+":41000", 0))
 	if logs.Len() != 0 {
 		t.Errorf("a pod at this contract logged %s, want no line", logs)
@@ -157,7 +157,7 @@ func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
 	t.Parallel()
 	claims := mixedPodClaims(ServingFloor, claimsToRefreshContract)
 	logs := &bytes.Buffer{}
-	handler := shapedServer(t, populatedState(t), claims, logs, true)
+	handler := shapedServer(t, carriedState(t), claims, logs, true)
 	whole := stateStating(t, handler, "192.0.2.1:41000", 0)
 
 	mixed := stateStating(t, handler, statePodAddr+":41000", 0)
@@ -194,7 +194,7 @@ func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
 func TestAPodWhoseNewestBuildStatesItsOwnContractIsServedTheOldests(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
-	handler := shapedServer(t, populatedState(t), mixedPodClaims(ServingFloor, DaemonAPIVersion()), logs, true)
+	handler := shapedServer(t, carriedState(t), mixedPodClaims(ServingFloor, DaemonAPIVersion()), logs, true)
 	floor := stateStating(t, handler, "192.0.2.1:41000", ServingFloor)
 
 	rolled := stateStating(t, handler, statePodAddr+":41000", 0)
@@ -312,9 +312,10 @@ func valueStripCases() map[string]valueStripCase {
 				return false
 			},
 			stays: func(t *testing.T, whole, mixed []byte) {
-				waits := mergeWaitsServed(t, whole)
+				high := stateStating(t, shapedServer(t, narrowingState(t), podClaims(mergeWaitContract), &bytes.Buffer{}, true), statePodAddr+":41000", 0)
+				waits := mergeWaitsServed(t, high)
 				if len(waits) == 0 {
-					t.Fatalf("no issue of the fixture's state carries a %s; this proves nothing: %s", MergeWaitField, whole)
+					t.Fatalf("no issue the pod's highest contract is served carries a %s; this proves nothing: %s", MergeWaitField, high)
 				}
 				if served := mergeWaitsServed(t, mixed); !reflect.DeepEqual(served, waits) {
 					t.Errorf("the {%d, %d} pod is served the merge waits %+v, want %+v: the band follows the pod's highest contract, which reads them",
@@ -877,14 +878,14 @@ func TestAClaimThatStatesItsOwnContractIsInNoPodsReckoning(t *testing.T) {
 func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}
-	full := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs, true)
+	full := shapedServer(t, carriedState(t), podClaims(DaemonAPIVersion()), logs, true)
 	whole := stateStating(t, full, statePodAddr+":41000", 0)
 	logs.Reset()
 
 	t.Run("below the floor", func(t *testing.T) {
 		const recorded = 42
 		logs := &bytes.Buffer{}
-		handler := shapedServer(t, populatedState(t), podClaims(recorded), logs, true)
+		handler := shapedServer(t, carriedState(t), podClaims(recorded), logs, true)
 
 		body := stateStating(t, handler, statePodAddr+":41000", 0)
 
@@ -959,7 +960,7 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 
 	t.Run("above this daemon's own", func(t *testing.T) {
 		logs := &bytes.Buffer{}
-		handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs, true)
+		handler := shapedServer(t, carriedState(t), podClaims(DaemonAPIVersion()), logs, true)
 
 		body := stateStating(t, handler, "192.0.2.1:41000", DaemonAPIVersion()+1)
 
@@ -978,7 +979,7 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 
 	t.Run("a contract no change ever shipped under", func(t *testing.T) {
 		logs := &bytes.Buffer{}
-		handler := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs, true)
+		handler := shapedServer(t, carriedState(t), podClaims(DaemonAPIVersion()), logs, true)
 		for _, tc := range []struct{ stated, nearest int }{{stated: 47, nearest: 46}, {stated: 50, nearest: 49}} {
 			t.Run(strconv.Itoa(tc.stated), func(t *testing.T) {
 				if slices.Contains(SupportedContracts(), tc.stated) {
@@ -1010,7 +1011,7 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				logs := &bytes.Buffer{}
-				handler := shapedServer(t, populatedState(t), tc.claims, logs, tc.placesCallers)
+				handler := shapedServer(t, carriedState(t), tc.claims, logs, tc.placesCallers)
 
 				if body := stateStating(t, handler, tc.remote, 0); withoutLowestContract(t, body) != withoutLowestContract(t, whole) {
 					t.Errorf("state = %s, want the body this contract writes %s", body, whole)
