@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -221,6 +222,64 @@ func TestASharedOnlyWakeForAnOwnSessionCountsOneMissNamingItsSessionAndAWakeWith
 	}
 	if miss := reading.Misses[0]; miss.EventID != "shared-only" {
 		t.Errorf("the miss names event %q, want shared-only", miss.EventID)
+	}
+}
+
+func TestTheWakeWatcherCountsAMissWhenTheProjectCopyArrivesTooLate(t *testing.T) {
+	t.Parallel()
+	const firstTickAfterDeadline = 15*time.Minute + 15*time.Second
+	for _, row := range []struct {
+		name   string
+		copyAt time.Duration
+		want   int
+	}{
+		{"copy-at-14m55s", 14*time.Minute + 55*time.Second, 0},
+		{"no-copy", 0, 1},
+		{"copy-at-15m20s-after-tick", 15*time.Minute + 20*time.Second, 1},
+		{"copy-at-15m05s-before-tick", 15*time.Minute + 5*time.Second, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				logs := &lockedBuffer{}
+				c := &Consumers{spec: consumerSpec(logs), lanes: newWakeLanes()}
+				c.lanes.reading(wakeTestProject, time.Now())
+				go c.watchWakeLanes(ctx)
+				synctest.Wait()
+
+				// Apply the shared copy halfway between watcher ticks.
+				time.Sleep(15 * time.Second)
+				run := consumerRun{spec: c.spec, lanes: c.lanes, projectWake: &projectWake{}}
+				wake := decodedMessage{Source: "envoy", EventID: "boundary-wake", Fact: ListenerWake{Kind: ListenerWakeAgent, Session: "own"}}
+				run.noteWake(legionWakeSubject, wake, "own", true)
+				if row.copyAt != 0 {
+					timer := time.AfterFunc(row.copyAt, func() {
+						run.noteWake(wakeLaneProjectSubject, wake, "", false)
+					})
+					defer timer.Stop()
+				}
+
+				time.Sleep(firstTickAfterDeadline - time.Second)
+				synctest.Wait()
+				const missLine = "intake: shared-only wake miss"
+				if got := strings.Count(logs.String(), missLine); got != 0 {
+					t.Fatalf("before the first tick after the deadline: got %d miss log lines, want 0", got)
+				}
+				time.Sleep(time.Second)
+				synctest.Wait()
+				atTick := strings.Count(logs.String(), missLine)
+
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				misses := c.WakeLanes(time.Now()).SharedOnlyMisses
+				lines := strings.Count(logs.String(), missLine)
+				t.Logf("misses = %d; miss log lines at first tick = %d, after later ticks = %d", misses, atTick, lines)
+				if misses != row.want || atTick != row.want || lines != row.want {
+					t.Fatalf("want %d misses and %d miss log lines at and after the first tick past the deadline", row.want, row.want)
+				}
+			})
+		})
 	}
 }
 

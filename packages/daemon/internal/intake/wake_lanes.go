@@ -114,7 +114,10 @@ func (l *wakeLanes) projectCopy(identity, target string, applied bool, at time.T
 			l.ownLane = append(l.ownLane, at)
 		}
 	default:
-		if _, ok := l.pending[identity]; ok {
+		if wake, ok := l.pending[identity]; ok {
+			if at.After(wake.due) {
+				return // The watcher still has to report the miss.
+			}
 			delete(l.pending, identity)
 			l.ownLane = append(l.ownLane, at)
 			return
