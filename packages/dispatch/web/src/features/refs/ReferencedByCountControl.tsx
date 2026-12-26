@@ -20,8 +20,6 @@ interface ReferencedByCountControlCommon {
 export type ReferencedByCountControlProps = ReferencedByCountControlCommon &
   ({ readonly variant: "pill" } | { readonly variant: "margin"; readonly rowLink: string });
 
-/** The box of the button and of the text at 0, so nothing moves when a count reaches or leaves 0.
- *  `styles.css` gives a button a 44 px touch floor and gives text none, so the box carries it. */
 const BOX = {
   margin: "min-h-11 md:min-h-0 max-xl:any-pointer-coarse:min-h-11",
   pill: "min-h-11 px-3 md:min-h-8 xl:px-2 max-xl:any-pointer-coarse:min-h-11",

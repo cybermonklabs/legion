@@ -9,6 +9,7 @@ import { IssuePageReadProvider, useIssueRead } from "../features/issue/issue-pag
 import { issue as baseIssue } from "../features/margin/margin-fixture";
 import { api } from "./client";
 import { liveSocketFor } from "./live-socket";
+import { exposeQueryActivity } from "./query-activity";
 import { trackQueryFetches } from "./query-refresh";
 import type { IssueDetails } from "./types";
 
@@ -26,6 +27,8 @@ function servedCountPage() {
     },
   });
   trackQueryFetches(client);
+  const previousActivity = window.__dispatchQueryActivity;
+  exposeQueryActivity(client, () => 0);
   const sockets = installFakeLiveSockets();
   const origin = Date.now();
   const reads: HeldRead[] = [];
@@ -62,6 +65,11 @@ function servedCountPage() {
   };
 
   return {
+    activity: () => {
+      const activity = window.__dispatchQueryActivity;
+      if (activity === undefined) throw new Error("The page does not expose query activity.");
+      return activity();
+    },
     answer: async (index: number, count: number) => {
       let answeredAt = 0;
       await act(async () => {
@@ -107,6 +115,13 @@ function servedCountPage() {
       sockets.restore();
       getIssue.mockRestore();
       focusManager.setFocused(undefined);
+      window.__dispatchQueryActivity = previousActivity;
+    },
+    unmount: async () => {
+      await act(async () => {
+        view.unmount();
+        await settle();
+      });
     },
   };
 }
@@ -120,12 +135,16 @@ test.each([
     await onFakeClock(async () => {
       const served = servedCountPage();
       try {
-        for (const count of counts) await served.notice(count);
+        for (const count of counts) {
+          await served.notice(count);
+          expect(served.activity().owed).toBe(1);
+        }
         expect(served.reads).toHaveLength(1);
         expect(served.reads[0]?.signal?.aborted).toBe(false);
 
         await served.answer(0, 2);
         expect(served.reads).toHaveLength(requests);
+        expect(served.activity().owed).toBe(0);
         if (requests === 2) await served.answer(1, 7);
 
         expect(served.result.current.data?.referenced_by_count).toBe(finalCount);
@@ -147,20 +166,24 @@ test("a count notice, and the read it waits for, start the next read without a o
       const noticedAt = await served.notice(4);
       expect(served.reads).toHaveLength(2);
       expect(served.reads[1]?.startedAt).toBe(noticedAt);
+      expect(served.activity()).toEqual({ fetching: 1, mutating: 0, owed: 0, scheduled: 0 });
 
       await jump(100);
       await served.notice(9);
       expect(served.reads).toHaveLength(2);
       expect(served.reads[1]?.signal?.aborted).toBe(false);
+      expect(served.activity().owed).toBe(1);
 
       await jump(100);
       const answeredAt = await served.answer(1, 4);
       expect(served.reads).toHaveLength(3);
       expect(served.reads[2]?.startedAt).toBe(answeredAt);
+      expect(served.activity().owed).toBe(0);
       expect(served.result.current.data?.referenced_by_count).toBe(4);
 
       await served.answer(2, 9);
       expect(served.result.current.data?.referenced_by_count).toBe(9);
+      expect(served.activity()).toEqual({ fetching: 0, mutating: 0, owed: 0, scheduled: 0 });
       await jump(1_000);
       expect(served.reads).toHaveLength(3);
     } finally {
@@ -191,6 +214,12 @@ test.each(["before the notice", "after the notice", "while the page is hidden"] 
             expect(served.result.current.status).toBe("error");
             await jump(500);
             expect(served.reads).toHaveLength(1);
+            expect(served.activity()).toEqual({
+              fetching: 0,
+              mutating: 0,
+              owed: 1,
+              scheduled: 0,
+            });
             recoveryAt = await served.setFocused(true);
           } else {
             recoveryAt = refusedAt;
@@ -199,6 +228,7 @@ test.each(["before the notice", "after the notice", "while the page is hidden"] 
 
         expect(served.reads).toHaveLength(2);
         expect(served.reads[1]?.startedAt).toBe(recoveryAt);
+        expect(served.activity().owed).toBe(0);
         await served.answer(1, 7);
         expect(served.result.current.data?.referenced_by_count).toBe(7);
         await jump(1_000);
@@ -209,3 +239,130 @@ test.each(["before the notice", "after the notice", "while the page is hidden"] 
     });
   }
 );
+
+test("hidden count notices prevent a settled reading until their one immediate read starts", async () => {
+  await onFakeClock(async () => {
+    const served = servedCountPage();
+    try {
+      await served.answer(0, 2);
+      await served.setFocused(false);
+      for (const count of [4, 4, 7]) {
+        await served.notice(count);
+        expect(served.activity()).toEqual({
+          fetching: 0,
+          mutating: 0,
+          owed: 1,
+          scheduled: 0,
+        });
+      }
+      const activity = served.activity();
+      expect({ ...activity, owed: 0 }).toEqual({
+        fetching: 0,
+        mutating: 0,
+        owed: 0,
+        scheduled: 0,
+      });
+      expect(activity).not.toEqual({ fetching: 0, mutating: 0, owed: 0, scheduled: 0 });
+      await jump(500);
+      expect(served.reads).toHaveLength(1);
+      expect(served.activity().owed).toBe(1);
+
+      const focusedAt = await served.setFocused(true);
+      expect(served.reads).toHaveLength(2);
+      expect(served.reads[1]?.startedAt).toBe(focusedAt);
+      expect(served.activity()).toEqual({ fetching: 1, mutating: 0, owed: 0, scheduled: 0 });
+      await served.answer(1, 7);
+      expect(served.result.current.data?.referenced_by_count).toBe(7);
+      expect(served.activity()).toEqual({ fetching: 0, mutating: 0, owed: 0, scheduled: 0 });
+      await jump(1_000);
+      expect(served.reads).toHaveLength(2);
+    } finally {
+      served.stop();
+    }
+  });
+});
+
+test("a notice stays owed when its in-flight read settles on a hidden page", async () => {
+  await onFakeClock(async () => {
+    const served = servedCountPage();
+    try {
+      await served.notice(7);
+      expect(served.activity()).toEqual({ fetching: 1, mutating: 0, owed: 1, scheduled: 0 });
+      await served.setFocused(false);
+      await served.answer(0, 2);
+      expect(served.activity()).toEqual({ fetching: 0, mutating: 0, owed: 1, scheduled: 0 });
+      expect(served.reads).toHaveLength(1);
+      await served.notice(9);
+      expect(served.activity().owed).toBe(1);
+      await jump(100);
+
+      const focusedAt = await served.setFocused(true);
+      expect(served.reads).toHaveLength(2);
+      expect(served.reads[1]?.startedAt).toBe(focusedAt);
+      expect(served.activity()).toEqual({ fetching: 1, mutating: 0, owed: 0, scheduled: 0 });
+      await served.answer(1, 9);
+      expect(served.result.current.data?.referenced_by_count).toBe(9);
+      expect(served.activity()).toEqual({ fetching: 0, mutating: 0, owed: 0, scheduled: 0 });
+      await jump(1_000);
+      expect(served.reads).toHaveLength(2);
+    } finally {
+      served.stop();
+    }
+  });
+});
+
+test.each(["hidden", "in flight", "settled while hidden"] as const)(
+  "stopping the page removes its notice debt while %s",
+  async (waiting) => {
+    await onFakeClock(async () => {
+      const served = servedCountPage();
+      try {
+        if (waiting === "hidden") {
+          await served.answer(0, 2);
+          await served.setFocused(false);
+          await served.notice(7);
+        } else {
+          await served.notice(7);
+          if (waiting === "settled while hidden") {
+            await served.setFocused(false);
+            await served.answer(0, 2);
+          }
+        }
+        expect(served.activity().owed).toBe(1);
+        await served.unmount();
+        expect(served.activity()).toEqual({ fetching: 0, mutating: 0, owed: 0, scheduled: 0 });
+        await served.setFocused(true);
+        if (waiting === "in flight") await served.answer(0, 2);
+        await served.notice(9);
+        await jump(1_000);
+        expect(served.reads).toHaveLength(1);
+        expect(served.activity()).toEqual({ fetching: 0, mutating: 0, owed: 0, scheduled: 0 });
+      } finally {
+        served.stop();
+      }
+    });
+  }
+);
+
+test("focus keeps a hidden notice owed until its first read settles with the matching count", async () => {
+  await onFakeClock(async () => {
+    const served = servedCountPage();
+    try {
+      await served.setFocused(false);
+      await served.notice(7);
+      expect(served.activity()).toEqual({ fetching: 1, mutating: 0, owed: 1, scheduled: 0 });
+      await served.setFocused(true);
+      expect(served.activity()).toEqual({ fetching: 1, mutating: 0, owed: 1, scheduled: 0 });
+      expect(served.reads).toHaveLength(1);
+      expect(served.reads[0]?.signal?.aborted).toBe(false);
+
+      await served.answer(0, 7);
+      expect(served.result.current.data?.referenced_by_count).toBe(7);
+      expect(served.activity()).toEqual({ fetching: 0, mutating: 0, owed: 0, scheduled: 0 });
+      await jump(1_000);
+      expect(served.reads).toHaveLength(1);
+    } finally {
+      served.stop();
+    }
+  });
+});

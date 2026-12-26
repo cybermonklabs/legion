@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { type CDPSession, expect, type Page, type Request } from "@playwright/test";
@@ -110,10 +110,24 @@ export interface NativeClockTrace {
   readonly timeOrigin: number;
   readonly stackCapture: typeof NATIVE_STACK_LIMITS;
   readonly source: {
+    readonly root: string;
     readonly file: string;
     readonly sha256: string;
     readonly callbackLine: number;
     readonly callLine: number;
+    readonly refetch: {
+      readonly file: string;
+      readonly sha256: string;
+      readonly callLine: number;
+      readonly fetchLine: number;
+      readonly followUpLine: number;
+      readonly recurseLine: number;
+      readonly transport: {
+        readonly file: string;
+        readonly sha256: string;
+        readonly fetchLine: number;
+      };
+    };
   };
   observedBeforeDocument: boolean;
   readonly documentLoads: number;
@@ -213,7 +227,9 @@ interface SourceMap {
 }
 
 const APPROVAL_SOURCE = "packages/dispatch/web/src/features/doc/ApprovalChip.tsx";
-const repository = fileURLToPath(new URL("../../../", import.meta.url));
+const LOCAL_SOURCE_ROOT = fileURLToPath(new URL("../web/src/", import.meta.url));
+const QUERY_CLIENT_SOURCE = "packages/dispatch/web/src/api/query-client.ts";
+const API_CLIENT_SOURCE = "packages/dispatch/web/src/api/client.ts";
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 function originalFrame(
@@ -270,8 +286,74 @@ function originalFrame(
   return { column: null, line: null, source: null };
 }
 
+export function requestChangesSource(
+  sourceRoot: string = LOCAL_SOURCE_ROOT
+): Pick<NativeClockTrace, "source" | "problems"> {
+  if (!isAbsolute(sourceRoot))
+    throw new Error("The Request changes source root must be an absolute web/src directory");
+  const problems: string[] = [];
+  const sourceBytes = readFileSync(join(sourceRoot, "features/doc/ApprovalChip.tsx"), "utf8");
+  const sourceLines = sourceBytes.split("\n");
+  const callbacks = sourceLines.flatMap((line, index) =>
+    /^\s+onSuccess:/.test(line) ? [index] : []
+  );
+  const callback = callbacks[0] ?? -1;
+  const call = sourceLines.findIndex(
+    (line, index) =>
+      index > callback &&
+      index < callback + 12 &&
+      line.trim() === "queryClient.invalidateQueries({ queryKey })"
+  );
+  if (callbacks.length !== 1 || call < 0)
+    problems.push("ApprovalChip's unique onSuccess invalidation callsite is absent");
+  const refetchBytes = readFileSync(join(sourceRoot, "api/query-client.ts"), "utf8");
+  const transportBytes = readFileSync(join(sourceRoot, "api/client.ts"), "utf8");
+  const uniqueLine = (lines: readonly string[], statement: string): number => {
+    const matches = lines.flatMap((line, index) => (line.trim() === statement ? [index + 1] : []));
+    if (matches.length !== 1) {
+      problems.push(`No unique awaited-read source statement matches ${statement}`);
+      return 0;
+    }
+    return matches[0] ?? 0;
+  };
+  const refetchLines = refetchBytes.split("\n");
+  return {
+    problems,
+    source: {
+      root: sourceRoot,
+      callbackLine: callback + 1,
+      callLine: call + 1,
+      file: APPROVAL_SOURCE,
+      sha256: createHash("sha256").update(sourceBytes).digest("hex"),
+      refetch: {
+        file: QUERY_CLIENT_SOURCE,
+        sha256: createHash("sha256").update(refetchBytes).digest("hex"),
+        callLine: uniqueLine(refetchLines, "const ended = this.#refetch(query, options);"),
+        fetchLine: uniqueLine(
+          refetchLines,
+          "const fetched = query.fetch(undefined, { ...options, cancelRefetch: false });"
+        ),
+        followUpLine: uniqueLine(refetchLines, ".then(() => {"),
+        recurseLine: uniqueLine(refetchLines, "return this.#refetch(query, options);"),
+        transport: {
+          file: API_CLIENT_SOURCE,
+          sha256: createHash("sha256").update(transportBytes).digest("hex"),
+          fetchLine: uniqueLine(
+            transportBytes.split("\n"),
+            "(...args) => Promise.resolve().then(() => fetch(...args)),"
+          ),
+        },
+      },
+    },
+  };
+}
+
 /** Uses Request.timing() after requestfinished, never callback arrival or response headers. */
-export function requestChangesClock(page: Page, reviewed: ReviewedDocument): PageClock {
+export function requestChangesClock(
+  page: Page,
+  reviewed: ReviewedDocument,
+  sourceRoot: string = LOCAL_SOURCE_ROOT
+): PageClock {
   const requests = new Map<
     Request,
     { readonly id: number; finished: boolean; failed: string | null }
@@ -462,20 +544,8 @@ export function requestChangesClock(page: Page, reviewed: ReviewedDocument): Pag
           completionWait.abort();
         }
         await session.send("Page.getFrameTree");
-        const sourceBytes = readFileSync(join(repository, APPROVAL_SOURCE), "utf8");
-        const sourceLines = sourceBytes.split("\n");
-        const callbacks = sourceLines.flatMap((line, index) =>
-          /^\s+onSuccess:/.test(line) ? [index] : []
-        );
-        const callback = callbacks[0] ?? -1;
-        const call = sourceLines.findIndex(
-          (line, index) =>
-            index > callback &&
-            index < callback + 12 &&
-            line.trim() === "queryClient.invalidateQueries({ queryKey })"
-        );
-        if (callbacks.length !== 1 || call < 0)
-          problems.push("ApprovalChip's unique onSuccess invalidation callsite is absent");
+        const observedSource = requestChangesSource(sourceRoot);
+        problems.push(...observedSource.problems);
         const chunks = new Map<string, Promise<SourceMap | null>>();
         const mapFrame = async (
           frame: ChromeCallFrame,
@@ -534,9 +604,10 @@ export function requestChangesClock(page: Page, reviewed: ReviewedDocument): Pag
             return {
               ...unmapped,
               ...position,
-              source: position.source?.endsWith(APPROVAL_SOURCE)
-                ? APPROVAL_SOURCE
-                : position.source,
+              source:
+                [APPROVAL_SOURCE, QUERY_CLIENT_SOURCE, API_CLIENT_SOURCE].find((source) =>
+                  position.source?.endsWith(source)
+                ) ?? position.source,
               verified: true,
             };
           } catch (error) {
@@ -553,12 +624,7 @@ export function requestChangesClock(page: Page, reviewed: ReviewedDocument): Pag
           stackCapture: NATIVE_STACK_LIMITS,
           requests: [],
           unmatched: [],
-          source: {
-            callbackLine: callback + 1,
-            callLine: call + 1,
-            file: APPROVAL_SOURCE,
-            sha256: createHash("sha256").update(sourceBytes).digest("hex"),
-          },
+          source: observedSource.source,
           timeOrigin: record.timeOrigin,
         };
         for (const [request, state] of observed) {
@@ -725,6 +791,66 @@ function relevantRead(url: URL, reviewed: ReviewedDocument): boolean {
   );
 }
 
+function awaitedRefetchProblem(
+  request: NativeRequestTrace,
+  source: NativeClockTrace["source"]
+): string | null {
+  const native = request.native;
+  if (native === null || native.initiator !== "script" || !native.ancestry.complete)
+    return "No complete native script ancestry proves the awaited refetch path";
+  const { refetch } = source;
+  const segments = native.ancestry.segments;
+  const at = (frame: SourceFrame, file: string, line: number) =>
+    frame.verified && frame.source === file && frame.line === line;
+  const callsite = native.stack.find((frame) => at(frame, source.file, source.callLine));
+  if (callsite === undefined)
+    return "No byte-verified invalidation callsite proves the awaited refetch path";
+  for (let depth = 1; depth <= callsite.ancestryDepth; depth += 1) {
+    if (segments[depth]?.description !== "Promise.then") {
+      return `Native transition ${depth} (${segments[depth]?.description ?? "unlabelled"}) does not prove the awaited refetch path`;
+    }
+  }
+  let depth = 0;
+  let frames = native.stack.filter((frame) => frame.ancestryDepth === depth);
+  if (
+    frames.length === 1 &&
+    frames[0] !== undefined &&
+    at(frames[0], refetch.transport.file, refetch.transport.fetchLine)
+  ) {
+    depth = 1;
+    frames = native.stack.filter((frame) => frame.ancestryDepth === depth);
+    if (
+      segments[depth]?.description !== "Promise.then" ||
+      frames[0] === undefined ||
+      !at(frames[0], refetch.transport.file, refetch.transport.fetchLine)
+    )
+      return "The native transport reaction does not prove the awaited refetch path";
+  }
+  const fetch = frames.findIndex((frame) => at(frame, refetch.file, refetch.fetchLine));
+  if (fetch < 0) return "No byte-verified query.fetch call proves the awaited refetch path";
+  const caller = frames.slice(fetch + 1).find((frame) => frame.source === refetch.file);
+  if (caller !== undefined && at(caller, refetch.file, refetch.recurseLine)) {
+    if (frames.some((frame) => at(frame, source.file, source.callLine)))
+      return "The follow-up and invalidation share an unproved awaited refetch path";
+    depth += 1;
+    frames = native.stack.filter((frame) => frame.ancestryDepth === depth);
+    if (
+      segments[depth]?.description !== "Promise.then" ||
+      frames[0] === undefined ||
+      !at(frames[0], refetch.file, refetch.followUpLine)
+    )
+      return "The native follow-up reaction does not prove the awaited refetch path";
+    return "The native follow-up has an awaited refetch path, but cannot prove that the invalidation adopted it rather than taking the paused-query branch";
+  } else if (caller === undefined || !at(caller, refetch.file, refetch.callLine)) {
+    return "The query.fetch caller does not prove the awaited refetch path";
+  }
+  const call = frames.findIndex((frame) => at(frame, refetch.file, refetch.callLine));
+  const invalidation = frames.findIndex((frame) => at(frame, source.file, source.callLine));
+  if (call < 0 || invalidation <= call || callsite.ancestryDepth !== depth)
+    return "The native source frames do not prove the awaited refetch path";
+  return null;
+}
+
 /** Refuses uncertainty rather than assigning unrelated or adopted reads to the review. */
 export function requestChangesTimes(
   trace: NativeClockTrace,
@@ -779,6 +905,23 @@ export function requestChangesTimes(
   if (trace.source.callbackLine <= 0 || trace.source.callLine <= trace.source.callbackLine) {
     return invalidReads("The reviewed ApprovalChip.onSuccess invalidation callsite is absent");
   }
+  const { refetch } = trace.source;
+  if (
+    refetch === undefined ||
+    ![
+      refetch.callLine,
+      refetch.fetchLine,
+      refetch.followUpLine,
+      refetch.recurseLine,
+      refetch.transport?.fetchLine,
+    ].every((line) => typeof line === "number" && Number.isSafeInteger(line) && line > 0) ||
+    refetch.callLine >= refetch.fetchLine ||
+    refetch.fetchLine >= refetch.followUpLine ||
+    refetch.followUpLine >= refetch.recurseLine
+  )
+    return invalidReads(
+      "The byte-verified awaited refetch source coordinates are absent or invalid"
+    );
   const savePath = `/api/v1/artifacts/${encodeURIComponent(reviewed.id)}/reviews`;
   const saves = trace.requests.filter(
     (request) =>
@@ -809,20 +952,19 @@ export function requestChangesTimes(
   if (typeof saveTiming === "string") return invalidReads(`Review save ${save.id}: ${saveTiming}`);
   if (saveTiming.end > closed)
     return invalidReads("The review save answered after the dialog closed");
-  const reads = trace.requests.filter(
-    (request) => request.method === "GET" && relevantRead(new URL(request.url), reviewed)
-  );
-  const direct = reads.filter(
-    (request) =>
-      request.native?.initiator === "script" &&
-      request.native.ancestry.complete &&
-      request.native.stack.some(
-        (frame) =>
-          frame.verified &&
-          frame.source === trace.source.file &&
-          frame.line === trace.source.callLine
-      )
-  );
+  const reads = trace.requests.filter((request) => {
+    if (request.method !== "GET" || !relevantRead(new URL(request.url), reviewed)) return false;
+    const start = request.timing.startTime - timeOrigin;
+    const nativeStart =
+      request.native === null ? Number.NaN : request.native.startTime - timeOrigin;
+    return !(
+      Number.isFinite(start) &&
+      start > closed &&
+      Number.isFinite(nativeStart) &&
+      nativeStart > closed
+    );
+  });
+  const direct = reads.filter((request) => awaitedRefetchProblem(request, trace.source) === null);
   trace.attributed = direct.map((request) => request.id);
   for (const read of direct) {
     const timing = requestTiming(read, timeOrigin);
@@ -837,13 +979,21 @@ export function requestChangesTimes(
     if (direct.includes(read)) continue;
     const start = read.timing.startTime - timeOrigin;
     const timing = requestTiming(read, timeOrigin);
-    if (
-      !Number.isFinite(start) ||
-      (start <= closed && (typeof timing === "string" || timing.end >= click))
-    ) {
+    if (!Number.isFinite(start) || typeof timing === "string" || timing.end >= click) {
       if (read.native !== null && !read.native.ancestry.complete)
         return invalidReads(
           `Relevant request ${read.id} ${read.url}: ${read.native.ancestry.problem ?? "The native initiator ancestry is incomplete"}`
+        );
+      if (
+        read.native?.stack.some(
+          (frame) =>
+            frame.verified &&
+            frame.source === trace.source.file &&
+            frame.line === trace.source.callLine
+        )
+      )
+        return invalidReads(
+          `Relevant request ${read.id} ${read.url}: ${awaitedRefetchProblem(read, trace.source)}. Scheduling ancestry alone does not prove Promise adoption`
         );
       const why =
         start < click || start < saveTiming.end

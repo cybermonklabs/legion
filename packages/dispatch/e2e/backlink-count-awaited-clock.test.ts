@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 import {
   type ChromeRequest,
@@ -6,6 +10,7 @@ import {
   type NativeClockTrace,
   type NativeRequestTrace,
   nativeRequestIdentity,
+  requestChangesSource,
   requestChangesTimes,
 } from "./backlink-count-awaited-clock";
 import { type ChromeStackTrace, nativeInitiatorStack } from "./backlink-count-native-stack";
@@ -46,6 +51,20 @@ function request(id: number, start: number, end: number): NativeRequestTrace {
           {
             callFrames: [
               {
+                columnNumber: 22,
+                functionName: "#refetch",
+                lineNumber: 197,
+                scriptId: "script-1",
+                url: "http://example.test/assets/approval.js",
+              },
+              {
+                columnNumber: 29,
+                functionName: "",
+                lineNumber: 185,
+                scriptId: "script-1",
+                url: "http://example.test/assets/approval.js",
+              },
+              {
                 columnNumber: 8,
                 functionName: "onSuccess",
                 lineNumber: 475,
@@ -60,6 +79,24 @@ function request(id: number, start: number, end: number): NativeRequestTrace {
         ],
       },
       stack: [
+        {
+          ancestryDepth: 0,
+          column: 22,
+          function: "#refetch",
+          line: 198,
+          source: "packages/dispatch/web/src/api/query-client.ts",
+          url: "http://example.test/assets/approval.js",
+          verified: true,
+        },
+        {
+          ancestryDepth: 0,
+          column: 29,
+          function: "",
+          line: 186,
+          source: "packages/dispatch/web/src/api/query-client.ts",
+          url: "http://example.test/assets/approval.js",
+          verified: true,
+        },
         {
           ancestryDepth: 0,
           column: 8,
@@ -113,10 +150,24 @@ function fixture(): NativeClockTrace {
       request(2, 160, 220),
     ],
     source: {
+      root: "/build/packages/dispatch/web/src",
       callLine: 476,
       callbackLine: 469,
       file: "packages/dispatch/web/src/features/doc/ApprovalChip.tsx",
       sha256: "source-digest",
+      refetch: {
+        file: "packages/dispatch/web/src/api/query-client.ts",
+        sha256: "refetch-source-digest",
+        callLine: 186,
+        fetchLine: 198,
+        followUpLine: 211,
+        recurseLine: 225,
+        transport: {
+          file: "packages/dispatch/web/src/api/client.ts",
+          sha256: "transport-source-digest",
+          fetchLine: 2525,
+        },
+      },
     },
     timeOrigin: origin,
   };
@@ -125,6 +176,55 @@ function fixture(): NativeClockTrace {
 function measure(trace: NativeClockTrace) {
   return requestChangesTimes(trace, record, reviewed, stamps);
 }
+
+describe("Request changes source selection", () => {
+  const sources = temporaryDirectory("request-changes-source");
+
+  test("uses only the explicit source tree and keeps its shifted transport coordinate", () => {
+    mkdirSync(join(sources, "features/doc"), { recursive: true });
+    mkdirSync(join(sources, "api"), { recursive: true });
+    const approval = [
+      "    onSuccess: () => {",
+      "      queryClient.invalidateQueries({ queryKey })",
+      "    },",
+    ].join("\n");
+    const refetch = [
+      "const ended = this.#refetch(query, options);",
+      "const fetched = query.fetch(undefined, { ...options, cancelRefetch: false });",
+      ".then(() => {",
+      "return this.#refetch(query, options);",
+    ].join("\n");
+    const transport = "\n\n(...args) => Promise.resolve().then(() => fetch(...args)),";
+    writeFileSync(join(sources, "features/doc/ApprovalChip.tsx"), approval);
+    writeFileSync(join(sources, "api/query-client.ts"), refetch);
+    writeFileSync(join(sources, "api/client.ts"), transport);
+    const selected = requestChangesSource(sources);
+    expect(selected.problems).toEqual([]);
+    expect(selected.source.root).toBe(sources);
+    expect(selected.source.callLine).toBe(2);
+    expect(selected.source.refetch).toEqual({
+      file: "packages/dispatch/web/src/api/query-client.ts",
+      sha256: createHash("sha256").update(refetch).digest("hex"),
+      callLine: 1,
+      fetchLine: 2,
+      followUpLine: 3,
+      recurseLine: 4,
+      transport: {
+        file: "packages/dispatch/web/src/api/client.ts",
+        sha256: createHash("sha256").update(transport).digest("hex"),
+        fetchLine: 3,
+      },
+    });
+  });
+
+  test("does not fall back when the selected source directory is absent", () => {
+    expect(() => requestChangesSource(join(sources, "absent"))).toThrow("ENOENT");
+  });
+
+  test.each(["", "relative/web/src"])("refuses the non-absolute source root %j", (root) => {
+    expect(() => requestChangesSource(root)).toThrow("absolute web/src directory");
+  });
+});
 
 describe("native Request changes intervals", () => {
   test("uses complete response timing and the existing result frame", () => {
@@ -157,9 +257,17 @@ describe("native Request changes intervals", () => {
     row: NativeRequestTrace,
     change: Partial<NonNullable<NativeRequestTrace["native"]>["stack"][number]>
   ): NativeRequestTrace {
-    const frame = row.native?.stack[0];
-    if (frame === undefined) throw new Error("The fixture's request holds no initiator frame");
-    return withNative(row, { stack: [{ ...frame, ...change }] });
+    const frames = row.native?.stack;
+    const index =
+      frames?.findIndex(
+        (frame) => frame.source === "packages/dispatch/web/src/features/doc/ApprovalChip.tsx"
+      ) ?? -1;
+    const frame = frames?.[index];
+    if (frame === undefined || frames === undefined)
+      throw new Error("The fixture's request holds no invalidation frame");
+    return withNative(row, {
+      stack: frames.map((entry, at) => (at === index ? { ...frame, ...change } : entry)),
+    });
   }
 
   test("does not select unrelated API traffic before or after the direct read", () => {
@@ -372,10 +480,15 @@ describe("native async initiator ancestry", () => {
     url: "http://example.test/assets/approval.js",
   };
   const approval = { ...client, functionName: "onSuccess", lineNumber: 475, columnNumber: 8 };
-  const sync: ChromeStackTrace = { callFrames: [approval] };
+  const queryFetch = { ...client, functionName: "#refetch", lineNumber: 197 };
+  const refetchCall = { ...client, functionName: "", lineNumber: 185 };
+  const sync: ChromeStackTrace = { callFrames: [queryFetch, refetchCall, approval] };
   const asyncStack: ChromeStackTrace = {
     callFrames: [client],
-    parent: { callFrames: [client, approval], description: "Promise.then" },
+    parent: {
+      callFrames: [client, queryFetch, refetchCall, approval],
+      description: "Promise.then",
+    },
   };
   const absent = async (): Promise<ChromeStackTrace> => {
     throw new Error("Stack trace with given id is not found");
@@ -402,10 +515,13 @@ describe("native async initiator ancestry", () => {
                 column: frame.columnNumber,
                 function: frame.functionName,
                 line: frame.lineNumber + 1,
-                source:
-                  frame.lineNumber === 2524
-                    ? "packages/dispatch/web/src/api/client.ts"
-                    : "packages/dispatch/web/src/features/doc/ApprovalChip.tsx",
+                source: [344, 385].includes(frame.lineNumber)
+                  ? "packages/dispatch/web/src/api/query-refresh.ts"
+                  : [475, 465].includes(frame.lineNumber)
+                    ? "packages/dispatch/web/src/features/doc/ApprovalChip.tsx"
+                    : [185, 197, 210, 223, 224].includes(frame.lineNumber)
+                      ? "packages/dispatch/web/src/api/query-client.ts"
+                      : "packages/dispatch/web/src/api/client.ts",
                 url: frame.url,
                 verified: true,
               }))
@@ -429,7 +545,9 @@ describe("native async initiator ancestry", () => {
       read_sent_ms: 10,
       sign_ms: 16,
     });
-    expect(trace.requests[1]?.native?.stack.map((frame) => frame.ancestryDepth)).toEqual([0, 1, 1]);
+    expect(trace.requests[1]?.native?.stack.map((frame) => frame.ancestryDepth)).toEqual([
+      0, 1, 1, 1, 1,
+    ]);
     expect(trace.attributed).toEqual([2]);
   });
 
@@ -439,7 +557,10 @@ describe("native async initiator ancestry", () => {
       async (id) => {
         if (id.id !== "17" || id.debuggerId !== "native-debugger")
           throw new Error("Wrong native stack identity");
-        return { ...sync, description: "Promise.then" };
+        return {
+          callFrames: [client, queryFetch, refetchCall, approval],
+          description: "Promise.then",
+        };
       }
     );
     expect(measure(trace).missing).toEqual({});
@@ -591,6 +712,215 @@ describe("native async initiator ancestry", () => {
       },
     });
     expect(measure(trace).missing.read_sent_ms).toContain("Competing relevant request 3");
+    expect(trace.attributed).toEqual([2]);
+  });
+
+  test("refuses a late timer descendant instead of shortening the last awaited interval", async () => {
+    const trace = fixture();
+    const descendant = await withAncestry(
+      {
+        callFrames: [client],
+        parent: {
+          callFrames: [client, { ...client, functionName: "drive", lineNumber: 344 }],
+          description: "Promise.then",
+          parent: {
+            callFrames: [{ ...client, functionName: "driveAfter", lineNumber: 385 }],
+            description: "setTimeout",
+            parent: asyncStack.parent,
+          },
+        },
+      },
+      absent,
+      229
+    );
+    const late = descendant.requests[1];
+    if (late === undefined) throw new Error("The fixture has no descendant request");
+    trace.requests.push({
+      ...late,
+      id: 3,
+      native:
+        late.native === null
+          ? null
+          : {
+              ...late.native,
+              id: "native-3",
+              startTime: origin + 221,
+              timingStartTime: origin + 221,
+              timestamp: 0.221,
+              wallTime: (origin + 221) / 1_000,
+              requestTime: 0.221,
+            },
+      timing: { ...late.timing, startTime: origin + 221, responseEnd: 8 },
+    });
+    const times = measure(trace);
+    expect(times.limits.read_sent_ms).toBeNull();
+    expect(times.limits.drawn_after_read_ms).toBeNull();
+    expect(times.missing.read_sent_ms).toContain("setTimeout");
+    expect(trace.attributed).toEqual([2]);
+  });
+
+  test("refuses a source-proved follow-up whose paused-branch adoption is unobservable", async () => {
+    const trace = await withAncestry({
+      callFrames: [client],
+      parent: {
+        callFrames: [client, queryFetch, { ...client, lineNumber: 224 }],
+        description: "Promise.then",
+        parent: {
+          callFrames: [{ ...client, lineNumber: 210 }, refetchCall, approval],
+          description: "Promise.then",
+        },
+      },
+    });
+    const times = measure(trace);
+    expect(times.limits.read_sent_ms).toBeNull();
+    expect(times.limits.drawn_after_read_ms).toBeNull();
+    expect(times.missing.read_sent_ms).toContain("paused");
+    expect(trace.attributed).toEqual([]);
+  });
+
+  test("refuses a Promise-only fork whose older ancestry contains the awaited fetch", async () => {
+    const trace = await withAncestry({
+      callFrames: [client],
+      parent: {
+        callFrames: [client],
+        description: "Promise.then",
+        parent: {
+          callFrames: [queryFetch, refetchCall, approval],
+          description: "Promise.then",
+        },
+      },
+    });
+    const times = measure(trace);
+    expect(times.limits.read_sent_ms).toBeNull();
+    expect(times.missing.read_sent_ms).toContain("awaited refetch path");
+    expect(trace.attributed).toEqual([]);
+  });
+
+  test("does not treat a Promise label as proof of transport adoption", async () => {
+    const trace = await withAncestry({
+      callFrames: [{ ...client, lineNumber: 2523 }],
+      parent: {
+        callFrames: [client, queryFetch, refetchCall, approval],
+        description: "Promise.then",
+      },
+    });
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(measure(trace).missing.read_sent_ms).toContain("awaited refetch path");
+    expect(trace.attributed).toEqual([]);
+  });
+
+  test("rejects an unknown native transition on the otherwise proved fetch path", async () => {
+    const trace = await withAncestry({
+      callFrames: [client],
+      parent: {
+        callFrames: [client, queryFetch, refetchCall, approval],
+        description: "unknown scheduling transition",
+      },
+    });
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(measure(trace).missing.read_sent_ms).toContain("unknown scheduling transition");
+    expect(trace.attributed).toEqual([]);
+  });
+
+  test.each(["Promise.then", "setTimeout", "unknown scheduling transition", undefined])(
+    "refuses an unproved follow-up even with the scheduling label %s",
+    async (description) => {
+      const trace = await withAncestry({
+        callFrames: [client],
+        parent: {
+          callFrames: [client, queryFetch, { ...client, lineNumber: 223 }],
+          description: "Promise.then",
+          parent: {
+            callFrames: [{ ...client, lineNumber: 210 }, refetchCall, approval],
+            description,
+          },
+        },
+      });
+      expect(measure(trace).limits.read_sent_ms).toBeNull();
+      expect(trace.attributed).toEqual([]);
+    }
+  );
+
+  test("rejects an unknown transition even after byte-verified transport capture", async () => {
+    const trace = await withAncestry({
+      callFrames: [client],
+      parent: {
+        callFrames: [client, queryFetch, refetchCall, approval],
+      },
+    });
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(measure(trace).missing.read_sent_ms).toContain("unlabelled");
+    expect(trace.attributed).toEqual([]);
+  });
+
+  test("ignores a read started strictly after close without checking its response end", () => {
+    const trace = fixture();
+    trace.requests.push({ ...request(3, 231, 260), finished: false });
+    expect(measure(trace).limits).toEqual({
+      drawn_after_read_ms: 20,
+      read_sent_ms: 10,
+      sign_ms: 16,
+    });
+    expect(trace.attributed).toEqual([2]);
+  });
+
+  test("refuses a relevant post-close request whose native start cannot be established", () => {
+    const trace = fixture();
+    trace.requests.push({ ...request(3, 231, 260), native: null });
+    expect(measure(trace).limits.read_sent_ms).toBeNull();
+    expect(measure(trace).missing.read_sent_ms).toContain("Competing relevant request 3");
+    expect(trace.attributed).toEqual([2]);
+  });
+
+  test("does not exclude a pre-close native start hidden by browser queueing", () => {
+    const trace = fixture();
+    const late = request(3, 231, 260);
+    if (late.native === null) throw new Error("The fixture has no native request");
+    trace.requests.push({
+      ...late,
+      native: {
+        ...late.native,
+        startTime: origin + 229,
+        timestamp: 0.229,
+        wallTime: (origin + 229) / 1_000,
+      },
+      timing: { ...late.timing, responseEnd: 31 },
+    });
+    expect(measure(trace).missing.read_sent_ms).toContain("after the dialog closed");
+    expect(trace.attributed).toEqual([2, 3]);
+  });
+
+  test("keeps a read started at close subject to complete-response refusal", () => {
+    const trace = fixture();
+    trace.requests.push(request(3, 230, 260));
+    expect(measure(trace).missing.read_sent_ms).toContain("after the dialog closed");
+    expect(trace.attributed).toEqual([2, 3]);
+  });
+
+  test("does not use an early result boundary to hide an awaited response", async () => {
+    const trace = await withAncestry(asyncStack);
+    trace.requests.push({
+      ...request(3, 221, 229),
+      url: "http://example.test/api/v1/issues/CORE-1/asks?state=open",
+    });
+    const times = requestChangesTimes(trace, { ...record, closed: 219 }, reviewed, {
+      ...stamps,
+      changed_at: 219,
+      drawn_at: 219,
+    });
+    expect(times.limits.drawn_after_read_ms).toBeNull();
+    expect(times.missing.drawn_after_read_ms).toContain("after the dialog closed");
+  });
+
+  test("refuses an unrelated relevant read beside the source-proved Promise path", async () => {
+    const trace = await withAncestry(asyncStack);
+    trace.requests.push({
+      ...request(3, 221, 229),
+      native: null,
+      url: "http://example.test/api/v1/issues/CORE-1/asks?state=open",
+    });
+    expect(measure(trace).limits.drawn_after_read_ms).toBeNull();
+    expect(measure(trace).missing.drawn_after_read_ms).toContain("Competing relevant request 3");
     expect(trace.attributed).toEqual([2]);
   });
 

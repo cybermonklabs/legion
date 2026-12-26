@@ -66,12 +66,11 @@ export function useIssueRead<TData = IssueDetails>(
   return useQuery<IssueDetails, Error, TData, IssueReadQueryKey>({ ...base, ...options });
 }
 
-function useBacklinkCountNotice(issueKey: string | undefined): void {
+function useBacklinkCountNotice(issueKey: string): void {
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    if (issueKey === undefined) return;
-    const refreshes = noticeQueryRefreshes(() =>
+    const refreshes = noticeQueryRefreshes(queryClient, () =>
       queryClient.getQueryCache().findAll({
         queryKey: ["issue", issueKey, "page"],
         type: "active",

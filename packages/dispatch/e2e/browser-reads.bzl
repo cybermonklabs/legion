@@ -7,7 +7,11 @@ E2E_READS = {
         "//packages/claude-envoy:reads_dispatch_reasoning_open",
     ],
     "e2e/ask-header-rows.ts": ["web/src/styles.css"],
-    "e2e/backlink-count-awaited-clock.ts": ["web/src/features/doc/ApprovalChip.tsx"],
+    "e2e/backlink-count-awaited-clock.ts": [
+        "web/src/api/client.ts",
+        "web/src/api/query-client.ts",
+        "web/src/features/doc/ApprovalChip.tsx",
+    ],
     "e2e/backlink-count-pages-helpers.ts": ["e2e/backlink-count-catalog-difference.sql"],
     "e2e/broker-approval.e2e.ts": [
         "e2e/broker-signin-client-secret",
