@@ -1319,6 +1319,11 @@ function expectReads(
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
+  const decisionsRead = decisionsTab
+    ? `${issue}/decisions`
+    : specSurface
+      ? `${issue}/decisions?view=spec-marks`
+      : undefined;
   const reachedMargin = surface === "spec" && options?.reachedMargin === true;
   const citedByPersonAnswer = (sent: URL, path: string) =>
     path === askRead(data.asks.answered) ||
@@ -1364,8 +1369,8 @@ function expectReads(
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
     if (specSurface && path === askRead(data.decisions.person)) return true;
+    if (decisionsRead !== undefined && path === decisionsRead) return true;
     if (specSurface || decisionsTab) {
-      if (path === `${issue}/decisions`) return true;
       if (sent.pathname === `${api}/reference-targets`) return true;
       const target = sent.searchParams.get("to");
       if (
@@ -1425,7 +1430,7 @@ function expectReads(
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
   if (done) expect(paths).toContain(askRead(data.records.changed));
-  if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/decisions`);
+  if (decisionsRead !== undefined) expect(paths).toContain(decisionsRead);
 }
 
 interface Control {
