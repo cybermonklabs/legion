@@ -1,0 +1,7 @@
+{
+  "basis": "One statement, create index … on merge_bot_staging_left, with no non-transactional marker: that table is the one touch, which the first lock takes.",
+  "mode": "transactional",
+  "allowed": ["merge_bot_staging_left"],
+  "required": ["merge_bot_staging_left"],
+  "first": ["merge_bot_staging_left"]
+}

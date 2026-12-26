@@ -179,7 +179,7 @@
 // or directive line that differs, with the base's where it has one, asks for a new migration and
 // offers no replaces line. So a marker line that changes from a line feed to CRLF is refused,
 // although the runner reads both as marked: it reads line 1 up to its line feed less one carriage
-// return (nonTransactionalHeader), so a second carriage return, or another byte after one on that
+// return ([NonTransactionalHeader]), so a second carriage return, or another byte after one on that
 // line, makes it read the file as unmarked. The broker's store keeps the replaces rule alone
 // ([ReplacesRule]), so an edit there passes with its replaces lines. Edits of Dispatch migrations
 // that changed a statement and took replaces lines, such as
