@@ -2,8 +2,8 @@ diff --git a/packages/daemon/internal/agentsession/sessionlog/append.go b/packag
 --- a/packages/daemon/internal/agentsession/sessionlog/append.go
 +++ b/packages/daemon/internal/agentsession/sessionlog/append.go
 @@ -45,6 +45,18 @@ func (l *PG) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor,
- 	var seq int64
  	var dup bool
+ 	opts.admitWake = l.admitWake
  	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 +		if actor.Kind == event.ActorSession && actor.ID != sid.String() {
 +			var live bool
