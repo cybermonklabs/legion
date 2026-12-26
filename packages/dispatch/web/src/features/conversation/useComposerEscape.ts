@@ -27,6 +27,11 @@ export function useComposerEscape({
     if (form === null || dormant) return;
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || inputMethodKey(event)) return;
+      if (event.repeat) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (outlined) {
         event.preventDefault();
         event.stopPropagation();

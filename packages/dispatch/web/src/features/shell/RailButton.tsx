@@ -1,29 +1,50 @@
 import type { ReactNode } from "react";
 
 import { kbdHint, railHoverBg, railHoverText, railSecondaryText } from "../../theme/shell-classes";
+import { IS_MAC, keyTokens } from "./key-text";
+import { ariaKeyshortcuts, useActionKeys } from "./keymap";
+import type { KeymapActionId } from "./keymap-catalogue";
+
+function railText(key: string): string {
+  return keyTokens(key)
+    .map(({ parts }) => {
+      const last = parts.at(-1) ?? "";
+      const modifiers = parts.slice(0, -1);
+      if (modifiers.length === 0) return last;
+      return [...modifiers, last.length === 1 ? last.toUpperCase() : last].join(IS_MAC ? "" : " ");
+    })
+    .join(" ");
+}
 
 export function RailButton({
-  ariaKeyshortcuts,
+  action,
   className,
   label,
   onOpen,
-  shortcut,
 }: {
-  ariaKeyshortcuts: string;
+  action: KeymapActionId;
   className: string;
   label: string;
   onOpen: () => void;
-  shortcut: string;
 }): ReactNode {
+  const keys = useActionKeys(action);
   return (
     <button
-      aria-keyshortcuts={ariaKeyshortcuts}
+      aria-keyshortcuts={ariaKeyshortcuts(keys) || undefined}
       className={`${className} flex min-h-11 w-full items-center justify-between rounded-lg px-3 text-left text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
       onClick={onOpen}
       type="button"
     >
       <span>{label}</span>
-      <kbd className={`rounded px-1.5 py-0.5 text-xs font-medium ${kbdHint}`}>{shortcut}</kbd>
+      {keys.length === 0 ? null : (
+        <span className="flex items-center gap-1">
+          {keys.map((key) => (
+            <kbd className={`rounded px-1.5 py-0.5 text-xs font-medium ${kbdHint}`} key={key}>
+              {railText(key)}
+            </kbd>
+          ))}
+        </span>
+      )}
     </button>
   );
 }

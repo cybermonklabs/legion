@@ -429,11 +429,11 @@ export function expectNoUnnamedScrollStop(
   ).toEqual([]);
 }
 
-export async function expectBoxIsNamedStop(
+export async function tabStopFor(
   stops: readonly TabStop[],
   box: Locator,
   what: string
-): Promise<void> {
+): Promise<TabStop> {
   const answer = await askIn(box, "box");
   const stop = stops.find((recorded) => recorded.id === answer.id);
   if (stop === undefined) {
@@ -442,6 +442,15 @@ export async function expectBoxIsNamedStop(
         stops.map(shownStop).join("\n")
     );
   }
+  return stop;
+}
+
+export async function expectBoxIsNamedStop(
+  stops: readonly TabStop[],
+  box: Locator,
+  what: string
+): Promise<void> {
+  const stop = await tabStopFor(stops, box, what);
   expect(
     namedFittingly(stop),
     `${what} is a Tab stop with no fitting role or no name: ${shownStop(stop)}`

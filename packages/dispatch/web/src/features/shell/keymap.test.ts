@@ -19,6 +19,20 @@ import {
   type ShortcutEffect,
   useKeymap,
 } from "./keymap";
+import { keysOfAction } from "./keymap-catalogue";
+import { refusalOf } from "./keymap-refusal";
+
+test("only the editable link action owns Alt+Enter, and the action can be rebound", () => {
+  expect(keysOfAction("document.open-link", {})).toEqual(["Alt+Enter"]);
+  expect(refusalOf("document.open-link", ["Alt+Enter"], {})).toMatchObject({ kind: "accepted" });
+  const remapped = { "document.open-link": ["Alt+F8"] };
+  expect(refusalOf("document.open-link", ["Alt+F8"], {})).toMatchObject({ kind: "accepted" });
+  expect(keysOfAction("document.open-link", remapped)).toEqual(["Alt+F8"]);
+  expect(refusalOf("global.go-inbox", ["Alt+Enter"], remapped)).toMatchObject({
+    kind: "refused",
+    other: "document.open-link",
+  });
+});
 
 interface Harness {
   advance: (ms: number) => void;

@@ -65,7 +65,14 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { cutScope } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
-import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
+import {
+  appKeymap,
+  DIALOG_SCOPE,
+  type KeymapAction,
+  useActionKeys,
+  useKeymap,
+  useKeymapRevision,
+} from "../shell/keymap";
 import { KeyHints } from "../shell/ShortcutHelp";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { signedInLogin } from "../writes/write-store";
@@ -541,15 +548,18 @@ function PaletteDialog({
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
   const [actions] = useState(() => appKeymap.actions());
+  useKeymapRevision();
+  const closeKeys = useActionKeys("global.search");
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
   useKeymap(DIALOG_SCOPE, [
     {
       effect: "moves the reader",
       id: "search-close",
       inEditable: true,
-      keys: "$mod+k",
+      keys: closeKeys,
       label: "Close search",
       run: onClose,
+      suppressRepeat: true,
     },
   ]);
   const searchText = query.trim();

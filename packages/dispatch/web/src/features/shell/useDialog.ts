@@ -227,6 +227,7 @@ export function useDialog<T extends HTMLElement>({
             keys: "Escape",
             label: "Close dialog",
             run: () => onCloseRef.current(),
+            suppressRepeat: true,
             when: () => innermostOpenDialog() === containerRef.current,
           },
           ...selectionBarKeys().map(

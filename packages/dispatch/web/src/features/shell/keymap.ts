@@ -1,6 +1,15 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { IS_MAC, keyTokens as formattedKeyTokens } from "./key-text";
+import {
+  catalogueEntry,
+  isKeymapAction,
+  type KeymapActionId,
+  keysOfAction,
+  NO_PERSON_KEYS,
+  type PersonKeys,
+} from "./keymap-catalogue";
 
 export type KeymapScope =
   | "global"
@@ -20,14 +29,17 @@ export type ShortcutEffect = "moves the reader" | "moves nothing";
 
 export interface KeyBinding {
   id: string;
+  actionId?: KeymapActionId;
   keys: string | readonly string[];
   label: string;
   run: (event: KeyboardEvent) => void;
   effect: ShortcutEffect;
   when?: () => boolean;
   inEditable?: boolean;
+  registrationOwner?: object;
   fallback?: boolean;
   palette?: boolean;
+  suppressRepeat?: boolean;
 }
 
 export interface KeyBindingDescription {
@@ -54,34 +66,16 @@ export interface KeymapAction {
 }
 
 export const DIALOG_SCOPE: KeymapScope = "dialog";
-const IS_MAC = navigator.userAgent.includes("Mac");
 export const MOD_KEY_LABEL = IS_MAC ? "⌘" : "Ctrl";
 export const ALT_KEY_LABEL = IS_MAC ? "⌥" : "Alt";
 
-const KEY_GLYPHS: Record<string, string> = {
-  Alt: ALT_KEY_LABEL,
-  ArrowDown: "↓",
-  ArrowLeft: "←",
-  ArrowRight: "→",
-  ArrowUp: "↑",
-  Escape: "Esc",
-};
-
 export function keyTokens(keys: string): string[] {
-  return keys
-    .trim()
-    .split(/\s+/)
-    .map((combo) =>
-      combo
-        .split("+")
-        .map((part) => (part === "$mod" ? MOD_KEY_LABEL : (KEY_GLYPHS[part] ?? part)))
-        .join("+")
-    );
+  return formattedKeyTokens(keys).map(({ token }) => token);
 }
 
-const CHORD_TIMEOUT_MS = 1000;
+export const CHORD_TIMEOUT_MS = 1000;
 
-interface KeyCombo {
+export interface KeyCombo {
   alt: boolean;
   control: boolean;
   key: string;
@@ -153,6 +147,45 @@ function parseCombo(text: string): KeyCombo {
   return combo;
 }
 
+export function parseChord(keys: string): KeyCombo[] {
+  return keys.trim().split(/\s+/).map(parseCombo);
+}
+
+export function comboOf(press: KeyboardEvent, isMac = IS_MAC): string | null {
+  if (MODIFIER_KEYS[press.key] === true) return null;
+  const physical = press.altKey && isMac
+    ? (/^Key([A-Z])$/.exec(press.code)?.[1]?.toLowerCase() ?? /^Digit([0-9])$/.exec(press.code)?.[1])
+    : undefined;
+  let key = physical ?? (press.key === " " ? "Space" : press.key);
+  if (key === "" || /\s/.test(key) || key === "Unidentified" || key === "Dead") return null;
+  const letter = key.length === 1 && key.toLowerCase() !== key.toUpperCase();
+  if (letter) key = press.shiftKey ? key.toUpperCase() : key.toLowerCase();
+  const modifiers = [
+    (isMac ? press.metaKey : press.ctrlKey) ? "$mod" : undefined,
+    isMac && press.ctrlKey ? "Control" : undefined,
+    !isMac && press.metaKey ? "Meta" : undefined,
+    press.altKey ? "Alt" : undefined,
+    press.shiftKey && (letter || key.length > 1) ? "Shift" : undefined,
+  ];
+  return [...modifiers.filter((modifier) => modifier !== undefined), key].join("+");
+}
+
+export function ariaKeyshortcuts(keys: readonly string[], isMac = IS_MAC): string {
+  return keys
+    .map((key) => key.trim())
+    .filter((key) => key !== "" && !/\s/.test(key))
+    .map((key) => {
+      const parts = key.split("+");
+      const last = parts.pop() ?? "";
+      const named = last.length === 1 ? last.toUpperCase() : last;
+      const modifiers = parts.map((part) =>
+        part === "Ctrl" ? "Control" : part === "$mod" ? (isMac ? "Meta" : "Control") : part
+      );
+      return [...modifiers, named].join("+");
+    })
+    .join(" ");
+}
+
 function keysOf(binding: KeyBinding): readonly string[] {
   return typeof binding.keys === "string" ? [binding.keys] : binding.keys;
 }
@@ -194,11 +227,11 @@ function pressText(combo: KeyCombo, isMac: boolean): string {
   return `${held.map(Number).join("")}${combo.key.toLowerCase()}`;
 }
 
-function sameCombo(a: KeyCombo, b: KeyCombo, isMac: boolean): boolean {
+export function sameCombo(a: KeyCombo, b: KeyCombo, isMac: boolean): boolean {
   return pressText(a, isMac) === pressText(b, isMac);
 }
 
-function isStrictPrefix(
+export function isStrictPrefix(
   shorter: readonly KeyCombo[],
   longer: readonly KeyCombo[],
   isMac: boolean
@@ -290,6 +323,7 @@ export interface Keymap {
   pending(): string;
   pushScope(scope: KeymapScope): () => void;
   register(scope: KeymapScope, bindings: readonly KeyBinding[]): () => void;
+  revision(): number;
   subscribe(listener: () => void): () => void;
 }
 
@@ -312,6 +346,8 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
   let pending: KeyPress[] = [];
   let pendingTimer: number | undefined;
   let pendingKeys = "";
+  let registrationRevision = 0;
+  const consumedKeys = new Set<string>();
 
   const notify = () => {
     pendingKeys = pending.map((press) => press.key).join(" ");
@@ -422,12 +458,13 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
     if (event.defaultPrevented || inputMethodKey(event) || MODIFIER_KEYS[event.key] === true) {
       return undefined;
     }
+    if (event.repeat && pending.length > 0) return undefined;
     const editable = isEditableTarget(event.target);
     const press: KeyPress = {
       altKey: event.altKey,
       code: event.code,
       ctrlKey: event.ctrlKey,
-      key: event.key,
+      key: event.key === " " ? "Space" : event.key,
       metaKey: event.metaKey,
       shiftKey: event.shiftKey,
     };
@@ -463,13 +500,27 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
           ) {
             continue;
           }
+          const live = () => {
+            if (registrations.includes(registration)) return registration;
+            if (binding.registrationOwner === undefined) return undefined;
+            return registrations.find(
+              (candidate) =>
+                candidate.scope === scope &&
+                candidate.binding.id === binding.id &&
+                candidate.binding.registrationOwner === binding.registrationOwner
+            );
+          };
           inScope.push({
             id: binding.id,
-            keys,
+            get keys() {
+              const current = live();
+              return current === undefined ? [] : keysOf(current.binding);
+            },
             label: binding.label,
             run: () => {
-              if (registrations.includes(registration) && binding.when?.() !== false) {
-                binding.run(new KeyboardEvent("keydown", { key: keys[0] ?? "" }));
+              const current = live()?.binding;
+              if (current !== undefined && current.when?.() !== false) {
+                current.run(new KeyboardEvent("keydown", { key: keysOf(current)[0] ?? "" }));
               }
             },
             scope,
@@ -539,6 +590,12 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       return resolution?.partial === true ? "moves nothing" : undefined;
     },
     handleKeyDown(event) {
+      const key = event.code || event.key;
+      if (!event.repeat) consumedKeys.delete(key);
+      else if (consumedKeys.has(key) && !event.defaultPrevented && !inputMethodKey(event)) {
+        event.preventDefault();
+        return;
+      }
       const read = readThePress(event);
       if (read === undefined) {
         return;
@@ -547,11 +604,13 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       if (resolution.exact !== undefined) {
         event.preventDefault();
         clearPending();
+        if (resolution.exact.binding.suppressRepeat) consumedKeys.add(key);
         resolution.exact.binding.run(event);
         return;
       }
-      if (resolution.partial) {
+      if (resolution.partial && !event.repeat) {
         event.preventDefault();
+        consumedKeys.add(key);
         if (pendingTimer !== undefined) {
           unschedule(pendingTimer);
         }
@@ -591,6 +650,8 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
           map.set(text, filed);
         }
       }
+      registrationRevision += 1;
+      notify();
       return () => {
         for (const registration of incoming) {
           const index = registrations.indexOf(registration);
@@ -603,7 +664,12 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
             }
           }
         }
+        registrationRevision += 1;
+        notify();
       };
+    },
+    revision() {
+      return registrationRevision;
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -616,15 +682,45 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
 
 export const appKeymap = createKeymap({ strict: import.meta.env?.DEV === true });
 
-export function useKeymap(scope: KeymapScope, bindings: readonly KeyBinding[]): void {
-  const latest = useRef(bindings);
-  latest.current = bindings;
-  const signature = bindings.map((binding) => `${binding.id}=${keysOf(binding).join(",")}`).join();
+export const KeymapPersonContext = createContext<{
+  login: string | undefined;
+  personKeys: PersonKeys;
+  update: (keys: PersonKeys) => void;
+}>({ login: undefined, personKeys: NO_PERSON_KEYS, update: () => undefined });
+
+export function useActionKeys(action: KeymapActionId): readonly string[] {
+  return keysOfAction(action, useContext(KeymapPersonContext).personKeys);
+}
+
+export function useKeymap(
+  scope: KeymapScope,
+  bindings: readonly KeyBinding[],
+  actionScope: KeymapScope = scope
+): void {
+  const { personKeys } = useContext(KeymapPersonContext);
+  const resolved = bindings.map((binding) => {
+    const action = binding.actionId ?? `${actionScope}.${binding.id}`;
+    if (!isKeymapAction(action)) return binding;
+    const entry = catalogueEntry(action);
+    return {
+      ...binding,
+      get effect() {
+        return binding.effect;
+      },
+      keys: personKeys[action] === undefined ? binding.keys : keysOfAction(action, personKeys),
+      palette: binding.palette ?? entry.palette,
+      suppressRepeat: entry.repeats !== true,
+    };
+  });
+  const latest = useRef(resolved);
+  latest.current = resolved;
+  const signature = resolved.map((binding) => `${binding.id}=${keysOf(binding).join(",")}`).join();
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `signature` stands in for `bindings`, whose closures, effect and label are read through `latest`
   useLayoutEffect(() => {
     const proxies = latest.current.map((binding, index) => ({
       ...binding,
+      registrationOwner: latest,
       get effect() {
         return latest.current[index]?.effect ?? binding.effect;
       },
@@ -644,4 +740,8 @@ export function useKeymapScope(scope: KeymapScope | null): void {
 
 export function usePendingChord(): string {
   return useSyncExternalStore(appKeymap.subscribe, appKeymap.pending);
+}
+
+export function useKeymapRevision(): number {
+  return useSyncExternalStore(appKeymap.subscribe, appKeymap.revision);
 }

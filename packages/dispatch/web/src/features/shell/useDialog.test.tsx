@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { act, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { type ReactNode, StrictMode, useEffect, useRef, useState } from "react";
@@ -138,6 +138,36 @@ test("Escape closes only the innermost of two nested open dialogs", async () => 
     await user.click(view.getByRole("dialog", { name: "Picker" }));
     await user.keyboard("{Escape}");
     expect(closed).toEqual({ picker: 2, sheet: 0 });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("holding Escape after closing the inner picker leaves the outer dialog open", async () => {
+  function NestedDialogs(): ReactNode {
+    const [inner, setInner] = useState(true);
+    const [outer, setOuter] = useState(true);
+    return (
+      <Dialog label="Sheet" onClose={() => setOuter(false)} open={outer}>
+        <Dialog label="Picker" onClose={() => setInner(false)} open={inner} />
+      </Dialog>
+    );
+  }
+  const view = render(
+    <KeymapProvider>
+      <NestedDialogs />
+    </KeymapProvider>
+  );
+  try {
+    const escape = { code: "Escape", key: "Escape" };
+    await act(() => fireEvent.keyDown(document.activeElement ?? document.body, escape));
+    expect(view.queryByRole("dialog", { name: "Picker" })).toBeNull();
+    await act(() =>
+      fireEvent.keyDown(document.activeElement ?? document.body, { ...escape, repeat: true })
+    );
+    expect(view.getByRole("dialog", { name: "Sheet" })).toBeDefined();
+    await act(() => fireEvent.keyDown(document.activeElement ?? document.body, escape));
+    expect(view.queryByRole("dialog", { name: "Sheet" })).toBeNull();
   } finally {
     view.unmount();
   }
