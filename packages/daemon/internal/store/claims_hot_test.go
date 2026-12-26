@@ -185,6 +185,9 @@ var plannedClaimIndexes = map[string]string{
 	"claims_project":         `CREATE INDEX claims_project ON public.claims USING btree (project, token COLLATE "C")`,
 	"claims_architect":       "CREATE INDEX claims_architect ON public.claims USING btree (tree) WITH (deduplicate_items=off) WHERE ((role = 'architect'::text) AND (NOT over))",
 	"claims_release_stopped": "CREATE INDEX claims_release_stopped ON public.claims USING btree (project) WITH (deduplicate_items=off) WHERE release_stopped",
+	"claims_live_token":      `CREATE INDEX claims_live_token ON public.claims USING btree (project, token COLLATE "C") WITH (deduplicate_items=off) WHERE ((NOT over) AND (octet_length(token) > 0))`,
+	"claims_over_issue":      `CREATE INDEX claims_over_issue ON public.claims USING btree (project, issue, token COLLATE "C") WITH (deduplicate_items=off) WHERE (over AND (octet_length(token) > 0))`,
+	"claims_over_tree":       `CREATE INDEX claims_over_tree ON public.claims USING btree (project, tree, token COLLATE "C") WITH (deduplicate_items=off) WHERE (over AND (octet_length(token) > 0))`,
 }
 
 func indexFailures(t *testing.T, ctx context.Context, q interface {

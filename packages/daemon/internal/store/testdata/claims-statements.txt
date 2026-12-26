@@ -9,7 +9,9 @@
 # claims_architect, the live architects of its tree), session (claims_session), tree (claims_tree),
 # tree-live and live (claims_live), release-stopped (claims_release_stopped, the project's claims
 # its release stopped), shown (claims_live or claims_issue_lifecycle, claims_issue and
-# claims_tree, with indexed roots), launch-replay (the boot's replay of unapplied launches:
+# claims_tree, with indexed roots), shown-page (claims_live_token, claims_over_issue and
+# claims_over_tree, each a walk in token order from the page's cursor that reads at most the page
+# and one more), launch-replay (the boot's replay of unapplied launches:
 # claims_live, the project's live claims, and claims_pkey, each claim an open run of the project's
 # issues names), migration (the send of a migrations.Migration's SQL,
 # which applies an embedded migration: no read at run time, so no plan row holds it, and migration
@@ -100,7 +102,7 @@ internal/store Store.PutClaimStep 1 token
 internal/store Store.ReadClaim 1 token
 internal/store Store.RecordClaimsTx 1 live
 internal/store Store.ReleasePodReplacement 1 token
-internal/store Store.ShownClaimsPage 1 shown
+internal/store Store.ShownClaimsPage 1 shown-page
 internal/store Store.ShownClaimsTx 1 shown
 internal/store Store.StoredClaimMayRun 1 token
 internal/store Store.StoredClaimMayRunIn 1 token

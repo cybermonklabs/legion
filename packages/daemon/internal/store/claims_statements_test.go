@@ -557,6 +557,14 @@ func fixtureRows(t *testing.T) []planRow {
 	}
 }
 
+func pageScans(rows int64) []pgplan.Scan {
+	return []pgplan.Scan{
+		{Index: "claims_live_token", Key: []string{"project"}, Range: "token", Rows: rows},
+		{Index: "claims_over_issue", Key: []string{"project", "issue"}, Range: "token", Rows: rows},
+		{Index: "claims_over_tree", Key: []string{"project", "tree"}, Range: "token", Rows: rows},
+	}
+}
+
 func projectRows() []planRow {
 	shown := scans(
 		pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: pgplan.ProjectLegion},
@@ -565,7 +573,7 @@ func projectRows() []planRow {
 		pgplan.Scan{Index: "claims_issue_lifecycle", Key: []string{"issue", "project"}, Rows: pgplan.ProjectLegion},
 		pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: pgplan.ProjectLegion})
 	return []planRow{
-		one("internal/store Store.ShownClaimsPage 1", shown, func(ctx context.Context, f *planFixture) error {
+		one("internal/store Store.ShownClaimsPage 1", scans(pageScans(ClaimsPageLimit+1)...), func(ctx context.Context, f *planFixture) error {
 			_, _, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", ClaimsPageLimit)
 			return err
 		}),

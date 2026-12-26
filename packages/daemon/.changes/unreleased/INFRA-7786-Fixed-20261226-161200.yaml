@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+  A page of the operator's claim list reads `claims` from its cursor, at most the page and one
+  more claim in each walk, where every page read every live claim of the project and every over
+  claim of the shown issues. The daemon builds three new
+  indexes for it while it serves, with `create index concurrently`, as it builds
+  `claims_architect`: `claims_live_token` (`project, token`, `where not over`),
+  `claims_over_issue` (`project, issue, token`, `where over`) and `claims_over_tree`
+  (`project, tree, token`, `where over`). Claim writes go on during each build, and the boot does
+  not wait for it; until the builds end, a page reads more claims. A rollback past this release
+  may drop each with `drop index concurrently if exists`. No operator step is needed.
+time: 2026-12-26T16:12:00Z
+custom:
+    Issue: INFRA-7786

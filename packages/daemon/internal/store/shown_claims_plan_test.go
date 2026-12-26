@@ -62,7 +62,8 @@ analyze claims; analyze issues`)
 					t.Errorf("%s plan did not enumerate any claims index scans", measured.Form)
 				}
 				for _, scan := range claimScans {
-					if (scan.Index != "claims_live" && scan.Index != "claims_tree" && scan.Index != "claims_issue" && scan.Index != "claims_issue_lifecycle" && scan.Index != "claims_pkey") || !scan.HasIndexCond {
+					if (scan.Index != "claims_live" && scan.Index != "claims_tree" && scan.Index != "claims_issue" && scan.Index != "claims_issue_lifecycle" && scan.Index != "claims_pkey" &&
+						scan.Index != "claims_live_token" && scan.Index != "claims_over_issue" && scan.Index != "claims_over_tree") || !scan.HasIndexCond {
 						t.Errorf("%s plan reads claims through an unbounded or unexpected index %s\n%s", measured.Form, scan.Index, pgplan.Outline(t, measured.Plan))
 					}
 				}

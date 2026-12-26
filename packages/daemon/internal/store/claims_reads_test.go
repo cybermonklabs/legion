@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -168,11 +169,78 @@ func TestEveryClaimOfAProjectIsOneStatementThroughItsIndex(t *testing.T) {
 	}
 }
 
+const operatorTreeSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+	('LEGION-1', 'LEGION-1', 'LEGION', 'open root', 'implementing', 0, 'in_progress', '1', 0),
+	('LEGION-40', 'LEGION-40', 'LEGION', 'done root an operator tree holds', 'done', 0, 'done', '40', 0);
+insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+	select 'LEGION-' || n, case when n < 40 then 'LEGION-1' else 'LEGION-40' end, 'LEGION', 'child', 'done', 0, 'done', n::text, 0
+	from generate_series(2, 60) as n where n <> 40;
+insert into tree_lifecycles (project, tree, epoch, authority, cleanup_started, cleanup_confirmed_at)
+	values ('legion', 'LEGION-40', 1, 'operator', false, null);
+insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+	select format('legion-legion-legion-%s-%s', n, role), 'legion', case when n < 40 then 'LEGION-1' else 'LEGION-40' end,
+		'LEGION-' || n, role, 0, '', '', case when role = 'tester' and n % 3 = 0 then 'idle' else 'queued' end, 0, 0, 0, 0
+	from generate_series(1, 60) as n, unnest(array['architect', 'implementer', 'tester']) as role;
+insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+	values ('legion-legion-legion-1000-merger', 'legion', 'LEGION-40', 'LEGION-1000', 'merger', 0, '', '', 'queued', 0, 0, 0, 0);
+analyze claims;
+analyze issues`
+
+func TestAPageOfShownClaimsWalksTheOverClaimsFromItsCursor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newPlanFixture(t, pgplan.HistoryFixture, operatorTreeSeed)
+	now := time.Now().UTC()
+	shown, err := f.st.ShownClaims(ctx, "legion", "LEGION", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := tokensOf(shown)
+	if len(want) != 60*3+1 || !slices.Contains(want, "legion-legion-legion-1000-merger") {
+		t.Fatalf("the whole read shows %d claims, want the two trees' %d and the moved issue's one", len(want), 60*3)
+	}
+	const limit = 7
+	var paged []claim.Token
+	after := claim.Token("")
+	for {
+		f.meter.Reset()
+		page, more, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", now, after, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		statements := f.meter.Statements()
+		if len(statements) != 1 {
+			t.Fatalf("a page sent %d statements, want one", len(statements))
+		}
+		pgplan.Require(t, "a page", statements[0], "claims", scans(pageScans(limit+1)...))
+		for _, measured := range statements[0].Measured {
+			for _, scan := range pgplan.IndexScans(t, measured.Plan, "claims") {
+				if read := math.Round(scan.Loops * (scan.Rows + scan.RowsRemovedByFilter)); read > limit+1 {
+					t.Errorf("the page after %q, %s: %s reads %.0f rows across %.0f loops, above page bound %d",
+						after, measured.Form, scan.String(), read, scan.Loops, limit+1)
+				}
+			}
+		}
+		paged = append(paged, tokensOf(page)...)
+		if !more {
+			break
+		}
+		after = page[len(page)-1].Token
+	}
+	if !slices.Equal(paged, want) {
+		t.Errorf("the pages put end to end are %v, want the whole read's %v", paged, want)
+	}
+}
+
 func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	f := newPlanFixture(t, pgplan.ProjectFixture, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		select distinct issue, tree, 'LEGION', issue, 'implementing', 0, 'in_progress', issue, 0 from claims where project = 'legion';
+		update issues set status = 'done' where key <> tree and split_part(key, '-', 2)::int % 2 = 0;
+		analyze claims;
 		analyze issues`)
 	var all []claim.Token
 	after, pages := claim.Token(""), 0
@@ -190,13 +258,13 @@ func TestTheOperatorsPageSaysWhetherMoreFollow(t *testing.T) {
 		if len(statements) != 1 {
 			t.Fatalf("page %d sent %d statements, want one", pages, len(statements))
 		}
-		pgplan.Require(t, "a page", statements[0], "claims", scans(
-			pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: pgplan.ProjectLegion},
-			pgplan.Scan{Index: "claims_tree", Key: []string{"tree"}, Rows: pgplan.ProjectLegion},
-			pgplan.Scan{Index: "claims_issue_lifecycle", Key: []string{"issue", "project"}, Rows: pgplan.ProjectLegion},
-			pgplan.Scan{Index: "claims_issue", Key: []string{"issue", "project"}, Rows: pgplan.ProjectLegion},
-			pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: pgplan.ProjectLegion}))
+		pgplan.Require(t, "a page", statements[0], "claims", scans(pageScans(ClaimsPageLimit+1)...))
 		for _, measured := range statements[0].Measured {
+			for _, scan := range pgplan.IndexScans(t, measured.Plan, "claims") {
+				if read := scan.Loops * (scan.Rows + scan.RowsRemovedByFilter); read > float64(ClaimsPageLimit+1) {
+					t.Errorf("page %d, %s: %s reads %.0f rows across %.0f loops, above page bound %d", pages, measured.Form, scan.String(), read, scan.Loops, ClaimsPageLimit+1)
+				}
+			}
 			var outer struct {
 				NodeType string  `json:"Node Type"`
 				Rows     float64 `json:"Actual Rows"`

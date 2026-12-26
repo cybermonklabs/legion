@@ -665,6 +665,17 @@ func (s *Store) ShownClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchP
 	})
 }
 
+// ShownClaimsPage returns up to limit of the claims ShownClaims returns whose tokens follow after,
+// in token order, and reports whether more follow. Each walk of claims starts after the cursor and
+// stops at limit+1 rows: the live claims by token, each operator tree's over claims by token, and
+// the shown issues' over claims one issue at a time in key order. A token is
+// legion-<project>-<its issue in lower case>-<agent> (claim.AgentToken) and no issue key followed
+// by "-" begins another, so key order and then token order within an issue is token order.
+//
+// The walks' indexes (claims_live_token, claims_over_issue, claims_over_tree) hold the claims with
+// octet_length(token) > 0, which is every claim, so that no other read can be planned on them.
+// Until the daemon's build of them ends, the walks go through claims_project, claims_issue and
+// claims_tree.
 func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject string, now time.Time, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
 	if limit < 1 || limit > ClaimsPageLimit {
 		return nil, false, fmt.Errorf("a page of claims holds 1 to %d claims, not %d", ClaimsPageLimit, limit)
@@ -674,17 +685,25 @@ func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject st
 			return nil, err
 		}
 		return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
-			query := `with live_claims as materialized (
-				select * from claims where project = $1 and not over
-			), over_tokens as materialized (` + storetext.ShownOverTokens + `)
-			select * from ((` + claimColumns + ` from live_claims c
-				left join pending_task_deliveries d on d.claim_token = c.token
-				where c.token > $4 collate "C" order by c.token collate "C" limit $5)
-				union all (` + claimColumns + ` from over_tokens r
-				cross join lateral (select * from claims where token = r.token offset 0) c
-				left join pending_task_deliveries d on d.claim_token = c.token
-				where c.token > $4 collate "C" order by c.token collate "C" limit $5)) shown
-				order by token collate "C" limit $5`
+			query := `with shown_issues as materialized (
+				select key, key collate "C" as walk_order from (` + storetext.ShownIssues + `) shown order by 2
+			), page as materialized (
+				(select * from claims where project = $1 and not over and octet_length(token) > 0
+					and token collate "C" > $4 order by token collate "C" limit $5)
+				union all
+				(select distinct on (token collate "C") * from (
+					(select c.* from shown_issues i cross join lateral (
+						select * from claims where project = $1 and over and octet_length(token) > 0
+							and issue = i.key and token collate "C" > $4 order by token collate "C"
+					) c order by i.walk_order limit $5)
+					union all
+					select c.* from (` + storetext.OperatorTrees + `) t cross join lateral (
+						select * from claims where project = $1 and over and octet_length(token) > 0 and tree = t.key
+							and token collate "C" > $4 order by token collate "C" limit $5
+					) c
+				) over_claims order by token collate "C" limit $5)
+			) ` + claimColumns + ` from page c left join pending_task_deliveries d on d.claim_token = c.token
+			order by c.token collate "C" limit $5`
 			return queryClaims(ctx, tx, query, project, dispatchProject, now, string(after), limit+1)
 		})
 	})

@@ -33,6 +33,30 @@ var claimIndexes = []claimIndex{{
 	key:       "project",
 	predicate: "release_stopped",
 	options:   "deduplicate_items=off",
+}, {
+	name:      "claims_live_token",
+	build:     `create index concurrently if not exists claims_live_token on claims (project, token collate "C") with (deduplicate_items = off) where not over and octet_length(token) > 0`,
+	drop:      `drop index concurrently if exists claims_live_token`,
+	method:    "btree",
+	key:       "project, token",
+	predicate: "((NOT over) AND (octet_length(token) > 0))",
+	options:   "deduplicate_items=off",
+}, {
+	name:      "claims_over_issue",
+	build:     `create index concurrently if not exists claims_over_issue on claims (project, issue, token collate "C") with (deduplicate_items = off) where over and octet_length(token) > 0`,
+	drop:      `drop index concurrently if exists claims_over_issue`,
+	method:    "btree",
+	key:       "project, issue, token",
+	predicate: "(over AND (octet_length(token) > 0))",
+	options:   "deduplicate_items=off",
+}, {
+	name:      "claims_over_tree",
+	build:     `create index concurrently if not exists claims_over_tree on claims (project, tree, token collate "C") with (deduplicate_items = off) where over and octet_length(token) > 0`,
+	drop:      `drop index concurrently if exists claims_over_tree`,
+	method:    "btree",
+	key:       "project, tree, token",
+	predicate: "(over AND (octet_length(token) > 0))",
+	options:   "deduplicate_items=off",
 }}
 
 var ErrClaimIndexBuildHeld = errors.New("store: another session holds the claim index build's advisory key, so this attempt builds nothing")
