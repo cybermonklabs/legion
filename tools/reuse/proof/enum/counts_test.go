@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/legion/tools/reuse/proof/enum"
 )
 
-// degraded is one walk of the bound with a part of it taken away: change is what it does to each
-// request, what names the part it loses for a reader, and names is the text the check must give.
-// Each is keyed by the name of the test that runs it, so the test and the walk it runs are one
-// thing and no test can be left running a walk other than the one it is named for.
 type degraded struct {
 	change func(*enum.Walker, reuse.Request) (reuse.Request, bool)
 	what   string
@@ -67,7 +63,12 @@ func TestExhaustiveCountsMeetTheCheck(t *testing.T) {
 // left out, and hold the check to calling that walk incomplete and naming the part. Each is its
 // own test so it runs in a shard of its own, and each runs the walk that walksThatLoseAPart
 // holds under the test's own name; TestEveryWalkThatLosesAPartHasATest holds each control to a
-// test of that name whose body is the one call loses(t).
+// test of that name whose body is the one call loses(t), so the test and the walk it runs are
+// one thing. TestAWalkOfOneRecordEachIsIncomplete is the control the approved check names,
+// "every case truncated to its last record, with the labels untouched": onlyLastRecord keeps
+// every request of the bound, the caller it carries and the names its store could not read, and
+// the labels of a case are counted from the request as it is sent, never from where the walk
+// built it.
 func TestAWalkWithNoCaseIsIncomplete(t *testing.T)                { loses(t) }
 func TestAWalkOfOnlyRefusedCasesIsIncomplete(t *testing.T)        { loses(t) }
 func TestAWalkOfOneRecordEachIsIncomplete(t *testing.T)           { loses(t) }
@@ -124,7 +125,6 @@ func TestEveryWalkThatLosesAPartHasATest(t *testing.T) {
 	}
 }
 
-// callsTheWalk reports whether a function calls loses anywhere in its body.
 func callsTheWalk(function *ast.FuncDecl) bool {
 	called := false
 	ast.Inspect(function.Body, func(node ast.Node) bool {
@@ -140,8 +140,6 @@ func callsTheWalk(function *ast.FuncDecl) bool {
 	return called
 }
 
-// bodyIsTheWalkCall reports whether a function's whole body is the call loses with the function's
-// own testing.T, which is the one shape that runs the walk held under the function's name.
 func bodyIsTheWalkCall(function *ast.FuncDecl) bool {
 	params := function.Type.Params.List
 	if function.Body == nil || len(function.Body.List) != 1 || len(params) != 1 || len(params[0].Names) != 1 {
@@ -187,12 +185,6 @@ func onlyRefused(w *enum.Walker, req reuse.Request) (reuse.Request, bool) {
 	return req, plain && w.Class(req) != "reused"
 }
 
-// onlyLastRecord truncates every case to the last record its store held, and changes nothing
-// else: every request of the bound is counted, with the caller it carries and the names its
-// store could not read, so the walk loses the records before the last one and no other part of
-// the bound. It is the control the approved check names, "truncate every case to its last
-// record, labels untouched": the labels of the case are counted from the request as it is sent,
-// never from where the walk built it.
 func onlyLastRecord(_ *enum.Walker, req reuse.Request) (reuse.Request, bool) {
 	if records := req.Records.Records(); len(records) > 1 {
 		req.Records = reuse.RecordSetFrom(records[len(records)-1:], req.Records.Unreadable())
