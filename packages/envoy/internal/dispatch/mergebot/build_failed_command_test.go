@@ -50,7 +50,7 @@ test)
 		case $arg in
 		--build_event_json_file=*) bep=${arg#*=} ;;
 		--build_metadata=COMMIT_SHA=*) commit=${arg#--build_metadata=COMMIT_SHA=} ;;
-		--repo_env=LEGION_BASE_SHA=*) base=${arg#--repo_env=} ;;
+		--repo_env=LEGION_BASE_SHA=*) base=${arg#--repo_env=LEGION_BASE_SHA=} ;;
 		--test_output=*) test_output=${arg#*=} ;;
 		esac
 	done
