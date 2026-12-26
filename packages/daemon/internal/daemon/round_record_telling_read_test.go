@@ -34,8 +34,8 @@ const keepingDriftTold = "The round was over a drift that the roles can keep wor
 
 func TestARoundOverADriftTheRolesKeepWorkingUnderTellsAnotherActsReadThatFoundWork(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true,
-		contract: api.DaemonAPIVersion(), suspendedBy: supervise.SuspendedByDaemon, round: podUpdateRound, reasons: podUpdateDrift, unasked: true})
+	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true,
+		contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: podUpdateDrift, unasked: true})
 	rig.drifts(podUpdateDrift)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundClean)
@@ -44,8 +44,8 @@ func TestARoundOverADriftTheRolesKeepWorkingUnderTellsAnotherActsReadThatFoundWo
 		t.Fatalf("record the launch's act: %v", err)
 	}
 	read := workspaceRead{round: podUpdateRound, by: viaIssue, at: rig.clock.Now(), work: roundClean}
-	if _, err := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, podUpdateDrift, read); err != nil {
-		t.Fatalf("record the round's replacement by issue: %v", err)
+	if _, ok := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, podUpdateDrift, read); !ok {
+		t.Fatal("record the round's replacement by issue")
 	}
 
 	next := rig.restart()

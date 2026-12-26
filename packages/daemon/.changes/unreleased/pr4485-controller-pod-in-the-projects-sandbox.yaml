@@ -9,9 +9,8 @@ body: |-
     controller when the pod's kernel stopped one of its processes. Where `microvm.metadata` is set,
     its launcher serves the pod-local metadata endpoint from the token mounted at
     `/var/run/legion/workload-identity`. A change of `type` moves the controller's pod at its next
-    launch that installs nothing, and `legion claims suspend` then `legion claims resume` of its
-    claim moves it at once where the resume installs nothing. Where the type is `gvisor`, the
-    controller's pod is the pod it was.
+    launch that installs nothing. After `legion claims stop` of its claim, the controller keeper's
+    retry builds the new pod. Where the type is `gvisor`, the controller's pod is the pod it was.
     Repository cache pods and the image probe stay in gVisor. The daemon now refuses at boot, in
     every deployment, an operator `runtime.kubernetes.pod.volume_mounts` path at or under
     `/var/run/legion/workload-identity`, and `legion config check` shows the refusal. Daemon API

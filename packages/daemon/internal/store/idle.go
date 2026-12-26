@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
-	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -36,7 +34,7 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
 		and c.token = coalesce(outbox.payload->>'claim',
 			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
-		and (c.state not in ('suspended', 'failed', 'retired') or (c.state = 'suspended' and c.suspended_by = 'released')))`
+		and c.state not in ('queued', 'failed'))`
 
 var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
 	or (i.key = i.tree and ` + pods.RetroWakeHoldsSQL("i.key", "now()") + `))`)
@@ -66,50 +64,28 @@ func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOf
 		outOfWorkflow), nil
 }
 
+func IssuePhaseAndStatusForShare(ctx context.Context, tx pgx.Tx, issue string) (phase.Phase, string, bool, error) {
+	var at, status string
+	err := tx.QueryRow(ctx, `select phase, status from issues where key = $1 for share`, issue).Scan(&at, &status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, fmt.Errorf("read the phase and status of %s under a share lock: %w", issue, err)
+	}
+	return phase.Phase(at), status, true, nil
+}
+
 type IdleReleaseRow struct {
-	Kind     string
-	Payload  []byte
-	Boundary bool
+	Kind    string
+	Payload []byte
 }
 
 type IdleReleaseMark struct {
-	Generation     uint64
-	Role           claim.Role
-	SuspendsNoRole bool
-	Close          bool
-	Rows           []IdleReleaseRow
+	Rows []IdleReleaseRow
 }
 
 type IdleReleaseDecide = func(pods.IdleView) (IdleReleaseMark, error)
-
-const (
-	releaseKindIdle    = "idle"
-	releaseKindUnowned = "unowned"
-)
-
-func (s *Store) IdlePods(ctx context.Context, project string) ([]string, error) {
-	what := "list the pods of " + project
-	var issues []string
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelock.ProjectRead(ctx); err != nil {
-			return err
-		}
-		var err error
-		issues, err = storetext.LiveRead(ctx, tx, func() ([]string, error) {
-			rows, err := tx.Query(ctx, `select distinct issue from claims
-			where project = $1 and not retired and state not in ('failed', 'suspended') and issue <> '' order by issue`, project)
-			if err != nil {
-				return nil, err
-			}
-			return issueKeys(rows)
-		})
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
-	}
-	return issues, nil
-}
 
 func issueKeys(rows pgx.Rows) ([]string, error) {
 	defer rows.Close()
@@ -127,47 +103,6 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 	return issues, nil
 }
 
-func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
-	what := "list the pods of " + project + " no claim owns"
-	var issues []string
-	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelock.ProjectRead(ctx); err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
-			where i.project = $1
-			and i.status <> all($2) and i.phase <> 'done' and i.linger_until is null
-			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
-			and `+unownedClaims+`
-			union
-			select i.key from run_retros rr
-			join issues i on i.key = rr.issue or (i.key = rr.tree and i.tree = rr.tree)
-			join issues root on root.key = i.tree
-			where rr.opened_at is not null and i.project = $1
-			and `+string(retroHoldsPod)+`
-			and `+unownedClaims+`
-			union
-			select i.key from production_checks pc join issues i on i.key = pc.issue
-			where pc.closed_at is null and i.project = $1
-			and (i.phase in ('verifying', 'done') or i.status = any($2))
-			and `+unownedClaims+`
-			order by key`, project, outOfWorkflow, claimProject)
-		if err != nil {
-			return err
-		}
-		issues, err = issueKeys(rows)
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", what, err)
-	}
-	return issues, nil
-}
-
-const unownedClaims = `exists (select 1 from claims c where c.issue = i.key and c.project = $3)
-	and not exists (select 1 from claims c where c.issue = i.key and c.project = $3
-		and c.state not in ('failed', 'retired', 'suspended'))`
-
 func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
 	what := "list the pods of " + project + " whose issue left the workflow under a running tree"
 	var issues []string
@@ -180,8 +115,6 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 			and i.phase = 'done' and i.status = any($2) and i.linger_until is null
 			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
 			and exists (select 1 from claims c where c.issue = i.key and c.project = $3)
-			and not exists (select 1 from claims c where c.issue = i.key and c.project = $3
-				and c.state not in ('failed', 'retired', 'suspended'))
 			and not `+string(retroHoldsPod)+`
 			and not (`+checkHoldsPod+`)
 			order by i.key`, project, outOfWorkflow, claimProject)
@@ -197,7 +130,7 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 	return issues, nil
 }
 
-var errReleaseInOpenTransaction = errors.New("an idle release opens its own transactions, and is refused inside an open one")
+var errReleaseInOpenTransaction = errors.New("a pod's release opens its own transactions, and is refused inside an open one")
 
 func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, decide IdleReleaseDecide, marked func(ctx context.Context) error) (bool, error) {
 	if project == "" || issue == "" {
@@ -206,11 +139,10 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 	if pg.CommitScoped(ctx) {
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, errReleaseInOpenTransaction)
 	}
-	records := s.idleRecordsOf()
 	var view pods.IdleView
 	if err := TransactWith(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		view, err = readIdleView(ctx, tx, project, issue, records)
+		view, err = readIdleView(ctx, tx, project, issue)
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, err)
@@ -219,17 +151,13 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 	if err != nil {
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, err)
 	}
-	writes, err := idleMarkWrites(issue, view, mark)
-	if err != nil {
-		return false, fmt.Errorf("release the idle pod of %s: %w", issue, err)
-	}
-	if !writes {
+	if !idleMarkWrites(view, mark) {
 		return false, nil
 	}
 	var wrote bool
 	if err := TransactScoped(ctx, s.pool, "release an idle pod", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if wrote, err = releaseIdleIssueTx(ctx, tx, project, issue, records, decide); err != nil || !wrote || marked == nil {
+		if wrote, err = releaseIdleIssueTx(ctx, tx, project, issue, decide); err != nil || !wrote || marked == nil {
 			return err
 		}
 		return marked(ctx)
@@ -239,35 +167,29 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 	return wrote, nil
 }
 
-func idleMarkWrites(issue string, view pods.IdleView, mark IdleReleaseMark) (bool, error) {
-	if len(mark.Rows) == 0 {
-		return false, nil
-	}
-	if !mark.Close && mark.Role == "" && !mark.SuspendsNoRole {
-		return false, fmt.Errorf("the release of %s names no role and is not a release that suspends none", issue)
-	}
-	return !view.Releasing && !view.Paused, nil
+func idleMarkWrites(view pods.IdleView, mark IdleReleaseMark) bool {
+	return len(mark.Rows) != 0 && !view.Paused
 }
 
 func (s *Store) ReleaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, decide IdleReleaseDecide) (bool, error) {
 	if project == "" || issue == "" {
 		return false, errors.New("an idle release needs its project and its issue")
 	}
-	marked, err := releaseIdleIssueTx(ctx, tx, project, issue, s.idleRecordsOf(), decide)
+	marked, err := releaseIdleIssueTx(ctx, tx, project, issue, decide)
 	if err != nil {
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, err)
 	}
 	return marked, nil
 }
 
-func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords, decide IdleReleaseDecide) (bool, error) {
+func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, decide IdleReleaseDecide) (bool, error) {
 	if err := treelock.Ensure(ctx, tx); err != nil {
 		return false, err
 	}
 	if err := refuseWhileProjectReleasing(ctx, tx, project); err != nil {
 		return false, err
 	}
-	view, err := readIdleView(ctx, tx, project, issue, records)
+	view, err := readIdleView(ctx, tx, project, issue)
 	if err != nil {
 		return false, err
 	}
@@ -275,61 +197,11 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, r
 	if err != nil {
 		return false, err
 	}
-	writes, err := idleMarkWrites(issue, view, mark)
-	if err != nil || !writes {
-		return false, err
+	if !idleMarkWrites(view, mark) {
+		return false, nil
 	}
-	if mark.Close {
-		for _, row := range mark.Rows {
-			if _, err := insertOutboxRow(ctx, tx, project, issue, row); err != nil {
-				return false, err
-			}
-		}
-		return true, nil
-	}
-	var first, boundary, last int64
 	for _, row := range mark.Rows {
-		id, err := insertOutboxRow(ctx, tx, project, issue, row)
-		if err != nil {
-			return false, err
-		}
-		if first == 0 {
-			first = id
-		}
-		last = id
-		if row.Boundary {
-			boundary = id
-		}
-	}
-	if boundary == 0 {
-		return false, fmt.Errorf("the release of %s named no boundary row", issue)
-	}
-	var started int64
-	for _, c := range view.Claims {
-		started = max(started, c.LastStartRow)
-	}
-	var turned *time.Time
-	if newest := view.NewestTurnStart(); !newest.IsZero() {
-		turned = &newest
-	}
-	var wake int64
-	if err := tx.QueryRow(ctx, `select coalesce(max(id), 0) from pod_resumes where project = $1 and issue = $2`,
-		project, issue).Scan(&wake); err != nil {
-		return false, fmt.Errorf("read the newest wake of %s: %w", issue, err)
-	}
-	kind, role := releaseKindIdle, string(mark.Role)
-	if mark.SuspendsNoRole {
-		kind, role = releaseKindUnowned, ""
-	}
-	if _, err := tx.Exec(ctx, `insert into issue_releases
-			(project, issue, generation, first_row, boundary_row, last_row, started_row, wake_row, role, kind, marked_at, turn_start, teardown)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), $11, $12)`,
-		project, issue, int64(mark.Generation), first, boundary, last, started, wake, role, kind, turned,
-		string(TeardownNotReached)); err != nil {
-		return false, fmt.Errorf("mark the release of %s: %w", issue, err)
-	}
-	if !mark.SuspendsNoRole {
-		if err := CloseOpenResumes(ctx, tx, project, issue); err != nil {
+		if _, err := insertOutboxRow(ctx, tx, project, issue, row); err != nil {
 			return false, err
 		}
 	}
@@ -386,7 +258,7 @@ func (s *Store) DeclineLeftPodClose(ctx context.Context, project, issue string, 
 }
 
 func (s *Store) DeclinePodReplacement(ctx context.Context, project, issue string, decline IdleReleaseDecline) (bool, error) {
-	return s.declinePodDelete(ctx, project, issue, decline, "record the keep of")
+	return s.declinePodDelete(ctx, project, issue, decline, "record the update round's keep of")
 }
 
 func (s *Store) declinePodDelete(ctx context.Context, project, issue string, decline IdleReleaseDecline, what string) (bool, error) {
@@ -450,20 +322,17 @@ func readIdleDecline(ctx context.Context, tx pgx.Tx, project, issue string) (pod
 	var confirmation, confirmedRow *int64
 	var confirmedTurn *time.Time
 	err := tx.QueryRow(ctx, `select d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
-		`+declineControllerTold+`, dc.id, dc.started_row, dc.turn_start
+		dc.id, dc.started_row, dc.turn_start
 		from idle_release_declines d `+declineConfirmation+`
 		where d.project = $1 and d.issue = $2`, project, issue).Scan(&declined.At,
 		&declined.CheckedAt, &declined.Reason, &declined.StartedRow, &declined.PodUID, &declined.Work,
-		&declined.ControllerTold, &confirmation, &confirmedRow, &confirmedTurn)
+		&confirmation, &confirmedRow, &confirmedTurn)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return pods.IdleDecline{}, err
 	}
 	declined.Confirmation = confirmationOfDecline(declined.PodUID, confirmation, confirmedRow, confirmedTurn)
 	return declined, nil
 }
-
-const declineControllerTold = `d.role = '` + string(claim.RoleController) + `' and d.told_pod is not null
-	and (d.told_pod = '' or d.pod_uid = '' or d.told_pod = d.pod_uid)`
 
 const declineConfirmation = `left join lateral (select c.id, c.started_row, c.turn_start
 		from workspace_release_confirmations c
@@ -489,7 +358,14 @@ func (s *Store) LeftPodTurned(ctx context.Context, project, issue string, turnSt
 }
 
 var leftPodTurnedQuery = builtSQL(`select exists (select 1 from claims where project = $1 and issue = $2
-	and ` + claimWorkedSince(`$3`) + `)`)
+	and (last_turn_start > $3 or ` + claimInTurn + `))`)
+
+const claimInTurn = `state not in ('queued', 'ready', 'idle', 'failed')`
+
+type ReleasedClaim struct {
+	Token claim.Token
+	Role  claim.Role
+}
 
 func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	var named claim.Token
@@ -503,7 +379,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 	var told bool
 	if decline.Kept {
 		err := tx.QueryRow(ctx, `select told_pod is not null and (told_pod = $3 or told_pod = '' or $3 = '')
-			and case when $4 then role = $5 and told_reason is not distinct from $6 else role <> $5 end
+			and case when $4 then role = $5 and reason = $6 else role <> $5 end
 			from idle_release_declines where project = $1 and issue = $2 for update`,
 			project, issue, decline.PodUID, decline.Role == claim.RoleController, string(claim.RoleController),
 			decline.Reason).Scan(&told)
@@ -515,11 +391,9 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 	noReader := decline.Reason == pods.DeclineWorkspaceNoReader
 	var same bool
 	if !unread && !noReader {
-		err := tx.QueryRow(ctx, `select head = $3 and commits = $4 and changed = $5 and (role = $6 and claim = $7
-			or $8 and pod_uid = $9 and (role <> $11 or told_reason is not distinct from $10))
+		err := tx.QueryRow(ctx, `select head = $3 and commits = $4 and changed = $5 and role = $6 and claim = $7
 			from idle_release_declines where project = $1 and issue = $2 for update`,
-			project, issue, decline.Head, decline.Commits, decline.Changed, string(decline.Role), string(named),
-			decline.Kept && decline.Message == nil, decline.PodUID, decline.Reason, string(claim.RoleController)).Scan(&same)
+			project, issue, decline.Head, decline.Commits, decline.Changed, string(decline.Role), string(named)).Scan(&same)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, fmt.Errorf("read the decline of %s's release: %w", issue, err)
 		}
@@ -577,10 +451,8 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 	}
 	if decline.Kept {
 		if _, err := tx.Exec(ctx, `update idle_release_declines
-			set told_pod = case when $3 then $4 when told_pod = '' and $4 <> '' then $4 else told_pod end,
-				told_reason = case when $5 then $6 else told_reason end
-			where project = $1 and issue = $2`, project, issue, tells, decline.PodUID,
-			tells && decline.Role == claim.RoleController, decline.Reason); err != nil {
+			set told_pod = case when $3 then $4 when told_pod = '' and $4 <> '' then $4 else told_pod end
+			where project = $1 and issue = $2`, project, issue, tells, decline.PodUID); err != nil {
 			return false, fmt.Errorf("record whom the decline of %s's release told: %w", issue, err)
 		}
 	}
@@ -649,52 +521,14 @@ func (s *Store) ForgetIdleDecline(ctx context.Context, project, issue string) er
 	return nil
 }
 
-func (s *Store) ClearIssueRelease(ctx context.Context, project, issue string) error {
-	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return deleteIssueRelease(ctx, tx, project, issue)
-	}); err != nil {
-		return fmt.Errorf("clear the release mark of %s: %w", issue, err)
-	}
-	return nil
-}
-
-func (s *Store) NoteReleaseTeardown(ctx context.Context, project, issue string, release int64, teardown ReleaseTeardown) error {
-	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update issue_releases set teardown = $4 where project = $1 and issue = $2 and id = $3`,
-			project, issue, release, string(teardown))
-		return err
-	}); err != nil {
-		return fmt.Errorf("note the teardown of the release of %s: %w", issue, err)
-	}
-	return nil
-}
-
-func deleteIssueRelease(ctx context.Context, tx pgx.Tx, project, issue string) error {
-	_, err := tx.Exec(ctx, `delete from issue_releases where project = $1 and issue = $2`, project, issue)
-	return err
-}
-
-type IdleRecords func(ctx context.Context, tx pgx.Tx, issue string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error
-
-func (s *Store) ReadIdleRecordsWith(read IdleRecords) {
-	s.idleRecords.Store(&read)
-}
-
-func (s *Store) idleRecordsOf() IdleRecords {
-	if read := s.idleRecords.Load(); read != nil {
-		return *read
-	}
-	return nil
-}
-
 var idleIssueSQL = builtSQL(`with claims as materialized (
 		select token, role from claims where issue = $1 and project = $2)
 	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
 		root.phase, root.status, root.tree_generation, root.linger_until,
-		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
+		` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)
 
-func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords) (pods.IdleView, error) {
+func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.IdleView, error) {
 	view := pods.IdleView{Issue: issue, Project: project}
 	var issueGeneration, rootGeneration int64
 	var issuePhase, rootPhase, heldFrom string
@@ -702,7 +536,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	err := tx.QueryRow(ctx, string(idleIssueSQL), issue, project).Scan(
 		&view.Tree, &issuePhase, &heldFrom, &view.Status, &issueGeneration, &view.LingerUntil,
 		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
-		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &view.CheckOpen, &running)
+		&view.RetroHolds, &view.CheckOpen, &running)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return view, nil
@@ -715,15 +549,11 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		return pods.IdleView{}, fmt.Errorf("read %s for its idle view: %w", issue, err)
 	}
 	view.Generation, view.Root.Generation = uint64(issueGeneration), uint64(rootGeneration)
-	var served []supervise.Claim
 
-	claims, err := tx.Query(ctx, `select c.token, c.role, c.state, c.plugin_contract,
-		c.last_start_row, c.activity_at, c.activity_background, c.activity_kinds, c.activity_next_reminder_at,
-		c.update_round, c.updated_at, c.locator is not null, c.suspended_by,
-		greatest(d.delivered_at, d.confirmed_at), c.last_turn_start,
-		c.serving_generation, c.served_entry, c.role_entries, c.update_signalled_at,
-		d.delivery_id is not null, coalesce(d.delivery_id, ''), coalesce(d.phase, ''), coalesce(d.generation, 0), coalesce(d.entry, 0),
-		d.delivered_at, d.confirmed_at, coalesce(d.prompted, false), coalesce(d.role, '')
+	claims, err := tx.Query(ctx, `select c.token, c.role, c.state,
+		c.last_start_row, c.activity_at, c.activity_background, c.activity_kinds,
+		c.locator is not null,
+		greatest(d.delivered_at, d.confirmed_at), c.last_turn_start
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token
 		where c.project = $1 and c.issue = $2 order by c.token`, project, issue)
 	if err != nil {
@@ -732,62 +562,29 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	defer claims.Close()
 	for claims.Next() {
 		var c pods.IdleClaim
-		var of supervise.Claim
-		var pending supervise.Delivery
-		var servingGeneration, pendingGeneration int64
-		var roleEntries []byte
-		var pendingPhase, pendingRole string
-		var hasPending bool
-		var delivered, confirmed *time.Time
-		var token, role, state, kinds, suspendedBy string
-		var activityAt, reminder, lastTurn, lastTurnStart *time.Time
-		if err := claims.Scan(&token, &role, &state, &c.PluginContract, &c.LastStartRow,
-			&activityAt, &c.ActivityBackground, &kinds, &reminder, &c.UpdateRound, &c.UpdatedAt,
-			&c.HasProcess, &suspendedBy, &lastTurn, &lastTurnStart,
-			&servingGeneration, &of.ServedEntry, &roleEntries, &of.UpdateSignalledAt,
-			&hasPending, &pending.ID, &pendingPhase, &pendingGeneration, &pending.Entry,
-			&delivered, &confirmed, &pending.Prompted, &pendingRole); err != nil {
+		var token, role, state, kinds string
+		var activityAt, lastTurn, lastTurnStart *time.Time
+		if err := claims.Scan(&token, &role, &state, &c.LastStartRow,
+			&activityAt, &c.ActivityBackground, &kinds,
+			&c.HasProcess, &lastTurn, &lastTurnStart); err != nil {
 			return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
 		}
 		c.Token, c.Role, c.State = claim.Token(token), claim.Role(role), supervise.ClaimState(state)
-		c.SuspendedBy = supervise.SuspendSource(suspendedBy)
-		c.ActivityAt, c.ActivityNextReminderAt, c.LastTurnAt = orZero(activityAt), orZero(reminder), orZero(lastTurn)
+		c.ActivityAt, c.LastTurnAt = orZero(activityAt), orZero(lastTurn)
 		c.LastTurnStart = orZero(lastTurnStart)
 		if kinds != "" {
 			c.ActivityKinds = strings.Split(kinds, ",")
 		}
 		view.Claims = append(view.Claims, c)
-		of.Token, of.Role, of.ServingGeneration, of.UpdateRound = c.Token, c.Role, uint64(servingGeneration), c.UpdateRound
-		if of.RoleEntries, err = supervise.DecodeRoleEntries(roleEntries); err != nil {
-			return pods.IdleView{}, fmt.Errorf("read the entries of claim %s for its idle view: %w", token, err)
-		}
-		if hasPending {
-			pending.Phase, pending.Role, pending.Generation = phase.Phase(pendingPhase), claim.Role(pendingRole), uint64(pendingGeneration)
-			pending.DeliveredAt, pending.ConfirmedAt = orZero(delivered), orZero(confirmed)
-			of.Pending = &pending
-		}
-		served = append(served, of)
 	}
 	if err := claims.Err(); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
-	}
-	if records != nil {
-		if err := records(ctx, tx, issue, view.Generation, view.StepStanding, view.Claims); err != nil {
-			return pods.IdleView{}, fmt.Errorf("read the record of %s's roles for its idle view: %w", issue, err)
-		}
-	}
-	for i := range view.Claims {
-		at := view.Phase
-		if view.Claims[i].WorkTask != "" {
-			at = view.Claims[i].WorkPhase
-		}
-		view.Claims[i].ReadServing(served[i], view.Generation, at)
 	}
 
 	if err := tx.QueryRow(ctx, `select
 		exists (select 1 from outbox where issue = $1 and `+string(idleWaitingRow)+`),
 		exists (select 1 from outbox where issue = $1 and kind = 'supervise'
-			and payload->>'op' in ('suspend', 'issue_close', 'tree_close', 'release')),
+			and payload->>'op' in ('end_session', 'issue_close', 'tree_close')),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_suspend'),
 		exists (select 1 from production_checks where issue = $1 and closed_at is null and look_open),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_bundle')`,
@@ -795,61 +592,14 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 		&view.IssueSuspendQueued, &view.CheckLookOpen, &view.WorkspaceCheckQueued); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the queued rows of %s for its idle view: %w", issue, err)
 	}
-	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', '') from outbox
-		where issue = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, issue)
-	if err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
-	}
-	starts, err := pgx.CollectRows(waitingForPod, func(row pgx.CollectableRow) (pods.PodWaitingStart, error) {
-		var role, claimed string
-		if err := row.Scan(&role, &claimed); err != nil {
-			return pods.PodWaitingStart{}, err
-		}
-		_, slot, err := claim.ResolveSlot(project, issue, claim.Role(role), claim.Token(claimed))
-		if err != nil {
-			return pods.PodWaitingStart{}, err
-		}
-		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot}, nil
-	})
-	if err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
-	}
-	for _, start := range starts {
-		if !slices.Contains(view.WaitingStarts, start) {
-			view.WaitingStarts = append(view.WaitingStarts, start)
-		}
-	}
-	if err := tx.QueryRow(ctx, `select coalesce((select reason from pod_holds
-		where project = $1 and issue = $2 and not ended order by id desc limit 1), '')`,
-		project, issue).Scan(&view.HeldFor); err != nil {
-		return pods.IdleView{}, fmt.Errorf("read the running hold streak of %s: %w", issue, err)
-	}
-	if err := tx.QueryRow(ctx, `select exists (select 1 from issue_releases where project = $1 and issue = $2)`,
-		project, issue).Scan(&view.Releasing); err != nil {
-		return pods.IdleView{}, fmt.Errorf("read whether %s is being released: %w", issue, err)
-	}
 	view.Declined, err = readIdleDecline(ctx, tx, project, issue)
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the declined release of %s: %w", issue, err)
 	}
-	var pauseRolesOnly []string
-	if err := tx.QueryRow(ctx, `select
-		exists (select 1 from project_pauses where project = upper($1) and lower(project) = $1 and ended_at is null),
-		exists (select 1 from project_pause_pod_holds where project = upper($1) and lower(project) = $1 and issue = $2 and ended_at is null),
-		`+unusedPausePod("$1", "$2")+`,
-		case when `+pausePodNeededOnlyByRoles("$1", "$2")+`
-			then `+pausePodRolesNeeded("$1", "$2")+` else '{}'::text[] end`,
-		project, issue).Scan(&view.Paused, &view.PauseHeld, &view.PauseUnused, &pauseRolesOnly); err != nil {
-		return pods.IdleView{}, fmt.Errorf("read whether a pause holds %s: %w", issue, err)
+	if err := tx.QueryRow(ctx, `select exists (select 1 from project_pauses
+		where project = upper($1) and lower(project) = $1 and ended_at is null)`, project).Scan(&view.Paused); err != nil {
+		return pods.IdleView{}, fmt.Errorf("read whether %s's project is paused: %w", issue, err)
 	}
-	if view.PauseHeld && !view.PauseUnused && len(pauseRolesOnly) > 0 {
-		view.PauseRolesOnly = claimRoles(pauseRolesOnly)
-	}
-	stops, err := issuePauseStopPodsTx(ctx, tx, project, issue)
-	if err != nil {
-		return pods.IdleView{}, err
-	}
-	view.PauseStops = stops
 	holding, err := openPodHold(ctx, tx, project, issue)
 	if err != nil {
 		return pods.IdleView{}, err

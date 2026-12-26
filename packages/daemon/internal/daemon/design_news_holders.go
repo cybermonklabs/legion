@@ -25,14 +25,11 @@ func newsOnlyRefusal(machine *supervise.Machine, found bool, role claim.Role, en
 	}
 	held := machine.Claim()
 	given := held.GivenEntryOf(role)
-	if record.NewsClaimTakes(given, entry, held.State, held.RuleHolds()) {
+	if record.NewsClaimTakes(given, entry, held.State) {
 		return ""
 	}
-	switch {
-	case given != entry:
+	if given != entry {
 		return fmt.Sprintf("the claim was given entry %d and the phases row of its step names %d, so its phase start carries the news", given, entry)
-	case record.ClaimEnded(held.State):
-		return fmt.Sprintf("the claim is %s, and the start that revives it carries the news", held.State)
 	}
-	return fmt.Sprintf("the %s's suspension holds the agent, and once a resume lifts it the start that resumes the agent carries the news", held.Holder())
+	return fmt.Sprintf("the claim is %s, and the start that revives it carries the news", held.State)
 }

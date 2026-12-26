@@ -144,7 +144,6 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		Record:            record.NewStore(),
 		Releaser:          h.runtime,
 		Trees:             h.store,
-		ReleaseRecords:    h.store,
 		ClaimActivity:     h.store,
 		Handlers:          []intake.Handler{engine},
 		Dispatch:          h.handoffs,

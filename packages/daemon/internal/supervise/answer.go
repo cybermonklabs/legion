@@ -25,8 +25,8 @@ func (m *Machine) LastAnswer() Answer {
 	return last.Answer
 }
 
-func (m *Machine) retiredAnswer() string {
-	if m.claim.State != StateRetired {
+func (m *Machine) endedAnswer() string {
+	if m.claim.State != StateQueued || !m.claim.Launched() {
 		return ""
 	}
 	if last := m.answer.Load(); last != nil && last.session == m.claim.Session {

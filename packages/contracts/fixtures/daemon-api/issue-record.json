@@ -9,7 +9,8 @@
   "defaultBranch": "main",
   "architect": {
     "session": "ses_architect_208",
-    "state": "ready",
+    "state": "running",
+    "inTurn": false,
     "locator": {
       "runtime": "sandbox",
       "claim": "legion-legion-legion-208-architect",
@@ -54,7 +55,8 @@
     "implementer": {
       "claim": {
         "session": "ses_implementer_208",
-        "state": "working",
+        "state": "running",
+        "inTurn": true,
         "locator": {
           "runtime": "sandbox",
           "claim": "legion-legion-legion-208-implementer",
@@ -111,19 +113,8 @@
     "planner": {
       "claim": {
         "session": "ses_planner_208",
-        "state": "suspended",
-        "locator": {
-          "runtime": "sandbox",
-          "claim": "legion-legion-legion-208-planner",
-          "incarnation": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11/2",
-          "sandbox": {
-            "namespace": "legion",
-            "name": "legion-legion-legion-208",
-            "podUid": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
-            "container": "roles",
-            "generation": 2
-          }
-        },
+        "state": "queued",
+        "inTurn": false,
         "pluginContract": 46,
         "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
         "updateHead": "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
@@ -146,7 +137,8 @@
       "role": "architect",
       "claim": {
         "session": "ses_architect_208",
-        "state": "ready",
+        "state": "running",
+        "inTurn": false,
         "locator": {
           "runtime": "sandbox",
           "claim": "legion-legion-legion-208-architect",
@@ -191,7 +183,8 @@
       "role": "implementer",
       "claim": {
         "session": "ses_implementer_208",
-        "state": "working",
+        "state": "running",
+        "inTurn": true,
         "locator": {
           "runtime": "sandbox",
           "claim": "legion-legion-legion-208-implementer",
@@ -244,19 +237,8 @@
       "role": "planner",
       "claim": {
         "session": "ses_planner_208",
-        "state": "suspended",
-        "locator": {
-          "runtime": "sandbox",
-          "claim": "legion-legion-legion-208-planner",
-          "incarnation": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11/2",
-          "sandbox": {
-            "namespace": "legion",
-            "name": "legion-legion-legion-208",
-            "podUid": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
-            "container": "roles",
-            "generation": 2
-          }
-        },
+        "state": "queued",
+        "inTurn": false,
         "pluginContract": 46,
         "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
         "updateHead": "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",

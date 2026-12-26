@@ -250,9 +250,6 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 			if line.Dropped == droppedWaitAnswer {
 				written = append(written, line)
 			}
-			if line.Dropped == droppedStrandedState {
-				t.Errorf("the daemon says it dropped %q from a state whose report of claims nothing will wake is empty", line.Dropped)
-			}
 		}
 		if len(written) != 1 {
 			t.Fatalf("the daemon wrote %d lines for the wait answer it took, want one: %+v", len(written), narrowings)
@@ -470,7 +467,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 			}
 		}
 		if want := narrowingsExpected(narrowingState(t), oldest); len(want) != len(stateNarrowings())-masked+3 {
-			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the %d an older band masks, the retired entries' own, the hold reason's and the caches source's: %v",
+			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the %d an older band masks, the hold reason's, the caches source's and the claim word's: %v",
 				len(want), len(stateNarrowings())-masked, masked, want)
 		}
 		namedBy := map[string]int{}
@@ -519,7 +516,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 				t.Errorf("no caller was told the row of contract %d dropped %q", narrowing.contract, narrowing.dropped)
 			}
 		}
-		for _, value := range []string{droppedStrandedState, droppedLineKind, droppedCapabilitySource, droppedHoldReason, droppedHeldWord} {
+		for _, value := range []string{droppedLineKind, droppedCapabilitySource, droppedHoldReason, droppedHeldWord, droppedClaimWord} {
 			if !told[value] {
 				t.Errorf("no caller was told the value strip dropped %q", value)
 			}

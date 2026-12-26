@@ -10,19 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func whyStates(state *api.State, own []record.Issue, running map[string]struct{}, stranded []supervise.Claim,
+func whyStates(state *api.State, own []record.Issue, running map[string]struct{},
 	rows map[string]blockers.Row, facts record.LineFacts,
 ) {
-	stoppedAt := make(map[string]supervise.Claim, len(stranded))
-	for _, stopped := range stranded {
-		if named, known := stoppedAt[stopped.Issue]; known && named.Role != claim.RoleArchitect {
-			continue
-		}
-		stoppedAt[stopped.Issue] = stopped
-	}
 	inLine := make(map[string]struct{}, len(state.Admission.Waiting))
 	for _, key := range state.Admission.Waiting {
 		inLine[key] = struct{}{}
@@ -52,13 +44,10 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 		if !projected || !record.InWorkflow(issue) {
 			continue
 		}
-		stopped, stoppedClaim := stoppedAt[issue.Key]
 		_, waiting := inLine[issue.Key]
 		_, held := blocked[issue.Key]
 		var why *api.WhyView
 		switch {
-		case stoppedClaim:
-			why = &api.WhyView{State: api.WhyClaimStopped, Reason: claimStoppedReason(issue, stopped)}
 		case waiting:
 			reason := view.WaitingLine.Reason
 			if held {
@@ -111,15 +100,6 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 
 func treeStopped(reason record.HeldReason) bool {
 	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed || reason == record.HeldRootMergeRead
-}
-
-func claimStoppedReason(issue record.Issue, stopped supervise.Claim) string {
-	if stopped.Role == claim.RoleArchitect {
-		return fmt.Sprintf("Its phase is %s and its tree's architect claim is stranded at %s, so nothing will wake it.",
-			issue.Phase, stopped.State)
-	}
-	return fmt.Sprintf("Its phase is %s and its %s is stranded at %s, so nothing will wake it.",
-		issue.Phase, api.ClaimNameInIssue(stopped.Role, stopped.Token), stopped.State)
 }
 
 func nextChangeStartWaitReason(issue record.Issue) string {
