@@ -1332,6 +1332,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
+  const decisionsRead = `${issue}/decisions${specSurface ? "?view=spec-marks" : ""}`;
   const citedByPersonAnswer = (sent: URL, path: string) =>
     path === askRead(data.asks.answered) ||
     (sent.pathname === `${api}/references` &&
@@ -1376,7 +1377,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (specSurface && document.has(path)) return true;
     if (specSurface && path === askRead(data.decisions.person)) return true;
     if (specSurface || decisionsTab) {
-      if (path === `${issue}/decisions`) return true;
+      if (path === decisionsRead) return true;
       if (sent.pathname === `${api}/reference-targets`) return true;
       const target = sent.searchParams.get("to");
       if (
@@ -1427,7 +1428,12 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
   if (done) expect(paths).toContain(askRead(data.records.changed));
-  if (decisionsTab || specSurface) expect(paths).toContain(`${issue}/decisions`);
+  if (decisionsTab || specSurface) {
+    expect(
+      traffic.requests.filter(({ method, path }) => method === "GET" && path === decisionsRead),
+      `${surface} reads its decision projection exactly once`
+    ).toHaveLength(1);
+  }
 }
 
 interface Control {
