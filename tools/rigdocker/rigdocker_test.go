@@ -467,10 +467,9 @@ func (c *checker) sourcedPath(file string, call *syntax.CallExpr) (string, bool)
 	return "", false
 }
 
-// wordPaths returns the candidate checkout paths of a .sh word, likeliest first.
-// A shell's script operand with a named base resolves to that path alone.
-// Relative literals may be relative to the checkout or to the file's directory.
-// Runtime expansions may yield a readable path but cannot prove one missing.
+// wordPaths returns candidate checkout paths of a .sh word, likeliest first.
+// The second result marks a named path or a shell operand we must report as unresolved.
+// Only the paths used as shell operands get the stricter resolution.
 func wordPaths(file string, word *syntax.Word, scriptOperand bool) ([]string, bool) {
 	dir := path.Dir(file)
 	text := rendered(word, "\x00")
@@ -480,13 +479,24 @@ func wordPaths(file string, word *syntax.Word, scriptOperand bool) ([]string, bo
 	if !strings.Contains(text, "\x00") {
 		return []string{path.Clean(text), path.Join(dir, text)}, true
 	}
+	parts := word.Parts
+	quoted, inQuotes := parts[0].(*syntax.DblQuoted)
+	if inQuotes && len(quoted.Parts) > 0 {
+		parts = quoted.Parts
+	}
+	if subst, ok := parts[0].(*syntax.CmdSubst); scriptOperand && ok {
+		if base, isDirname := dirnameBase(subst, dir); isDirname {
+			if base != "" && inQuotes && len(word.Parts) == 1 && len(parts) == 2 {
+				if suffix, ok := parts[1].(*syntax.Lit); ok && strings.HasPrefix(suffix.Value, "/") && !strings.Contains(suffix.Value, `\`) {
+					return []string{path.Join(base, suffix.Value)}, true
+				}
+			}
+			return nil, true
+		}
+	}
 	tail := text[strings.LastIndex(text, "\x00")+1:]
 	if !strings.HasPrefix(tail, "/") {
 		return nil, false
-	}
-	parts := word.Parts
-	if q, ok := parts[0].(*syntax.DblQuoted); ok && len(q.Parts) > 0 {
-		parts = q.Parts
 	}
 	fromDir, fromRoot := path.Join(dir, tail), path.Clean(tail[1:])
 	primary, alternate := fromDir, fromRoot
@@ -503,8 +513,6 @@ func wordPaths(file string, word *syntax.Word, scriptOperand bool) ([]string, bo
 		} else {
 			named = false
 		}
-	case *syntax.CmdSubst:
-		named = named && dirnameOfScript(first)
 	default:
 		named = false
 	}
@@ -514,31 +522,64 @@ func wordPaths(file string, word *syntax.Word, scriptOperand bool) ([]string, bo
 	return []string{primary, alternate}, named
 }
 
-// dirnameOfScript recognizes dirname of the current script, not of an arbitrary path.
-func dirnameOfScript(subst *syntax.CmdSubst) bool {
-	if len(subst.Stmts) != 1 || subst.ReplyVar {
-		return false
+// dirnameBase recognizes a leading dirname command substitution. It returns an empty base
+// if the guard cannot name its result. Literal relative paths use the checkout working directory;
+// quoted $0 and BASH_SOURCE refer to the script instead.
+func dirnameBase(subst *syntax.CmdSubst, dir string) (base string, isDirname bool) {
+	if len(subst.Stmts) == 0 {
+		return "", false
 	}
 	stmt := subst.Stmts[0]
 	call, ok := stmt.Cmd.(*syntax.CallExpr)
-	if !ok || commandName(call) != "dirname" || len(stmt.Redirs) != 0 {
-		return false
+	if !ok || commandName(call) != "dirname" {
+		return "", false
+	}
+	if len(subst.Stmts) != 1 || subst.ReplyVar || stmt.Background || stmt.Negated || len(stmt.Redirs) != 0 || len(call.Assigns) != 0 {
+		return "", true
 	}
 	args := call.Args[1:]
-	if len(args) == 2 {
-		if option, _ := literal(args[0]); option == "--" {
+	endOptions := false
+	if len(args) > 0 {
+		option, _ := literal(args[0])
+		if option == "--" {
+			endOptions = true
 			args = args[1:]
 		}
 	}
 	if len(args) != 1 || len(args[0].Parts) != 1 {
-		return false
+		return "", true
 	}
-	quoted, ok := args[0].Parts[0].(*syntax.DblQuoted)
-	if !ok || len(quoted.Parts) != 1 {
-		return false
+	part := args[0].Parts[0]
+	if q, ok := part.(*syntax.DblQuoted); ok && len(q.Parts) == 1 {
+		part = q.Parts[0]
+		if p, ok := part.(*syntax.ParamExp); ok && isScriptReference(p) {
+			return dir, true
+		}
 	}
-	p, ok := quoted.Parts[0].(*syntax.ParamExp)
-	if !ok || p.Param == nil || p.Excl || p.Length || p.Slice != nil || p.Repl != nil || p.Names != 0 || p.Exp != nil {
+	var name string
+	switch p := part.(type) {
+	case *syntax.Lit:
+		_, quoted := args[0].Parts[0].(*syntax.DblQuoted)
+		if strings.Contains(p.Value, `\`) || (!quoted && strings.ContainsAny(p.Value, "~*?[{")) {
+			return "", true
+		}
+		name = p.Value
+	case *syntax.SglQuoted:
+		if p.Dollar {
+			return "", true
+		}
+		name = p.Value
+	default:
+		return "", true
+	}
+	if strings.Contains(name, "\n") || path.IsAbs(name) || (!endOptions && strings.HasPrefix(name, "-") && name != "-") {
+		return "", true
+	}
+	return path.Dir(strings.TrimRight(name, "/")), true
+}
+
+func isScriptReference(p *syntax.ParamExp) bool {
+	if p.Param == nil || p.Excl || p.Length || p.Slice != nil || p.Repl != nil || p.Names != 0 || p.Exp != nil {
 		return false
 	}
 	if p.Index == nil {
@@ -601,10 +642,12 @@ func (c *checker) runsOf(file string) []source {
 				operand = shellScriptOperand(call.Args[1:])
 			}
 			for _, a := range call.Args {
-				candidates, named := wordPaths(file, a, a == operand)
-				if i := slices.IndexFunc(candidates, func(p string) bool { _, ok := c.files[p]; return ok }); i >= 0 {
+				candidates, required := wordPaths(file, a, a == operand)
+				if required && len(candidates) == 0 {
+					c.unresolved[file] = append(c.unresolved[file], finding{file, call.Pos().Line(), "runs a file this test cannot name", excerpt(a)})
+				} else if i := slices.IndexFunc(candidates, func(p string) bool { _, ok := c.files[p]; return ok }); i >= 0 {
 					found = append(found, source{candidates[i], call.Pos().Line()})
-				} else if len(candidates) > 0 && ((a == operand && named) || !isJudged(candidates[0])) {
+				} else if len(candidates) > 0 && ((a == operand && required) || !isJudged(candidates[0])) {
 					found = append(found, source{candidates[0], call.Pos().Line()})
 				}
 			}

@@ -279,8 +279,31 @@ func TestTheCheckerRequiresTheNamedChildScript(t *testing.T) {
 			rig:       `bash "$(dirname -- "${BASH_SOURCE[0]}")/` + hereChild + `"`,
 			alternate: hereChild, want: []string{path.Join(scriptDir, hereChild) + ":0"},
 		},
+		{
+			name:      "unquoted dirname script child with readable alternate",
+			rig:       `bash "$(dirname ${BASH_SOURCE[0]})/` + hereChild + `"`,
+			alternate: hereChild, want: []string{skillRig + ":1"},
+		},
+		{name: "missing checkout child through literal dirname", rig: fromReadme, want: []string{child + ":0"}},
+		{
+			name: "missing checkout child through literal dirname with readable alternate", rig: fromReadme,
+			alternate: path.Join(scriptDir, child), want: []string{child + ":0"},
+		},
 		{name: "harmless checkout child through literal dirname", rig: fromReadme, body: "exit 0\n"},
 		{name: "raw Docker in checkout child through literal dirname", rig: fromReadme, body: "docker ps\n", want: []string{child + ":1"}},
+		{
+			name: "raw Docker in checkout child through literal dirname with readable alternate", rig: fromReadme,
+			body: "docker ps\n", alternate: path.Join(scriptDir, child), want: []string{child + ":1"},
+		},
+		{
+			name: "harmless checkout child through literal dirname with readable alternate", rig: fromReadme,
+			body: "exit 0\n", alternate: path.Join(scriptDir, child),
+		},
+		{
+			name: "raw Docker in subdirectory through literal dirname",
+			rig:  `bash "$(dirname -- 'packages/pi-legion/scripts/skill-scenarios/review-fixture/README.md')/child.sh"`,
+			body: "docker ps\n", want: []string{child + ":1"},
+		},
 		{name: "raw Docker", rig: invocation, body: "docker ps\n", want: []string{child + ":1"}},
 		{name: "harmless", rig: invocation, body: "exit 0\n"},
 		{name: "shell string argument", rig: `bash -c ':' "$root/` + child + `"`},
@@ -297,6 +320,9 @@ func TestTheCheckerRequiresTheNamedChildScript(t *testing.T) {
 			v := judgeRigs(files, skillRig)
 			if got := sortedLocations(v.violations); !slices.Equal(got, tc.want) {
 				t.Errorf("judged %v, findings %v, want %v", v.judged, got, tc.want)
+			}
+			if tc.alternate != "" && slices.Contains(v.judged, tc.alternate) {
+				t.Errorf("judged the alternate %s, which the shell does not open", tc.alternate)
 			}
 		})
 	}
