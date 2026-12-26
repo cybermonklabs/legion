@@ -295,6 +295,16 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			"act", "task_released", "needs", s.walk.Needs, "reason", reason)
 		return nil
 	}
+	added, err := e.addImplementer(ctx, tx, s.issue, s.plan, s.walk.Task)
+	if err != nil {
+		return err
+	}
+	if added {
+		if s, err = e.scopeOf(ctx, tx, s.issue, s.walk.Task); err != nil {
+			return err
+		}
+		steps = s.walk.steps()
+	}
 	if err := e.startTaskCopy(ctx, tx, &s); err != nil {
 		return err
 	}

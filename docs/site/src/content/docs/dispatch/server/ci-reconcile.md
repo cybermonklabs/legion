@@ -193,6 +193,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A verify request of one it never answers: it ends the episode as the listener's protocol has Dispatch end one it will not answer, with a guarded stop on the record (`cistore.Writer.RetireVerify`), and deletes the request only once the stop commits or the episode is found ended (`verifyFormer`), so the waiting listener drops its claim with no give-up ERROR.
   The verify loop confirms that the head is still former under the pull request head lock and holds the lock through the stop.
   The issues that hold the pull request are marked once, so the settler publishes what the record holds there: for a stop the loop commits, by the CI record watch, which marks a stopped episode's record as it marks the listener's own give-up; for every other outcome, by the loop itself.
+  Only a stop the loop commits logs the INFO `ci verify ended the episode of a former head`, with `stop_revision`; an episode it finds ended, as a second handling of the request finds it, writes no stop and logs `ci verify found the episode of a former head already ended`, without `stop_revision`.
   A stop or a mark that fails leaves the request for the next pass; an episode no retirement may end, a request that names no claim among them, keeps its request with its listener and is marked again at most once each 30 minutes.
   Every other verify request it reads and answers, a head whose pull request's row says closed, merged or moved on included: such a row can lag GitHub, the listener holds the head's claim until Dispatch answers, and only a fresh read of the request's own pull request stops that episode instead (retiring an obsolete episode, below).
   It writes what GitHub answered and the answer only where the rows, read again under the head's lock, classify the head as they did before the read: whether it may still be the pull request's head (`current`), and whether it is a former head (`former`).
@@ -300,16 +301,22 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The listener first asks after ten minutes without an event.
   This is not a verify answer on which it holds a claimed settlement; listing once a minute can add up to a minute to recovery of a missing CI completion.
 
-- A verify pass that lists some requests answers them under the lease `ci-verify`, its own reservation of the lease pool and apart from the pass's own, the verify requests first, and reads each head from GitHub whole:
+- A verify pass that lists some requests takes the lease `ci-verify`, its own reservation of the lease pool and apart from the pass's own, and lists the verify requests again under it, and the read requests again where it listed some, one more walk in a minute with read requests to answer.
+  Another process's pass may have answered and deleted some of the first listing's requests before this pass took the lease, so the pass answers only what it lists under the lease.
+  The watch follows the bucket a moment behind its writes, so a request deleted just before the lease can still be listed.
+  A second handling of it writes no second stop or answer and deletes no newer request, since those writes are guarded, but it can read the head from GitHub again or, for a former head, mark the pull request's issues again.
+
+- Under the lease, the pass answers the verify requests first, and reads each head from GitHub whole:
   every page of its check runs and check suites, and of its commit statuses where the token holds Commit statuses, with no ETag.
   Each write the pass makes to the CI bucket under that lease waits at most `cistore.RecordWait` (4 s) for the bucket's answer, as the CI writer's other writes do:
   the delete of a request it answered or read (`DoneVerifying`, `DoneReading`) and each compare-and-swap of a record outside the batched writes (`MarkHeld`, `RetireVerify`).
-  Once 30 seconds have passed under the lease, the loop starts no more requests.
+  The listings under the lease each wait at most `cistore.RecordWait` (4 s), before the pass's 30 seconds start.
+  Once 30 seconds have passed under the lease after them, the loop starts no more requests.
   A request already in progress can finish within its own 25-second budget.
   A request that exhausts that budget stays queued and backs off like other transient failures, so later heads can be read.
   A request the pass did not start does not back off.
   A head whose full read still takes more than 25 seconds keeps retrying on that schedule; no partial read counts as an answer.
-  The lock can therefore cover up to 55 seconds of work, plus separately bounded cleanup such as rolling back a head transaction and unlocking the lease.
+  The lock can therefore cover up to 55 seconds of work after the listings, plus separately bounded cleanup such as rolling back a head transaction and unlocking the lease.
   When the pass reaches 30 seconds, the holder waits five seconds after releasing the lease before polling again.
   If verify was disabled for a rollout, re-enable `ENVOY_CI_VERIFY` after Dispatch runs the new release.
   With pending requests, check that `ci verify reached its pass deadline` reports `elapsed` through cleanup, another pass takes the lease, and waiting requests receive answers.
@@ -364,7 +371,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The stop clears the claim, moves the generation, sets `verify_stopped`, counts `verify_stops`, and sets `verify_retry_at` to zero.
   Dispatch deletes the request at its revision only after the stop committed or the guard found the episode already ended; an answered or refused request, or any error, is not deleted.
   This path never calls `MarkVerified` and authorizes no settlement.
-  Each retirement logs one INFO, `ci verify retired an obsolete episode`, with `repository`, `pr`, `sha`, `request`, `episode`, `stream`, `pull_read_at`, `pull_status`, `pull_number`, `pull_state`, `pull_head_sha` and `stop_revision` (zero when the episode had already ended).
+  Each retirement logs one INFO, `ci verify retired an obsolete episode`, with `repository`, `pr`, `sha`, `request`, `episode`, `stream`, `pull_read_at`, `pull_status`, `pull_number`, `pull_state`, `pull_head_sha` and `stop_revision`.
+  Where the guard finds the episode already ended, the stop writes nothing, and the INFO is `ci verify found an obsolete episode already ended`, with the same fields but `stop_revision`.
   A failed delete retries that exact request with no GitHub read, going back through `cistore.Writer.RetireVerify` so the bucket's stream and the record's guard are checked again before `DoneVerifying` runs.
 
 - The listener publishes once the record's `verified_rev` is at or past the revision of its episode's request and below the record's own revision, its `verified_stream` is the bucket's stream now, the record is still ready to settle on what the read merged in, and the record still carries the exact claim ID, generation and snapshot it asked under, as the listener last wrote it (the claim's `claimed_at`), with more than 30 seconds of the claim's life left; that check reads the record fresh, and it is the authorization point (`cistore.Store.ClaimStillHeld`).

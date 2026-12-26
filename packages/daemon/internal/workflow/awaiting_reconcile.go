@@ -335,15 +335,16 @@ func waitSubject(asks []record.RootAsk, steps []record.DesignStep, gates map[rec
 }
 
 func owed(run record.RoleRun) (string, bool) {
-	if queuedStart(run) {
+	if run.StartQueued() {
 		return "has a start still queued", true
 	}
 	held := run.Claim
 	switch {
 	case held == nil:
 		return "has no claim yet", true
-	case slices.Contains([]supervise.ClaimState{supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
-		supervise.StateShimConnected, supervise.StateRegistered}, held.State):
+	case held.State == supervise.StateQueued && held.Launch == 0,
+		slices.Contains([]supervise.ClaimState{supervise.StateLaunching,
+			supervise.StateShimConnected, supervise.StateRegistered}, held.State):
 		return fmt.Sprintf("is still starting (%s)", held.State), true
 	case supervise.HoldsWork(held.Pending) && held.Pending.ConfirmedAt.IsZero():
 		return "has not taken its task yet", true

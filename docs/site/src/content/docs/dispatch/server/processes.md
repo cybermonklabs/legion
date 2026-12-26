@@ -969,4 +969,3 @@ Other known callers' unpriced or unanswered attempts remain separately unknown a
 An interval whose upper amount exceeds budget while its lower does not is unknown rather than a measured exceedance.
 The reader checks evidence consistency, not the authenticity or completeness of a supplied process census or its approval.
 Run its binary directly to preserve those exits; sampled installation usage is not a caller's charge, and reading-only historical inputs stay unknown.
-

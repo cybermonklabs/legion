@@ -564,6 +564,17 @@ func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
 	require.Equal(t, "array", dispatch.Properties["subnetIds"].Type)
 	require.NotContains(t, dispatch.InputProperties, "censusReportOnly")
 	require.NotContains(t, dispatch.Properties, "censusReport")
+	awsEventStoreFields := []string{"url", "schemaUser", "schemaPasswordSecretArn", "readUser", "readPasswordSecretArn"}
+	require.Equal(t, "#/types/envoy-infra:aws:DispatchEventStore", dispatch.InputProperties["eventStore"].Ref)
+	require.NotContains(t, dispatch.RequiredInputs, "eventStore")
+	eventStore := schema.Types["envoy-infra:aws:DispatchEventStore"]
+	require.ElementsMatch(t, awsEventStoreFields, slices.Collect(maps.Keys(eventStore.Properties)))
+	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPasswordSecretArn"}, eventStore.Required, "the read login is an optional pair")
+	for _, field := range awsEventStoreFields {
+		require.Equal(t, "string", eventStore.Properties[field].Type, field)
+		require.False(t, eventStore.Properties[field].Plain, field)
+		require.False(t, eventStore.Properties[field].Secret, "%s is no secret: the passwords stay in Secrets Manager", field)
+	}
 }
 
 // If this test fails because it is brittle, delete it.

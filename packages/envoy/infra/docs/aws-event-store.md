@@ -74,10 +74,13 @@ exists, so a new release replaces no instance; set `amiId` to move to a new one.
 
 ### Reaching the store
 
-Dispatch applies the event schema over the HTTP port, from `aws:Dispatch`'s `eventStore`
-(`httpUrl`, `schemaUser`, `schemaPasswordSecretArn`), and reaches the port through a Dispatch
-`peers` entry naming the store's group (`securityGroupId`, port 8123), which adds the store's
-ingress rule and Dispatch's egress rule: Dispatch's task group on a named network has no other
+Dispatch applies the event schema over the HTTP port from `aws:Dispatch`'s `eventStore`
+(`httpUrl`, `schemaUser`, `schemaPasswordSecretArn`), and, with its optional pair `readUser` and
+`readPasswordSecretArn` (`dispatchReaderUser`, `dispatchReaderPasswordSecretArn`), reads the store's
+views for its board, Delivery and Pipeline pages; a Dispatch without the pair says
+`telemetry not configured` where the store's numbers would be. It reaches the port through a
+Dispatch `peers` entry naming the store's group (`securityGroupId`, port 8123), which adds the
+store's ingress rule and Dispatch's egress rule: Dispatch's task group on a named network has no other
 egress to the store. That needs Dispatch on the store's network, which a Dispatch on `tailnet` is
 not: it makes its own VPC. `clients` and `ingressCidrBlocks` are for other callers, whose own
 groups let them out to ports 8123 and 9000; naming Dispatch's group there too is refused by AWS as
@@ -208,7 +211,8 @@ store = envoy_infra.aws.EventStore(
 #     subnet_ids=[nats.subnet_ids[0], nats.subnet_ids[1]], listener=...,
 #     peers=[envoy_infra.aws.DispatchPeerArgs(key="event-store", security_group_id=store.security_group_id, port=8123)],
 #     event_store=envoy_infra.aws.DispatchEventStoreArgs(url=store.http_url, schema_user=store.schema_user,
-#         schema_password_secret_arn=store.schema_password_secret_arn))
+#         schema_password_secret_arn=store.schema_password_secret_arn, read_user=store.dispatch_reader_user,
+#         read_password_secret_arn=store.dispatch_reader_password_secret_arn))
 
 pulumi.export("eventStoreUrl", store.http_url)
 ```

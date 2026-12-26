@@ -443,6 +443,7 @@
       "500 INTERNAL",
       "503 CLUSTER_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE",
+      "503 REQUEST_ENDED",
       "503 ROSTER_UNAVAILABLE"
     ],
     "POST /v1/launcher-credentials/{id}/revoke-by-approver": [

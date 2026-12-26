@@ -22,6 +22,7 @@ import (
 const (
 	batchEvents         = 500
 	batchBytes          = 2 << 20
+	batchEntries        = 50_000
 	batchStatementBase  = 10 * time.Second
 	batchStatementPerMB = time.Second
 	rereadFirst         = time.Second
@@ -62,7 +63,7 @@ type filler struct {
 	pause         func(ctx context.Context) error
 	rest          func(ctx context.Context, d time.Duration) error
 	maxEvents     int
-	maxBytes      int64
+	bound         batchBound
 	reachMargin   time.Duration
 	rules         *ruleSet
 	reads         *versionReads
@@ -89,7 +90,7 @@ func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMar
 		clock:         c,
 		rest:          c.Sleep,
 		maxEvents:     batchEvents,
-		maxBytes:      batchBytes,
+		bound:         batchBound{bytes: batchBytes, entries: batchEntries},
 		reachMargin:   reachMargin,
 		rules:         &currentRules,
 		reads:         versionReadsOf(form),
@@ -176,6 +177,7 @@ type batchResult struct {
 	events            int
 	first             int64
 	bytes             int64
+	entries           int64
 	rows, cut         int
 	cursor            int64
 	reach             *time.Time
@@ -297,7 +299,7 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	if err != nil {
 		return batchResult{}, err
 	}
-	got, n, err := decideVersions(ctx, tx, f.logger, f.rules, f.reads, read, f.maxBytes)
+	got, n, err := decideVersions(ctx, tx, f.logger, f.rules, f.reads, read, f.bound)
 	if err != nil && !errors.Is(err, errUnreadablePayload) {
 		return batchResult{}, fmt.Errorf("keyword fill: %w", err)
 	}
@@ -311,6 +313,7 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	result := batchResult{
 		events:      len(read),
 		bytes:       got.Bytes,
+		entries:     got.Entries,
 		rows:        len(got.Versions),
 		cut:         got.Cut,
 		cursor:      row.event,
@@ -378,14 +381,15 @@ const insertAgainSQL = `
 	    on conflict (kind, id, event_seq) do nothing`
 
 type versionReads struct {
-	issueRows, specVersions, insert, insertAgain string
+	issueRows, specVersions, specEntries, insert, insertAgain string
 }
 
 func newVersionReads(form versions.Form) versionReads {
 	insert := insertVersionsQuery(form)
 	return versionReads{
 		issueRows:    issueRowsQuery(form),
-		specVersions: specVersionsQuery(form),
+		specVersions: specMeasureQuery(form, specStoredEntriesOf(form)),
+		specEntries:  specMeasureQuery(form, specEntriesOf(form)),
 		insert:       insert,
 		insertAgain:  insert + insertAgainSQL,
 	}
@@ -511,7 +515,7 @@ func (f *filler) readEvents(ctx context.Context, tx pgx.Tx, cursor, safe int64) 
 }
 
 func (f *filler) readLog(ctx context.Context, tx pgx.Tx, query string, after, through int64, types, asks []string) ([]event, int, error) {
-	rows, err := tx.Query(ctx, query, after, through, f.maxEvents, f.maxBytes, types, asks)
+	rows, err := tx.Query(ctx, query, after, through, f.maxEvents, f.bound.bytes, types, asks)
 	if err != nil {
 		return nil, 0, fmt.Errorf("keyword fill: read the events after event %d: %w", after, err)
 	}
@@ -540,12 +544,12 @@ func (f *filler) record(r batchResult) {
 	if r.reread {
 		f.logger.Info(rereadMessage,
 			"events", r.events, "first_event", r.first, "cursor", r.cursor, "rows", r.rows, "redone", r.redone,
-			"cut_bodies", r.cut, "bytes", r.bytes, "raised", r.raised, "batch_ms", r.took.Milliseconds())
+			"cut_bodies", r.cut, "bytes", r.bytes, "entries", r.entries, "raised", r.raised, "batch_ms", r.took.Milliseconds())
 		return
 	}
 	f.logger.Debug(batchMessage,
 		"events", r.events, "first_event", r.first, "cursor", r.cursor, "rows", r.rows, "cut_bodies", r.cut,
-		"bytes", r.bytes, "reach", r.reach, "batch_ms", r.took.Milliseconds())
+		"bytes", r.bytes, "entries", r.entries, "reach", r.reach, "batch_ms", r.took.Milliseconds())
 	now := time.Now()
 	if f.progress.since.IsZero() {
 		f.progress.since = now

@@ -26,7 +26,7 @@ var _ = declareSettingGroup(settingGroup{
 				"reports the variable and the reason, not the path. For an invalid file it has read, it also gives " +
 				"the path. Dispatch reads the variable itself only when the seed file variable is unset."},
 		{Name: "NATS_SERVICE_TOKEN_FILE", Required: "no",
-			Description: "File holding the platform identity token Dispatch presents to a NATS hub whose connections the auth service admits (user `service`, the token as the password): a projected Kubernetes ServiceAccount token for the NATS audience, read afresh at each connect. Set beside a seed variable, it refuses startup naming both." +
+			Description: "File holding the platform identity token Dispatch presents to a NATS hub whose connections the auth service admits (user `service`, the token as the password): a token of an issuer the auth service trusts, such as a projected Kubernetes ServiceAccount token for the NATS audience, read afresh at each connect. Set beside a seed variable, it refuses startup naming both." +
 				" The secrets broker uses the corresponding `BROKER_NATS_SERVICES` entry to grant Dispatch access. " +
 				"The NATS user expires with the token. " +
 				fmt.Sprintf("Dispatch starts trying to reconnect with a later token %g minutes before expiry. ", natscred.ServiceRenewBefore.Minutes()) +

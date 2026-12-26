@@ -369,8 +369,8 @@ func TestDispatchTakesEveryEventStorePasswordDispatchTakes(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()
 			setEventStore(args)
-			args.EventStore.ReadPassword = pulumi.String(row.value)
 			args.EventStore.SchemaPassword = pulumi.String(row.value)
+			args.EventStore.ReadPassword = pulumi.String(row.value)
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
 			data, env := dispatchSecretData(t, m), appEnv(t, m)
