@@ -331,6 +331,7 @@ test("S5 missing while S3 is current: the Pulls figures are unknown with no numb
     expect(missing.states).toEqual({
       ...complete,
       merged: "unknown",
+      production: "unknown",
       openPulls: "unknown",
       doneThrough: "partial",
       notMergedThrough: "partial",

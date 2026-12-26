@@ -328,10 +328,12 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
       pullLists,
       unknownPulls,
     ]),
-    production: figure("deploy records", [deploys], noIssues ?? missing(deploys, productionData), [
-      productionData,
-      notPlaced,
-    ]),
+    production: figure(
+      "deploy records",
+      [deploys],
+      noIssues ?? missing(pulls, pullData) ?? missing(deploys, productionData),
+      [productionData, notPlaced]
+    ),
     finished: pageRecords,
     records: pageRecords,
     checkpoint: figure(
