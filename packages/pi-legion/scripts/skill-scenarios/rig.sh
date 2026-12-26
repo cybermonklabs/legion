@@ -703,6 +703,8 @@ evidence=$work
 timeout_hook=
 # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/rig.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/rig.sh"
+# shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/docker-call.sh disable=SC1091 # followed under shellcheck -x
+. "$root/scripts/e2e/lib/docker-call.sh"
 # shellcheck source-path=SCRIPTDIR/../../../.. source=packages/envoy/scripts/lib/pg-url.sh disable=SC1091 # followed under shellcheck -x
 . "$root/packages/envoy/scripts/lib/pg-url.sh"
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/rpc.sh disable=SC1091 # followed under shellcheck -x
@@ -1701,11 +1703,10 @@ claim_rig_nats_host() {
 # call. Every other caller refuses on its failure.
 services_docker() {
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} late='' code=0
-  bounded_call "$docker_timeout" --foreground docker "$@" || code=$?
-  if [ -n "$late" ]; then
-    until_true_stop="docker $1 did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)"
-    echo "skill-scenarios: $until_true_stop" >&2
-  fi
+  local stop="docker $1 did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)"
+  local docker_deadline_notice="skill-scenarios: $stop"
+  bounded_call "$docker_timeout" docker "$@" || code=$?
+  if [ -n "$late" ]; then until_true_stop=$stop; fi
   return "$code"
 }
 
@@ -1767,6 +1768,7 @@ services_up() {
     local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
     [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
       fail "SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
+    docker_call_require_python || return $?
     docker_daemon "$docker_timeout" ||
       fail "no Docker daemon answers within $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT) to run the batch's Postgres and NATS: run the batch where one answers, or give it both SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL"
     connections_needed
@@ -2162,19 +2164,20 @@ cmd_judge_image() {
   [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
     fail "judge-image: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
   command -v docker >/dev/null || fail "judge-image: docker is not on PATH. judge-image pulls the image that only the Docker judge needs."
+  docker_call_require_python || return $?
   judge_image_present judge-image
 }
 
 judge_image_present() {
   local name=$1 inspected=0 late=''
-  bounded_call "$docker_timeout" --foreground docker image inspect "$judge_image" >/dev/null 2>&1 || inspected=$?
+  bounded_call "$docker_timeout" docker image inspect "$judge_image" >/dev/null 2>&1 || inspected=$?
   [ -z "$late" ] ||
     fail "$name: docker image inspect $judge_image did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)"
   [ "$inspected" != 0 ] || return 0
   local pull=1 pull_error='' attempt
   for attempt in 1 2 3; do
     pull=0
-    pull_error=$(bounded_call "$docker_timeout" --foreground docker pull --quiet "$judge_image" 2>&1 >/dev/null || {
+    pull_error=$(bounded_call "$docker_timeout" docker pull --quiet "$judge_image" 2>&1 >/dev/null || {
       [ -z "$late" ] || exit 2
       exit 1
     }) || pull=$?
@@ -2187,10 +2190,15 @@ judge_image_present() {
 }
 
 bounded_call() {
-  local seconds=$1 started=${EPOCHREALTIME/./} code=0 options=()
+  local seconds=$1 started=${EPOCHREALTIME/./} code=0 docker_call_reason
   shift
-  if [ "$1" = --foreground ]; then options=(--foreground); shift; fi
-  { timeout "${options[@]}" -s KILL "$seconds" "$@" 2>&4 4>&- || code=$?; } 4>&2 2>/dev/null
+  if [ "$1" = docker ]; then
+    docker_call "$seconds" "${docker_deadline_notice:-}" "$@" || code=$?
+    late=
+    if [ "$docker_call_reason" = deadline ]; then late=1; fi
+    return "$code"
+  fi
+  { timeout -s KILL "$seconds" "$@" 2>&4 4>&- || code=$?; } 4>&2 2>/dev/null
   late=
   [ "$code" != 137 ] || ((${EPOCHREALTIME/./} - started < seconds * 1000000)) || late=1
   return "$code"
@@ -2215,7 +2223,7 @@ judge_run_docker() {
   judge_image_present judge-omp
   local run_timeout=$((docker_timeout + omp_timeout))
   late_refusal="docker run $judge_image did not end within its bound of $run_timeout s: the daemon's $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT) and omp's own $omp_timeout s (SKILL_SCENARIOS_TIMEOUT)"
-  bounded_call "$run_timeout" --foreground docker run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only \
+  bounded_call "$run_timeout" docker run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only \
     --tmpfs /tmp:exec,mode=1777 --tmpfs "$h:exec,uid=$(id -u),gid=$(id -g)" \
     -v "$(dirname "$omp"):/opt/omp:ro" -v "$agent:/opt/profile:ro" \
     "${route[@]}" \
@@ -2289,6 +2297,7 @@ cmd_judge_omp() {
     docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
     [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
       fail "judge-omp: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
+    docker_call_require_python || return $?
     if docker_daemon "$docker_timeout"; then run_judge=judge_run_docker; fi
   fi
   if [ "${run_judge:-}" = judge_run_docker ]; then

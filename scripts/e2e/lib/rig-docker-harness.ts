@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptAssignments, scriptFunctions, shellQuote } from "./script-functions";
@@ -18,6 +18,21 @@ export const SPAWN_LIMIT_MS = 40_000;
 export const ENDED_AT_BOUND_S = 20;
 
 export const rigServices = path.join(import.meta.dir, "rig-services.sh");
+export const dockerCallFile = path.join(import.meta.dir, "docker-call.sh");
+export const dockerCallSource = `source ${shellQuote(dockerCallFile)}`;
+const testPython = process.env.LEGION_TEST_DOCKER_PYTHON;
+if (process.env.TEST_SRCDIR && (!testPython || !existsSync(testPython))) {
+  throw new Error("the test target must declare its Python interpreter");
+}
+export const dockerTestPath = (client: string) =>
+  [
+    client,
+    testPython && path.dirname(testPython),
+    "/usr/bin",
+    "/bin",
+  ]
+    .filter(Boolean)
+    .join(":");
 export const rigFunctions = scriptFunctions(
   rigServices,
   path.join(import.meta.dir, "tmux-deployment.sh"),
@@ -35,9 +50,9 @@ export function run(
 ): Ran {
   const log = path.join(dir, "calls.log");
   const started = performance.now();
-  const result = Bun.spawnSync(["/bin/bash", "-c", script], {
+  const result = Bun.spawnSync(["/bin/bash", "-c", `${dockerCallSource}\n${script}`], {
     env: {
-      PATH: `${path.join(dir, "bin")}:/usr/bin:/bin`,
+      PATH: dockerTestPath(path.join(dir, "bin")),
       LOG: log,
       STATE: path.join(dir, "state"),
       ...env,

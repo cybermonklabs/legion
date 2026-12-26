@@ -382,6 +382,7 @@ free_port() { python3 -c 'import socket, sys; s = socket.socket(); s.bind((sys.a
 envoy_compose() {
   local seconds=$1
   shift
+  if [ -n "${compose_env[0]:-}" ]; then local -x "${compose_env[@]}"; fi
   rig_docker --within "$seconds" compose -p "$compose_project" -f "$envoy_compose_file" -f "$work/envoy.compose.yml" "$@"
 }
 
@@ -456,13 +457,12 @@ services:
 EOF
   envoy_compose_started=1
   local up=0
-  (
-    [ "${#dispatch_identity_listener_env[@]}" = 0 ] || export "${dispatch_identity_listener_env[@]}"
-    ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID="legion-sna-$$" NATS_PORT="$port_nats" NATS_MONITOR_PORT="$monitor" \
-      ENVOY_LISTENER_PORT="$port_listener" ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
-      ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" \
-      envoy_compose "$((rig_service_wait + rig_docker_wait))" up -d --wait --wait-timeout "$rig_service_wait"
-  ) >>"$evidence/logs/envoy-compose.log" 2>&1 || up=$?
+  local -a compose_env=("${dispatch_identity_listener_env[@]}")
+  ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID="legion-sna-$$" NATS_PORT="$port_nats" NATS_MONITOR_PORT="$monitor" \
+    ENVOY_LISTENER_PORT="$port_listener" ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
+    ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" \
+    envoy_compose "$((rig_service_wait + rig_docker_wait))" up -d --wait --wait-timeout "$rig_service_wait" \
+    >>"$evidence/logs/envoy-compose.log" 2>&1 || up=$?
   # Killed at its bound, compose may still have asked the daemon for containers.
   [ "$up" = 137 ] || envoy_compose_answered=1
   [ "$up" = 0 ] || fail "the compose project $compose_project did not come up; see logs/envoy-compose.log"

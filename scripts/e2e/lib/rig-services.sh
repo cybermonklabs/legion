@@ -1,5 +1,8 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the run's names (work, pg_container, the ports …) are the caller's; what it sets is the caller's to read
 
+# shellcheck source-path=SCRIPTDIR source=docker-call.sh
+. "${BASH_SOURCE[0]%/*}/docker-call.sh"
+
 rig_service_wait=300
 rig_docker_wait=30
 rig_build_wait=3600
@@ -8,12 +11,13 @@ rig_backend=
 # A docker client on PATH is not a daemon: the team session image ships the client to sessions that run none.
 docker_daemon() {
   local version
-  version=$(timeout -s KILL "$1" docker version --format '{{.Server.Version}}' 2>/dev/null) 2>/dev/null && [ -n "$version" ]
+  version=$(docker_call "$1" '' docker version --format '{{.Server.Version}}' 2>/dev/null) && [ -n "$version" ]
 }
 
 # The run decides once: a daemon that starts or stops answering later must not move its queries or
 # its cleanup to services it never started.
 choose_rig_backend() {
+  docker_call_require_python || return $?
   if docker_daemon "$rig_docker_wait"; then rig_backend=docker; else rig_backend=host; fi
 }
 
@@ -29,7 +33,7 @@ rig_on_docker() {
 # daemon that stops answering ends the call, not the run. A call its bound ends also stops the
 # until_true poll it runs under (lib/rig.sh): the next poll would wait on the same daemon.
 rig_docker() {
-  local seconds=$rig_docker_wait started status=0 whole fraction
+  local seconds=$rig_docker_wait status=0 docker_call_reason notice
   if [ "${1:-}" = --within ]; then
     seconds=$2
     shift 2
@@ -38,18 +42,9 @@ rig_docker() {
     printf 'rig_docker: docker %s did not run: the run chose %s, not docker (choose_rig_backend)\n' "${1:-}" "${rig_backend:-no backend}" >&2
     return 2
   fi
-  started=${EPOCHREALTIME/./}
-  # Killing the process group also kills timeout itself. Keep Docker's stderr, not Bash's signal report.
-  { timeout -s KILL "$seconds" docker "$@" 2>&4 4>&- || status=$?; } 4>&2 2>/dev/null
-  if [ "$status" = 137 ]; then
-    whole=${seconds%.*} fraction=${seconds#"${seconds%.*}"}
-    fraction=${fraction#.}000000
-    # A client something else killed before the bound did not time out.
-    if ((${EPOCHREALTIME/./} - started >= 10#$whole * 1000000 + 10#${fraction:0:6})); then
-      until_true_stop="docker $1 did not end within $seconds s"
-      printf 'rig_docker: %s\n' "$until_true_stop" >&2
-    fi
-  fi
+  notice="docker ${1:-} did not end within $seconds s"
+  docker_call "$seconds" "rig_docker: $notice" docker "$@" || status=$?
+  if [ "$docker_call_reason" = deadline ]; then until_true_stop=$notice; fi
   return "$status"
 }
 
@@ -84,10 +79,11 @@ session_environment_names() {
 start_docker_postgres() {
   (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
   rig_postgres_creating=1
-  rig_postgres_id=$(rig_docker --within "$rig_service_wait" run -d --name "$pg_container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
+  rig_docker --within "$rig_service_wait" run -d --name "$pg_container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
     --env-file "$work/postgres.env" \
-    -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 -c pg_textsearch.compress_segments=off) ||
+    -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 -c pg_textsearch.compress_segments=off >"$work/postgres-container-id" ||
     fail "docker could not start $pg_container within $rig_service_wait s"
+  rig_postgres_id=$(<"$work/postgres-container-id")
   [ -n "$rig_postgres_id" ] || fail "docker started $pg_container and answered no id"
   rig_postgres_creating=
   port_pg=$(rig_docker port "$rig_postgres_id" 5432/tcp | sed -n '1s/.*://p')

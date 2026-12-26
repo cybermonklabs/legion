@@ -1,15 +1,21 @@
 import { expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { watch } from "node:fs/promises";
 import path from "node:path";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import {
   calls,
+  dockerCallFile,
+  dockerCallSource,
+  dockerTestPath,
   ENDED_AT_BOUND_S,
   namesCallAndBound,
   rigFunctions,
   run,
   scenes,
 } from "./rig-docker-harness";
+import { shellQuote } from "./script-functions";
 
 // rig_docker (rig-services.sh) on its own: it runs docker only where the run chose Docker, and
 // ends each call at its bound, saying so.
@@ -73,7 +79,7 @@ test.skipIf(skipWithout("docker"))(
     const listener = Bun.listen({ unix: socket, socket: { data() {} } });
     try {
       const client = path.dirname(hostTool("docker") as string);
-      const env = { PATH: `${client}:/usr/bin:/bin`, DOCKER_HOST: `unix://${socket}`, HOME: dir };
+      const env = { PATH: dockerTestPath(client), DOCKER_HOST: `unix://${socket}`, HOME: dir };
       const call = run(
         dir,
         `rig_backend=docker rig_docker_wait=1\n${rigFunctions("rig_docker")}\nrig_docker version\necho "status $?" >>"$LOG"`,
@@ -111,10 +117,11 @@ test("the backend probe ends when a Docker wrapper leaves a child holding stdout
 ${rigFunctions("choose_rig_backend")}
 export -f docker_daemon choose_rig_backend
 timeout --foreground 5 bash -c '
+source "$1"
 rig_docker_wait=1
 choose_rig_backend
 printf "backend=%s\\n" "$rig_backend" >>"$LOG"
-'`
+' bash ${shellQuote(dockerCallFile)}`
   );
   expect({ code: ran.code, calls: calls(ran.lines) }).toEqual({
     code: 0,
@@ -147,7 +154,8 @@ test.skipIf(skipWithout("docker"))(
           "5",
           "/bin/bash",
           "-c",
-          `${rigFunctions("rig_docker")}
+          `${dockerCallSource}
+${rigFunctions("rig_docker")}
 rig_backend=docker rig_docker_wait=1
 # The shell cannot leave the substitution before every writer closes the pipe.
 notice=$(
@@ -161,7 +169,7 @@ printf '%s\\n' "$notice"
         {
           cwd: dir,
           env: {
-            PATH: `${client}:/usr/bin:/bin`,
+            PATH: dockerTestPath(client),
             DOCKER_HOST: `unix://${socket}`,
             HOME: dir,
             LOG: log,
@@ -184,3 +192,126 @@ printf '%s\\n' "$notice"
     }
   }
 );
+
+test("closed stderr does not skip a Docker call or turn failure into success", () => {
+  const dir = scene("printf 'diagnostic\\n' >&2; exit 7");
+  const ran = run(
+    dir,
+    `${rigFunctions("rig_docker")}
+rig_backend=docker rig_docker_wait=5
+rig_docker ps 2>&-`
+  );
+  expect({ code: ran.code, calls: calls(ran.lines), stderr: ran.stderr }).toEqual({
+    code: 7,
+    calls: ["docker ps"],
+    stderr: "",
+  });
+});
+
+test("a detached child keeps only private output when the probe reaches its deadline", () => {
+  const dir = scene(`setsid /usr/bin/sleep 30 &
+printf 'escaped %s\\n' "$!" >>"$LOG"
+exit 23`);
+  const ran = run(
+    dir,
+    `${rigFunctions("docker_daemon")}
+${rigFunctions("choose_rig_backend")}
+export -f docker_daemon choose_rig_backend
+timeout --foreground 6 bash -c '
+source "$1"
+rig_docker_wait=1
+choose_rig_backend
+printf "backend=%s\\n" "$rig_backend" >>"$LOG"
+' bash ${shellQuote(dockerCallFile)}`,
+    {},
+    8_000
+  );
+  const escaped = ran.lines.find((line) => line.startsWith("escaped "));
+  expect(escaped).toBeDefined();
+  const pid = Number(escaped?.split(" ")[1]);
+  try {
+    expect(process.kill(pid, 0)).toBe(true);
+    expect(ran.code).toBe(0);
+    expect(ran.lines).toContain("backend=host");
+    expect(ran.seconds).toBeLessThan(6);
+  } finally {
+    process.kill(pid, "SIGKILL");
+  }
+});
+
+for (const [signalName, status] of [
+  ["INT", 130],
+  ["HUP", 129],
+  ["TERM", 143],
+] as const) {
+  for (const target of ["shell", "group"] as const) {
+    test(`${signalName} to the ${target} stops the client before the rig cleans up`, async () => {
+      const dir = scene(`
+trap 'printf "client-received\\n" >>"$LOG"; while :; do /usr/bin/sleep 1; done' ${signalName}
+printf '%s\\n' "$$" >"$STATE/starting"
+mv "$STATE/starting" "$STATE/client"
+/usr/bin/sleep 20 & wait`);
+      const log = path.join(dir, "calls.log");
+      const state = path.join(dir, "state");
+      const clientFile = path.join(state, "client");
+      const child = Bun.spawn(
+        [
+          "/bin/bash",
+          "-c",
+          `${dockerCallSource}
+${rigFunctions("rig_docker")}
+trap 'printf "caller-trap %s\\n" "$BASHPID" >>"$LOG"; exit ${status}' ${signalName}
+trap 'if kill -0 "$(cat "$STATE/client")" 2>/dev/null; then
+  printf "cleanup-before-reap\\n" >>"$LOG"
+else
+  printf "cleanup-after-reap\\n" >>"$LOG"
+fi' EXIT
+rig_backend=docker rig_docker_wait=20
+rig_docker build`,
+        ],
+        {
+          cwd: dir,
+          detached: true,
+          env: { PATH: dockerTestPath(path.join(dir, "bin")), LOG: log, STATE: state },
+          stdout: "pipe",
+          stderr: "pipe",
+        }
+      );
+      try {
+        const watcher = watch(state, { signal: AbortSignal.timeout(4_000) })[
+          Symbol.asyncIterator
+        ]();
+        while (!existsSync(clientFile)) await watcher.next();
+        await watcher.return?.();
+        const before = performance.now();
+        process.kill(target === "shell" ? child.pid : -child.pid, `SIG${signalName}`);
+        // A real signal and pipe EOF are kernel events; a fake clock cannot test the deadline.
+        const [code, stdout, stderr] = await Promise.race([
+          Promise.all([
+            child.exited,
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+          ]),
+          once(AbortSignal.timeout(2_000), "abort").then(() => {
+            throw new Error("the 2 s signal limit expired");
+          }),
+        ]);
+        expect({ code, stdout, stderr }).toEqual({ code: status, stdout: "", stderr: "" });
+        expect(readFileSync(log, "utf8").trim().split("\n").slice(1)).toEqual([
+          "client-received",
+          `caller-trap ${child.pid}`,
+          "cleanup-after-reap",
+        ]);
+        expect(performance.now() - before).toBeLessThan(2_000);
+      } finally {
+        if (child.exitCode === null) {
+          child.kill("SIGKILL");
+          if (existsSync(clientFile)) {
+            const pgid = Number(readFileSync(clientFile, "utf8"));
+            if (existsSync(`/proc/${pgid}`)) process.kill(-pgid, "SIGKILL");
+          }
+        }
+      }
+    }, 8_000);
+  }
+}

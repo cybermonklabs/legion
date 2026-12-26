@@ -14,7 +14,14 @@ The callers keep their own daemon routes, App routes and Envoy settings.
   It runs `docker ARG...` only where the run chose Docker (`rig_backend`); otherwise it runs nothing, prints a line naming `choose_rig_backend` on stderr, and returns 2.
   It ends the call at `SECONDS`, by default `rig_docker_wait`, and when that bound ends it, it prints `rig_docker: docker <command> did not end within <SECONDS> s` on stderr and returns 137.
   That also sets `until_true_stop`, so an `until_true` poll that runs the call ([`lib/rig.sh`](./rig.md#librigsh)), such as the Postgres and NATS readiness polls, fails at once instead of polling on to its limit.
-  The bound applies to the Docker client's process group because Compose can keep the output pipe open after the client exits.
+  The runner closes the caller's output writers at the bound, whatever survives the call.
+  A process that leaves the Docker client's group is not killed and has only a private output pipe.
+  Docker inherits the caller's stdin unchanged.
+  The runner isolates only stdout and stderr.
+  It relays HUP, INT and TERM to the client group before the calling shell runs its own signal trap.
+  A signal to the outer shell alone can wait for a short command substitution.
+  It reports a client it could not reap without waiting past the bound.
+  It passes an inherited terminal descriptor, but does not give Docker a controlling terminal for `/dev/tty`.
   `tools/rigdocker`'s test parses every shell file the rigs source or run, and fails on each Docker call shape the rigs use that does not go through it.
   A word whose value starts with docker (any path, whatever flags follow, held in a variable the rig's own shell assigns or that a judged file exports with `export`, `declare -x` or `X=… cmd`) anywhere in a command is a finding, unless the command is `rig_docker`, the skill-scenario rig's `bounded_call`, a lookup (`command -v`, `command -V`, `type`, `which`, or `hash` without `-p`) or one that never runs its arguments (`printf`, `echo`, `read`, `unset`, `[`, `test`, `note`, `fail`); every other command, a launcher, a wrapper or an unknown function, is taken to run them.
   A function that gives one of those last names a body that runs anything but those commands, `exit` and `return` is a finding, and so is `hash -p` with docker as its own word, which makes a name run a path as an alias does.

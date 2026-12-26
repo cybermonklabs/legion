@@ -147,6 +147,10 @@ TOOLS = {
         data = ["@playwright_webkit_linux_amd64//:browsers"],
         env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
     ),
+    "platform_python": struct(
+        path = ["@legion_platform_python//:python3"],
+        files = {"LEGION_TEST_DOCKER_PYTHON": "@legion_platform_python//:python3"},
+    ),
     "playwright_all": struct(
         dirs = {
             "PLAYWRIGHT_CHROMIUM_DIR": "@playwright_chromium_linux_amd64//:fonts.conf",

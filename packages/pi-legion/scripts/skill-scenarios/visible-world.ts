@@ -1639,19 +1639,35 @@ function liveWorld(
       database?: string;
     };
     if (postgres && database) {
+      const givenPostgres = postgresUrl.test(postgres);
+      const runner = path.resolve(import.meta.dir, "../../../../scripts/e2e/lib/docker-call.py");
+      if (!givenPostgres && (!Bun.which("python3") || !existsSync(runner))) {
+        throw new Error(`visible-world: python3 and ${runner} are required for Docker dumps`);
+      }
       try {
         const maxBuffer = 512 * 1024 * 1024;
-        const dump = postgresUrl.test(postgres)
+        const dump = givenPostgres
           ? dumpGivenPostgres(postgres, database, maxBuffer)
           : execFileSync(
-              "docker",
-              ["exec", postgres, "pg_dump", "-U", "postgres", "--data-only", database],
+              "python3",
+              [
+                runner,
+                String(dockerTimeout / 1000),
+                "-",
+                "",
+                "docker",
+                "exec",
+                postgres,
+                "pg_dump",
+                "-U",
+                "postgres",
+                "--data-only",
+                database,
+              ],
               {
                 encoding: "latin1",
                 maxBuffer,
                 stdio: ["ignore", "pipe", "ignore"],
-                timeout: dockerTimeout,
-                killSignal: "SIGKILL",
               }
             );
         searchDispatchDump(`database ${database}`, dump, terms);

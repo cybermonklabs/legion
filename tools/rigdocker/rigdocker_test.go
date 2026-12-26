@@ -34,6 +34,7 @@ import (
 
 const (
 	rigServices = "scripts/e2e/lib/rig-services.sh"
+	dockerCall  = "scripts/e2e/lib/docker-call.sh"
 	skillRig    = "packages/pi-legion/scripts/skill-scenarios/rig.sh"
 )
 
@@ -707,6 +708,12 @@ func (c *checker) call(file string, call *syntax.CallExpr, vars map[string]bool,
 		(name == "hash" && !slices.ContainsFunc(args[1:], func(a *syntax.Word) bool { v, _ := literal(a); return hashPathFlag.MatchString(v) }))
 	chokePoint := within == "" && slices.Contains(chokePoints[file], fn)
 	exempt := lookup || neverRuns[name] || name == "rig_docker" || (within == "" && file == skillRig && name == "bounded_call")
+	if within == "" && file == dockerCall && fn == "docker_call" && name == "python3" && len(args) == 6 {
+		if field := firstField(args[1].Parts); len(field) == 1 {
+			part, ok := field[0].exp.(*syntax.ParamExp)
+			exempt = exempt || (ok && part.Param.Value == "docker_call_program")
+		}
+	}
 	// The words a call hands a shell as its script are judged as that script, not as words.
 	script := map[*syntax.Word]bool{}
 	// A shell string runs wherever its sh -c sits: as the command, or behind a wrapper such as

@@ -1,5 +1,9 @@
 ci_tools_archive = use_repo_rule("//bazel:ci_tools.bzl", "ci_tools_archive")
 
+platform_python = use_repo_rule("//bazel/tools:platform-python.bzl", "platform_python")
+
+platform_python(name = "legion_platform_python")
+
 ci_tools_archive(
     name = "actionlint_darwin_amd64",
     build_file_content = 'exports_files(["actionlint"])',

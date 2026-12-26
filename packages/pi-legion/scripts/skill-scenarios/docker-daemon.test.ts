@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
-import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { scriptFunctions, shellQuote } from "../../../../scripts/e2e/lib/script-functions";
 import { dockerDaemonAnswers } from "./docker-daemon";
 import { rowLimit } from "./test-limit";
 
@@ -59,9 +59,25 @@ function probe(script: keyof typeof probes, client: string, seconds: number) {
   const [functions, names] = probes[script];
   const started = performance.now();
   const run = Bun.spawnSync(
-    ["/bin/bash", "-c", `${names.map(functions).join("\n")}\ndocker_daemon ${seconds}`],
+    [
+      "/bin/bash",
+      "-c",
+      `source ${shellQuote(path.join(e2e, "lib/docker-call.sh"))}
+${names.map(functions).join("\n")}
+docker_daemon ${seconds}`,
+    ],
     {
-      env: { PATH: `${pathWith(client)}:/usr/bin:/bin` },
+      env: {
+        PATH: [
+          pathWith(client),
+          process.env.LEGION_TEST_DOCKER_PYTHON &&
+            path.dirname(process.env.LEGION_TEST_DOCKER_PYTHON),
+          "/usr/bin",
+          "/bin",
+        ]
+          .filter(Boolean)
+          .join(":"),
+      },
       stdout: "pipe",
       stderr: "pipe",
       timeout: 20_000,
