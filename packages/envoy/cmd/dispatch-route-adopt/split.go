@@ -610,15 +610,25 @@ func packageStringConstant(src tree, name string) (string, error) {
 }
 
 func renderRoute(route *oldRoute, imports map[string]string) ([]byte, error) {
+	caller, refusal, err := callerKind(route)
+	if err != nil {
+		return nil, err
+	}
 	var out bytes.Buffer
 	out.WriteString("package api\n\n")
 	packages := map[string]bool{"http": true}
 	for name := range route.packages {
 		packages[name] = true
 	}
+	if refusal != "" {
+		packages["apicode"] = true
+	}
 	var standard, module []string
 	for name := range packages {
 		importPath, known := imports[name]
+		if name == "apicode" && refusal != "" {
+			importPath, known = "github.com/sjawhar/envoy/internal/dispatch/api/apicode", true
+		}
 		if !known {
 			return nil, fmt.Errorf("the package %s is imported by none of %s", name, spokenList(oldLayoutFiles))
 		}
@@ -653,13 +663,14 @@ func renderRoute(route *oldRoute, imports map[string]string) ([]byte, error) {
 		}
 		fmt.Fprintf(&out, "\t%s: %s,\n", name, value)
 	}
-	caller, err := callerKind(route)
-	if err != nil {
-		return nil, err
+	caller = "callerRule{Kind: " + caller
+	if refusal != "" {
+		caller += ", Refusal: apicode." + refusal
 	}
+	caller += "}"
 	field(nil, "Method", route.methodExpr)
 	field(nil, "Pattern", route.patternExpr)
-	field(route.scopes.comments, "Caller", "callerRule{Kind: "+caller+"}")
+	field(route.scopes.comments, "Caller", caller)
 	field(nil, "Description", route.descriptionExpr)
 	field(nil, "Handler", "(*server)."+route.handler)
 	if route.testHook {
@@ -703,20 +714,20 @@ func renderRoute(route *oldRoute, imports map[string]string) ([]byte, error) {
 	return formatted, nil
 }
 
-func callerKind(route *oldRoute) (string, error) {
+func callerKind(route *oldRoute) (kind, refusal string, err error) {
 	person, approve := false, false
 	if route.scopes.value != "" {
 		typed, err := typedLiteral("routeScopeSet", route.scopes.value)
 		if err != nil {
-			return "", fmt.Errorf("%s: %w", routeScopesName, err)
+			return "", "", fmt.Errorf("%s: %w", routeScopesName, err)
 		}
 		expression, err := parser.ParseExpr(typed)
 		if err != nil {
-			return "", fmt.Errorf("%s: %w", routeScopesName, err)
+			return "", "", fmt.Errorf("%s: %w", routeScopesName, err)
 		}
 		literal, ok := expression.(*ast.CompositeLit)
 		if !ok {
-			return "", fmt.Errorf("%s: its value is no composite literal: %s", routeScopesName, route.scopes.value)
+			return "", "", fmt.Errorf("%s: its value is no composite literal: %s", routeScopesName, route.scopes.value)
 		}
 		for _, element := range literal.Elts {
 			switch text(element) {
@@ -725,7 +736,7 @@ func callerKind(route *oldRoute) (string, error) {
 			case "model.ScopeApprove":
 				approve = true
 			default:
-				return "", fmt.Errorf("%s names %s, and a caller rule states only model.ScopePerson and model.ScopeApprove", routeScopesName, text(element))
+				return "", "", fmt.Errorf("%s names %s, and a caller rule states only model.ScopePerson and model.ScopeApprove", routeScopesName, text(element))
 			}
 		}
 	}
@@ -733,24 +744,34 @@ func callerKind(route *oldRoute) (string, error) {
 	switch route.authExpr {
 	case "authPublic", "authBearer":
 		if scoped {
-			return "", fmt.Errorf("its auth is %s and %s names the scopes %s for it, and no caller rule states both", route.authExpr, routeScopesName, route.scopes.value)
+			return "", "", fmt.Errorf("its auth is %s and %s names the scopes %s for it, and no caller rule states both", route.authExpr, routeScopesName, route.scopes.value)
 		}
 		if route.authExpr == "authPublic" {
-			return "callerNone", nil
+			return "callerNone", "", nil
 		}
-		return "", errors.New("authBearer does not identify the route-specific Refusal for callerBearer. Convert this route manually. Set callerRule.Refusal to the handler's existing refusal code")
+		if route.method == http.MethodPost {
+			switch route.pattern {
+			case "/api/v1/issues/{key}/handoffs/{phase}":
+				return "callerBearer", "HandoffForbidden", nil
+			case "/api/v1/messages/{id}/deliveries/{attempt}/accept":
+				return "callerBearer", "AcceptForbidden", nil
+			case "/api/v1/messages/{id}/reply", "/api/v1/comments/{id}/reply":
+				return "callerBearer", "ReplyForbidden", nil
+			}
+		}
+		return "", "", errors.New("authBearer does not identify the route-specific Refusal for callerBearer. Convert this route manually. Set callerRule.Refusal to the handler's existing refusal code")
 	case "authAny":
 		switch {
 		case !scoped:
-			return "callerSignedIn", nil
+			return "callerSignedIn", "", nil
 		case !person:
-			return "", fmt.Errorf("%s names the scopes %s for it, and a caller rule states approve only beside person", routeScopesName, route.scopes.value)
+			return "", "", fmt.Errorf("%s names the scopes %s for it, and a caller rule states approve only beside person", routeScopesName, route.scopes.value)
 		case approve:
-			return "callerPersonApprove", nil
+			return "callerPersonApprove", "", nil
 		}
-		return "callerPerson", nil
+		return "callerPerson", "", nil
 	}
-	return "", fmt.Errorf("its auth is %s, and this reader knows authPublic, authAny and authBearer", route.authExpr)
+	return "", "", fmt.Errorf("its auth is %s, and this reader knows authPublic, authAny and authBearer", route.authExpr)
 }
 
 func typedLiteral(typeName, value string) (string, error) {

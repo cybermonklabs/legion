@@ -270,14 +270,19 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			return
 		}
 		login := requestKeyLogin(actor, human)
-		inFlight, err := s.requestKeyInFlight(r.Context(), login, key)
-		if err != nil {
-			w.Header().Set(contracts.IdempotencyKeyHeader, key)
-			s.refuseKeyed(w, r, route, err, nil)
-			return
+		prepared := preparedKeyedRequestOf(r)
+		inFlight := false
+		if prepared != nil {
+			inFlight = prepared.inFlight
+		} else {
+			inFlight, err = s.requestKeyInFlight(r.Context(), login, key)
+			if err != nil {
+				w.Header().Set(contracts.IdempotencyKeyHeader, key)
+				s.refuseKeyed(w, r, route, err, nil)
+				return
+			}
 		}
 		bodiless := r.Body == nil || r.Body == http.NoBody
-		prepared := preparedArtifactUpload(r)
 		stopCounting := func() {}
 		if prepared == nil {
 			var counted io.ReadCloser
@@ -286,28 +291,18 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			r.Body = counted
 		}
 		if inFlight {
-			if s.repeatFoundInFlight != nil {
+			if (prepared == nil || !prepared.read) && s.repeatFoundInFlight != nil {
 				s.repeatFoundInFlight()
 			}
 			s.answerDrainedRepeat(w, r, mounted, wildcards, login, key, route)
 			return
 		}
-		var body *keyedBody
-		var requestDigest string
-		if prepared != nil {
-			body, err = prepared.raw, prepared.readErr
-			requestDigest = prepared.digest
-		} else {
-			digest := sha256.New()
-			writeRequestFields(digest, r, method, pattern, wildcards)
-			source := r.Body
-			if bodiless {
-				source = http.NoBody
-			}
-			body, err = readKeyedBody(source, digest, r.Header.Get("Content-Type"), bodyLimit)
-			defer body.close()
-			requestDigest = hex.EncodeToString(digest.Sum(nil))
+		if prepared == nil {
+			prepared = readKeyedRequest(r, mounted)
+			defer prepared.close()
 		}
+		body, requestDigest := prepared.body, prepared.digest
+		err = prepared.err
 		var spill *keyedSpillError
 		switch {
 		case errors.As(err, &spill):
@@ -544,6 +539,91 @@ func (e *keyedSpillError) Error() string {
 }
 
 func (e *keyedSpillError) Unwrap() error { return e.err }
+
+type preparedKeyedRequestKey struct{}
+
+type preparedKeyedRequest struct {
+	inFlight bool
+	body     *keyedBody
+	digest   string
+	size     int64
+	err      error
+	read     bool
+}
+
+func preparedKeyedRequestOf(r *http.Request) *preparedKeyedRequest {
+	prepared, _ := r.Context().Value(preparedKeyedRequestKey{}).(*preparedKeyedRequest)
+	return prepared
+}
+
+func readKeyedRequest(r *http.Request, route apiRoute) *preparedKeyedRequest {
+	digest := sha256.New()
+	writeRequestFields(digest, r, route.Method, route.Pattern, patternWildcards(route.Pattern))
+	source := r.Body
+	if source == nil || source == http.NoBody {
+		source = http.NoBody
+	}
+	body, err := readKeyedBody(source, digest, r.Header.Get("Content-Type"), route.BodyLimit.Bytes)
+	return &preparedKeyedRequest{
+		body: body, digest: hex.EncodeToString(digest.Sum(nil)), size: body.size, err: err, read: true,
+	}
+}
+
+func (prepared *preparedKeyedRequest) restoreBody(r *http.Request) error {
+	body, err := prepared.body.reader()
+	if err != nil {
+		return fmt.Errorf("reread a keyed request's body: %w", err)
+	}
+	if prepared.err != nil {
+		body = io.MultiReader(body, keyedReadError{prepared.err})
+	}
+	r.Body = io.NopCloser(body)
+	return nil
+}
+
+func (prepared *preparedKeyedRequest) close() {
+	prepared.body.close()
+}
+
+type keyedReadError struct{ err error }
+
+func (read keyedReadError) Read([]byte) (int, error) { return 0, read.err }
+
+type keyedDigestReader struct {
+	io.Reader
+	size int64
+	err  error
+}
+
+func (read *keyedDigestReader) Read(p []byte) (int, error) {
+	n, err := read.Reader.Read(p)
+	read.size += int64(n)
+	if err != nil && err != io.EOF {
+		read.err = err
+	}
+	return n, err
+}
+
+func (s *server) inspectRepeatedKeyedRequest(
+	w http.ResponseWriter, r *http.Request, route apiRoute, inspect func(*http.Request) error,
+) (*preparedKeyedRequest, error) {
+	digest := sha256.New()
+	writeRequestFields(digest, r, route.Method, route.Pattern, patternWildcards(route.Pattern))
+	target, flush := bodyDigest(digest, r.Header.Get("Content-Type"))
+	read := &keyedDigestReader{Reader: io.TeeReader(io.LimitReader(r.Body, route.BodyLimit.Bytes+1), target)}
+	r.Body = io.NopCloser(read)
+	lift := s.readFor(w)
+	inspectionErr := inspect(r)
+	_, drainErr := io.Copy(io.Discard, read)
+	if read.err == nil && drainErr == nil && read.size <= route.BodyLimit.Bytes {
+		lift()
+	}
+	flush()
+	r.Body = http.NoBody
+	return &preparedKeyedRequest{
+		inFlight: true, digest: hex.EncodeToString(digest.Sum(nil)), size: read.size, err: read.err, read: true,
+	}, inspectionErr
+}
 
 type spillWriter struct{ file *os.File }
 
@@ -973,10 +1053,21 @@ func (s *server) answerFromKeyAlone(
 	unanswered func(w http.ResponseWriter, stopped bool, freed json.RawMessage),
 ) {
 	limit, tooLarge := mounted.BodyLimit.Bytes, mounted.BodyLimit.TooLarge
-	digest := sha256.New()
-	writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
-	lift := s.readFor(w)
-	size, err := digestKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), limit)
+	var size int64
+	var err error
+	var requestDigest string
+	if prepared := preparedKeyedRequestOf(r); prepared != nil && prepared.read {
+		size, err, requestDigest = prepared.size, prepared.err, prepared.digest
+	} else {
+		digest := sha256.New()
+		writeRequestFields(digest, r, mounted.Method, mounted.Pattern, wildcards)
+		lift := s.readFor(w)
+		size, err = digestKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), limit)
+		if err == nil && size <= limit {
+			lift()
+		}
+		requestDigest = hex.EncodeToString(digest.Sum(nil))
+	}
 	switch {
 	case err != nil:
 		w.Header().Set("Connection", "close")
@@ -987,7 +1078,6 @@ func (s *server) answerFromKeyAlone(
 		s.refuseKeyed(w, r, route, tooLarge, nil)
 		return
 	}
-	lift()
 	w.Header().Set(contracts.IdempotencyKeyHeader, key)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()
@@ -998,7 +1088,7 @@ func (s *server) answerFromKeyAlone(
 	}
 	var freed json.RawMessage
 	if found {
-		state := held.state(hex.EncodeToString(digest.Sum(nil)), route)
+		state := held.state(requestDigest, route)
 		if s.answerHeldKey(w, r, key, held, state, route) {
 			return
 		}

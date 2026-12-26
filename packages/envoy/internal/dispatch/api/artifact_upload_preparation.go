@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -9,19 +8,18 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type artifactUploadPreparationKey struct{}
 
 type artifactUploadPreparation struct {
-	input   artifactUploadInput
-	file    multipart.File
-	form    *multipart.Form
-	parsed  bool
-	err     error
-	raw     *keyedBody
-	readErr error
-	digest  string
+	input     artifactUploadInput
+	file      multipart.File
+	form      *multipart.Form
+	parsed    bool
+	actorRead bool
+	err       error
 }
 
 func preparedArtifactUpload(r *http.Request) *artifactUploadPreparation {
@@ -39,17 +37,20 @@ func (s *server) prepareArtifactUpload(w http.ResponseWriter, r *http.Request, p
 	}
 	switch requestType {
 	case "application/json":
-		prepared.input, prepared.err = s.jsonArtifactUpload(r)
+		prepared.input, prepared.actorRead, prepared.err = s.jsonArtifactUpload(r)
 	case "multipart/form-data":
-		prepared.input, prepared.file, prepared.err = s.multipartArtifactUpload(r)
+		prepared.input, prepared.file, prepared.actorRead, prepared.err = s.multipartArtifactUpload(r)
 		prepared.form = r.MultipartForm
 	default:
 		prepared.err = errorf(apicode.ArtifactInput, "artifact input must be JSON or multipart")
 	}
+	if prepared.err != nil {
+		prepared.close()
+	}
 }
 
 func (s *server) readPreparedArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *artifactUploadPreparation) (artifactUploadInput, bool) {
-	defer prepared.closeForm()
+	defer prepared.close()
 	if prepared.file != nil {
 		content, err := io.ReadAll(io.LimitReader(prepared.file, maxArtifactBlobSize+1))
 		_ = prepared.file.Close()
@@ -63,19 +64,32 @@ func (s *server) readPreparedArtifactUpload(w http.ResponseWriter, r *http.Reque
 	return prepared.input, true
 }
 
-func (prepared *artifactUploadPreparation) restoreBody(r *http.Request) error {
-	body, err := prepared.raw.reader()
+func (s *server) inspectArtifactUpload(r *http.Request) (supplied *model.Actor, actorRead bool, err error) {
+	r.Body = http.MaxBytesReader(maxBytesDiscarder{}, r.Body, keyedBodyMax)
+	requestType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil {
-		return fmt.Errorf("reread an upload's body: %w", err)
+		return nil, false, errorf(apicode.ArtifactInput, "invalid artifact input type")
 	}
-	if prepared.readErr != nil {
-		body = io.MultiReader(body, uploadReadError{prepared.readErr})
+	var input artifactUploadInput
+	switch requestType {
+	case "application/json":
+		input, actorRead, err = s.jsonArtifactUpload(r)
+	case "multipart/form-data":
+		var queryErr error
+		if r.Form == nil {
+			queryErr = r.ParseForm()
+		}
+		if err := discardMultipartFiles(r); err != nil {
+			return nil, false, multipartArtifactUploadError(err)
+		}
+		input, _, actorRead, err = multipartArtifactUploadInput(r, queryErr)
+	default:
+		err = errorf(apicode.ArtifactInput, "artifact input must be JSON or multipart")
 	}
-	r.Body = io.NopCloser(body)
-	return nil
+	return input.supplied, actorRead, err
 }
 
-func (prepared *artifactUploadPreparation) closeForm() {
+func (prepared *artifactUploadPreparation) close() {
 	if prepared.file != nil {
 		_ = prepared.file.Close()
 		prepared.file = nil
@@ -87,12 +101,3 @@ func (prepared *artifactUploadPreparation) closeForm() {
 		prepared.form = nil
 	}
 }
-
-func (prepared *artifactUploadPreparation) close() {
-	prepared.closeForm()
-	prepared.raw.close()
-}
-
-type uploadReadError struct{ err error }
-
-func (read uploadReadError) Read([]byte) (int, error) { return 0, read.err }

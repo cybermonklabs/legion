@@ -35,6 +35,10 @@ body: |-
   session with the path independently of the body's actor, before claiming or replaying a key.
   The v1 agent-upload rule checks the body's actor for JSON and multipart uploads before a key is
   claimed or a saved success is replayed, preserving the original bytes for the request digest.
+  Repeats observed in flight still discard file payloads without temporary files, keep their read
+  deadline and immediate Expect refusal, and rejudge settled or released keys without running
+  the repeat. Complete actor admission is kept separate from unrelated query or form errors;
+  an unestablished or refused actor cannot receive a saved or recovered upload success.
   Document-subscriber removal keeps a retained deleted document's `410 ARTIFACT_DELETED` before
   a different session's refusal, without preventing an admitted session's saved-success replay.
   The route indexes and the OpenAPI documents give each route the same `auth` and `scopes` as before. A caller refused in the early part

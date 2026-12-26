@@ -657,8 +657,10 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				t.Parallel()
 				reached := 0
 				var received []byte
+				var preparedUpload bool
 				late := served.gateCallerRuleLate(route, func(_ http.ResponseWriter, r *http.Request) {
 					reached++
+					preparedUpload = preparedArtifactUpload(r) != nil
 					received, _ = io.ReadAll(r.Body)
 				})
 				if c.decode {
@@ -724,7 +726,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					if reached != 1 {
 						t.Fatalf("the gate refused a caller the rule admits: %d %s", response.Code, response.Body.String())
 					}
-					if string(received) != c.body {
+					if !preparedUpload && string(received) != c.body {
 						t.Fatalf("the layer behind the gate read %d bytes of the body, want the %d sent", len(received), len(c.body))
 					}
 					return

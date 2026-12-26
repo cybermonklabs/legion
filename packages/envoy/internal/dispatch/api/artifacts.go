@@ -377,26 +377,28 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 	s.storeArtifact(w, r, input, actor, kind, target, answer)
 }
 
-func (s *server) jsonArtifactUpload(r *http.Request) (artifactUploadInput, error) {
+func (s *server) jsonArtifactUpload(r *http.Request) (input artifactUploadInput, actorRead bool, err error) {
 	var body jsonArtifactUpload
 	var read bytes.Buffer
 	decoder := json.NewDecoder(io.TeeReader(r.Body, &read))
 	if err := decoder.Decode(&body); err != nil {
 		var maxBytesError *http.MaxBytesError
 		if errors.As(err, &maxBytesError) {
-			return artifactUploadInput{}, errUploadTooLarge
+			return artifactUploadInput{}, false, errUploadTooLarge
 		}
-		return artifactUploadInput{}, errorf(apicode.InvalidJSON, "invalid JSON body")
+		return artifactUploadInput{}, false, errorf(apicode.InvalidJSON, "invalid JSON body")
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return artifactUploadInput{}, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
+		return artifactUploadInput{}, false, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
 	if refusal := unstorableJSON("", read.Bytes()); refusal != nil {
-		return artifactUploadInput{}, refusal
+		return artifactUploadInput{}, false, refusal
 	}
 	logUndeclaredMembers(r, &body, read.Bytes())
 	warnOfALoneCR(r, "name", body.Name)
-	return jsonUploadInput(body)
+	input, err = jsonUploadInput(body)
+	input.supplied = body.Actor
+	return input, true, err
 }
 
 func jsonUploadInput(body jsonArtifactUpload) (artifactUploadInput, error) {
@@ -440,52 +442,76 @@ func multipartJSONField[T any](r *http.Request, field string) (*T, error) {
 	return &read, nil
 }
 
-func (s *server) multipartArtifactUpload(r *http.Request) (artifactUploadInput, multipart.File, error) {
+func (s *server) multipartArtifactUpload(r *http.Request) (input artifactUploadInput, file multipart.File, actorRead bool, err error) {
+	var queryErr error
+	if r.Form == nil {
+		queryErr = r.ParseForm()
+	}
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
-		var tooLarge *http.MaxBytesError
-		var spool *fs.PathError
-		switch {
-		case errors.As(err, &tooLarge):
-			return artifactUploadInput{}, nil, errUploadTooLarge
-		case errors.Is(err, multipart.ErrMessageTooLarge):
-			return artifactUploadInput{}, nil, errorf(apicode.CapExceededTooLarge, "the upload's form fields are too large to read")
-		case errors.As(err, &spool):
-			return artifactUploadInput{}, nil, fmt.Errorf("spool multipart upload: %w", err)
-		default:
-			return artifactUploadInput{}, nil, errorf(apicode.ArtifactInput, "invalid multipart body: %s", err.Error())
-		}
+		return artifactUploadInput{}, nil, false, multipartArtifactUploadError(err)
 	}
-	if refusal := unstorableForm(r.MultipartForm.Value); refusal != nil {
-		return artifactUploadInput{}, nil, refusal
-	}
-	supplied, err := multipartJSONField[model.Actor](r, "actor")
+	input, header, actorRead, err := multipartArtifactUploadInput(r, queryErr)
 	if err != nil {
-		return artifactUploadInput{}, nil, err
+		return input, nil, actorRead, err
+	}
+	file, err = header.Open()
+	if err != nil {
+		return input, nil, actorRead, errorf(apicode.InvalidArtifact, "artifact file is required")
+	}
+	return input, file, actorRead, nil
+}
+
+func multipartArtifactUploadError(err error) error {
+	var tooLarge *http.MaxBytesError
+	var spool *fs.PathError
+	switch {
+	case errors.As(err, &tooLarge):
+		return errUploadTooLarge
+	case errors.Is(err, multipart.ErrMessageTooLarge):
+		return errorf(apicode.CapExceededTooLarge, "the upload's form fields are too large to read")
+	case errors.As(err, &spool):
+		return fmt.Errorf("spool multipart upload: %w", err)
+	default:
+		return errorf(apicode.ArtifactInput, "invalid multipart body: %s", err.Error())
+	}
+}
+
+func multipartArtifactUploadInput(r *http.Request, queryErr error) (input artifactUploadInput, header *multipart.FileHeader, actorRead bool, err error) {
+	unstorable := unstorableForm(r.MultipartForm.Value)
+	if unstorable == nil {
+		input.supplied, err = multipartJSONField[model.Actor](r, "actor")
+		actorRead = err == nil
+	}
+	switch {
+	case queryErr != nil:
+		return input, nil, actorRead, multipartArtifactUploadError(queryErr)
+	case unstorable != nil:
+		return input, nil, false, unstorable
+	case err != nil:
+		return input, nil, false, err
 	}
 	if _, exists := r.MultipartForm.Value["primary"]; exists {
-		return artifactUploadInput{}, nil, errorf(apicode.ArtifactInput, "primary is fixed at issue creation")
+		return input, nil, true, errorf(apicode.ArtifactInput, "primary is fixed at issue creation")
 	}
 	precondition, err := multipartJSONField[model.EditPrecondition](r, "precondition")
 	if err != nil {
-		return artifactUploadInput{}, nil, err
+		return input, nil, true, err
 	}
 	deleteCount, err := multipartJSONField[int64](r, "delete_count")
 	if err != nil {
-		return artifactUploadInput{}, nil, err
+		return input, nil, true, err
 	}
 	sentName := r.FormValue("name")
 	warnOfALoneCR(r, "name", sentName)
 	name := strings.TrimSpace(sentName)
-	file, header, err := r.FormFile("file")
+	files := r.MultipartForm.File["file"]
 	if len(r.MultipartForm.Value["content"]) > 0 {
-		if err == nil {
-			_ = file.Close()
-		}
-		return artifactUploadInput{}, nil, errorf(apicode.ArtifactInput, "provide either a file or inline JSON content")
+		return input, nil, true, errorf(apicode.ArtifactInput, "provide either a file or inline JSON content")
 	}
-	if err != nil {
-		return artifactUploadInput{}, nil, errorf(apicode.InvalidArtifact, "artifact file is required")
+	if len(files) == 0 {
+		return input, nil, true, errorf(apicode.InvalidArtifact, "artifact file is required")
 	}
+	header = files[0]
 	contentType := uploadContentType(header.Header.Get("Content-Type"), name)
 	sources := r.MultipartForm.Value[contracts.DispatchUploadSourceField]
 	return artifactUploadInput{
@@ -494,10 +520,10 @@ func (s *server) multipartArtifactUpload(r *http.Request) (artifactUploadInput, 
 		deleteCount:  deleteCount,
 		contentType:  contentType,
 		summary:      strings.TrimSpace(r.FormValue("summary")),
-		supplied:     supplied,
+		supplied:     input.supplied,
 		file:         true,
 		filePicker:   slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
-	}, file, nil
+	}, header, true, nil
 }
 
 func uploadContentType(declared, name string) string {

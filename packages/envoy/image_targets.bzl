@@ -25,6 +25,7 @@ _TELEMETRY = "//packages/envoy/internal/dispatch/telemetry:reader/redpanda-conne
 _STE = "//packages/envoy/internal/dispatch/specform/ste:LICENSE"
 _CHART = "//packages/envoy/infra/internal/natschart:LICENSE"
 _PLAIN_WORDS = "//packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE"
+_MULTIPART = "//packages/envoy/internal/dispatch/api:artifact_upload_multipart_LICENSE"
 
 def _deb_repos(name):
     return {arch: "envoy_%s_debs_%s" % (name, arch) for arch in ["amd64", "arm64"]}
@@ -89,7 +90,7 @@ def _listener_image():
         binaries = list(binaries),
         collector = _COLLECT,
         module = "packages/envoy",
-        srcs = _WORK + [_STE],
+        srcs = _WORK + [_STE, _MULTIPART],
     )
     go_notices(
         name = "smoke_infra_go_notices",
