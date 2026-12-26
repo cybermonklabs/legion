@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -69,8 +70,7 @@ func (s *reserveStandIn) read() []time.Duration {
 	s.mu.Lock()
 	before := len(s.waits)
 	s.mu.Unlock()
-	var into []any
-	if _, err := s.client.get(s.t.Context(), s.server.URL+"/repos/example-org/example-repo/pulls", &into); err != nil {
+	if _, err := s.client.openPulls(s.t.Context(), survivalRepo); err != nil {
 		s.t.Fatal(err)
 	}
 	s.mu.Lock()
@@ -129,6 +129,8 @@ func TestGitHubClientReserveWaitsOnlyUnderIt(t *testing.T) {
 			{"X-RateLimit-Remaining": "100"}}, nil},
 		{"a reset over an hour ahead", 5000, []map[string]string{
 			{"X-RateLimit-Remaining": "100", "X-RateLimit-Reset": resetIn(3 * time.Hour)}}, []time.Duration{time.Hour}},
+		{"a reset past any duration", 5000, []map[string]string{
+			{"X-RateLimit-Remaining": "100", "X-RateLimit-Reset": "1000000000000"}}, []time.Duration{time.Hour}},
 		{"a reset already past", 5000, []map[string]string{
 			{"X-RateLimit-Remaining": "100", "X-RateLimit-Reset": resetIn(-time.Minute)}}, nil},
 	} {
@@ -150,12 +152,15 @@ func TestGitHubClientReserveWaitEndsWithTheContext(t *testing.T) {
 	t.Parallel()
 	s := newReserveStandIn(t, 5000, map[string]string{"X-RateLimit-Remaining": "1", "X-RateLimit-Reset": resetIn(30 * time.Minute)})
 	s.read()
-	s.client.reserve.sleep = sleepOrDone
 	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	var into []any
-	if _, err := s.client.get(ctx, s.server.URL+"/next", &into); err == nil || !strings.Contains(err.Error(), "rate limit") {
-		t.Fatalf("a read whose context ended in the wait: %v, want a failure naming the wait", err)
+	var waited time.Duration
+	s.client.reserve.sleep = func(ctx context.Context, d time.Duration) error {
+		waited = d
+		cancel()
+		return sleepOrDone(ctx, d)
+	}
+	if _, err := s.client.openPulls(ctx, survivalRepo); !errors.Is(err, context.Canceled) || waited != 30*time.Minute+time.Second {
+		t.Fatalf("a read whose context ended in its wait of %v: %v, want the wait to end with the context", waited, err)
 	}
 	if s.reads != 1 {
 		t.Fatalf("GitHub answered %d reads, want the first alone", s.reads)
@@ -196,8 +201,8 @@ func TestGitHubClientReserveAppliesToARedirectedRequest(t *testing.T) {
 		remaining string
 		want      []string
 	}{
-		{"4999", []string{"GET /start", "wait 10m1s", "GET /moved"}},
-		{"5000", []string{"GET /start", "GET /moved"}},
+		{"4999", []string{"GET /repos/" + survivalRepo + "/pulls", "wait 10m1s", "GET /moved"}},
+		{"5000", []string{"GET /repos/" + survivalRepo + "/pulls", "GET /moved"}},
 	} {
 		t.Run(row.remaining, func(t *testing.T) {
 			t.Parallel()
@@ -208,7 +213,7 @@ func TestGitHubClientReserveAppliesToARedirectedRequest(t *testing.T) {
 				mu.Lock()
 				events = append(events, r.Method+" "+r.URL.Path)
 				mu.Unlock()
-				if r.URL.Path == "/start" {
+				if r.URL.Path == "/repos/"+survivalRepo+"/pulls" {
 					w.Header().Set("X-RateLimit-Remaining", row.remaining)
 					w.Header().Set("X-RateLimit-Reset", resetIn(10*time.Minute))
 					http.Redirect(w, r, "/moved", http.StatusMovedPermanently)
@@ -230,8 +235,7 @@ func TestGitHubClientReserveAppliesToARedirectedRequest(t *testing.T) {
 				clock = clock.Add(d)
 				return nil
 			}
-			var into []any
-			if _, err := client.get(t.Context(), server.URL+"/start", &into); err != nil {
+			if _, err := client.openPulls(t.Context(), survivalRepo); err != nil {
 				t.Fatal(err)
 			}
 			mu.Lock()
