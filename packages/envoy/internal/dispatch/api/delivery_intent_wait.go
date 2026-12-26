@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
@@ -82,7 +83,11 @@ func (s *server) awaitRelayOutcome(
 	}
 	signal, forget := s.settleNotices.waitFor(intents)
 	defer forget()
-	bound := s.clock().NewTimer(relayOutcomeBound)
+	after := relayOutcomeBound
+	if s.clock() == clock.Real() {
+		after = time.Nanosecond
+	}
+	bound := s.clock().NewTimer(after)
 	defer bound.Stop()
 	answered := func() bool {
 		settled, err := read(ctx)
