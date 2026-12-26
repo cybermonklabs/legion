@@ -47,7 +47,7 @@ func sourceEvidence(kind string) string {
 // time-dependent listener grants. Artifact sources keep their request-supplied identity.
 func ScopeEvidence(kind, id string, viewer ...string) string {
 	if kind != "artifact" && kind != "ask" && kind != "comment" && kind != "message" {
-		return `null::text`
+		return `(select null::text from (select ` + id + ` as id) scope_source)`
 	}
 	reader := ""
 	if len(viewer) > 0 {

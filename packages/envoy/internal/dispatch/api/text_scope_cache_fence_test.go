@@ -336,11 +336,7 @@ func TestAScopeDefinitionChangeCannotBeBlessedByRefill(t *testing.T) {
 	t.Parallel()
 	f := newDynamicScopeFixture(t)
 	tags := f.warm(t, f.document)
-	var original string
-	if err := f.server.database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.scope_cache_access_written()'::regprocedure)`).Scan(&original); err != nil {
-		t.Fatal(err)
-	}
-	scopeFunctionMutation(t, f, "public.scope_cache_access_written()",
+	_, restore := scopeFunctionMutation(t, f, "public.scope_cache_access_written()",
 		"if tg_table_name = 'route_roster_session_projects' then",
 		"if tg_table_name='access_group_members' then return null; end if;\n  if tg_table_name = 'route_roster_session_projects' then")
 	scopeGrant(t, f)
@@ -356,7 +352,7 @@ func TestAScopeDefinitionChangeCannotBeBlessedByRefill(t *testing.T) {
 	if ready {
 		t.Fatal("changed definition left the projection trusted")
 	}
-	seedExec(t, f.server.database, "the authentic tracked function", original)
+	restore()
 	drainScopeCache(t, f.server.database)
 	f.warm(t, "")
 }
@@ -368,17 +364,26 @@ func TestPendingScopeProofControlsObserveStaleResponses(t *testing.T) {
 	}
 }
 
-func scopeFunctionMutation(t *testing.T,f dynamicScopeFixture,signature,old,new string) string {
+func scopeFunctionMutation(t *testing.T, f dynamicScopeFixture, signature, old, new string) (string, func()) {
 	t.Helper()
 	var definition string
-	if err:=f.server.database.Pool.QueryRow(t.Context(),`select pg_get_functiondef($1::regprocedure)`,signature).Scan(&definition);err!=nil { t.Fatal(err) }
-	if !strings.Contains(definition,old) { t.Fatalf("mutation %s has no exact operand %q",signature,old) }
-	if _,err:=f.server.database.Pool.Exec(t.Context(),strings.Replace(definition,old,new,1));err!=nil { t.Fatal(err) }
+	if err := f.server.database.Pool.QueryRow(t.Context(), `select pg_get_functiondef($1::regprocedure)`, signature).Scan(&definition); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(definition, old) {
+		t.Fatalf("mutation %s has no exact operand %q", signature, old)
+	}
+	if _, err := f.server.database.Pool.Exec(t.Context(), strings.Replace(definition, old, new, 1)); err != nil {
+		t.Fatal(err)
+	}
 	var manifest string
 	if err := f.server.database.Pool.QueryRow(t.Context(), store.ScopeCacheManifestSQL).Scan(&manifest); err != nil {
 		t.Fatal(err)
 	}
-	return manifest
+	return manifest, func() {
+		t.Helper()
+		seedExec(t, f.server.database, "the original scope function", definition)
+	}
 }
 
 func pendingScopeControl(t *testing.T,fault string) {
@@ -386,16 +391,17 @@ func pendingScopeControl(t *testing.T,fault string) {
 	f:=newDynamicScopeFixture(t)
 	target:="/api/v1/issues/"+f.issue+"/comments"
 	manifest := ""
+	var restore func()
 	switch fault {
 	case "omit access fact":
-		manifest = scopeFunctionMutation(t,f,"public.scope_cache_access_written()","if tg_table_name = 'route_roster_session_projects' then","if tg_table_name='access_group_members' then return null; end if;\n  if tg_table_name = 'route_roster_session_projects' then")
+		manifest, restore = scopeFunctionMutation(t,f,"public.scope_cache_access_written()","if tg_table_name = 'route_roster_session_projects' then","if tg_table_name='access_group_members' then return null; end if;\n  if tg_table_name = 'route_roster_session_projects' then")
 	case "omit topology reach":
 		pendingTopologyControl(t, f)
 		return
 	case "retire root early":
-		manifest = scopeFunctionMutation(t,f,"public.scope_cache_process(bigint,bigint,integer)","last_kind:=fact.after_kind;","delete from public.scope_cache_pending where id=p_id; return;\n  last_kind:=fact.after_kind;")
+		manifest, restore = scopeFunctionMutation(t,f,"public.scope_cache_process(bigint,bigint,integer)","last_kind:=fact.after_kind;","delete from public.scope_cache_pending where id=p_id; return;\n  last_kind:=fact.after_kind;")
 	case "delete unrelated facts":
-		manifest = scopeFunctionMutation(t,f,"public.scope_cache_process(bigint,bigint,integer)","if fact.origin<>0 then","if fact.origin<>0 then if fact.origin=1 then delete from public.scope_cache_pending where id<>p_id; end if;")
+		manifest, restore = scopeFunctionMutation(t,f,"public.scope_cache_process(bigint,bigint,integer)","if fact.origin<>0 then","if fact.origin<>0 then if fact.origin=1 then delete from public.scope_cache_pending where id<>p_id; end if;")
 	}
 	if fault=="omit access fact" || fault=="retire root early" || fault=="delete unrelated facts" {
 		drainScopeCache(t,f.server.database,manifest)
@@ -425,6 +431,13 @@ func pendingScopeControl(t *testing.T,fault string) {
 				t.Fatalf("saved-block control did not expose the stale quoted response: %d %s",response.Code,response.Body.String())
 			}
 		}
+		seedExec(t, f.server.database, "restore the temporal projection through authentic recovery", `update scope_cache_state set complete=false where id=true`)
+		drainScopeCache(t, f.server.database)
+		restored, _ := f.server.pollPath(t, "bob", target, tags[target])
+		if restored.Code != http.StatusOK || replyBlockDocumentOf(t, restored.Body.Bytes(), f.quoted, target) != "null" {
+			t.Fatalf("restored temporal tracking: %d %s", restored.Code, restored.Body.String())
+		}
+		f.warm(t, "")
 		return
 	}
 	tags:=f.warm(t,f.document)
@@ -448,6 +461,9 @@ func pendingScopeControl(t *testing.T,fault string) {
 	if freshMap.Code!=http.StatusNotFound {
 		t.Fatalf("%s control had no real denied source: %d %s",fault,freshMap.Code,freshMap.Body.String())
 	}
+	restore()
+	drainScopeCache(t, f.server.database)
+	f.requireChanged(t, tags, "")
 }
 
 func pendingTopologyControl(t *testing.T, f dynamicScopeFixture) {
@@ -474,5 +490,8 @@ func pendingTopologyControl(t *testing.T, f dynamicScopeFixture) {
 	if denied.Code!=http.StatusNotFound {
 		t.Fatalf("topology control has no real denied map: %d %s",denied.Code,denied.Body.String())
 	}
+	seedExec(t, f.server.database, "rebuild the removed topology through authentic recovery", `update scope_cache_state set complete=false where id=true`)
+	drainScopeCache(t, f.server.database)
+	f.requireChanged(t, provisional, "")
 }
 

@@ -274,6 +274,63 @@ func TestADirectAndReplicaAccessWriterRefreshesActualConditionalAnswers(t *testi
 	}
 }
 
+func TestANonObjectRosterProjectionPreservesDirectAndReplicaWriters(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"origin", "replica"} {
+		t.Run(mode, func(t *testing.T) {
+			for _, projects := range []string{`null`, `[]`, `"unknown"`, `42`, `true`} {
+				t.Run(projects, func(t *testing.T) {
+					f := newDynamicScopeFixture(t)
+					scopeGrant(t, f)
+					seedExec(t, f.server.database, "a live narrow roster for a wider session", `
+						insert into route_roster(answered,sessions,sent_at,expires_at)
+						values(true,jsonb_build_array(jsonb_build_object('session_id',$1::text,
+							'projects',jsonb_build_array('DYN'))),now(),now()+interval '1 hour')`, dynamicScopeSession)
+					drainScopeCache(t, f.server.database)
+					var original []byte
+					if err := f.server.database.Pool.QueryRow(t.Context(), `
+						select projects from route_roster_session_projects where id=true`).Scan(&original); err != nil {
+						t.Fatal(err)
+					}
+					write := func(value string) {
+						t.Helper()
+						tx, err := f.server.database.Pool.Begin(t.Context())
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer func() { _ = tx.Rollback(t.Context()) }()
+						if _, err := tx.Exec(t.Context(), `select set_config('session_replication_role',$1,true)`, mode); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := tx.Exec(t.Context(), `
+							update route_roster_session_projects set projects=$1::jsonb where id=true`, value); err != nil {
+							t.Fatalf("a %s writer's schema-permitted projects value %s was rejected: %v", mode, value, err)
+						}
+						var retained string
+						if err := tx.QueryRow(t.Context(), `show session_replication_role`).Scan(&retained); err != nil {
+							t.Fatal(err)
+						}
+						if retained != mode {
+							t.Fatalf("roster writer changed replication role: got %q, want %q", retained, mode)
+						}
+						if err := tx.Commit(t.Context()); err != nil {
+							t.Fatal(err)
+						}
+					}
+					readable := f.warm(t, f.document)
+					write(projects)
+					f.requireChanged(t, readable, "")
+					denied := f.warm(t, "")
+					write(string(original))
+					f.requireChanged(t, denied, f.document)
+					drainScopeCache(t, f.server.database)
+					f.warm(t, f.document)
+				})
+			}
+		})
+	}
+}
+
 func TestAMissingRequiredCommentNeverUsesItsReadableDescendantsSpec(t *testing.T) {
 	t.Parallel()
 	f := newDynamicScopeFixture(t)
