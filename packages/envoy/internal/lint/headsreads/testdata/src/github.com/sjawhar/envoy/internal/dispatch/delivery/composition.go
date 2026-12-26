@@ -143,6 +143,26 @@ func RegisteredCommentComposition() string { // want `^headsreads: RegisteredCom
 	return registeredCommentComposition
 }
 
+var registeredCarriageReturnComment = "--\r/*\nselect */ " + headStoredAtQuery
+
+func RegisteredCarriageReturnComment() string { // want `^headsreads: RegisteredCarriageReturnComment runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return registeredCarriageReturnComment
+}
+
+var registeredLineFeedComment = "--\n/*\nselect */ " + headStoredAtQuery
+
+func RegisteredLineFeedComment() string { // want `^headsreads: RegisteredLineFeedComment runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return registeredLineFeedComment
+}
+
+var carriageReturnComposition = "--\r/* select /* nested with */ comment */ select head from (" + headStoredAtWriterRead + ") carriage_heads"
+
+func CarriageReturnComposition() string { return carriageReturnComposition }
+
+var verticalTabComposition = "\vselect head from (" + headStoredAtWriterRead + ") vertical_heads"
+
+func VerticalTabComposition() string { return verticalTabComposition }
+
 var registeredTerminatedComposition = headStoredAtWriterRead + ";\n"
 
 // RegisteredTerminatedComposition adds only a statement terminator.
@@ -431,6 +451,20 @@ func BlankInitializerBypass() string { // want `^headsreads: BlankInitializerByp
 	return blankSlots[0].blankPick.query(HeadAnswers{})
 }
 
+var blankStringStatements, _ = []string{""}, copy(blankStringStatements, []string{headStoredAtQuery})
+
+func BlankStringSiblingBypass() string { // want `^headsreads: BlankStringSiblingBypass runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return blankStringStatements[0]
+}
+
+var blankUnmentioned, blankSecondStatements, _ = "head", []string{""}, copy(blankSecondStatements, []string{pairedConstCanonicalQuery})
+
+func BlankSecondSiblingBypass() string { // want `^headsreads: BlankSecondSiblingBypass runs pairedConstCanonicalQuery, the one statement of the read PairedConstCanonical, and not through PairedConstCanonical:`
+	return blankSecondStatements[0]
+}
+
+func BlankUnmentionedSibling() string { return blankUnmentioned }
+
 var _, blankSiblingCanonicalQuery = headStoredAtQuery, "select head from pull_request_heads where blank_sibling = $1"
 
 func blankSiblingCanonicalOwner() string {
@@ -439,6 +473,77 @@ func blankSiblingCanonicalOwner() string {
 }
 
 func CallBlankSiblingCanonicalOwner() string { return blankSiblingCanonicalOwner() }
+
+type elidedBlankSlot struct{ elidedBlankPick headsStatement }
+
+var elidedBlankSlots = []elidedBlankSlot{{elidedBlankPick: headsStatement{}}}
+
+var _, elidedBlankReady = copy(elidedBlankSlots, []elidedBlankSlot{{elidedBlankPick: headsStatement{writer: headStoredAtQuery}}}), true
+
+func ElidedBlankInitializerBypass() string { // want `^headsreads: ElidedBlankInitializerBypass runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return elidedBlankSlots[0].elidedBlankPick.query(HeadAnswers{})
+}
+
+func ElidedBlankSiblingBypass() string { // want `^headsreads: ElidedBlankSiblingBypass runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	if !elidedBlankReady {
+		return ""
+	}
+	return elidedBlankSlots[0].elidedBlankPick.query(HeadAnswers{})
+}
+
+var _, elidedBlankSiblingCanonicalQuery = headStoredAtQuery, "select head from pull_request_heads where elided_blank_sibling = $1"
+
+func elidedBlankSiblingCanonicalOwner() string {
+	_ = elidedBlankReady
+	_ = genericView
+	return elidedBlankSiblingCanonicalQuery
+}
+
+func CallElidedBlankSiblingCanonicalOwner() string { return elidedBlankSiblingCanonicalOwner() }
+
+type elidedCleanSlot struct{ elidedCleanPick headsStatement }
+
+var elidedCleanSlots = []elidedCleanSlot{{elidedCleanPick: headsStatement{}}}
+
+func ElidedBlankInitializerClean() string {
+	return elidedCleanSlots[0].elidedCleanPick.query(HeadAnswers{})
+}
+
+type elidedMapSlot struct{ elidedMapPick headsStatement }
+
+var elidedMapSlots = map[string]*elidedMapSlot{"head": {elidedMapPick: headsStatement{}}}
+
+var _ = func() bool {
+	elidedMapSlots = map[string]*elidedMapSlot{"head": {elidedMapPick: headsStatement{writer: headStoredAtQuery}}}
+	return true
+}()
+
+func ElidedMapPointerBypass() string { // want `^headsreads: ElidedMapPointerBypass runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return elidedMapSlots["head"].elidedMapPick.query(HeadAnswers{})
+}
+
+type genericSlot[T any] struct{ genericPick headsStatement }
+
+var genericSaved genericSlot[int]
+
+var genericView, _ = &genericSaved, func() bool {
+	genericSaved = genericSlot[int]{genericPick: headsStatement{writer: headStoredAtQuery}}
+	return true
+}()
+
+func GenericBlankInitializerBypass() string { // want `^headsreads: GenericBlankInitializerBypass runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return genericSaved.genericPick.query(HeadAnswers{})
+}
+
+type pairedGenericSlot[T, U any] struct{ pairedGenericPick headsStatement }
+
+var pairedGenericSlots = []pairedGenericSlot[int, string]{{pairedGenericPick: headsStatement{}}}
+
+var _, pairedGenericReady = copy(pairedGenericSlots, []pairedGenericSlot[int, string]{{pairedGenericPick: headsStatement{writer: headStoredAtQuery}}}), true
+
+func GenericElidedBlankInitializerBypass() string { // want `^headsreads: GenericElidedBlankInitializerBypass runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
+	return pairedGenericSlots[0].pairedGenericPick.query(HeadAnswers{})
+}
 
 const blankClosureCanonicalQuery = "select head from pull_request_heads where blank_closure = $1"
 
@@ -501,3 +606,48 @@ func mixedInheritedOwner() string { // want `^headsreads: mixedInheritedOwner re
 }
 
 func MixedInheritedCanonical() string { return mixedInheritedOwner() }
+
+const storedReassemblyRelation = `pull_request_heads (repo, checked_at) as not materialized (
+	select repo, checked_at from public.pull_request_heads)`
+
+const storedReassemblyWith = "with recursive " + storedReassemblyRelation + "\n"
+
+const storedReassemblyQuery = "select repo, checked_at from pull_request_heads where repo = $1"
+
+const storedReassemblyWriterRead = storedReassemblyWith + storedReassemblyQuery
+
+func StoredReassembly() string { return storedReassemblyWriterRead }
+
+var registeredStoredReassembly = "with recursive " + storedReassemblyRelation + "\n" + storedReassemblyQuery
+
+func RegisteredStoredReassembly() string { // want `^headsreads: RegisteredStoredReassembly runs storedReassemblyQuery, the one statement of the read StoredReassembly, and not through StoredReassembly:`
+	return registeredStoredReassembly
+}
+
+var storedReassemblyOuterQuery = "select repo from (" + storedReassemblyWriterRead + ") reassembled_heads limit 1"
+
+func StoredReassemblyOuter() string { return storedReassemblyOuterQuery }
+
+var storedReassemblyCTEQuery = "with attributed as (" + storedReassemblyWriterRead + ") /* select /* nested table */ values */ select repo from attributed limit 1"
+
+func StoredReassemblyCTE() string { return storedReassemblyCTEQuery }
+
+var storedReassemblyValuesQuery = "with stored as (" + storedReassemblyWriterRead + ") values (1)"
+
+func StoredReassemblyValues() string { return storedReassemblyValuesQuery }
+
+var storedReassemblyTableQuery = "with stored as (" + storedReassemblyWriterRead + ") table stored"
+
+func StoredReassemblyTable() string { return storedReassemblyTableQuery }
+
+var registeredStoredComment = "with stored as (" + storedReassemblyWriterRead + ") /* select /* nested values */ table */ " + storedReassemblyQuery
+
+func RegisteredStoredComment() string { // want `^headsreads: RegisteredStoredComment runs storedReassemblyQuery, the one statement of the read StoredReassembly, and not through StoredReassembly:`
+	return registeredStoredComment
+}
+
+var registeredStoredInnerQuery = "with stored as (select repo from public.pull_request_heads) " + storedReassemblyQuery
+
+func RegisteredStoredInnerQuery() string { // want `^headsreads: RegisteredStoredInnerQuery runs storedReassemblyQuery, the one statement of the read StoredReassembly, and not through StoredReassembly:`
+	return registeredStoredInnerQuery
+}
