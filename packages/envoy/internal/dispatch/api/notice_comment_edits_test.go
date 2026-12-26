@@ -24,10 +24,14 @@ func noticeEditJSON(t *testing.T, value any) []byte {
 	if err := encoder.Encode(value); err != nil {
 		t.Fatal(err)
 	}
-	wire := strings.TrimSuffix(encoded.String(), "\n")
-	wire = strings.ReplaceAll(wire, `\u2028`, "\u2028")
-	wire = strings.ReplaceAll(wire, `\u2029`, "\u2029")
-	return []byte(wire)
+	wire := bytes.TrimSuffix(encoded.Bytes(), []byte("\n"))
+	if bytes.Contains(wire, []byte(`\u2028`)) {
+		wire = bytes.ReplaceAll(wire, []byte(`\u2028`), []byte("\u2028"))
+	}
+	if bytes.Contains(wire, []byte(`\u2029`)) {
+		wire = bytes.ReplaceAll(wire, []byte(`\u2029`), []byte("\u2029"))
+	}
+	return wire
 }
 
 func noticeEditFingerprint(t *testing.T, rig *noticeReceiverRig, id string) string {
@@ -69,9 +73,34 @@ func requireNoticeEditSource(t *testing.T, rig *noticeReceiverRig, id, want stri
 	}
 }
 
-func TestAnEnlargedNoticeOnAClosedIssueKeepsAuthorCorrectionRules(t *testing.T) {
+type noticeEditBoundary int
+
+const (
+	noticeEditBlockUnits noticeEditBoundary = iota
+	noticeEditBlockCount
+	noticeEditRequestBytes
+)
+
+func TestAnEnlargedNoticeBlockCountKeepsAuthorCorrectionRules(t *testing.T) {
 	t.Parallel()
 	rig := newNoticeReceiverRig(t)
+	runEnlargedNoticeAuthorCorrectionRules(t, rig, noticeEditBlockCount)
+}
+
+func TestAnEnlargedNoticeByteLifecycleKeepsAuthorCorrectionRules(t *testing.T) {
+	t.Parallel()
+	rig := newNoticeReceiverRig(t)
+	runEnlargedNoticeAuthorCorrectionRules(t, rig, noticeEditRequestBytes)
+}
+
+func TestAnEnlargedNoticeUnitsAndEligibilityKeepAuthorCorrectionRules(t *testing.T) {
+	t.Parallel()
+	rig := newNoticeReceiverRig(t)
+	runEnlargedNoticeAuthorCorrectionRules(t, rig, noticeEditBlockUnits)
+}
+
+func runEnlargedNoticeAuthorCorrectionRules(t *testing.T, rig *noticeReceiverRig, boundary noticeEditBoundary) {
+	t.Helper()
 	const ordinaryBytes = 1048576
 	const physicalBytes = 1419928
 	const suffix = "\n\n<!-- legion-outbox:7 -->"
@@ -224,30 +253,34 @@ func TestAnEnlargedNoticeOnAClosedIssueKeepsAuthorCorrectionRules(t *testing.T) 
 	countRaw := "alpha " + personRaw + "\n\n" + strings.Repeat("x\n\n", 32766) + "<!-- legion-outbox:7 -->"
 	countSource := "alpha " + personSource + "\n\n" + strings.Repeat("x\n\n", 32766) + strings.TrimPrefix(sentence, "\n\n") + suffix
 	rows := []struct {
+		boundary          noticeEditBoundary
 		name, raw, source string
 		metadata          any
 		blocks, units     int
 	}{
-		{"block units", unitRaw, unitSource, nil, 3, 33446},
-		{"block count", countRaw, countSource, map[string]any{"status": 403, "code": "PROJECT_SCOPE"}, 32769, len(strings.TrimPrefix(sentence, "\n\n"))},
-		{"request bytes", byteRaw, byteSource, nil, 37, 30400},
+		{noticeEditBlockUnits, "block units", unitRaw, unitSource, nil, 3, 33446},
+		{noticeEditBlockCount, "block count", countRaw, countSource, map[string]any{"status": 403, "code": "PROJECT_SCOPE"}, 32769, len(strings.TrimPrefix(sentence, "\n\n"))},
+		{noticeEditRequestBytes, "request bytes", byteRaw, byteSource, nil, 37, 30400},
 	}
-	var byteID, unitID string
-	for rowIndex, row := range rows {
+	var commentID string
+	for _, row := range rows {
+		if row.boundary != boundary {
+			continue
+		}
 		t.Run(row.name, func(t *testing.T) {
 			rawBytes := len(noticeEditJSON(t, rig.input(row.raw)))
 			sourceBytes := len(noticeEditJSON(t, rig.input(row.source)))
 			checkFixture(t, row.source, row.blocks, row.units)
-			switch rowIndex {
-			case 0:
+			switch row.boundary {
+			case noticeEditBlockUnits:
 				if rawBytes > ordinaryBytes || sourceBytes > ordinaryBytes {
 					t.Fatal("unit fixture does not isolate generated per-block growth")
 				}
-			case 1:
+			case noticeEditBlockCount:
 				if rawBytes > ordinaryBytes || sourceBytes > ordinaryBytes {
 					t.Fatal("count fixture also exceeds the byte bound")
 				}
-			case 2:
+			case noticeEditRequestBytes:
 				if rawBytes != ordinaryBytes-266 || sourceBytes != rawBytes+3202 || sourceBytes <= ordinaryBytes {
 					t.Fatalf("byte-only boundary is raw=%d source=%d, want %d and %d", rawBytes, sourceBytes, ordinaryBytes-266, ordinaryBytes-266+3202)
 				}
@@ -262,12 +295,7 @@ func TestAnEnlargedNoticeOnAClosedIssueKeepsAuthorCorrectionRules(t *testing.T) 
 			if comment.Body != row.source || comment.Author.ID != "legion-daemon:TEST" {
 				t.Fatal("notice create did not store the independent complete expected source and daemon author")
 			}
-			if rowIndex == 0 {
-				unitID = comment.ID
-			}
-			if rowIndex == 2 {
-				byteID = comment.ID
-			}
+			commentID = comment.ID
 			current := row.source
 			for route := range routes {
 				for _, keyed := range []bool{false, true} {
@@ -286,7 +314,7 @@ func TestAnEnlargedNoticeOnAClosedIssueKeepsAuthorCorrectionRules(t *testing.T) 
 							}
 							key := ""
 							if keyed {
-								key = fmt.Sprintf("notice-edit-%d-%d-%d", rowIndex, route, change)
+								key = fmt.Sprintf("notice-edit-%d-%d-%d", row.boundary, route, change)
 							}
 							raw := noticeEditJSON(t, rig.input(body))
 							response, request := send(t, route, comment.ID, "notice-daemon-no-status", key, raw, "")
@@ -309,76 +337,208 @@ func TestAnEnlargedNoticeOnAClosedIssueKeepsAuthorCorrectionRules(t *testing.T) 
 			if read.Body != current || !read.Indexed || len(read.Blocks) != row.blocks {
 				t.Fatalf("current body read has %d blocks, indexed=%t, want %d blocks of submitted source", len(read.Blocks), read.Indexed, row.blocks)
 			}
+			body := row.source
+			status, code := http.StatusBadRequest, "CAP_EXCEEDED"
+			switch row.boundary {
+			case noticeEditBlockUnits:
+				body = strings.Repeat("z", 32001-31686) + body
+			case noticeEditBlockCount:
+				body += sentence
+			case noticeEditRequestBytes:
+				body = strings.Repeat("z", ordinaryBytes-rawBytes+1) + body
+				status, code = http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE"
+			}
+			raw := noticeEditJSON(t, rig.input(body))
 			for route := range routes {
-				key := fmt.Sprintf("notice-over-%d-%d", rowIndex, route)
-				body := row.source
-				status, code := http.StatusBadRequest, "CAP_EXCEEDED"
-				switch rowIndex {
-				case 0:
-					body = strings.Repeat("z", 32001-31686) + body
-				case 1:
-					body += sentence
-				case 2:
-					body = strings.Repeat("z", ordinaryBytes-rawBytes+1) + body
-					status, code = http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE"
-				}
+				key := fmt.Sprintf("notice-over-%d-%d", row.boundary, route)
 				refused(t, comment.ID, status, code, func() *httptest.ResponseRecorder {
-					response, request := send(t, route, comment.ID, "notice-daemon-no-status", key, noticeEditJSON(t, rig.input(body)), "")
+					response, request := send(t, route, comment.ID, "notice-daemon-no-status", key, raw, "")
 					if response.Code == status {
-						replay(t, request, noticeEditJSON(t, rig.input(body)), response)
+						replay(t, request, raw, response)
 					}
 					return response
 				})
 			}
 		})
 	}
-	if byteID == "" || unitID == "" {
-		t.Fatal("notice boundary setup did not produce every edit fixture")
+	if commentID == "" {
+		t.Fatal("notice boundary setup did not produce its edit fixture")
+	}
+	if boundary == noticeEditBlockCount {
+		return
 	}
 
+	if boundary == noticeEditBlockUnits {
+		unitID := commentID
+		t.Run("unrelated backslashes grant no source allowance", func(t *testing.T) {
+			for _, row := range []struct{ name, body string }{
+				{"unrelated slash", strings.Repeat(`x\ `, 10667) + "x"},
+				{"agent document link", strings.Repeat(`dispatch\://agent/s1/artifact/notes `, 1000)},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					refused(t, unitID, http.StatusBadRequest, "CAP_EXCEEDED", func() *httptest.ResponseRecorder {
+						response, _ := send(t, 1, unitID, "notice-daemon-no-status", "", noticeEditJSON(t, rig.input(row.body)), "")
+						return response
+					})
+				})
+			}
+		})
+
+		t.Run("ordinary root keeps carried source offsets and preconditions", func(t *testing.T) {
+			body := partySource + "\n\nomega"
+			for route := range routes {
+				read, _ := readBody(t, ordinaryRoot.ID)
+				if len(read.Blocks) != 2 {
+					t.Fatalf("ordinary root has %d blocks, want two", len(read.Blocks))
+				}
+				input := rig.input(body)
+				input["blocks"] = carriedBlocks(read.Blocks[1].ID, 0, read.Blocks[0].ID, 33442)
+				if routes[route].method != http.MethodPut {
+					input["base_revision"] = read.revision
+				}
+				response, _ := send(t, route, ordinaryRoot.ID, "notice-daemon-no-status", "", noticeEditJSON(t, input), "")
+				requireNoticeAnswer(t, response, http.StatusOK, "")
+				requireNoticeEditSource(t, rig, ordinaryRoot.ID, body)
+				written, tag := readBody(t, ordinaryRoot.ID)
+				if len(written.Blocks) != 2 || written.Blocks[0].ID != read.Blocks[1].ID || written.Blocks[1].ID != read.Blocks[0].ID || written.Blocks[1].From != 33442 || written.Blocks[1].To != 33447 || written.Blocks[1].Text != "omega" {
+					t.Fatal("carried block IDs or offsets used the measured body instead of submitted source")
+				}
+				for _, invalid := range []map[string]any{
+					{"body": body, "blocks": carriedBlocks("not-a-block", 0), "base_revision": written.revision},
+					{"body": body, "blocks": carriedBlocks(written.Blocks[0].ID, -1), "base_revision": written.revision},
+				} {
+					if routes[route].method == http.MethodPut {
+						delete(invalid, "base_revision")
+					}
+					refused(t, ordinaryRoot.ID, http.StatusBadRequest, "INVALID_COMMENT", func() *httptest.ResponseRecorder {
+						response, _ := send(t, route, ordinaryRoot.ID, "notice-daemon-no-status", "", noticeEditJSON(t, invalid), tag)
+						return response
+					})
+				}
+				if routes[route].method != http.MethodPut {
+					refused(t, ordinaryRoot.ID, http.StatusBadRequest, "INVALID_COMMENT", func() *httptest.ResponseRecorder {
+						response, _ := send(t, route, ordinaryRoot.ID, "notice-daemon-no-status", "", noticeEditJSON(t, map[string]any{"body": body, "blocks": carriedBlocks(written.Blocks[0].ID, 0)}), "")
+						return response
+					})
+				}
+			}
+			_, current := readBody(t, ordinaryRoot.ID)
+			for _, row := range []struct {
+				name, tag string
+				status    int
+				code      string
+			}{
+				{"missing", "missing", http.StatusBadRequest, "PRECONDITION_REQUIRED"},
+				{"wildcard", "*", http.StatusBadRequest, "PRECONDITION_REQUIRED"},
+				{"stale", `"0-stale"`, http.StatusConflict, "PRECONDITION_FAILED"},
+				{"weak", "W/" + current, http.StatusConflict, "PRECONDITION_FAILED"},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					refused(t, ordinaryRoot.ID, row.status, row.code, func() *httptest.ResponseRecorder {
+						response, _ := send(t, 2, ordinaryRoot.ID, "notice-daemon-no-status", "", noticeEditJSON(t, rig.input(body)), row.tag)
+						return response
+					})
+				})
+			}
+		})
+
+		t.Run("excluded authors placements and refusal order", func(t *testing.T) {
+			const ask = ":::ask{urgency=\"med\"}\nWhich transport?\n\n- A: first\n- B: second\n:::"
+			largeDecision := partySource + "\n\n" + ask
+			for _, row := range []struct{ name, id string }{
+				{"own reply", reply.ID}, {"own document", document.ID}, {"own margin", margin.ID},
+				{"own ask-linked comment", askComment.ID}, {"own other-project root", foreign.ID},
+				{"another author", personID},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					for _, body := range []string{partySource, largeDecision} {
+						refused(t, row.id, http.StatusBadRequest, "CAP_EXCEEDED", func() *httptest.ResponseRecorder {
+							response, _ := send(t, 1, row.id, "notice-daemon-no-status", "", noticeEditJSON(t, rig.input(body)), "")
+							return response
+						})
+					}
+				})
+			}
+			for _, body := range []string{partySource, largeDecision} {
+				refused(t, personID, http.StatusBadRequest, "CAP_EXCEEDED", func() *httptest.ResponseRecorder {
+					return rig.asPerson(t, http.MethodPatch, "/api/v2/comments/"+personID, map[string]any{"body": body})
+				})
+				refused(t, ordinarySession.ID, http.StatusBadRequest, "CAP_EXCEEDED", func() *httptest.ResponseRecorder {
+					return rig.serve(rig.caller.presenting(t, http.MethodPatch, "/api/v2/comments/"+ordinarySession.ID, "notice-session", map[string]any{"body": body}))
+				})
+			}
+			refused(t, foreign.ID, http.StatusForbidden, "NOT_AUTHOR", func() *httptest.ResponseRecorder {
+				return rig.serve(rig.caller.presenting(t, http.MethodPatch, "/api/v2/comments/"+foreign.ID, "notice-other-daemon", map[string]any{"body": "small correction"}))
+			})
+			refused(t, ordinaryRoot.ID, http.StatusForbidden, "NOT_AUTHOR", func() *httptest.ResponseRecorder {
+				return rig.asPerson(t, http.MethodPatch, "/api/v2/comments/"+ordinaryRoot.ID, map[string]any{"body": "small correction"})
+			})
+			for _, prefix := range []string{"", "\ufeff"} {
+				body := prefix + partySource + "\n\n<" + sentence + "!--\n\n" + ask
+				measured := prefix + partyRaw + "\n\n<!--\n\n" + ask
+				var decision *itemblocks.DecisionBlock
+				if err := itemblocks.CheckDecisionBlocks("body", body); !errors.As(err, &decision) {
+					t.Fatalf("submitted-source decision fixture holds no card: %v", err)
+				}
+				if err := itemblocks.CheckDecisionBlocks("body", measured); err != nil {
+					t.Fatalf("independent measured fixture should hide the card in an HTML comment: %v", err)
+				}
+				for _, submitted := range []string{body, strings.ReplaceAll(body, "\n", "\r")} {
+					refused(t, ordinaryRoot.ID, http.StatusBadRequest, "DECISION_BLOCK_IN_BODY", func() *httptest.ResponseRecorder {
+						response, _ := send(t, 1, ordinaryRoot.ID, "notice-daemon-no-status", "", noticeEditJSON(t, rig.input(submitted)), "")
+						return response
+					})
+				}
+			}
+		})
+		return
+	}
+
+	byteID := commentID
 	t.Run("effective body spellings and physical ceiling on every reader", func(t *testing.T) {
 		spellings := []struct{ before, after string }{
 			{`{"b\u006fdy":`, `}`},
 			{`{"BODY":`, `,"body":null}`},
 			{`{"body":"earlier","nested":{"body":"ignored"},"Body":`, `,"BODY":null}`},
 		}
+		rawBytes := len(noticeEditJSON(t, byteRaw))
 		for route := range routes {
+			shape := spellings[route]
+			room := ordinaryBytes - len(shape.before) - len(shape.after) - rawBytes
+			if room < 4 {
+				t.Fatalf("effective-body fixture has only %d padding bytes", room)
+			}
+			expected := strings.Repeat("p", room) + byteSource
+			value := string(noticeEditJSON(t, expected))
+			wire := shape.before + strings.ReplaceAll(value, `\\`, `\u005c`) + shape.after
+			remaining := physicalBytes - len(wire)
+			slack := (5 - remaining%5) % 5
+			expected = expected[slack:]
+			value = string(noticeEditJSON(t, expected))
+			wire = shape.before + strings.ReplaceAll(value, `\\`, `\u005c`) + shape.after
+			remaining = physicalBytes - len(wire)
+			if remaining < 0 || remaining%5 != 0 || strings.Count(wire, "x") < remaining/5 {
+				t.Fatal("longest-ASCII fixture cannot reach the physical ceiling without charged padding")
+			}
+			wire = strings.Replace(wire, "x", `\u0078`, remaining/5)
+			measured := shape.before + string(noticeEditJSON(t, strings.Repeat("p", room-slack)+byteRaw)) + shape.after
+			if len(wire) != physicalBytes || len(measured) != ordinaryBytes-slack {
+				t.Fatalf("physical fixture has %d sent bytes and %d measured bytes, want %d and %d", len(wire), len(measured), physicalBytes, ordinaryBytes-slack)
+			}
+			raw, above := []byte(wire), []byte(wire+" ")
 			for _, keyed := range []bool{false, true} {
-				shape := spellings[route]
-				value := string(noticeEditJSON(t, byteSource))
-				room := ordinaryBytes - len(shape.before) - len(shape.after) - len(noticeEditJSON(t, byteRaw))
-				if room < 4 {
-					t.Fatalf("effective-body fixture has only %d padding bytes", room)
-				}
-				expected := strings.Repeat("p", room) + byteSource
-				value = string(noticeEditJSON(t, expected))
-				wire := shape.before + strings.ReplaceAll(value, `\\`, `\u005c`) + shape.after
-				remaining := physicalBytes - len(wire)
-				slack := (5 - remaining%5) % 5
-				expected = expected[slack:]
-				value = string(noticeEditJSON(t, expected))
-				wire = shape.before + strings.ReplaceAll(value, `\\`, `\u005c`) + shape.after
-				remaining = physicalBytes - len(wire)
-				if remaining < 0 || remaining%5 != 0 || strings.Count(wire, "x") < remaining/5 {
-					t.Fatal("longest-ASCII fixture cannot reach the physical ceiling without charged padding")
-				}
-				wire = strings.Replace(wire, "x", `\u0078`, remaining/5)
-				measured := shape.before + string(noticeEditJSON(t, strings.Repeat("p", room-slack)+byteRaw)) + shape.after
-				if len(wire) != physicalBytes || len(measured) != ordinaryBytes-slack {
-					t.Fatalf("physical fixture has %d sent bytes and %d measured bytes, want %d and %d", len(wire), len(measured), physicalBytes, ordinaryBytes-slack)
-				}
 				key := ""
 				if keyed {
 					key = fmt.Sprintf("notice-spelling-%d", route)
 				}
-				response, request := send(t, route, byteID, "notice-daemon-no-status", key, []byte(wire), "")
+				response, request := send(t, route, byteID, "notice-daemon-no-status", key, raw, "")
 				requireNoticeAnswer(t, response, http.StatusOK, "")
 				requireNoticeEditSource(t, rig, byteID, expected)
 				if keyed {
-					replay(t, request, []byte(wire), response)
+					replay(t, request, raw, response)
 				}
 				refused(t, byteID, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", func() *httptest.ResponseRecorder {
-					response, _ := send(t, route, byteID, "notice-daemon-no-status", "", []byte(wire+" "), "")
+					response, _ := send(t, route, byteID, "notice-daemon-no-status", "", above, "")
 					return response
 				})
 			}
@@ -392,10 +552,11 @@ func TestAnEnlargedNoticeOnAClosedIssueKeepsAuthorCorrectionRules(t *testing.T) 
 		t.Fatalf("independent measured byte boundary is %d, want %d", got, ordinaryBytes)
 	}
 	t.Run("all other wire bytes stay charged", func(t *testing.T) {
-		accepted, _ := send(t, 2, byteID, "notice-daemon-no-status", "", noticeEditJSON(t, rig.input(byteAtSource)), "")
+		raw := noticeEditJSON(t, rig.input(byteAtSource))
+		accepted, _ := send(t, 2, byteID, "notice-daemon-no-status", "", raw, "")
 		requireNoticeAnswer(t, accepted, http.StatusOK, "")
 		requireNoticeEditSource(t, rig, byteID, byteAtSource)
-		wire := string(noticeEditJSON(t, rig.input(byteAtSource)))
+		wire := string(raw)
 		variants := []struct{ name, raw string }{
 			{"one whitespace byte", wire + " "},
 			{"unknown member", strings.TrimSuffix(wire, "}") + `,"extra":0}`},
@@ -447,130 +608,9 @@ func TestAnEnlargedNoticeOnAClosedIssueKeepsAuthorCorrectionRules(t *testing.T) 
 		requireNoticeEditSource(t, rig, byteID, byteAtSource[charged:])
 	})
 
-	t.Run("unrelated backslashes grant no source allowance", func(t *testing.T) {
-		for _, row := range []struct{ name, body string }{
-			{"unrelated slash", strings.Repeat(`x\ `, 10667) + "x"},
-			{"agent document link", strings.Repeat(`dispatch\://agent/s1/artifact/notes `, 1000)},
-		} {
-			t.Run(row.name, func(t *testing.T) {
-				refused(t, unitID, http.StatusBadRequest, "CAP_EXCEEDED", func() *httptest.ResponseRecorder {
-					response, _ := send(t, 1, unitID, "notice-daemon-no-status", "", noticeEditJSON(t, rig.input(row.body)), "")
-					return response
-				})
-			})
-		}
-	})
-
-	t.Run("ordinary root keeps carried source offsets and preconditions", func(t *testing.T) {
-		body := partySource + "\n\nomega"
-		for route := range routes {
-			read, _ := readBody(t, ordinaryRoot.ID)
-			if len(read.Blocks) != 2 {
-				t.Fatalf("ordinary root has %d blocks, want two", len(read.Blocks))
-			}
-			input := rig.input(body)
-			input["blocks"] = carriedBlocks(read.Blocks[1].ID, 0, read.Blocks[0].ID, 33442)
-			if routes[route].method != http.MethodPut {
-				input["base_revision"] = read.revision
-			}
-			response, _ := send(t, route, ordinaryRoot.ID, "notice-daemon-no-status", "", noticeEditJSON(t, input), "")
-			requireNoticeAnswer(t, response, http.StatusOK, "")
-			requireNoticeEditSource(t, rig, ordinaryRoot.ID, body)
-			written, tag := readBody(t, ordinaryRoot.ID)
-			if len(written.Blocks) != 2 || written.Blocks[0].ID != read.Blocks[1].ID || written.Blocks[1].ID != read.Blocks[0].ID || written.Blocks[1].From != 33442 || written.Blocks[1].To != 33447 || written.Blocks[1].Text != "omega" {
-				t.Fatal("carried block IDs or offsets used the measured body instead of submitted source")
-			}
-			for _, invalid := range []map[string]any{
-				{"body": body, "blocks": carriedBlocks("not-a-block", 0), "base_revision": written.revision},
-				{"body": body, "blocks": carriedBlocks(written.Blocks[0].ID, -1), "base_revision": written.revision},
-			} {
-				if routes[route].method == http.MethodPut {
-					delete(invalid, "base_revision")
-				}
-				refused(t, ordinaryRoot.ID, http.StatusBadRequest, "INVALID_COMMENT", func() *httptest.ResponseRecorder {
-					response, _ := send(t, route, ordinaryRoot.ID, "notice-daemon-no-status", "", noticeEditJSON(t, invalid), tag)
-					return response
-				})
-			}
-			if routes[route].method != http.MethodPut {
-				refused(t, ordinaryRoot.ID, http.StatusBadRequest, "INVALID_COMMENT", func() *httptest.ResponseRecorder {
-					response, _ := send(t, route, ordinaryRoot.ID, "notice-daemon-no-status", "", noticeEditJSON(t, map[string]any{"body": body, "blocks": carriedBlocks(written.Blocks[0].ID, 0)}), "")
-					return response
-				})
-			}
-		}
-		_, current := readBody(t, ordinaryRoot.ID)
-		for _, row := range []struct {
-			name, tag string
-			status    int
-			code      string
-		}{
-			{"missing", "missing", http.StatusBadRequest, "PRECONDITION_REQUIRED"},
-			{"wildcard", "*", http.StatusBadRequest, "PRECONDITION_REQUIRED"},
-			{"stale", `"0-stale"`, http.StatusConflict, "PRECONDITION_FAILED"},
-			{"weak", "W/" + current, http.StatusConflict, "PRECONDITION_FAILED"},
-		} {
-			t.Run(row.name, func(t *testing.T) {
-				refused(t, ordinaryRoot.ID, row.status, row.code, func() *httptest.ResponseRecorder {
-					response, _ := send(t, 2, ordinaryRoot.ID, "notice-daemon-no-status", "", noticeEditJSON(t, rig.input(body)), row.tag)
-					return response
-				})
-			})
-		}
-		refused(t, byteID, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", func() *httptest.ResponseRecorder {
-			response, _ := send(t, 2, byteID, "notice-daemon-no-status", "", append(noticeEditJSON(t, rig.input(byteAtSource)), ' '), "")
-			return response
-		})
-	})
-
-	t.Run("excluded authors placements and refusal order", func(t *testing.T) {
-		const ask = ":::ask{urgency=\"med\"}\nWhich transport?\n\n- A: first\n- B: second\n:::"
-		largeDecision := partySource + "\n\n" + ask
-		for _, row := range []struct{ name, id string }{
-			{"own reply", reply.ID}, {"own document", document.ID}, {"own margin", margin.ID},
-			{"own ask-linked comment", askComment.ID}, {"own other-project root", foreign.ID},
-			{"another author", personID},
-		} {
-			t.Run(row.name, func(t *testing.T) {
-				for _, body := range []string{partySource, largeDecision} {
-					refused(t, row.id, http.StatusBadRequest, "CAP_EXCEEDED", func() *httptest.ResponseRecorder {
-						response, _ := send(t, 1, row.id, "notice-daemon-no-status", "", noticeEditJSON(t, rig.input(body)), "")
-						return response
-					})
-				}
-			})
-		}
-		for _, body := range []string{partySource, largeDecision} {
-			refused(t, personID, http.StatusBadRequest, "CAP_EXCEEDED", func() *httptest.ResponseRecorder {
-				return rig.asPerson(t, http.MethodPatch, "/api/v2/comments/"+personID, map[string]any{"body": body})
-			})
-			refused(t, ordinarySession.ID, http.StatusBadRequest, "CAP_EXCEEDED", func() *httptest.ResponseRecorder {
-				return rig.serve(rig.caller.presenting(t, http.MethodPatch, "/api/v2/comments/"+ordinarySession.ID, "notice-session", map[string]any{"body": body}))
-			})
-		}
-		refused(t, foreign.ID, http.StatusForbidden, "NOT_AUTHOR", func() *httptest.ResponseRecorder {
-			return rig.serve(rig.caller.presenting(t, http.MethodPatch, "/api/v2/comments/"+foreign.ID, "notice-other-daemon", map[string]any{"body": "small correction"}))
-		})
-		refused(t, ordinaryRoot.ID, http.StatusForbidden, "NOT_AUTHOR", func() *httptest.ResponseRecorder {
-			return rig.asPerson(t, http.MethodPatch, "/api/v2/comments/"+ordinaryRoot.ID, map[string]any{"body": "small correction"})
-		})
-		for _, prefix := range []string{"", "\ufeff"} {
-			body := prefix + partySource + "\n\n<" + sentence + "!--\n\n" + ask
-			measured := prefix + partyRaw + "\n\n<!--\n\n" + ask
-			var decision *itemblocks.DecisionBlock
-			if err := itemblocks.CheckDecisionBlocks("body", body); !errors.As(err, &decision) {
-				t.Fatalf("submitted-source decision fixture holds no card: %v", err)
-			}
-			if err := itemblocks.CheckDecisionBlocks("body", measured); err != nil {
-				t.Fatalf("independent measured fixture should hide the card in an HTML comment: %v", err)
-			}
-			for _, submitted := range []string{body, strings.ReplaceAll(body, "\n", "\r")} {
-				refused(t, ordinaryRoot.ID, http.StatusBadRequest, "DECISION_BLOCK_IN_BODY", func() *httptest.ResponseRecorder {
-					response, _ := send(t, 1, ordinaryRoot.ID, "notice-daemon-no-status", "", noticeEditJSON(t, rig.input(submitted)), "")
-					return response
-				})
-			}
-		}
+	refused(t, byteID, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", func() *httptest.ResponseRecorder {
+		response, _ := send(t, 2, byteID, "notice-daemon-no-status", "", append(noticeEditJSON(t, rig.input(byteAtSource)), ' '), "")
+		return response
 	})
 
 	t.Run("credential alone selects the read ceiling and early drain", func(t *testing.T) {
@@ -591,12 +631,12 @@ func TestAnEnlargedNoticeOnAClosedIssueKeepsAuthorCorrectionRules(t *testing.T) 
 			})
 		}
 		seedExec(t, rig.database, "hide the other-project target from this daemon", `update projects set owner='bob',visibility='private' where key='OTHER'`)
+		above := append(append([]byte{}, wire...), bytes.Repeat([]byte(" "), physicalBytes-len(wire)+1)...)
 		for route := range routes {
 			refused(t, foreign.ID, http.StatusForbidden, "PROJECT_SCOPE", func() *httptest.ResponseRecorder {
 				response, _ := send(t, route, foreign.ID, "notice-daemon-no-status", "notice-outer-"+routes[route].version+routes[route].method, wire, `"0-unused"`)
 				return response
 			})
-			above := append(append([]byte{}, wire...), bytes.Repeat([]byte(" "), physicalBytes-len(wire)+1)...)
 			refused(t, foreign.ID, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", func() *httptest.ResponseRecorder {
 				response, _ := send(t, route, foreign.ID, "notice-daemon-no-status", "", above, `"0-unused"`)
 				return response

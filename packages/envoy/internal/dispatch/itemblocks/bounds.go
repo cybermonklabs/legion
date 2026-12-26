@@ -89,7 +89,7 @@ func checkMeasuredBlocks(field string, blocks []Block) error {
 
 // CheckDecisionBlocks checks decision semantics without imposing source bounds.
 func CheckDecisionBlocks(field, body string) error {
-	if strings.TrimSpace(body) == "" {
+	if !strings.Contains(body, ":::") {
 		return nil
 	}
 	doc, err := pmdoc.Parse(body)
@@ -100,6 +100,9 @@ func CheckDecisionBlocks(field, body string) error {
 }
 
 func checkDecisionBlocks(field, body string, doc *pmdoc.Node) error {
+	if !strings.Contains(body, ":::") {
+		return nil
+	}
 	if card, holds := decisionCard(body, doc); holds {
 		return &DecisionBlock{Field: field, Position: card.Position, Type: card.Type}
 	}

@@ -92,7 +92,7 @@ func measuredCommentEditBytes(raw []byte, measuredBody string) (int64, error) {
 	return int64(len(raw)-(end-start)) + width, nil
 }
 
-func checkNoticeEdit(raw []byte, wireBody, normalizedBody string) error {
+func checkNoticeEdit(raw []byte, wireBody, normalizedBody string, ordinary *apiError) error {
 	wireMeasured := dispatchbody.NoticeMeasuredBody(wireBody)
 	bytes, err := measuredCommentEditBytes(raw, wireMeasured)
 	if err != nil {
@@ -104,6 +104,9 @@ func checkNoticeEdit(raw []byte, wireBody, normalizedBody string) error {
 	normalizedMeasured := wireMeasured
 	if wireBody != normalizedBody {
 		normalizedMeasured = dispatchbody.NoticeMeasuredBody(normalizedBody)
+	}
+	if normalizedMeasured == normalizedBody && ordinary != nil {
+		return ordinary
 	}
 	if refusal := blockBoundError(itemblocks.CheckMeasured("body", normalizedMeasured, normalizedBody)); refusal != nil {
 		return refusal

@@ -53,6 +53,11 @@ func TestNoticePartyEscapeOffsetsDiscountOnlyGeneratedSource(t *testing.T) {
 		{`dispatch\://agent/ses_a)dispatch\://role/r`, []int{len(`dispatch\://agent/ses_a)dispatch`)}},
 		{`https://example.test/next?to=dispatch\://agent/ses_a`, nil},
 		{`[n](dispatch://agent/ses_a/artifact/notes-md)dispatch\://role/r`, nil},
+		{`http://[::1]/next?to=dispatch\://agent/ses_a`, nil},
+		{`http://[not-ip]dispatch\://role/a`, []int{len(`http://[not-ip]dispatch`)}},
+		{`dispatch://[dispatch\://role/a`, []int{len(`dispatch://[dispatch`)}},
+		{"https://\u00a0dispatch\\://role/a", []int{len("https://\u00a0dispatch")}},
+		{"https://x\u0085dispatch\\://role/a", nil},
 	} {
 		got := NoticePartyEscapeOffsets(row.body)
 		if len(got) != len(row.want) {

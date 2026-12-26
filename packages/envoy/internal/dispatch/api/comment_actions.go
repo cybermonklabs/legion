@@ -231,9 +231,12 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		}
 		return
 	}
-	ordinary := blockBoundError(itemblocks.Check("body", input.Body))
-	if bound == nil && ordinary != nil {
-		bound = ordinary
+	var ordinary *apiError
+	if bound == nil {
+		ordinary = blockBoundError(itemblocks.Check("body", input.Body))
+		if ordinary != nil {
+			bound = ordinary
+		}
 	}
 	needsAllowance := bound != nil
 	if needsAllowance {
@@ -270,7 +273,7 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.writeHandlerError(w, r, bound)
 			return
 		}
-		if err := checkNoticeEdit(raw, wireBody, input.Body); err != nil {
+		if err := checkNoticeEdit(raw, wireBody, input.Body, ordinary); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -385,7 +388,6 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// An edit of a comment's words made for a run (store.WithRun, which withinGoingRun puts on a
 	var commentNode graphstore.Uncaused
 	if previousBody != comment.Body {
 		if commentNode, err = planCommentChangedForRun(r.Context(), tx, comment, editedAt, actor); err != nil {

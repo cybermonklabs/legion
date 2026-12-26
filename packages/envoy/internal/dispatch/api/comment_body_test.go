@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -40,7 +41,34 @@ func commentBodyAnswerFor(t *testing.T, step string, response *httptest.Response
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", step, response.Code, response.Body.String())
 	}
-	all := decodeBody[map[string]json.RawMessage](t, response)
+	all := map[string]struct{}{}
+	var blocks []map[string]json.RawMessage
+	decoder := json.NewDecoder(bytes.NewReader(response.Body.Bytes()))
+	opening, err := decoder.Token()
+	if err != nil {
+		t.Fatalf("decode response body %q: %v", response.Body.String(), err)
+	}
+	if opening == json.Delim('{') {
+		for decoder.More() {
+			member, err := decoder.Token()
+			if err != nil {
+				t.Fatalf("decode response body %q: %v", response.Body.String(), err)
+			}
+			name := member.(string)
+			all[name] = struct{}{}
+			if name == "blocks" {
+				err = decoder.Decode(&blocks)
+			} else {
+				var ignored json.RawMessage
+				err = decoder.Decode(&ignored)
+			}
+			if err != nil {
+				t.Fatalf("decode response body %q: %v", response.Body.String(), err)
+			}
+		}
+	} else if opening != nil {
+		decodeBody[map[string]json.RawMessage](t, response)
+	}
 	want := []string{"blocks", "body", "id", "indexed"}
 	if write {
 		want = append(want, "write_recipients")
@@ -48,11 +76,13 @@ func commentBodyAnswerFor(t *testing.T, step string, response *httptest.Response
 	if keys := slices.Sorted(maps.Keys(all)); !slices.Equal(keys, want) {
 		t.Fatalf("%s: the answer holds the members %v, want %v: %s", step, keys, want, response.Body.String())
 	}
-	members := decodeBody[struct {
-		Blocks []map[string]json.RawMessage `json:"blocks"`
-	}](t, response)
-	for index, block := range members.Blocks {
-		if keys := slices.Sorted(maps.Keys(block)); !slices.Equal(keys, []string{"from", "id", "text", "to"}) {
+	for index, block := range blocks {
+		_, from := block["from"]
+		_, id := block["id"]
+		_, text := block["text"]
+		_, to := block["to"]
+		if len(block) != 4 || !from || !id || !text || !to {
+			keys := slices.Sorted(maps.Keys(block))
 			t.Fatalf("%s: block %d holds the members %v, want from, id, text and to: %s", step, index, keys, response.Body.String())
 		}
 	}
