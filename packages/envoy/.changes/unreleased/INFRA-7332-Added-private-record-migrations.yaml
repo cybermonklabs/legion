@@ -1,0 +1,9 @@
+kind: Added
+custom:
+  Issue: INFRA-7332
+body: |-
+  Capture private record subjects with a retention keeper established before stream
+  expansion. The owning listener adds the record family to an existing ClickHouse
+  durable in place, preserving its settings and cursor. A forward-only typed-view
+  migration accepts validated private records without exposing private projects in
+  the public view.

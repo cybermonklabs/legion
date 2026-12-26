@@ -713,6 +713,10 @@ publish to a session's agent-stream frames, or a read of a session's relay subje
 Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's lane,
 `notifications.github.>`, and the CI lane, `notifications.ci.>`, from the base entries' deny.
 Dispatch publishes events on its own lane and CI repair and replay messages on GitHub's lane.
+It also publishes `private.*.notifications.dispatch.record.>`, the private form of a project's
+Legion records, and no other private family.
+NATS cannot require a private wrapper's project token to equal the record subject's project token,
+so the publisher enforces that equality.
 It also denies the listener's resume lane, `notifications.envoy.resume.>`, which holds each session's
 resume record: the floor its consumer starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A

@@ -37,7 +37,14 @@ func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 }
 
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
+	project, verdict, record := privateRecordFrame(msg.Subject, msg.Data)
+	if record && verdict.action != framePass {
+		return verdict
+	}
 	if m.private == nil {
+		if record {
+			return frameGivesBack()
+		}
 		return framePasses()
 	}
 	var scope sessionScope
@@ -47,7 +54,14 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 			return framePasses()
 		}
 	}
-	named, unread, issue := privateFrameProjects(sessionID, msg)
+	var named []string
+	var unread string
+	var issue dispatchProjectableFrame
+	if record {
+		named = []string{project}
+	} else {
+		named, unread, issue = privateFrameProjects(sessionID, msg)
+	}
 	if len(named) == 0 && unread == "" {
 		return framePasses()
 	}
@@ -80,7 +94,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 		return framePasses()
 	}
 	pending := false
-	verdict := issue.project(msg.Data, func(project string) bool {
+	verdict = issue.project(msg.Data, func(project string) bool {
 		if slices.Contains(scope.projects, project) {
 			return true
 		}
@@ -100,6 +114,36 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 		return frameGivesBack()
 	}
 	return verdict
+}
+
+func privateRecordFrame(subject string, data []byte) (string, frameVerdict, bool) {
+	if !strings.HasPrefix(subject, contracts.PrivatePrefix) {
+		return "", framePasses(), false
+	}
+	project, issue, typ, valid := contracts.DispatchRecordSubjectParts(subject)
+	if !valid {
+		return "", frameDrops(withheldProjectNotHeld), true
+	}
+	topic, named, err := exactFrameTopic(data)
+	if err != nil {
+		return "", frameKeyWithheld(err), true
+	}
+	source, _, err := exactFrameField(data, "source")
+	if err != nil {
+		return "", frameKeyWithheld(err), true
+	}
+	if !named || (topic != subject && topic != contracts.PublicForm(subject)) || source != "dispatch" {
+		return "", frameDrops(withheldDispatchProjectUnread), true
+	}
+	event, delivery, err := dispatchFrameEvent(data)
+	if err != nil {
+		return "", frameKeyWithheld(err), true
+	}
+	if event == nil || delivery != nil || jsonText(event["project"]) != project ||
+		jsonText(event["issue_key"]) != issue || jsonText(event["type"]) != typ {
+		return "", frameDrops(withheldDispatchProjectUnread), true
+	}
+	return project, framePasses(), true
 }
 
 func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []string, unread string, issue dispatchProjectableFrame) {

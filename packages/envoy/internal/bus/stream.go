@@ -651,9 +651,12 @@ func ParseKeptRoleSubject(subject string) (role string, keepFor time.Duration, o
 
 const streamDuplicateWindow = contracts.DeliveryDuplicateWindow
 
+const privateRecordFilter = contracts.PrivatePrefix + "*." + contracts.DispatchRecordTopicPrefix + ">"
+
 var streamSubjects = []string{
 	"notifications.agent.>",
 	DispatchTopicPrefix + ">",
+	privateRecordFilter,
 	"notifications.github.>",
 	"notifications.slack.>",
 	"notifications.legion.>",
@@ -847,35 +850,31 @@ func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
-// StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
-// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
-// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
-// the topic extends that prefix by at least one token, so no subject is split. A topic is read
-// literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
-// publishes it as.
+// StreamCaptures reads a publish topic literally; only the stream's filters interpret NATS wildcard tokens.
 func StreamCaptures(topic string) bool {
-	for _, subject := range streamCarriedSubjects {
-		prefix := strings.TrimSuffix(subject, ">")
-		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
-			return true
-		}
-	}
-	return false
+	return subjectsCapture(streamCarriedSubjects, topic)
 }
 
 func subjectsCapture(subjects []string, topic string) bool {
-	topicTokens := strings.Split(topic, ".")
 	return slices.ContainsFunc(subjects, func(subject string) bool {
-		subjectTokens := strings.Split(subject, ".")
-		for index, token := range subjectTokens {
+		remaining := topic
+		for {
+			token, rest, more := strings.Cut(subject, ".")
+			topicToken, topicRest, topicMore := strings.Cut(remaining, ".")
 			if token == ">" {
-				return len(topicTokens) > index
+				return true
 			}
-			if index >= len(topicTokens) || (token != "*" && token != topicTokens[index]) {
+			if token != "*" && token != topicToken {
 				return false
 			}
+			if !more {
+				return !topicMore
+			}
+			if !topicMore {
+				return false
+			}
+			subject, remaining = rest, topicRest
 		}
-		return len(subjectTokens) == len(topicTokens)
 	})
 }
 
@@ -887,7 +886,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-const streamConfigGeneration = 9
+const streamConfigGeneration = 10
 
 const streamGenerationKey = "dispatch.stream-generation"
 

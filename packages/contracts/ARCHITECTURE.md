@@ -37,6 +37,8 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
+- Private routing (`PRIVATE_PREFIX`, `privateSubject`, `splitPrivate`, `publicForm`, `dispatchRecordSubjectParts`, `privateRecordFilter`, and their hand-written Go twins in `packages/envoy/internal/contracts/subject_project.go`) is held to `fixtures/subject-project.json` and never makes public and private subjects `TopicForms` synonyms.
+
 ## Import rules
 
 - Import `@legion/contracts/legion-api`, never the barrel, so a bundle that does not speak to the daemon does not carry it.
