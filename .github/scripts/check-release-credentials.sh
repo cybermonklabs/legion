@@ -167,14 +167,14 @@ WORKER = Path(".github/workflows/worker-image.yaml")
 AWS_PROVIDER = Path(".github/workflows/aws-provider.yaml")
 TEST_IMAGES = "publish_test_images"
 PRODUCTION = "github.event_name == 'push'"
-MAIN = "github.ref == 'refs/heads/main'"
 RELEASE_CONCURRENCY = (
     "${{ " + PRODUCTION + " && format('release-production-{0}', inputs.family) || "
     "format('release-test-{0}-{1}', github.run_id, inputs.family) }}"
 )
 NATS_PUBLISH = "nats_publish"
 ENVOY_IMAGE_BUILDS = ("envoy_image_build", "merge_window_docker", "intake_receiver_docker")
-RELEASE_BUILD_JOBS = ("prepare_worker", *ENVOY_IMAGE_BUILDS, "nats_hub_build", "loadtest_image_build")
+RELEASE_BUILD_JOBS = (*ENVOY_IMAGE_BUILDS, "nats_hub_build", "loadtest_image_build")
+WORKER_IMAGE_BUILD = "worker_image"
 ORDERED_CALLS = {"release": "worker", "envoy_release": "listener", "infra_release": "infra"}
 BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
 DISPATCH_INPUTS = Path(".github/workflows/dispatch-ci-inputs.yaml")
@@ -686,9 +686,10 @@ def check_job(
                     f"but {describe(step, index)} uses '{uses}'{brought} which is not on the "
                     f"checker's allow-list for a job that holds a secret; add it there deliberately",
                 )
-    if dependency or (path == RELEASE and name in RELEASE_BUILD_JOBS):
+    release_build = (path == RELEASE and name in RELEASE_BUILD_JOBS) or (path == ORDERED and name == WORKER_IMAGE_BUILD)
+    if dependency or release_build:
         build_jobs += 1
-        why = "is an independent release build"
+        why = "is a release build"
         if dependency:
             index, step, found = dependency[0]
             why = f"runs dependency code ({describe(step, index)} {found})"
@@ -925,6 +926,17 @@ def check_job_guard(path: Path, name: str, job: Mapping, line: int, required: tu
             problem(path, line, f"job '{name}' top-level condition lacks {term}")
 
 
+def check_release_build(path: Path, doc: Mapping, name: str, job: Mapping, line: int) -> None:
+    if job.get("permissions") != {"contents": "read"}:
+        problem(path, job.lines.get("permissions", line), f"job '{name}' must grant contents: read only")
+    if "concurrency" in job:
+        problem(path, job.lines["concurrency"], f"job '{name}' must not hold a concurrency slot of its own")
+    if not isinstance(job.get("steps"), list) or any(key in job for key in ("uses", "environment", "secrets")):
+        problem(path, line, f"job '{name}' must run steps without a reusable call, environment or secret mapping")
+    if any(OTHER_SECRET.search(text) for _, _, text in texts_of(job) + texts_of(doc.get("env"))):
+        problem(path, line, f"job '{name}' may hold no secret but GITHUB_TOKEN")
+
+
 def check_release_caller(doc: Mapping, jobs: Mapping) -> None:
     on = doc.get("on", doc.get(True))
     if not isinstance(on, Mapping) or on.get("push") != {"branches": ["main"]}:
@@ -945,21 +957,14 @@ def check_release_caller(doc: Mapping, jobs: Mapping) -> None:
         if target is None:
             continue
         job, line = target
-        if name == "prepare_worker":
-            check_job_guard(RELEASE, name, job, line, (PRODUCTION, MAIN))
-        if job.get("permissions") != {"contents": "read"}:
-            problem(RELEASE, job.lines.get("permissions", line), f"job '{name}' must grant contents: read only")
-        if "concurrency" in job:
-            problem(RELEASE, job.lines["concurrency"], f"job '{name}' must not hold a concurrency slot")
-        if not isinstance(job.get("steps"), list) or any(key in job for key in ("uses", "needs", "environment", "secrets")):
-            problem(RELEASE, line, f"job '{name}' must run independently with steps and no reusable call, environment or secret mapping")
-        if any(OTHER_SECRET.search(text) for _, _, text in texts_of(job) + texts_of(doc.get("env"))):
-            problem(RELEASE, line, f"job '{name}' may hold no secret but GITHUB_TOKEN")
+        check_release_build(RELEASE, doc, name, job, line)
+        if "needs" in job:
+            problem(RELEASE, job.lines["needs"], f"job '{name}' must run independently with no needs")
 
     uncancelled = ("always()", "!cancelled()")
     envoy_success = tuple(f"needs.{build}.result == 'success'" for build in ENVOY_IMAGE_BUILDS)
     caller_guards = {
-        "release": (("prepare_worker",), uncancelled),
+        "release": ((), uncancelled),
         "envoy_release": (ENVOY_IMAGE_BUILDS, (*uncancelled, PRODUCTION, *envoy_success)),
         "infra_release": ((), (PRODUCTION,)),
         NATS_PUBLISH: (("nats_hub_build",), (*uncancelled, PRODUCTION, "needs.nats_hub_build.result == 'success'")),
@@ -1082,6 +1087,10 @@ def check_production() -> None:
         check_release_caller(*loaded[RELEASE])
     if ORDERED in loaded:
         doc, _ = loaded[ORDERED]
+        build = required_job(ORDERED, WORKER_IMAGE_BUILD, "builds the worker image inside the release queue")
+        if build is not None:
+            job, line = build
+            check_release_build(ORDERED, doc, WORKER_IMAGE_BUILD, job, line)
         on = doc.get("on", doc.get(True))
         call = on.get("workflow_call") if isinstance(on, Mapping) else None
         declared = call.get("secrets") if isinstance(call, Mapping) else None

@@ -615,8 +615,38 @@ esac
     subprocess.run(["sha256sum", "--check", "--quiet", "SHA256SUMS"], cwd=assets, check=True)
 
 
+def worker_cache():
+    steps = yaml.safe_load((workflows / "release-ordered.yaml").read_text())["jobs"]["worker_image"]["steps"]
+    [read_version] = [step for step in steps if step.get("id") == "image"]
+    root = work / "worker-cache"
+    scripts = root / ".github/scripts"
+    scripts.mkdir(parents=True)
+    shutil.copy2(workflows.parent / "scripts/repo-paths.sh", scripts)
+    (root / ".omp-pin").write_text("github:example/omp@1.2.3\n")
+    docker = root / "docker"
+    docker.write_text("""#!/bin/bash
+test "$*" = "buildx imagetools inspect --format {{.Manifest.Digest}} ghcr.io/example/project-worker:1.2.3" || exit 2
+printf '%s\\n' "$PREVIOUS_DIGEST"
+""")
+    docker.chmod(0o755)
+    output = root / "output"
+    env = dict(os.environ, GITHUB_REPOSITORY="example/project", GITHUB_SHA="5" * 40,
+               GITHUB_OUTPUT=str(output), PREVIOUS="1.2.3", VERSION="1.2.4",
+               PATH=str(root) + ":" + os.environ["PATH"])
+    for digest in ("sha256:" + "7" * 64, "registry did not return a digest"):
+        output.write_text("")
+        subprocess.run(["bash", "-e", "-c", read_version["run"]], cwd=root,
+                       env=env | {"PREVIOUS_DIGEST": digest}, check=True)
+        lines = output.read_text().splitlines()
+        if digest.startswith("sha256:"):
+            assert f"cache_from=type=registry,ref=ghcr.io/example/project-worker@{digest}" in lines, lines
+        else:
+            assert not any(line.startswith("cache_from=") for line in lines), lines
+    print("PASS: the worker imports cache by published digest and builds when it cannot resolve the cache")
+
+
 errors = []
-for check in (combined_publication, worker_tags, latest_tag, writer_archive):
+for check in (combined_publication, worker_tags, latest_tag, writer_archive, worker_cache):
     try:
         check()
     except (AssertionError, ValueError) as error:

@@ -23,7 +23,7 @@ OTHER_INPUTS = {
 }
 WORKER_WORKFLOW_SECTIONS = {
     ".github/workflows/release.yaml": {
-        "jobs": ("prepare_worker",),
+        "jobs": ("release",),
     },
     ".github/workflows/release-ordered.yaml": {
         "jobs": ("plan_legion", "worker_image"),

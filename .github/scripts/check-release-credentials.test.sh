@@ -117,8 +117,8 @@ on:
         type: string
 permissions: {}
 jobs:
-  prepare_worker:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  envoy_image_build:
+    if: github.event_name == 'push' || github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions: &build_permissions
       contents: read
@@ -128,11 +128,6 @@ jobs:
           persist-credentials: false
       - uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: .github/scripts/release-push.sh no-credential
-  envoy_image_build:
-    if: github.event_name == 'push' || github.ref != 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    permissions: *build_permissions
-    steps: *build_steps
   merge_window_docker:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
@@ -154,7 +149,6 @@ jobs:
     permissions: *build_permissions
     steps: *build_steps
   release:
-    needs: prepare_worker
     if: always() && !cancelled()
     uses: ./.github/workflows/release-ordered.yaml
     cache-mode: write
@@ -409,7 +403,7 @@ jobs:
       packages: write
       id-token: write
       attestations: write
-  test_worker:
+  worker_image:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
@@ -697,7 +691,7 @@ run_check "$root"
 if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 8 credentialed job(s) and 11 build job(s) across 7 workflows keep credentials out of jobs that run dependency code')"
+  "$(contains "$out" 'check-release-credentials: 8 credentialed job(s) and 10 build job(s) across 7 workflows keep credentials out of jobs that run dependency code')"
 
 echo "case: the Dispatch archive builder cannot receive a credential"
 root=$(fixture dispatch-input-builder-credential)
@@ -1154,31 +1148,39 @@ run_check "$root"
 check "rejects a direct push to the ordered workflow" "$(is "$status" 1)"
 check "names the reusable-only trigger" "$(contains "$out" "^::error::$ORDERED:[0-9]*: producer may only declare these triggers: workflow_call$")"
 
-echo "case: the caller cannot lock production before worker preparation"
+echo "case: the caller cannot take the release family queue slot"
 root=$(fixture caller-lock)
 mutate "$root/$RELEASE" $'permissions: {}\njobs:\n' $'permissions: {}\nconcurrency: release-production\njobs:\n'
 run_check "$root"
 check "rejects a caller lock" "$(is "$status" 1)"
 check "names the lock on the caller" "$(contains "$out" "^::error::$RELEASE:[0-9]*: only release-ordered.yaml may hold the release queue")"
 
-root=$(fixture prepare-lock)
-mutate "$root/$RELEASE" $'  prepare_worker:\n' $'  prepare_worker:\n    concurrency: release-production\n'
+echo "case: the worker image build uses the family queue and has only repository read access"
+root=$(fixture worker-image-extra-lock)
+mutate "$root/$ORDERED" $'  worker_image:\n' $'  worker_image:\n    concurrency: release-production-worker\n'
 run_check "$root"
-check "rejects a preparation lock" "$(is "$status" 1)"
-check "names the lock on preparation" "$(contains "$out" "job 'prepare_worker' must not hold a concurrency slot")"
+check "rejects a second lock on the worker image build" "$(is "$status" 1)"
+check "names the worker image lock" "$(contains "$out" "job 'worker_image' must not hold a concurrency slot")"
 
-echo "case: worker preparation has only repository read access and no release secrets"
-root=$(fixture prepare-write)
-mutate "$root/$RELEASE" $'      contents: read\n' $'      contents: write\n'
+root=$(fixture worker-image-write)
+mutate "$root/$ORDERED" $'  worker_image:\n    if: github.event_name == \'workflow_dispatch\'\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n' \
+  $'  worker_image:\n    if: github.event_name == \'workflow_dispatch\'\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n      deployments: write\n'
 run_check "$root"
-check "rejects write permission for preparation" "$(is "$status" 1)"
-check "names the read-only scope" "$(contains "$out" "job 'prepare_worker' must grant contents: read only")"
+check "rejects write permission for the worker image build" "$(is "$status" 1)"
+check "names the read-only scope" "$(contains "$out" "job 'worker_image' must grant contents: read only")"
 
-root=$(fixture prepare-secret)
-mutate "$root/$RELEASE" $'  prepare_worker:\n' $'  prepare_worker:\n    env:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
+root=$(fixture worker-image-secret)
+mutate "$root/$ORDERED" $'  worker_image:\n' $'  worker_image:\n    env:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
 run_check "$root"
-check "rejects a release secret in preparation" "$(is "$status" 1)"
-check "names the secret boundary" "$(contains "$out" "job 'prepare_worker' may hold no secret but GITHUB_TOKEN")"
+check "rejects a release secret in the worker image build" "$(is "$status" 1)"
+check "names the secret boundary" "$(contains "$out" "job 'worker_image' may hold no secret but GITHUB_TOKEN")"
+
+root=$(fixture worker-image-tripwire)
+mutate "$root/$ORDERED" $'      - uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          outputs: type=oci,dest=worker.oci.tar\n      - run: .github/scripts/release-push.sh no-credential\n' \
+  $'      - run: echo build\n'
+run_check "$root"
+check "rejects a worker image build without the final tripwire" "$(is "$status" 1)"
+check "names the worker image tripwire" "$(contains "$out" "job 'worker_image'.*its last step must be the tripwire")"
 
 echo "case: all moved builds still have only repository read access"
 root=$(fixture independent-image-write)
@@ -1203,12 +1205,7 @@ run_check "$root"
 check "rejects a release secret in the NATS build" "$(is "$status" 1)"
 check "names the secret boundary" "$(contains "$out" "job 'nats_hub_build' may hold no secret but GITHUB_TOKEN")"
 
-echo "case: the release call must run after preparation even when it is skipped or fails"
-root=$(fixture caller-no-prepare)
-mutate "$root/$RELEASE" $'    needs: prepare_worker\n' ''
-run_check "$root"
-check "rejects a caller without the preparation dependency" "$(is "$status" 1)"
-check "names the missing dependency" "$(contains "$out" "job 'release' must need prepare_worker")"
+echo "case: the worker release caller starts without waiting for another job"
 
 root=$(fixture caller-push-only)
 mutate "$root/$RELEASE" $'    if: always() && !cancelled()\n' $'    if: always() && !cancelled() && github.event_name == \'push\'\n'
@@ -1217,10 +1214,10 @@ check "rejects a caller that skips manual releases" "$(is "$status" 1)"
 check "names the exact caller condition" "$(contains "$out" "job 'release' must use only these conditions")"
 
 root=$(fixture caller-cross-family)
-mutate "$root/$RELEASE" $'    needs: prepare_worker\n' $'    needs: [prepare_worker, envoy_image_build]\n'
+mutate "$root/$RELEASE" $'  release:\n' $'  release:\n    needs: envoy_image_build\n'
 run_check "$root"
 check "rejects waiting for an unrelated build before the worker release" "$(is "$status" 1)"
-check "names the worker dependency" "$(contains "$out" "job 'release' must need prepare_worker")"
+check "names the worker caller's independence" "$(contains "$out" "job 'release' must have no needs")"
 
 root=$(fixture listener-caller-failed-image)
 mutate "$root/$RELEASE" "needs.intake_receiver_docker.result == 'success'" "needs.intake_receiver_docker.result != 'cancelled'"
@@ -1444,11 +1441,11 @@ check "names the step at its line" \
 
 echo "case: a manually dispatched worker build holds a registry write token"
 root=$(fixture test-image-build-token)
-mutate "$root/$ORDERED" $'  test_worker:\n    if: github.event_name == \'workflow_dispatch\'\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n' \
-  $'  test_worker:\n    if: github.event_name == \'workflow_dispatch\'\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n      packages: write\n'
+mutate "$root/$ORDERED" $'  worker_image:\n    if: github.event_name == \'workflow_dispatch\'\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n' \
+  $'  worker_image:\n    if: github.event_name == \'workflow_dispatch\'\n    runs-on: ubuntu-24.04\n    permissions:\n      contents: read\n      packages: write\n'
 run_check "$root"
 check "rejects write scope in the branch build" "$(is "$status" 1)"
-check "names the builder and dependency code" "$(contains "$out" "job 'test_worker' holds a credential")"
+check "names the builder and dependency code" "$(contains "$out" "job 'worker_image' holds a credential")"
 
 envoy_if=$'    if: always() && needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
 legion_if=$'    if: always() && needs.pi_legion_build.result == \'success\' && needs.pi_legion_build.outputs.skip != \'true\' && (needs.pi_envoy_publish.result == \'success\' || needs.pi_envoy_publish.result == \'skipped\')\n'

@@ -160,6 +160,7 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      previous: ${{ steps.version.outputs.previous }}
       skip: ${{ steps.version.outputs.skip }}
       notes: ${{ steps.version.outputs.notes }}
       pi_legion_version: ${{ steps.plugins.outputs.pi_legion }}
@@ -549,11 +550,18 @@ jobs:
         id: image
         env:
           VERSION: ${{ needs.plan_legion.outputs.version }}
+          PREVIOUS: ${{ needs.plan_legion.outputs.previous }}
         run: |
           image=$(.github/scripts/repo-paths.sh worker_image)
           omp_pin=$(<.omp-pin)
           printf 'omp_version=%s\n' "${omp_pin##*@}" >> "$GITHUB_OUTPUT"
           printf 'name=%s\nlabel=%s\n' "$image" "${VERSION:-sha-${GITHUB_SHA::12}}" >> "$GITHUB_OUTPUT"
+          if [[ $PREVIOUS =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && $PREVIOUS != 0.0.0 ]]; then
+            previous_digest=$(timeout 30s docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$image:$PREVIOUS") || previous_digest=
+            if [[ $previous_digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              printf 'cache_from=type=registry,ref=%s@%s\n' "$image" "$previous_digest" >> "$GITHUB_OUTPUT"
+            fi
+          fi
       - name: Read the contract rank
         id: contract_order
         run: |
@@ -575,7 +583,7 @@ jobs:
           target: worker-contract
           platforms: linux/amd64
           provenance: false
-          cache-from: type=gha,scope=legion-worker-base-amd64
+          cache-from: ${{ steps.image.outputs.cache_from }}
           outputs: type=local,dest=${{ runner.temp }}/worker-contract
           build-args: &worker_build_args |
             LEGION_REVISION=${{ github.sha }}
@@ -600,7 +608,8 @@ jobs:
           file: packages/daemon/docker/worker.Dockerfile
           platforms: linux/amd64
           provenance: false
-          cache-from: type=gha,scope=legion-worker-base-amd64
+          cache-from: ${{ steps.image.outputs.cache_from }}
+          cache-to: type=inline
           outputs: type=oci,dest=${{ runner.temp }}/worker.oci.tar
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
