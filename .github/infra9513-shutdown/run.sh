@@ -25,7 +25,7 @@ go version -m "$work/stock.test" | grep -A1 nats-server/v2 > "$out/stock-server.
 go version -m "$work/fixed.test" | grep -A1 nats-server/v2 > "$out/fixed-server.txt"
 cat "$out/stock-server.txt" "$out/fixed-server.txt"
 cd internal/catchup
-cases='^(TestAFirstPassUnderARestoredIdentityMeetsEveryHeadAndRestoresItsIndexKeys|TestEveryReaderAnswersTheResolutionCase24e2Rt33)$'
+cases='^TestAFirstPassUnderARestoredIdentityMeetsEveryHeadAndRestoresItsIndexKeys$'
 batch() {
   local arm=$1 round=$2 n
   for n in 1 2 3 4 5 6 7 8 9 10; do
@@ -33,7 +33,7 @@ batch() {
   done
   wait
 }
-for round in 1 2 3 4 5 6 7 8; do
+for round in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
   if (( round % 2 )); then batch stock "$round"; batch fixed "$round"; else batch fixed "$round"; batch stock "$round"; fi
 done
 for arm in stock fixed; do
