@@ -14,6 +14,7 @@ export const THREADS_WORDS = freeze({
   handoffs_empty: "No handoffs.",
   handoffs_retry: "Retry loading handoffs",
   handoffs_page_failed: "Could not load more handoffs.",
+  handoffs_refresh_failed: "Could not refresh handoffs.",
   handoff_version: "handoff, version",
   handoff_missing: "This issue holds no handoff at this address.",
   back_to_list: "Back to the list",

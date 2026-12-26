@@ -97,8 +97,16 @@ function HandoffVersions({
     ...handoffHistoryQuery(issueKey, THREADS_PAGE),
     enabled: open,
   });
-  const { data, fetchNextPage, hasNextPage, isFetching, isFetchingNextPage, isFetchNextPageError } =
-    history;
+  const {
+    data,
+    fetchNextPage,
+    hasNextPage,
+    isFetching,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    isRefetchError,
+  } = history;
+  const readFailed = isFetchNextPageError || isRefetchError;
   const [revealed, setRevealed] = useState<HandoffReveal>({
     data: undefined,
     versions: [],
@@ -110,48 +118,62 @@ function HandoffVersions({
     setRevealed(revealHandoffs(data, versions, requested));
   }
   useEffect(() => {
-    if (open && requested > 0 && hasNextPage && !isFetching && !isFetchNextPageError) {
+    if (open && requested > 0 && hasNextPage && !isFetching && !readFailed) {
       void fetchNextPage({ cancelRefetch: false });
     }
-  }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, open, requested]);
+  }, [fetchNextPage, hasNextPage, isFetching, open, readFailed, requested]);
   if (!open) return null;
   if (history.data === undefined) return <HandoffsUnread read={history} />;
-  if (versions.length === 0) return <p>{THREADS_WORDS.handoffs_empty}</p>;
+  if (versions.length === 0 && !isRefetchError) return <p>{THREADS_WORDS.handoffs_empty}</p>;
   return (
     <>
-      <ul className="space-y-2">
-        {versions.map((handoff) => (
-          <li key={handoff.id}>
-            <Link
-              className="underline"
-              onClick={(event) => {
-                if (
-                  event.button === 0 &&
-                  !event.metaKey &&
-                  !event.ctrlKey &&
-                  !event.altKey &&
-                  !event.shiftKey &&
-                  !event.defaultPrevented
-                ) {
-                  onOpen(event.currentTarget);
-                }
-              }}
-              to={{
-                pathname: buildIssuePath({ key: issueKey, kind: "threads" }),
-                search: new URLSearchParams({ [HANDOFF_PARAM]: handoff.id }).toString(),
-              }}
-            >
-              {handoffTitle(handoff.phase, handoff.version)}
-            </Link>
-          </li>
-        ))}
-      </ul>
+      {isRefetchError ? (
+        <div>
+          <p role="status">{THREADS_WORDS.handoffs_refresh_failed}</p>
+          <Button
+            disabled={isFetching}
+            onClick={() => void history.refetch({ cancelRefetch: false })}
+            variant="secondary-compact"
+          >
+            {THREADS_WORDS.handoffs_retry}
+          </Button>
+        </div>
+      ) : null}
+      {versions.length > 0 ? (
+        <ul className="space-y-2">
+          {versions.map((handoff) => (
+            <li key={handoff.id}>
+              <Link
+                className="underline"
+                onClick={(event) => {
+                  if (
+                    event.button === 0 &&
+                    !event.metaKey &&
+                    !event.ctrlKey &&
+                    !event.altKey &&
+                    !event.shiftKey &&
+                    !event.defaultPrevented
+                  ) {
+                    onOpen(event.currentTarget);
+                  }
+                }}
+                to={{
+                  pathname: buildIssuePath({ key: issueKey, kind: "threads" }),
+                  search: new URLSearchParams({ [HANDOFF_PARAM]: handoff.id }).toString(),
+                }}
+              >
+                {handoffTitle(handoff.phase, handoff.version)}
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {history.isFetchNextPageError ? (
         <p role="status">{THREADS_WORDS.handoffs_page_failed}</p>
       ) : null}
       <ShowNext
-        busy={isFetchingNextPage || (requested > 0 && !isFetchNextPageError)}
-        held={isFetching && !isFetchingNextPage}
+        busy={isFetchingNextPage || (requested > 0 && !readFailed)}
+        held={isRefetchError || (isFetching && !isFetchingNextPage)}
         left={remaining}
         onShow={() => {
           if (requested > 0) {

@@ -425,6 +425,90 @@ function handoffHistory(page: Page) {
   });
 }
 
+test("a failed refresh of fully revealed Handoffs keeps every link and offers Retry", async ({
+  browser,
+}) => {
+  await createProject({ key: "HRF", name: "Refreshing handoff history" });
+  const issue = await createIssue({ project: "HRF", title: "Recover handoff history" });
+  const author = { id: "handoff-refresh-author", kind: "session" } as const;
+  const versions = THREADS_PAGE + 1;
+  await tenAtATime(versions, (index) =>
+    createHandoff(issue.key, "implement", { summary: `Handoff ${index}` }, author)
+  );
+  const context = await asUser(browser, "alice", { viewport: { width: 390, height: 844 } });
+  try {
+    const page = await context.newPage();
+    const routePath = `/api/v1/issues/${issue.key}/handoffs`;
+    const historyRead = (url: URL) =>
+      url.pathname === routePath && url.searchParams.get("order") === "activity";
+    let failContinuation = false;
+    await page.route(historyRead, async (route) => {
+      if (!failContinuation || !new URL(route.request().url()).searchParams.has("before")) {
+        return route.continue();
+      }
+      await route.fulfill({
+        status: 503,
+        json: { code: "UNAVAILABLE", error: "History unavailable" },
+      });
+    });
+
+    const path = threadsPath(issue.key);
+    await page.goto(path);
+    const history = handoffHistory(page);
+    await history.locator("summary").click();
+    const links = history.getByRole("link");
+    const next = history.getByRole("button", { name: /^Show the next 20/ });
+    const addresses = () =>
+      links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href")));
+    await expect(links).toHaveCount(THREADS_PAGE);
+    await next.click();
+    await expect(links).toHaveCount(versions);
+    await expect(next).toHaveCount(0);
+    const revealed = await addresses();
+    const oldest = await links.last().elementHandle();
+    if (oldest === null) throw new Error("the last handoff link is missing");
+
+    failContinuation = true;
+    const refused = page.waitForResponse(
+      (response) => historyRead(new URL(response.url())) && response.status() === 503
+    );
+    const added = await createHandoff(
+      issue.key,
+      "implement",
+      { summary: "Recovered on Retry" },
+      author
+    );
+    expect((await refused).status()).toBe(503);
+    const error = history.getByRole("status").filter({ hasText: "Could not refresh handoffs." });
+    await expect(error).toBeVisible();
+    expect(await addresses()).toEqual(revealed);
+    expect(await oldest.evaluate((node) => node.isConnected)).toBe(true);
+    await expect(next).toHaveCount(0);
+
+    failContinuation = false;
+    const restarted = page.waitForResponse(
+      (response) =>
+        historyRead(new URL(response.url())) &&
+        !new URL(response.url()).searchParams.has("before") &&
+        response.status() === 200
+    );
+    await history.getByRole("button", { name: "Retry loading handoffs" }).click();
+    const firstPage = (await (await restarted).json()) as { handoffs: { id: string }[] };
+    expect(firstPage.handoffs[0]?.id).toBe(added.id);
+    await expect(links).toHaveCount(versions + 1);
+    expect(await addresses()).toEqual([`${path}?handoff=${added.id}`, ...revealed]);
+    expect(await oldest.evaluate((node) => node.isConnected)).toBe(true);
+    await expect(error).toHaveCount(0);
+    await expect(next).toHaveCount(0);
+
+    await links.first().click();
+    await expect(page).toHaveURL(`${path}?handoff=${added.id}`);
+    await expect(threadsView(page).locator(`[data-thread-handoff="${added.id}"] h2`)).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
 for (const total of [58, 70] as const) {
   test(`a new handoff during phone review keeps all revealed versions and Back restores the opener (${total}+1)`, async ({
     browser,
