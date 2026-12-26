@@ -170,8 +170,6 @@ async function collect<T>(rows: AsyncIterable<T>) {
   return all;
 }
 
-
-
 /** Runs one git command in the mirror of `repository` and returns its output, or null on failure. */
 async function gitIn(
   git: Git,
@@ -339,7 +337,7 @@ export function deploysStep({
                 dirs = changedDirectories(paths);
                 fresh.set(merge.commit, dirs);
               }
-            } catch (cause) {
+            } catch {
               signal.throwIfAborted();
               dirs = undefined;
             }
@@ -506,9 +504,7 @@ function place(
   );
   if (affected.length === 0) return notKnown(merge, notKnownReasons.outside);
   row.affected = affected.length;
-  row.deployed = affected.filter((program) =>
-    reach.get(program.commit)?.has(merge.commit)
-  ).length;
+  row.deployed = affected.filter((program) => reach.get(program.commit)?.has(merge.commit)).length;
   row.reason = null;
   return row;
 }
@@ -518,10 +514,9 @@ function keptPaths(db: Database, repositories: readonly string[]) {
   const kept = new Map<string, string[]>();
   if (repositories.length === 0) return kept;
   const rows = db
-    .query<
-      { repo: string; commit_sha: string; dirs: string },
-      [string]
-    >("SELECT repo, commit_sha, dirs FROM overview_deploy_change WHERE repo IN (SELECT value FROM json_each(?))")
+    .query<{ repo: string; commit_sha: string; dirs: string }, [string]>(
+      "SELECT repo, commit_sha, dirs FROM overview_deploy_change WHERE repo IN (SELECT value FROM json_each(?))"
+    )
     .all(JSON.stringify(repositories));
   for (const row of rows) kept.set(`${row.repo}\n${row.commit_sha}`, JSON.parse(row.dirs));
   return kept;
@@ -532,10 +527,9 @@ function keptFolders(db: Database, repositories: readonly string[]) {
   const kept = new Map<string, string[]>();
   if (repositories.length === 0) return kept;
   const rows = db
-    .query<
-      { repo: string; commit_sha: string; folders: string },
-      [string]
-    >("SELECT repo, commit_sha, folders FROM overview_deploy_folder WHERE repo IN (SELECT value FROM json_each(?))")
+    .query<{ repo: string; commit_sha: string; folders: string }, [string]>(
+      "SELECT repo, commit_sha, folders FROM overview_deploy_folder WHERE repo IN (SELECT value FROM json_each(?))"
+    )
     .all(JSON.stringify(repositories));
   for (const row of rows) kept.set(`${row.repo}\n${row.commit_sha}`, JSON.parse(row.folders));
   return kept;
@@ -584,16 +578,21 @@ export function readProduction(
     .get();
   if (!publication) return null;
   const repositories = db
-    .query<
-      { repo: string; programs: number; newest_deploy: number },
-      []
-    >("SELECT repo, programs, newest_deploy FROM overview_deploy_repo ORDER BY repo")
+    .query<{ repo: string; programs: number; newest_deploy: number }, []>(
+      "SELECT repo, programs, newest_deploy FROM overview_deploy_repo ORDER BY repo"
+    )
     .all();
   const known = new Map(repositories.map((row) => [row.repo, row]));
   const placed = new Map(
     db
       .query<
-        { repo: string; number: number; affected: number | null; deployed: number | null; reason: string | null },
+        {
+          repo: string;
+          number: number;
+          affected: number | null;
+          deployed: number | null;
+          reason: string | null;
+        },
         [string]
       >(
         `SELECT repo, number, affected, deployed, reason FROM overview_deploy_merge
