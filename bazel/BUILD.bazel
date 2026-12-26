@@ -16,6 +16,14 @@ exports_files(
     visibility = ["//bazel/casecap:__pkg__"],
 )
 
+exports_files(
+    ["control_run.sh"],
+    visibility = [
+        "//bazel/controltest:__pkg__",
+        "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
+    ],
+)
+
 exports_files([
     "archives.MODULE.bazel",
     "chromium-runtime.lock.json",
@@ -26,6 +34,16 @@ exports_files([
 exports_files(
     ["change-base.sh"],
     visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+harness_test(
+    name = "change_base_test",
+    size = "small",
+    src = "change-base.test.sh",
+    data = [
+        "change-base.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
 )
 
 harness_test(
@@ -54,7 +72,6 @@ harness_test(
     ],
     data = [
         "bazel_patterns.py",
-        "deadline_timeouts.py",
         "deadline_timeouts_test.py",
         "size_ratchet.py",
         "//:.bazelrc",

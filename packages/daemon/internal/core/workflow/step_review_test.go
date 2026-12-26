@@ -173,6 +173,10 @@ func TestApprovalOfTheRecordedChangesEndsTheReviewRound(t *testing.T) {
 		{"read not yet answered", PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean, PendingReviewFrom: "h1"}, roundOpen},
 		{"author commit or missing read", PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean}, roundStuck},
 		{"push after a proved clean merge", PullRequest{State: PullRequestOpen, Head: "h2", MergeState: MergeStateClean, CleanReviewFrom: "h1", Pushes: []Push{{Before: "h2", SHA: "h3"}}}, roundOpen},
+		{"blocked head a read found concluded, with no settlement of it", PullRequest{State: PullRequestOpen, Head: "h1", MergeState: MergeStateBlocked, Mergeability: MergeabilityMergeable,
+			HeadChecks: "concluded", ReviewRequestsRead: true, StateReadAt: 100, EvidenceReadAt: 100}, roundApproved},
+		{"blocked head with no settlement, concluded only by an older read", PullRequest{State: PullRequestOpen, Head: "h1", MergeState: MergeStateBlocked, Mergeability: MergeabilityMergeable,
+			HeadChecks: "concluded", ReviewRequestsRead: true, StateReadAt: 100, EvidenceReadAt: 50}, roundOpen},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := pullRound(200, row, d, &tc.pr, true); got.outcome != tc.want {

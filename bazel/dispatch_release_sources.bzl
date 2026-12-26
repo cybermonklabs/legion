@@ -1,7 +1,9 @@
 """Fetch each pinned Dispatch release and its offline build inputs as a Bazel repository."""
 
+load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
 load(":dispatch_pins.bzl", "parse_pins", "read_dispatch_pins")
+load(":dispatch_release_archives.bzl", "DISPATCH_CI_ARCHIVES", "DISPATCH_CI_ARCHIVE_FLOOR", "DISPATCH_CI_ARCHIVE_ROOT")
 
 _FETCH = """
 set -euo pipefail
@@ -265,11 +267,35 @@ def _dispatch_release_sources_impl(mctx):
             ", ".join(covered),
             regenerate,
         ))
+    floor = pins["FLOOR_COMMIT"]
+    platform = None
+    if floor == DISPATCH_CI_ARCHIVE_FLOOR and mctx.os.name == "linux" and mctx.getenv("LEGION_BUILD_DISPATCH_CI_INPUTS", "") != "1":
+        platform = {
+            "aarch64": "linux-arm64",
+            "amd64": "linux-amd64",
+            "arm64": "linux-arm64",
+            "x86_64": "linux-amd64",
+        }.get(mctx.os.arch)
     for source in sources:
+        archive = DISPATCH_CI_ARCHIVES.get(source.name) if platform else None
+        variant = "with-pi-shared" if source.include_pi_shared else "without-pi-shared"
+        if archive and archive.commit == source.commit and archive.variant == variant:
+            sha256 = archive.sha256.get(platform, "")
+            if len(sha256) != 64 or any([char not in "0123456789abcdef" for char in sha256.elems()]):
+                fail("%s: archive requires a full SHA-256 for %s" % (source.name, platform))
+            filename = "%s-%s-%s-%s.tar.zst" % (source.name, source.commit, platform, variant)
+            http_archive(
+                name = source.name,
+                build_file_content = _BUILD.format(commit = repr(source.commit), proxy = _OWN_PROXY),
+                sha256 = sha256,
+                type = "tar.zst",
+                urls = [DISPATCH_CI_ARCHIVE_ROOT + filename],
+            )
+            continue
         _dispatch_release_source(
             name = source.name,
             commit = source.commit,
-            floor = pins["FLOOR_COMMIT"],
+            floor = floor,
             include_pi_shared = source.include_pi_shared,
             locked = source.locked,
             remote = "https://github.com/cybermonklabs/legion.git",
@@ -278,7 +304,9 @@ def _dispatch_release_sources_impl(mctx):
     return mctx.extension_metadata(reproducible = True)
 
 dispatch_release_sources = module_extension(
+    arch_dependent = True,
     implementation = _dispatch_release_sources_impl,
+    os_dependent = True,
     tag_classes = {
         "release": tag_class(attrs = {
             "name": attr.string(mandatory = True),
