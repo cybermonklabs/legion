@@ -1,4 +1,2 @@
-["TestGithubUseViewsAnchorWindowOnVisibleHours"]	300
-["TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic"]	300
 ["TestStoreFixtureResetsTheDatabaseAndStreams"]	300
 ["TestTheBusWriterReachesEveryTypedTableThroughBusIn"]	300

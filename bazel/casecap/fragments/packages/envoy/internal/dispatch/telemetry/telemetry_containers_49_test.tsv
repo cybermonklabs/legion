@@ -1,4 +1,1 @@
-["TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone"]	300
-["TestRepositoryCIQueueReworkRunnerMinutesAndMerges"]	300
-["TestRepositoryCIWaitsSplitIntoTheirCriticalPaths"]	300
 ["TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch"]	300

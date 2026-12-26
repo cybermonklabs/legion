@@ -191,6 +191,42 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_before_repository_ci": struct(
+        label = "//bazel/clickhouse:server_before_repository_ci",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_repository_ci.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261222110830",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_repository_ci.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_volume_before_named_repository": struct(
+        label = "//bazel/clickhouse:server_volume_before_named_repository",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_named_repository.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261222123001",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_named_repository.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_volume_before_timeline": struct(
+        label = "//bazel/clickhouse:server_volume_before_timeline",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_timeline.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261222030000",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_before_timeline.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_claims_migrated": struct(
+        label = "//bazel/clickhouse:server_claims_migrated",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_claims_migrated.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_claims_migrated.http}",
+        },
+        data = [],
+    ),
     "seaweedfs": struct(
         label = "//bazel/seaweedfs:server",
         env = {

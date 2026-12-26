@@ -105,6 +105,21 @@ clickhouse_state(
 )
 
 clickhouse_state(
+    name = "state_before_repository_ci",
+    before = "20261222110830",
+)
+
+clickhouse_state(
+    name = "state_before_named_repository",
+    before = "20261222123001",
+)
+
+clickhouse_state(
+    name = "state_before_timeline",
+    before = "20261222030000",
+)
+
+clickhouse_state(
     name = "state_ci_wait_volume",
     fill = "//packages/envoy/internal/dispatch/telemetry:testdata/ci-wait-volume/fill.sql",
 )
@@ -182,6 +197,10 @@ clickhouse_state(
         ("server_before_starting_state", "858993459", "", ":state_before_starting_state"),
         ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals"),
         ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts"),
+        ("server_before_repository_ci", "858993459", "", ":state_before_repository_ci"),
+        ("server_volume_before_named_repository", "1717986918", "", ":state_before_named_repository"),
+        ("server_volume_before_timeline", "1717986918", "", ":state_before_timeline"),
+        ("server_claims_migrated", "3435973836", "", ":state_migrated"),
         ("replica_1", "858993459", "clickhouse-1", ""),
         ("replica_2", "858993459", "clickhouse-2", ""),
         ("server_volume_timeline", "1717986918", "", ":state_migrated"),

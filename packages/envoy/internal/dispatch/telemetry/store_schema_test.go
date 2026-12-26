@@ -103,25 +103,6 @@ FROM events.bus WHERE JSONExtractString(body, 'event_id') = 'private-receipt'`);
 	}
 }
 
-// The runner records when it applied each version: every row of events.legion_schema_versions
-// holds an applied_at from the run, never the epoch a column with no default reads (1970-01-01),
-// which is what a version table made with no default held.
-func TestTheRunnerRecordsWhenItAppliedEachVersion(t *testing.T) {
-	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
-	applied := store.Migrate(t)
-	if len(applied) == 0 {
-		t.Fatal("the run applied no version, so there is no applied_at to read")
-	}
-	if recorded := count(t, store, "SELECT count() FROM events.legion_schema_versions FINAL"); recorded != len(applied) {
-		t.Fatalf("events.legion_schema_versions holds %d versions, want the %d the run applied", recorded, len(applied))
-	}
-	before := store.Query(t, telemetrytest.Admin, "SELECT min(applied_at) FROM events.legion_schema_versions FINAL")
-	if early := count(t, store, "SELECT count() FROM events.legion_schema_versions FINAL WHERE applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != 0 {
-		t.Errorf("%d of %d versions record an applied_at before the run began at %s (the earliest is %s): applied_at takes no time from the insert", early, len(applied), began, before)
-	}
-}
-
 // ciReadDeadline bounds the wait for the reader to read a CI stream that appeared after it started.
 // The reader's CI input fails its connect while the durable clickhouse-ci does not exist, and tries
 // again at a pause that doubles from 100 ms to at most 1 s (reader/redpanda-connect.yaml's header:
@@ -562,6 +543,25 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 		}
 	} else if !telemetry.IsCode(err, constraintViolation) {
 		t.Errorf("legion_dispatch_reader setting max_threads to 0 = %v, want exception %d or an answer of at most 2 threads", err, constraintViolation)
+	}
+}
+
+// The runner records when it applied each version: every row of events.legion_schema_versions
+// holds an applied_at from the run, never the epoch a column with no default reads (1970-01-01),
+// which is what a version table made with no default held.
+func TestTheRunnerRecordsWhenItAppliedEachVersion(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	began := store.Query(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
+	applied := store.Migrate(t)
+	if len(applied) == 0 {
+		t.Fatal("the run applied no version, so there is no applied_at to read")
+	}
+	if recorded := count(t, store, "SELECT count() FROM events.legion_schema_versions FINAL"); recorded != len(applied) {
+		t.Fatalf("events.legion_schema_versions holds %d versions, want the %d the run applied", recorded, len(applied))
+	}
+	before := store.Query(t, telemetrytest.Admin, "SELECT min(applied_at) FROM events.legion_schema_versions FINAL")
+	if early := count(t, store, "SELECT count() FROM events.legion_schema_versions FINAL WHERE applied_at < toDateTime64('"+began+"', 3, 'UTC')"); early != 0 {
+		t.Errorf("%d of %d versions record an applied_at before the run began at %s (the earliest is %s): applied_at takes no time from the insert", early, len(applied), began, before)
 	}
 }
 
