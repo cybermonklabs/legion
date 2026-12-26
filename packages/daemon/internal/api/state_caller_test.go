@@ -922,6 +922,9 @@ func servedShape(want map[string]any, contract int) {
 	if contract < fixAttemptsContract {
 		settings["max_fix_attempts"] = float64(3)
 	}
+	if contract < entryNumber(blockerMergeReadsRemovedContract) {
+		settings["blocker_merge_ends_wait"] = blockerMergeEndsWaitStandIn
+	}
 	belowNoRoundCount := contract < entryNumber(noRoundCountContract)
 	if belowNoRoundCount {
 		settings["review_round_cap"] = float64(reviewRoundCapStandIn)
