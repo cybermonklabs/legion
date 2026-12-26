@@ -1,27 +1,42 @@
 #!/usr/bin/env bash
-# What bazel/go/vet_tag_matrix.py decides, and what it refuses: the sets a module's files ask for
-# on each platform a vet checks, the tags the go command supplies itself, and a constraint naming
-# a built-in the reading cannot decide, which it refuses by the words of the constraint rather
-# than by what an evaluation of it would reach.
+# What bazel/go/vet_tag_matrix.py decides, and what it refuses.
+#
+# Each case names the change to the scanner that makes it fail, and the suite runs itself again
+# against each of those changes (LEGION_VET_TAG_MATRIX points at a copy): a case that passes
+# under its own mutation is reported as a case that checks nothing, and the suite fails. So a
+# green suite here is a suite that caught every reversion below.
+#
+# | Case | The change to the scanner that must fail it |
+# | --- | --- |
+# | sets | the cover adds no set past the first |
+# | architecture | an architecture feature tag reads as off |
+# | release | `go1.0` reads as on |
+# | future | a release above the pin reads as on |
+# | words | the refusal runs from the evaluation, not the words of the constraint |
+# | header | the header read stops inside a `/* ... */` block |
+# | plain | a tag no package declares is refused instead of read as off |
 set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd)
+scanner=${LEGION_VET_TAG_MATRIX:-$script_dir/vet_tag_matrix.py}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 status=0
+failed=""
 
-check() { # <name> <expected> <actual>
+check() { # <case> <expected> <actual>
   if [ "$2" = "$3" ]; then
     echo "ok: $1"
   else
     echo "FAIL: $1" >&2
     echo "  expected: $2" >&2
     echo "  actual:   $3" >&2
+    failed="$failed $1"
     status=1
   fi
 }
 
 matrix() { # <module dir> <declared tags, comma separated> -> the sets, one per line
-  python3 - "$script_dir/vet_tag_matrix.py" "$1" "$2" <<'PY'
+  python3 - "$scanner" "$1" "$2" <<'PY'
 import json, subprocess, sys
 from pathlib import Path
 script, module, tags = sys.argv[1:4]
@@ -33,60 +48,118 @@ Path(module + "/request.json").write_text(json.dumps(request))
 done = subprocess.run([sys.executable, script, module + "/request.json"],
                       capture_output=True, text=True)
 if done.returncode != 0:
-    print("REFUSED: " + done.stderr.strip().splitlines()[-1])
+    last = done.stderr.strip().splitlines()[-1] if done.stderr.strip() else "no message"
+    print("REFUSED: " + ("names an undecidable built-in" if "does not model" in last else last))
     raise SystemExit(0)
 print("\n".join(s or "(none)" for s in json.loads(done.stdout)[module]))
 PY
 }
 
-# A file that needs a tag off, and one that needs it on while another is off, each want a set.
+# sets: a file that needs a tag off, and one that needs it on while another is off, each want a
+# set of their own.
 one=$work/one
 mkdir -p "$one"
 printf '//go:build reviewtag\n\npackage x\n' > "$one/enabled.go"
 printf '//go:build !smoke\n\npackage x\n' > "$one/alpha.go"
 printf '//go:build smoke && !testhooks\n\npackage x\n' > "$one/beta.go"
-check "a module whose files disagree about which tag is off gets a set for each" \
+check sets \
   "reviewtag,smoke,testhooks
 reviewtag,testhooks
 reviewtag,smoke" \
   "$(matrix "$one" reviewtag,smoke,testhooks)"
 
-# Go's own architecture tag decides the Linux build, so the file still wants its set.
+# architecture: Go's own feature tag is on at its default, so the Linux build of the file is real
+# and wants the set that turns testhooks off.
 two=$work/two
 mkdir -p "$two"
 printf '//go:build reviewtag\n\npackage x\n' > "$two/enabled.go"
 printf '//go:build (amd64.v1 && smoke && !testhooks) || darwin\n\npackage x\n' > "$two/beta.go"
-check "an architecture feature tag is read at its default" \
+check architecture \
   "reviewtag,smoke,testhooks
 reviewtag,smoke" \
   "$(matrix "$two" reviewtag,smoke,testhooks)"
 
-# go1.0 is no release of the go command, and a release above the pinned one is not reached.
+# release: go1.0 is no release of the go command, so the file is built only with smoke off and
+# asks for that set. Were go1.0 read as on, the first set would build it and it would ask for
+# none.
 three=$work/three
 mkdir -p "$three"
 printf '//go:build go1.0 || !smoke\n\npackage x\n' > "$three/old.go"
-printf '//go:build go1.99 || !smoke\n\npackage x\n' > "$three/new.go"
-printf '//go:build go1.27 && smoke\n\npackage x\n' > "$three/pinned.go"
-check "go1.0 and a release above the pin are off, the pinned release is on" \
+check release \
   "smoke
 (none)" \
   "$(matrix "$three" smoke)"
 
-# A constraint naming a built-in the reading cannot decide is refused, even where the first term
-# of an or settles it on every platform checked.
+# future: a release above the pin is off, so this file too asks for the set with smoke off, and
+# the pinned release is on, so its file asks for none.
+seven=$work/seven
+mkdir -p "$seven"
+printf '//go:build go1.99 || !smoke\n\npackage x\n' > "$seven/new.go"
+printf '//go:build go1.27 && smoke\n\npackage x\n' > "$seven/pinned.go"
+check future \
+  "smoke
+(none)" \
+  "$(matrix "$seven" smoke)"
+
+# words: the first term settles every platform the vets check, so no evaluation reaches the
+# second; only a refusal read off the words of the constraint catches it.
 four=$work/four
 mkdir -p "$four"
-printf '//go:build linux || goexperiment.regabiargs\n\npackage x\n' > "$four/short.go"
-check "an undecidable built-in is refused by the words of the constraint" \
-  "REFUSED: vet_tag_matrix.py: a Go file of $four has a build constraint naming \`goexperiment.regabiargs\`, which the go command settles and this reading does not model. Add it to bazel/go/vet_tag_matrix.py (ARCHITECTURE_FEATURES or _name_value) so a vet set can be derived for it." \
+printf '//go:build (amd64 || arm64) || goexperiment.regabiargs\n\npackage x\n' > "$four/short.go"
+check words \
+  "REFUSED: names an undecidable built-in" \
   "$(matrix "$four" smoke)"
 
-# A plain name no package declares is a tag the vet does not pass, not a refusal.
+# header: the directive sits after a licence block, where go/build still reads it.
+six=$work/six
+mkdir -p "$six"
+printf '/*\nCopyright 2026 Theorem.\n\nLicensed under the Apache Licence, Version 2.0.\n*/\n\n//go:build (amd64 || arm64) || goexperiment.regabiargs\n\npackage x\n' > "$six/licensed.go"
+check header \
+  "REFUSED: names an undecidable built-in" \
+  "$(matrix "$six" smoke)"
+
+# plain: a name no package declares is a tag the vet does not pass, so the file asks for no set,
+# and `go_build_tags.py --covers` is what names it. It is no refusal.
 five=$work/five
 mkdir -p "$five"
 printf '//go:build undeclaredtag\n\npackage x\n' > "$five/hidden.go"
-check "a tag no package declares asks for no set and is no refusal" \
+check plain \
   "(none)" \
   "$(matrix "$five" "")"
+
+[ -z "${LEGION_VET_TAG_MATRIX:-}" ] || { echo "cases that failed:$failed"; exit "$status"; }
+[ "$status" -eq 0 ] || exit "$status"
+
+# Each case against the change that must fail it. The suite runs again over a copy of the scanner
+# with that change applied, and requires the case to be among the failures.
+mutate() { # <case> <python to apply to the scanner's text>
+  local case=$1 edit=$2 copy="$work/mutant-$1.py" out
+  python3 - "$script_dir/vet_tag_matrix.py" "$copy" "$edit" <<'PY'
+import sys
+from pathlib import Path
+source, copy, edit = sys.argv[1:4]
+text = Path(source).read_text()
+changed = eval(edit, {"text": text})  # the mutation, written in the table below
+if changed == text:
+    raise SystemExit("the mutation changed nothing: " + edit)
+Path(copy).write_text(changed)
+PY
+  out=$(LEGION_VET_TAG_MATRIX="$copy" bash "$script_dir/$(basename "$0")" 2>&1) || true
+  if printf '%s' "$out" | grep -q "^cases that failed:.* $case\b"; then
+    echo "ok: case $case fails when the scanner is reverted"
+  else
+    echo "FAIL: case $case passes a scanner without the behaviour it checks" >&2
+    printf '%s\n' "$out" | sed 's/^/    /' >&2
+    status=1
+  fi
+}
+
+mutate sets 'text.replace("                    sets.append(first - off)", "                    pass  # no set past the first")'
+mutate architecture 'text.replace("\"amd64\": {\"v1\": True,", "\"amd64\": {\"v1\": False,")'
+mutate release 'text.replace("return 1 <= int(rest) <= release", "return int(rest) <= release")'
+mutate words 'text.replace("        refuse_undecidable(tree, first)\n", "")'
+mutate future 'text.replace("return 1 <= int(rest) <= release", "return 1 <= int(rest)")'
+mutate header 'text.replace("in_block, rest = True, rest[2:].strip()", "rest = \"\"")'
+mutate plain 'text.replace("    if \".\" not in name:\n        return True", "    if \".\" not in name:\n        return name in tags")'
 
 exit "$status"

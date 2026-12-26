@@ -278,19 +278,45 @@ def suffix_platform(path: Path, goos: str, goarch: str) -> bool:
     return True
 
 
+def header_lines(text: str) -> list:
+    """The lines of a Go file's header, as go/build's parseFileHeader reads it: blank lines, line
+    comments and block comments, up to the first text that is no comment, which is the package
+    clause. A `/* ... */` licence block is part of the header, so a `//go:build` line after one
+    is still a build constraint, which a reader that stopped at the block's second line would
+    miss."""
+    out, in_block = [], False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not in_block:
+            if line.startswith("//"):
+                out.append(line)
+        rest = line
+        while rest:
+            if in_block:
+                end = rest.find("*/")
+                if end < 0:
+                    rest = ""
+                    break
+                in_block, rest = False, rest[end + 2:].strip()
+            elif rest.startswith("//"):
+                rest = ""
+            elif rest.startswith("/*"):
+                in_block, rest = True, rest[2:].strip()
+            else:
+                return out
+    return out
+
+
 def constraint(path: Path):
     """The file's whole constraint, as go/build reads its header: its `//go:build` line where it
     has one, else its `// +build` lines anded, and no constraint at all where it has neither."""
     new, olds = None, []
-    for raw in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
-        line = raw.strip()
+    for line in header_lines(path.read_text(encoding="utf-8-sig", errors="replace")):
         if line.startswith("//go:build"):
             if new is None:
                 new = line[len("//go:build"):].strip()
-        elif line.startswith("//") and line[2:].strip().startswith("+build"):
+        elif line[2:].strip().startswith("+build"):
             olds.append(line[2:].strip()[len("+build"):].strip())
-        elif line and not line.startswith("//") and not line.startswith("/*"):
-            break
     if new is not None:
         return parse(new)
     if not olds:
