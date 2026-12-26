@@ -1169,7 +1169,6 @@ func testPendingBasisInvalidRequests(t *testing.T) {
 
 func testPendingBasisAncestorChanges(r *personHandoverRig) {
 	t := r.t
-	t.Helper()
 
 	for _, tc := range []struct {
 		names []string
@@ -1208,7 +1207,6 @@ func testPendingBasisAncestorChanges(r *personHandoverRig) {
 
 func testPendingBasisNestedAndBacklog(r *personHandoverRig) {
 	t := r.t
-	t.Helper()
 
 	nested := r.pendingWorld([]string{"Weather balloon tracker", "Atmospheric sampling", "National forecasting overhaul"}, pendingOptions{place: ancestorMember})
 	r.registerOn(nested.basisRun)
