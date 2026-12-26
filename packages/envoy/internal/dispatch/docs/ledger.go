@@ -779,9 +779,8 @@ func (l *Ledger) commit(ctx context.Context) error {
 }
 
 func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
-	// The write phase's batch is the transaction's last where no step follows it (AfterWrites).
 	run := l.runQueue
-	if len(l.afterWrites) == 0 {
+	if len(l.afterWrites) == 0 && read == nil {
 		run = l.runLastQueue
 	}
 	err := run(ctx, l.commitWrites)

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch documents the retry response for a state or conversion write whose graph plan keeps changing before it can acquire its locks.
+time: 2026-12-26T00:13:48Z
+custom:
+  Issue: INFRA-8072

@@ -99,7 +99,7 @@ func CheckStatePlan(planned, current []Node) error {
 }
 
 // It registers on b every node it writes and the from-end of every tuple it appends
-// (registerWrite), which a graph transaction opens or locks before the batch's statements
+// (RegisterFacts), which a graph transaction opens or locks before the batch's statements
 // (store.WriteBatch.RegisterGraphNode). A refused write registers nothing, as it writes nothing.
 func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
 	if err := checkBaseValues(nodes, tuples, nil); err != nil {
@@ -111,7 +111,7 @@ func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
 		queueRefusal(b, err)
 		return
 	}
-	registerWrite(b, nodes, len(tuples), func(index int) *Tuple { return &tuples[index] })
+	RegisterFacts(b, nodes, tuples)
 	mark := int64(0)
 	if len(nodes) > 0 {
 		mark = nextNodeMark()
@@ -191,6 +191,11 @@ func RegisterWrite(b *store.WriteBatch, write Uncaused) {
 			b.RegisterGraphNode(change.kind, change.id)
 		}
 	}
+}
+
+// RegisterFacts declares prepared nodes and tuple from-ends on b for writes queued in a later batch.
+func RegisterFacts(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
+	registerWrite(b, nodes, len(tuples), func(index int) *Tuple { return &tuples[index] })
 }
 
 // registerWrite registers on b each of nodes and the from-end of each of the count tuples tuple

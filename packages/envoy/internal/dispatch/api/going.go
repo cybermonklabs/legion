@@ -80,9 +80,9 @@ func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, pro
 		return goingRequest{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into going_requests (id, author, project, words, created_at, ends_at)
-		values ($1::uuid, $2::jsonb, $3::text, $4::text, $5, $6)
-	`, run.ID, stored, project, words, run.At, run.EndsAt); err != nil {
+		insert into going_requests (id, author, project, words, created_at, ends_at, card_person)
+		values ($1::uuid, $2::jsonb, $3::text, $4::text, $5, $6, $7)
+	`, run.ID, stored, project, words, run.At, run.EndsAt, shortCardPerson(run.Author)); err != nil {
 		return goingRequest{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -132,29 +132,29 @@ const goingFrameRow = `
 	on conflict do nothing
 	returning sequence`
 
-// appendGoingEvent stores event as the run's next frame and answers its sequence.
-// The recording producer supplies its committed-node plan; other callers discover
-// the complete plan without locking before beginning each transaction.
-// Each frame opens one tracked graph transaction before its first row lock, declaring
-// the interaction and, when absent, every author node WriteRun may write. It then
-// takes the interaction row before going_requests. These are separate batches so
-// preparing the later statement cannot take a later table before the node's row.
-// A missing-node attempt rolls back its transaction and open, then begins once more with a
-// newly read plan, in either of two cases: it finds a newly committed node another transaction
-// holds (skip locked, errGoingRunNodeHeld), or WriteRun's locked reread finds an author or node
-// set other than the plan declared (graphstore.ErrRunPlanChanged). A second failure is its answer.
-func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, event going.Event, known ...graphstore.RunPlan) (int, error) {
+var errGoingFrameSequenceTaken = fmt.Errorf("the run's next frame sequence was taken: %w", pgx.ErrNoRows)
+
+type goingFrameOptions struct {
+	plan        *graphstore.RunPlan
+	cancelledAt *time.Time
+}
+
+func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, event going.Event, options ...goingFrameOptions) (int, error) {
 	data, err := json.Marshal(event.Data)
 	if err != nil {
 		return 0, err
 	}
-	var plan *graphstore.RunPlan
-	if len(known) > 0 {
-		plan = &known[0]
+	var option goingFrameOptions
+	if len(options) > 0 {
+		option = options[0]
 	}
-	tx, err := beginGoingFrame(ctx, pool, requestID, plan)
+	beginCtx := ctx
+	if option.cancelledAt == nil {
+		beginCtx = store.WithoutBeforeCommit(ctx)
+	}
+	tx, err := beginGoingFrame(beginCtx, pool, requestID, option.plan)
 	if errors.Is(err, errGoingRunNodeHeld) || errors.Is(err, graphstore.ErrRunPlanChanged) {
-		tx, err = beginGoingFrame(ctx, pool, requestID, plan)
+		tx, err = beginGoingFrame(beginCtx, pool, requestID, option.plan)
 	}
 	if err != nil {
 		return 0, err
@@ -171,23 +171,32 @@ func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, e
 	if err != nil {
 		return 0, fmt.Errorf("read the next frame of run %s: %w", requestID, err)
 	}
-	if ended {
-		return 0, pgx.ErrNoRows
-	}
 	batch := store.NewWriteBatch(ctx)
-	if err := graphstore.QueueFrameTuple(&batch, graphstore.FrameTuple(requestID, value, at)); err != nil {
-		return 0, fmt.Errorf("append frame %d of run %s: %w", sequence, requestID, err)
+	if ended {
+		if option.cancelledAt == nil {
+			return 0, pgx.ErrNoRows
+		}
+		sequence = 0
+	} else {
+		if err := graphstore.QueueFrameTuple(&batch, graphstore.FrameTuple(requestID, value, at)); err != nil {
+			return 0, fmt.Errorf("append frame %d of run %s: %w", sequence, requestID, err)
+		}
+		batch.Queue("", goingFrameRow, requestID, sequence, event.Name, data).QueryRow(func(row pgx.Row) error {
+			err := row.Scan(&sequence)
+			if option.cancelledAt != nil && errors.Is(err, pgx.ErrNoRows) {
+				return errGoingFrameSequenceTaken
+			}
+			return err
+		})
 	}
-	batch.Queue("", goingFrameRow, requestID, sequence, event.Name, data).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&sequence)
-	})
-	// The frame's batch is its transaction's last: it carries the commit tail, so the commit sends
-	// COMMIT alone.
+	if option.cancelledAt != nil {
+		queueGoingCancellation(&batch, requestID, option.cancelledAt)
+	}
 	if err := batch.SendLast(ctx, tx); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, err
 		}
-		return 0, fmt.Errorf("append frame %d of run %s: %w", sequence, requestID, err)
+		return 0, fmt.Errorf("write the frame batch of run %s: %w", requestID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
@@ -195,20 +204,15 @@ func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, e
 	return sequence, nil
 }
 
-// Each run writer uses a service identity, not the run's author.
+func beginGoingFrame(ctx context.Context, pool *store.Pool, requestID string, known *graphstore.RunPlan) (pgx.Tx, error) {
+	return beginGoingRun(ctx, pool, requestID, goingFrameWriter, "a frame", known)
+}
+
 var (
 	goingFrameWriter = graphstore.WriterOf(graphstore.FrameWriter)
 	goingSweepWriter = graphstore.WriterOf(goingSweepActor)
 )
 
-// beginGoingFrame discards the parent request's keyed-write commit step.
-func beginGoingFrame(ctx context.Context, pool *store.Pool, requestID string, known *graphstore.RunPlan) (pgx.Tx, error) {
-	return beginGoingRun(store.WithoutBeforeCommit(ctx), pool, requestID, goingFrameWriter, "a frame", known)
-}
-
-// beginGoingRun discovers the plan before beginning, unless the producer supplies
-// its committed-node proof. The first row-lock batch registers that entire plan.
-// A refusal rolls back the open too; the next caller reads and plans afresh.
 func beginGoingRun(ctx context.Context, pool *store.Pool, requestID string, writer store.GraphWriter, what string, known *graphstore.RunPlan) (pgx.Tx, error) {
 	var plan graphstore.RunPlan
 	if known == nil {
@@ -223,6 +227,10 @@ func beginGoingRun(ctx context.Context, pool *store.Pool, requestID string, writ
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin %s of run %s: %w", what, requestID, err)
+	}
+	if err := limitToTransactionBound(ctx, tx); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
 	err = store.EnableGraphTransaction(tx, writer)
 	if err == nil {
@@ -272,8 +280,12 @@ func endGoingRun(ctx context.Context, pool *store.Pool, requestID string, event 
 	if !event.Terminal() {
 		return goingEvent{}, fmt.Errorf("end going run %s: %s is not a terminal event", requestID, event.Name)
 	}
+	var option goingFrameOptions
+	if len(known) > 0 {
+		option.plan = &known[0]
+	}
 	for range goingTerminalWrites {
-		sequence, err := appendGoingEvent(ctx, pool, requestID, event, known...)
+		sequence, err := appendGoingEvent(ctx, pool, requestID, event, option)
 		if err == nil {
 			return goingEvent{Sequence: sequence, Event: event}, nil
 		}
@@ -354,9 +366,14 @@ func (s *server) goingWithdrawal(ctx context.Context, requestID string, state go
 	return goingEvent{Sequence: ending, Event: graphstore.RunWithdrawal}, nil
 }
 
-func (s *server) recordGoingPosts(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
+func (s *server) recordGoingSources(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
+	if len(hits) == 0 {
+		return nil
+	}
+	kinds, ids := make([]string, 0, len(hits)), make([]string, 0, len(hits))
 	var comments, messages []string
 	for _, hit := range hits {
+		kinds, ids = append(kinds, hit.Kind), append(ids, hit.ID)
 		if _, given := texts[hit.Key()]; !given {
 			continue
 		}
@@ -367,15 +384,17 @@ func (s *server) recordGoingPosts(ctx context.Context, requestID string, hits []
 			messages = append(messages, hit.ID)
 		}
 	}
-	if len(comments) == 0 && len(messages) == 0 {
-		return nil
-	}
 	_, err := s.deps.Store.Pool.Exec(ctx, `
+		with sources as (
+			insert into going_request_sources (request_id, kind, item_id)
+			select $1::uuid, source.kind, source.item_id from unnest($2::text[], $3::text[]) as source(kind, item_id)
+			on conflict do nothing
+		)
 		insert into going_request_posts (request_id, comment_id, message_id)
-		select $1::uuid, post, null::uuid from unnest($2::uuid[]) as post
+		select $1::uuid, post, null::uuid from unnest($4::uuid[]) as post
 		union all
-		select $1::uuid, null::uuid, post from unnest($3::uuid[]) as post
-	`, requestID, comments, messages)
+		select $1::uuid, null::uuid, post from unnest($5::uuid[]) as post
+	`, requestID, kinds, ids, comments, messages)
 	return err
 }
 

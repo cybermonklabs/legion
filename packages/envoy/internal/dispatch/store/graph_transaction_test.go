@@ -160,8 +160,8 @@ func TestTheCommitPathsSealLastBeforeCommitOrPrepare(t *testing.T) {
 						}
 					}
 				case "failed BeforeCommit":
-					if err := tx.Commit(ctx); err != stepError {
-						t.Fatalf("commit = %v; want original BeforeCommit error", err)
+					if err := tx.Commit(ctx); !errors.Is(err, stepError) {
+						t.Fatalf("commit = %v; want an error wrapping %v", err, stepError)
 					}
 				default:
 					if err := tx.Commit(ctx); err != nil {
@@ -362,8 +362,9 @@ func onlyGraphSealCallers(source fs.FS) error {
 }
 
 type graphCommitTrace struct {
-	mu      sync.Mutex
-	queries []string
+	mu                sync.Mutex
+	queries           []string
+	lastLazyArguments []any
 }
 
 func (t *graphCommitTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -379,6 +380,9 @@ func (t *graphCommitTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, dat
 	t.mu.Lock()
 	for _, query := range data.Batch.QueuedQueries {
 		t.queries = append(t.queries, query.SQL)
+		if strings.Contains(query.SQL, "graph_tx_lock_nodes(") {
+			t.lastLazyArguments = slices.Clone(query.Arguments)
+		}
 	}
 	t.mu.Unlock()
 	return ctx
@@ -391,6 +395,12 @@ func (t *graphCommitTrace) statements() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return slices.Clone(t.queries)
+}
+
+func (t *graphCommitTrace) lazyArguments() []any {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Clone(t.lastLazyArguments)
 }
 
 // isGraphSeal reports whether statement is the seal the commit path sends: the one test file the
@@ -427,33 +437,105 @@ func TestTheLegacySavepointBoundaryRejectsABlanketRefusal(t *testing.T) {
 	}
 }
 
+func TestGraphTransactionRecordsAKnownOperationSummary(t *testing.T) {
+	t.Parallel()
+	db := openTestStore(t)
+	ctx := t.Context()
+	for _, summary := range []string{"Backfill ask nodes", ""} {
+		service := "graph-summary-test/" + summary
+		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+			writer := ServiceGraphWriter(service)
+			if summary != "" {
+				writer = writer.WithSummary(summary)
+			}
+			if err := EnableGraphTransaction(tx, writer); err != nil {
+				return err
+			}
+			return sendGraphBatch(ctx, tx, service, tupleFromPerson(service))
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var stored *string
+		if err := db.Pool.QueryRow(ctx, `select summary from graph_transactions where service = $1`, service).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if summary == "" {
+			if stored != nil {
+				t.Errorf("unspecified operation summary = %q, want SQL NULL", *stored)
+			}
+		} else if stored == nil {
+			t.Errorf("operation summary is SQL NULL, want %q", summary)
+		} else if *stored != summary {
+			t.Errorf("operation summary = %q, want %q", *stored, summary)
+		}
+	}
+}
+
 func TestLazyGraphLocksKeepTheirRefusalOrderAndEmptyCall(t *testing.T) {
 	t.Parallel()
-	state := graphState{
-		documents: map[string]bool{"d": true},
-		nodes:     []GraphNode{{Kind: "person", ID: "held"}},
-		lazy:      map[GraphNode]struct{}{{Kind: "block", ID: "d#held"}: {}},
+	trace := new(graphCommitTrace)
+	db := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = trace })
+	ctx := t.Context()
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	registration := graphRegistration{nodes: []GraphNode{
-		{Kind: "person", ID: "held"}, {Kind: "session", ID: "z"},
-		{Kind: "block", ID: "wrong#z"}, {Kind: "block", ID: "wrong#a"},
-		{Kind: "block", ID: "d#held"}, {Kind: "block", ID: "wrong#a"},
-	}}
-	_, err := state.lock(registration)
+	defer tx.Rollback(ctx)
+	if err := EnableGraphTransaction(tx, ServiceGraphWriter("lazy-lock-test")); err != nil {
+		t.Fatal(err)
+	}
+	write := func(nodes ...GraphNode) error {
+		return RunWrite(ctx, tx, func(b *WriteBatch) error {
+			for _, node := range nodes {
+				b.RegisterGraphNode(node.Kind, node.ID)
+			}
+			b.Queue("", "select 1")
+			return nil
+		})
+	}
+	held := GraphNode{Kind: "person", ID: "held"}
+	lazy := GraphNode{Kind: "block", ID: "d#held"}
+	if err := RunWrite(ctx, tx, func(b *WriteBatch) error {
+		b.RegisterGraphNode(held.Kind, held.ID)
+		b.RegisterGraphDocument("d", true)
+		b.Queue("", "select 1")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(lazy); err != nil {
+		t.Fatal(err)
+	}
+	before := len(trace.statements())
+	err = write(held, GraphNode{Kind: "session", ID: "z"},
+		GraphNode{Kind: "block", ID: "wrong#z"}, GraphNode{Kind: "block", ID: "wrong#a"},
+		lazy, GraphNode{Kind: "block", ID: "wrong#a"})
 	var refusal *GraphPlanError
-	if !errors.As(err, &refusal) || refusal.Kind != "block" || refusal.ID != "wrong#a" ||
-		refusal.Error() != `store: a later batch writes node block/wrong#a, which its graph transaction neither declared nor holds the document of exclusively` {
+	if !errors.Is(err, ErrGraphPlanExpanded) || !errors.As(err, &refusal) ||
+		refusal.Kind != "block" || refusal.ID != "wrong#a" || refusal.Document != "" {
 		t.Fatalf("lazy refusal = %v; want the first unheld inadmissible node in byte order", err)
 	}
-	query, err := state.lock(graphRegistration{nodes: []GraphNode{{Kind: "person", ID: "held"}, {Kind: "block", ID: "d#held"}}})
-	if err != nil || query == nil || query.SQL != graphLockStatement {
-		t.Fatalf("held-only batch lost its real empty lazy-lock call: query=%v error=%v", query, err)
+	if sent := trace.statements()[before:]; len(sent) != 0 {
+		t.Fatalf("the rejected plan sent statements: %v", sent)
 	}
-	for _, argument := range query.Arguments {
-		array, ok := argument.([]string)
-		if !ok || array == nil || len(array) != 0 {
-			t.Fatalf("held-only lazy lock argument = %#v; want a non-nil empty array", argument)
+	if err := write(held, lazy); err != nil {
+		t.Fatalf("the held-only batch could not run its empty lazy lock: %v", err)
+	}
+	sent := trace.statements()[before:]
+	if len(sent) != 2 || !strings.Contains(sent[0], "graph_tx_lock_nodes(") || sent[1] != "select 1" {
+		t.Fatalf("the held-only batch sent %v; want the lock call before the batch query", sent)
+	}
+	args := trace.lazyArguments()
+	if len(args) != 2 {
+		t.Fatalf("the held-only batch sent %d lock arguments, want two arrays", len(args))
+	}
+	for _, arg := range args {
+		if array, ok := arg.([]string); !ok || array == nil || len(array) != 0 {
+			t.Errorf("the held-only batch sent lock argument %#v, want a non-nil empty array", arg)
 		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 

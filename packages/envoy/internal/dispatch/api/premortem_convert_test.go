@@ -47,7 +47,7 @@ type premortemCapture struct {
 
 func readPremortemCapture(t *testing.T) premortemCapture {
 	t.Helper()
-	raw := readRepositoryFile(t, repositoryRoot(t), premortemCapturePath)
+	raw := readRepositoryFile(t, testcheckout.RepositoryRoot(t), premortemCapturePath)
 	var capture premortemCapture
 	if err := json.Unmarshal([]byte(raw), &capture); err != nil {
 		t.Fatalf("decode the capture: %v", err)
@@ -1084,7 +1084,7 @@ func TestAConversionPlansItsWholeTransactionBeforeItsFirstLock(t *testing.T) {
 	}
 	t.Run("fault-controls", func(t *testing.T) {
 		if raceEnabled {
-			t.Skip("fault builds run in api_norace_counted_test")
+			t.Skip("run this fault build with plain go test without -race")
 		}
 		premortemFaultBuild(t, "helpers-declare-independently", "union-before-first-lock", "node lens/")
 		premortemFaultBuild(t, "graph-open-before-owners", "union-before-first-lock", "conversion opened graph before owner/domain locks")
@@ -1325,7 +1325,7 @@ func TestADryRunConvertsInARollbackOnlyTransaction(t *testing.T) {
 	})
 	t.Run("fault-controls", func(t *testing.T) {
 		if raceEnabled {
-			t.Skip("fault builds run in api_norace_counted_test")
+			t.Skip("run this fault build with plain go test without -race")
 		}
 		premortemFaultBuild(t, "savepoint-dry-run", "route-dry-run", "a graph write never runs inside a savepoint")
 		premortemFaultBuild(t, "commit-through", "commit-refused", "rollback-only commit was not refused")

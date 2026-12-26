@@ -619,7 +619,8 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 	var xid string
 	var pid uint32
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(backfillActor)); err != nil {
+		writer := graphstore.WriterOf(backfillActor).WithSummary("Backfill " + kind.kind + " nodes")
+		if err := store.EnableGraphTransaction(tx, writer); err != nil {
 			return err
 		}
 		if kind.owners != "" {
@@ -663,6 +664,7 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 		}
 		written.Rows, written.Nodes = int64(len(write)), int64(len(write))
 		var appended []*int64
+		logAsks := kind.kind == graphstore.KindAsk && len(write) > 0
 		if err := store.RunLastWrite(ctx, tx, func(b *store.WriteBatch) error {
 			for start := 0; start < len(write); {
 				end := start + 1
@@ -691,6 +693,9 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 				graphstore.QueueCaused(b, graphstore.Counting(made, count), cause)
 				start = end
 			}
+			if logAsks && askDecisionsTick(ctx) {
+				queueAskBatchXID(b, &xid)
+			}
 			return nil
 		}); err != nil {
 			return err
@@ -699,22 +704,12 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 			written.Tuples += *count
 		}
 		// kept for one release: decisions-step
-		if kind.kind == graphstore.KindAsk && len(write) > 0 {
+		if logAsks {
 			askIDs = make([]string, len(write))
 			for index, node := range write {
 				askIDs[index] = node.ID
 			}
-			// On a decisions tick the line also names the transaction, which costs a statement
-			// (askBatchTransaction). The block-index tick's pass runs this batch for good and
-			// names no tick, so there the line names the connection's backend alone, which costs
-			// none.
 			pid = tx.Conn().PgConn().PID()
-			// kept for one release: decisions-step
-			if askDecisionsTick(ctx) {
-				if _, xid, err = askBatchTransaction(ctx, tx); err != nil {
-					return err
-				}
-			}
 		}
 		return nil
 	}); err != nil {

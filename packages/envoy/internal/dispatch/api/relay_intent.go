@@ -244,7 +244,7 @@ func (s *server) settleRelayIntent(
 	var event model.Event
 	if receipt != nil {
 		if wrote && receipt.reached {
-			if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(receipt.receipt.Actor)); err != nil {
+			if err := store.EnableGraphTransaction(tx, store.ServiceGraphWriter("delivery-relay")); err != nil {
 				return model.IntentOutcome{}, err
 			}
 		}

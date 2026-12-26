@@ -527,7 +527,8 @@ type premortemConversionPlan struct {
 	lensID      string
 	riskIDs     []string
 	retractions []graphstore.Tuple
-	nodes       []store.GraphNode
+	nodes       []graphstore.Node
+	authorFacts []graphstore.Tuple
 	at          time.Time
 }
 
@@ -567,29 +568,19 @@ func planPremortemConversion(ctx context.Context, tx pgx.Tx, key, slug string, a
 	for index := range plan.riskIDs {
 		plan.riskIDs[index] = uuid.NewString()
 	}
-	// Every new reasoning node has the same project-visible recorded author.
-	// AuthorFacts supplies both author rows and alias tuple from-ends, including
-	// a proved session beside a person author. Do not duplicate that derivation.
 	authors, facts, _ := graphstore.AuthorFacts(graphstore.KindLens, plan.lensID, actor, time.Time{}, graphstore.NoEvent)
 	plan.retractions, err = docs.RetirementPreventions(ctx, tx, source.id, source.refKey, time.Time{}, actor)
 	if err != nil {
 		return plan, err
 	}
-	plan.nodes = make([]store.GraphNode, 0, 2+len(plan.riskIDs)+len(authors)+len(facts)+len(plan.retractions))
-	plan.nodes = append(plan.nodes, store.GraphNode{Kind: graphstore.KindArtifact, ID: source.refKey},
-		store.GraphNode{Kind: graphstore.KindLens, ID: plan.lensID})
+	plan.nodes = make([]graphstore.Node, 0, 2+len(plan.riskIDs)+len(authors))
+	plan.nodes = append(plan.nodes, graphstore.Node{Kind: graphstore.KindArtifact, ID: source.refKey},
+		graphstore.Node{Kind: graphstore.KindLens, ID: plan.lensID})
 	for _, id := range plan.riskIDs {
-		plan.nodes = append(plan.nodes, store.GraphNode{Kind: graphstore.KindRisk, ID: id})
+		plan.nodes = append(plan.nodes, graphstore.Node{Kind: graphstore.KindRisk, ID: id})
 	}
-	for _, node := range authors {
-		plan.nodes = append(plan.nodes, store.GraphNode{Kind: node.Kind, ID: node.ID})
-	}
-	for _, tuple := range facts {
-		plan.nodes = append(plan.nodes, store.GraphNode{Kind: tuple.FromKind, ID: tuple.FromID})
-	}
-	for _, tuple := range plan.retractions {
-		plan.nodes = append(plan.nodes, store.GraphNode{Kind: tuple.FromKind, ID: tuple.FromID})
-	}
+	plan.nodes = append(plan.nodes, authors...)
+	plan.authorFacts = facts
 	return plan, nil
 }
 
@@ -601,9 +592,8 @@ func (p *premortemConversionPlan) open(ctx context.Context, tx pgx.Tx, actor mod
 		return err
 	}
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		for _, node := range p.nodes {
-			b.RegisterGraphNode(node.Kind, node.ID)
-		}
+		graphstore.RegisterFacts(b, p.nodes, p.authorFacts)
+		graphstore.RegisterFacts(b, nil, p.retractions)
 		// This is the real conversion timestamp, not a statement added only to
 		// force an open. It shares the first batch with the complete declaration.
 		b.Queue("", `select now()`).QueryRow(func(row pgx.Row) error { return row.Scan(&p.at) })

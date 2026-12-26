@@ -105,14 +105,14 @@ func CheckGraphRowWait(seen GraphRowWait, declared []store.GraphNode) error {
 	return nil
 }
 
-// RequireGraphIdentity checks every actual write of the observed xid, including
-// tuple from-ends, and the protocol-zero absence of tuple links and positions.
+// RequireGraphIdentity checks every observed write, including tuple from-ends, against the
+// committed identity. Protocol zero keeps commit positions and their tuple links unpublished.
 func RequireGraphIdentity(t testing.TB, database *store.Store, seen GraphRowWait) string {
 	t.Helper()
 	ctx := context.Background()
 	var identity string
 	var opened time.Time
-	var protocol, opens, writes, bad, linked, positions int
+	var protocol, opens, writes, bad int
 	if err := database.Pool.QueryRow(ctx, `select id::text, opened_at, protocol from graph_transactions
 		where (xid::text::numeric % 4294967296)::text = $1`, seen.XID).Scan(&identity, &opened, &protocol); err != nil {
 		t.Fatalf("read the identity of the transaction observed at its row lock: %v", err)
@@ -132,16 +132,18 @@ func RequireGraphIdentity(t testing.TB, database *store.Store, seen GraphRowWait
 	if opens != 1 || writes == 0 || bad != 0 {
 		t.Errorf("transaction %s: opens=%d writes=%d writes outside its one declared identity=%d", identity, opens, writes, bad)
 	}
+	var positions, positionedTuples int
 	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from graph_tuple_transactions linked
-			join graph_write_probe written on written.tuple_seq = linked.seq
-			where (written.xid::text::numeric % 4294967296)::text = $2),
-		       (select count(*) from graph_commit_positions where transaction_id = $1::uuid)
-	`, identity, seen.XID).Scan(&linked, &positions); err != nil {
+		select (select count(*) from graph_commit_positions where transaction_id = $1::uuid),
+		       (select count(*) from graph_tuple_transactions published
+			where published.transaction_id = $1::uuid or exists (
+				select from graph_write_probe written where written.tuple_seq = published.seq
+				and (written.xid::text::numeric % 4294967296)::text = $2))
+	`, identity, seen.XID).Scan(&positions, &positionedTuples); err != nil {
 		t.Fatal(err)
 	}
-	if linked != 0 || positions != 0 {
-		t.Errorf("protocol-zero transaction %s linked %d tuples and allocated %d positions", identity, linked, positions)
+	if positions != 0 || positionedTuples != 0 {
+		t.Errorf("protocol-zero writer published %d commit positions and %d positioned tuples for %s", positions, positionedTuples, identity)
 	}
 	return identity
 }

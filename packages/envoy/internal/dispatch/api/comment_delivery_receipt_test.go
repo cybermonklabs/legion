@@ -261,16 +261,11 @@ func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T
 	}
 }
 
-// A settle that reaches a session the store holds no node of makes that node, in the batch that
-// appends its receipt and under that receipt (graphstore.QueueReached over graphstore.LatestEvent,
-// settleRelayIntent): the node row's source_event is the
-// receipt's id, and so is that of each of its two base attribute tuples, since no tuple may be
-// updated to learn its cause afterwards. The receipt is read off the event log, never off the node
-// row, so each comparison is with the event the settle appended and not with the write itself, and
-// this server runs no outbox, whose record of the same receipt would state the node too.
+// The fixture runs without an outbox so only the relay can record the reached session.
 func TestASettledDeliveryStatesTheSessionNodeUnderItsReceipt(t *testing.T) {
 	t.Parallel()
 	const mentioned, targeted = "settle-states-a-mentioned-session", "settle-states-a-targeted-session"
+	const sender = "alice"
 	listener := newQueueingListener(t, map[string]fakeSession{
 		mentioned: {title: "a mentioned session", capabilities: queuedModes},
 		targeted:  {title: "a targeted session", capabilities: queuedModes},
@@ -289,13 +284,13 @@ func TestASettledDeliveryStatesTheSessionNodeUnderItsReceipt(t *testing.T) {
 			attempts[0].SessionID == nil || *attempts[0].SessionID != mentioned {
 			t.Fatalf("the mention's settled attempts = %#v, want one sent attempt pinned to %s", attempts, mentioned)
 		}
-		receipt := settleReceipt(t, database, "comment.delivery", "comment_id", comment.ID)
-		requireSessionStatedUnder(t, database, mentioned, receipt)
+		receipt := settleReceipt(t, database, "comment.delivery", "comment_id", comment.ID, sender)
+		requireSessionStatedUnder(t, database, mentioned, receipt, sender)
 	})
 
 	t.Run("targeted message", func(t *testing.T) {
 		requireNoSessionNode(t, database, targeted, "a session no write has reached")
-		created := postAgentMessage(t, handler, targeted, map[string]any{"body": "Status?", "delivery": "aside"}, "alice")
+		created := postAgentMessage(t, handler, targeted, map[string]any{"body": "Status?", "delivery": "aside"}, sender)
 		if created.Code != http.StatusCreated {
 			t.Fatalf("direct message to %s: status=%d body=%s", targeted, created.Code, created.Body.String())
 		}
@@ -304,29 +299,36 @@ func TestASettledDeliveryStatesTheSessionNodeUnderItsReceipt(t *testing.T) {
 			attempts[0].State != model.DeliveryStateSent || attempts[0].SessionID != targeted {
 			t.Fatalf("the message's attempts = %#v, want one sent attempt pinned to %s", attempts, targeted)
 		}
-		receipt := settleReceipt(t, database, "message.delivery", "message_id", message.ID)
-		requireSessionStatedUnder(t, database, targeted, receipt)
+		receipt := settleReceipt(t, database, "message.delivery", "message_id", message.ID, sender)
+		requireSessionStatedUnder(t, database, targeted, receipt, sender)
 	})
 }
 
-func settleReceipt(t *testing.T, database *store.Store, eventType, field, id string) int64 {
+func settleReceipt(t *testing.T, database *store.Store, eventType, field, id, sender string) int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
-		`select id from events where type = $1 and payload ->> $2 = $3 order by id`, eventType, field, id)
+		`select id, actor from events where type = $1 and payload ->> $2 = $3 order by id`, eventType, field, id)
 	if err != nil {
 		t.Fatalf("read the %s receipts of %s: %v", eventType, id, err)
 	}
-	receipts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	receipts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+		ID    int64
+		Actor model.Actor
+	}])
 	if err != nil {
 		t.Fatalf("read the %s receipts of %s: %v", eventType, id, err)
 	}
 	if len(receipts) != 1 {
 		t.Fatalf("the log holds the %s receipts %v of %s, want the one its settle appended", eventType, receipts, id)
 	}
-	return receipts[0]
+	receipt := receipts[0]
+	if receipt.Actor.Kind != "user" || receipt.Actor.ID != sender {
+		t.Errorf("%s receipt %d actor = %+v, want user %q", eventType, receipt.ID, receipt.Actor, sender)
+	}
+	return receipt.ID
 }
 
-func requireSessionStatedUnder(t *testing.T, database *store.Store, session string, receipt int64) {
+func requireSessionStatedUnder(t *testing.T, database *store.Store, session string, receipt int64, sender string) {
 	t.Helper()
 	ctx := context.Background()
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindSession, session)
@@ -336,26 +338,50 @@ func requireSessionStatedUnder(t *testing.T, database *store.Store, session stri
 	if node.SourceEvent != receipt {
 		t.Errorf("the node row of %s names source_event %d, want the settle's receipt %d", session, node.SourceEvent, receipt)
 	}
+	if node.MadeBy.Kind != "user" || node.MadeBy.ID != sender {
+		t.Errorf("the node row of %s has actor %+v, want user %q", session, node.MadeBy, sender)
+	}
 	revision, err := graphstore.NodeRevision(ctx, database.Pool, graphstore.KindSession, session)
 	if err != nil || revision == "" {
 		t.Fatalf("the relay's new session %s has graph revision %q, err %v", session, revision, err)
 	}
+	var writerKind, service string
+	var hasPersonalMetadata bool
+	if err := database.Pool.QueryRow(ctx, `
+		select writer_kind, coalesce(service, ''),
+		       person_id is not null or session_id is not null or session_proven or acting_credential_id is not null
+		from graph_transactions where id = $1::uuid
+	`, revision).Scan(&writerKind, &service, &hasPersonalMetadata); err != nil {
+		t.Fatalf("read graph transaction %s for session %s: %v", revision, session, err)
+	}
+	if writerKind != "service" || service != "delivery-relay" || hasPersonalMetadata {
+		t.Errorf("session %s graph writer = %q/%q with personal metadata = %t, want service/delivery-relay with no personal metadata",
+			session, writerKind, service, hasPersonalMetadata)
+	}
 	for _, attribute := range []string{graphstore.AttributeVisibility, graphstore.AttributeState} {
 		rows, err := database.Pool.Query(ctx, `
-			select source_event from graph_tuples
+			select source_event, who from graph_tuples
 			where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4
 			order by seq
 		`, graphstore.KindSession, session, attribute, graphstore.KindValue)
 		if err != nil {
 			t.Fatalf("read the %s tuples of %s: %v", attribute, session, err)
 		}
-		causes, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		facts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
+			SourceEvent int64
+			Who         model.Actor
+		}])
 		if err != nil {
 			t.Fatalf("read the %s tuples of %s: %v", attribute, session, err)
 		}
-		if len(causes) != 1 || causes[0] != receipt {
-			t.Errorf("%s states %s under the source_event %v, want exactly one tuple under the settle's receipt %d",
-				session, attribute, causes, receipt)
+		if len(facts) != 1 {
+			t.Errorf("%s has %d %s tuples, want one", session, len(facts), attribute)
+			continue
+		}
+		fact := facts[0]
+		if fact.SourceEvent != receipt || fact.Who.Kind != "user" || fact.Who.ID != sender {
+			t.Errorf("%s states %s under receipt %d with actor %+v, want receipt %d and user %q",
+				session, attribute, fact.SourceEvent, fact.Who, receipt, sender)
 		}
 	}
 }

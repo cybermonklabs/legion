@@ -1149,26 +1149,13 @@ func queueAnsweredDelivery(
 	return nil
 }
 
-// registerCommentReplyPlan registers on b every node a callback reply's batches write
-// (answerCommentDelivery): the reply's node and the from-end of each fact it states
-// (graphstore.RegisterWrite), where the store holds the reply; the answered comment, which the
-// index it owed and the attempt's delivered_to go out of; the reply's author and every from-end of
-// what records them (graphstore.AuthorFacts, as graphstore.QueueAuthored states it); the ask a
-// reply in an ask's thread follows; and the session the answered attempt reached
-// (queueAnsweredDelivery).
 func registerCommentReplyPlan(b *store.WriteBatch, plan commentReplyPlan, answered string, actor model.Actor, session *string) {
 	if !plan.stored.unprojected {
 		graphstore.RegisterWrite(b, plan.stored.written)
 	}
 	b.RegisterGraphNode(graphstore.KindComment, answered)
-	if nodes, tuples, named := graphstore.AuthorFacts(graphstore.KindComment, plan.id, actor, plan.createdAt, graphstore.NoEvent); named {
-		for _, node := range nodes {
-			b.RegisterGraphNode(node.Kind, node.ID)
-		}
-		for _, tuple := range tuples {
-			b.RegisterGraphNode(tuple.FromKind, tuple.FromID)
-		}
-	}
+	nodes, tuples, _ := graphstore.AuthorFacts(graphstore.KindComment, plan.id, actor, plan.createdAt, graphstore.NoEvent)
+	graphstore.RegisterFacts(b, nodes, tuples)
 	if plan.thread.AskID != nil {
 		b.RegisterGraphNode(graphstore.KindAsk, *plan.thread.AskID)
 	}

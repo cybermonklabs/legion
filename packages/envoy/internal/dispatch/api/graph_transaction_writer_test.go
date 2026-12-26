@@ -104,6 +104,15 @@ func TestAnIssueCreateWritesOneGraphTransaction(t *testing.T) {
 	if len(created) != 1 {
 		t.Fatalf("the issue create committed %d graph transactions %v; want one", len(created), created)
 	}
+	var summary string
+	if err := rig.database.Pool.QueryRow(context.Background(),
+		`select coalesce(summary, '') from graph_transactions where id::text = $1`, created[0],
+	).Scan(&summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary != "Create issue" {
+		t.Fatalf("the issue create's graph transaction recorded summary %q, want Create issue", summary)
+	}
 	revision, err := graphstore.NodeRevision(context.Background(), rig.database.Pool, graphstore.KindIssue, issue.Key)
 	if err != nil {
 		t.Fatal(err)

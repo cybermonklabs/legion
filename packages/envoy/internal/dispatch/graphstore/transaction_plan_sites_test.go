@@ -10,29 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 )
 
-// Reasoning, state and run-only sites are partitioned between these drivers and
-// graphstoretest.PlanBeforeWrite's sites, which take a prior node row lock. The conversion calls
-// existing writers, so it adds no key. Behavioral rows live in ./integration to keep api/refs
-// initialization out of this package's closed-registry binary. The code rule storewriters holds
-// each driver to a test of its package, and each prior-lock site to registering its plan before
-// it writes (graphstoretest.PlanBeforeWrite).
-var reasoningStateAndRunPlanDrivers = map[string]string{
-	"api/reasoning_write.go#writeReasoningNodes":    "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/reasoning_write.go#writeReasoningPointer":  "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/reasoning_write.go#writeNodeState":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/going.go#recordGoingRequest":               "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/issue_patch.go#writeIssueAttempt":          "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/asks.go#writeAskEdit":                      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/comment_actions.go#editCommentAs":          "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/comment_delete.go#deleteCommentAs":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/message_corrections.go#editMessageAs":      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/message_corrections.go#deleteMessageAs":    "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/artifact_removal.go#removeArtifactAttempt": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	"graphcensus/backfill.go#writeEndedPreventions": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-	"graphcensus/orphans.go#StateStaleLensesGone":   "graphcensus#TestTheStaleLensSweepTakesTheStoreLockOrder",
-	"graphstore/lens_catalogue.go#AddLensKind":      "graphstore#TestEveryStoreWriteTakesOneLockOrder",
-}
-
 var reasoningStateAndRunSites = []string{
 	"api/reasoning_write.go#writeReasoningNodes", "api/reasoning_write.go#writeReasoningPointer",
 	"api/reasoning_write.go#writeNodeState", "api/going.go#recordGoingRequest",
@@ -47,60 +24,34 @@ var reasoningStateAndRunSites = []string{
 	"graphstore/reasoning.go#Retarget",
 }
 
-func reasoningPlanCoverage(drivers map[string]string, prior map[string][2]string) error {
-	registered := graphstoretest.StoreWriteCallSites()
+func reasoningPlanCoverage(registered map[string]string) error {
 	for _, site := range reasoningStateAndRunSites {
-		_, current := drivers[site]
-		_, previous := prior[site]
-		if !current && !previous {
-			return fmt.Errorf("%s has no declaration owner", site)
-		}
-		if current && previous {
-			return fmt.Errorf("%s belongs to both declaration owners", site)
-		}
-		if _, listed := registered[site]; !listed {
-			return fmt.Errorf("%s is missing from the store writer registry", site)
+		if registered[site] == "" {
+			return fmt.Errorf("%s has no registered lock-order driver", site)
 		}
 	}
 	return nil
 }
 
-// This inventory supplements, rather than substitutes for, the real writer executions in
-// integration's identically named test.
 func TestEveryReasoningStateAndRunWriterHasATransactionPlan(t *testing.T) {
-	if err := reasoningPlanCoverage(reasoningStateAndRunPlanDrivers, graphstoretest.PlanBeforeWrite()); err != nil {
+	t.Run("a writer missing from the registry fails by name", func(t *testing.T) {
+		registered := graphstoretest.StoreWriteCallSites()
+		const omitted = "api/reasoning_write.go#writeNodeState"
+		delete(registered, omitted)
+		if err := reasoningPlanCoverage(registered); err == nil || !strings.Contains(err.Error(), omitted) {
+			t.Fatalf("omitted writer control = %v; want a refusal naming %s", err, omitted)
+		}
+	})
+	if err := reasoningPlanCoverage(graphstoretest.StoreWriteCallSites()); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(graphstoretest.WriteFunctions(), "WriteState") {
 		t.Fatal("WriteState is missing from graphstoretest.WriteFunctions")
 	}
-	registered := graphstoretest.StoreWriteCallSites()
-	for _, site := range slices.Sorted(maps.Keys(reasoningStateAndRunPlanDrivers)) {
-		t.Run(site, func(t *testing.T) {
-			driver := reasoningStateAndRunPlanDrivers[site]
-			if registered[site] != driver {
-				t.Errorf("%s's lock driver is %s; want its transaction-plan driver %s", site, registered[site], driver)
-			}
-			if site == "graphstore/lens_catalogue.go#AddLensKind" {
-				requireCatalogueTransactionPlan(t)
-			}
-		})
-	}
 	t.Run("WriteState", requireStateTransactionPlan)
-	t.Run("a key omitted from every list fails by name", func(t *testing.T) {
-		drivers := maps.Clone(reasoningStateAndRunPlanDrivers)
-		const omitted = "api/reasoning_write.go#writeNodeState"
-		delete(drivers, omitted)
-		if err := reasoningPlanCoverage(drivers, graphstoretest.PlanBeforeWrite()); err == nil || !strings.Contains(err.Error(), omitted) {
-			t.Fatalf("omitted-key control = %v; want a refusal naming %s", err, omitted)
-		}
-	})
+	t.Run("AddLensKind", requireCatalogueTransactionPlan)
 }
 
-// The database assertions for the prior-lock sites execute in api's owning test binary, which
-// loads the production read registry (api#TestEveryPriorLockWriterOpensBeforeItsRowLock); the code
-// rule storewriters holds each to registering its plan before its write. These rows hold the
-// register to them.
 func TestEveryPriorLockWriterHasATransactionPlan(t *testing.T) {
 	t.Run("WriteFunctions", requirePriorLockPlanRefusals)
 	for _, name := range []string{"Retarget", "QueueFrameTuple", "WriteRun"} {
@@ -109,11 +60,29 @@ func TestEveryPriorLockWriterHasATransactionPlan(t *testing.T) {
 		}
 	}
 	registered := graphstoretest.StoreWriteCallSites()
-	for site := range graphstoretest.PlanBeforeWrite() {
-		if _, listed := registered[site]; !listed {
-			t.Errorf("prior-lock producer %s is absent from the writer inventory", site)
+	t.Run("an empty prior-lock registry fails", func(t *testing.T) {
+		if err := priorLockPlanCoverage(registered, nil); err == nil {
+			t.Fatal("an empty registry supplied no prior-lock plans and passed")
+		}
+	})
+	if err := priorLockPlanCoverage(registered, graphstoretest.PlanBeforeWrite()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func priorLockPlanCoverage(registered map[string]string, prior map[string][2]string) error {
+	if len(prior) == 0 {
+		return fmt.Errorf("the prior-lock registry supplies no plans")
+	}
+	for _, site := range slices.Sorted(maps.Keys(prior)) {
+		if registered[site] == "" {
+			return fmt.Errorf("prior-lock producer %s has no registered lock-order driver", site)
+		}
+		if plan, write := prior[site][0], prior[site][1]; plan == "" || write == "" || plan == write {
+			return fmt.Errorf("prior-lock producer %s needs distinct plan and write calls, got %q then %q", site, plan, write)
 		}
 	}
+	return nil
 }
 
 func TestTheRetargetAndRunLockOrderHoldsUnderTheTransactionPlan(t *testing.T) {

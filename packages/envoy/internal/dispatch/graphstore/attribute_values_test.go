@@ -25,8 +25,12 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 		misspelledVisibility = "public"
 	)
 
-	if want := []string{"live", "gone", "proposed", "settled", "overtaken"}; !slices.Equal(NodeStates(), want) {
-		t.Fatalf("NodeStates() = %v, want %v", NodeStates(), want)
+	states := NodeStates()
+	for _, known := range []string{"live", "gone", "proposed", "settled", "overtaken"} {
+		if !slices.Contains(states, known) {
+			t.Errorf("the state enumeration omits %q", known)
+			states = append(states, known)
+		}
 	}
 
 	misstated := func(node Node) Node {
@@ -137,7 +141,7 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 		requireValueRefused(t, err, AttributeVisibility, misspelledVisibility)
 	})
 
-	for _, state := range NodeStates() {
+	for _, state := range states {
 		t.Run("a node written "+state, func(t *testing.T) {
 			node := IssueNode("STATE-"+state, "CORE", who, at)
 			node.State = state

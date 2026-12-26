@@ -524,7 +524,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if input.Spec != nil && strings.TrimSpace(*input.Spec) != "" {
 		markdown = *input.Spec
 	}
-	graphWriter := graphstore.WriterOf(actor)
+	graphWriter := graphstore.WriterOf(actor).WithSummary("Create issue")
 	documentCtx, ledger := s.deps.Docs.Join(store.WithGraphWriter(r.Context(), graphWriter), tx)
 	defer ledger.Discard()
 	// The issue's row and its spec's artifacts row are both written below, after the document
@@ -636,10 +636,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		if outageCommentID != "" {
 			// The comment and its author have no document gate for a later batch to use.
 			b.RegisterGraphNode(graphstore.KindComment, outageCommentID)
-			nodes, _, _ := graphstore.AuthorFacts(graphstore.KindComment, outageCommentID, actor, createdAt, graphstore.NoEvent)
-			for _, node := range nodes {
-				b.RegisterGraphNode(node.Kind, node.ID)
-			}
+			nodes, tuples, _ := graphstore.AuthorFacts(graphstore.KindComment, outageCommentID, actor, createdAt, graphstore.NoEvent)
+			graphstore.RegisterFacts(b, nodes, tuples)
 		}
 		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", `
@@ -768,7 +766,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	if err := ledger.CommitReading(r.Context(), s.goingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

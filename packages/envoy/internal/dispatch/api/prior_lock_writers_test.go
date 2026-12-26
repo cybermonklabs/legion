@@ -92,7 +92,8 @@ func TestEveryPriorLockWriterOpensBeforeItsRowLock(t *testing.T) {
 			priorLockWrite(t, database, call, declared, lock, arguments, func() error {
 				switch name {
 				case "frame-held-plan":
-					_, err := appendGoingEvent(ctx, call.Pool, id, going.Text("The recording producer's frame."), graphstore.HeldRunPlan(id))
+					plan := graphstore.HeldRunPlan(id)
+					_, err := appendGoingEvent(ctx, call.Pool, id, going.Text("The recording producer's frame."), goingFrameOptions{plan: &plan})
 					return err
 				case "ending-held-plan":
 					_, err := endGoingRun(ctx, call.Pool, id, going.End(0, 0), graphstore.HeldRunPlan(id))
