@@ -14,8 +14,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func requireBoundedLookupWarningStorage(t *testing.T, warnings *lookupLaneWarnings) {
@@ -184,56 +186,45 @@ func TestLookupLaneWarningsAtomicallyAdmitConcurrentFirstAndEvictedLanes(t *test
 	requireBoundedLookupWarningStorage(t, warnings)
 }
 
-func lookupLaneWarningCount(t *testing.T, logs, lane string) int {
-	t.Helper()
-	count := 0
-	for line := range strings.SplitSeq(strings.TrimSpace(logs), "\n") {
-		if line == "" {
-			continue
-		}
-		var entry struct {
-			Level string `json:"level"`
-			Lane  string `json:"lane"`
-		}
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			t.Fatalf("decode listener log %q: %v", line, err)
-		}
-		if entry.Level == "WARN" && entry.Lane == lane {
-			count++
-		}
-	}
-	return count
-}
-
-func TestAKeyedSendToMoreThan4096UnknownTargetsBoundsWarningsAndRecoversLookup(t *testing.T) {
+func TestAKeyedSendBoundsRetainedWarningsAndRecoversLookup(t *testing.T) {
 	t.Parallel()
 	rereads := clocktest.New(time.Now())
 	rereads.MoveAtEachArm(t)
-	rig := newNotDeployedRig(t, bus.WithSubjectsRereadClock(rereads))
-	rig.limit(1, 4104)
+	rig := newNotDeployedRigReading(t, time.Hour, bus.WithSubjectsRereadClock(rereads))
+	rig.limit(1, 8)
 	rig.deps.lookupLaneWarnings = &lookupLaneWarnings{}
 	client := rig.harness.client
 	const sender = "ses_bounded_lookup_sender"
 	const key = "bounded-lookup-request"
+	const adhoc = "notifications.lxspec.fresh-read"
 	target := func(i int) string { return fmt.Sprintf("ses_bounded_lookup_missing_%d", i) }
-	info, err := rig.js.StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatalf("read the stream before narrowing its lookup lanes: %v", err)
+	lane := bus.ExceptionTopicPrefix + contracts.LegacyAgentSubject(target(0))
+	original := bustest.NarrowStream(t, rig.js, func(captured string) bool {
+		return !bus.SubjectContains(captured, lane)
+	})
+	if !client.AskDeployedSubjects().Uncaptured(t.Context(), adhoc) {
+		t.Fatalf("the read made for %s found it captured, want a successful read of the narrowed subjects", adhoc)
 	}
-	lane := narrowAwayLookupLane(t, client, contracts.LegacyAgentSubject(target(0)))
+	if client.DeployedStreamCaptures(lane) {
+		t.Fatalf("the client's list still captures %s after reading the narrowed stream", lane)
+	}
+	warningCount := func(logs, lookup string) int {
+		return len(linesIn(logs, "listener skipped a keyed send lookup because the deployed stream does not capture its lane",
+			map[string]any{"lane": lookup, "level": "WARN"}))
+	}
 	exceptions := exceptionProbe(t, client)
 	before := len(rig.harness.logs.String())
 	invalid := rig.sendFrom(t, sender, target(0), map[string]any{"idempotency_key": key, "message": ""})
 	invalid.requireStatus(t, "an invalid send before lookup", http.StatusBadRequest)
 	invalid.requireOutcome(t, "an invalid send before lookup", outcomeInvalidRequest)
-	if count := lookupLaneWarningCount(t, rig.harness.logs.String()[before:], lane); count != 0 {
+	if count := warningCount(rig.harness.logs.String()[before:], lane); count != 0 {
 		t.Fatalf("an invalid send logged %d lookup-lane warnings before admission", count)
 	}
 	before = len(rig.harness.logs.String())
 	unkeyed := rig.sendFrom(t, sender, target(0), nil)
 	unkeyed.requireStatus(t, "an unkeyed send to the unknown target", http.StatusNotFound)
 	unkeyed.requireOutcome(t, "an unkeyed send to the unknown target", outcomeNoLiveSession)
-	if count := lookupLaneWarningCount(t, rig.harness.logs.String()[before:], lane); count != 0 {
+	if count := warningCount(rig.harness.logs.String()[before:], lane); count != 0 {
 		t.Fatalf("an unkeyed send logged %d lookup-lane warnings", count)
 	}
 	unknown := func(i, wantWarnings int) {
@@ -252,35 +243,57 @@ func TestAKeyedSendToMoreThan4096UnknownTargetsBoundsWarningsAndRecoversLookup(t
 		if readAfter := client.SubjectsRereadEnded(); !readAfter.After(readBefore) {
 			t.Fatalf("%s answered without a new completed read of the deployed subjects: before %s, after %s", name, readBefore, readAfter)
 		}
-		if count := lookupLaneWarningCount(t, rig.harness.logs.String()[before:], lookup); count != wantWarnings {
+		if count := warningCount(rig.harness.logs.String()[before:], lookup); count != wantWarnings {
 			t.Errorf("%s logged %d lookup-lane warnings, want %d", name, count, wantWarnings)
 		}
 	}
-	for i := range 4097 {
-		unknown(i, 1)
+	unknown(0, 1)
+	unknown(0, 0)
+	for i := range 4095 {
+		fill := bus.ExceptionTopicPrefix + contracts.LegacyAgentSubject(fmt.Sprintf("ses_bounded_lookup_fill_%d", i))
+		if !rig.deps.lookupLaneWarnings.first(fill) {
+			t.Fatalf("distinct fill lane %s was suppressed", fill)
+		}
 	}
-	unknown(4096, 0)
+	unknown(1, 1)
+	unknown(1, 0)
 	unknown(0, 1)
 	noException(t, exceptions)
 
-	rig.restore(t, info.Config, lane)
+	bustest.RestoreStream(t, rig.js, original)
+	if !client.AskDeployedSubjects().Uncaptured(t.Context(), adhoc) {
+		t.Fatalf("the read made for %s found it captured, want a successful read of the restored subjects", adhoc)
+	}
+	if !client.DeployedStreamCaptures(lane) {
+		t.Fatalf("the client's list does not capture %s after reading the restored stream", lane)
+	}
 	rig.live(t, target(0), nil)
+	const recoverySender = "ses_bounded_lookup_recovery_sender"
+	rig.limit(1, 2)
 	var first limitedAnswer
 	var lookupID string
 	for i, message := range []string{"stored after capture recovers", "a repeat must not replace the stored message"} {
 		before := len(rig.harness.logs.String())
-		answer := rig.sendFrom(t, sender, target(0), map[string]any{"idempotency_key": key, "message": message})
+		answer := rig.sendFrom(t, recoverySender, target(0), map[string]any{"idempotency_key": key, "message": message})
 		answer.requireStatus(t, "the keyed send after capture recovers", http.StatusOK)
 		answer.requireOutcome(t, "the keyed send after capture recovers", outcomeAccepted)
+		var response listenerwire.SendResponse
+		if err := json.Unmarshal([]byte(answer.raw), &response); err != nil || response.Recipient != target(0) {
+			t.Fatalf("the recovered send answered %s (%v), want recipient %s", answer.raw, err, target(0))
+		}
 		if answer.Duplicate != (i == 1) {
 			t.Errorf("recovered send %d answered duplicate=%t, want %t", i, answer.Duplicate, i == 1)
 		}
 		if i == 0 {
+			answer.requireNamed(t, "the first recovered keyed send", recoverySender)
 			first = answer
-		} else if answer.EventID != first.EventID {
-			t.Errorf("the recovered keyed repeat answered event %s, want the stored event %s", answer.EventID, first.EventID)
+		} else {
+			answer.requireUnnamed(t, "the recovered keyed duplicate")
+			if answer.EventID != first.EventID {
+				t.Errorf("the recovered keyed repeat answered event %s, want the stored event %s", answer.EventID, first.EventID)
+			}
 		}
-		if count := lookupLaneWarningCount(t, rig.harness.logs.String()[before:], lane); count != 0 {
+		if count := warningCount(rig.harness.logs.String()[before:], lane); count != 0 {
 			t.Errorf("a captured lookup lane logged %d uncaptured-lane warnings", count)
 		}
 		lookup, err := exceptions.NextMsgWithContext(testwait.Context(t))
@@ -297,6 +310,8 @@ func TestAKeyedSendToMoreThan4096UnknownTargetsBoundsWarningsAndRecoversLookup(t
 		}
 	}
 	noException(t, exceptions)
+	rig.requireCount(t, recoverySender, true)
+	rig.requireCount(t, recoverySender, false)
 	subject := contracts.LegacyAgentSubject(target(0))
 	if count := rig.storedOn(t, subject); count != 1 {
 		t.Fatalf("the recovered keyed sends stored %d session copies, want one", count)
