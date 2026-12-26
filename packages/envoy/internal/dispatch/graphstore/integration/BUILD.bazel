@@ -2,8 +2,12 @@ load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
     name = "integration_test",
+    size = "small",
+    timeout = "short",
     srcs = ["store_writers_test.go"],
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
+    deadline = 60,
+    services = ["postgres"],
     tags = ["external"],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
