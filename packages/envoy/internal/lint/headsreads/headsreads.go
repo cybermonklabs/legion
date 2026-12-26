@@ -174,7 +174,7 @@ func run(pass *analysis.Pass) (any, error) {
 			report.Reportf(pass, read.statementAt, "the read %s names its statement %q, which is no constant or variable of the package", read.read, read.statement)
 			continue
 		}
-		if function != nil && !source.reaches(read.function, read.statement, "", nil) {
+		if function != nil && !source.reaches(read.function, read.statement, "", compositions) {
 			report.Absence(pass, function.decl.Pos(), "%s does not run %s, the one statement of the read %s", read.function, read.statement, read.read)
 		}
 		for _, other := range source.functions {

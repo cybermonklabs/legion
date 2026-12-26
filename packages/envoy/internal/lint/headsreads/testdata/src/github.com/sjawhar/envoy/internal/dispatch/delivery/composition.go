@@ -186,3 +186,13 @@ func StaleComposition() string { // want `^headsreads: StaleComposition does not
 func ShortcutStaleComposition() string { // want `^headsreads: ShortcutStaleComposition runs staleCompositionQuery, the one statement of the read staleCompositionQuery, and not through StaleComposition:` `^headsreads: ShortcutStaleComposition runs headStoredAtQuery, the one statement of the read HeadStoredAt, and not through HeadStoredAt:`
 	return staleCompositionQuery
 }
+
+const delegatedCanonicalQuery = "select head from pull_request_heads where delegated = $1"
+
+var delegatedDerivedQuery = "select repo from (" + delegatedCanonicalQuery + ") delegated_heads limit 1"
+
+func DelegatedDerived() string { return delegatedDerivedQuery }
+
+func DelegatedCanonical() string { // want `^headsreads: DelegatedCanonical does not run delegatedCanonicalQuery, the one statement of the read DelegatedCanonical$`
+	return DelegatedDerived()
+}
