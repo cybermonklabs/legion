@@ -9,6 +9,7 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { PriorityControl } from "../../components/list/priority";
+import { askUrgency } from "../../components/list/urgency-words";
 import { approvalPillClassName } from "../../components/Pill";
 import { issueProject } from "../../lib/issue-key";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -18,7 +19,6 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";
 import { issuePriority } from "../issue/issue-priority";
 import { blockFragment } from "../refs/block-reference";
-import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
@@ -29,12 +29,14 @@ import {
 } from "./ApprovalRequestReview";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { AssignToMe, useAskAssign } from "./AssignToMe";
+import { CardReferenceMenu } from "./CardReferenceMenu";
 import { askIssueKey } from "./ask-name";
 import { DismissControl } from "./DismissControl";
-import { rowApprovalGate, threadReferenceRoute } from "./list-row";
+import { rowApprovalGate, rowType, threadReferenceRoute } from "./list-row";
 import { gateLineState, gateLineWords } from "./RowMarks";
-import { PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
+import { CardHeading, PaneHead, ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
+import { ThreadIssuePriority } from "./ThreadRowCard";
 import { isUnassigned } from "./sections";
 import { isSnoozed } from "./snooze";
 import { useControlName } from "./useControlName";
@@ -203,14 +205,21 @@ export function ReadingPaneHead({
   return (
     <PaneHead>
       {}
-      <InboxOwnerLink ask={ask} elementTiming="inbox-content" rowOwner />
+      <CardHeading
+        kind={rowType({ ask, kind: "ask" })}
+        owner={<InboxOwnerLink ask={ask} cardTitle elementTiming="inbox-content" rowOwner />}
+        priority={
+          ask.issue_key === null ? null : (
+            <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
+          )
+        }
+        status={ask.issue?.status}
+        urgency={askUrgency(ask.urgency)}
+      />
       {page === undefined ? null : (
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to={page}>
           Open page
         </Link>
-      )}
-      {ask.issue_key === null ? null : (
-        <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
       )}
       {ask.issue_key !== null &&
       viewer !== undefined &&
@@ -224,7 +233,7 @@ export function ReadingPaneHead({
         label={name}
         snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
       />
-      {reference === undefined ? null : <CopyRefButton route={reference} />}
+      {reference === undefined ? null : <CardReferenceMenu route={reference} />}
       {onSkipToAnswer === undefined ? null : (
         <button
           className={secondaryButtonCompact}
@@ -286,10 +295,18 @@ export function ThreadPaneHead({
   return (
     <PaneHead key={thread.thread_id}>
       {}
-      <ThreadOwnerLine
-        className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
-        elementTiming="inbox-content"
-        thread={thread}
+      <CardHeading
+        kind={rowType({ kind: "thread", thread })}
+        owner={
+          <ThreadOwnerLine
+            cardTitle
+            className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
+            elementTiming="inbox-content"
+            thread={thread}
+          />
+        }
+        priority={<ThreadIssuePriority thread={thread} />}
+        status={thread.kind === "agent" ? undefined : thread.issue_status}
       />
       <WorkspaceLink
         className={`text-sm ${linkText} ${linkHoverText}`}
@@ -298,7 +315,7 @@ export function ThreadPaneHead({
       >
         Open page
       </WorkspaceLink>
-      {reference === undefined ? null : <CopyRefButton route={reference} />}
+      {reference === undefined ? null : <CardReferenceMenu route={reference} />}
       <DismissControl shown thread={thread} />
       <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
     </PaneHead>

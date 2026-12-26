@@ -7,17 +7,19 @@ import { myRepliesKey } from "../../api/queries";
 import type { MyReplyRow, UserAgentState } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { PriorityTag } from "../../components/list/priority";
+import { PriorityControl } from "../../components/list/priority";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, card, linkHoverText, linkText } from "../../theme/shell-classes";
 import { storeAgentState } from "../agents/unread";
+import { issuePriority } from "../issue/issue-priority";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ThreadOwnerLine } from "./AskOwnerLink";
 import { DismissControl } from "./DismissControl";
-import { rowApprovalGate, rowPriority, rowType } from "./list-row";
-import { RowApprovalMark, RowKindIcon } from "./RowMarks";
+import { rowApprovalGate, rowType } from "./list-row";
+import { CardHeading } from "./reading-view-slots";
+import { RowApprovalMark } from "./RowMarks";
 import { RowsLeftContext } from "./rows-left";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadTitle } from "./ThreadTitle";
@@ -88,22 +90,38 @@ export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNod
   );
 }
 
+export function ThreadIssuePriority({ thread }: { thread: MyReplyRow }): ReactNode {
+  const row = inboxThreadRow(thread);
+  return row.kind === "agent" || row.issue === undefined ? null : (
+    <PriorityControl issueKey={row.issue.key} priority={issuePriority(row)} />
+  );
+}
+
 export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
   const row = { kind: "thread", thread } as const;
   return (
     <div className={`rounded-xl border p-3 ${card} ${borderDefault}`} data-inbox-thread-card="">
-      <div className="flex min-w-0 items-baseline gap-2">
-        <RowKindIcon type={rowType(row)} />
-        <ThreadTitle className="min-w-0 grow truncate text-sm" thread={thread} />
-        <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
-          <Timestamp at={thread.reply.created_at} />
-        </span>
-      </div>
-      <div className="mt-1 flex min-w-0 flex-wrap items-baseline gap-2">
+      <header>
+        <CardHeading
+          kind={rowType(row)}
+          owner={
+            <ThreadOwnerLine
+              cardTitle
+              className={`truncate text-sm ${textMutedOnCanvas}`}
+              thread={thread}
+            />
+          }
+          priority={<ThreadIssuePriority thread={thread} />}
+          status={thread.kind === "agent" ? undefined : thread.issue_status}
+        />
+        <div className="mt-1 flex min-w-0 items-baseline gap-2">
+          <ThreadTitle className="min-w-0 grow truncate text-sm" thread={thread} />
+          <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
+            <Timestamp at={thread.reply.created_at} />
+          </span>
+        </div>
         <RowApprovalMark gate={rowApprovalGate(row)} />
-        <PriorityTag priority={rowPriority(row)} />
-        <ThreadOwnerLine className={`truncate text-sm ${textMutedOnCanvas}`} thread={thread} />
-      </div>
+      </header>
       <ThreadBody quote thread={thread} />
       <ThreadCardControls thread={thread} />
     </div>

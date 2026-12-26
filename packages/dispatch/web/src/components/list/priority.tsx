@@ -1,5 +1,6 @@
 import { Tooltip } from "@legion/design/ui";
-import { type HTMLAttributes, type ReactNode, useId, useState } from "react";
+import { createContext, type HTMLAttributes, type ReactNode, useContext, useId, useState } from "react";
+import { createPortal } from "react-dom";
 
 import type { IssuePriority } from "../../api/types";
 import {
@@ -29,6 +30,7 @@ const PRIORITY_OPTIONS: readonly string[] = [UNSET, "0", "1", "2", "3"];
 
 const PRIORITY_TRIGGER_ATTRIBUTE = "data-issue-priority";
 const PRIORITY_MARKS: ListMarks = { trigger: { [PRIORITY_TRIGGER_ATTRIBUTE]: "" } };
+export const PriorityErrorTarget = createContext<HTMLElement | null>(null);
 export const PRIORITY_TRIGGER_SELECTOR = `[${PRIORITY_TRIGGER_ATTRIBUTE}]`;
 
 export function PriorityControl({
@@ -56,6 +58,7 @@ export function PriorityEditor({
   write: IssuePriorityWrite;
 }): ReactNode {
   const page = usePageWords();
+  const errorTarget = useContext(PriorityErrorTarget);
   const [open, setOpen] = useState(false);
   const { from, level: priority, own } = write.shown;
   const waitsForAnswer = write.pending && own === null;
@@ -74,6 +77,13 @@ export function PriorityEditor({
     from === null || priority === null
       ? null
       : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from);
+  const refusal = write.failed ? (
+    <QueryError
+      message={write.stopped ?? `Could not update the priority of ${issueKey}.`}
+      onRetry={write.retry}
+      retrying={write.pending}
+    />
+  ) : null;
   return (
     <>
       <span
@@ -140,13 +150,7 @@ export function PriorityEditor({
           </span>
         )}
       </span>
-      {write.failed ? (
-        <QueryError
-          message={write.stopped ?? `Could not update the priority of ${issueKey}.`}
-          onRetry={write.retry}
-          retrying={write.pending}
-        />
-      ) : null}
+      {errorTarget === null || refusal === null ? refusal : createPortal(refusal, errorTarget)}
     </>
   );
 }

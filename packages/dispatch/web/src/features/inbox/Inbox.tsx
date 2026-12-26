@@ -49,7 +49,6 @@ import {
 } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
 import { PriorityControl } from "../../components/list/priority";
-import { UrgencyBadge } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { pillClassName } from "../../components/Pill";
@@ -110,6 +109,7 @@ import {
   type InboxGroupBy,
   type InboxShow,
   type InboxSort,
+  itemRoute,
   NO_FILTER_VALUE,
 } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -159,6 +159,7 @@ import {
   AssignToMe,
   useAskAssign,
 } from "./AssignToMe";
+import { CardReferenceMenu } from "./CardReferenceMenu";
 import { answerChangeUnderWay, askMovedTo, changedAskOf, useAnswerChanges } from "./answer-changes";
 import { answerFailure, clarificationFailure } from "./answer-failure";
 import { focusAnswerField } from "./answer-place";
@@ -254,6 +255,7 @@ import {
   type ReadingViewTarget,
   useReadingViewLanding,
 } from "./ReadingView";
+import { CardHeading, CardReferenceInHead } from "./reading-view-slots";
 import { RowApprovalMark, RowKindIcon } from "./RowMarks";
 import { RowsLeftContext } from "./rows-left";
 import {
@@ -980,6 +982,7 @@ const InboxCardRow = memo(function InboxCardRow({
   // Assign to me while its write is out or refused as well: `Assigning…`, and a refusal with its
   // Retry.
   const assign = useAskAssign(ask.id);
+  const reference = itemRoute("ask", ask, ask.document);
   return (
     <InboxRowShell
       group={groupKey}
@@ -989,25 +992,28 @@ const InboxCardRow = memo(function InboxCardRow({
       section={section}
       selected={false}
     >
-      <div className="mb-1.5 flex flex-col gap-1">
+      <header className="relative mb-1.5 flex flex-col gap-1">
         <div className="flex min-w-0 items-center gap-2" data-inbox-card-identity="">
           {reads}
           <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} />
-          <RowKindIcon type={rowType(row)} />
-          <div className="flex min-w-0 grow flex-wrap items-baseline gap-x-2 gap-y-1">
-            <RowApprovalMark gate={rowApprovalGate(row)} />
-            <InboxOwnerLink ask={ask} rowOwner sizedByKey />
-            <InboxRowChip ask={ask} />
-          </div>
+          <CardHeading
+            kind={rowType(row)}
+            owner={<InboxOwnerLink ask={ask} cardTitle rowOwner />}
+            priority={
+              ask.issue_key === null ? null : (
+                <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
+              )
+            }
+            status={ask.issue?.status}
+            urgency={askUrgency(ask.urgency)}
+          />
         </div>
         <div
           className="flex min-w-0 max-w-full flex-wrap items-center gap-1 pl-6"
           data-inbox-card-actions=""
         >
-          <UrgencyBadge urgency={askUrgency(ask.urgency)} />
-          {ask.issue_key === null ? null : (
-            <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
-          )}
+          <RowApprovalMark gate={rowApprovalGate(row)} />
+          <InboxRowChip ask={ask} />
           {ask.issue_key !== null && (isUnassigned(row) || assign.pending || assign.failed) ? (
             <AssignToMe askId={ask.id} issueKey={ask.issue_key} viewer={viewer} />
           ) : null}
@@ -1016,14 +1022,17 @@ const InboxCardRow = memo(function InboxCardRow({
             label={name}
             snoozedUntil={isSnoozed(ask) ? ask.snoozed_until : null}
           />
+          {reference === undefined ? null : <CardReferenceMenu route={reference} />}
         </div>
-      </div>
-      <AskCard
-        ask={ask}
-        initialThread={{ ask, ...ask.thread }}
-        initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
-        onAnswered={onAnswered}
-      />
+      </header>
+      <CardReferenceInHead value={reference === undefined ? undefined : ask.id}>
+        <AskCard
+          ask={ask}
+          initialThread={{ ask, ...ask.thread }}
+          initialThreadUpdatedAt={inboxRowSnapshotAt(ask)}
+          onAnswered={onAnswered}
+        />
+      </CardReferenceInHead>
     </InboxRowShell>
   );
 });

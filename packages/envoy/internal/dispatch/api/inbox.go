@@ -20,6 +20,7 @@ import (
 type inboxIssue struct {
 	Key      string  `json:"key"`
 	Title    string  `json:"title"`
+	Status   *string `json:"status,omitempty"`
 	Assignee *string `json:"assignee"`
 }
 
@@ -159,7 +160,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 			where `+listed+`
 		), `+refs.IssuePriorityTerms+`
 		select `+inboxsql.AskReadColumns+`,
-		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
+		       i.key, i.title, i.status::text, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`, `+scopeColumn+`
 		`+inboxsql.AskReadFrom+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
@@ -233,9 +234,9 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 
 func scanInboxAsk(scanned pgx.Row, extra ...any) (inboxAsk, error) {
 	var ask inboxAsk
-	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName *string
+	var issueKey, issueTitle, issueStatus, issueAssignee, documentProject, documentSlug, documentName *string
 	var snoozedUntil *time.Time
-	row, reply, err := scanAskRead(scanned, append([]any{&issueKey, &issueTitle, &issueAssignee, &ask.Priority,
+	row, reply, err := scanAskRead(scanned, append([]any{&issueKey, &issueTitle, &issueStatus, &issueAssignee, &ask.Priority,
 		&ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil}, extra...)...)
 	if err != nil {
 		return inboxAsk{}, err
@@ -247,7 +248,7 @@ func scanInboxAsk(scanned pgx.Row, extra ...any) (inboxAsk, error) {
 		ask.SnoozedUntil = &stamp
 	}
 	if issueKey != nil {
-		ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
+		ask.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Status: issueStatus, Assignee: issueAssignee}
 	}
 	if documentProject != nil {
 		ask.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}

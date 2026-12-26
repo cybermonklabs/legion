@@ -43,7 +43,7 @@ import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
-import { type InboxListRow, rowId } from "./list-row";
+import { type InboxListRow, rowId, threadReferenceRoute } from "./list-row";
 import {
   artifactQueryOptions,
   DocumentPane,
@@ -52,7 +52,7 @@ import {
 } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ReadingPaneHead } from "./ReadingPaneHead";
-import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { CardReferenceInHead, ReadingViewSlotsContext } from "./reading-view-slots";
 import { ThreadPane } from "./ThreadPane";
 import { useAskThreadRead } from "./useAskThreadRead";
 
@@ -457,9 +457,15 @@ export const ReadingPane = memo(function ReadingPane({
 }: ReadingPaneProps): ReactNode {
   useInboxOpenResult(openTiming, row.kind === "ask" ? row.ask : undefined, rowId(row), "ask");
   if (row.kind === "thread") {
+    const askId =
+      row.thread.kind === "ask" && threadReferenceRoute(row.thread) !== undefined
+        ? row.thread.thread_id
+        : undefined;
     return (
       <InboxOpenContext value={openTiming}>
-        <ThreadPane thread={row.thread} />
+        <CardReferenceInHead value={askId}>
+          <ThreadPane thread={row.thread} />
+        </CardReferenceInHead>
       </InboxOpenContext>
     );
   }
@@ -469,11 +475,15 @@ export const ReadingPane = memo(function ReadingPane({
   const ask = row.ask;
   const subject = subjectOf(ask);
   const flow = { ask, onAnswered, viewer };
-  if (subject.kind === "approval") {
-    return <ApprovalBody {...flow} approval={subject.approval} artifactId={subject.artifactId} />;
-  }
-  if (subject.kind === "decision") {
-    return <DecisionBody {...flow} artifactId={subject.artifactId} blockId={subject.blockId} />;
-  }
-  return <CardBody {...flow} />;
+  return (
+    <CardReferenceInHead value={ask.id}>
+      {subject.kind === "approval" ? (
+        <ApprovalBody {...flow} approval={subject.approval} artifactId={subject.artifactId} />
+      ) : subject.kind === "decision" ? (
+        <DecisionBody {...flow} artifactId={subject.artifactId} blockId={subject.blockId} />
+      ) : (
+        <CardBody {...flow} />
+      )}
+    </CardReferenceInHead>
+  );
 });

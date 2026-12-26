@@ -40,15 +40,23 @@ function ReadingViewTitle({ row }: { row: InboxListRow }): ReactNode {
       data-inbox-reading-title=""
     >
       {row.kind === "ask" ? (
-        <InboxOwnerLink ask={row.ask} elementTiming="inbox-content" fitStrip rowOwner={false} />
+        <InboxOwnerLink
+          ask={row.ask}
+          cardTitle
+          elementTiming="inbox-content"
+          fitStrip
+          rowOwner={false}
+        />
       ) : row.kind === "answered" ? (
         <AskOwnerLink
+          cardTitle
           elementTiming="inbox-content"
           fitStrip
           owner={row.answered.entries[0].owner}
         />
       ) : (
         <ThreadOwnerLine
+          cardTitle
           className="min-w-0 truncate text-sm font-semibold"
           elementTiming="inbox-content"
           thread={row.thread}
