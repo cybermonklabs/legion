@@ -4093,8 +4093,6 @@
 ["TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements"]	300
 ["TestTheInboxReadsNameTheirGatedAndQuotedRows"]	300
 ["TestTheInboxRepliesAndBulkReadOmitAHiddenProject"]	300
-["TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain"]	300
-["TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree"]	300
 ["TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts"]	300
 ["TestTheIssueChildrenAnswerWhatMainsStatementDid"]	300
 ["TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem"]	300

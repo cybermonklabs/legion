@@ -92,7 +92,6 @@ func TestAnAskWhoseBlockLeftItsDocumentKeepsItsQuestionsOneSource(t *testing.T) 
 		{"an answered ask, which keeps its answer", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			handler, database, documentService := blockAskHandlerWithDocuments(t)
 			ctx := context.Background()
 			createReferenceAPIProject(t, handler, "AIM")
