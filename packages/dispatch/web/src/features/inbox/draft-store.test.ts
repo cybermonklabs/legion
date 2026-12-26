@@ -147,6 +147,42 @@ test.each([
   });
 });
 
+test("the page asks before leaving while a draft could not be saved", () => {
+  const { storage } = keptTab();
+  const store = createDraftStore("answer", storage);
+  const asksBeforeLeaving = () => {
+    const leaving = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(leaving);
+    return leaving.defaultPrevented;
+  };
+
+  try {
+    store.signedIn("alice");
+    store.set("ask-1", "Alice's saved answer");
+    expect(asksBeforeLeaving()).toBe(false);
+
+    store.signedIn("bob");
+    store.set("ask-1", "Bob's unsaved answer");
+    expect(asksBeforeLeaving()).toBe(true);
+
+    store.set("ask-2", "x".repeat(DRAFT_KEPT_UNITS + 1));
+    store.set("ask-1", "");
+    expect(asksBeforeLeaving()).toBe(true);
+    store.set("ask-2", "");
+    expect(asksBeforeLeaving()).toBe(false);
+
+    store.set("ask-1", "Bob's next unsaved answer");
+    expect(asksBeforeLeaving()).toBe(true);
+    store.signedOut("bob");
+    expect(asksBeforeLeaving()).toBe(false);
+    store.signedIn("alice");
+    expect(store.read("ask-1")).toBe("Alice's saved answer");
+  } finally {
+    store.signedOut("bob");
+    store.signedOut("alice");
+  }
+});
+
 test("the first load drops every entry of a store the app no longer has, and none of one it has", () => {
   const { storage } = keptTab();
   const kept = (login: string, text: string) => JSON.stringify({ login, text, version: 1 });

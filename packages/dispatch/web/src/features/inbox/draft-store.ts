@@ -77,10 +77,23 @@ const notKept = new Map<string, NotKeptReason>();
 const notKeptListeners = new Set<() => void>();
 let notKeptReasons: readonly NotKeptReason[] = [];
 
+function confirmLeavingWithDraft(event: BeforeUnloadEvent): void {
+  event.preventDefault();
+  event.returnValue = true;
+}
+
 function noteNotKept(entry: string, reason: NotKeptReason | undefined): void {
   if (notKept.get(entry) === reason) return;
+  const hadUnkeptDrafts = notKept.size > 0;
   if (reason === undefined) notKept.delete(entry);
   else notKept.set(entry, reason);
+  if (typeof window !== "undefined") {
+    if (!hadUnkeptDrafts && notKept.size > 0) {
+      window.addEventListener("beforeunload", confirmLeavingWithDraft);
+    } else if (hadUnkeptDrafts && notKept.size === 0) {
+      window.removeEventListener("beforeunload", confirmLeavingWithDraft);
+    }
+  }
   const reasons = new Set(notKept.values());
   notKeptReasons = REASONS.filter((each) => reasons.has(each));
   for (const listener of notKeptListeners) listener();
