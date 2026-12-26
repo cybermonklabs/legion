@@ -59,7 +59,7 @@ func ResumePlan(ctx context.Context, tx pgx.Tx, id, state string) error {
 // that check to the commit, so a grant that ends beside this call either precedes the check or
 // follows the park.
 func ParkPlan(ctx context.Context, pool *store.Pool, id, token string, confirm func(context.Context, pgx.Tx) error) error {
-	return withLeasedPublication(ctx, pool, id, token, func(tx pgx.Tx) error {
+	return WithLeasedPublication(ctx, pool, id, token, func(tx pgx.Tx) error {
 		if confirm != nil {
 			if err := confirm(ctx, tx); err != nil {
 				return err

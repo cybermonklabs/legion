@@ -75,7 +75,7 @@ func Finish(ctx context.Context, pool *store.Pool, id, token string, end End, co
 		}
 	}
 	var record modelrun.Record
-	err := withLeasedPublication(ctx, pool, id, token, func(tx pgx.Tx) error {
+	err := WithLeasedPublication(ctx, pool, id, token, func(tx pgx.Tx) error {
 		if confirm != nil {
 			if err := confirm(ctx, tx); err != nil {
 				return err
@@ -107,7 +107,15 @@ func RefusePublication(err error, end End) error {
 	return refusedPublication{err: err, end: end}
 }
 
-func withLeasedPublication(ctx context.Context, pool *store.Pool, id, token string, publish func(pgx.Tx) error) error {
+type publicationCheckKey struct{}
+
+// WithPublicationCheck installs a final authority check before the publication commits.
+func WithPublicationCheck(ctx context.Context, check func(context.Context, pgx.Tx) error) context.Context {
+	return context.WithValue(ctx, publicationCheckKey{}, check)
+}
+
+// WithLeasedPublication guards a worker operation with its current lease and settles authoritative refusals.
+func WithLeasedPublication(ctx context.Context, pool *store.Pool, id, token string, publish func(pgx.Tx) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -116,11 +124,19 @@ func withLeasedPublication(ctx context.Context, pool *store.Pool, id, token stri
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return err
 	}
+	return withPublicationLocked(ctx, tx, id, publish)
+}
+
+func withPublicationLocked(ctx context.Context, tx pgx.Tx, id string, publish func(pgx.Tx) error) error {
 	writes, err := tx.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if err := publish(writes); err != nil {
+	err = publish(writes)
+	if check, ok := ctx.Value(publicationCheckKey{}).(func(context.Context, pgx.Tx) error); err == nil && ok {
+		err = check(ctx, writes)
+	}
+	if err != nil {
 		var refused refusedPublication
 		if !errors.As(err, &refused) {
 			return err

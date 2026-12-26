@@ -202,6 +202,15 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return denied("the approved row no longer translates to one route")
 	}
 	mutation := &goingRouteMutation{item: row.Item, fields: row.Fields, session: backend.lookups.SessionID}
+	mutation.beforeIssue = func(ctx context.Context, tx pgx.Tx) error {
+		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
+			return err
+		}
+		if _, refusal := a.authorizeCallOn(ctx, tx, request, true); refusal != nil {
+			return refusal
+		}
+		return nil
+	}
 	if row.Class == goingtools.Link {
 		var shown struct{ Following bool }
 		if err := json.Unmarshal(before.Before, &shown); err != nil {
@@ -362,6 +371,22 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 	if err != nil {
 		return goingWorkerError(agentwire.CallCall, req.Run, err)
 	}
+	projected := row
+	projected.Observation = before
+	paths, err := goingPlanSources(&goingplan.Plan{Rows: []goingplan.Row{projected}})
+	if err != nil {
+		return goingWorkerError(agentwire.CallCall, req.Run, err)
+	}
+	if err := checkWorkerSourcePaths(ctx, tx, current, agentwire.KindPlan, paths); err != nil {
+		var denied *agentwire.Error
+		if errors.As(err, &denied) && denied.Code == agentwire.CodeCallRefused {
+			return goingAgentRefusal(agentwire.CodeWriteNotApproved, "the row's target is no longer available")
+		}
+		return goingWorkerError(agentwire.CallCall, req.Run, err)
+	}
+	if _, refused := holdGoingCookie(ctx, tx, req.Run); refused != nil {
+		return refused
+	}
 	plan.State = "waiting"
 	plan.Rows[index].State, plan.Rows[index].Observation = "waiting", before
 	plan.Version, err = goingplan.Version(plan)
@@ -451,9 +476,9 @@ func goingWriteRoute(method, pattern string) bool {
 	return goingWriteRoutes[[2]string{method, pattern}]
 }
 
-func (a *AgentListener) savedGoingWrite(ctx context.Context, run string, step int) (bool, error) {
+func savedGoingWrite(ctx context.Context, q queryer, run string, step int) (bool, error) {
 	var found bool
-	err := a.s.deps.Store.Pool.QueryRow(ctx, `select exists(select from going_plan_landings where run_id = $1::uuid and step = $2)`, run, step).Scan(&found)
+	err := q.QueryRow(ctx, `select exists(select from going_plan_landings where run_id = $1::uuid and step = $2)`, run, step).Scan(&found)
 	return found, err
 }
 

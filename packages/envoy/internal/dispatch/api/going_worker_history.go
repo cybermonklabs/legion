@@ -119,12 +119,19 @@ func (a *AgentListener) carryPriorWorkerSources(ctx context.Context, run *goingr
 }
 
 func (a *AgentListener) verifyWorkerEvidence(ctx context.Context, run, token string) *agentwire.Error {
-	request := agentwire.CallRequest{Run: run, LeaseToken: token}
-	caller, refusal := a.authorizeCall(ctx, request)
+	caller, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: run, LeaseToken: token})
 	if refusal != nil {
 		return refusal
 	}
-	rows, err := a.s.deps.Store.Pool.Query(ctx, `
+	if refusal := a.verifySavedWorkerEvidence(ctx, a.s.deps.Store.Pool, caller, run); refusal != nil {
+		return refusal
+	}
+	_, refusal = a.authorizeCall(ctx, agentwire.CallRequest{Run: run, LeaseToken: token})
+	return refusal
+}
+
+func (a *AgentListener) verifySavedWorkerEvidence(ctx context.Context, q queryer, caller resolvedCaller, run string) *agentwire.Error {
+	rows, err := q.Query(ctx, `
 		select step, body->'call', case when body#>>'{call,tool}' = $2 then body end
 		from going_run_steps where run_id = $1::uuid and kind = 'tool' order by step limit 129
 	`, run, agentwire.ReadRoster)
@@ -153,7 +160,7 @@ func (a *AgentListener) verifyWorkerEvidence(ctx context.Context, run, token str
 			return goingAgentRefusal(agentwire.CodeCallRefused, "saved evidence has no readable source")
 		}
 		if goingWriteTool(tool) {
-			saved, err := a.savedGoingWrite(ctx, run, source.step)
+			saved, err := savedGoingWrite(ctx, q, run, source.step)
 			if err != nil {
 				return goingAgentFailed(agentwire.CallFrames, err)
 			}
@@ -177,6 +184,5 @@ func (a *AgentListener) verifyWorkerEvidence(ctx context.Context, run, token str
 			return refusal
 		}
 	}
-	_, refusal = a.authorizeCall(ctx, request)
-	return refusal
+	return nil
 }
