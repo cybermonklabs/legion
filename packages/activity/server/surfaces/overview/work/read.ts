@@ -2,7 +2,13 @@ import type { Database } from "bun:sqlite";
 import { pageSize } from "../../../../shared/contract";
 import { HttpError } from "../../../http";
 import { type Bindings, iso, type SelectionRead } from "../../../selection";
-import { issuesAtCut, snapshotAt } from "../claims";
+import {
+  type ClaimContext,
+  claimsFor,
+  issuesAtCut,
+  type OverviewSources,
+  snapshotAt,
+} from "../claims";
 import type { Claims } from "../figures";
 import {
   type ShouldMove,
@@ -567,6 +573,54 @@ function shouldMoveList(work: WorkRead, checkpoint: number, after: ShouldMovePos
 }
 
 /**
+ * The signals the should-move claim needs beyond the base sources, read from the scope at the
+ * checkpoint: the issues with a record but no priority, and the oldest Dispatch issue event when
+ * the checkpoint reaches back before it. Both the first page and a later page read them, so each
+ * page carries the same claim.
+ */
+export type ShouldMoveClaimInputs = { priorityUnknown: number; beforeFirstEvent: number | null };
+
+export function shouldMoveClaimInputs(work: WorkRead, checkpoint: number): ShouldMoveClaimInputs {
+  // The oldest Dispatch issue event the read holds for the scope. The card's rows are issues with
+  // a priority, which only Dispatch records carry, so the boundary reads Dispatch's own
+  // `issued_at`; a life snapshot carries no priority and never reaches the card. `priorityUnknown`
+  // counts the issues with a record at the cut that carries no priority.
+  const row = work.db
+    .query<{ earliest: number | null; priorityUnknown: number }, [Bindings]>(
+      `${issuesAtCut(work.read, true)}, ${shouldMoveCte}
+      SELECT (SELECT min(s.at) FROM overview_work_snapshot s JOIN scoped c USING (issue_key)
+        WHERE s.source = 'dispatch' AND s.at <= $to AND s.observed_at <= $observedAt) AS earliest,
+        (SELECT count(*) FROM priorities WHERE priority IS NULL AND lastChangeAt IS NOT NULL)
+          AS priorityUnknown`
+    )
+    .get(shouldMoveBindings(work, checkpoint, null));
+  const earliest = row?.earliest ?? null;
+  if (earliest !== null && checkpoint < earliest)
+    return { priorityUnknown: 0, beforeFirstEvent: earliest };
+  return { priorityUnknown: row?.priorityUnknown ?? 0, beforeFirstEvent: null };
+}
+
+/**
+ * The should-move claim for a page, from the base sources and the page's own inputs. The same
+ * inputs on the first page and a later page give them one claim, so a later page neither drops the
+ * first page's gap nor states one the first page did not.
+ */
+export function shouldMoveClaim(
+  sources: OverviewSources,
+  context: ClaimContext,
+  { priorityUnknown, beforeFirstEvent }: ShouldMoveClaimInputs
+): Claims["shouldMove"] {
+  return claimsFor(
+    {
+      ...sources,
+      ...(priorityUnknown ? { priorityUnknown } : {}),
+      ...(beforeFirstEvent !== null ? { shouldMoveBeforeFirst: beforeFirstEvent } : {}),
+    },
+    context
+  ).shouldMove;
+}
+
+/**
  * The first page of the issues that should move and do not, with the counts the card states: the
  * size of the list, the wider set of unclaimed critical and high work it selects from, and the
  * issues whose priority is not known. A figure whose claim is unknown is null, with no rows.
@@ -587,27 +641,15 @@ export function readShouldMove(
     beforeFirstEvent: null,
   };
   if (claim.state === "unknown") return empty;
-  // The oldest Dispatch issue event the read holds for the scope. The card's rows are issues
-  // with a priority, which only Dispatch records carry, so the boundary reads Dispatch's own
-  // `issued_at`; a life snapshot carries no priority and never reaches the card. A checkpoint
-  // before that event cannot tell an issue untouched since the checkpoint from one whose records
-  // reach no event that far back, so the card refuses rather than read a 0 where it sees least.
-  const earliest =
-    work.db
-      .query<{ earliest: number | null }, [Bindings]>(`${issuesAtCut(work.read, true)}
-      SELECT min(s.at) AS earliest FROM overview_work_snapshot s JOIN scoped c USING (issue_key)
-      WHERE s.source = 'dispatch' AND s.at <= $to AND s.observed_at <= $observedAt`)
-      .get(shouldMoveBindings(work, checkpoint, null))?.earliest ?? null;
-  if (earliest !== null && checkpoint < earliest) return { ...empty, beforeFirstEvent: earliest };
+  const { priorityUnknown, beforeFirstEvent } = shouldMoveClaimInputs(work, checkpoint);
+  if (beforeFirstEvent !== null) return { ...empty, beforeFirstEvent };
   const counts = work.db
     .query<
-      { count: number; unclaimed: number; priorityUnknown: number; differing: number },
+      { count: number; unclaimed: number; differing: number },
       [Bindings]
     >(`${issuesAtCut(work.read, true)}, ${shouldMoveCte}
     SELECT (SELECT count(*) FROM card) AS count,
       (SELECT count(*) FROM unclaimed) AS unclaimed,
-      (SELECT count(*) FROM priorities WHERE priority IS NULL AND lastChangeAt IS NOT NULL)
-        AS priorityUnknown,
       (SELECT count(*) FROM card WHERE own IS NOT NULL AND resolved IS NOT NULL AND own <> resolved)
         AS differing`)
     .get(shouldMoveBindings(work, checkpoint, null));
@@ -615,6 +657,7 @@ export function readShouldMove(
   const { differing, ...totals } = counts;
   return {
     ...totals,
+    priorityUnknown,
     basis: `The count is of issues with no change since ${iso(checkpoint)}.`,
     note: priorityNote(differing),
     beforeFirstEvent: null,
@@ -623,7 +666,8 @@ export function readShouldMove(
 }
 
 /**
- * A later page of the should-move list. A cursor whose place no longer names a row is refused:
+ * A later page of the should-move list, with the same claim inputs the first page read, so the
+ * route carries the first page's claim. A cursor whose place no longer names a row is refused:
  * the list changed, and the page would drop or repeat rows.
  */
 export function readShouldMovePage(
@@ -631,8 +675,10 @@ export function readShouldMovePage(
   checkpoint: number,
   after: ShouldMovePosition,
   claim: Claims["shouldMove"]
-): ShouldMovePage {
-  if (claim.state === "unknown") return { rows: [], last: null };
+): ShouldMovePage & ShouldMoveClaimInputs {
+  if (claim.state === "unknown")
+    return { rows: [], last: null, priorityUnknown: 0, beforeFirstEvent: null };
+  const inputs = shouldMoveClaimInputs(work, checkpoint);
   const held = work.db
     .query<{ held: number }, [Bindings]>(`${issuesAtCut(work.read, true)}, ${shouldMoveCte}
     SELECT count(*) AS held FROM card
@@ -644,5 +690,5 @@ export function readShouldMovePage(
       "invalid_cursor",
       "Use the cursor from the previous page of this should-move list."
     );
-  return shouldMoveList(work, checkpoint, after);
+  return { ...shouldMoveList(work, checkpoint, after), ...inputs };
 }

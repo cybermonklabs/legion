@@ -351,6 +351,22 @@ test("a page cursor from another checkpoint is refused", async () => {
   ).toMatchObject({ error: { code: "invalid_cursor" } });
 });
 
+test("a later should-move page carries the first page's claim, not a bare one", async () => {
+  const many = fixture();
+  for (let n = 0; n < pageSize; n++)
+    many.push(snapshot(`TEST-${100 + n}`, at("17:00") + n, { priority: 1, resolvedPriority: 1 }));
+  using model = await overview(many);
+  const work = workSchema.parse(await model.get("/api/overview/work", { since: iso(checkpoint) }));
+  // The fixture's TEST-13 has a record but no priority, so the first page's claim is partial and
+  // names it; a later page must carry that same claim, not a bare complete one.
+  expect(work.claims.shouldMove.state).toBe("partial");
+  const cursor = work.shouldMove.next ?? expect.unreachable();
+  const next = shouldMovePageSchema.parse(
+    await model.get("/api/overview/work/should-move/page", { since: iso(checkpoint), cursor })
+  );
+  expect(next.claims.shouldMove).toEqual(work.claims.shouldMove);
+});
+
 test("the card shows no number while the work data is missing", async () => {
   using model = await overview(fixture());
   model.db.run("DELETE FROM surface_preparations WHERE surface = 'overview'");

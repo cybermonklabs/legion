@@ -27,6 +27,7 @@ import {
   readWorkFirst,
   readWorkPage,
   type ShouldMovePosition,
+  shouldMoveClaim,
   type WorkPosition,
 } from "./read";
 
@@ -203,17 +204,10 @@ export function readWork(
   );
   // The card's own claim names what only its read can see: the issues whose priority is not
   // known, and a checkpoint that reaches back before the oldest issue event these records hold.
-  const shouldMove =
-    beforeFirstEvent !== null || card.priorityUnknown
-      ? claimsFor(
-          {
-            ...known,
-            ...(beforeFirstEvent !== null ? { shouldMoveBeforeFirst: beforeFirstEvent } : {}),
-            ...(card.priorityUnknown ? { priorityUnknown: card.priorityUnknown } : {}),
-          },
-          context
-        ).shouldMove
-      : claims.shouldMove;
+  const shouldMove = shouldMoveClaim(known, context, {
+    priorityUnknown: card.priorityUnknown ?? 0,
+    beforeFirstEvent,
+  });
   return {
     ...work,
     asOf: iso(read.to),
@@ -403,7 +397,12 @@ export function workRoutes({
               asOf: iso(read.to),
               observedAt: iso(observedAt),
               checkpoint: iso(checkpoint),
-              claims: { shouldMove: claims.shouldMove },
+              claims: {
+                shouldMove: shouldMoveClaim(sources, claimContext(read), {
+                  priorityUnknown: page.priorityUnknown,
+                  beforeFirstEvent: page.beforeFirstEvent,
+                }),
+              },
               issues: {
                 rows: page.rows,
                 next: encodeShouldMoveCursor(read, observedAt, checkpoint, page.last),
