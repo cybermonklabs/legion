@@ -1473,7 +1473,7 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
   });
 }
 
-test("another tab's issue.page host swap at a new-page-only address closes a Thread inside Details without returning focus", async () => {
+test("another tab's issue.page host swap at a Threads address keeps focus in the same margin Thread", async () => {
   const fixture = await closeFixture("Thread", {
     inDetails: true,
     path: "/issues/CORE-1/threads",
@@ -1483,13 +1483,19 @@ test("another tab's issue.page host swap at a new-page-only address closes a Thr
     expect(fixture.dialog.isConnected, "the stored choice left the Details Thread mounted").toBe(
       false
     );
-    expect(document.activeElement, "the stored Details host swap returned its Thread's focus").toBe(
-      document.body
+    const current = screen.getByRole("dialog", { name: "Thread" });
+    expect(current.querySelector("[data-margin-item]")?.getAttribute("data-margin-item")).toBe(
+      comment.id
     );
+    expect(current.contains(document.activeElement)).toBe(true);
+
+    await nextFrame();
+    await fixture.user.click(within(current).getByRole("button", { name: "Back" }));
+    await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
     expect(
-      document.querySelector('[role="dialog"][aria-label="Thread"]'),
-      "the ownerless replacement host mounted another Thread"
-    ).toBeNull();
+      document.activeElement,
+      "the replacement returned focus to the removed Details host"
+    ).toBe(document.body);
   } finally {
     fixture.restore();
   }
