@@ -475,6 +475,24 @@ func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func(
 	return roleLaneErr
 }
 
+func probeSelfHealth(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, copied []string, known *session.KnownSessions, missing *missingBuckets, caches []listenerCache, roleLane *bus.Client, durable func() error) error {
+	checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+	err := checkSelfHealth(caches, roleLane, durable)
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		held := missing.list()
+		checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+		for _, c := range caches {
+			if c.bucketMissing() && !c.readsAnyOf(held) {
+				return missing.err()
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return missing.err()
+}
+
 func sessionHealthFields(sessions *session.SessionRegistry) *listenerwire.SessionCache {
 	watchError := ""
 	if err := sessions.WatchErr(); err != nil {
@@ -1708,11 +1726,7 @@ func main() {
 			logger,
 			func() error {
 				observeBeforeHealthCheck(stopping)
-				checkMonitoredBuckets(monitorCtx, logger, client.JS(), copied, known, missing)
-				if err := checkSelfHealth(caches, lane.client, probeDurable); err != nil {
-					return err
-				}
-				return missing.err()
+				return probeSelfHealth(monitorCtx, logger, client.JS(), copied, known, missing, caches, lane.client, probeDurable)
 			},
 			func(err error) bool {
 				return isUnrecoverableSelfHealthFailure(err, client, caches)

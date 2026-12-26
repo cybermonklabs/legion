@@ -377,7 +377,7 @@ func TestTheRelayLogRecordsSplitByListenerRelayAndRun(t *testing.T) {
 	fourthInfo, fifthInfo := sessionConsumerInfo(t, publisher, fourth), sessionConsumerInfo(t, publisher, fifth)
 	unbound := awaitDurableInfo(t, publisher, durable, false)
 	startedFrom := serverNow(t, publisher)
-	d := startMoveListener(t, uri, machineA, true, relayLogOn)
+	d := startMoveListenerOf(t, fastHealthMoveListenerBinary(t), uri, machineA, true, relayLogOn)
 	startedTo := serverNow(t, publisher)
 	registerMoveSession(t, d, fourth)
 	registerMoveSession(t, d, fifth)

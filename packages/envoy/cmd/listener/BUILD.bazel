@@ -15,6 +15,32 @@ EVENT_STORE = ["TestOneRecordThroughTheListenerPart%d" % (part + 1) for part in 
 # keep
 _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 
+# keep
+_DISPATCH_STORE = [
+    "TestAControllerRoleClaimWakesItsPendingFeedBeforeRetry",
+    "TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey",
+    "TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey",
+    "TestAParentSubscriptionRespectsTheChildsProject",
+    "TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange",
+    "TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder",
+    "TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder",
+    "TestAnIssueSubscriptionConcealsPrivateRelationships",
+    "TestDispatchBroadcastResolvesSessionsTheCacheHasNotRefilled",
+    "TestDispatchMentionResolvesASessionTheCacheHasNotRefilled",
+    "TestDispatchQueuesATargetedMessageForASessionNoStoreHolds",
+    "TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer",
+    "TestDispatchRefusesAClaimTakeoverWhileTheCacheRefills",
+    "TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff",
+    "TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed",
+    "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote",
+]
+
+# keep
+_DISPATCH_ROLE_ROUTE = [
+    "TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole",
+    "TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers",
+]
+
 go_library(
     name = "listener_lib",
     srcs = [
@@ -738,6 +764,7 @@ go_test(
         "missing_buckets_process_test.go",
         "missing_buckets_reads_test.go",
         "missing_buckets_split_test.go",
+        "missing_buckets_tick_order_test.go",
         "missing_ci_state_test.go",
         "missing_known_lost_test.go",
         "missing_known_sessions_test.go",
@@ -1046,7 +1073,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1055,7 +1082,7 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 24,  # keep
+    shards = 22,  # keep
     tags = ["resources:memory:5000"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -1235,6 +1262,28 @@ go_test_part(
         anchored(_GROUP4_RECONNECT),
     ],
     services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_dispatch_store_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_DISPATCH_STORE),
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_dispatch_role_route_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_DISPATCH_ROLE_ROUTE),
+    ],
     shared = True,
 )
 
