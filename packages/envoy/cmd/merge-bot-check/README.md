@@ -729,3 +729,7 @@ The job-minutes tests run `job-minutes.sh`, so the tests need `jq` and GNU `date
 
 The fixture tests cover the failing controls. Transport tests collect and replay
 inputs through local HTTP servers. They do not write to GitHub.
+
+The reset-wait cases share a test-controlled clock with their GitHub stand-ins so
+the early-request assertions do not depend on machine speed.
+The command uses the real clock outside those cases.

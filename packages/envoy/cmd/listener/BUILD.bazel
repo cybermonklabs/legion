@@ -663,6 +663,7 @@ go_test(
         "github_status_route_test.go",
         "healthz_close_ping_test.go",
         "healthz_hook_stall_test.go",
+        "healthz_incomplete_read_test.go",
         "healthz_jetstream_stall_test.go",
         "healthz_readyz_gate_test.go",
         "healthz_readyz_test.go",
