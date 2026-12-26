@@ -30,9 +30,9 @@ var (
 	renderedVolumeVariables = map[runtime.Backend][]string{
 		runtime.BackendOmp:    ompVolumeVariables,
 		runtime.BackendClaude: append(slices.Clone(ompVolumeVariables), "CLAUDE_CONFIG_DIR"),
-		runtime.BackendCodex:  append(slices.Clone(ompVolumeVariables), "CODEX_HOME", "LEGION_CODEX_THREAD_FILE"),
+		runtime.BackendCodex:  append(slices.Clone(ompVolumeVariables), "CODEX_HOME", "LEGION_CODEX_THREAD_FILE", "LEGION_CODEX_WORK_DIR"),
 	}
-	renderedIssueVolumePathsOf = map[runtime.Backend]int{runtime.BackendOmp: 12, runtime.BackendClaude: 13, runtime.BackendCodex: 14}
+	renderedIssueVolumePathsOf = map[runtime.Backend]int{runtime.BackendOmp: 12, runtime.BackendClaude: 13, runtime.BackendCodex: 15}
 )
 
 func TestEveryPathTheRendererPutsOnTheIssueVolumeIsNamedByTheTrimmersLists(t *testing.T) {
