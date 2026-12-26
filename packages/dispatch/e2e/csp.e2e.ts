@@ -129,6 +129,7 @@ test("the video view holds under the enforced page policy", async ({ browser }) 
       if (request.request().resourceType() !== "document") return request.continue();
       const response = await request.fetch();
       const headers = response.headers();
+      delete headers["content-security-policy-report-only"];
       const policy = headers["content-security-policy-report-only"];
       if (policy === undefined) throw new Error("the page has no report-only policy to enforce");
       const media = policy
