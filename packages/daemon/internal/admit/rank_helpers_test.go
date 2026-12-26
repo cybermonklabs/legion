@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) (intake.Result, error) {
@@ -53,7 +52,7 @@ func asTheDaemon(t testing.TB, ctx context.Context, pool store.TxPool, id string
 		return fact, handlers
 	}
 	for _, h := range handlers {
-		if engine, ok := h.(*workflow.Engine); ok {
+		if engine, ok := h.(workflowcore.Engine); ok {
 			built, err := routeFact(ctx, pool, completion)
 			if err != nil {
 				t.Fatalf("build completion %s as the route does: %v", id, err)
