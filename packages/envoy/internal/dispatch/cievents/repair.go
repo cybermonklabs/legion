@@ -28,6 +28,7 @@ type RepairStep struct {
 	Pool         *store.Pool
 	Publisher    *lanerepair.Publisher
 	ReadsPerPass int
+	ReadPace     time.Duration
 	Logger       *slog.Logger
 }
 
