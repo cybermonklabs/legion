@@ -1,0 +1,150 @@
+package aws_test
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
+)
+
+func renderedDispatch(t *testing.T) map[string]pulumitest.Registration {
+	t.Helper()
+	m := newDispatchMocks(t, "oracle/dispatch.values.json")
+	args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+	require.NoError(t, runDispatch(t, m, args, true))
+	return componentChildren(t, m)
+}
+
+type renderedContainer struct {
+	Name        string   `json:"name"`
+	Image       string   `json:"image"`
+	EntryPoint  []string `json:"entryPoint"`
+	Command     []string `json:"command"`
+	User        string   `json:"user"`
+	Environment []struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	} `json:"environment"`
+}
+
+func (c renderedContainer) env() map[string]string {
+	out := map[string]string{}
+	for _, e := range c.Environment {
+		out[e.Name] = e.Value
+	}
+	return out
+}
+
+func renderedContainerOf(t *testing.T, children map[string]pulumitest.Registration, task, name string) renderedContainer {
+	t.Helper()
+	r, ok := children[task]
+	require.True(t, ok, "aws:Dispatch registers %s", task)
+	var containers []renderedContainer
+	require.NoError(t, json.Unmarshal([]byte(r.Inputs["containerDefinitions"].StringValue()), &containers))
+	for _, c := range containers {
+		if c.Name == name {
+			return c
+		}
+	}
+	t.Fatalf("%s has no container %s", task, name)
+	return renderedContainer{}
+}
+
+const fakeAWS = `#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/calls"
+family=
+previous=
+for arg in "$@"; do
+  if [ "$previous" = --family ]; then family=$arg; fi
+  previous=$arg
+done
+case "$1 $2" in
+"ecs list-tasks")
+  if [ -e "$dir/running-$family" ]; then cat "$dir/running-$family"; else echo 0; fi ;;
+"ecs describe-services")
+  if [ -e "$dir/describe-fails" ]; then echo "An error occurred (ClusterNotFoundException)" >&2; exit 254; fi
+  cat "$dir/desired" ;;
+"ecs update-service") echo 1 ;;
+*) echo "fake aws: no answer for $*" >&2; exit 2 ;;
+esac
+`
+
+func operatorRun(t *testing.T, script string, files map[string]string) (int, string, []string) {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, testexec.WriteFile(filepath.Join(dir, "aws"), []byte(fakeAWS), 0o755))
+	for name, content := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content+"\n"), 0o600))
+	}
+	cmd := exec.CommandContext(testwait.Context(t), "/bin/bash", "-c", script)
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	code := 0
+	if err != nil {
+		exitErr, ok := err.(*exec.ExitError)
+		require.True(t, ok, "run the script: %v", err)
+		code = exitErr.ExitCode()
+	}
+	calls, err := os.ReadFile(filepath.Join(dir, "calls"))
+	if !os.IsNotExist(err) {
+		require.NoError(t, err)
+	}
+	return code, string(out), strings.Split(strings.TrimRight(string(calls), "\n"), "\n")
+}
+
+func callsTo(calls []string, service, operation string) []string {
+	var out []string
+	for _, call := range calls {
+		if strings.HasPrefix(call, service+" "+operation+" ") {
+			out = append(out, call)
+		}
+	}
+	return out
+}
+
+func TestTheStartCommandStartsOnlyAStoppedDispatchWithNothingHoldingIt(t *testing.T) {
+	children := renderedDispatch(t)
+	start, ok := children["dispatch-start-if-stopped"]
+	require.True(t, ok, "aws:Dispatch registers its start-if-stopped command")
+	script := start.Inputs["create"].StringValue()
+	for _, row := range []struct {
+		name    string
+		files   map[string]string
+		code    int
+		said    string
+		started bool
+	}{
+		{"a running Dispatch", map[string]string{"desired": "1"}, 0, "Dispatch runs 1 task(s): nothing to start", false},
+		{"a stopped Dispatch", map[string]string{"desired": "0"}, 0, "Dispatch was stopped: started it with a new deployment", true},
+		{"a stopped Dispatch while a restore runs", map[string]string{"desired": "0", "running-example-dispatch-restore": "1"}, 1,
+			"refusing to start Dispatch: 1 example-dispatch-restore task(s) still run", false},
+		{"a stopped Dispatch while a backup runs", map[string]string{"desired": "0", "running-example-dispatch-backup": "2"}, 1,
+			"refusing to start Dispatch: 2 example-dispatch-backup task(s) still run", false},
+		{"a count it cannot read", map[string]string{"desired": "None"}, 1, "cannot read the desired count of dispatch-service: None", false},
+		{"a refused read of the count", map[string]string{"describe-fails": ""}, 254, "ClusterNotFoundException", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			code, out, calls := operatorRun(t, script, row.files)
+			require.Equal(t, row.code, code, out)
+			require.Contains(t, out, row.said)
+			updates := callsTo(calls, "ecs", "update-service")
+			if !row.started {
+				require.Empty(t, updates, "nothing is started")
+				return
+			}
+			require.Len(t, updates, 1)
+			require.Contains(t, updates[0], "--service dispatch-service --desired-count 1 --force-new-deployment")
+			require.Len(t, callsTo(calls, "ecs", "list-tasks"), 2, "both holding families are read first")
+		})
+	}
+}

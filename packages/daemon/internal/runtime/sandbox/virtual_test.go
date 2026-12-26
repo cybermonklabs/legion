@@ -392,7 +392,6 @@ func TestAKeptPodKeepsTheWorkspaceItWasBuiltWith(t *testing.T) {
 			since := before.CreationTimestamp.Add(time.Second)
 			r2 := secondRuntime(t, g, block(tc.after))()
 			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-			// Read drift first: the helper waits for the restarted runtime's informer to see this pod.
 			if got := driftOf(t, g, r2, testerLoc); len(got) != 0 {
 				t.Errorf("the selector alone caused pod drift: %v", got)
 			}

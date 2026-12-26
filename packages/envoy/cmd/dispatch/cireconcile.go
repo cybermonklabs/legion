@@ -8,18 +8,20 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -36,7 +38,8 @@ func (r *registeredInstance) get() string {
 }
 
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string,
-	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch) (*cireconcile.Reconciler, error) {
+	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, requests *cistore.VerifyWatch,
+	recordClock clock.Clock) (*cireconcile.Reconciler, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
@@ -46,11 +49,19 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		return nil, err
 	}
 	logger := logging.New("ci-reconcile")
+	windowApp := ""
+	if app.ID > 0 {
+		windowApp = strconv.FormatInt(app.ID, 10)
+	}
+	opts := []cistore.WriterOption{
+		cistore.WithWriterMergeApps(windowApp, strconv.FormatInt(mergewindow.MergeBotApp, 10)),
+		cistore.WithWriterClock(recordClock),
+	}
 	open := func() (cireconcile.Writer, error) {
 		if !natsClient.Connected() {
 			return nil, errors.New("NATS is not connected, so the CI record writer cannot be bound yet")
 		}
-		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests)
+		writer, err := cistore.OpenWriter(natsClient.Connection(), natsClient.JS(), logger, requests, opts...)
 		if err != nil {
 			return nil, err
 		}
@@ -69,8 +80,8 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}, nil
 }
 
-func ciRecordReaders(client *bus.Client) (window, settler *cistore.ClientReader) {
-	return cistore.NewClientReader(client), cistore.NewClientReader(client, cistore.WithSettlerLookup())
+func ciRecordReaders(client *bus.Client, settlerOpts ...cistore.ReaderOption) (window, settler *cistore.ClientReader) {
+	return cistore.NewClientReader(client), cistore.NewClientReader(client, append([]cistore.ReaderOption{cistore.WithSettlerLookup()}, settlerOpts...)...)
 }
 
 type ciRecordStamps struct{ records *cistore.ClientReader }

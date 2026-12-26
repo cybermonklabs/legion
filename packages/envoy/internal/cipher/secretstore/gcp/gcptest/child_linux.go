@@ -155,8 +155,8 @@ func (c GcloudChild) CallEnds(t *testing.T, what string, after time.Duration, re
 		c.CleanUp(t)
 		select {
 		case <-finished:
-		case <-time.After(testwait.CleanupShare):
-			t.Errorf("%s was still waiting on gcloud %s after its release, in its test's cleanup", what, testwait.CleanupShare)
+		case <-time.After(testwait.CleanupShare()):
+			t.Errorf("%s was still waiting on gcloud %s after its release, in its test's cleanup", what, testwait.CleanupShare())
 		}
 	})
 	giveUp := time.NewTimer(testwait.UntilGiveUp(t))
@@ -168,7 +168,7 @@ func (c GcloudChild) CallEnds(t *testing.T, what string, after time.Duration, re
 		case err := <-done:
 			t.Fatalf("%s ended (%v) before it was released, with the stub gcloud's child unseen", what, err)
 		case <-giveUp.C:
-			t.Fatalf("the stub gcloud's child was never seen running while %s ran, %s before the test binary's deadline; its pid file %s holds %d", what, testwait.Margin, c.PidFile, c.Pid())
+			t.Fatalf("the stub gcloud's child was never seen running while %s ran, %s before the test binary's deadline; its pid file %s holds %d", what, testwait.Margin(), c.PidFile, c.Pid())
 		case <-poll.C:
 			if pid := c.Pid(); pid != 0 {
 				running, err := c.Runs(pid)
@@ -197,6 +197,6 @@ func (c GcloudChild) RequireGone(t *testing.T) {
 		t.Fatalf("reading the stub gcloud's child, pid %d: %v", pid, readErr)
 	}
 	if !gone {
-		t.Fatalf("the stub gcloud's child, pid %d, still runs after the call that started it ended, %s before the test binary's deadline", pid, testwait.Margin)
+		t.Fatalf("the stub gcloud's child, pid %d, still runs after the call that started it ended, %s before the test binary's deadline", pid, testwait.Margin())
 	}
 }

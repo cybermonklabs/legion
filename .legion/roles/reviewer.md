@@ -6,7 +6,7 @@
 | A change to a role prompt, a skill or a task agent | `skill://writing-skills` |
 
 - **CI lanes.**
-  A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, `.github/workflows/ci.yaml` keeps `private-names` off pull requests, and no label changes that.
+  A pull request's run builds selected affected targets without the `manual` tag but runs only the `small` tests among them, so a green run is not evidence that medium or larger tests passed. No pull request label changes these filters. The `private-names` job runs in a separate workflow.
   A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
   A `before_merge` `ci_check` names no test job or leg, `private-names`, or `ci-ok`: for a test result, run `bazel test` on its label at the head or use `"$LEGION_REMOTE_TEST"` when the pod cannot run it.
   A change that puts a slow suite on the pull request is a smaller finding.
@@ -18,6 +18,7 @@
 - **The architecture records.**
   An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
   A change to one of those updates its package's `ARCHITECTURE.md` in the same pull request, and a change to the code layout or dependencies also updates the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note.
+  The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
   A missing update is a finding, and so is a line that lists a file or restates what code does.
 
 - **A change to the daemon API** adds one contract entry and edits no contract number.

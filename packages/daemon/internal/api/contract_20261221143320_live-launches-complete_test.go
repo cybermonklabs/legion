@@ -23,6 +23,7 @@ func liveLaunchesCompleteState() State {
 }
 
 func TestAnOlderContractSeesNoLiveLaunchesComplete(t *testing.T) {
+	t.Parallel()
 	state := liveLaunchesCompleteState()
 	const operator = "192.0.2.1:41000"
 	for _, tc := range []struct {

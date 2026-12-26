@@ -26,7 +26,7 @@ def go_environment():
 def resolve(root, steps):
     resolved = {}
     go_env = go_environment()
-    for step in steps:
+    for step in (step for step in steps if "script" not in step):
         module = root / step["dir"]
         packages = {}
         for spec in step["packages"]:
@@ -85,13 +85,17 @@ def patch_only_packages(root, paths, source, ref):
 
 
 def query(root, steps, source, ref, has_patch):
-    paths = set().union(*(step["packages"] for step in steps))
+    go_steps = [step for step in steps if "script" not in step]
+    paths = set().union(*(step["packages"] for step in go_steps))
     patch_only = patch_only_packages(root, paths, source, ref) if has_patch else set()
-    for step in steps:
+    for step in go_steps:
         for path in patch_only.intersection(step["packages"]):
             step["packages"][path]["probe_without_build"] = True
     labels = " ".join(f'"//{path}:*"' for path in sorted(paths - patch_only))
-    return f'kind("test rule$", set({labels})) + {SERVER}' if labels else SERVER
+    if not labels:
+        return SERVER
+    return (f'let tests = kind("test rule$", set({labels})) in '
+            f'$tests + labels(service, kind("^timed_service_test rule$", $tests)) + {SERVER}')
 
 
 def attribute(name, attrs, field, key):
@@ -187,21 +191,35 @@ def test_census(module, packages, race, cache):
 def route(root, steps, rules, command, race):
     pg_stat = {}
     bun = set()
-    overrides = None
+    attributes = {}
+    service_by_test = {}
     for line in rules:
         rule = json.loads(line).get("rule")
         if not rule:
             continue
         name = rule["name"]
         attrs = {attr["name"]: attr for attr in rule.get("attribute", [])}
+        attributes[name] = attrs
+        if rule.get("ruleClass") == "timed_service_test":
+            service_by_test[name] = attribute(name, attrs, "service", "stringValue")
+    for test, service in service_by_test.items():
+        if not isinstance(service, str) or service not in attributes:
+            sys.exit(f"{test}: missing its evaluated service rule: {service!r}")
+    service_targets = set(service_by_test.values())
+    overrides = None
+    for name, attrs in attributes.items():
         if name == SERVER:
             overrides = settings(attribute(name, attrs, "args", "stringListValue"))
             continue
+        if name in service_targets:
+            continue
         pkg = name.removeprefix("//").split(":", 1)[0]
         tests = pg_stat.setdefault(pkg, set())
+        service = service_by_test.get(name, name)
+        service_attrs = attributes[service]
         env = {entry["key"]: entry["value"]
-               for entry in attribute(name, attrs, "env", "stringDictValue")}
-        services = attribute(name, attrs, "services", "stringListValue")
+               for entry in attribute(service, service_attrs, "env", "stringDictValue")}
+        services = attribute(service, service_attrs, "services", "stringListValue")
         if "//bazel/postgres:server_bun" in services:
             bun.add(pkg)
         if "DISPATCH_TEST_DATABASE_URL_FROM" not in env:
@@ -222,6 +240,9 @@ def route(root, steps, rules, command, race):
     routed = []
     cache = {}
     for step in steps:
+        if "script" in step:
+            routed.append(step)
+            continue
         packages = step["packages"]
         ordinary_without_bazel = set()
         for pkg, metadata in packages.items():

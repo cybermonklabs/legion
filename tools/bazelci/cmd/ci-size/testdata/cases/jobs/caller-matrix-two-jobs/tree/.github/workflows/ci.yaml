@@ -1,9 +1,0 @@
-on: pull_request
-jobs:
-  suite:
-    strategy:
-      matrix:
-        leg: [1, 2, 3]
-    uses: ./.github/workflows/called.yaml
-    with:
-      leg: ${{ matrix.leg }}

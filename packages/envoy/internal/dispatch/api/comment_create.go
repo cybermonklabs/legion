@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -72,10 +73,11 @@ func askReplyTurn(actor model.Actor, requested *string) string {
 }
 
 type commentParties struct {
-	targets  []string
-	people   []string
-	explicit []string
-	named    bool
+	targets    []string
+	people     []string
+	explicit   []string
+	bodyPeople []string
+	named      bool
 }
 
 func partyTarget(ref text.Ref) string {
@@ -133,6 +135,7 @@ func readBodyParties(parties *commentParties, seen map[string]struct{}, body []t
 			if !located.PersonMention {
 				continue
 			}
+			parties.bodyPeople = append(parties.bodyPeople, located.ID)
 			key := "person:" + located.ID
 			if _, repeated := seen[key]; !repeated {
 				seen[key] = struct{}{}
@@ -723,8 +726,8 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		kind = "ask"
 	}
 	if err := queuePersonMentions(r.Context(), tx, ledger, inbox.MentionWrite{
-		ThreadID: commentThread(comment), Kind: kind, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
-		ID: comment.ID, At: comment.CreatedAt, Author: actor,
+		ThreadID: commentThread(comment), Kind: kind, ItemKind: "comment", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
+		ID: comment.ID, At: comment.CreatedAt, Author: actor, BodyPeople: parties.bodyPeople,
 	}, parties.people, parties.explicit, &people); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -846,7 +849,24 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			return
 		}
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	var keep func(context.Context, pgx.Tx) error
+	if mutation := goingMutation(r.Context()); mutation != nil {
+		if comment.Suggestion == nil || comment.Anchor == nil || comment.IssueKey == nil ||
+			mutation.document == nil || mutation.item != comment.Anchor.ArtifactID || mutation.documentIssue != *comment.IssueKey {
+			s.writeHandlerError(w, r, errGoingMutation)
+			return
+		}
+		keep = func(ctx context.Context, tx pgx.Tx) error {
+			mutation.answerBody = goingValue(struct {
+				ID string `json:"id"`
+			}{comment.ID})
+			return mutation.keep(ctx, tx, &goingplan.Effect{
+				Kind: "suggestion", Item: *comment.IssueKey, Artifact: comment.Anchor.ArtifactID,
+				Comment: comment.ID, Fields: []string{"suggestion"},
+			}, http.StatusCreated)
+		}
+	}
+	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

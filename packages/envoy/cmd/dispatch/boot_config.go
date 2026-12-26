@@ -6,7 +6,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -31,6 +31,7 @@ type bootConfig struct {
 	ProjectOwnerFallback          string
 	Admins                        []string
 	AccessAccounts                []api.ServiceSubject
+	PrivacyStores                 api.PrivacyStores
 	ParentStatusRuleProjects      []string
 	NewIssueLabel                 string
 	NewIssueSession               string
@@ -114,6 +115,7 @@ type bootConfig struct {
 	RateReadingBeforeReset        time.Duration
 	GitHubRatePublishPeriod       time.Duration
 	OIDCDiscoveryRetry            time.Duration
+	OIDCGiveUp                    clock.Deadline
 	ListenerRosterUncached        bool
 	EmbedderOff                   bool
 	CreateStaged                  bool
@@ -137,11 +139,13 @@ type bootConfig struct {
 	AgentSecretsTokenFile     string
 	IssueCreateScope          bool
 	OutageIssueProjects       []string
+	DeployRecorderRows        api.DeployRecorderRows
 	LegionStateTokenDir       string
 	LegionStateTokenURLs      map[string]string
 	ProofOrigins              []string
 	ServedOrigins             []string
 	FormerOrigins             []string
+	Push                      pushSettings
 	ConversationFrameOrigins  []string
 	TrustedProxyRanges        []netip.Prefix
 	FileStoreBucket           string
@@ -166,6 +170,7 @@ type bootConfig struct {
 	SearchFillOff             bool
 	TextTreeFillOff           bool
 	SearchHedgeAfter          time.Duration
+	SearchAddedIssues         bool
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
 	Embedder                  embedderConfig
 	Decision                  decisionConfig

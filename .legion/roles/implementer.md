@@ -39,7 +39,7 @@
   Keep `Replaces #N` on a replacing pull request, `Superseded by #N` on a replaced one, and `Control:` on a control pull request.
 
 - **CI lanes.**
-  A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, `.github/workflows/ci.yaml` keeps `private-names` off pull requests, and no label changes that.
+  A pull request's run builds selected affected targets without the `manual` tag but runs only the `small` tests among them, so a green run is not evidence that medium or larger tests passed. No pull request label changes these filters. The `private-names` job runs in a separate workflow.
   A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
   So a `before_merge` `ci_check` names no test job or leg, such as `test-arm64 (3)`, and not `private-names`: it names only a job, other than `ci-ok`, that runs on the pull request.
   For a test result, run `bazel test` on its label at the head or use `"$LEGION_REMOTE_TEST"` when the pod cannot run it, without starting a whole `ci.yaml` run by hand.
@@ -48,5 +48,6 @@
   An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
   When a change alters one of those, update its package's `ARCHITECTURE.md` in the same pull request; add no line for a new file or function.
   When its code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note there too.
+  The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
 
 - **A base merge across a structural move** uses `legion-carry` (`tools/moves/`).

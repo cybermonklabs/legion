@@ -309,15 +309,6 @@ func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.Pu
 	return pullRequestIssueScope(ctx, e.store, tx, pr)
 }
 
-func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (phase.Phase, *record.Hold, bool, []phase.Phase, bool, error) {
-	s, ok, err := pullRequestIssueScope(ctx, store, tx, pr)
-	if err != nil || !ok {
-		return "", nil, false, nil, false, err
-	}
-	at, hold := s.standing()
-	return at, hold, s.reviewerRunsAt(at), s.walk.Line, true, nil
-}
-
 func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (TaskScope, bool, error) {
 	issue, err := store.Issue(ctx, tx, pr.Issue)
 	if err != nil || issue == nil {
@@ -325,17 +316,6 @@ func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, p
 	}
 	s, err := pullRequestScope(ctx, store, tx, *issue, pr)
 	return s, err == nil, err
-}
-
-func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (scope TaskScope, steps []record.RunningStep, selected bool, err error) {
-	if pr.Task == "" {
-		return scope, issue.Running, false, nil
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return scope, issue.Running, false, err
-	}
-	return e.settlementReachOn(ctx, tx, issue, pr, stored)
 }
 
 func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest, stored *record.StoredPlan) (scope TaskScope, steps []record.RunningStep, selected bool, err error) {
@@ -354,8 +334,6 @@ func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.
 	return scope, steps, true, nil
 }
 
-// (scopeOfStepOn) also serves the boot's resume (suspendedPhaseOwners) and the ready of a claim
-// (readyWorkerTask) on plans each reads once:
 func (e *Engine) ScopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -451,6 +429,18 @@ func claimRunTask(ctx context.Context, store record.Store, tx pgx.Tx, issue reco
 		return "", false, err
 	}
 	return run.Ref.Task().String(), true, nil
+}
+
+func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token) (string, error) {
+	if stored == nil {
+		return "", nil
+	}
+	task, ran, err := claimRunTask(ctx, store, tx, issue, factClaim(issue, role, token))
+	if err != nil || ran {
+		return task, err
+	}
+	merging, _ := stored.MergingTask()
+	return merging, nil
 }
 
 func claimRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, token claim.Token) (record.Run, bool, error) {
@@ -613,6 +603,13 @@ func (e *Engine) ownAmong(ctx context.Context, tx pgx.Tx, s TaskScope, prs []rec
 	return nil, nil
 }
 
+func pullRequestOfTaskIn(prs []record.PullRequest, task string) *record.PullRequest {
+	if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Task == task }); at >= 0 {
+		return &prs[at]
+	}
+	return nil
+}
+
 func (s TaskScope) pullRequestTask() string {
 	if s.plan == nil {
 		return ""
@@ -680,6 +677,13 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 				return record.Issue{}, err
 			}
 			if merged {
+				if stored != nil {
+					over := verifyingOver(stored, s.walk.Task, s.walk.Place)
+					if err := e.store.MarkVerifyingOver(ctx, tx, issue.Key, issue.Generation, over); err != nil {
+						return record.Issue{}, err
+					}
+					s.walk.VerifyingOver = over == s.walk.Task
+				}
 				issue.OwnState = record.IssueVerifying
 				at, enterWait = phase.Verifying, true
 			}

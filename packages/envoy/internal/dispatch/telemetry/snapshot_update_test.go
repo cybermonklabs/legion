@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 func TestASnapshotStoresEachProjectWhoseVisibilityOrRepositoriesChanged(t *testing.T) {

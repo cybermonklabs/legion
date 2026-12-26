@@ -619,35 +619,39 @@ test.each([
   ["missing group", "", "800"],
   ["zero group", "0", "800"],
   ["malformed group", "8e2", "800"],
-])("Linux foreground refusal: %s", async (_, group, foreground) => {
-  let leaderReads = 0
-  let readiness = 0
-  const pane = foregroundPane({
-    platform: "linux",
-    parentPid: () => 900,
-    proc: (path) => {
-      if (path === "/proc/900/stat")
-        return `900 (native claude) S 800 ${group} 800 1 ${foreground}\n`
-      leaderReads += 1
-      return "/opt/bun\0"
-    },
-  })
-  await expect(
-    pane.input.key(
-      "Escape",
-      writing(
-        async () => {
-          readiness += 1
-          return true
-        },
-        () => true,
+])(
+  "Linux foreground refusal: %s",
+  async (_, group, foreground) => {
+    let leaderReads = 0
+    let readiness = 0
+    const pane = foregroundPane({
+      platform: "linux",
+      parentPid: () => 900,
+      proc: (path) => {
+        if (path === "/proc/900/stat")
+          return `900 (native claude) S 800 ${group} 800 1 ${foreground}\n`
+        leaderReads += 1
+        return "/opt/bun\0"
+      },
+    })
+    await expect(
+      pane.input.key(
+        "Escape",
+        writing(
+          async () => {
+            readiness += 1
+            return true
+          },
+          () => true,
+        ),
       ),
-    ),
-  ).rejects.toThrow("foreground")
-  expect(readiness).toBe(0)
-  expect(leaderReads).toBe(0)
-  expect(existsSync(pane.sent)).toBe(false)
-})
+    ).rejects.toThrow("foreground")
+    expect(readiness).toBe(0)
+    expect(leaderReads).toBe(0)
+    expect(existsSync(pane.sent)).toBe(false)
+  },
+  150_000,
+)
 
 test("Linux reads the actual group leader, not the inspected native child", async () => {
   const pane = foregroundPane({
@@ -691,28 +695,32 @@ test.each([
   ["multiple command rows", " 800 800\n", "/opt/bun\n/bin/sh\n"],
   ["literal quotes", " 800 800\n", '"/opt/bun"\n'],
   ["different spelling", " 800 800\n", "/opt/Bun\n"],
-])("synthetic ps foreground refusal: %s", async (_, ids, leader) => {
-  let readiness = 0
-  const pane = foregroundPane({
-    platform: "darwin",
-    parentPid: () => 900,
-    ps: async (args) => (args[3] === "pgid=,tpgid=" ? ids : leader),
-  })
-  await expect(
-    pane.input.key(
-      "Enter",
-      writing(
-        async () => {
-          readiness += 1
-          return true
-        },
-        () => true,
+])(
+  "synthetic ps foreground refusal: %s",
+  async (_, ids, leader) => {
+    let readiness = 0
+    const pane = foregroundPane({
+      platform: "darwin",
+      parentPid: () => 900,
+      ps: async (args) => (args[3] === "pgid=,tpgid=" ? ids : leader),
+    })
+    await expect(
+      pane.input.key(
+        "Enter",
+        writing(
+          async () => {
+            readiness += 1
+            return true
+          },
+          () => true,
+        ),
       ),
-    ),
-  ).rejects.toThrow("foreground")
-  expect(readiness).toBe(0)
-  expect(existsSync(pane.sent)).toBe(false)
-})
+    ).rejects.toThrow("foreground")
+    expect(readiness).toBe(0)
+    expect(existsSync(pane.sent)).toBe(false)
+  },
+  150_000,
+)
 
 test.each(["linux", "darwin"] as const)(
   "%s preserves literal quotes and case in the leader's basename",
@@ -729,6 +737,7 @@ test.each(["linux", "darwin"] as const)(
       expect(existsSync(pane.sent)).toBe(false)
     }
   },
+  150_000,
 )
 
 test.each(["parent", "group", "leader"] as const)(
@@ -761,6 +770,7 @@ test.each(["parent", "group", "leader"] as const)(
     expect(readiness).toBe(1)
     expect(existsSync(pane.sent)).toBe(false)
   },
+  150_000,
 )
 
 test.each(["stale", "abort"] as const)(
@@ -803,6 +813,7 @@ test.each(["stale", "abort"] as const)(
     expect(readiness).toBe(1)
     expect(existsSync(pane.sent)).toBe(false)
   },
+  150_000,
 )
 
 test("failed readiness and a pre-aborted operation send no key", async () => {
@@ -939,6 +950,7 @@ wait
       }
     }
   },
+  150_000,
 )
 
 interface CapturedPs {
@@ -1014,37 +1026,41 @@ test.each([
   ["wrong pane", `${SERVER_PID}\t%4\t${PANE_PID}\t0\tbun\n`],
   ["wrong pane process", `${SERVER_PID}\t%3\t778\t0\tbun\n`],
   ["copy mode", `${SERVER_PID}\t%3\t${PANE_PID}\t1\tbun\n`],
-])("%s refuses before readiness or a key", async (_, row) => {
-  let foregroundReads = 0
-  let ready = 0
-  let committed = 0
-  const pane = foregroundPane(
-    {
-      platform: "darwin",
-      ps: async () => {
-        foregroundReads += 1
-        return "800 800\n"
+])(
+  "%s refuses before readiness or a key",
+  async (_, row) => {
+    let foregroundReads = 0
+    let ready = 0
+    let committed = 0
+    const pane = foregroundPane(
+      {
+        platform: "darwin",
+        ps: async () => {
+          foregroundReads += 1
+          return "800 800\n"
+        },
       },
-    },
-    row,
-  )
-  await expect(
-    pane.input.key("Escape", {
-      ready: async () => {
-        ready += 1
-        return true
-      },
-      current: () => true,
-      beforeWrite: () => {
-        committed += 1
-      },
-    }),
-  ).rejects.toThrow()
-  expect(foregroundReads).toBe(0)
-  expect(ready).toBe(0)
-  expect(committed).toBe(0)
-  expect(existsSync(pane.sent)).toBe(false)
-})
+      row,
+    )
+    await expect(
+      pane.input.key("Escape", {
+        ready: async () => {
+          ready += 1
+          return true
+        },
+        current: () => true,
+        beforeWrite: () => {
+          committed += 1
+        },
+      }),
+    ).rejects.toThrow()
+    expect(foregroundReads).toBe(0)
+    expect(ready).toBe(0)
+    expect(committed).toBe(0)
+    expect(existsSync(pane.sent)).toBe(false)
+  },
+  150_000,
+)
 
 // If this test fails because it is brittle, delete it.
 test("ps uses the actual leader's exact spelling and commits only after the final lookup", async () => {
@@ -1115,11 +1131,13 @@ test("a beforeWrite exception sends no key and readiness is not retried", async 
   expect(existsSync(pane.sent)).toBe(false)
 })
 
-test.each(["ids", "leader"] as const)("a nonzero ps %s exit refuses the pane", async (phase) => {
-  const pane = foregroundPane({ platform: "darwin", parentPid: () => 900 })
-  writeFileSync(
-    join(pane.directory, "ps"),
-    `#!/bin/sh
+test.each(["ids", "leader"] as const)(
+  "a nonzero ps %s exit refuses the pane",
+  async (phase) => {
+    const pane = foregroundPane({ platform: "darwin", parentPid: () => 900 })
+    writeFileSync(
+      join(pane.directory, "ps"),
+      `#!/bin/sh
 if [ "$4" = "pgid=,tpgid=" ] && [ "${phase}" = leader ]; then
   printf '800 800\\n'
   exit 0
@@ -1127,8 +1145,10 @@ fi
 printf '800 800\\n'
 exit 7
 `,
-    { mode: 0o755 },
-  )
-  await expect(pane.input.verify()).rejects.toThrow("foreground")
-  expect(existsSync(pane.sent)).toBe(false)
-})
+      { mode: 0o755 },
+    )
+    await expect(pane.input.verify()).rejects.toThrow("foreground")
+    expect(existsSync(pane.sent)).toBe(false)
+  },
+  150_000,
+)

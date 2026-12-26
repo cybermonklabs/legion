@@ -14,5 +14,6 @@ go_library(
 go_test(
     name = "statetoken_test",
     srcs = ["statetoken_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/statetoken/statetoken_test.tsv",
     embed = [":statetoken"],
 )

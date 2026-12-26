@@ -12,19 +12,15 @@ import (
 
 const sideQuestionWait = 60 * time.Second
 
-// RewriteDefineConfig is Rewrite and Define as cmd/dispatch configured them.
 type RewriteDefineConfig struct {
 	Model reviewer.Model
 	Rules []reviewer.RuleSet
 }
 
-// RewriteDefine is Rewrite and Define as one server runs them; a nil *RewriteDefine is a
-// deployment that sets no model group for them, whose routes answer 503.
 type RewriteDefine struct {
 	config RewriteDefineConfig
 }
 
-// NewRewriteDefine is Rewrite and Define as cfg describes them.
 func NewRewriteDefine(cfg RewriteDefineConfig) *RewriteDefine {
 	return &RewriteDefine{config: cfg}
 }

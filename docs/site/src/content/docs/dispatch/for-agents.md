@@ -126,7 +126,10 @@ Where neither sign-in serves the work, a person mints a personal token:
    as well. An agent that reaches Dispatch at an address people cannot open, such as a Legion pod's
    in-cluster one, also needs `DISPATCH_PUBLIC_URL`, Dispatch's dashboard as people open it: every
    link the `dispatch` command prints points there, and a pasted dashboard link on either address
-   resolves.
+   resolves. Beside the `dispatch` command's token files (`DISPATCH_BROKER_TOKEN_FILE` and
+   `DISPATCH_BROKER_DPOP_KEY_FILE`), the origin of `DISPATCH_PUBLIC_URL` is also the one each proof
+   names when `DISPATCH_URL` is a Kubernetes Service name (a host that ends in
+   `.svc.cluster.local`), and any other `DISPATCH_URL` off that origin stops the command at start.
 
    The same file holds the agent's `envoy` section, the listener its session connects to.
 
@@ -142,6 +145,10 @@ use `GET /api/v1/people`. The directory returns names and emails; a name is null
 supplies it. A time-cut token cannot read the present-only directory.
 
 ## The commands
+
+Use `dispatch read --issue <KEY> --view plan` to read the Plan of an issue and its descendants.
+It follows all pages and identifies each task by its issue and block ID.
+It lists tasks after their prerequisites, groups cycles, and marks unscheduled tasks.
 
 | Area | Commands |
 | --- | --- |
@@ -499,6 +506,14 @@ working on it; do not work it in parallel. Move the issue's status as the work m
 `dispatch issue-update`. When an issue, or an issue above it, carries the `legion` label, Legion
 moves its status, and an agent never writes it.
 
+An issue with a merged pull request stays open until every check in its Verification document
+passes, including checks that run after the merge. Use `dispatch results --issue <KEY>` to see
+which checks do not pass. If Dispatch could not read the checks that do not pass and there is no
+other reason to refuse the close, retry it. Close the issue after all checks pass, or edit the
+Verification document to remove any check that no longer applies. An issue with no merged pull
+request closes as before. See [Statuses](/legion/dispatch/issues-and-projects/#statuses) for the refusal
+codes.
+
 ## References
 
 Link everything you mention. Dispatch reads `dispatch://` references in every document, ask,
@@ -571,8 +586,7 @@ route does not declare is refused
 `400 QUERY_KEY_UNKNOWN`, naming the key and every key the route declares, so a misspelt filter is
 never read as no filter,
 and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
-`GET /api/v2/delivery/measures`, `GET /api/v2/delivery/pipeline`,
-`GET /api/v2/delivery/timeline`, `GET` and `PUT /api/v2/settings/delivery`,
+`GET` and `PUT /api/v2/settings/delivery`,
 `GET /api/v2/projects/{key}/legion/board`, `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
 no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and

@@ -2,7 +2,6 @@
 access_log_test.go 1 pending
 approval_carry_record_test.go 1 pending
 ask_blocks_test.go 2 pending
-check_states_ci_test.go 1 pending
 deleted_document_reads_test.go 1 pending
 delivery_live_outbox_test.go 1 pending
 issue_closed_at_test.go 1 pending

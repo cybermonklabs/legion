@@ -10,20 +10,12 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// ErrIssuerUnavailable means the issuer could not be asked: its discovery document has not been
-// read yet, or a call to it failed in a way that says nothing about the token or the grant it
-// carried (no answer, a timeout, a 5xx, a 408, a 429, a refusal of the client itself, an answer
-// without a verifiable ID token). A caller answers it as a service that is down, and ends nothing
-// on it.
 var ErrIssuerUnavailable = errors.New("oidc: the issuer cannot be reached")
 
-// ErrGrantRefused means the issuer's token endpoint refused a refresh token (RFC 6749 section
-// 5.2, invalid_grant): it has expired, been revoked, or is not the client's. The sign-in it renews
-// is over.
 var ErrGrantRefused = errors.New("oidc: the issuer refused the refresh token")
 
 const (
@@ -190,17 +182,10 @@ func (d *discovery[T]) logFailure(err error) {
 	}
 }
 
-// LazyVerifier is a Verifier whose issuer is discovered when first needed (see CodeFlow's
-// discovery), for a server that must start and serve its other callers while that issuer is
-// down. Until the discovery document has been read, Verify fails with ErrIssuerUnavailable.
 type LazyVerifier struct {
 	discovery *discovery[*Verifier]
 }
 
-// NewLazyVerifier returns a verifier for tokens issuer issues to audience, and reads nothing: the
-// discovery document is read by Discover, by Run, or by the first Verify. options change when it
-// reads the document again after a failed read; with none it keeps this package's own timings.
-// WithWaitArm arms discovery and key-set reads, and caller waits through WaitWithin.
 func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifier {
 	settings := lazyOptionsOf(options)
 	return &LazyVerifier{discovery: newDiscovery(issuer, func(ctx context.Context) (*Verifier, error) {
@@ -212,18 +197,8 @@ func NewLazyVerifier(issuer, audience string, options ...LazyOption) *LazyVerifi
 	}, settings)}
 }
 
-// LazyOption changes discovery retry timings or the bounds on calls to an issuer.
-// NewIssuerSet takes both: the retry timings for each issuer's discovery, and WithWaitArm.
-// NewKeys, NewKeysAt, DiscoveredVerifier and CheckClient take WithWaitArm too; discovery retry
-// timings change nothing for those constructors.
 type LazyOption func(*lazyOptions)
 
-// WithDiscoveryRetrySpacing makes spacing the least time between two failed discovery attempts, in
-// place of discoveryRetrySpacing (5 s). With spacing of zero or less, the option changes nothing
-// and the discovery keeps discoveryRetrySpacing. It exists for a process a test starts (the
-// listener's main.discoveryRetrySpacingBuild, and Dispatch's DISPATCH_TEST_OIDC_DISCOVERY_RETRY),
-// whose test waits for the next attempt once its stand-in issuer answers again rather than for
-// 5 s; every other caller keeps the 5 s that spares an issuer in an outage one read per request.
 func WithDiscoveryRetrySpacing(spacing time.Duration) LazyOption {
 	return func(d *lazyOptions) {
 		if spacing > 0 {
@@ -232,13 +207,6 @@ func WithDiscoveryRetrySpacing(spacing time.Duration) LazyOption {
 	}
 }
 
-// WithDiscoveryRetryFirst makes first the wait of the background loop (Run) after its first failed
-// attempt, in place of discoveryRetryFirst (1 s); it doubles after each failure up to
-// discoveryRetryMax as before. With first of zero or less, the option changes nothing and the
-// discovery keeps discoveryRetryFirst. It exists for a process a test starts (the listener's
-// main.discoveryRetryFirstBuild, and Dispatch's DISPATCH_TEST_OIDC_DISCOVERY_RETRY), whose test
-// waits for the loop's next failed rounds rather than for a second and more; every other caller
-// keeps the second.
 func WithDiscoveryRetryFirst(first time.Duration) LazyOption {
 	return func(d *lazyOptions) {
 		if first > 0 {
@@ -247,9 +215,6 @@ func WithDiscoveryRetryFirst(first time.Duration) LazyOption {
 	}
 }
 
-// WaitArm bounds one call, given its context and the production bound. An arm must preserve an
-// earlier cancellation or deadline of the supplied context. The returned cancel function releases
-// the call's context.
 type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
 
 func (arm WaitArm) or(fallback WaitArm) WaitArm {
@@ -259,20 +224,12 @@ func (arm WaitArm) or(fallback WaitArm) WaitArm {
 	return arm
 }
 
-// WithWaitArm gives arm each wait on an issuer in place of its production bound: each discovery
-// attempt, key-set read (NewKeysAt's included), code exchange, refresh and revocation, CheckClient
-// request, IssuerSet.Boot try and LazyVerifier.WaitWithin. A nil arm keeps the production bounds,
-// and options apply in their order, so a nil arm after another restores them. Production sets no
-// arm: a test of an issuer's answers passes testwait.BoundArm, so that a slow local issuer is not
-// mistaken for an outage at a production timeout, and a test of one of those bounds passes none.
 func WithWaitArm(arm WaitArm) LazyOption {
 	return func(d *lazyOptions) {
 		d.arm = arm
 	}
 }
 
-// Verify is Verifier.Verify once the issuer is discovered, discovering it first when it is not
-// and an attempt is due; before that every error matches ErrIssuerUnavailable.
 func (v *LazyVerifier) Verify(ctx context.Context, raw string) (Claims, error) {
 	verifier, err := v.discovery.discover(ctx)
 	if err != nil {
@@ -291,8 +248,6 @@ func (v *LazyVerifier) VerifyClaims(ctx context.Context, raw string, into ...any
 	return verifier.VerifyClaims(ctx, raw, into...)
 }
 
-// VerifyGoogleIdentity is Verifier.VerifyGoogleIdentity once the issuer is discovered, discovering
-// it first as Verify does; before that every error matches ErrIssuerUnavailable.
 func (v *LazyVerifier) VerifyGoogleIdentity(ctx context.Context, raw string) (Claims, error) {
 	verifier, err := v.discovery.discover(ctx)
 	if err != nil {
@@ -301,33 +256,15 @@ func (v *LazyVerifier) VerifyGoogleIdentity(ctx context.Context, raw string) (Cl
 	return verifier.VerifyGoogleIdentity(ctx, raw)
 }
 
-// WaitWithin bounds a caller's wait on this verifier's issuer by bound on c,
-// or by the verifier's arm when one was supplied with WithWaitArm.
 func (v *LazyVerifier) WaitWithin(ctx context.Context, c clock.Clock, bound time.Duration) (context.Context, context.CancelFunc) {
 	return v.discovery.arm.or(c.WithTimeout)(ctx, bound)
 }
 
-// Issues reports whether raw's iss claim, read without verifying anything, names this verifier's
-// issuer, Google's scheme-less spelling included when the verifier is Google's (issuerNamed). A
-// caller that trusts several issuers picks with it the one verifier a token is for, so a token of
-// one issuer never makes another's verifier read its issuer; Verify still checks the issuer with
-// everything else. It reads unverified text, so it picks a verifier and decides nothing about a
-// caller: no claim anyone is admitted on comes from it. It reads nothing the discovery document
-// holds, so it answers the same before the issuer is discovered as after: a caller picks the
-// verifier a token is for while that issuer is down, and the token is then answered as one that
-// verifier could not check. raw is read with every space removed (UnverifiedIssuer), as Verify
-// reads it, so a token with a trailing line feed or a space inside a segment picks the verifier
-// its compact form picks.
 func (v *LazyVerifier) Issues(raw string) bool {
 	iss, err := UnverifiedIssuer(raw)
 	return err == nil && issuerNamed(v.discovery.issuer, iss)
 }
 
-// DiscoveredVerifier is a LazyVerifier whose issuer is discovered already, verifying with v: for a
-// caller that builds a Verifier itself, from keys it holds (NewWithKeys), and hands it where a
-// LazyVerifier is taken. It is nil for a nil v, so an unconfigured verifier stays one.
-// WithWaitArm bounds caller waits through WaitWithin; it does not retrofit an arm
-// into the separately constructed keys v holds (NewKeys).
 func DiscoveredVerifier(v *Verifier, options ...LazyOption) *LazyVerifier {
 	if v == nil {
 		return nil
@@ -337,15 +274,11 @@ func DiscoveredVerifier(v *Verifier, options ...LazyOption) *LazyVerifier {
 	return &LazyVerifier{discovery: discovered}
 }
 
-// Discover reads the issuer's discovery document unless it has been read; its error matches
-// ErrIssuerUnavailable.
 func (v *LazyVerifier) Discover(ctx context.Context) error {
 	_, err := v.discovery.discover(ctx)
 	return err
 }
 
-// Discovered reports whether the issuer's discovery document has been read.
 func (v *LazyVerifier) Discovered() bool { return v.discovery.done() }
 
-// Run discovers the issuer in the background until it succeeds or ctx ends (discovery.run).
 func (v *LazyVerifier) Run(ctx context.Context) { v.discovery.run(ctx) }

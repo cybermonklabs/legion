@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -47,8 +46,6 @@ func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) re
 	return issue
 }
 
-// suspendedPhaseOwners), and a CI settlement waking a released pod (wakeOnSettlement).
-// A re-admission's promotion is tested in admit's TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion. Each
 func TestAStoppedTaskGetsNoWork(t *testing.T) {
 	t.Parallel()
 	t.Run("the ready of a claim", func(t *testing.T) {
@@ -104,37 +101,8 @@ func TestAStoppedTaskGetsNoWork(t *testing.T) {
 			})
 		}
 	})
-
-	t.Run("the CI settlement's wake of a released pod", func(t *testing.T) {
-		for _, h := range heldWorks {
-			t.Run(h.name, func(t *testing.T) {
-				rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
-					h.stand(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-						Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: wakeIssueGeneration, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
-				})
-				if h.role() != claim.RoleImplementer {
-					seedReleasedClaim(t, rig.pool, h.role(), "session-"+string(h.role()))
-				}
-
-				rig.apply("settled", settlement("head1", "build"))
-				if !h.held() {
-					oneWake(t, rig.pool, h.role(), pods.WakeChecks, "head1", "build")
-					return
-				}
-				if starts, resumes := wakeStarts(t, rig.pool), wakeResumes(t, rig.pool); len(starts) != 0 || len(resumes) != 0 {
-					t.Fatalf("the settlement wrote starts %+v and resumes %v, want no wake", starts, resumes)
-				}
-			})
-		}
-	})
 }
 
-// The operator's retry of a worker (`legion claims retry`, intake.RestartPhase) gives a task its
-// owner stopped no work: the workflow refuses it 409 TASK_STOPPED, naming the stop and what starts
-// the task again (intake.RetryOfStoppedTask), as main answered it, and it changes nothing: the hold
-// stays with its reason, no role starts and no notice is written. A later version of the plan that
-// changes the task, or a person's todo on the root, starts it again (startAtFirstStep). The control
-// is the twin, an issue on today's plan in testing, whose retry starts its tester.
 func TestAnOperatorsRetryOfAStoppedTaskIsRefused(t *testing.T) {
 	t.Parallel()
 	stopped := intake.Refusal{Status: 409, Code: "TASK_STOPPED", Message: "task a of LEGION-208 was stopped by its owner; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing."}

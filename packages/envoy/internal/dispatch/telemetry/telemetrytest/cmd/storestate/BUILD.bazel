@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "storestate_lib",
+    srcs = [
+        "backup.go",
+        "main.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storestate",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/internal/eventstoreimage/helper",
+    ],
+)
+
+go_binary(
+    name = "storestate",
+    embed = [":storestate_lib"],
+    visibility = ["//bazel/clickhouse:__pkg__"],
+)
+
+go_test(
+    name = "storestate_test",
+    size = "small",
+    srcs = ["backup_test.go"],
+    embed = [":storestate_lib"],
+    deps = ["//packages/envoy/internal/testwait"],
+)

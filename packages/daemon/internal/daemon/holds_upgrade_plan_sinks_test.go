@@ -13,28 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// An earlier release held an issue for its plan's unrecorded needs (hold reason plan-sinks), a
-// hold this release no longer has: its plan of two tasks, task a at its implementer's step 1 on a
-// run at entry 1 under the implementer's failed claim and held for that claim, task b waiting at
-// no act, and the issue's copy held from implementing. No writer of this release stores a plan of
-// two or more tasks with no needs among them, so the migration stops at such a plan, naming the
-// issue, its generation, the plan's version and its tasks, and writes nothing, whatever the copy's
-// hold:
-//   - two_sinks_under_the_plan_sinks_hold: the copy held for the plan's unrecorded needs.
-//   - two_sinks_under_a_failed_claim_hold: the copy held for the failed claim (reason "").
-//
-// Where b needs a, the plan records its needs, and the migration releases the issue whatever the
-// copy's hold: task a to running with the one start of its entry, and the copy to implementing.
-//   - needs_recorded_under_the_plan_sinks_hold: the copy's hold for the plan's unrecorded needs is
-//     released as any other hold.
-//   - needs_recorded_under_a_failed_claim_hold, the control: as before.
-//
-// Before, the migration took no such plan and kept the copy held for the plan's unrecorded needs,
-// with no start beneath it.
 func TestAPlanOfTwoTasksWithNoNeedsStopsTheMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -105,13 +86,7 @@ func planOfTwoTasksThroughMigration(t *testing.T, reason string, needs bool) {
 	}); err != nil {
 		t.Fatalf("load the predecessor's held plan of two tasks: %v", err)
 	}
-	failed := supervise.Claim{Token: token, Project: "legion", Issue: key, Tree: key, TreeEpoch: 1,
-		Role: role, Generation: 1, ServingGeneration: generation, GivenEntry: entry, ServedEntry: entry,
-		State: supervise.StateFailed, Failure: "the launch budget ran out", FailureCause: supervise.CauseLaunchRefused,
-		FailedAt: now, Budgets: supervise.Budgets{LaunchFailures: 3}}
-	if err := st.PutClaim(ctx, failed); err != nil {
-		t.Fatalf("record the failed implementing claim: %v", err)
-	}
+	putFailedClaimAsMain(t, pool, failedClaimAsMain{token: token, key: key, role: role, generation: int64(generation), given: int64(entry)}, now)
 
 	read := func() (issuePhase, from, hold, a, b string, obligations, points int) {
 		t.Helper()

@@ -36,16 +36,24 @@ type workTask struct {
 
 const workBranch = "legion/LEGION-208.b"
 
+func seedWorkTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, state record.TaskState, place record.TaskPlace) {
+	t.Helper()
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:ai", "tester:a"}, agents: []claim.Agent{"impl-a", "test-a"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: state, place: place},
+		planTask{id: "z", steps: []string{"implementer:zi", "reviewer:z"}, agents: []claim.Agent{"impl-z", "rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	const branch = "legion/LEGION-208.a"
+	seedTaskBranch(t, pool, root.Key, "a", branch)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: 44,
+		Branch: branch, Base: "main", HeadSHA: "head-a", Failing: []string{}})
+}
+
 func seedWork(t *testing.T, task workTask) (*pgxpool.Pool, *Engine, record.Issue, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Testing)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: task.state, place: task.place},
-		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-	seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208.a")
+	seedWorkTasks(t, pool, root, task.state, task.place)
 	if task.branch != "" {
 		seedTaskBranch(t, pool, root.Key, "b", task.branch)
 	}
@@ -109,7 +117,7 @@ func TestAVersionThatRemovesATaskWithImplementationWorkIsRefused(t *testing.T) {
 			pool, engine, root, apply := seedWork(t, tc.task)
 			id := planID(root.Key, root.Generation, 2)
 			version := laterVersion(t, root.Key, root.Generation, 2,
-				keyed(t, "a", "", []string{"tester:a"}), keyed(t, "z", "", []string{"reviewer:z"}, "a"))
+				keyed(t, "a", "", []string{"implementer:ai", "tester:a"}), keyed(t, "z", "", []string{"implementer:zi", "reviewer:z"}, "a"))
 			if tc.work == nil {
 				mustTake(t, "version 2", apply(id, version))
 				if tasks := tasksOf(t, pool, engine, root.Key); len(tasks) != 2 || tasks["a"].Task != "a" || tasks["z"].Task != "z" {
@@ -133,8 +141,8 @@ func TestAVersionThatChangesTheStepsOfAStoppedTaskWithWorkIsTaken(t *testing.T) 
 		t.Fatalf("premise: read b's seeded run: %v", err)
 	}
 	mustTake(t, "version 2", apply(planID(root.Key, root.Generation, 2), laterVersion(t, root.Key, root.Generation, 2,
-		keyed(t, "a", "", []string{"tester:a"}), keyed(t, "b", "", []string{"implementer:b", "reviewer:rb"}),
-		keyed(t, "z", "", []string{"reviewer:z"}, "a", "b"))))
+		keyed(t, "a", "", []string{"implementer:ai", "tester:a"}), keyed(t, "b", "", []string{"implementer:b", "reviewer:rb"}),
+		keyed(t, "z", "", []string{"implementer:zi", "reviewer:z"}, "a", "b"))))
 	b := tasksOf(t, pool, engine, root.Key)["b"]
 	if b.State != record.TaskRunning || b.Place != stepPlace(1) || b.Branch != workBranch {
 		t.Fatalf("b after version 2 = %+v, want it running again at step 1 on %s", b, workBranch)
@@ -187,7 +195,7 @@ func TestARunOfATaskAnEarlierReleaseRemovedIsNoWorkOfTheTaskGivenAgain(t *testin
 	standAsRows(t, pool, root.Key)
 
 	mustTake(t, "version 4", apply(planID(root.Key, root.Generation, 4), laterVersion(t, root.Key, root.Generation, 4,
-		keyed(t, "a", "", []string{"tester:a"}), keyed(t, "z", "", []string{"reviewer:z"}, "a"))))
+		keyed(t, "a", "", []string{"implementer:ai", "tester:a"}), keyed(t, "z", "", []string{"implementer:zi", "reviewer:z"}, "a"))))
 	if tasks := tasksOf(t, pool, engine, root.Key); len(tasks) != 2 || tasks["a"].Task != "a" || tasks["z"].Task != "z" {
 		t.Fatalf("the tasks of %s after version 4 removed b = %+v, want a and z", root.Key, tasks)
 	}
@@ -214,10 +222,7 @@ func TestAVersionThatRemovesATaskWithWorkFromAnEarlierRunIsRefused(t *testing.T)
 			pool, engine := migratedPool(t), returnEngine()
 			root := stepRoot(t, pool, phase.Testing)
 			first, next := root.Generation, root.Generation+1
-			seedTasks(t, pool, root.Key, first,
-				planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)},
-				planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskStopped, place: stepPlace(1)},
-				planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			seedWorkTasks(t, pool, root, record.TaskStopped, stepPlace(1))
 			seedTaskBranch(t, pool, root.Key, "b", workBranch)
 			pr := record.PullRequestOpen
 			if tc.merged {
@@ -252,7 +257,8 @@ func TestAVersionThatRemovesATaskWithWorkFromAnEarlierRunIsRefused(t *testing.T)
 			}
 			apply := applyFacts(t, pool, engine)
 			id := planID(root.Key, next, 2)
-			version := laterVersion(t, root.Key, next, 2, keyed(t, "a", "", []string{"tester:a"}), keyed(t, "z", "", []string{"reviewer:z"}, "a"))
+			version := laterVersion(t, root.Key, next, 2,
+				keyed(t, "a", "", []string{"implementer:ai", "tester:a"}), keyed(t, "z", "", []string{"implementer:zi", "reviewer:z"}, "a"))
 
 			work := []string{"the branch " + workBranch, "pull request #2", fmt.Sprintf("a run of step 1 in generation %d", first)}
 			switch {

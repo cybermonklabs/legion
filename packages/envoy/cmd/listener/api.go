@@ -19,8 +19,8 @@ import (
 	"unicode"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -533,6 +533,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = targetSession
 		record.role = request.Role
 		record.source, record.sourceSession = body.Source, body.SourceSession
+		if strings.HasPrefix(contracts.AgentSendDedupeKey(targetSession, ""), takenFrameKeyPrefix) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "target_session is reserved for the listener's takeover copies", "target_session")
+			return
+		}
 		sourceSession := strings.TrimSpace(body.SourceSession)
 		aliasSource := isTaskSubagentAddress(sourceSession)
 		aliasTarget := isTaskSubagentAddress(targetSession)
@@ -630,7 +634,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if request.ConnectedOnly {
 				msgID = bus.StoredMsgID(item)
 				if body.IdempotencyKey != "" {
-					msgID = bus.ForwardMsgID(item.DedupeKey, item.Topic)
+					msgID = bus.KeyedMsgID(item, item.Topic)
 				}
 			}
 			if err := d.client.TooLargeToStore(item, msgID); err != nil {
@@ -714,6 +718,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			refuseHiddenSend(w, record, targetSession, hideErr)
 			return
 		}
+		wakeKey := bus.MsgIDKey(item)
 		if keep.For > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
 			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep)
 			if !live {
@@ -726,7 +731,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		var entryRead legionEntryRead
 		wake := func() {
 			if wakeOwed {
-				reportAgentWake(d, logger, targetSession, item.DedupeKey, entryRead)
+				reportAgentWake(d, logger, targetSession, wakeKey, entryRead)
 				charge.woke()
 			}
 		}
@@ -1008,15 +1013,9 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 
 var publisherLanes = []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix}
 
-var publisherSources = map[string]string{
-	"dispatch":      "Dispatch",
-	"github":        "the listener that receives GitHub's webhook",
-	"legion-daemon": "a Legion daemon, on its own NATS connection,",
-}
-
 func publisherSourceRefusal(source string) string {
 	source = strings.TrimSpace(source)
-	if publisher, ok := publisherSources[source]; ok {
+	if publisher, ok := contracts.PublisherOf(source); ok {
 		return "source " + source + " is refused: only " + publisher + " writes it, and a session reads a message under it as that publisher's own; name source agent, or none"
 	}
 	return ""
@@ -1136,6 +1135,17 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if strings.HasPrefix(request.DedupeKey, roleForwardDedupePrefix) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+roleForwardDedupePrefix, "dedupe_key")
 			return
+		}
+		if strings.HasPrefix(request.DedupeKey, takenFrameKeyPrefix) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+takenFrameKeyPrefix, "dedupe_key")
+			return
+		}
+		if contracts.IsLegionDaemonKey(request.DedupeKey) {
+			record.legionKey = decideLegionKey(d.legionKeyPolicy, daemonCaller(r))
+			if record.legionKey.refuses() {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, legionKeyRefusal, "dedupe_key")
+				return
+			}
 		}
 		if request.DedupeKey != "" && request.Source == "dispatch" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key cannot be chosen for a dispatch envelope", "dedupe_key")
@@ -2796,8 +2806,9 @@ func (d *listenerDeps) registerSession(
 	// It writes the filter alone and creates no consumer, where the repair of an answered
 	// registration creates one: this registration was answered nothing, so it promises no
 	// consumer, and a session whose consumer a delete took away has one again at its next
-	// registration. A session the bucket holds no row for is left filtering on its own agent
-	// subject alone, which is every topic such a row would name.
+	// registration. A session the bucket holds no row for keeps the filter this registration set
+	// (holdForMissingRow), held and logged where the session is not gone: a removal that empties
+	// a row stores it, so such a row is one the bucket lost.
 	//
 	// The session's lock, the call budget and the listener that holds no session consumers at
 	// all are sessionDelivery.storedFilterWrite's, as they are every caller of it; nothing here
@@ -2812,7 +2823,7 @@ func (d *listenerDeps) registerSession(
 		}
 		settleCtx, cancel := withoutCancel(ctx, d.clk(), budgetEnds)
 		defer cancel()
-		_ = d.consumers.storedFilterWrite(settleCtx, d.registry, body.SessionID, filterAfterUnansweredRegistration)
+		_ = d.consumers.storedFilterWrite(settleCtx, d.registry, d.sessions, body.SessionID, filterAfterUnansweredRegistration)
 	}()
 	replanned := false
 	for attempt := 1; attempt <= registrationPlanAttempts; {
@@ -3134,15 +3145,19 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		if topicRefusal != nil {
 			line := "edge listener refused a registration"
+			attrs := []slog.Attr{slog.String("session_id", body.SessionID), slog.String("reason", topicRefusal.body.Reason), slog.Any("refused", topicRefusal.body.Refused)}
 			if hold.private != nil {
 				line = "listener refused a registration following a topic of a private project its token does not name"
-				if refusal := dropRefusedStored(ctx, d, hold, body.SessionID, logger); refusal != nil {
+				narrowing, refusal := dropRefusedStored(ctx, d, hold, body.SessionID, logger)
+				if refusal != nil {
 					refusal(w, r, refusals)
 					return
 				}
+				if narrowing.made {
+					attrs = append(attrs, slog.Any("narrowed_projects", narrowing.projects))
+				}
 			}
-			logger.Warn(line, slog.String("session_id", body.SessionID),
-				slog.String("reason", topicRefusal.body.Reason), slog.Any("refused", topicRefusal.body.Refused))
+			logger.Warn(line, attrs...)
 			cause := refusedTopicNotInProject
 			if topicRefusal.body.Reason == edgeRepositoryNotInProject {
 				cause = refusedRepositoryNotInProject
@@ -3591,10 +3606,10 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// did not answer (refollow); the topics are out of the record already.
 		// envoy-client's retry removes them again and sets the filter; a caller whose
 		// retry finds them gone (Dispatch's unsubscribeSession) leaves the filter to the
-		// session's next registration. A first attempt that took the record's last topic
-		// deleted the record, and the retry finds none: the store answers that as nothing
-		// removed and no error (store.Registry.Remove), so the retry answers 200 once its own
-		// filter update is answered; one that goes unanswered again is the same 503.
+		// session's next registration. A first attempt that took the record's last topic left
+		// the record with no topics, so the retry removes nothing more from it and answers 200
+		// once its own filter update is answered; one that goes unanswered again is the same
+		// 503.
 		recordFollowedTopics(ctx, d, body.SessionID, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"), logger)
 		err = d.consumers.refollow(ctx, d, body.SessionID)
 		if d.beforeUnsubscribeAnswer != nil {
