@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Check the shared GitHub-address fixture through the public Envoy `prtext` package, preserving the fixture bytes and parser behavior.
+time: 2026-12-26T08:24:36Z
+custom:
+  Issue: INFRA-10018
