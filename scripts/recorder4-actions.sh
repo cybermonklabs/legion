@@ -36,7 +36,7 @@ for line in sys.stdin:
         continue
     print(line, end="")
 ' || { echo "PROBE aquery failed for $label"; grep ERROR "$RUNNER_TEMP/aquery.err" | cut -c1-400 | head -5; }
-  done | sed -E "s|/work/cache/bazel/[^ ]*/execroot/_main/|<execroot>/|g; s|$root/|<src>/|g; s|/work/src/|<src>/|g; s|$second/|<src>/|g"
+  done | sed -E "s|/work/cache/bazel/_bazel_[a-z]+/[0-9a-f]+/|<outputbase>/|g; s|$root/|<src>/|g; s|/work/src/|<src>/|g; s|$second/|<src>/|g"
   bazel shutdown > /dev/null 2>&1
   cd "$head" || return 1
 }
