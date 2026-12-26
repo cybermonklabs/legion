@@ -31,18 +31,15 @@ const infra7302Hidden = "meaning_vectors_p_priv"
 // PRIV, carol HOME alone.
 var infra7302Readable = map[string][]string{walkTwinReader: {"HOME", "SIDE"}, walkTwinCarol: {"HOME"}}
 
-// infra7302PlansWorld is a walk-twin world whose production and lowered servers' pools the trace
-// records.
 type infra7302PlansWorld struct {
 	world   *walkTwinWorld
 	lowered *server
 	trace   *infra7302Trace
 	exact   int64
+	inline  *infra7302PlansInlineFill
 	stop    func()
 }
 
-// infra7302PlansWorldOn is walkTwinWorldOn with traced servers: walkTwinServersOn's production and
-// lowered servers, each with the trace beside its pool's own tracers.
 func infra7302PlansWorldOn(t *testing.T, side string, database *store.Store) *infra7302PlansWorld {
 	t.Helper()
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -66,7 +63,6 @@ func infra7302PlansWorldOn(t *testing.T, side string, database *store.Store) *in
 		}}
 }
 
-// infra7302PlansFiltered is newWalkTwinFiltered with the trace beside its server's pool.
 func infra7302PlansFiltered(t *testing.T, w *infra7302PlansWorld) (*walkTwinFiltered, func()) {
 	t.Helper()
 	options := walkTwinServerOptions(t, w.world.database, w.trace.tracerOver(w.world.database))
@@ -101,7 +97,6 @@ func infra7302PlansFiltered(t *testing.T, w *infra7302PlansWorld) (*walkTwinFilt
 	return f, stop
 }
 
-// infra7302PlansRequest is one compared request on one side as the post shows it.
 type infra7302PlansRequest struct {
 	Label      string                    `json:"label"`
 	Side       string                    `json:"side"`
@@ -111,12 +106,12 @@ type infra7302PlansRequest struct {
 	Settings   string                    `json:"settings"`
 	Target     string                    `json:"target"`
 	Inline     string                    `json:"inline,omitempty"`
+	InlineFill *infra7302PlansInlineFill `json:"inline_fill,omitempty"`
 	Paths      map[string][]string       `json:"filtered_paths,omitempty"`
 	Statements []infra7302PlansStatement `json:"statements"`
 	Problems   []string                  `json:"problems"`
 }
 
-// infra7302PlansStatement is one statement of a request, its reading and its classification.
 type infra7302PlansStatement struct {
 	Item       string   `json:"item"`
 	Graph      string   `json:"graph"`
@@ -131,6 +126,16 @@ type infra7302PlansStatement struct {
 	SharedScan bool     `json:"executed_shared_index_scan"`
 	File       string   `json:"file"`
 	FileSHA256 string   `json:"file_sha256"`
+}
+
+type infra7302PlansInlineFill struct {
+	Form               string `json:"form"`
+	LabelsFilled       bool   `json:"labels_filled"`
+	VectorsFilled      bool   `json:"vectors_filled"`
+	ArmsOff            bool   `json:"arms_off"`
+	ProjectWindows     int64  `json:"project_windows"`
+	UnlabelledWindows  int64  `json:"unlabelled_windows"`
+	MislabelledWindows int64  `json:"mislabelled_windows"`
 }
 
 //nolint:paralleltest // isolated inline controls write package-wide statements and searchMeaningScan.
@@ -151,15 +156,30 @@ func TestInfra7302HiddenRowsPlans(t *testing.T) {
 
 	seq := 0
 	read := func(w *infra7302PlansWorld, request *infra7302PlansRequest) {
+		if request.Inline != "" {
+			if w.inline == nil {
+				t.Fatalf("%s: no verified inline fixture fill state", request.Label)
+			}
+			request.InlineFill = w.inline
+			if request.Inline != w.inline.Form {
+				request.Problems = append(request.Problems, fmt.Sprintf("the request names inline form %s, but its verified fixture fill selects %s", request.Inline, w.inline.Form))
+			}
+		}
 		for _, event := range w.trace.labelled(request.Label) {
 			item, graph := infra7302Item(event.SQL)
 			lowered := strings.ToLower(strings.TrimSpace(event.SQL))
 			inline := request.Inline != ""
 			if inline && item == "" {
 				switch {
-				case event.SQL == relatedMeaningScopedBeforeFillStatement.plain || event.SQL == relatedMeaningJoinedBeforeFillStatement.plain:
-					item = "inline"
-					graph = "issue,ask,message " + request.Inline
+				case event.SQL == relatedMeaningScopedBeforeFillStatement.plain, event.SQL == relatedMeaningJoinedBeforeFillStatement.plain:
+					item, graph = "inline", "issue,ask,message "+w.inline.Form
+					want := relatedMeaningJoinedBeforeFillStatement.plain
+					if w.inline.LabelsFilled {
+						want = relatedMeaningScopedBeforeFillStatement.plain
+					}
+					if event.SQL != want {
+						request.Problems = append(request.Problems, "the traced inline statement differs from the form selected by the verified fixture fill")
+					}
 				case event.SQL == relatedOtherProjectsBeforeFillSQL:
 					item, graph = "inline", "other_project ask"
 				}
@@ -195,7 +215,9 @@ func TestInfra7302HiddenRowsPlans(t *testing.T) {
 			request.Problems = append(request.Problems, "the trace holds no meaning queue statement of the request")
 		}
 		if walkTwinSharedGraph == "ask" && walkTwinInlineArm == "" && request.Arm == "related-item check" &&
-			!slices.ContainsFunc(request.Statements, func(s infra7302PlansStatement) bool { return s.Item == "walk" && s.Arm == "other_project" && s.SharedScan }) {
+			!slices.ContainsFunc(request.Statements, func(s infra7302PlansStatement) bool {
+				return s.Item == "walk" && s.Arm == "other_project" && s.SharedScan
+			}) {
 			request.Problems = append(request.Problems, "the separate cross-project ask leg executed no shared Index Scan")
 		}
 	}
@@ -331,22 +353,32 @@ func TestInfra7302HiddenRowsPlans(t *testing.T) {
 	fixture.stop()
 
 	if parts["inline"] {
-		for _, labelled := range []bool{true, false} {
-			form := "joined"
-			if labelled {
-				form = "scoped"
+		func() {
+			type inlineCase struct {
+				form    string
+				armsOff bool
+				pair    [2]*infra7302PlansWorld
 			}
-			for _, armsOff := range []bool{true, false} {
-				func() {
-					var restore func()
-					defer func() {
-						if restore != nil {
-							restore()
-						}
-					}()
-					var pair []*infra7302PlansWorld
-					bound := sharedWaitBound(t)
-					for _, side := range []struct {
+			var cases []inlineCase
+			var stops []func()
+			var restore func()
+			defer func() {
+				for _, stop := range slices.Backward(stops) {
+					stop()
+				}
+				if restore != nil {
+					restore()
+				}
+			}()
+			bound := sharedWaitBound(t)
+			for _, labelled := range []bool{true, false} {
+				form := "joined"
+				if labelled {
+					form = "scoped"
+				}
+				for _, armsOff := range []bool{true, false} {
+					c := inlineCase{form: form, armsOff: armsOff}
+					for index, side := range []struct {
 						name   string
 						hidden bool
 					}{{"fixture", true}, {"twin", false}} {
@@ -354,37 +386,74 @@ func TestInfra7302HiddenRowsPlans(t *testing.T) {
 						if !armsOff {
 							seedExec(t, database, "the meaning vector fill not yet complete", `update public.meaning_vectors_fill set done = false`)
 						}
+						fill := infra7302PlansInlineFillOn(t, database, labelled, armsOff)
 						trace := newInfra7302Trace()
 						world, stop := walkTwinRelatedWorldOn(t, side.name, database, trace.tracerOver(database), armsOff)
-						defer stop()
+						stops = append(stops, stop)
 						world.served.withRelatedBound(bound)
-						pair = append(pair, &infra7302PlansWorld{world: world, lowered: world.served, trace: trace})
+						if got := world.served.deps.MeaningVectors == nil; got != fill.ArmsOff {
+							t.Fatalf("%s: inline arms off=%t, want %t", side.name, got, fill.ArmsOff)
+						}
+						c.pair[index] = &infra7302PlansWorld{world: world, lowered: world.served, trace: trace, inline: fill}
+						infra7302Write(t, out, fmt.Sprintf("inline-%s-arms-off-%t-%s-fill.json", form, armsOff, side.name), fill)
 					}
-					infra7302PlansCatalog(t, out, fmt.Sprintf("inline-%s-arms-off-%t", form, armsOff), pair[0], pair[1])
-					// Inline read workers can outlive their request, so globals must outlive server shutdown and worker drains.
-					restore = installWalkTwinInlineControl(t)
-					settings := "inline transaction: ef_search 400, iterative_scan relaxed_order"
-					if walkTwinInlineArm != "" {
-						settings = "isolated inline transaction: ef_search 1, iterative_scan off"
-					}
-					for _, w := range pair {
-						label := fmt.Sprintf("the inline related arms, %s, as %s, arms off %t", form, walkTwinReader, armsOff)
-						w.trace.setLabel(label)
-						w.world.relatedRead(t, w.world.production, true)
-						w.world.served.detached.Wait()
-						w.trace.setLabel("")
-						request := infra7302PlansRequest{Label: label, Side: w.world.side, Arm: "issue,ask,message; other_project ask",
-							Form: form, Reader: walkTwinReader, Settings: settings, Target: "POST /api/v1/projects/HOME/related", Inline: form}
-						read(w, &request)
-						post(request)
-					}
-				}()
+					infra7302PlansCatalog(t, out, fmt.Sprintf("inline-%s-arms-off-%t", form, armsOff), c.pair[0], c.pair[1])
+					cases = append(cases, c)
+				}
 			}
-		}
+			// Inline read workers can outlive their request, so globals must outlive server shutdown and worker drains.
+			restore = installWalkTwinInlineControl(t)
+			settings := "inline transaction: ef_search 400, iterative_scan relaxed_order"
+			if walkTwinInlineArm != "" {
+				settings = "isolated inline transaction: ef_search 1, iterative_scan off"
+			}
+			for _, c := range cases {
+				for _, w := range c.pair {
+					label := fmt.Sprintf("the inline related arms, %s, as %s, arms off %t", c.form, walkTwinReader, c.armsOff)
+					w.trace.setLabel(label)
+					w.world.relatedRead(t, w.world.production, true)
+					w.world.served.detached.Wait()
+					w.trace.setLabel("")
+					request := infra7302PlansRequest{Label: label, Side: w.world.side, Arm: "issue,ask,message; other_project ask",
+						Form: c.form, Reader: walkTwinReader, Settings: settings, Target: "POST /api/v1/projects/HOME/related", Inline: c.form}
+					read(w, &request)
+					post(request)
+				}
+			}
+		}()
 	}
 	infra7302Report(t, out, "cb-hidden-rows: the traced statements of each meaning arm and their plans",
 		[]string{"Each compared request ran on the walk-twin fixture and on its twin, at production's walk settings and at the lowered ones. Each statement's text, traced arguments, replayed settings, plan and classification are in the file its row names; the hidden project's partition is " + infra7302Hidden + "."},
 		[]string{"request", "side", "statements (item, graph, project; partitions and graphs read)", "verdict"}, reported)
+}
+
+func infra7302PlansInlineFillOn(t *testing.T, database *store.Store, labelled, armsOff bool) *infra7302PlansInlineFill {
+	t.Helper()
+	fill := &infra7302PlansInlineFill{LabelsFilled: embeddingProjectKeyFillIsDone(t, database), ArmsOff: armsOff, Form: "joined"}
+	if fill.LabelsFilled {
+		fill.Form = "scoped"
+	}
+	var err error
+	if fill.VectorsFilled, err = database.MeaningVectorsFillDone(t.Context()); err != nil {
+		t.Fatalf("read the inline fixture's meaning vector fill: %v", err)
+	}
+	if err := database.Pool.QueryRow(t.Context(), `select count(*),
+		count(*) filter (where e.project_key is null),
+		count(*) filter (where e.project_key is not null and e.project_key is distinct from o.project_key)
+		from public.embeddings e cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
+		where e.kind in ('issue', 'ask_part', 'message_block') and o.project_key is not null`).
+		Scan(&fill.ProjectWindows, &fill.UnlabelledWindows, &fill.MislabelledWindows); err != nil {
+		t.Fatalf("read the inline fixture's project labels: %v", err)
+	}
+	wantUnlabelled := fill.ProjectWindows
+	if fill.LabelsFilled {
+		wantUnlabelled = 0
+	}
+	if fill.LabelsFilled != labelled || !armsOff && fill.VectorsFilled || fill.ProjectWindows == 0 ||
+		fill.UnlabelledWindows != wantUnlabelled || fill.MislabelledWindows != 0 {
+		t.Fatalf("inline fixture fill rejected: %+v; want labels filled=%t and %d unlabelled project windows", *fill, labelled, wantUnlabelled)
+	}
+	return fill
 }
 
 func infra7302PlansCatalog(t *testing.T, out, label string, fixture, twin *infra7302PlansWorld) {
@@ -488,8 +557,6 @@ func infra7302Or(value, otherwise string) string {
 	return otherwise
 }
 
-// infra7302PlansRead classifies one statement of a request by its text and its reading on w's
-// database.
 func infra7302PlansRead(ctx context.Context, t *testing.T, w *infra7302PlansWorld, event *infra7302Event, item, graph, reader string, reading infra7302Reading) infra7302PlansStatement {
 	t.Helper()
 	s := infra7302PlansStatement{Item: item, Graph: graph, SQLSHA256: infra7302Hash(event.SQL)}
@@ -502,6 +569,48 @@ func infra7302PlansRead(ctx context.Context, t *testing.T, w *infra7302PlansWorl
 	if project, ok := infra7302Arg(event.SQL, infra7302ItemProject, event.Args); ok {
 		s.Project = fmt.Sprint(project)
 	}
+	if item == "walk" && walkTwinSharedGraph != "" && walkTwinInlineArm == "" && graph == walkTwinSharedGraph {
+		if count := strings.Count(event.SQL, "from public.walk_twin_shared_vectors v"); count != 1 {
+			problem("the traced selected %s graph control holds %d shared vector sources, want 1", graph, count)
+		}
+	}
+	inlineWalk := ""
+	if item == "inline" {
+		var arm *meaningVectorArmKind
+		switch walkTwinInlineArm {
+		case "":
+		case "issue":
+			arm = meaningVectorIssueArm
+		case "ask":
+			arm = meaningVectorAskArm
+		case "message":
+			arm = meaningVectorMessageArm
+		case "other_project":
+			arm = relatedOtherProjectsArm
+		default:
+			problem("unsupported inline graph control %q", walkTwinInlineArm)
+		}
+		if arm != nil && (graph == "other_project ask") == (walkTwinInlineArm == "other_project") {
+			inlineWalk = arm.name + "_inline_walk"
+			if arm.graph.Key != walkTwinSharedGraph {
+				problem("the selected inline %s control requires the %s shared graph, not %q", walkTwinInlineArm, arm.graph.Key, walkTwinSharedGraph)
+			}
+			for _, form := range []string{
+				inlineWalk + " as materialized (",
+				"from public.walk_twin_shared_vectors v",
+				"from " + inlineWalk + " w",
+			} {
+				if count := strings.Count(event.SQL, form); count != 1 {
+					problem("the traced selected inline %s control holds %d copies of %q, want 1", walkTwinInlineArm, count, form)
+				}
+			}
+			if count := strings.Count(event.SQL, "_inline_walk as materialized ("); count != 1 {
+				problem("the traced selected inline %s control holds %d inline walk definitions, want 1", walkTwinInlineArm, count)
+			}
+		} else if strings.Contains(event.SQL, "_inline_walk as materialized") || strings.Contains(event.SQL, "walk_twin_shared_vectors") {
+			problem("an untargeted inline statement holds a shared-graph control")
+		}
+	}
 	if reading.Error != "" {
 		problem("its reading failed: %s", reading.Error)
 		return s
@@ -511,6 +620,7 @@ func infra7302PlansRead(ctx context.Context, t *testing.T, w *infra7302PlansWorl
 		problem("its plan does not decode: %v", err)
 		return s
 	}
+	inlineSharedScan := false
 	for _, n := range nodes {
 		relation, index := n.node.Relation, n.node.Index
 		if strings.HasPrefix(relation, "meaning_vectors_p_") || strings.HasPrefix(index, "meaning_vectors_p_") {
@@ -533,6 +643,9 @@ func infra7302PlansRead(ctx context.Context, t *testing.T, w *infra7302PlansWorl
 		if n.executed() && n.node.NodeType == "Index Scan" && relation == "walk_twin_shared_vectors" &&
 			index == "walk_twin_shared_"+walkTwinSharedGraph+"_hnsw" {
 			s.SharedScan = true
+			if inlineWalk != "" && n.under == "CTE "+inlineWalk {
+				inlineSharedScan = true
+			}
 		}
 	}
 	for _, name := range s.Listed {
@@ -551,6 +664,9 @@ func infra7302PlansRead(ctx context.Context, t *testing.T, w *infra7302PlansWorl
 			}
 		} else if len(s.Partitions) != 0 || len(s.Graphs) != 0 {
 			problem("the inline exact read holds partitions %v or graphs %v", s.Partitions, s.Graphs)
+		}
+		if inlineWalk != "" && !inlineSharedScan {
+			problem("the selected inline %s control executed no Index Scan of its shared graph inside CTE %s", walkTwinInlineArm, inlineWalk)
 		}
 	case "walk":
 		s.Path = "walk"
