@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,12 +37,17 @@ type roomTermsStatement struct {
 type roomTermsTrace struct {
 	mu         sync.Mutex
 	statements []roomTermsStatement
+	before     func(uint32, string, []any)
 }
 
 func (r *roomTermsTrace) record(conn *pgx.Conn, sql string, args []any) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.statements = append(r.statements, roomTermsStatement{pid: conn.PgConn().PID(), sql: sql, args: slices.Clone(args)})
+	before := r.before
+	r.mu.Unlock()
+	if before != nil {
+		before(conn.PgConn().PID(), sql, args)
+	}
 }
 
 func (r *roomTermsTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -64,6 +72,7 @@ func (r *roomTermsTrace) requireNoLaterRoom(t *testing.T, pid uint32) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	terms := false
+	rooms := 0
 	for _, statement := range r.statements {
 		if statement.pid != pid {
 			continue
@@ -71,12 +80,18 @@ func (r *roomTermsTrace) requireNoLaterRoom(t *testing.T, pid uint32) {
 		if strings.Contains(statement.sql, "pg_advisory_xact_lock(hashtext('spec-terms:'") {
 			terms = true
 		}
-		if terms && strings.Contains(statement.sql, "pg_advisory_xact_lock(hashtext($1))") {
-			t.Errorf("backend %d took a room after terms: %s %v", pid, statement.sql, statement.args)
+		if strings.Contains(statement.sql, "pg_advisory_xact_lock(hashtext($1))") {
+			rooms++
+			if terms {
+				t.Errorf("backend %d took a room after terms: %s %v", pid, statement.sql, statement.args)
+			}
 		}
 	}
 	if !terms {
 		t.Fatal("the operation never sent its terms lock")
+	}
+	if rooms == 0 {
+		t.Fatal("the operation never sent a document-room lock statement")
 	}
 }
 
@@ -89,20 +104,109 @@ func roomTermsTree(t *testing.T) (specFormTree, *roomTermsTrace) {
 	return tree, trace
 }
 
-func roomTermsFollowingVersion(t *testing.T, tree specFormTree, artifact string) {
+func roomTermsFollowingVersion(t *testing.T, tree specFormTree, artifact string) roomTermsFollow {
 	t.Helper()
+	from := latestVersion(t, tree.database, artifact).Number
+	markdown := versionText(t, tree.database, artifact, from)
+	seedExec(t, tree.database, "the approved version's current head", `
+		update artifact_versions set doc_update_version = coalesce((select max(version) from doc_updates where artifact_id = $1::uuid), 0)
+		where artifact_id = $1::uuid and number = $2`, artifact, from)
 	seedExec(t, tree.database, "the standing approval", `
 		insert into artifact_reviews (artifact_id, version, state, actor)
-		values ($1::uuid, 1, 'approved', '{"kind":"user","id":"alice"}')`, artifact)
-	seedExec(t, tree.database, "the equivalent version written while closed", `
-		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version)
-		select artifact_id, (select max(number) + 1 from artifact_versions where artifact_id = $1::uuid), markdown, authors,
-		       coalesce((select max(version) from doc_updates where artifact_id = $1::uuid), 0)
-		from artifact_versions where artifact_id = $1::uuid and number = 1`, artifact)
+		values ($1::uuid, $2, 'approved', '{"kind":"user","id":"alice"}')`, artifact, from)
+	version, err := tree.deps.Docs.SeedStoredVersionForTest(t.Context(), artifact, markdown, nil, docs.SeedCounted)
+	if err != nil {
+		t.Fatal(err)
+	}
 	seedExec(t, tree.database, "the closed edit source", `
 		insert into doc_closed_edit_sources (artifact_id, last_actor)
 		values ($1::uuid, '{"kind":"session","id":"room-terms-editor"}')
 		on conflict (artifact_id) do update set last_actor = excluded.last_actor`, artifact)
+	return roomTermsFollow{artifact: artifact, from: from, to: version.Number}
+}
+
+type roomTermsFollow struct {
+	artifact string
+	from, to int
+}
+
+func (follow roomTermsFollow) require(t *testing.T, tree specFormTree) {
+	t.Helper()
+	reviews := documentReviews(t, tree.handler, follow.artifact)
+	if len(reviews) != 2 || reviews[0].Version != follow.to || reviews[0].CarriesVersion == nil || *reviews[0].CarriesVersion != follow.from {
+		t.Fatalf("follow of %s = %+v, want exactly v%d carried from v%d", follow.artifact, reviews, follow.to, follow.from)
+	}
+	t.Logf("follow artifact=%s approvedVersion=%d carriedVersion=%d", follow.artifact, follow.from, follow.to)
+}
+
+func roomTermsRepairHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
+	t.Helper()
+	callStore, pid := oneConnectionStoreOn(t, deps.Store.Pool.Config())
+	deps.Store, deps.Notices, deps.TestHooksEnabled = callStore, nil, true
+	mux := http.NewServeMux()
+	served := register(mux, t.Context(), deps)
+	registerQuietServer(t, callStore, served, documentServiceIn(t, deps.Docs))
+	testcleanup.Add(t, served.waitBackground)
+	return mux, pid
+}
+
+func requireRoomTermsWait(t *testing.T, database *store.Store, pid uint32, root string) {
+	t.Helper()
+	var waiting bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select exists (select from pg_locks
+		where pid = $1 and locktype = 'advisory' and not granted and mode = 'ExclusiveLock'
+		  and classid = (((hashtext('spec-terms:' || $2)::bigint >> 32) & 4294967295)::oid)
+		  and objid = ((hashtext('spec-terms:' || $2)::bigint & 4294967295)::oid) and objsubid = 1)`, pid, root).Scan(&waiting); err != nil {
+		t.Fatal(err)
+	}
+	if !waiting {
+		t.Fatalf("backend %d is not itself queued on root %s's terms", pid, root)
+	}
+	t.Logf("writerPID=%d waitingTermsRoot=%s directTermsWait=true", pid, root)
+}
+
+type roomTermsRestoration struct {
+	issue        formIssue
+	notes, carry model.Artifact
+	ask          string
+}
+
+func roomTermsRestorableIssue(t *testing.T, tree specFormTree, parent, title string) roomTermsRestoration {
+	t.Helper()
+	issue := createFormIssue(t, tree.handler, parent, title, closeDecision)
+	service := documentServiceIn(t, tree.deps.Docs)
+	settleIssue(t, service, issue.Key)
+	ask := requireBlockAsk(t, tree.handler, issue.Key, issue.PrimaryArtifactID, "close-decision")
+	notes := uploadFormDocument(t, tree.handler, issue.Key, "notes.md", closeDecision)
+	carry := uploadFormDocument(t, tree.handler, issue.Key, "verification.md", carrySpec("Dispatch keeps each record."))
+	settleIssue(t, service, issue.Key)
+	copied := documentMarkdown(t, tree.handler, notes.ID)
+	if !strings.Contains(copied, `copied_from="`+ask+`"`) {
+		t.Fatalf("notes.md is not a copy of primary ask %s: %s", ask, copied)
+	}
+	return roomTermsRestoration{issue: issue, notes: notes, carry: carry, ask: ask}
+}
+
+func (work roomTermsRestoration) rooms() []string {
+	return []string{work.issue.PrimaryArtifactID, work.notes.ID, work.carry.ID}
+}
+
+func (work roomTermsRestoration) require(t *testing.T, tree specFormTree) {
+	t.Helper()
+	ask := requireAskReads(t, tree.handler, work.ask, "the restored question", "open", "")
+	if ask.BlockArtifact == nil || ask.BlockArtifact.ID != work.issue.PrimaryArtifactID {
+		t.Fatalf("restored ask moved from its primary document: %+v", ask)
+	}
+	for _, document := range []string{work.issue.PrimaryArtifactID, work.notes.ID} {
+		markdown := documentMarkdown(t, tree.handler, document)
+		if !strings.Contains(markdown, `state="open"`) || !strings.Contains(markdown, "Ship it?") {
+			t.Errorf("restored document %s = %s", document, markdown)
+		}
+		if document == work.notes.ID && !strings.Contains(markdown, `copied_from="`+work.ask+`"`) {
+			t.Errorf("restored copy %s lost its ask source: %s", document, markdown)
+		}
+	}
 }
 
 func requireRoomTermsLocks(t *testing.T, database *store.Store, pid uint32, selected, excluded []string) {
@@ -114,15 +218,20 @@ func requireRoomTermsLocks(t *testing.T, database *store.Store, pid uint32, sele
 	}{{selected, true}, {excluded, false}} {
 		for _, room := range set.rooms {
 			var held bool
+			var locks string
 			if err := database.Pool.QueryRow(t.Context(), `
 				select exists (select from pg_locks
-				where pid = $1 and locktype = 'advisory' and granted and mode = 'ExclusiveLock'
-				and classid = case when hashtext($2)::bigint < 0 then 4294967295::oid else 0::oid end
-				and objid = ((hashtext($2)::bigint & 4294967295)::oid) and objsubid = 1)`, pid, room).Scan(&held); err != nil {
+					where pid = $1 and locktype = 'advisory' and granted and mode = 'ExclusiveLock'
+					and classid = (((hashtext($2)::bigint >> 32) & 4294967295)::oid)
+					and objid = ((hashtext($2)::bigint & 4294967295)::oid) and objsubid = 1),
+					coalesce((select jsonb_agg(jsonb_build_object('pid', pid, 'mode', mode, 'granted', granted,
+						'classid', classid, 'objid', objid, 'objsubid', objsubid))::text
+						from pg_locks where pid = $1 and locktype = 'advisory'), '[]')`, pid, room).Scan(&held, &locks); err != nil {
 				t.Fatal(err)
 			}
+			t.Logf("writerPID=%d room=%s grantedExclusive=%t advisoryLocks=%s", pid, room, held, locks)
 			if held != set.held {
-				t.Errorf("backend %d granted room %s = %t, want %t before terms", pid, room, held, set.held)
+				t.Errorf("backend %d granted room %s = %t, want %t before terms; locks=%s", pid, room, held, set.held, locks)
 			}
 		}
 	}
@@ -161,40 +270,37 @@ func TestReopenAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 		t.Run(door, func(t *testing.T) {
 			tree, trace := roomTermsTree(t)
 			zero := createFormIssue(t, tree.handler, tree.root, "No withdrawn question", "No question here.")
-			ancestor := createFormIssue(t, tree.handler, zero.Key, "Ancestor with restoration work", closeDecision)
-			leaf := createFormIssue(t, tree.handler, ancestor.Key, "Requested restoration", closeDecision)
-			settleIssue(t, documentServiceIn(t, tree.deps.Docs), ancestor.Key)
-			settleIssue(t, documentServiceIn(t, tree.deps.Docs), leaf.Key)
-			notes := uploadFormDocument(t, tree.handler, ancestor.Key, "notes.md", closeDecision)
-			settleIssue(t, documentServiceIn(t, tree.deps.Docs), ancestor.Key)
-			retired := uploadFormDocument(t, tree.handler, ancestor.Key, "retired.md", "Retired text.")
-			peer := connectBrowserPeer(t, documentServiceIn(t, tree.deps.Docs), notes.ID)
-			if door == "PATCH" {
-				peer.appendParagraph(t, "Live browser text survives restoration.")
-				peer.barrier(t)
-			}
-			deleted := uploadFormDocument(t, tree.handler, ancestor.Key, "deleted.md", "Deleted text.")
+			ancestor := roomTermsRestorableIssue(t, tree, zero.Key, "Ancestor with restoration work")
+			leaf := roomTermsRestorableIssue(t, tree, ancestor.issue.Key, "Requested restoration")
+			retired := uploadFormDocument(t, tree.handler, ancestor.issue.Key, "retired.md", "Retired text.")
+			deleted := uploadFormDocument(t, tree.handler, ancestor.issue.Key, "deleted.md", "Deleted text.")
 			retireTestDocument(t, tree.database, retired.ID)
-			seedExec(t, tree.database, "the deleted document", `insert into artifact_deletions (artifact_id, deleted_at) values ($1::uuid, now())`, deleted.ID)
-			for _, issue := range []formIssue{leaf, ancestor, zero} {
+			markDeleted(t, tree.database, deleted.ID, 1)
+			peer := connectBrowserPeer(t, documentServiceIn(t, tree.deps.Docs), ancestor.notes.ID)
+			testcleanup.Add(t, peer.close)
+			for _, issue := range []formIssue{leaf.issue, ancestor.issue, zero} {
 				setIssueStatus(t, tree.handler, issue.Key, "done")
 			}
-			roomTermsFollowingVersion(t, tree, leaf.PrimaryArtifactID)
-			selected := []string{leaf.PrimaryArtifactID, ancestor.PrimaryArtifactID, notes.ID}
+			followWork := leaf
+			selected := append(leaf.rooms(), ancestor.rooms()...)
 			excluded := []string{zero.PrimaryArtifactID, retired.ID, deleted.ID}
+			if door == "boot" {
+				seedExec(t, tree.database, "an open descendant for boot repair", `update issues set status = 'todo', closed_at = null where key = $1`, leaf.issue.Key)
+				followWork = ancestor
+				selected = ancestor.rooms()
+				excluded = append(excluded, leaf.rooms()...)
+			}
+			follow := roomTermsFollowingVersion(t, tree, followWork.carry.ID)
 			holder := roomTermsHold(t, tree.database, tree.root)
 			var pid uint32
 			answered := make(chan *httptest.ResponseRecorder, 1)
+			var run func()
 			if door == "boot" {
-				seedExec(t, tree.database, "an open descendant for boot repair", `update issues set status = 'todo', closed_at = null where key = $1`, leaf.Key)
-				roomTermsFollowingVersion(t, tree, ancestor.PrimaryArtifactID)
-				selected = []string{ancestor.PrimaryArtifactID, notes.ID}
-				excluded = append(excluded, leaf.PrimaryArtifactID)
 				callStore, backend := oneConnectionStoreOn(t, tree.deps.Store.Pool.Config())
 				pid = backend
 				deps := tree.deps
 				deps.Store = callStore
-				go func() {
+				run = func() {
 					response := httptest.NewRecorder()
 					if err := RunParentStatusRepairAtBoot(t.Context(), deps); err != nil {
 						response.Code = 500
@@ -203,15 +309,35 @@ func TestReopenAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 						response.Code = 200
 					}
 					answered <- response
-				}()
+				}
 			} else {
 				handler, backend := oneConnectionHandler(t, tree.deps)
 				pid = backend
-				go func() { answered <- roomTermsReopen(t, handler, tree.database, leaf.Key, door) }()
+				run = func() { answered <- roomTermsReopen(t, handler, tree.database, leaf.issue.Key, door) }
 			}
+			browserWritten := false
+			if door == "PATCH" {
+				var once sync.Once
+				trace.mu.Lock()
+				trace.before = func(backend uint32, sql string, args []any) {
+					if backend != pid || !strings.Contains(sql, "select a.id::text from artifacts a where a.issue_key = $1") ||
+						!strings.Contains(sql, "artifact_retirements") || len(args) != 1 || args[0] != ancestor.issue.Key {
+						return
+					}
+					once.Do(func() {
+						peer.appendParagraph(t, "Live browser text survives restoration.")
+						peer.barrier(t)
+						browserWritten = true
+						t.Logf("browser append reached active-document discovery on writer PID %d before room reservation", backend)
+					})
+				}
+				trace.mu.Unlock()
+			}
+			go run()
 			if response, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
 				t.Fatalf("reopen answered %d before terms: %s", response.Code, response.Body.String())
 			}
+			requireRoomTermsWait(t, tree.database, pid, tree.root)
 			requireRoomTermsLocks(t, tree.database, pid, selected, excluded)
 			if err := holder.Commit(t.Context()); err != nil {
 				t.Fatal(err)
@@ -220,7 +346,7 @@ func TestReopenAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("reopen = %d: %s", response.Code, response.Body.String())
 			}
-			for _, issue := range []formIssue{zero, ancestor, leaf} {
+			for _, issue := range []formIssue{zero, ancestor.issue, leaf.issue} {
 				var status string
 				if err := tree.database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, issue.Key).Scan(&status); err != nil {
 					t.Fatal(err)
@@ -229,43 +355,48 @@ func TestReopenAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 					t.Errorf("%s stayed done", issue.Key)
 				}
 			}
-			var withdrawn int
-			if err := tree.database.Pool.QueryRow(t.Context(), `select count(*) from asks a where issue_key = $1 and `+withdrawnAsk, ancestor.Key).Scan(&withdrawn); err != nil {
-				t.Fatal(err)
+			ancestor.require(t, tree)
+			if door != "boot" {
+				leaf.require(t, tree)
 			}
-			if withdrawn != 0 {
-				t.Errorf("ancestor retained %d withdrawn asks", withdrawn)
-			}
+			follow.require(t, tree)
 			trace.requireNoLaterRoom(t, pid)
-			if got := documentMarkdown(t, tree.handler, notes.ID); !strings.Contains(got, `state="open"`) {
-				t.Errorf("the copied ask outside its direct block location was not restored: %s", got)
-			}
-			if door == "PATCH" && !strings.Contains(documentMarkdown(t, tree.handler, notes.ID), "Live browser text survives restoration.") {
-				t.Error("the reopen lost live browser text from its copied-ask document")
+			if door == "PATCH" && (!browserWritten || !strings.Contains(documentMarkdown(t, tree.handler, ancestor.notes.ID), "Live browser text survives restoration.")) {
+				t.Error("the discovery-time browser append did not run or its content was lost")
 			}
 		})
 	}
 }
 
+func roomTermsExcludedDocuments(t *testing.T, tree specFormTree, issue string) []string {
+	t.Helper()
+	retired := uploadFormDocument(t, tree.handler, issue, "still-retired.md", "Retired content.\n")
+	deleted := uploadFormDocument(t, tree.handler, issue, "still-deleted.md", "Deleted content.\n")
+	retireTestDocument(t, tree.database, retired.ID)
+	markDeleted(t, tree.database, deleted.ID, 1)
+	return []string{retired.ID, deleted.ID}
+}
+
 func TestAskRepairAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 	t.Parallel()
 	tree, trace := roomTermsTree(t)
-	issue := createFormIssue(t, tree.handler, tree.root, "Repair the withdrawn question", closeDecision)
-	notes := uploadFormDocument(t, tree.handler, issue.Key, "notes.md", "Other active document.")
-	setIssueStatus(t, tree.handler, issue.Key, "done")
-	roomTermsFollowingVersion(t, tree, issue.PrimaryArtifactID)
-	seedExec(t, tree.database, "the older build's reopen", `update issues set status = 'todo', closed_at = null where key = $1`, issue.Key)
-	appendIssueEvent(t, repairFixture{database: tree.database, deps: tree.deps}, issue.Key, "issue.updated", "todo", model.Actor{Kind: "user", ID: "alice"})
+	work := roomTermsRestorableIssue(t, tree, tree.root, "Repair the withdrawn question")
+	excluded := roomTermsExcludedDocuments(t, tree, work.issue.Key)
+	setIssueStatus(t, tree.handler, work.issue.Key, "done")
+	follow := roomTermsFollowingVersion(t, tree, work.carry.ID)
+	seedExec(t, tree.database, "the older build's reopen", `update issues set status = 'todo', closed_at = null where key = $1`, work.issue.Key)
+	appendIssueEvent(t, repairFixture{database: tree.database, deps: tree.deps}, work.issue.Key, "issue.updated", "todo", model.Actor{Kind: "user", ID: "alice"})
 	holder := roomTermsHold(t, tree.database, tree.root)
-	handler, pid := oneConnectionHandler(t, tree.deps)
+	handler, pid := roomTermsRepairHandler(t, tree.deps)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/~test/ask-repair", nil, "alice")
+		answered <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+work.issue.Key+"/_test/ask-repair", nil, "alice")
 	}()
 	if response, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
 		t.Fatalf("repair answered %d before terms: %s", response.Code, response.Body.String())
 	}
-	requireRoomTermsLocks(t, tree.database, pid, []string{issue.PrimaryArtifactID, notes.ID}, nil)
+	requireRoomTermsWait(t, tree.database, pid, tree.root)
+	requireRoomTermsLocks(t, tree.database, pid, work.rooms(), excluded)
 	if err := holder.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -273,9 +404,11 @@ func TestAskRepairAcquiresEveryLaterRoomBeforeSpecTerms(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("repair = %d: %s", response.Code, response.Body.String())
 	}
-	if len(decodeBody[askRepairHookAnswer](t, response).Opened) == 0 {
-		t.Fatal("repair restored no question")
+	if opened := decodeBody[askRepairHookAnswer](t, response).Opened; !slices.Equal(opened, []string{work.ask}) {
+		t.Fatalf("repair opened %v, want primary question %s", opened, work.ask)
 	}
+	work.require(t, tree)
+	follow.require(t, tree)
 	trace.requireNoLaterRoom(t, pid)
 }
 
@@ -298,7 +431,7 @@ func TestRoomWorkLeavesUnrelatedActiveDocumentsUnlocked(t *testing.T) {
 					seedExec(t, tree.database, "a reopen without restoration", `update issues set status = 'todo', closed_at = null where key = $1`, issue.Key)
 					appendIssueEvent(t, repairFixture{database: tree.database, deps: tree.deps}, issue.Key, "issue.updated", "todo", model.Actor{Kind: "user", ID: "alice"})
 					run = func(handler http.Handler) *httptest.ResponseRecorder {
-						return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/~test/ask-repair", nil, "alice")
+						return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/_test/ask-repair", nil, "alice")
 					}
 				} else {
 					run = func(handler http.Handler) *httptest.ResponseRecorder {
@@ -311,6 +444,7 @@ func TestRoomWorkLeavesUnrelatedActiveDocumentsUnlocked(t *testing.T) {
 					}
 				})
 			}
+			settleIssue(t, documentServiceIn(t, tree.deps.Docs), issue.Key)
 			before := documentMarkdown(t, tree.handler, plan.ID)
 			holder, err := tree.database.Pool.Begin(t.Context())
 			if err != nil {
@@ -322,6 +456,9 @@ func TestRoomWorkLeavesUnrelatedActiveDocumentsUnlocked(t *testing.T) {
 			}
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			handler, pid := oneConnectionHandler(t, tree.deps)
+			if operation == "repair" {
+				handler, pid = roomTermsRepairHandler(t, tree.deps)
+			}
 			if operation == "decisions" {
 				callStore, backend := oneConnectionStoreOn(t, tree.deps.Store.Pool.Config())
 				pid = backend
@@ -366,108 +503,320 @@ func TestDecisionRestoreLocksItsReactivatedAndPresentDocumentsBeforeSpecTerms(t 
 	t.Parallel()
 	for _, retired := range []bool{false, true} {
 		t.Run(fmt.Sprintf("retired=%t", retired), func(t *testing.T) {
-			tree, trace := roomTermsTree(t)
-			issue := createFormIssue(t, tree.handler, tree.root, "Restore decisions and present asks", "The store holds the corpus.\n")
-			service := documentServiceIn(t, tree.deps.Docs)
-			var present []model.Artifact
-			var asks []string
-			for index := range 2 {
-				block := fmt.Sprintf("present-%d", index)
-				question := fmt.Sprintf("Which region for reader %d?", index)
-				document := uploadFormDocument(t, tree.handler, issue.Key, fmt.Sprintf("reader-%d.md", index),
-					fmt.Sprintf(":::ask{#%s urgency=\"med\" multiple=\"false\"}\n%s\n\n- East: Near.\n- West: Far.\n:::\n", block, question))
-				settleIssue(t, service, issue.Key)
-				ask := requireBlockAsk(t, tree.handler, issue.Key, document.ID, block)
-				answerDecisionBlock(t, tree.handler, ask, "alice", []string{"East"}, "East.", nil)
-				present, asks = append(present, document), append(asks, ask)
-			}
-			decisions := seedDecisionsDocument(t, tree.database, service, issue.Key,
-				"# Decisions\n\n## First reading\n\nWe read the answer as the east region. Decided in dispatch://"+issue.Key+"/ask/"+asks[0]+".\n\n"+
-					"## Second reading\n\nWe read the answer as a region near the reader. Decided in dispatch://"+issue.Key+"/ask/"+asks[1]+".\n\n"+
-					"## A changed decision\n\nThe service writes the corpus once.\n")
-			plan := uploadFormDocument(t, tree.handler, issue.Key, "plan.md", "No waiting blocks here.\n")
-			settleIssue(t, service, issue.Key)
-			seedExec(t, tree.database, "the spec's standing approval", `insert into artifact_reviews (artifact_id, version, state, actor)
-				select $1::uuid, max(number), 'approved', '{"kind":"user","id":"alice"}' from artifact_versions where artifact_id = $1::uuid`, issue.PrimaryArtifactID)
-			seedExec(t, tree.database, "the decisions document's standing approval", `insert into artifact_reviews (artifact_id, version, state, actor)
-				select $1::uuid, max(number), 'approved', '{"kind":"user","id":"alice"}' from artifact_versions where artifact_id = $1::uuid`, decisions)
-			seedExec(t, tree.database, "the spec's approved earlier design", `
-				update artifact_versions set markdown = E'The previously approved design.\n' where artifact_id = $1::uuid and number = 1`, issue.PrimaryArtifactID)
-			var shared string
-			if !retired {
-				seedExec(t, tree.database, "the active decisions document's full unapproved version", `
-					insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version)
-					select artifact_id, number + 1, markdown, authors, doc_update_version
-					from artifact_versions where artifact_id = $1::uuid order by number desc limit 1`, decisions)
-				seedExec(t, tree.database, "the active decisions document's approved empty rendering", `
-					update artifact_versions set markdown = E'# Decisions\n' where artifact_id = $1::uuid and number = 1`, decisions)
-				shared = roomTermsSharedRequest(t, tree, issue.Key, decisions, issue.PrimaryArtifactID)
-			}
-			if retired {
-				retireTestDocument(t, tree.database, decisions)
-				seedExec(t, tree.database, "a rollback version above the retirement mark", `
-					insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version)
-					select artifact_id, number + 1, markdown || E'\nRollback prose.\n', authors, doc_update_version
-					from artifact_versions where artifact_id = $1::uuid order by number desc limit 1`, decisions)
-				shared = roomTermsSharedRequest(t, tree, issue.Key, decisions, issue.PrimaryArtifactID)
-			}
-			hold := roomTermsHold(t, tree.database, tree.root)
-			callStore, pid := oneConnectionStoreOn(t, tree.deps.Store.Pool.Config())
-			step := docs.NewDecisionStep(callStore, "", nil)
-			step.UseDocuments(service)
-			type answer struct {
-				pass docs.DecisionPass
-				err  error
-			}
-			answered := make(chan answer, 1)
-			var afterSeq int64
-			if err := tree.database.Pool.QueryRow(t.Context(), `select coalesce(max(seq), 0) from events where issue_key = $1`, issue.Key).Scan(&afterSeq); err != nil {
-				t.Fatal(err)
-			}
-			go func() {
-				pass, err := step.RestoreAndConvert(t.Context(), "ACME", true, false)
-				answered <- answer{pass, err}
-			}()
-			if response, early := storetest.WaitForQueuedBehind(t, hold, pid, answered); early {
-				t.Fatalf("decisions restore answered before terms: %+v", response)
-			}
-			requireRoomTermsLocks(t, tree.database, pid, []string{issue.PrimaryArtifactID, decisions, present[0].ID, present[1].ID}, []string{plan.ID})
-			if err := hold.Commit(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			response := testwait.Receive(t, "decisions restore after terms release", answered)
-			if response.err != nil || len(response.pass.Failed) != 0 || len(response.pass.Done) != 1 {
-				t.Fatalf("restore = %+v, %v", response.pass, response.err)
-			}
-			if got := response.pass.Done[0]; got.Readings != 2 || got.Decisions != 1 || got.OtherVersions != 2 || got.SpecApproval != "superseded" {
-				t.Errorf("conversion = %+v, want two readings, one decision, two present documents and the spec's approval superseded", got)
-			}
-			request := readBlockAsk(t, tree.handler, shared)
-			if request.State != "answered" || request.Approval == nil {
-				t.Fatalf("shared request = %+v, want answered before the later unapproved spec version", request)
-			}
-			if named := request.Approval.Document(issue.PrimaryArtifactID); named == nil || named.Version != 1 {
-				t.Errorf("shared request no longer names approved spec v1: %+v", request.Approval)
-			}
-			var edited, answeredAt, carried, versioned int64
-			if err := tree.database.Pool.QueryRow(t.Context(), `
-				select coalesce(min(seq) filter (where type = 'ask.edited' and payload->>'id' = $2), 0),
-				       coalesce(min(seq) filter (where type = 'ask.answered' and payload->>'id' = $2), 0),
-				       coalesce(min(seq) filter (where type = 'artifact.approved' and payload->>'artifact_id' = $3), 0),
-				       coalesce(min(seq) filter (where type = 'artifact.version' and payload->>'artifact_id' = $3), 0)
-				from events where issue_key = $1 and seq > $4`, issue.Key, shared, decisions, afterSeq).Scan(&edited, &answeredAt, &carried, &versioned); err != nil {
-				t.Fatal(err)
-			}
-			if edited == 0 || answeredAt <= edited || carried <= answeredAt || versioned <= carried {
-				t.Errorf("preliminary approval event order edited=%d answered=%d carried=%d version=%d, want edited < answered < carried < version", edited, answeredAt, carried, versioned)
-			}
-			for _, document := range present {
-				if got := documentMarkdown(t, tree.handler, document.ID); !strings.Contains(got, ":::reading") {
-					t.Errorf("present document %s has no converted reading: %s", document.ID, got)
+			runRoomTermsDecisionRestore(t, retired)
+		})
+	}
+}
+
+func roomTermsSeedVersion(t *testing.T, tree specFormTree, artifact, markdown string) int {
+	t.Helper()
+	version, err := tree.deps.Docs.SeedStoredVersionForTest(t.Context(), artifact, markdown, nil, docs.SeedCounted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedExec(t, tree.database, "the rollback version's unchanged block index", `
+		update document_block_versions set version = $2 where artifact_id = $1::uuid`, artifact, version.Number)
+	return version.Number
+}
+
+func roomTermsDecisionPass(t *testing.T, pass docs.DecisionPass, err error) docs.DecisionIssue {
+	t.Helper()
+	for _, left := range pass.Left {
+		t.Logf("decisionLeft issue=%s reason=%v", left.Issue, left.Reason)
+	}
+	for _, failed := range pass.Failed {
+		t.Logf("decisionFailed issue=%s error=%v", failed.Issue, failed.Err)
+	}
+	if err != nil || len(pass.Left) != 0 || len(pass.Failed) != 0 || len(pass.Done) != 1 {
+		t.Fatalf("restore = %+v, %v", pass, err)
+	}
+	return pass.Done[0]
+}
+
+func runRoomTermsDecisionRestore(t *testing.T, retired bool) {
+	t.Helper()
+	tree, trace := roomTermsTree(t)
+	service := documentServiceIn(t, tree.deps.Docs)
+	issue := createFormIssue(t, tree.handler, tree.root, "Restore decisions and present asks", "The store holds the corpus.\n")
+	var present []model.Artifact
+	var askIDs []string
+	for index := range 4 {
+		block := fmt.Sprintf("present-%d", index)
+		document := uploadFormDocument(t, tree.handler, issue.Key, fmt.Sprintf("reader-%d.md", index),
+			fmt.Sprintf(":::ask{#%s urgency=\"med\" multiple=\"false\"}\nWhich region for reader %d?\n\n- East: Near.\n- West: Far.\n:::\n", block, index))
+		settleIssue(t, service, issue.Key)
+		ask := requireBlockAsk(t, tree.handler, issue.Key, document.ID, block)
+		answerDecisionBlock(t, tree.handler, ask, "alice", []string{"East"}, "East.", nil)
+		present, askIDs = append(present, document), append(askIDs, ask)
+	}
+	decisions := seedDecisionsDocument(t, tree.database, service, issue.Key,
+		"# Decisions\n\n"+
+			"## Moving question\n\n:::ask{#moving urgency=\"med\" multiple=\"false\"}\nWhich region moves into the spec?\n\n- East: Near.\n- West: Far.\n:::\n\n"+
+			"## First reading\n\nWe read the answer as the east region. Decided in dispatch://"+issue.Key+"/ask/"+askIDs[0]+".\n\n"+
+			"## Second reading\n\nWe read the answer as a region near the reader. Decided in dispatch://"+issue.Key+"/ask/"+askIDs[1]+".\n\n"+
+			"## Empty answer: dispatch://"+issue.Key+"/ask/"+askIDs[2]+"\n\n"+
+			"## Plain answer: dispatch://"+issue.Key+"/ask/"+askIDs[3]+"\n\nEast.\n\n"+
+			"## A changed decision\n\nThe service writes the corpus once.\n")
+	plan := uploadFormDocument(t, tree.handler, issue.Key, "plan.md", "No waiting blocks here.\n")
+	excluded := append(roomTermsExcludedDocuments(t, tree, issue.Key), plan.ID)
+	settleIssue(t, service, issue.Key)
+	moving := requireBlockAsk(t, tree.handler, issue.Key, decisions, "moving")
+	answerDecisionBlock(t, tree.handler, moving, "alice", []string{"East"}, "East.", nil)
+	settleIssue(t, service, issue.Key)
+	full := versionText(t, tree.database, decisions, latestVersion(t, tree.database, decisions).Number)
+	specApproved := latestVersion(t, tree.database, issue.PrimaryArtifactID).Number
+	seedExec(t, tree.database, "the spec's approved earlier design", `
+		update artifact_versions set markdown = E'The previously approved design.\n'
+		where artifact_id = $1::uuid and number = $2`, issue.PrimaryArtifactID, specApproved)
+	seedExec(t, tree.database, "the spec's standing approval", `
+		insert into artifact_reviews (artifact_id, version, state, actor)
+		values ($1::uuid, $2, 'approved', '{"kind":"user","id":"alice"}')`, issue.PrimaryArtifactID, specApproved)
+	decisionsApproved := latestVersion(t, tree.database, decisions).Number
+	if !retired {
+		seedExec(t, tree.database, "the decisions document's approved empty rendering", `
+			update artifact_versions set markdown = E'# Decisions\n'
+			where artifact_id = $1::uuid and number = $2`, decisions, decisionsApproved)
+	}
+	seedExec(t, tree.database, "the decisions document's standing approval", `
+		insert into artifact_reviews (artifact_id, version, state, actor)
+		values ($1::uuid, $2, 'approved', '{"kind":"user","id":"alice"}')`, decisions, decisionsApproved)
+	if retired {
+		retireTestDocument(t, tree.database, decisions)
+	}
+	latestText := full
+	if retired {
+		latestText += "\nRollback prose.\n"
+	}
+	requested := roomTermsSeedVersion(t, tree, decisions, latestText)
+	shared := roomTermsSharedRequest(t, tree, issue.Key, decisions, issue.PrimaryArtifactID)
+	presentBefore := make([]int, len(present))
+	for index, document := range present {
+		presentBefore[index] = latestVersion(t, tree.database, document.ID).Number
+		seedExec(t, tree.database, "the present document's standing approval", `
+			insert into artifact_reviews (artifact_id, version, state, actor)
+			values ($1::uuid, $2, 'approved', '{"kind":"user","id":"alice"}')`, document.ID, presentBefore[index])
+	}
+	for _, document := range present[2:] {
+		if err := service.Evict(t.Context(), document.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := docs.AppendStoredChangeForTest(t.Context(), tree.database, document.ID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+			for _, child := range fragment.Children() {
+				if block, ok := child.(*crdt.YXmlElement); ok && pmdoc.TypeWaitsOnPerson(block.NodeName) {
+					block.SetAttributeValue(transaction, "selected", []any{"East"})
+					block.SetAttributeValue(transaction, "answer", "East.")
+					return nil
 				}
 			}
-			trace.requireNoLaterRoom(t, pid)
-		})
+			return fmt.Errorf("present document %s holds no ask block", document.ID)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selected := []string{issue.PrimaryArtifactID, decisions}
+	for _, document := range present {
+		selected = append(selected, document.ID)
+	}
+	hold := roomTermsHold(t, tree.database, tree.root)
+	callStore, pid := oneConnectionStoreOn(t, tree.deps.Store.Pool.Config())
+	step := docs.NewDecisionStep(callStore, "", nil)
+	step.UseDocuments(service)
+	type answer struct {
+		pass docs.DecisionPass
+		err  error
+	}
+	answered := make(chan answer, 1)
+	var afterSeq int64
+	if err := tree.database.Pool.QueryRow(t.Context(), `select coalesce(max(seq), 0) from events where issue_key = $1`, issue.Key).Scan(&afterSeq); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		pass, err := step.RestoreAndConvert(t.Context(), "ACME", true, false)
+		answered <- answer{pass, err}
+	}()
+	if response, early := storetest.WaitForQueuedBehind(t, hold, pid, answered); early {
+		for _, left := range response.pass.Left {
+			t.Logf("decisionLeft issue=%s reason=%v", left.Issue, left.Reason)
+		}
+		t.Fatalf("decisions restore answered before terms: %+v", response)
+	}
+	requireRoomTermsWait(t, tree.database, pid, tree.root)
+	requireRoomTermsLocks(t, tree.database, pid, selected, excluded)
+	if err := hold.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	response := testwait.Receive(t, "decisions restore after terms release", answered)
+	got := roomTermsDecisionPass(t, response.pass, response.err)
+	if got.Readings != 2 || got.Decisions != 1 || got.Dropped != 3 || got.OtherVersions != 4 ||
+		len(got.Restored) != 1 || got.Restored[0].Ask != moving || !got.Retired || got.SpecApproval != "superseded" {
+		t.Errorf("conversion = %+v, want two readings, one decision, three dropped sections, four present versions, one relocated ask, retired D and superseded S", got)
+	}
+	specFinal, decisionsCarried := specApproved+1, requested+1
+	decisionsFinal := decisionsCarried
+	if retired {
+		decisionsFinal++
+	}
+	if got.SpecVersion != specFinal || got.DecisionsVersion != decisionsFinal {
+		t.Errorf("versions S=%d D=%d, want S=%d D=%d", got.SpecVersion, got.DecisionsVersion, specFinal, decisionsFinal)
+	}
+	request := readBlockAsk(t, tree.handler, shared)
+	if request.State != "answered" || request.Approval == nil || request.Answer == nil || request.Answer.User != "alice" {
+		t.Fatalf("shared request = %+v, want answered by alice before later S version", request)
+	}
+	for _, expected := range []struct {
+		id                 string
+		version, requested int
+	}{{decisions, decisionsCarried, requested}, {issue.PrimaryArtifactID, specApproved, specApproved}} {
+		named := request.Approval.Document(expected.id)
+		if named == nil || named.Version != expected.version || named.RequestedVersion != expected.requested {
+			t.Errorf("request document %s = %+v, want version=%d requested=%d", expected.id, named, expected.version, expected.requested)
+		}
+	}
+	reviews := documentReviews(t, tree.handler, decisions)
+	if len(reviews) != 2 || reviews[0].Version != decisionsCarried || reviews[0].CarriesVersion == nil ||
+		*reviews[0].CarriesVersion != decisionsApproved || reviews[0].AskID == nil || *reviews[0].AskID != shared {
+		t.Errorf("decisions reviews = %+v, want exactly baseline v%d and shared-request carry to v%d", reviews, decisionsApproved, decisionsCarried)
+	}
+	if reviews := documentReviews(t, tree.handler, issue.PrimaryArtifactID); len(reviews) != 1 || reviews[0].Version != specApproved || reviews[0].CarriesVersion != nil {
+		t.Errorf("spec reviews = %+v, want only original approval v%d", reviews, specApproved)
+	}
+	wantAccounting := 2
+	if len(got.Superseded) != wantAccounting {
+		t.Errorf("approval accounting = %+v, want %d superseded approvals", got.Superseded, wantAccounting)
+	}
+	for _, approval := range got.Superseded {
+		switch approval.Document {
+		case "dispatch://" + issue.Key + "/spec":
+			if approval.Approval.ApprovedVersion != specApproved || approval.Approval.CarriesVersion != nil || len(approval.Asks) != 1 ||
+				approval.Asks[0] != "dispatch://"+issue.Key+"/ask/"+moving {
+				t.Errorf("spec approval accounting = %+v", approval)
+			}
+		case "dispatch://" + issue.Key + "/artifact/decisions-md":
+			wantMoved := 0
+			if retired {
+				wantMoved = 1
+			}
+			if approval.Approval.ApprovedVersion != decisionsCarried || approval.Approval.CarriesVersion == nil ||
+				*approval.Approval.CarriesVersion != decisionsApproved || len(approval.Asks) != wantMoved {
+				t.Errorf("decisions approval accounting = %+v", approval)
+			}
+		default:
+			t.Errorf("unexpected approval accounting: %+v", approval)
+		}
+	}
+	moved := readBlockAsk(t, tree.handler, moving)
+	if moved.State != "answered" || moved.BlockArtifact == nil || moved.BlockArtifact.ID != issue.PrimaryArtifactID || moved.BlockID == nil || *moved.BlockID != "moving" {
+		t.Errorf("relocated ask = %+v, want answered at S#moving", moved)
+	}
+	specText := versionText(t, tree.database, issue.PrimaryArtifactID, specFinal)
+	if !strings.Contains(specText, "#moving ") || !strings.Contains(specText, ":::decision") || !strings.Contains(specText, "The service writes the corpus once.") {
+		t.Errorf("final S omitted restored ask or decision: %s", specText)
+	}
+	if text := versionText(t, tree.database, decisions, decisionsFinal); strings.TrimSpace(text) != "# Decisions" {
+		t.Errorf("final D = %q, want only its title", text)
+	}
+	for index, document := range present {
+		if ask := readBlockAsk(t, tree.handler, askIDs[index]); ask.BlockArtifact == nil || ask.BlockArtifact.ID != document.ID || ask.State != "answered" {
+			t.Errorf("present ask %d moved or lost its answer: %+v", index, ask)
+		}
+		if version := latestVersion(t, tree.database, document.ID).Number; version != presentBefore[index]+1 {
+			t.Errorf("present %d version=%d, want %d", index, version, presentBefore[index]+1)
+		}
+		text := versionText(t, tree.database, document.ID, presentBefore[index]+1)
+		if strings.Contains(text, ":::reading") != (index < 2) || strings.Contains(text, " selected=") || strings.Contains(text, " answer=") {
+			t.Errorf("present %d reading/attribute effects = %s", index, text)
+		}
+		reviews := documentReviews(t, tree.handler, document.ID)
+		if len(reviews) != 2 || reviews[0].Version != presentBefore[index]+1 || reviews[0].CarriesVersion == nil ||
+			*reviews[0].CarriesVersion != presentBefore[index] {
+			t.Errorf("present %d approval carry = %+v, want v%d from v%d", index, reviews, presentBefore[index]+1, presentBefore[index])
+		}
+		t.Logf("decisionOracle present=%d version=%d markdown=%q", index, presentBefore[index]+1, text)
+	}
+	roomTermsDecisionEvents(t, tree, issue.Key, shared, decisions, issue.PrimaryArtifactID, present, presentBefore,
+		afterSeq, decisionsCarried, decisionsFinal, specFinal, retired)
+	t.Logf("decisionOracle retired=%t requestState=%s namedD=%d requestedD=%d namedS=%d approvedD=%d carriedD=%d finalD=%d finalS=%d restored=%d readings=%d decisions=%d dropped=%d otherVersions=%d superseded=%d spec=%q decisionsText=%q",
+		retired, request.State, decisionsCarried, requested, specApproved, decisionsApproved, decisionsCarried, decisionsFinal, specFinal,
+		len(got.Restored), got.Readings, got.Decisions, got.Dropped, got.OtherVersions, len(got.Superseded), specText, versionText(t, tree.database, decisions, decisionsFinal))
+	trace.requireNoLaterRoom(t, pid)
+}
+
+func roomTermsDecisionEvents(t *testing.T, tree specFormTree, issue, request, decisions, spec string, present []model.Artifact, before []int,
+	after int64, carried, finalD, finalS int, retired bool) {
+	t.Helper()
+	rows, err := tree.database.Pool.Query(t.Context(), `
+		select type, payload from events where issue_key = $1 and seq > $2
+		and (type in ('artifact.version', 'artifact.approved', 'document.retired') or
+			(type in ('ask.edited', 'ask.answered') and payload->>'id' = $3))
+		order by seq`, issue, after, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var kind string
+		var raw []byte
+		if err := rows.Scan(&kind, &raw); err != nil {
+			t.Fatal(err)
+		}
+		var payload struct {
+			ArtifactID string          `json:"artifact_id"`
+			Artifact   model.Artifact  `json:"artifact"`
+			Version    json.RawMessage `json:"version"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(kind, "ask.") {
+			got = append(got, kind)
+			continue
+		}
+		id := payload.ArtifactID
+		if id == "" {
+			id = payload.Artifact.ID
+		}
+		label := map[string]string{decisions: "D", spec: "S"}[id]
+		for index, document := range present {
+			if id == document.ID {
+				label = fmt.Sprintf("P%d", index)
+			}
+		}
+		number := 0
+		if kind == "artifact.version" {
+			var version model.Version
+			if err := json.Unmarshal(payload.Version, &version); err != nil {
+				t.Fatal(err)
+			}
+			number = version.Number
+		} else if kind == "artifact.approved" {
+			if err := json.Unmarshal(payload.Version, &number); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got = append(got, fmt.Sprintf("%s:%s:%d", kind, label, number))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"ask.edited", "ask.answered", fmt.Sprintf("artifact.approved:D:%d", carried), fmt.Sprintf("artifact.version:D:%d", carried)}
+	if retired {
+		want = append(want, fmt.Sprintf("artifact.version:D:%d", finalD))
+	}
+	want = append(want, fmt.Sprintf("artifact.version:S:%d", finalS))
+	order := make([]int, len(present))
+	for index := range order {
+		order[index] = index
+	}
+	slices.SortFunc(order, func(left, right int) int { return strings.Compare(present[left].ID, present[right].ID) })
+	for _, index := range order {
+		want = append(want, fmt.Sprintf("artifact.approved:P%d:%d", index, before[index]+1),
+			fmt.Sprintf("artifact.version:P%d:%d", index, before[index]+1))
+	}
+	want = append(want, "document.retired:D:0")
+	t.Logf("decisionOracle events=%v", got)
+	if !slices.Equal(got, want) {
+		t.Errorf("per-version events = %v, want %v", got, want)
 	}
 }
 
@@ -612,8 +961,10 @@ func roomTermsApprovalCall(t *testing.T, path string) roomTermsCall {
 	case "rebuild-carry":
 		original := documentMarkdown(t, tree.handler, artifact)
 		reviseDocument(t, tree.handler, artifact, "Dispatch keeps each record.", "Dispatch stores each record.", 2)
-		if err := documentServiceIn(t, tree.deps.Docs).InjectSchemaInvalidForTest(t.Context(), artifact); err != nil {
-			t.Fatal(err)
+		if affected := makeDocumentUnloadable(t, repairFixture{
+			database: tree.database, documents: documentServiceIn(t, tree.deps.Docs),
+		}, artifact); affected == 0 {
+			t.Fatal("the rebuild fixture corrupted no stored update")
 		}
 		call.run = func(handler http.Handler) *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/rebuild", map[string]any{"markdown": original}, "alice")
@@ -651,19 +1002,6 @@ func roomTermsApprovalCall(t *testing.T, path string) roomTermsCall {
 			return sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
 				"ops": []map[string]string{replaceOp("Temporary outside text.", "Outside spec text.")}, "actor": actor,
 			})
-		}
-	case "settlement-carry":
-		reviseDocument(t, tree.handler, artifact, "Dispatch keeps each record.", "Dispatch stores each record.", 2)
-		replaceTextAsABrowserDoes(t, documentServiceIn(t, tree.deps.Docs), artifact, "Dispatch stores each record.", "Dispatch keeps each record.")
-		call.run = func(_ http.Handler) *httptest.ResponseRecorder {
-			response := httptest.NewRecorder()
-			if err := documentServiceIn(t, tree.deps.Docs).SettleIssueDocuments(t.Context(), issue.Key); err != nil {
-				response.Code = 500
-				_, _ = fmt.Fprint(response, err)
-			} else {
-				response.Code = 200
-			}
-			return response
 		}
 	case "edit-without-summary", "edit-with-summary":
 		reviseDocument(t, tree.handler, artifact, "Dispatch keeps each record.", "Dispatch stores each record.", 2)
@@ -723,6 +1061,7 @@ func TestEveryWriteThatTakesSpecTermsWaitsForItsRootsTerms(t *testing.T) {
 				t.Fatalf("%s answered %d before terms: %s", path, response.Code, response.Body.String())
 			}
 			requireRoomTermsLocks(t, call.tree.database, pid, call.rooms, nil)
+			requireRoomTermsWait(t, call.tree.database, pid, call.tree.root)
 			if err := holder.Commit(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -795,16 +1134,18 @@ func TestAWriteUnderOneSpecRootWaitsOnNoOtherRootsTerms(t *testing.T) {
 
 func roomTermsOlderLatest(t *testing.T, tree specFormTree, artifact string) {
 	t.Helper()
-	seedExec(t, tree.database, "an older unapproved rendering", `
-		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version)
-		select artifact_id, number + 1, markdown || E'\nA temporary explanation.\n', authors, doc_update_version
-		from artifact_versions where artifact_id = $1::uuid order by number desc limit 1`, artifact)
+	markdown := versionText(t, tree.database, artifact, latestVersion(t, tree.database, artifact).Number)
+	roomTermsSeedVersion(t, tree, artifact, markdown+"\nA temporary explanation.\n")
 }
 
 func runRoomTermsParentApproval(t *testing.T) {
 	t.Helper()
 	f := newParentApprovalFixtureOn(t, testServerOptions{specRoots: brokerTestProject + "-1"})
-	child := f.child(t, f.parentRequirementRef())
+	child := asOfIssue(t, f.rig.handler, map[string]any{
+		"project": brokerTestProject, "title": "Read the archive title",
+		"spec":   ":::requirement{#read-title}\nRead the title of each archive entry.\n:::\n",
+		"parent": f.parent.Key, "assignee": "alice",
+	})
 	holder := roomTermsHold(t, f.rig.database, f.parent.Key)
 	handler, pid := oneConnectionHandler(t, f.rig.deps)
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -815,6 +1156,7 @@ func runRoomTermsParentApproval(t *testing.T) {
 	if response, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
 		t.Fatalf("parent approval answered %d before terms: %s", response.Code, response.Body.String())
 	}
+	requireRoomTermsWait(t, f.rig.database, pid, f.parent.Key)
 	if err := holder.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -827,75 +1169,37 @@ func runRoomTermsParentApproval(t *testing.T) {
 
 func runRoomTermsCensusLifecycleRow(t *testing.T, path string) {
 	t.Helper()
+	if strings.HasPrefix(path, "decisions-step-restore-") {
+		runRoomTermsDecisionRestore(t, path == "decisions-step-restore-retired")
+		return
+	}
 	options := testServerOptions{specRoots: "ACME-1", settle: time.Hour}
 	if path != "patch-reopen-rule-off" {
 		options.parentStatusRuleProjects = []string{"ACME"}
 	}
 	tree := newSpecFormTree(t, options)
-	if strings.HasPrefix(path, "decisions-step-restore-") {
-		retired := path == "decisions-step-restore-retired"
-		issue := createFormIssue(t, tree.handler, tree.root, "Census decisions "+path, "The store holds the corpus.\n")
-		service := documentServiceIn(t, tree.deps.Docs)
-		decisions := seedDecisionsDocument(t, tree.database, service, issue.Key, "# Decisions\n\n## Census decision\n\nThe service writes once.\n")
-		settleIssue(t, service, issue.Key)
-		seedExec(t, tree.database, "decisions standing approval", `insert into artifact_reviews (artifact_id,version,state,actor)
-			select $1::uuid,max(number),'approved','{"kind":"user","id":"alice"}' from artifact_versions where artifact_id=$1::uuid`, decisions)
-		if retired {
-			retireTestDocument(t, tree.database, decisions)
-			seedExec(t, tree.database, "rollback edit above retirement", `insert into artifact_versions (artifact_id,number,markdown,authors,doc_update_version)
-				select artifact_id,number+1,markdown||E'\nRollback prose.\n',authors,doc_update_version from artifact_versions where artifact_id=$1::uuid order by number desc limit 1`, decisions)
-		} else {
-			roomTermsOlderLatest(t, tree, decisions)
-			seedExec(t, tree.database, "approved empty decisions rendering", `update artifact_versions set markdown=E'# Decisions\n' where artifact_id=$1::uuid and number=1`, decisions)
-		}
-		holder := roomTermsHold(t, tree.database, tree.root)
-		callStore, pid := oneConnectionStoreOn(t, tree.deps.Store.Pool.Config())
-		step := docs.NewDecisionStep(callStore, "", nil)
-		step.UseDocuments(service)
-		type answer struct {
-			pass docs.DecisionPass
-			err  error
-		}
-		answered := make(chan answer, 1)
-		go func() {
-			pass, err := step.RestoreAndConvert(t.Context(), "ACME", true, false)
-			answered <- answer{pass, err}
-		}()
-		if response, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
-			t.Fatalf("%s answered before terms: %+v", path, response)
-		}
-		requireRoomTermsLocks(t, tree.database, pid, []string{issue.PrimaryArtifactID, decisions}, nil)
-		if err := holder.Commit(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		response := testwait.Receive(t, path+" after terms release", answered)
-		if response.err != nil || len(response.pass.Failed) != 0 || len(response.pass.Done) != 1 {
-			t.Fatalf("%s = %+v, %v", path, response.pass, response.err)
-		}
-		if response.pass.Done[0].Decisions != 1 {
-			t.Errorf("%s converted %+v, want one decision", path, response.pass.Done[0])
-		}
-		return
-	}
-	ancestor := createFormIssue(t, tree.handler, tree.root, "Ancestor "+path, closeDecision)
-	leaf := createFormIssue(t, tree.handler, ancestor.Key, "Leaf "+path, closeDecision)
-	notes := uploadFormDocument(t, tree.handler, ancestor.Key, "notes.md", "Active extra doc.")
-	for _, issue := range []formIssue{leaf, ancestor} {
+	ancestor := roomTermsRestorableIssue(t, tree, tree.root, "Ancestor "+path)
+	leaf := roomTermsRestorableIssue(t, tree, ancestor.issue.Key, "Leaf "+path)
+	for _, issue := range []formIssue{leaf.issue, ancestor.issue} {
 		setIssueStatus(t, tree.handler, issue.Key, "done")
 	}
-	roomTermsFollowingVersion(t, tree, leaf.PrimaryArtifactID)
-	selected := []string{leaf.PrimaryArtifactID, ancestor.PrimaryArtifactID, notes.ID}
+	followWork := leaf
+	selected := append(leaf.rooms(), ancestor.rooms()...)
+	excluded := []string{}
 	if path == "patch-reopen-rule-off" || path == "ask-repair-restore-follow" {
-		selected = []string{leaf.PrimaryArtifactID}
+		selected, excluded = leaf.rooms(), ancestor.rooms()
 	}
+	if path == "parent-status-boot-repair" {
+		seedExec(t, tree.database, "open child for boot repair", `update issues set status='todo',closed_at=null where key=$1`, leaf.issue.Key)
+		followWork = ancestor
+		selected, excluded = ancestor.rooms(), leaf.rooms()
+	}
+	follow := roomTermsFollowingVersion(t, tree, followWork.carry.ID)
 	holder := roomTermsHold(t, tree.database, tree.root)
 	var pid uint32
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	switch path {
 	case "parent-status-boot-repair":
-		seedExec(t, tree.database, "open child for boot repair", `update issues set status='todo',closed_at=null where key=$1`, leaf.Key)
-		roomTermsFollowingVersion(t, tree, ancestor.PrimaryArtifactID)
-		selected = []string{ancestor.PrimaryArtifactID, notes.ID}
 		callStore, backend := oneConnectionStoreOn(t, tree.deps.Store.Pool.Config())
 		pid = backend
 		deps := tree.deps
@@ -911,12 +1215,12 @@ func runRoomTermsCensusLifecycleRow(t *testing.T, path string) {
 			answered <- response
 		}()
 	case "ask-repair-restore-follow":
-		seedExec(t, tree.database, "open issue for ask repair", `update issues set status='todo',closed_at=null where key=$1`, leaf.Key)
-		appendIssueEvent(t, repairFixture{database: tree.database, deps: tree.deps}, leaf.Key, "issue.updated", "todo", model.Actor{Kind: "user", ID: "alice"})
-		handler, backend := oneConnectionHandler(t, tree.deps)
+		seedExec(t, tree.database, "open issue for ask repair", `update issues set status='todo',closed_at=null where key=$1`, leaf.issue.Key)
+		appendIssueEvent(t, repairFixture{database: tree.database, deps: tree.deps}, leaf.issue.Key, "issue.updated", "todo", model.Actor{Kind: "user", ID: "alice"})
+		handler, backend := roomTermsRepairHandler(t, tree.deps)
 		pid = backend
 		go func() {
-			answered <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+leaf.Key+"/~test/ask-repair", nil, "alice")
+			answered <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+leaf.issue.Key+"/_test/ask-repair", nil, "alice")
 		}()
 	default:
 		door := "PATCH"
@@ -928,32 +1232,60 @@ func runRoomTermsCensusLifecycleRow(t *testing.T, path string) {
 		}
 		handler, backend := oneConnectionHandler(t, tree.deps)
 		pid = backend
-		go func() { answered <- roomTermsReopen(t, handler, tree.database, leaf.Key, door) }()
+		go func() { answered <- roomTermsReopen(t, handler, tree.database, leaf.issue.Key, door) }()
 	}
 	if response, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
 		t.Fatalf("%s answered %d before terms: %s", path, response.Code, response.Body.String())
 	}
-	requireRoomTermsLocks(t, tree.database, pid, selected, nil)
+	requireRoomTermsWait(t, tree.database, pid, tree.root)
+	requireRoomTermsLocks(t, tree.database, pid, selected, excluded)
 	if err := holder.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if response := testwait.Receive(t, path+" after terms release", answered); response.Code < 200 || response.Code >= 300 {
+	response := testwait.Receive(t, path+" after terms release", answered)
+	if response.Code < 200 || response.Code >= 300 {
 		t.Fatalf("%s = %d: %s", path, response.Code, response.Body.String())
 	}
-	var state string
-	if err := tree.database.Pool.QueryRow(t.Context(), `select status from issues where key=$1`, leaf.Key).Scan(&state); err != nil || state == "done" {
-		t.Errorf("leaf after %s = %s: %v", path, state, err)
+	restored := []roomTermsRestoration{leaf, ancestor}
+	if path == "patch-reopen-rule-off" || path == "ask-repair-restore-follow" {
+		restored = []roomTermsRestoration{leaf}
 	}
+	if path == "parent-status-boot-repair" {
+		restored = []roomTermsRestoration{ancestor}
+	}
+	for _, work := range restored {
+		var state string
+		if err := tree.database.Pool.QueryRow(t.Context(), `select status from issues where key=$1`, work.issue.Key).Scan(&state); err != nil || state == "done" {
+			t.Errorf("restored issue %s after %s = %s: %v", work.issue.Key, path, state, err)
+		}
+		work.require(t, tree)
+	}
+	if path == "ask-repair-restore-follow" {
+		if opened := decodeBody[askRepairHookAnswer](t, response).Opened; !slices.Equal(opened, []string{leaf.ask}) {
+			t.Errorf("repair opened %v, want %s", opened, leaf.ask)
+		}
+	}
+	follow.require(t, tree)
 }
 
 func runRoomTermsSettlement(t *testing.T) {
 	t.Helper()
-	tree, _ := roomTermsTree(t)
+	tree, trace := roomTermsTree(t)
 	issue := createFormIssue(t, tree.handler, tree.root, "Settlement under configured root", carrySpec("Dispatch keeps each record."))
 	artifact := issue.PrimaryArtifactID
 	reviewDocument(t, tree.handler, artifact, "alice", "approved", "")
 	reviseDocument(t, tree.handler, artifact, "Dispatch keeps each record.", "Dispatch stores each record.", 2)
-	peer := connectBrowserPeer(t, documentServiceIn(t, tree.deps.Docs), artifact)
+	if err := tree.deps.Docs.Evict(t.Context(), artifact); err != nil {
+		t.Fatal(err)
+	}
+	callStore, pid := oneConnectionStoreOn(t, tree.deps.Store.Pool.Config())
+	documents := docs.New(docs.Deps{Store: callStore, Events: tree.deps.Events, Identity: headerIdentity(callStore), Origins: testOrigins, Settle: time.Hour})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
+	if _, err := NewSpecForm(tree.root, testOrigins, documents); err != nil {
+		t.Fatal(err)
+	}
+	peer := connectBrowserPeer(t, documents, artifact)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(node *pmdoc.Node) error {
 		if !replaceInTextRun(node, "Dispatch stores each record.", "Dispatch keeps each record.") {
 			return fmt.Errorf("the browser found no replacement target")
@@ -961,19 +1293,13 @@ func runRoomTermsSettlement(t *testing.T) {
 		return nil
 	})
 	peer.barrier(t)
-	peer.close()
-	callStore, pid := oneConnectionStoreOn(t, tree.deps.Store.Pool.Config())
-	documents := docs.New(docs.Deps{Store: callStore, Identity: headerIdentity(callStore), Settle: time.Hour})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
-	if _, err := NewSpecForm(tree.root, testOrigins, documents); err != nil {
-		t.Fatal(err)
-	}
 	holder := roomTermsHold(t, tree.database, tree.root)
 	answered := make(chan error, 1)
 	go func() { answered <- documents.SettleIssueDocuments(t.Context(), issue.Key) }()
 	if err, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
 		t.Fatalf("settlement answered before terms: %v", err)
 	}
+	requireRoomTermsWait(t, tree.database, pid, tree.root)
 	requireRoomTermsLocks(t, tree.database, pid, []string{artifact}, nil)
 	if err := holder.Commit(t.Context()); err != nil {
 		t.Fatal(err)
@@ -982,9 +1308,13 @@ func runRoomTermsSettlement(t *testing.T) {
 		t.Fatal(err)
 	}
 	reviews := documentReviews(t, tree.handler, artifact)
-	if len(reviews) < 2 || reviews[0].CarriesVersion == nil || *reviews[0].CarriesVersion != 1 {
-		t.Fatalf("settlement carried no approval: %+v", reviews)
+	if len(reviews) != 2 || reviews[0].Version != 3 || reviews[0].CarriesVersion == nil || *reviews[0].CarriesVersion != 1 {
+		t.Fatalf("settlement carried no approval to v3 from v1: %+v", reviews)
 	}
+	if got := versionText(t, tree.database, artifact, 3); got != versionText(t, tree.database, artifact, 1) {
+		t.Errorf("settlement did not retain the browser's approved wording: %s", got)
+	}
+	trace.requireNoLaterRoom(t, pid)
 }
 
 func runRoomTermsBackfill(t *testing.T) {
@@ -1019,9 +1349,32 @@ func runRoomTermsBackfill(t *testing.T) {
 	if err := ledger.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	peer := connectBrowserPeer(t, service, issue.PrimaryArtifactID)
+	testcleanup.Add(t, peer.close)
+	peer.edit(t, func(tree *pmdoc.Node) error {
+		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+			if node.Type == "paragraph" {
+				node.Attrs.BlockID = pmdoc.Attr[string]{}
+			}
+			return true
+		})
+		return nil
+	})
+	peer.barrier(t)
+	if err := service.Quiesce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var owed int
+	if err := tree.database.Pool.QueryRow(t.Context(), `select count(*) from doc_settlements_pending where artifact_id = $1`, issue.PrimaryArtifactID).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	approved := latestVersion(t, tree.database, issue.PrimaryArtifactID).Number
+	if owed != 1 {
+		t.Fatalf("backfill fixture owes %d settlements, want one unanswered version", owed)
+	}
 	callStore, pid := oneConnectionStoreOn(t, tree.deps.Store.Pool.Config())
-	backfill := docs.New(docs.Deps{Store: callStore, Identity: headerIdentity(callStore), Settle: time.Hour})
-	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), backfill) })
+	backfill := docs.New(docs.Deps{Store: callStore, Events: tree.deps.Events, Identity: headerIdentity(callStore), Origins: testOrigins, Settle: time.Hour})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), backfill) })
 	if _, err := NewSpecForm(tree.root, testOrigins, backfill); err != nil {
 		t.Fatal(err)
 	}
@@ -1031,10 +1384,17 @@ func runRoomTermsBackfill(t *testing.T) {
 		err     error
 	}
 	done := make(chan result, 1)
-	go func() { reports, err := backfill.BackfillBlockIDs(t.Context()); done <- result{reports, err} }()
+	go func() {
+		reports, err := backfill.BackfillBlockIDs(t.Context())
+		if err == nil {
+			err = backfill.Shutdown(t.Context())
+		}
+		done <- result{reports, err}
+	}()
 	if response, early := storetest.WaitForQueuedBehind(t, holder, pid, done); early {
 		t.Fatalf("backfill answered before terms: %+v", response)
 	}
+	requireRoomTermsWait(t, tree.database, pid, tree.root)
 	requireRoomTermsLocks(t, tree.database, pid, []string{issue.PrimaryArtifactID}, nil)
 	if err := holder.Commit(t.Context()); err != nil {
 		t.Fatal(err)
@@ -1043,14 +1403,21 @@ func runRoomTermsBackfill(t *testing.T) {
 	if response.err != nil {
 		t.Fatal(response.err)
 	}
+	stamped := false
 	for _, report := range response.reports {
 		if report.Err != nil {
 			t.Error(report.Err)
 		}
+		if report.ArtifactID == issue.PrimaryArtifactID {
+			stamped = report.Stamped > 0 && report.Skipped == "" && report.Err == nil
+		}
+	}
+	if !stamped {
+		t.Errorf("backfill did not stamp the selected document: %+v", response.reports)
 	}
 	reviews := documentReviews(t, tree.handler, issue.PrimaryArtifactID)
-	if len(reviews) < 2 || reviews[0].CarriesVersion == nil {
-		t.Fatalf("backfill carried no approval: %+v", reviews)
+	if len(reviews) != 2 || reviews[0].Version != approved+1 || reviews[0].CarriesVersion == nil || *reviews[0].CarriesVersion != approved {
+		t.Fatalf("backfill lifecycle carried no approval from v%d to v%d: %+v", approved, approved+1, reviews)
 	}
 }
 
@@ -1090,6 +1457,7 @@ func runRoomTermsTwoRoots(t *testing.T, unrelated bool) {
 		if early {
 			t.Fatalf("two-root carry answered %d before approval-named root terms: %s", response.Code, response.Body.String())
 		}
+		requireRoomTermsWait(t, tree.database, pid, root)
 		requireRoomTermsLocks(t, tree.database, pid, []string{second.PrimaryArtifactID}, nil)
 		if err := holder.Commit(t.Context()); err != nil {
 			t.Fatal(err)
