@@ -144,6 +144,8 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 			s.deliver(value.ID, value)
 		case shimwire.LauncherStopResult:
 			s.deliver(value.ID, value)
+		case shimwire.LauncherRefreshGitHubResult:
+			s.deliver(value.ID, value)
 		case shimwire.WorkspaceWorkResult:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherLeakCheckResult:
@@ -346,6 +348,8 @@ func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *
 		return r.launcherRead(ctx, issue, pod, session, true, mergedHeads)
 	case err != nil:
 		return none, fmt.Errorf("read %s's workspace through launcher %s: %w", issue, session.token, err)
+	case refused != "" && !allHeads && refusedSideHeadWidth(refused):
+		return r.launcherRead(ctx, issue, pod, session, true, mergedHeads)
 	case refused != "":
 		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher refused: %s", issue, session.token, refused)
 	}

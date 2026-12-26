@@ -1080,13 +1080,10 @@ func transientStatus(status string) bool {
 var gitHubRefusals = []string{"Authentication failed", "Repository not found"}
 
 func outsideVolumeFailure(result Result) bool {
-	if result.TimedOut {
-		return true
-	}
-	return result.ExitCode == gitFatalExit && remoteFailure(result.Stderr)
+	return result.TimedOut || result.ExitCode == gitFatalExit && gitOriginFailure(result.Stderr)
 }
 
-func remoteFailure(stderr string) bool {
+func gitOriginFailure(stderr string) bool {
 	if containsAny(stderr, gitHubRefusals) {
 		return true
 	}
