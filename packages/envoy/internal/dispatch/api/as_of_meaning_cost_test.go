@@ -264,10 +264,6 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))
 }
 
-// asOfMigrationBodies is every migration's text with its comments removed, in file order. Reading
-// and stripping the 3.8 MB of ../store/migrations, and searching it, costs more under -race than
-// the index build it serves, so both are done once for the process rather than once an index: the
-// three indexes a corpus rebuilds searched it for 3.2 s against 0.9 s of building them.
 var asOfMigrationBodies = sync.OnceValues(func() ([][]byte, error) {
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*.up.sql"))
 	if err != nil {
@@ -289,18 +285,8 @@ var asOfMigrationBodies = sync.OnceValues(func() ([][]byte, error) {
 	return bodies, nil
 })
 
-var asOfMigrationIndexes = struct {
-	sync.Mutex
-	statements map[string]string
-}{statements: map[string]string{}}
-
 func asOfMigrationIndex(t *testing.T, name string) string {
 	t.Helper()
-	asOfMigrationIndexes.Lock()
-	defer asOfMigrationIndexes.Unlock()
-	if statement, kept := asOfMigrationIndexes.statements[name]; kept {
-		return statement
-	}
 	bodies, err := asOfMigrationBodies()
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +301,6 @@ func asOfMigrationIndex(t *testing.T, name string) string {
 	if statement == "" {
 		t.Fatalf("no migration under ../store/migrations creates the index %s", name)
 	}
-	asOfMigrationIndexes.statements[name] = statement
 	return statement
 }
 
