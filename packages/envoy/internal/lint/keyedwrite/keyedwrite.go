@@ -491,7 +491,11 @@ func (g *Guard) report(pass *analysis.Pass, functions []*program.Func, refusal s
 						case s.call.Call.Flags&program.ReadArgs == 0:
 							refuse(s.fn, s.call.Call.At, "a call of %s, which runs the statement its argument %d names on a bare pool, and the program summary holds no argument of this call: teach package program to read it", fn.Name, statement.SQL.Param)
 						default:
-							argument := argumentOf(s.call, statement.SQL.Param+s.call.Receivers(fn))
+							offset := s.call.Receivers(fn)
+							argument := program.Arg{Param: -1}
+							if offset >= 0 {
+								argument = argumentOf(s.call, statement.SQL.Param+offset)
+							}
 							judge(s.fn, s.call.Call.At, argument.Text, argument.Known, "statement for "+fn.Name)
 						}
 					}
@@ -525,8 +529,7 @@ func (g *Guard) callSites(reached []*program.Func) map[*program.Func][]site {
 			if detached(call) && !g.followDetached {
 				continue
 			}
-			callees := slices.Collect(call.Runs())
-			for _, callee := range callees {
+			for callee := range call.Runs() {
 				sites[callee] = append(sites[callee], site{fn: fn, call: call})
 			}
 			for _, argument := range call.Arguments {
@@ -553,7 +556,11 @@ func (g *Guard) parameterCalls(call *program.CallSite, index int, seen map[param
 	var calls []site
 	for callee := range call.Runs() {
 		found = true
-		formal := index - call.Receivers(callee)
+		offset := call.Receivers(callee)
+		if offset < 0 {
+			return nil, false
+		}
+		formal := index - offset
 		use := useOf(callee, formal)
 		if use == nil {
 			return nil, false
@@ -610,7 +617,10 @@ func (g *Guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 		sent
 	}
 	named := func(s site, statement sent) sent {
-		argument := argumentOf(s.call, statement.carried+s.call.Receivers(statement.fn))
+		argument := program.Arg{Param: -1}
+		if offset := s.call.Receivers(statement.fn); offset >= 0 {
+			argument = argumentOf(s.call, statement.carried+offset)
+		}
 		return sent{judgment{s.fn, s.call.Call.At, argument.Text, argument.Known, "statement for " + statement.fn.Name}, argument.Param}
 	}
 	var judged []judgment
@@ -660,11 +670,16 @@ func (g *Guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 				judged = append(judged, next.sent.judgment)
 				continue
 			}
-			receiver := next.receiver + s.call.Receivers(next.fn)
 			statement := next.sent
 			if statement.carried >= 0 {
 				statement = named(s, statement)
 			}
+			offset := s.call.Receivers(next.fn)
+			if offset < 0 {
+				bare(statement)
+				continue
+			}
+			receiver := next.receiver + offset
 			if slices.Contains(s.call.Call.Inside, receiver) {
 				continue
 			}

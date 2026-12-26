@@ -86,6 +86,7 @@ type node struct {
 	object                                  *types.Func
 	body                                    *ast.BlockStmt
 	params                                  *ast.FieldList
+	literal                                 *ast.FuncLit
 	at                                      token.Pos
 	name                                    string
 	receiver                                string
@@ -273,7 +274,7 @@ func (b *builder) declare() {
 func (b *builder) addLiterals(root ast.Node, declaring *node) {
 	ast.Inspect(root, func(visited ast.Node) bool {
 		if lit, ok := visited.(*ast.FuncLit); ok {
-			n := &node{body: lit.Body, params: lit.Type.Params, at: lit.Pos(), declaring: declaring}
+			n := &node{body: lit.Body, params: lit.Type.Params, literal: lit, at: lit.Pos(), declaring: declaring}
 			b.nodes = append(b.nodes, n)
 			b.literals[lit] = n
 		}
@@ -392,11 +393,63 @@ func (b *builder) receiverArgument(c *ast.CallExpr) int {
 }
 
 func (b *builder) callSignature(c *ast.CallExpr) *types.Signature {
-	if typ := b.pass.TypesInfo.TypeOf(c.Fun); typ != nil && !b.pass.TypesInfo.Types[c.Fun].IsType() {
-		signature, _ := typ.Underlying().(*types.Signature)
+	if b.pass.TypesInfo.Types[c.Fun].IsType() {
+		return nil
+	}
+	return callableSignature(b.pass.TypesInfo.TypeOf(c.Fun))
+}
+
+func callableSignature(typ types.Type) *types.Signature {
+	if typ == nil {
+		return nil
+	}
+	if signature, ok := typ.Underlying().(*types.Signature); ok {
 		return signature
 	}
-	return nil
+	parameter, ok := types.Unalias(typ).(*types.TypeParam)
+	if !ok {
+		return nil
+	}
+	var signature *types.Signature
+	seen := map[types.Type]bool{}
+	var visit func(types.Type) bool
+	visit = func(typ types.Type) bool {
+		typ = types.Unalias(typ)
+		if seen[typ] {
+			return true
+		}
+		seen[typ] = true
+		switch typ := typ.(type) {
+		case *types.TypeParam:
+			return visit(typ.Constraint())
+		}
+		switch typ := typ.Underlying().(type) {
+		case *types.Signature:
+			if signature == nil {
+				signature = typ
+			}
+			return types.Identical(signature, typ)
+		case *types.Interface:
+			for embedded := range typ.EmbeddedTypes() {
+				if !visit(embedded) {
+					return false
+				}
+			}
+		case *types.Union:
+			for term := range typ.Terms() {
+				if !visit(term.Type()) {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+		return true
+	}
+	if !visit(parameter.Constraint()) {
+		return nil
+	}
+	return signature
 }
 
 func withoutInstance(expression ast.Expr) ast.Expr {
@@ -705,9 +758,18 @@ func (b *builder) record() {
 		}
 		fn := n.function
 		fn.Name, fn.Receiver, fn.At = n.name, n.receiver, b.pos(n.at)
-		if n.params != nil {
-			for _, field := range n.params.List {
-				fn.Parameters += max(1, len(field.Names))
+		var signature *types.Signature
+		if n.object != nil {
+			signature = n.object.Signature()
+		} else if n.literal != nil {
+			signature, _ = b.pass.TypesInfo.TypeOf(n.literal).(*types.Signature)
+		}
+		if signature != nil {
+			fn.Parameters = signature.Params().Len()
+			for index := range signature.Params().Len() {
+				if isContext(signature.Params().At(index).Type()) {
+					fn.ContextParameters = append(fn.ContextParameters, index)
+				}
 			}
 		}
 		if n.declaring != nil {

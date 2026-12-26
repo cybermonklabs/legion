@@ -108,31 +108,32 @@ type Import struct {
 }
 
 type Function struct {
-	Name           string
-	Receiver       string
-	Parameters     int
-	Declaring      int
-	At             Pos
-	Calls          []Call
-	Statements     []Statement
-	Pools          []Pool
-	Interfaces     []InterfaceStatement
-	Assigned       []int
-	Uses           []ParameterUse
-	Carries        []int
-	Returns        []Value
-	ReturnCalls    []int
-	ReturnParams   []int
-	Fills          []Fill
-	ContextResults []Origin
-	Begins         []Begin
-	ContextFields  []ContextField
-	RawQueries     []Selector
-	Builds         []Selector
-	Projections    []Literal
-	RuntimeWrites  []RuntimeWrite
-	StoreWrites    []Selector
-	DecisionChecks []Pos
+	Name              string
+	Receiver          string
+	Parameters        int
+	ContextParameters []int
+	Declaring         int
+	At                Pos
+	Calls             []Call
+	Statements        []Statement
+	Pools             []Pool
+	Interfaces        []InterfaceStatement
+	Assigned          []int
+	Uses              []ParameterUse
+	Carries           []int
+	Returns           []Value
+	ReturnCalls       []int
+	ReturnParams      []int
+	Fills             []Fill
+	ContextResults    []Origin
+	Begins            []Begin
+	ContextFields     []ContextField
+	RawQueries        []Selector
+	Builds            []Selector
+	Projections       []Literal
+	RuntimeWrites     []RuntimeWrite
+	StoreWrites       []Selector
+	DecisionChecks    []Pos
 }
 
 type Value struct {

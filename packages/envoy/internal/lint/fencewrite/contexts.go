@@ -53,8 +53,16 @@ func newContexts(p *program.Program, guard *keyedwrite.Guard, reached []*program
 				indices = append(indices, returning.Arg)
 			}
 			for callee := range site.Runs() {
+				offset := site.Receivers(callee)
+				if offset < 0 {
+					continue
+				}
 				for _, index := range indices {
-					key := param{callee, index - site.Receivers(callee)}
+					formal := index - offset
+					if formal < 0 {
+						continue
+					}
+					key := param{callee, formal}
 					for _, handed := range p.Argument(site, index) {
 						if !slices.Contains(c.values[key], handed) {
 							c.values[key] = append(c.values[key], handed)
@@ -82,22 +90,41 @@ func (c *contexts) report(pass *analysis.Pass) {
 }
 
 func (c *contexts) mark() {
+	record := func(target *program.Func, index int, what string, in *program.Func) bool {
+		key := param{target, index}
+		if c.notRequest[key] == nil {
+			c.notRequest[key] = map[*program.Func]*root{}
+		}
+		if c.notRequest[key][in] != nil {
+			return false
+		}
+		c.notRequest[key][in] = &root{what, in}
+		return true
+	}
 	for changed := true; changed; {
 		changed = false
 		for _, fn := range c.reached {
 			for _, site := range fn.Calls {
-				for _, argument := range site.Call.Contexts {
-					made := c.origin(fn.Package, argument.Origins, nil, 0)
-					if made == nil {
+				for _, target := range c.targets(site) {
+					offset := site.Receivers(target)
+					if offset < 0 {
+						for _, index := range target.Function.ContextParameters {
+							if record(target, index, c.place(fn.Package, site.Call.At, fn.Name+"'s call whose method context binding the summary cannot read"), fn.Declared()) {
+								changed = true
+							}
+						}
 						continue
 					}
-					for _, target := range c.targets(site) {
-						key := param{target, argument.Index - site.Receivers(target)}
-						if c.notRequest[key] == nil {
-							c.notRequest[key] = map[*program.Func]*root{}
+					for _, argument := range site.Call.Contexts {
+						made := c.origin(fn.Package, argument.Origins, nil, 0)
+						if made == nil {
+							continue
 						}
-						if c.notRequest[key][made.in] == nil {
-							c.notRequest[key][made.in] = &root{c.place(fn.Package, site.Call.At, fn.Name+"'s call") + ", which hands it " + made.what, made.in}
+						formal := argument.Index - offset
+						if formal < 0 {
+							continue
+						}
+						if record(target, formal, c.place(fn.Package, site.Call.At, fn.Name+"'s call")+", which hands it "+made.what, made.in) {
 							changed = true
 						}
 					}

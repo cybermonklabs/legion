@@ -75,6 +75,9 @@ body: |-
   target's ordinary parameters, excluding an unbound method receiver. A tuple-supplied context
   whose expression cannot be read remains unknown. A Commit field alone does not exempt a
   pool-capable receiver.
+  Callable type parameters use a common signature only when their constraint's function terms
+  agree. Unavailable method binding gives no transaction exemption and keeps SQL and context
+  provenance unknown.
   Every SQL-carrier parameter is checked at its actual invocation, so a later SELECT cannot hide
   an earlier write and handing a callback over is not mistaken for calling it.
   Unresolvable interface-valued route callbacks are reported as unreadable; `fencewriter` reports

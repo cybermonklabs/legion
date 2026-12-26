@@ -348,3 +348,46 @@ func (s *server) postContextSlot(w http.ResponseWriter, r *http.Request) {
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/context-slot", Handler: s.postContextSlot, Scope: scopeProject, Versions: onlyV2}
 })
+
+func (regressionWorker) sendGeneric(dst regressionHolds) {
+	_ = dst.Exec(context.Background(), "update regression_generic_receiver set written = true")
+}
+
+func (regressionWorker) sendGenericSafe(dst regressionHolds) {
+	_ = dst.Exec(context.Background(), "update regression_generic_safe set written = true")
+}
+
+func regressionGenericStored[F ~func(regressionWorker, regressionHolds)](pool regressionHolds) {
+	var send F = regressionWorker.sendGeneric
+	send(regressionWorkerArgs(pool))
+	var safe F = regressionWorker.sendGenericSafe
+	safe(regressionWorkerTxArgs())
+}
+
+func (s *server) postGenericStored(w http.ResponseWriter, r *http.Request) {
+	regressionGenericStored[func(regressionWorker, regressionHolds)](s.pool)
+}
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/generic-stored", Handler: s.postGenericStored, Scope: scopeProject, Versions: onlyV2}
+})
+
+func (regressionWorker) sendIntersection(dst regressionHolds) {
+	_ = dst.Exec(context.Background(), "update regression_intersection_receiver set written = true")
+}
+
+func regressionGenericIntersection[F interface {
+	func(regressionWorker, regressionHolds) | func(regressionHolds)
+	func(regressionWorker, regressionHolds)
+}](pool regressionHolds) {
+	var send F = regressionWorker.sendIntersection
+	send(regressionWorkerArgs(pool))
+}
+
+func (s *server) postGenericIntersection(w http.ResponseWriter, r *http.Request) {
+	regressionGenericIntersection[func(regressionWorker, regressionHolds)](s.pool)
+}
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/generic-intersection", Handler: s.postGenericIntersection, Scope: scopeProject, Versions: onlyV2}
+})
