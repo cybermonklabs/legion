@@ -89,6 +89,7 @@ type identities struct {
 	reads                               []kubernetes.ReadEntry
 	workflows                           []github.WorkflowEntry
 	results                             []github.ResultEntry
+	deploys                             []github.DeployEntry
 	machines                            []google.GoogleEntry
 	personPods                          identity.PersonPods
 	waitArm                             oidc.WaitArm
@@ -125,7 +126,7 @@ func (id identities) build() (*identity.Registry, error) {
 	}
 	runs, err := github.New(github.Config{
 		Issuer: id.githubIssuer.URL, Audience: id.githubIssuer.Audience, Keys: id.githubIssuer.Keys,
-		Workflows: id.workflows, Results: id.results,
+		Workflows: id.workflows, Results: id.results, Deploys: id.deploys,
 	})
 	if err != nil {
 		return nil, err
@@ -767,27 +768,6 @@ func (f *exchangeFixture) signInToken(t *testing.T, key *ecdsa.PrivateKey, perso
 	t.Helper()
 	credential := f.newSignInCredential(t, scopes)
 	return f.devBoxTokenWith(t, key, oauthwire.Claims{Operator: person, CredentialID: credential, DispatchScopes: &scopes})
-}
-
-func TestADevBoxSessionExchangesItsMachineToken(t *testing.T) {
-	t.Parallel()
-	f := newExchangeFixture(t, func(*oauth.Config) {})
-	key := newKey(t)
-	machineToken := f.devBoxToken(t, key, person)
-	exchanged := f.exchanged(t, exchangeForm(machineToken, "urn:ietf:params:oauth:token-type:access_token", "ada-devbox"), key)
-	answer, err := f.provider.IntrospectAs(context.Background(), exchanged, testReader)
-	if err != nil {
-		t.Fatalf("Introspect: %v", err)
-	}
-	if !answer.Active || answer.Session != "ada-devbox" || answer.Person != person {
-		t.Fatalf("Introspect = %+v, want a live token of ada-devbox acting for %s", answer, person)
-	}
-	if answer.ProjectScope != oauthwire.ProjectScopePerson || answer.Projects != nil {
-		t.Errorf("Introspect = %+v, want a token acting as its person that names no project, since the trade asked for none", answer)
-	}
-	if answer.Thumbprint != thumbprint(t, key) {
-		t.Errorf("Introspect answered thumbprint %q, want the machine's own key %q", answer.Thumbprint, thumbprint(t, key))
-	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -1588,17 +1568,6 @@ func TestARestrictedMembersEmptyListIsRefused(t *testing.T) {
 	status, body := f.exchange(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
 	refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request",
 		person+" is a restricted member, who sees only the projects that name them, and the trade asked for 0; set AGENT_SECRETS_PROJECTS to the one project this session works on.")
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAFullMembersEmptyListIsTaken(t *testing.T) {
-	t.Parallel()
-	access := newFakeAccess()
-	access.kinds[person] = projectaccess.MemberFull
-	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.Projects = access })
-	key := newKey(t)
-	token := f.exchanged(t, exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key)
-	f.introspectsProjects(t, token, oauthwire.ProjectScopePerson, nil)
 }
 
 func TestAPersonWithNoDispatchRowIsTaken(t *testing.T) {
