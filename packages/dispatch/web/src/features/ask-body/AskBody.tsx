@@ -50,7 +50,7 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
-import { keepAnswerVisible } from "../inbox/answer-place";
+import { focusAnswerField } from "../inbox/answer-place";
 import { clarificationFailure } from "../inbox/answer-failure";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
@@ -235,10 +235,7 @@ export function AskBody({
   useLayoutEffect(() => {
     if (!focusOtherOnPick.current) return;
     focusOtherOnPick.current = false;
-    const field = answerFieldRef.current?.textarea();
-    if (!otherSelected || field == null) return;
-    field.focus({ preventScroll: true });
-    keepAnswerVisible(field);
+    if (otherSelected) focusAnswerField(answerFieldRef.current?.textarea());
   });
   useEffect(() => {
     if (reasonRequired === reasonFieldShownBefore.current) return;

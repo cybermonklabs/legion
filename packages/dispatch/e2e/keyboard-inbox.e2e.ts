@@ -712,18 +712,21 @@ test("k-other-key: nine picks the ninth option and zero picks Other and focuses 
     title: "Mirror replay",
   });
   const ask = await indexedBlockAsk(issue.key, block);
-  expect(ask.options.map(({ label }) => label)).toHaveLength(9);
-  expect(ask.options[8]?.label).toBe("Window 9");
+  expect(ask.options).toHaveLength(9);
+  expect(ask.options?.[8]?.label).toBe("Window 9");
   for (const width of [390, 1023, 1024]) {
     await test.step(`${width} px: the ninth option and Other get different keys`, async () => {
       await page.setViewportSize({ height: 900, width });
       await page.goto("/");
       const row = inboxRow(page, ask.id);
       await expect(row).toBeVisible();
-      if (width >= 1024) await selectRow(page, ask.id);
+      const card = page.getByTestId(`ask-${ask.id}`);
+      if (width >= 1024) {
+        await selectRow(page, ask.id);
+        await expect(card.getByRole("radio", { name: "Window 9" })).toBeVisible();
+      }
       await row.focus();
       await page.keyboard.press("9");
-      const card = page.getByTestId(`ask-${ask.id}`);
       const other = card.getByRole("radio", { name: "Other" });
       const answer = card.locator("[data-ask-answer]");
       await expect(card.getByRole("radio", { name: "Window 9" })).toBeChecked();
@@ -731,6 +734,7 @@ test("k-other-key: nine picks the ninth option and zero picks Other and focuses 
       await expect(card.locator("label:has(input[type=radio]) kbd")).toHaveText(
         ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
       );
+      await expect(card.locator("label:has(input[type=radio]) kbd").last()).toBeVisible();
 
       if (width < 1024) {
         await page.goto("/");

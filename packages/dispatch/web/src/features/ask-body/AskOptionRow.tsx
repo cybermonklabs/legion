@@ -121,7 +121,8 @@ export function AskChoiceRow({
         {...heldChoice(held, onChange)}
         className="mt-0.5 size-4 shrink-0"
         checked={checked}
-        data-ask-option={hotkey}
+        data-ask-option=""
+        data-ask-option-key={hotkey}
         name={name}
         type={multiple ? "checkbox" : "radio"}
       />
@@ -129,7 +130,7 @@ export function AskChoiceRow({
       {showHotkey && hotkey !== undefined ? (
         <kbd
           aria-hidden="true"
-          className={`ml-auto shrink-0 rounded px-1 text-xs ${kbdHint} ${showHotkeyOnFocus ? "invisible group-focus:visible [.group:has([data-ask-option]:focus)_&]:visible" : ""}`}
+          className={`ml-auto shrink-0 rounded-md px-1 text-xs ${kbdHint} ${showHotkeyOnFocus ? "invisible group-focus:visible [.group:has([data-ask-option]:focus)_&]:visible" : ""}`}
         >
           {hotkey}
         </kbd>

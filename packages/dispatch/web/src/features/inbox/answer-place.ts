@@ -29,6 +29,12 @@ export function keepAnswerVisible(field: HTMLElement): void {
   }
 }
 
+export function focusAnswerField(field: HTMLElement | null | undefined): void {
+  if (field == null) return;
+  field.focus({ preventScroll: true });
+  keepAnswerVisible(field);
+}
+
 function heightOf(room: HTMLElement): number {
   return Number.parseFloat(room.style.height) || 0;
 }

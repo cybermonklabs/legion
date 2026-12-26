@@ -9690,7 +9690,7 @@ test("a k taken from inside the column drops the record: Escape lands on the que
   }
 });
 
-test("Enter pressed inside the column belongs to the control holding it, and still leaves the list for the answer box", async () => {
+test("Enter from an option or its list row puts the caret in the selected answer box", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const rows = [
@@ -9708,7 +9708,7 @@ test("Enter pressed inside the column belongs to the control holding it, and sti
     const option = await within(pane).findByRole("radio", { name: "Ship" });
     option.focus();
     await user.keyboard("{Enter}");
-    expect(option).toHaveFocus();
+    expect(pane.querySelector("[data-ask-answer]")).toHaveFocus();
 
     shortRow("ask-a").focus();
     await user.keyboard("{Enter}");

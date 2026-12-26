@@ -972,6 +972,7 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
     const option = element.appendChild(document.createElement("input"));
     option.type = "radio";
     option.setAttribute("data-ask-option", "");
+    option.setAttribute("data-ask-option-key", "1");
     option.addEventListener("click", () => ran.push(`${name} option`));
     const box = element.appendChild(document.createElement("textarea"));
     box.setAttribute("data-ask-answer", "");

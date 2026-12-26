@@ -536,9 +536,11 @@ export function ControlRow<TData = unknown>({
           </span>
         )}
         {searchGivesWay && search.value !== "" ? (
-          <span aria-hidden="true" className={searchFloorClass} data-row-search-floor="">
-            {search.value}
-          </span>
+          <div aria-hidden="true" className="absolute size-0 overflow-hidden">
+            <span className={`${searchFloorClass} inline-block`} data-row-search-floor="">
+              {search.value}
+            </span>
+          </div>
         ) : null}
         {searchBox}
       </div>

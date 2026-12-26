@@ -10,5 +10,5 @@ export const OptionDigitsContext = createContext<
 
 export function askOptionForKey(card: Element | null, key: string): HTMLElement | null {
   if (!ASK_OPTION_KEYS.some((digit) => digit === key)) return null;
-  return card?.querySelector<HTMLElement>(`[data-ask-option="${key}"]`) ?? null;
+  return card?.querySelector<HTMLElement>(`[data-ask-option-key="${key}"]`) ?? null;
 }

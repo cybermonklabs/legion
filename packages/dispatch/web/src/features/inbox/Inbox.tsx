@@ -161,6 +161,7 @@ import {
 } from "./AssignToMe";
 import { answerChangeUnderWay, askMovedTo, changedAskOf, useAnswerChanges } from "./answer-changes";
 import { answerFailure, clarificationFailure } from "./answer-failure";
+import { focusAnswerField } from "./answer-place";
 import { outsideAskCard } from "./ask-card";
 import { askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
@@ -3186,7 +3187,7 @@ function InboxBody({
       suppressRepeat: true,
       // The answer box stands in place in every ask body (`ask-body/AskBody.tsx`), the compact
       // one a decision block hosts among them, so Enter puts the caret in it.
-      run: () => inAnswerHand("[data-ask-answer]")?.focus(),
+      run: () => focusAnswerField(inAnswerHand("[data-ask-answer]")),
       // Enter is the list's key: it carries the reader from the row they are on into the
       // column's answer box. Everywhere else the key belongs to the control that holds the
       // focus - the card's own `Ask back instead` or an option inside the column, a row's owner
@@ -4904,7 +4905,15 @@ function InboxBody({
     );
     return (
       <InboxOwnSendContext value={ownSend.contextFor(subject)}>
-        <InboxItemFocusContext value={true}>{content}</InboxItemFocusContext>
+        <OptionDigitsContext
+          value={
+            mode === "cards"
+              ? { kind: "row" }
+              : { askId: subject === undefined ? undefined : rowId(subject), kind: "drawn" }
+          }
+        >
+          <InboxItemFocusContext value={true}>{content}</InboxItemFocusContext>
+        </OptionDigitsContext>
       </InboxOwnSendContext>
     );
   };
@@ -4996,7 +5005,11 @@ function InboxBody({
     return (
       <>
         {headerLineOf(listControls)}
-        {page(empty, emptySubject, credentialElementTiming)}
+        {page(
+          <IndependentReadTogether>{empty}</IndependentReadTogether>,
+          emptySubject,
+          credentialElementTiming
+        )}
         {failureOnly && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
@@ -5133,7 +5146,7 @@ function InboxBody({
         "aria-label": "Inbox list",
         className: `focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
           mode === "columns"
-            ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
+            ? "inbox-split-list -ml-[var(--inbox-mark-gutter)] min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-[var(--inbox-mark-gutter)]"
             : phonePage
               ? ""
               : "pb-[var(--inbox-selection-bar-top,0px)]"
@@ -5212,11 +5225,9 @@ function InboxBody({
   // reading view is keeping for an unsent answer, and `showing` hands that one back from an
   // empty list too, so it keeps its column there: the reader's text is in it.
   return (
-    <OptionDigitsContext
-      value={mode === "cards" ? { kind: "row" } : { askId: paneSelection.paneId, kind: "drawn" }}
-    >
+    <>
       {headerLineOf(listControls)}
       {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
-    </OptionDigitsContext>
+    </>
   );
 }

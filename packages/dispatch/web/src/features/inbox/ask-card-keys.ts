@@ -1,5 +1,6 @@
 import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
+import { focusAnswerField } from "./answer-place";
 import { ASK_OPTION_KEYS, askOptionForKey } from "./option-digits";
 
 export interface AskCardActions {
@@ -49,7 +50,7 @@ export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
       keys: "Enter",
       label: "Put the cursor in the answer box",
       suppressRepeat: true,
-      run: () => card()?.querySelector<HTMLElement>("[data-ask-answer]")?.focus(),
+      run: () => focusAnswerField(card()?.querySelector<HTMLElement>("[data-ask-answer]")),
       when: () => {
         const held = card();
         const focus = document.activeElement;
