@@ -64,7 +64,7 @@ Each concern goes through one module (paths under `web/src/`):
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
   The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then through the read that draws an ending that leaves open whether the write was made, up to a bound counted from the write's end, and it moves the focus only from where it put it; a refusal that is Dispatch's verdict, or a control held with nothing to do, keeps no press live.
   A reader who moves the focus out of the press's places leaves the press: it moves the focus no more, even once the focus comes back, since a focus moved back by a key or a script grants it nothing (`leftPress` in `components/focus-place.ts`).
-  A site whose own hand-off places the focus takes a press's loss of a control before that module walks the page for it (`useFocusLossOwner`), as the new issue page's header does through its keeper's fallbacks (`features/issue-page/focus-keeper.ts`), so the walk of a press that its write keeps live does not override the site's own hand-off.
+  A site whose own hand-off places the focus registers as an owner of a press's loss of a control inside it (`useFocusLossOwner`); once a press's control has left the page, and before that module walks the page for the loss, it asks the owners around the lost control from the nearest outward, and the first that takes the loss answers it, so the walk of a press that its write keeps live does not override the site's own hand-off; a control that its landing only disables goes straight to the walk.
   An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing.
 
 ## What not to do
@@ -78,6 +78,8 @@ Each concern goes through one module (paths under `web/src/`):
 
 `bun run build:web` writes `web/dist`.
 The Envoy image (`packages/envoy/docker/Dockerfile`) builds and ships it; it has no release of its own.
+In Bazel, the route budget reads the production bundle and its Vite manifest; the image packages the same files without the manifest.
+The browser tests use a separate bundle that includes their test hooks.
 In a rolling release a tab can meet the other build's server, which the suite's two-process mode checks (`e2e/README.md`).
 
 The notification worker does not handle page or asset requests, so installing it leaves the rolling-release notice and failed-download recovery in the page.

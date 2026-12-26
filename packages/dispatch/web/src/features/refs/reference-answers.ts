@@ -35,6 +35,7 @@ export interface ReferenceTarget {
   readonly deleted: PostDeletion | null;
   readonly edited: string | null;
   readonly descriptionTree: DisplayTree | undefined;
+  readonly questionDocument: string | null | undefined;
   readonly picture: string | undefined;
   readonly missing: boolean;
   readonly refused: boolean;
@@ -43,7 +44,7 @@ export interface ReferenceTarget {
 
 type ShownTarget = Omit<
   ReferenceTarget,
-  "cited" | "deleted" | "edited" | "missing" | "known" | "refused" | "status"
+  "cited" | "deleted" | "edited" | "missing" | "known" | "questionDocument" | "refused" | "status"
 >;
 
 export interface ReferenceData {
@@ -281,6 +282,12 @@ export function referenceTarget(
     kind === "ask" ? ask?.ask.author : kind === "block" ? block?.node.made_by?.[0] : post?.author;
   const cited =
     route === undefined || !citesPost(route) ? undefined : author === undefined ? {} : { author };
+  const questionDocument =
+    kind === "ask"
+      ? ask?.ask.question_document
+      : kind === "block"
+        ? block?.node.parent?.question_document
+        : post?.question_document;
 
   let shown: ShownTarget;
   if (kind === "message") {
@@ -343,6 +350,7 @@ export function referenceTarget(
     deleted,
     edited,
     missing,
+    questionDocument,
     refused,
     known: kind === "session" && sessionKnown && sessionTitle === undefined,
     status: route !== undefined && issueOfRoute(route) !== undefined ? issue?.status : undefined,

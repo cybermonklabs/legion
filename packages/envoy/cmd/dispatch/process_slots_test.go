@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
+	"github.com/sjawhar/envoy/testwait/slotwait"
 )
 
 var dispatchSlots *processSlots
@@ -78,7 +79,7 @@ func (s *processSlots) take(t testing.TB) (release func()) {
 
 func (s *processSlots) poolSlot(t testing.TB, running int) error {
 	if running == 0 {
-		return s.pool.take(1)
+		return s.pool.take(t, 1)
 	}
 	if refused := requireRunsAlone(t); refused != nil {
 		return fmt.Errorf("it starts a process while %d of its own, or of a test above it, run, and other tests can "+
@@ -123,7 +124,7 @@ func (s *processSlots) reserve(t testing.TB, n int) {
 		t.Fatalf("%s reserves process slots while it, or a test above it, holds %d: reserve them before the "+
 			"first Dispatch start", name, holding)
 	}
-	if err := s.pool.take(n); err != nil {
+	if err := s.pool.take(t, n); err != nil {
 		if n > testlimits.MaxProcessesAtOnce {
 			t.Fatalf("%s cannot reserve %d process slots: %v. These %d are more than "+
 				"testlimits.MaxProcessesAtOnce, %d. Every CI lane's Postgres is sized from that "+
@@ -164,7 +165,7 @@ type slotTaker struct {
 	ready chan struct{}
 }
 
-func (p *slotPool) take(n int) error {
+func (p *slotPool) take(t testing.TB, n int) error {
 	if n > p.size {
 		return fmt.Errorf("it needs %d process slots, and there are %d", n, p.size)
 	}
@@ -177,7 +178,7 @@ func (p *slotPool) take(n int) error {
 	taker := &slotTaker{n: n, ready: make(chan struct{})}
 	p.queue = append(p.queue, taker)
 	p.mu.Unlock()
-	<-taker.ready
+	slotwait.ForSlot(t, func() { <-taker.ready })
 	return nil
 }
 

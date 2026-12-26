@@ -30,6 +30,7 @@ WEB_READS = WEB_WIDE_READS | {
         _PMDOC + "task-form-paste.json",
     ],
     "web/src/__tests__/setup.ts": _STYLES,
+    "web/src/api/results-reads.property.test.ts": ["web/src/api/results-reads-masks.txt"],
     "web/src/features/agent-view/AgentConversationPage.test.tsx": ["../claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json"],
     "web/src/features/agent-view/AgentThread.boundary.test.tsx": [
         "../claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json",

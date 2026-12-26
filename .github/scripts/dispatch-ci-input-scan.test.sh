@@ -84,6 +84,7 @@ PY
 inventory_fixture() {
   python3 - "$work" "$root/.github/scripts/dispatch-ci-input-inventory.py" <<'PY'
 from pathlib import Path
+from shutil import copyfile
 import subprocess
 import sys
 
@@ -92,20 +93,53 @@ assets = work / 'assets'
 assets.mkdir()
 command = [sys.executable, str(inventory)]
 rows = subprocess.check_output([*command, 'rows'], text=True).splitlines()
-assert len(rows) == 10
 for row in rows:
     name, commit, variant = row.split('\t')
     for platform in ('linux-amd64', 'linux-arm64'):
         (assets / f'{name}-{commit}-{platform}-{variant}.tar.zst').write_bytes(b'fixture')
 verify = [*command, 'verify', str(assets)]
-assert len(subprocess.check_output(verify, text=True).splitlines()) == 20
-asset = next(assets.glob('*-linux-arm64-*.tar.zst'))
-base = asset.name.split('-')[0]
-asset.rename(assets / asset.name.replace(base, 'dispatch_unexpected_source', 1))
-assert len(list(assets.iterdir())) == 20
-result = subprocess.run(verify, capture_output=True, text=True)
-assert result.returncode == 1 and 'inventory does not match' in result.stderr, result
-print('inventory: exact set accepted; different set of twenty refused')
+expected = sorted(path.name for path in assets.iterdir())
+assert expected and subprocess.check_output(verify, text=True).splitlines() == expected
+
+extra = 'dispatch_inventory_growth_source'
+commit = 'a' * 40
+new_assets = [f'{extra}-{commit}-{platform}-without-pi-shared.tar.zst'
+              for platform in ('linux-amd64', 'linux-arm64')]
+repo = inventory.parents[2]
+fixture = work / 'grown'
+for relative in ('.github/scripts/dispatch-ci-input-inventory.py', 'MODULE.bazel',
+                 'packages/envoy/scripts/dispatch-build-pins.txt'):
+    destination = fixture / relative
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    copyfile(repo / relative, destination)
+with (fixture / 'MODULE.bazel').open('a') as module:
+    module.write('\n\ndispatch_release_sources.release(\n'
+                 f'    name = "{extra}",\n'
+                 f'    commit = "{commit}",\n'
+                 ')\n')
+    module.write(f'use_repo(dispatch_release_sources, "{extra}")\n')
+
+fixture_command = [sys.executable, str(fixture / '.github/scripts/dispatch-ci-input-inventory.py')]
+assert subprocess.check_output([*fixture_command, 'rows'], text=True).splitlines() == [
+    *rows, f'{extra}\t{commit}\twithout-pi-shared',
+]
+verify_grown = [*fixture_command, 'verify', str(assets)]
+missing = subprocess.run(verify_grown, capture_output=True, text=True)
+assert missing.returncode == 1 and 'inventory does not match' in missing.stderr, missing
+for name in new_assets:
+    (assets / name).write_bytes(b'fixture')
+assert subprocess.check_output(verify_grown, text=True).splitlines() == sorted(expected + new_assets)
+
+wrong = assets / 'dispatch_unexpected_source.tar.zst'
+wrong.write_bytes(b'fixture')
+unexpected = subprocess.run(verify_grown, capture_output=True, text=True)
+assert unexpected.returncode == 1 and 'inventory does not match' in unexpected.stderr, unexpected
+wrong.unlink()
+asset = assets / new_assets[0]
+asset.rename(wrong)
+substitution = subprocess.run(verify_grown, capture_output=True, text=True)
+assert substitution.returncode == 1 and 'inventory does not match' in substitution.stderr, substitution
+print('inventory: exact sets accepted; missing, unexpected and substituted assets refused')
 PY
 }
 

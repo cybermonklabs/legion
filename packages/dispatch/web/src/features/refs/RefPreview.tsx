@@ -14,9 +14,11 @@ import { primarySpec } from "../../api/issue-cache";
 import { issueQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
-import { LabelPill, StatusPill } from "../../components/Pill";
+import { LabelsInline } from "../../components/list/labels";
+import { PriorityBadge } from "../../components/list/priority";
+import { StatusPill } from "../../components/list/status";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { priorityBadge, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   card,
   linkText,
@@ -55,7 +57,7 @@ import {
 import { referenceTargetKind } from "./target-id";
 import { targetTextIsWhole } from "./target-text-extent";
 import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
-import { type TextSource, textSourceOf } from "./text-references";
+import { documentSourceOf, type TextSource, textSourceOf } from "./text-references";
 import { textHead, treeHead } from "./tree-fragment";
 import { WorkspaceLink } from "./WorkspaceLink";
 
@@ -392,23 +394,8 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
       </Heading>
       <span className="mt-2 flex flex-wrap items-center gap-2">
         <StatusPill>{statusText(issue.status)}</StatusPill>
-        {priority.level === null ? null : (
-          <span className="inline-flex flex-wrap items-baseline">
-            <span
-              className={`inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold ${priorityBadge[priority.level].bg} ${priorityBadge[priority.level].text}`}
-            >
-              P{priority.level}
-            </span>
-            {priority.from === null ? null : (
-              <span className={`ml-1 text-xs ${textMutedOnSurface}`}>
-                {` · from ${priority.from}`}
-              </span>
-            )}
-          </span>
-        )}
-        {(issue.labels ?? []).map((label) => (
-          <LabelPill key={label}>{label}</LabelPill>
-        ))}
+        <PriorityBadge priority={priority} />
+        <LabelsInline labels={issue.labels ?? []} />
         {(issue.open_asks ?? []).length === 0 ? null : (
           <span className={`inline-flex items-center gap-1 text-xs ${textMutedOnSurface}`}>
             <AttentionBadge count={(issue.open_asks ?? []).length} />
@@ -420,7 +407,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         <Body
           taskComments={WHOLE_TEXT}
           markdown={excerpt.markdown}
-          source={textSourceOf("artifact", spec?.id, issue.key)}
+          source={documentSourceOf(spec?.id, issue.key)}
           tree={excerpt.tree}
           wholeText
         />
@@ -463,7 +450,7 @@ function DocumentPreview({ route }: { route: DispatchReferenceRoute }): ReactNod
         <Body
           taskComments={WHOLE_TEXT}
           markdown={markdown}
-          source={textSourceOf("artifact", artifact.id, "key" in route ? route.key : undefined)}
+          source={documentSourceOf(artifact.id, "key" in route ? route.key : undefined)}
           tree={markdownTree}
           wholeText
         />
@@ -482,10 +469,8 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const { block, blockDeletion } = useReferenceData(route, { text: false });
   const artifact = useBlockDocument(route);
   const item = itemOfBlock(route);
-  const post =
-    item === undefined
-      ? undefined
-      : textSourceOf(item.kind, item.id, "key" in route ? route.key : undefined);
+  const issue = "key" in route ? route.key : undefined;
+  const post = item === undefined ? undefined : textSourceOf(item.kind, item.id, issue, undefined);
   const holder = item === undefined ? artifact?.name : BLOCK_HOLDER_LABELS[item.kind];
   if (block === undefined && blockDeletion !== null) {
     return (
@@ -514,6 +499,10 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
     return <Heading>{shortForm(route)}</Heading>;
   }
   const { node } = block;
+  const source =
+    item === undefined
+      ? documentSourceOf(artifact?.id, issue)
+      : textSourceOf(item.kind, item.id, issue, node.parent?.question_document);
   const pin = node.pin;
   const text = blockText(node);
   const textTree = blockTextTree(node);
@@ -558,7 +547,7 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         <Body
           taskComments={WHOLE_TEXT}
           markdown={text}
-          source={textSourceOf("artifact", artifact?.id, "key" in route ? route.key : undefined)}
+          source={source}
           tree={textTree}
           wholeText={targetTextIsWhole(route)}
         />
@@ -580,7 +569,7 @@ function AskPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           taskComments={WHOLE_TEXT}
           lines={2}
           markdown={ask.ask.question}
-          source={textSourceOf("ask", ask.ask.id, ask.ask.issue_key)}
+          source={textSourceOf("ask", ask.ask.id, ask.ask.issue_key, ask.ask.question_document)}
           surface="reference-hover-card-ask"
           tree={ask.ask.question_tree}
           wholeText
@@ -609,7 +598,12 @@ function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode
         taskComments={WHOLE_TEXT}
         deleted={postDeletion(comment.comment)}
         markdown={comment.comment.body}
-        source={textSourceOf("comment", comment.comment.id, comment.comment.issue_key)}
+        source={textSourceOf(
+          "comment",
+          comment.comment.id,
+          comment.comment.issue_key,
+          comment.comment.question_document
+        )}
         tree={comment.comment.body_tree}
         wholeText
       />
@@ -632,7 +626,12 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
         taskComments={WHOLE_TEXT}
         deleted={postDeletion(message.message)}
         markdown={message.message.body}
-        source={textSourceOf("message", message.message.id, message.message.issue_key)}
+        source={textSourceOf(
+          "message",
+          message.message.id,
+          message.message.issue_key,
+          message.message.question_document
+        )}
         tree={message.message.body_tree}
         wholeText
       />

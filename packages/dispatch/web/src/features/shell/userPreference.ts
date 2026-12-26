@@ -15,6 +15,7 @@ export type UserPreference =
   | "project.board-lanes"
   | "project.issue-filters"
   | "project.issue-view"
+  | "search.answer-card"
   | "search.recents"
   | "shell.margin"
   | "shell.margin-width"

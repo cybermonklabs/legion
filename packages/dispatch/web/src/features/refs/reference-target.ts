@@ -238,9 +238,18 @@ export function useReferenceQuery<
 }
 
 export function answerStillOut(
-  result: { readonly data: unknown; readonly fetchStatus: FetchStatus } | undefined
+  result:
+    | {
+        readonly data: unknown;
+        readonly fetchStatus: FetchStatus;
+        readonly isLoading: boolean;
+        readonly status: QueryStatus;
+      }
+    | undefined
 ): boolean {
-  return result !== undefined && result.data === undefined && result.fetchStatus === "fetching";
+  if (result === undefined || result.data !== undefined) return false;
+  if (result.isLoading) return true;
+  return result.status === "error" && result.fetchStatus === "fetching";
 }
 
 export const issueSummaryQuery = (key: string | undefined) =>
@@ -351,24 +360,28 @@ export const blockQuery = (reference: string | undefined) => {
   });
 };
 
-export const questionsQuery = (source: TextSource | undefined) =>
+const SOURCE_BINDING = { sourceBinding: true } as const;
+
+export const questionsQuery = (source: Pick<TextSource, "id" | "kind">) =>
   queryOptions({
-    queryKey: ["references", "questions", source?.kind, source?.id] as const,
-    queryFn: async () => {
-      if (source === undefined) {
-        throw new Error("the question map is read for one named source");
-      }
-      return await api.getReferenceQuestions(source.kind, source.id);
-    },
-    ...singleRead(
-      "/api/v1/references/questions",
-      {},
-      { id: source?.id, kind: source?.kind },
-      { enables: true }
-    ),
+    queryKey: ["references", "questions", source.kind, source.id] as const,
+    queryFn: async () => await api.getReferenceQuestions(source.kind, source.id),
     retry: false,
     ...EVENT_FRESH,
+    meta: {
+      ...singleRead(
+        "/api/v1/references/questions",
+        {},
+        { id: source.id, kind: source.kind },
+        { enables: true }
+      ).meta,
+      ...(source.kind === "artifact" ? {} : SOURCE_BINDING),
+    },
   });
+
+function documentQuestionsQuery(document: string) {
+  return questionsQuery({ id: document, kind: "artifact" });
+}
 
 interface QuestionMapRead {
   readonly answer: ReferenceQuestions | undefined;
@@ -377,16 +390,18 @@ interface QuestionMapRead {
 
 export function useQuestionMap(source: TextSource | undefined, enabled: boolean): QuestionMapRead {
   const held = useContext(ReferenceReadsHeld);
-  const known = source?.kind === "artifact" ? undefined : source?.document;
+  const named = source?.document;
   const sourceRead = useReferenceQuery(
-    enabled && source !== undefined && known === undefined ? questionsQuery(source) : undefined
+    enabled && source !== undefined && named === undefined ? questionsQuery(source) : undefined
   );
-  const named = source?.kind === "artifact" ? undefined : sourceRead?.data?.document;
-  const document = enabled && known !== undefined ? known : named;
+  const document =
+    named !== undefined
+      ? (named ?? undefined)
+      : source?.kind === "artifact"
+        ? undefined
+        : sourceRead?.data?.document;
   const documentRead = useReferenceQuery(
-    document === undefined
-      ? undefined
-      : questionsQuery({ id: document, issue: undefined, kind: "artifact" })
+    enabled && document !== undefined ? documentQuestionsQuery(document) : undefined
   );
   return {
     answer: documentRead?.data ?? sourceRead?.data,

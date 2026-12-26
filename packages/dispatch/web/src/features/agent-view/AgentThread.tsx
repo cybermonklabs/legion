@@ -26,6 +26,7 @@ import {
   createContext,
   type ReactNode,
   type RefObject,
+  startTransition,
   useContext,
   useEffect,
   useId,
@@ -635,6 +636,7 @@ export function AgentThread({
   sendAgain,
   sends,
   sessionId,
+  showRest,
   stop,
   storedPending,
   subagents,
@@ -668,6 +670,7 @@ export function AgentThread({
   sendAgain?: SendAgainControl;
   sends: SessionSends;
   sessionId: string;
+  showRest?: (() => void) | undefined;
   stop?: StopPresentation;
   storedPending?: boolean;
   subagents?: AgentStreamSubagentsFrame | undefined;
@@ -729,6 +732,9 @@ export function AgentThread({
   const reading = openedSubagents.length > 0;
   const topPage = openedSubagents.at(-1);
   const runBreaks = useMemo(() => new Set(gapControls?.keys()), [gapControls]);
+  useEffect(() => {
+    if (showRest !== undefined) startTransition(showRest);
+  }, [showRest]);
   const [turnList, setTurnList] = useState<HTMLDivElement | null>(null);
   const nearTurns = useNearCards(follow.placed && front ? turnList : null, {
     attribute: "data-message-id",
