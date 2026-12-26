@@ -83,9 +83,9 @@ const apiTestParallelism = 8
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. Once the tests end it removes the counted test binary that the walks of the list of terms
 // share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
-// binary their target declares and leave it in place. Where DISPATCH_API_ISSUE_LIST_CORPORA is
-// set, as the issue-list parts that use the shared corpus set it, the harness makes that corpus
-// before the tests (eagerIssueListCorpora), so none of those tests pays for its seed.
+// binary their target declares and leave it in place. DISPATCH_API_ISSUE_LIST_CORPORA names the
+// issue-list corpora made before the tests (eagerIssueListCorpora), whose seeds then spend the
+// target's time and not a case's.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -95,7 +95,12 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.RunEager(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, eagerIssueListCorpora()...)
+	filled, from, err := eagerIssueListCorpora()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
+		os.Exit(1)
+	}
+	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
 	removeCountedWalkBuild()
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",

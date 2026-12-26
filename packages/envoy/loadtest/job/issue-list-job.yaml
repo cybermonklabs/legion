@@ -3,7 +3,7 @@
 # tree's own job/issue-list-run.sh in one mode (load for c-limits, heap-only for c-heap-only,
 # v2-explain for R7's measurement at ten times the data, v2-tenfold for c-v2-tenfold's run there,
 # check-stream for c-stream, v1-same for c-v1-same, lint-counts for c-quality's counts,
-# scale-tests for the scale tests CI skips), at the base and at the head. The script's header says
+# scale-tests for the issue list's scale tests), at the base and at the head. The script's header says
 # what each mode does: heap-only, for one, runs
 # load's step with the database's write counters snapshotted around it, and then its kinds phase,
 # each kind of write (an append, an issue's create, a status change and a rank change) alone

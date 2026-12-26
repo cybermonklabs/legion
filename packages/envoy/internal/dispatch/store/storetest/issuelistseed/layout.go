@@ -22,6 +22,8 @@ type layout struct {
 	access     *access
 	blockedBy  map[int][]int
 	board      bool
+
+	derivedInBatches bool
 }
 
 type event struct {
@@ -832,6 +834,7 @@ func scaleLayout(n int) *layout {
 	projects := []project{{key: "PS", issues: n, defaultRepo: "example-org/ps"}}
 	l, roles, largest := groupedLayout("scale", projects, scaleGroups(n, nil), "scale-", productionSwapEvery)
 	l.corpus.Profile = Scale(n).String()
+	l.derivedInBatches = true
 	l.nameTrees(roles, largest)
 	return l
 }

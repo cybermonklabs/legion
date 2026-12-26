@@ -333,7 +333,7 @@
 #                 written to the bucket. With ISSUE_LIST_QUALITY_REPORT=1 it also builds
 #                 tools/quality/cmd/quality and runs its report --tools golangci-lint on the two
 #                 commits, and reads its golangci-lint row.
-#   scale-tests   the issue list's scale tests, which CI skips: the test binaries of
+#   scale-tests   the issue list's scale tests: the test binaries of
 #                 internal/dispatch/api, internal/dispatch/store/storetest/issuelistseed and
 #                 loadtest, built at ISSUE_LIST_COMMIT, each run once against the Job's own
 #                 PostgreSQL 18 (start_test_pg, as check-stream's) with
@@ -419,7 +419,8 @@
 # doc names; a new lint finding) or 4 when the harness could not run it, which it reads from the
 # text its tools print as well as from their status (a build that failed, a seed or a step that did
 # not say it was done, a probe that did not pass, a step set aside, a named test that reported SKIP
-# or no verdict, a report that gave no verdict, a statement that did not EXPLAIN, a write of the
+# or no verdict, a head's test binary that exited nonzero with no named test failed, a report that
+# gave no verdict, a statement that did not EXPLAIN, a write of the
 # kinds phase not answered 2xx, a kinds phase whose quiet gate never found its rows unchanged
 # or whose row counts after a kind never stopped moving, a count v2-tenfold's totals cannot
 # compare with).
@@ -1016,6 +1017,7 @@ run_tests() {
   for t in "$@"; do
     printf '%s\t%s\t%s\n' "$name" "$t" "$(test_verdict "$out/$name.test.log" "$t")" >>"$verdicts"
   done
+  [[ $name == base-* ]] || ((rc == 0)) || skipped+=("$name: the test binary exited $rc")
   note "$name: the test binary exited $rc; $(awk -F '\t' -v n="$name" '$1 == n { printf "%s %s; ", $2, $3 }' "$verdicts")"
 }
 
@@ -1174,12 +1176,10 @@ base_tree_for_tests() {
 
 run_check_stream() {
   local t name got want at_base rule block_default block_cap rows=() failed=() skipped=() mismatched=()
-  local parallel_stream=() alone_stream=()
-  mapfile -t parallel_stream < <(api_test_group issue_list_stream)
-  mapfile -t alone_stream < <(api_test_group issue_list_stream_alone)
-  ((${#parallel_stream[@]} > 0 && ${#alone_stream[@]} > 0)) || fail "$api_rel/test_membership stream groups name no test at $head_commit"
-  stream_tests+=("${parallel_stream[@]}")
-  for t in "${alone_stream[@]}"; do
+  local group=()
+  mapfile -t group < <(api_test_group issue_list_stream)
+  ((${#group[@]} > 0)) || fail "$api_rel/test_membership/issue_list_stream names no test at $head_commit"
+  for t in "${group[@]}"; do
     [ "$t" = "$heap_test" ] || stream_tests+=("$t")
   done
   verdicts=$out/verdicts.tsv

@@ -14,7 +14,9 @@
 // particular it never writes a kept column that a trigger or a boot fill owns, such as an issue's
 // newest event id, and it writes last_seq, last_event_at and last_event_at_seq as the broker's
 // append keeps them for the events it writes (events.Broker.QueueAppend), and an issue's task
-// progress as the boot's reconciliation leaves it (issueColumns). The fixture freezes the SQL
+// progress as the boot's reconciliation leaves it (issueColumns). Scale alone fills
+// issue_resolved and priority_members through the functions their triggers call, in batches, and
+// they hold the rows the triggers would write. The fixture freezes the SQL
 // and JSON shapes shared with the base server, without importing its domain packages, so the
 // same corpus builds against both versions.
 //
@@ -32,6 +34,7 @@ package issuelistseed
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -121,7 +124,9 @@ var (
 // Scale is one project, PS, of n issues in Production's per-issue shape, its trees and priority
 // lists Production's scaled to n (scaleLayout). For the streamed listing's tests at 7,558 and
 // 75,580 issues. Its issues' ranks keep their numbers' order up to maxRankedNumber (147,763)
-// issues, and Seed refuses a larger n.
+// issues, and Seed refuses a larger n. Its tests read the finished corpus, so Seed turns off the
+// triggers that fill issue_resolved and priority_members an issue at a time, and fills both in
+// batches once every other row is written.
 func Scale(n int) Profile { return Profile{name: "scale", issues: n} }
 
 // String names the profile as the corpus does.
@@ -253,6 +258,7 @@ func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error
 		what  string
 		write func(context.Context, pgx.Tx) error
 	}{
+		{"the pause of the derived tables' triggers", l.stopDerivedTriggers},
 		{"the people", l.writePeople},
 		{"the projects", l.writeProjects},
 		{"the private project's access", l.writeAccess},
@@ -266,6 +272,7 @@ func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error
 		{"the events", l.writeEvents},
 		{"the pins", l.writePins},
 		{"the board's asks and read marks", l.writeBoard},
+		{"the derived tables", l.fillDerived},
 	} {
 		if err := step.write(ctx, tx); err != nil {
 			return Corpus{}, fmt.Errorf("issuelistseed: write %s of %s: %w", step.what, profile, err)
@@ -281,6 +288,58 @@ func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error
 		return Corpus{}, fmt.Errorf("issuelistseed: commit the seed of %s: %w", profile, err)
 	}
 	return corpus, nil
+}
+
+const derivedBatch = 500
+
+var derivedTriggers = []struct{ table, name string }{
+	{"issues", "issues_issue_resolved_insert"},
+	{"issues", "issues_priority_members_insert"},
+	{"issue_components", "issue_components_issue_resolved"},
+	{"priority_tuples", "priority_tuples_priority_members"},
+}
+
+func (l *layout) stopDerivedTriggers(ctx context.Context, tx pgx.Tx) error {
+	if !l.derivedInBatches {
+		return nil
+	}
+	return setDerivedTriggers(ctx, tx, "disable")
+}
+
+func setDerivedTriggers(ctx context.Context, tx pgx.Tx, state string) error {
+	for _, trigger := range derivedTriggers {
+		if _, err := tx.Exec(ctx, "alter table "+trigger.table+" "+state+" trigger "+trigger.name); err != nil {
+			return fmt.Errorf("%s %s: %w", state, trigger.name, err)
+		}
+	}
+	return nil
+}
+
+func (l *layout) fillDerived(ctx context.Context, tx pgx.Tx) error {
+	if !l.derivedInBatches {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
+		return fmt.Errorf("run the other deferred triggers, whose pending events would refuse the alter table: %w", err)
+	}
+	if err := setDerivedTriggers(ctx, tx, "enable"); err != nil {
+		return err
+	}
+	keys := make([]string, len(l.issues))
+	for index := range l.issues {
+		keys[index] = l.issues[index].key
+	}
+	for _, recompute := range []string{
+		"select public.issue_resolved_recompute($1::text[], false)",
+		"select public.priority_members_recompute($1::text[], null, false)",
+	} {
+		for batch := range slices.Chunk(keys, derivedBatch) {
+			if _, err := tx.Exec(ctx, recompute, batch); err != nil {
+				return fmt.Errorf("%s from %s: %w", recompute, batch[0], err)
+			}
+		}
+	}
+	return nil
 }
 
 func copyRows(ctx context.Context, tx pgx.Tx, table string, columns []string, rows [][]any) error {

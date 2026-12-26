@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -574,10 +575,8 @@ func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
 }
 
 // Scale(7558) holds one project of 7,558 issues, its issues' events as the broker's append keeps
-// them. Scale(75580) is written by the same body; the api package's stream tests over it run in
-// the Job's check-stream mode alone, which sets DISPATCH_ISSUE_LIST_SCALE_TESTS=1, and CI skips
-// them (scripts/database-skips.sh), as the issue pod never runs them. This test is a scale test
-// too, which the Job's scale-tests mode runs and CI skips (requireScaleTests);
+// them. Scale(75580) is written by the same body, and the api package's stream tests read both. This
+// test is a scale test, which the Job's scale-tests mode runs (requireScaleTests);
 // TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject holds the same writes on AccessTree's
 // corpus.
 func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
@@ -604,6 +603,80 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 	if _, err := Seed(context.Background(), database.Pool, Scale(maxRankedNumber+1)); err == nil {
 		t.Errorf("Seed wrote Scale(%d), whose ranks would not keep their numbers' order", maxRankedNumber+1)
 	}
+}
+
+// Scale's seed fills issue_resolved and priority_members in batches with their triggers off
+// (layout.fillDerived). It leaves both tables with the rows the triggers write, every trigger in
+// the state it had, and every other table with as many rows.
+func TestAScaleSeedInBatchesLeavesWhatItsTriggersWrite(t *testing.T) {
+	t.Parallel()
+	const issues = 2*derivedBatch + derivedBatch/2
+	type written struct {
+		resolved, members, triggers, counts []string
+	}
+	write := func(inBatches bool) written {
+		l := scaleLayout(issues)
+		if !l.derivedInBatches {
+			t.Fatal("Scale's layout does not fill its derived tables in batches")
+		}
+		l.derivedInBatches = inBatches
+		database := storetest.Open(t)
+		started := time.Now()
+		if _, err := seed(t.Context(), database.Pool, Scale(issues), l); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("seeded %s, in batches %t, in %s", Scale(issues), inBatches, time.Since(started).Round(time.Millisecond))
+		lines := func(query string) []string {
+			rows, err := database.Pool.Query(t.Context(), query)
+			if err != nil {
+				t.Fatalf("%s: %v", query, err)
+			}
+			read, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatalf("%s: %v", query, err)
+			}
+			return read
+		}
+		counts := lines(`select format('select %L || '' '' || count(*) from public.%I', c.relname, c.relname)
+			from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') order by c.relname`)
+		return written{
+			resolved: lines(`select to_jsonb(r)::text from issue_resolved r order by issue_key`),
+			members:  lines(`select to_jsonb(m)::text from priority_members m order by priority_id, issue_key`),
+			triggers: lines(`select format('%s %s %s', tgrelid::regclass, tgname, tgenabled) from pg_trigger where not tgisinternal order by 1`),
+			counts:   lines(strings.Join(counts, " union all ") + " order by 1"),
+		}
+	}
+	batched, triggered := write(true), write(false)
+	if len(triggered.resolved) != issues || len(triggered.members) == 0 {
+		t.Fatalf("the triggers wrote %d rows of issue_resolved and %d of priority_members, want %d and some", len(triggered.resolved), len(triggered.members), issues)
+	}
+	for _, kept := range []struct {
+		what      string
+		got, want []string
+	}{
+		{"the rows of issue_resolved", batched.resolved, triggered.resolved},
+		{"the rows of priority_members", batched.members, triggered.members},
+		{"the triggers' states", batched.triggers, triggered.triggers},
+		{"the tables' row counts", batched.counts, triggered.counts},
+	} {
+		if !slices.Equal(kept.got, kept.want) {
+			t.Errorf("%s differ: %d lines in batches, %d through the triggers, first in batches alone %q, first through the triggers alone %q",
+				kept.what, len(kept.got), len(kept.want), firstMissing(kept.got, kept.want), firstMissing(kept.want, kept.got))
+		}
+	}
+}
+
+func firstMissing(lines, from []string) string {
+	held := make(map[string]bool, len(from))
+	for _, line := range from {
+		held[line] = true
+	}
+	for _, line := range lines {
+		if !held[line] {
+			return line
+		}
+	}
+	return ""
 }
 
 // The seed leaves no task progress for Dispatch's boot to write. The boot's reconciliation

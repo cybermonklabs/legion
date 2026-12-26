@@ -4999,7 +4999,7 @@ mode, which the script's header describes in full:
   which `testpg.txt` records beside each setting the server read from its command line
   and the database's `datcollate`, `datctype` and `datlocprovider`)
   with `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`, without which the five scale
-  tests skip and which CI never sets: the eleven stream tests in one run, the heap test in a run of
+  tests skip: the eleven stream tests in one run, the heap test in a run of
   its own, and the four priority-list harness tests in a third.
   Then the stream's block on the
   7,558-issue listing: for each fixed block of 250, 500 and 1,000 rows, the same binary runs the
@@ -5064,12 +5064,12 @@ mode, which the script's header describes in full:
   `.golangci.yml`, over `./internal/dispatch/...` and `./cmd/dispatch/...` at the base and at the
   head, each count by linter, and each head finding that the base has fewer of; with
   `ISSUE_LIST_QUALITY_REPORT=1`, `tools/quality`'s report of the two commits too.
-- `scale-tests`, the issue list's scale tests, which CI skips: the test binaries of
+- `scale-tests`, the issue list's scale tests: the test binaries of
   `internal/dispatch/api`, `internal/dispatch/store/storetest/issuelistseed` and `loadtest`, built at
   `ISSUE_LIST_COMMIT`, each run once against the Job's own PostgreSQL 18, as `check-stream`'s, with
   `DISPATCH_ISSUE_LIST_SCALE_TESTS=1`: the api package's tests under
   `test_membership/issue_list_scale/`, which read Production's corpus, and the seed's and the load client's tests of
-  Production's and `Scale(7558)`'s corpora. Each has a sibling that CI runs, on AccessTree's corpus
+  Production's and `Scale(7558)`'s corpora. Each has a smaller sibling, on AccessTree's corpus
   or, for the load client's, on Tenth's, Production's shape at a tenth of its size.
   `scale-tests.md` gives each verdict, and the run passes only when each test passes.
 - `render MODE` is the submitter's: it prints the Job of that mode and touches no cluster. `help`

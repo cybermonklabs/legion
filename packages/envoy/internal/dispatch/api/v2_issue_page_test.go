@@ -343,15 +343,19 @@ func openSeededCorpus(t *testing.T, profile issuelistseed.Profile) (*store.Store
 	return database, seededCorpora.byProfile[profile]
 }
 
-func eagerIssueListCorpora() []storetest.Filled {
-	if os.Getenv("DISPATCH_API_ISSUE_LIST_CORPORA") == "" {
-		return nil
+func eagerIssueListCorpora() ([]storetest.Filled, []storetest.From, error) {
+	switch corpora := os.Getenv("DISPATCH_API_ISSUE_LIST_CORPORA"); corpora {
+	case "":
+		return nil, nil, nil
+	case "access-tree":
+		return []storetest.Filled{issueListCorpus(issuelistseed.AccessTree)}, nil, nil
+	case "production":
+		return []storetest.Filled{issueListCorpus(issuelistseed.Production)}, nil, nil
+	case "scale":
+		return nil, []storetest.From{scaleCorpus(7558), scaleCorpus(75580)}, nil
+	default:
+		return nil, nil, fmt.Errorf("DISPATCH_API_ISSUE_LIST_CORPORA=%q names no corpus: want access-tree, production or scale", corpora)
 	}
-	corpora := []storetest.Filled{issueListCorpus(issuelistseed.AccessTree)}
-	if os.Getenv(issueListScaleTestsEnv) == "1" {
-		corpora = append(corpora, issueListCorpus(issuelistseed.Production))
-	}
-	return corpora
 }
 
 func recordV2ChainFills(t *testing.T, database *store.Store, done bool) {
@@ -468,8 +472,8 @@ func v2TextNames() map[string]string {
 // The page of every project and the page of the largest project, at the first page and at a later
 // page, each read on AccessTree's corpus with sequential scans off, at limit 7 and offset 500, and
 // on Production's at limit 250 and offset 5,000 (TestTheV2PageReadsItsKeysThroughTheListOrderIndexOnProduction,
-// a scale test, which the Job's scale-tests mode runs with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set and
-// CI skips), analyzed, as person-0, who may read every issue: the page reads its keys in one
+// a scale test, which api_norace_test and the Job's scale-tests mode run with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set), analyzed, as person-0, who may read every issue: the page reads its keys in one
 // statement and counts them in another, and each statement is run again under the plan made for its
 // arguments and under the generic plan. The keys read scans issues_list_order, or
 // issues_project_list_order for one project, reads at most the offset and the limit of its entries,
@@ -619,8 +623,8 @@ func TestAShortFirstV2PageCountsItsItemsAndAQPageCountsOnItsWalk(t *testing.T) {
 
 // A route_status page in the status order, either way, on both routes, read as person-0 on
 // AccessTree's corpus, and on Production's (TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeepsOnProduction,
-// a scale test, which the Job's scale-tests mode runs with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set and
-// CI skips), with the listener stand-in's roster, for a state it lists issues in and for one it does
+// a scale test, which api_norace_test and the Job's scale-tests mode run with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set), with the listener stand-in's roster, for a state it lists issues in and for one it does
 // not: it reads the keys and the routes of its candidates in one statement (a _routes text), and
 // that statement answers only the issues the roster keeps in that state, as many as the page's
 // total, so the read sorts and sends no open issue the roster drops.
@@ -704,9 +708,9 @@ func routeStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T, profile issue
 // either way.
 // Each corpus is a test of its own, and Production one for each reader (this one is AccessTree with
 // the fills not done), so that none holds Bazel's 60 s case cap.
-// Production's three are scale tests: the Job's scale-tests mode runs them with
-// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set, and CI skips them (requireIssueListScaleTests), where the
-// two AccessTree tests hold the same totals to the same counts as all three readers.
+// Production's three are scale tests: api_norace_test and the Job's scale-tests mode run them with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). The two AccessTree tests hold
+// the same totals to the same counts as all three readers.
 func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 	t.Parallel()
 	everyV2FormsTotal(t, issuelistseed.AccessTree, false, v2PageReaders)
@@ -817,8 +821,8 @@ func everyV2FormsTotal(t *testing.T, profile issuelistseed.Profile, filled bool,
 // rather than every project, so its statements may carry v2_cut_roots, which reads no issue for it
 // (v2ReaderCuts), and that run holds the bounds alone.
 // TestNoV2PageStatementReadsAnIssueOutsideItsPageOnProduction holds every form as Production's
-// pinner: a scale test, which the Job's scale-tests mode runs with DISPATCH_ISSUE_LIST_SCALE_TESTS=1
-// set and CI skips (requireIssueListScaleTests).
+// pinner: a scale test, which api_norace_test and the Job's scale-tests mode run with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 //
 // At the base, every form's statement reads issue_links, issue_components, issue_component_members
 // and priority_tuples whole on production's corpus, and route_status reads every match's summary.
@@ -1200,8 +1204,8 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 // are left out here; TestEveryV2FormsTotalIsTheCountOfItsReadableIssues counts them, and
 // TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds them to the access rule. Each corpus's
 // two routes are a test each, so that none holds Bazel's 60 s case cap: this test is AccessTree's
-// GET /api/v2/issues. Production's two are scale tests, which the Job's scale-tests mode runs with
-// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set and CI skips (requireIssueListScaleTests).
+// GET /api/v2/issues. Production's two are scale tests, which api_norace_test and the Job's
+// scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 func TestTheV2PageAnswersWhatTheGatheringTextAnswered(t *testing.T) {
 	t.Parallel()
 	v2PageAnswersWhatTheGatheringTextAnswered(t, issuelistseed.AccessTree, 7, func(routes []v2PageRoute) []v2PageRoute { return routes[:1] })

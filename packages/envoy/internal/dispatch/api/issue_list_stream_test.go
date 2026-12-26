@@ -218,8 +218,8 @@ const issueListScaleTestsEnv = "DISPATCH_ISSUE_LIST_SCALE_TESTS"
 func requireIssueListScaleTests(t *testing.T) {
 	t.Helper()
 	if os.Getenv(issueListScaleTestsEnv) != "1" {
-		t.Skip(issueListScaleTestsEnv + " is unset: this test reads a corpus of production's size or larger and runs in the " +
-			"Job's check-stream and scale-tests modes (packages/envoy/loadtest/job/issue-list-run.sh), which set it; CI never sets it")
+		t.Skip(issueListScaleTestsEnv + " is unset: this test reads a corpus of production's size or larger, and runs where api_alone_test, " +
+			"api_norace_test or the Job's check-stream or scale-tests mode (packages/envoy/loadtest/job/issue-list-run.sh) sets it to 1")
 	}
 }
 
@@ -230,11 +230,10 @@ var scaleCorpora = struct {
 	byIssues map[int]issuelistseed.Corpus
 }{byIssues: map[int]issuelistseed.Corpus{}}
 
-func openScaleCorpus(t *testing.T, n int) (*store.Store, issuelistseed.Corpus) {
-	t.Helper()
+func scaleCorpus(n int) storetest.From {
 	profile := issuelistseed.Scale(n)
-	database := storetest.OpenFrom(t, fmt.Sprintf("issuelistseed.Scale(%d)", n), func(databaseURL string) error {
-		ctx := t.Context()
+	return storetest.From{Key: fmt.Sprintf("issuelistseed.Scale(%d)", n), Migrate: func(databaseURL string) error {
+		ctx := context.Background()
 		template, err := store.Open(ctx, databaseURL)
 		if err != nil {
 			return fmt.Errorf("open the template of %s: %w", profile, err)
@@ -254,7 +253,13 @@ func openScaleCorpus(t *testing.T, n int) (*store.Store, issuelistseed.Corpus) {
 		defer scaleCorpora.Unlock()
 		scaleCorpora.byIssues[n] = corpus
 		return nil
-	})
+	}}
+}
+
+func openScaleCorpus(t *testing.T, n int) (*store.Store, issuelistseed.Corpus) {
+	t.Helper()
+	from := scaleCorpus(n)
+	database := storetest.OpenFrom(t, from.Key, from.Migrate)
 	scaleCorpora.Lock()
 	defer scaleCorpora.Unlock()
 	return database, scaleCorpora.byIssues[n]
@@ -281,8 +286,8 @@ func setIssueStreamTestBlock(t *testing.T, served *server) {
 // stream is held, SentStatements shows the cursor's DECLARE and first fetch alone, and after
 // release the body equals the buffered answer byte for byte.
 //
-// Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
-// skips it (requireIssueListScaleTests), and the pod compiles it and never runs it. Where
+// Scale test: api_alone_test and the Job's check-stream mode run it with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). Where
 // DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its stream fetches that many rows at a time
 // (setIssueStreamTestBlock), as the Job's measurement of the block reads it.
 // Base verdict: fails at the base commit (the base buffers the whole listing and sends no cursor).
@@ -484,8 +489,8 @@ func TestAStreamedListingUsesItsOwnSortMemory(t *testing.T) {
 // (listingTextsV1.walk.paged at 250/page), which exceeds 1.2x. At 7,558 issues the declared listing sorts
 // in memory and writes no temporary file, so its time does not follow the disk's.
 //
-// Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
-// skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
+// Scale test: api_alone_test and the Job's check-stream mode run it with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 // Base verdict: fails at the base commit (base sends no cursor DECLARE/FETCH).
 func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 	t.Parallel()
@@ -646,8 +651,8 @@ func planSpills(t *testing.T, plan json.RawMessage) (float64, int) {
 // listing at 75,580 issues is at most twice that at 7,558 issues, while the buffered path control
 // grows past twice.
 //
-// Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
-// skips it (requireIssueListScaleTests), and the pod compiles it and never runs it. Where
+// Scale test: api_alone_test and the Job's check-stream mode run it with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). Where
 // DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its streams fetch that many rows at a time
 // (setIssueStreamTestBlock), as the Job's measurement of the block reads it.
 // Base verdict: fails at the base commit (base buffers the whole listing so heap grows ~10x).
@@ -763,8 +768,8 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 // blocked write (which also cancels r.Context()), the body is cut, the line records aborted=true
 // and stream_end=timeout (never 499), and the connection returns to the pool.
 //
-// Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
-// skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
+// Scale test: api_alone_test and the Job's check-stream mode run it with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 // Base verdict: fails at the base commit (no stream bound, no write deadline, no stream_end=timeout).
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
@@ -850,8 +855,8 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 // logged 499, with no early end. After each, the pooled connection is back and no backend stands
 // idle in transaction.
 //
-// Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
-// skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
+// Scale test: api_alone_test and the Job's check-stream mode run it with
+// DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests).
 // Base verdict: fails at the base commit (the base buffers the whole listing and runs no hook
 // before a fetch, so no fault ends its body early).
 //
@@ -919,9 +924,17 @@ func TestABrokenScaleStreamEndsBeforeItsLastByte(t *testing.T) {
 						if fetch != middle {
 							return nil
 						}
+						var bound string
+						if err := tx.QueryRow(ctx, "select current_setting('statement_timeout')").Scan(&bound); err != nil {
+							return err
+						}
+						if bound != "20s" {
+							t.Errorf("statement_timeout at fetch %d is %s, want the stream's own 20s", fetch, bound)
+						}
 						for _, statement := range []string{
 							"close issue_list_stream",
 							"declare issue_list_stream no scroll cursor for select pg_sleep(120)",
+							"set local statement_timeout = '1s'",
 						} {
 							if _, err := tx.Exec(ctx, statement); err != nil {
 								return err
