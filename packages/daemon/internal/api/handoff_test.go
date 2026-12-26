@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -682,18 +683,355 @@ func TestHandoffCompleteNamesTheClosedPullRequestTheRecordHolds(t *testing.T) {
 
 func TestHandoffCompleteOnAMergedPullRequestMovesTheIssueToTesting(t *testing.T) {
 	t.Parallel()
-	github := newHandoffGitHub(t)
-	github.set(func(g *handoffGitHub) { g.pullState, g.merged = "closed", true })
-	h := newWorkflowHandoffHarness(t, github, io.Discard)
-	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
-	recordPullRequest(t, h, record.PullRequestMerged)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	written := implementer.report("implement", 1)
+	t.Run("single task", func(t *testing.T) {
+		github := newHandoffGitHub(t)
+		github.set(func(g *handoffGitHub) { g.pullState, g.merged = "closed", true })
+		h := newWorkflowHandoffHarness(t, github, io.Discard)
+		seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+		recordPullRequest(t, h, record.PullRequestMerged)
+		implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+		written := implementer.report("implement", 1)
 
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written}))
-	at, row, pr := handoffRecord(t, h, "LEGION-208")
-	if at != phase.Testing || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.State != record.PullRequestMerged || pr.Number != 42 {
-		t.Fatalf("after the completion LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s on #42 still merged", at, row, pr, headSHA)
+		completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written}))
+		at, row, pr := handoffRecord(t, h, "LEGION-208")
+		if at != phase.Testing || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.State != record.PullRequestMerged || pr.Number != 42 {
+			t.Fatalf("after the completion LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s on #42 still merged", at, row, pr, headSHA)
+		}
+	})
+	t.Run("served task with a different merged pull request", func(t *testing.T) {
+		testHandoffOfServedImplementation(t, servedImplementationFixture{})
+	})
+}
+
+func TestALateImplementationHandoffChecksTheServedPullRequest(t *testing.T) {
+	t.Parallel()
+	t.Run("merged pull request with a newer open pull on the same branch", func(t *testing.T) {
+		testHandoffOfServedImplementation(t, servedImplementationFixture{late: true})
+	})
+	t.Run("open pull request", func(t *testing.T) {
+		testHandoffOfServedImplementation(t, servedImplementationFixture{late: true, open: true})
+	})
+	t.Run("saved pull request with no row", func(t *testing.T) {
+		testHandoffOfServedImplementation(t, servedImplementationFixture{late: true, clearPullRequest: true})
+	})
+}
+
+var HandoffProjectionForTest func(string) StateSource
+
+type servedImplementationFixture struct {
+	late, open, clearPullRequest bool
+}
+
+func testHandoffOfServedImplementation(t *testing.T, fixture servedImplementationFixture) {
+	t.Helper()
+	late, open := fixture.late, fixture.open
+	const (
+		key, repo        = "LEGION-208", "acme/widgets"
+		own, sibling     = "work", "combine"
+		ownBranch        = "legion/LEGION-208.work"
+		ownPR, siblingPR = 41, 42
+		newerPR          = 43
+	)
+	var lists atomic.Int32
+	var unavailable atomic.Bool
+	var ambiguous atomic.Bool
+	var namedPullReturns atomic.Bool
+	livePR, liveHead := ownPR, headSHA
+	if !open {
+		livePR, liveHead = newerPR, pushedSHA
+	}
+	github := &handoffGitHub{url: githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/"+repo+"/pulls" ||
+			r.URL.Query().Get("head") != "acme:"+ownBranch || r.URL.Query().Get("state") != "open" {
+			t.Errorf("GitHub request = %s %s, want the open pull requests on %s", r.Method, r.URL, ownBranch)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		lists.Add(1)
+		if unavailable.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		if late {
+			pull := func(number int, head string) string {
+				return fmt.Sprintf(`{"number":%d,"state":"open","base":{"ref":"main","repo":{"full_name":%q}},"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}}}`,
+					number, repo, ownBranch, head, repo)
+			}
+			if namedPullReturns.Load() {
+				_, _ = fmt.Fprintf(w, "[%s]", pull(ownPR, headSHA))
+				return
+			}
+			if ambiguous.Load() {
+				_, _ = fmt.Fprintf(w, "[%s,%s]", pull(livePR, liveHead), pull(newerPR, pushedSHA))
+				return
+			}
+			_, _ = fmt.Fprintf(w, "[%s]", pull(livePR, liveHead))
+			return
+		}
+		_, _ = io.WriteString(w, "[]")
+	}})}
+	h := newWorkflowHandoffHarness(t, github, io.Discard, func(o *Options) {
+		o.State = HandoffProjectionForTest(o.Project)
+		o.StateTransactions = o.Pool
+	})
+	ctx, records := t.Context(), record.NewStore()
+	worker, err := claim.NewToken(testProject, key, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	given := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Minute)
+	step := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	ownPullState := record.PullRequestMerged
+	if fixture.clearPullRequest {
+		ownPullState = record.PullRequestOpen
+	}
+	pulls := []struct {
+		task, head string
+		number     int
+		entry      int64
+		state      record.PullRequestState
+	}{{sibling, pushedSHA, siblingPR, 2, record.PullRequestMerged}, {own, headSHA, ownPR, 1, ownPullState}}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key,
+			Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: given}
+		tasks := []record.PlanTask{
+			{Issue: key, Generation: 1, Task: own, PlanVersion: 1, BlockText: "Implement work.", State: record.TaskWaiting},
+			{Issue: key, Generation: 1, Task: sibling, PlanVersion: 1, BlockText: "Implement combine.", State: record.TaskWaiting, Needs: []string{own}},
+		}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: own, Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+			{Issue: key, Generation: 1, Task: own, Position: 2, Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
+			{Issue: key, Generation: 1, Task: sibling, Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+		}
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		issue := record.Issue{Key: key, Tree: key, Project: testProject, Title: key, Generation: 1, Status: "in_progress",
+			Repo: repo, GitHubRepo: repo, DefaultBranch: "main"}
+		if _, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Implementing); err != nil {
+			return err
+		}
+		for _, pull := range pulls {
+			task := storedTaskID(t, tx, records, key, 1, pull.task)
+			branch, err := records.AssignTaskBranch(ctx, tx, task)
+			if err != nil {
+				return err
+			}
+			if err := records.MoveTask(ctx, tx, task, step, record.TaskRunning); err != nil {
+				return err
+			}
+			started := given.Add(time.Duration(pull.entry) * time.Second)
+			if pull.task != own || !open {
+				pr := record.PullRequest{Issue: key, Repo: repo, Number: pull.number,
+					Branch: branch, Base: "main", HeadSHA: pull.head, State: pull.state, Generation: 1,
+					HeadUpdatedAt: started}
+				if pull.state == record.PullRequestMerged {
+					pr.MergedAt, pr.MergedAsOwn = started, true
+				}
+				if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+					return err
+				}
+			}
+			if _, err := records.StartRun(ctx, tx, task, step, record.RunStart{Claim: worker, StartedAt: started,
+				Entry: record.RunEntry{Entry: pull.entry, Task: "Implement " + pull.task + "."},
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: workflow.StepID(key, 1, ref.Place(), ref.Starts()), Task: pull.task,
+						Step: 1, Kind: record.PlaceStep, Role: "implementer", Agent: string(worker), Generation: 1, StartedAt: &started}
+				},
+			}); err != nil {
+				return err
+			}
+			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer,
+				Claim: worker, StepTask: pull.task, StepPlace: 1}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the two merged pull requests and their runs: %v", err)
+	}
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+	implementer.worksTask(t, supervise.RequestDeliver{ID: "outbox:implement-work", Task: "Implement " + own + ".",
+		Phase: phase.Implementing, Generation: 1, Entry: 1, Role: claim.RoleImplementer, PlanTask: own})
+
+	readRecord := func() Issue {
+		t.Helper()
+		response := h.operator(http.MethodGet, "/legion/v1/issues/"+key+"/record?claim="+string(worker), nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("issue record = %d: %s", response.Code, response.Body)
+		}
+		var view Issue
+		if err := json.Unmarshal(response.Body.Bytes(), &view); err != nil {
+			t.Fatalf("decode the issue record: %v", err)
+		}
+		return view
+	}
+	view := readRecord()
+	assertPull := func(where string, got *PullRequestView, number int, head string, state record.PullRequestState) {
+		t.Helper()
+		if got == nil || got.Repo != repo || got.Number != number || got.Head != head || got.State != string(state) {
+			t.Fatalf("%s pull request = %+v, want %s %s#%d at %s", where, got, state, repo, number, head)
+		}
+	}
+	assertPull("issue", view.PullRequest, siblingPR, pushedSHA, record.PullRequestMerged)
+	if len(view.Tasks) != len(pulls) {
+		t.Fatalf("issue record has %d tasks, want two", len(view.Tasks))
+	}
+	for _, pull := range pulls {
+		at := slices.IndexFunc(view.Tasks, func(task TaskView) bool { return task.ID == pull.task })
+		if at < 0 {
+			t.Fatalf("issue record has no task %q", pull.task)
+		}
+		if pull.task == own && open {
+			if view.Tasks[at].PullRequest != nil {
+				t.Fatalf("the open pull request is not recorded yet, got %+v", view.Tasks[at].PullRequest)
+			}
+		} else {
+			assertPull(pull.task, view.Tasks[at].PullRequest, pull.number, pull.head, pull.state)
+		}
+	}
+
+	assertPhase := func(view Issue, want phase.Phase) {
+		t.Helper()
+		at := slices.IndexFunc(view.Tasks, func(task TaskView) bool { return task.ID == own })
+		if at < 0 || view.Tasks[at].Phase != string(want) || view.CompletionPhase != phase.Implementing {
+			t.Fatalf("record = completion %s and tasks %+v, want an implementation completion for %q at %s",
+				view.CompletionPhase, view.Tasks, own, want)
+		}
+	}
+	assertPhase(view, phase.Implementing)
+	if late {
+		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			run, found, err := records.LatestRun(ctx, tx, key, record.StepPlace{Task: own, Kind: step.Kind, Place: step.Position})
+			if err != nil || !found {
+				return fmt.Errorf("read the served implementation run (found %t): %v", found, err)
+			}
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+			if fixture.clearPullRequest {
+				tag, err := tx.Exec(ctx, `delete from pull_requests where issue = $1 and repo = $2 and number = $3`, key, repo, ownPR)
+				if err != nil || tag.RowsAffected() != 1 {
+					return fmt.Errorf("clear the served run's pull request row: %v (removed %d)", err, tag.RowsAffected())
+				}
+				saved, found, err := records.LatestRun(ctx, tx, key, run.Ref.Place())
+				if err != nil || !found || !saved.PullRequest.Names(repo, ownPR) {
+					return fmt.Errorf("read the served run's saved pull request: got %+v, want %s#%d (found %t, err %v)",
+						saved.PullRequest, repo, ownPR, found, err)
+				}
+			}
+			task := storedTaskID(t, tx, records, key, 1, own)
+			return records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+		}); err != nil {
+			t.Fatalf("move the served task to testing: %v", err)
+		}
+		assertPhase(readRecord(), phase.Testing)
+	}
+
+	assertHandoffs := func(commit, handoffID string) {
+		t.Helper()
+		var rows []record.PhaseRow
+		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			rows, err = records.Phases(ctx, tx, key)
+			return err
+		}); err != nil {
+			t.Fatalf("read the handoff rows: %v", err)
+		}
+		for _, pull := range pulls {
+			at := slices.IndexFunc(rows, func(row record.PhaseRow) bool {
+				return row.Role == claim.RoleImplementer && row.StepTask == pull.task && row.StepPlace == 1
+			})
+			if at < 0 {
+				t.Fatalf("no implementer row for task %q", pull.task)
+			}
+			row := rows[at]
+			wantCommit, wantRecord := "", ""
+			if pull.task == own {
+				wantCommit, wantRecord = commit, handoffID
+			}
+			if row.HandoffCommit != wantCommit || row.HandoffRecord != wantRecord {
+				t.Fatalf("task %s handoff = %+v, want commit %q and record %q", pull.task, row, wantCommit, wantRecord)
+			}
+			if wantCommit == "" && (!row.CompletedAt.IsZero() || row.HandoffVersion != 0 || row.HandoffReport != "" || row.HandoffSession != "") {
+				t.Fatalf("task %s handoff = %+v, want no completion", pull.task, row)
+			}
+		}
+	}
+	submit := func(head string) *httptest.ResponseRecorder {
+		t.Helper()
+		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented",
+			Commit: head, Report: fmt.Sprintf(`{"head":%q}`, head)})
+	}
+	unavailable.Store(true)
+	refused(t, submit(headSHA), http.StatusServiceUnavailable, "HANDOFF_PULL_REQUEST_UNAVAILABLE")
+	if got := lists.Load(); got != 1 {
+		t.Fatalf("GitHub lists after the unavailable read = %d, want 1", got)
+	}
+	if len(h.handoffs.written) != 0 {
+		t.Fatalf("the unavailable read wrote %+v to Dispatch, want no writes", h.handoffs.written)
+	}
+	assertHandoffs("", "")
+	unavailable.Store(false)
+
+	refused(t, submit(pushedSHA), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+	if got := lists.Load(); got != 2 {
+		t.Fatalf("GitHub lists after the refusal = %d, want 2", got)
+	}
+	if len(h.handoffs.written) != 0 {
+		t.Fatalf("the refused handoff wrote %+v to Dispatch, want no writes", h.handoffs.written)
+	}
+	assertHandoffs("", "")
+	if fixture.clearPullRequest {
+		namedPullReturns.Store(true)
+	}
+
+	wantReads := int32(3)
+	if open {
+		ambiguous.Store(true)
+		refused(t, submit(headSHA), http.StatusServiceUnavailable, "HANDOFF_PULL_REQUEST_UNAVAILABLE")
+		if lists.Load() != 3 || len(h.handoffs.written) != 0 {
+			t.Fatalf("ambiguous pull requests: reads = %d, writes = %d, want 3 reads and no writes",
+				lists.Load(), len(h.handoffs.written))
+		}
+		assertHandoffs("", "")
+		ambiguous.Store(false)
+		wantReads = 4
+	}
+
+	completion(t, submit(headSHA))
+	if got := lists.Load(); got != wantReads {
+		t.Fatalf("GitHub lists after the corrected completion = %d, want %d", got, wantReads)
+	}
+	if len(h.handoffs.written) != 1 {
+		t.Fatalf("the corrected handoff wrote %+v to Dispatch, want one write", h.handoffs.written)
+	}
+	assertHandoffs(headSHA, h.writtenRecord(fmt.Sprintf(`{"head":%q}`, headSHA)).ID)
+	if late {
+		assertPhase(readRecord(), phase.Testing)
+		refused(t, submit(headSHA), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+		if lists.Load() != wantReads || len(h.handoffs.written) != 1 {
+			t.Fatalf("the duplicate read GitHub or wrote a handoff: reads = %d, writes = %d", lists.Load(), len(h.handoffs.written))
+		}
+
+		if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			numbers := []int{livePR}
+			if fixture.clearPullRequest {
+				numbers = append(numbers, ownPR)
+			}
+			for _, number := range numbers {
+				pr, err := records.PullRequestByNumber(ctx, tx, repo, number)
+				if err != nil {
+					return err
+				}
+				if pr != nil {
+					return fmt.Errorf("the late comparison recorded an open pull request: %+v", pr)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

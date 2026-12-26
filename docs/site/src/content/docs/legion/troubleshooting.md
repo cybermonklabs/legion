@@ -2238,44 +2238,64 @@ These arrive as comments on the Dispatch issue:
   A pull request a person already merged needs no second merge.
   The issue still runs its ordinary remaining task steps before `verifying`, then waits for
   [the close conditions](/legion/legion/concepts/#the-close).
-- **An implementer's completion refused `HANDOFF_NO_PULL_REQUEST`.** The implementer's completion
-  of implementing reads GitHub, as the implement App, for the open pull request on the issue's
-  branch, `legion/<KEY>`. For ordinary PR-based task work, a completion moves the issue on only
-  on a pull request open at the completion's commit, or its own pull request recorded merged.
-  One the daemon has not recorded yet (its opened webhook lost or still waiting) is recorded there
-  and the completion moves the issue on. An own pull request merged before `merging` keeps the
-  ordinary remaining task steps. With no eligible own pull request, the completion is refused
-  and nothing is recorded. Use the matching remedy:
+- **An implementer's completion refused `409 HANDOFF_NO_PULL_REQUEST`.** The daemon uses the
+  implement App to read open pull requests on the branch of the task the claim serves. A current
+  implementation can move on with an open pull request at the reported commit or with the task's
+  own pull request recorded as merged. The daemon records a matching open pull request it finds
+  before its webhook arrives. A task whose pull request merged early still runs its ordinary
+  remaining steps.
 
-  - For repository work, open a new pull request and complete on it.
+  For a late report on an issue with several tasks, the daemon checks the repository and pull
+  request number saved on the served run, even if the row for that pull request is missing.
+  A run with no saved pull request can use the sole open pull request on its branch. This late
+  check leaves the pull request record unchanged.
+
+  The refusal leaves the handoff unrecorded.
+
+  - If the daemon could not verify the saved pull request, send the report again when that pull
+    request is open on the task's branch or its merge is recorded.
+  - If a recorded merge names another head, send a report for the work at that merged head.
+  - If the refusal directs you to open a pull request for repository work, open it on the task's
+    branch and complete on it.
   - For a next change after a retained predecessor merge, with no own pull request and only an
     external record corrected, send the architect the exact changed record, version and evidence,
     then stop. Create no empty commit or pull request and claim no completion.
     Follow the [independent-result procedure](/legion/legion/concepts/#a-next-change-without-a-pull-request).
     This route does not accept `handoff_complete` without a pull request.
 
-  With the open pull request at another head, the completion is refused too, and nothing
-  is recorded; the refusal names that head and the completion's commit, and the way on for each of
-  the two cases below. The `legion` tool holds an implementing round's report `head` to `@-`, which
-  `legion/<KEY>@origin` carries, so the completion's commit is on the branch already. When the
-  pull request's head holds it, a newer commit is on the branch: the implementer stands on it
-  (`jj git fetch`, then, if it succeeds, `jj new 'exactly(remote_bookmarks(exact:"legion/<KEY>", exact:"origin"), 1)'`) and completes there with a report whose
-  `head` names it. When the completion's commit is newer, GitHub did not move the pull request onto
-  the push: the implementer carries it with an empty commit
-  (`jj new --no-edit --insert-after @- -m '<KEY>: carry the pull request to the pushed commit'`),
-  pushes it and completes at that new `@-`. When the record holds the issue's pull request closed
-  without merging, the refusal adds
-  `pull request #<n> is closed; your architect was told and decides this issue's phase.`: the
-  close already told the architect, and a pull request closed without merging never moves an
-  issue on. When
-  GitHub cannot be read (the token mint or the read fails), the completion is applied unread and
-  the daemon logs a warning, `api: read the open pull request on a completing implementer's
-  branch; …`; the issue moves on once a pull request is recorded open at the completion's commit,
-  by its opened, a reopen or a push of that commit. A merge recorded after such a completion moves
-  nothing: it tells the architect `pr-merged`, and the implementer's next completion moves the
-  issue on it. A pull request recorded open at another head tells the architect, and when the
-  daemon's next read of the issue finds none open on the branch the architect is told too
-  ([An architect is told `pull-request-missing`](#an-architect-is-told-pull-request-missing)).
+  If an open pull request is at another head, the refusal names both commits and gives commands
+  for the task's workspace and branch. When the pull request's head includes the reported
+  commit, stand on that head and complete with a report that names it. When the reported commit
+  is newer, use the command in the refusal to carry it with an empty commit, push it and
+  complete at the new `@-`.
+
+  On an issue with one task or no task list, the tool checks a current implementation's report
+  against local `@-` and the pushed branch. If the pull request merged and the branch was
+  deleted, both the report and local `@-` must name the recorded merged head. On an issue with
+  several tasks, check that the report still names your local `@-` before sending it.
+
+  If the refusal adds `pull request #<n> is closed; your architect was told and decides this issue's phase.`,
+  the close already told the architect. A pull request closed without merging never moves an
+  issue on.
+- **An implementer's completion refused `503 HANDOFF_PULL_REQUEST_UNAVAILABLE`.** On an issue
+  with several tasks, the daemon refuses the handoff before recording it in either of these cases.
+
+  - If the daemon cannot read the open pull requests on the task's branch, it logs
+    `api: could not read open pull requests for the completing task; completion refused` at Warn.
+    Call `handoff_complete` again with the same report once the daemon can read GitHub again.
+  - If a late report's run has no saved pull request and several open pull requests use its
+    branch, call `handoff_complete` again with the same report once the branch has one open
+    pull request.
+
+- **The daemon logged that an implementer's completion was applied unread.** On an issue with
+  one task or no plan, the daemon applies a current implementation's completion unread when
+  its GitHub token mint or pull request read fails. The daemon logs
+  `api: read the open pull request on a completing implementer's branch; the completion is applied unread, and the per-issue read records the pull request it finds`
+  at Warn. The issue moves on when a pull request is recorded open at the reported commit,
+  through an open, a reopen or a push. A later merge tells the architect `pr-merged`, and the
+  implementer's next completion moves the issue on. The daemon also tells the architect if it
+  records a pull request open at another head or next reads the branch and finds none open. See
+  [An architect is told `pull-request-missing`](#an-architect-is-told-pull-request-missing).
 - **A worker's completion refused `HANDOFF_STALE_ENTRY`.** The phase the completing turn was
   working ended under that turn, and the role has since been handed the phase's work again: the
   issue left the phase and came back, as when a request for changes ended a review round the
@@ -2341,10 +2361,12 @@ An approved head that is behind can advance to the merger. If GitHub reports a r
 or the repository requires an up-to-date head, the merger updates the branch. A clean base
 merge preserves the approval. GitHub still enforces the repository's rules.
 
-The pull request's state as the daemon sees it:
+The issue's top-level `pullRequest` is a summary for the whole issue.
+To read a task's pull request, select the task by ID and read its `tasks[].pullRequest` entry.
 
 ```sh
-legion state --config legion.yaml --json | jq '.issues["<KEY>"].pullRequest'
+legion state --config legion.yaml --json \
+  | jq --arg task '<TASK_ID>' '.issues["<KEY>"].tasks[]? | select(.id == $task) | .pullRequest'
 ```
 
 The daemon reads the checks GitHub reports and judges none of them, so no state there holds work

@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  For a reported implementation on a multi-task issue, `handoff_complete` sends the head from the
+  implementer's report. The daemon checks it against the pull request for the entry the claim
+  serves.
+time: 2026-12-25T14:18:13Z
+custom:
+  Issue: INFRA-3570

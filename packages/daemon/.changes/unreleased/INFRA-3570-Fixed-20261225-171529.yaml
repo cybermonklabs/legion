@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  Multi-task implementation handoffs check the pull request head for the served entry,
+  even after the task moves past implementation. The daemon checks the run's saved pull
+  request identity even if its row is missing. If it cannot read pull requests, or an unbound
+  late run has several open pull requests on its branch, the daemon returns
+  `HANDOFF_PULL_REQUEST_UNAVAILABLE` before recording the handoff.
+  Run `handoff_complete` again with the same report after the read recovers or the branch has
+  one open pull request.
+  Contract entry `20261225171543`.
+time: 2026-12-25T17:15:29Z
+custom:
+  Issue: INFRA-3570

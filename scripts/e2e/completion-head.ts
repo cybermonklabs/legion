@@ -4,7 +4,10 @@ import { daemonContract } from "../../packages/contracts/src/daemon-contract";
 import type { LegionRole } from "../../packages/contracts/src/legion-roles";
 import manifest from "../../packages/pi-legion/package.json";
 import { createLegionDaemonClient } from "../../packages/pi-shared/src/daemon-client";
-import { paneHandoffReport, stepCopy } from "../../packages/pi-shared/src/handoff-record";
+import {
+  handoffRecordFields,
+  paneHandoffReport,
+} from "../../packages/pi-shared/src/handoff-record";
 
 function refuse(why: string): never {
   console.error(`completion-head: ${why}`);
@@ -35,17 +38,10 @@ const report = paneHandoffReport(process.env);
 try {
   const record = await daemon.record(issue, { reader: operator, claim });
   if (record === undefined) throw new Error(`The daemon has no record for ${issue}`);
-  console.log(
-    JSON.stringify(
-      await report(
-        record.tasks === undefined
-          ? record
-          : { ...record, step: stepCopy(process.env, record, claim) },
-        role as LegionRole,
-        readFileSync(reportFile, "utf8")
-      )
-    )
-  );
+  const completingRole = role as LegionRole;
+  const body = readFileSync(reportFile, "utf8");
+  const fields = handoffRecordFields(process.env, record, claim, completingRole, body);
+  console.log(JSON.stringify(await report(fields, completingRole, body)));
 } catch (error) {
   console.error(`completion-head: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
