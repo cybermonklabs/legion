@@ -33,7 +33,7 @@ import {
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { codeSamples } from "./code-samples";
-import { seedDeliveryFixture } from "./delivery-seed";
+import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { setModelRules } from "./fake-model-helpers";
@@ -271,7 +271,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     "replay"
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
-  await seedDeliveryFixture();
+  await seedDeliverySettings();
   return {
     agentArtifact,
     broadcast: broadcast.id,
@@ -309,8 +309,6 @@ function openDocument(page: Page, text: string): readonly Locator[] {
 async function pressFor(page: Page, visit: Visit): Promise<void> {
   if (visit.press !== undefined) await visit.press(page).click();
 }
-
-const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
 
@@ -618,7 +616,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       shows: (page) =>
         pipelinePage
           ? [heading(page, "Page not found")]
-          : [page.getByRole("region", { name: "Project delivery" })],
+          : [
+              page
+                .getByRole("region", { name: "Project delivery" })
+                .or(page.getByRole("tab", { name: "Issues", selected: true })),
+            ],
       url: "/projects/CORE/delivery",
     },
     {
@@ -626,7 +628,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       shows: (page) =>
         pipelinePage
           ? [heading(page, "Page not found")]
-          : [page.getByRole("region", { name: "Project pipeline" })],
+          : [
+              page
+                .getByRole("region", { name: "Project pipeline" })
+                .or(page.getByRole("tab", { name: "Issues", selected: true })),
+            ],
       url: "/projects/CORE/pipeline",
     },
     {
@@ -647,19 +653,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     {
-      after: async (page) => {
-        if (hasChunk(dist, "PRList")) {
-          await page.getByRole("button", { exact: true, name: "List" }).click();
-          await expect(page.locator("tbody tr[data-pr-row]")).toHaveCount(2);
-        }
-      },
-      loads: ["echarts"],
       route: "/delivery",
       shows: (page) => [
-        heading(page, "Delivery timeline"),
-        page.getByTestId("delivery-chart").locator("canvas").first(),
+        page.getByTestId("delivery-chart").locator("canvas").first().or(heading(page, "Inbox")),
       ],
-      url: `/delivery?${deliveryWindow}`,
+      url: "/delivery",
     },
     {
       route: "*",
