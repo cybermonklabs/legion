@@ -26,7 +26,7 @@
 
 // `outage` and the event type registry build no schemas. Type imports are erased
 // by the compiler, so they build no edge a bundler would follow to the schemas.
-import type { CredentialPendingRow, MyReplyRow } from "./dispatch-api.generated";
+import type { CredentialPendingRow, components, MyReplyRow } from "./dispatch-api.generated";
 import type { DispatchScope } from "./dispatch-api-core";
 import { EVENT_TYPE_MEMBERS } from "./dispatch-api-event-members";
 import type { EventType } from "./dispatch-api-events";
@@ -1061,11 +1061,8 @@ export function isEventType(value: string): value is EventType {
 export const AGENT_INTERRUPT_NO_ANSWER_CAUSES = ["no_responder", "timeout", "unreadable"] as const;
 export type AgentInterruptNoAnswerCause = (typeof AGENT_INTERRUPT_NO_ANSWER_CAUSES)[number];
 
-export type AgentInterruptNoAnswerResponse = {
-  code: "AGENT_NO_ANSWER";
-  error: string;
-  cause?: AgentInterruptNoAnswerCause | undefined;
-};
+export type AgentInterruptNoAnswerResponse =
+  components["schemas"]["AgentInterruptNoAnswerResponse"];
 
 export function parseAgentInterruptNoAnswerResponse(
   value: unknown
