@@ -14,6 +14,34 @@ The task record belongs to the newest stored version only when that answer's Mar
 For an overlay test, it compiles a test binary with `go test -c -vet=off` and runs it in a temporary directory.
 It creates no directory in the checkout.
 
+## RPC evidence
+
+Live RPC, daemon and card-wake reads use one captured byte snapshot per decision.
+Only newline-terminated rows are complete records, and every complete row must decode as JSON before a reader selects a match.
+A nonempty suffix without its newline is unfinished even when its bytes already form valid JSON.
+
+Turn and activity decisions wait for an unfinished suffix instead of settling from an older complete prefix.
+Ready, startup-held-card and woke predicates may use a completed match before an unrelated unfinished suffix.
+A response read selects the last matching response among all completed rows in that snapshot; more than one response may have the same command id.
+These historical matches need no later notification for the unrelated suffix.
+
+Live readers return status 0 with a value or match, 1 for pending or no match, and 2 for an I/O or completed-record error.
+`rpc_settled` returns 0 for settled, 1 for confirmed unsettled, 2 for an error, and 3 when evidence is pending.
+The wait loops retain their existing wake channels and deadlines, and propagate errors instead of treating them as pending.
+The planning part records completed acts immediately, but sends an abort only after confirming that the session is unsettled, not while evidence is unfinished.
+A daemon or card-wake file not yet created remains pending only when its initialized parent resolves to a searchable directory.
+A denied ancestor, dangling leaf symlink, missing initialized RPC file or unreadable existing evidence is an error.
+
+Command-descriptor and sent-evidence writes return status 2 on failure, naming the failed destination.
+Startup, state, prompt and planning-part abort callers propagate that status without waiting for a response or reporting settlement.
+A command already sent is not retried when its sent-evidence append fails.
+
+At the run's bound, the diagnostic names unfinished turn or activity evidence rather than reporting an idle turn.
+Both the bound diagnostic and its output marker must be written before final merging; a failed write returns status 2.
+After the RPC writer stops, the final merge requires complete JSON records in both sent and received evidence.
+Malformed or unfinished final evidence returns status 2 and cannot append `exit=0`.
+Launch failures retain the specific RPC diagnostic as the final refusal, so scored runs record the failed destination rather than a generic launch error.
+
 ## Inspect a run's visible world
 
 Run `bun scripts/skill-scenarios/visible-world.ts <run-dir> [--live]` from `packages/pi-legion`.

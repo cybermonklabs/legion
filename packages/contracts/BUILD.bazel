@@ -257,6 +257,18 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_controller_p0",
+    srcs = ["fixtures/daemon-api/register.json"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
+    name = "reads_controller_p0_scored_run",
+    srcs = glob(["fixtures/daemon-api/contracts/*"]) + ["fixtures/daemon-api/released-contracts.json"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
     name = "srcs",
     srcs = glob(
         ["src/**"],
@@ -687,6 +699,7 @@ filegroup(
     ),
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
 )
 

@@ -300,11 +300,13 @@ exports_files(
         "dispatch-read.sh",
         "host-tools.sh",
         "pack-plugin.sh",
+        "plugin_pack.bzl",
         "step-models-check.ts",
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
 )
 

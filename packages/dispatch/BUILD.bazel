@@ -1518,6 +1518,28 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "reads_controller_p0",
+    srcs = glob(
+        [
+            "e2e/*",
+            "web/src/*",
+            "web/src/api/*",
+        ],
+        exclude = [
+            "**/*.test.ts",
+            "**/*.test.tsx",
+            "e2e/*.e2e.ts",
+        ],
+    ) + [
+        "e2e/broker-approval.e2e.ts",
+        "e2e/testdata/identity/dev-oidc-id-token.reused-email-new-subject.runtime-verified.json",
+        "package.json",
+        "tsconfig.json",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 exports_files(
     [
         "ARCHITECTURE.md",

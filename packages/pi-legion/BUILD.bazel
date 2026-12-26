@@ -3,6 +3,7 @@ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_sc
 load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_case_cap")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load("//scripts/e2e/lib:plugin_pack.bzl", "plugin_pack")
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
 load(":scripts/skill-scenarios/served-parsers.bzl", "repository_parsers", "served_parsers")
 
@@ -73,9 +74,13 @@ _SUITE_GO = [
 
 _LANES_BEFORE = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
 
+_IDS_BEFORE = "git update-ref HEAD \"$(git -c user.name=copy -c user.email=copy@localhost commit-tree -m 'the copy' \"$(git write-tree --missing-ok)\")\""
+
 _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
+
+_CONTROLLER_P0_INPUTS_TESTS = ["scripts/skill-scenarios/controller-p0-inputs.test.ts"]
 
 _REPLAY_TESTS = [
     "scripts/skill-scenarios/captured-asks.test.ts",
@@ -84,7 +89,7 @@ _REPLAY_TESTS = [
 
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
-    exclude = _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _REPLAY_TESTS,
+    exclude = _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _REPLAY_TESTS,
 ) + [
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
@@ -126,6 +131,52 @@ _GO_DATA = _RIG_DATA + _SUITE_GO + ["//:go_work"]
 
 _GO_TOOLS = ["go"] + _PLUGIN_TOOLS
 
+_CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + _PLUGIN_FIXTURES + [
+    "//:.gitignore",
+    "//:.omp-pin",
+    "//:bun.lock",
+    "//:go.work",
+    "//:go.work.sum",
+    "//:package.json",
+    "//packages/contracts:reads_controller_p0",
+    "//packages/daemon:docker/worker.Dockerfile",
+    "//packages/daemon/internal/prompts:markdown",
+    "//packages/daemon/internal/workflow:rig_test_files",
+    "//packages/dispatch:reads_controller_p0",
+    "//packages/envoy-client:reads_controller_p0",
+    "//packages/envoy-client:srcs",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/testnats:reads_controller_p0",
+    "//packages/envoy/scripts:reads_pi_legion",
+    "//packages/pi-envoy:reads_controller_p0",
+    "//packages/pi-shared:reads_controller_p0",
+    "//packages/test-fixtures:srcs",
+    "//scripts:bundled-dependencies.ts",
+    "//scripts:daemon-contract.sh",
+    "//scripts:package.json",
+    "//scripts:pi-plugin-prepack.sh",
+    "//scripts:third-party-notices.ts",
+    "//scripts/e2e/lib:all_files",
+    "//scripts/sessions:archive_reader",
+]
+
+_CONTROLLER_P0_SCORED_RUN_DATA = _CONTROLLER_P0_DATA + [
+    "//packages/contracts:reads_controller_p0_scored_run",
+    "//packages/daemon/internal/api:rig_test_files",
+    "//packages/daemon/internal/daemon:rig_test_files",
+    "//packages/pi-envoy:package.json",
+    "//packages/pi-shared:reads_controller_p0_scored_run",
+    "//skills:tree",
+]
+
+_CONTROLLER_P0_CASES = {
+    "t36": _CONTROLLER_P0_SCORED_RUN_DATA,
+    "t37": _CONTROLLER_P0_DATA + ["//skills:reads_controller_p0"],
+    "t38": _CONTROLLER_P0_SCORED_RUN_DATA,
+}
+
+plugin_pack(name = "rig_plugins")
+
 _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_TEXTS": "//packages/daemon:rig_test_binaries",
     "SKILL_SCENARIOS_PREBUILT_LISTENER": "//packages/envoy/cmd/listener:listener",
@@ -133,6 +184,7 @@ _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets",
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
+    "SKILL_SCENARIOS_PREBUILT_PLUGINS": ":rig_plugins",
 }
 
 _RIG_ENV = dict(
@@ -324,25 +376,47 @@ bun_test(
     tools = _GO_TOOLS,
 )
 
-bun_test(
-    name = "bun_test_controller_p0",
-    size = "small",
-    srcs = _CONTROLLER_P0_TESTS,
-    before = _LANES_BEFORE + "\n",
-    bun_args = _CONTROLLER_P0_TESTS,
-    data = _GO_DATA + _RIG_BINARIES.values(),
-    deadline = 60,
-    env = _RIG_ENV,
-    git_index = "objects",
-    overlay = API_GENERATED,
-    script = None,
-    services = [
-        "nats_jetstream",
-        "postgres_bun",
-    ],
-    tags = ["x86_64"],
-    tools = _GO_TOOLS + ["postgresql"],
-)
+[
+    bun_test(
+        name = "bun_test_controller_p0_" + case,
+        size = "small",
+        srcs = _CONTROLLER_P0_TESTS,
+        before = _IDS_BEFORE + "\n",
+        bun_args = [
+            "--timeout=60000",
+            "--test-name-pattern=^controller-p0.%s:" % case.upper(),
+        ] + _CONTROLLER_P0_TESTS,
+        data = data + _RIG_BINARIES.values(),
+        deadline = 60,
+        env = _RIG_ENV,
+        git_index = "ids",
+        overlay = API_GENERATED,
+        script = None,
+        services = [
+            "nats_jetstream",
+            "postgres_bun",
+        ],
+        tags = ["x86_64"],
+        tools = _GO_TOOLS + ["postgresql"],
+    )
+    for case, data in _CONTROLLER_P0_CASES.items()
+]
+
+[
+    bun_test(
+        name = "bun_test_controller_p0_%s_inputs" % case,
+        size = "small",
+        srcs = _CONTROLLER_P0_INPUTS_TESTS,
+        bun_args = _CONTROLLER_P0_INPUTS_TESTS,
+        data = data,
+        deadline = 60,
+        env = {"CONTROLLER_P0_CASE": case.upper()},
+        overlay = API_GENERATED,
+        script = None,
+        tags = ["x86_64"],
+    )
+    for case, data in _CONTROLLER_P0_CASES.items()
+]
 
 bun_test(
     name = "bun_test_replay",
@@ -501,6 +575,12 @@ exports_files(
 exports_files(
     ["scripts/skill-scenarios/rig.sh"],
     visibility = ["//visibility:private"],
+)
+
+# keep
+exports_files(
+    ["scripts/skill-scenarios/label-texts.sh"],
+    visibility = ["//packages/daemon:__pkg__"],
 )
 
 # keep

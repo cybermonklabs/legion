@@ -511,6 +511,15 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+filegroup(
+    name = "reads_controller_p0",
+    srcs = glob(
+        ["test/*"],
+        exclude = ["**/*.test.ts"],
+    ) + ["bin/dispatch.ts"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
 bun_build(
     name = "dispatch_js",
     srcs = [

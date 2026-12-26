@@ -1,11 +1,12 @@
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_case_cap")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:vet.bzl", "go_vet", "vet_tag_sources")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
 
 all_files()
@@ -36,6 +37,44 @@ rig_binaries(
         "//packages/daemon/internal/workflow:rig_binary": "workflow.test",
     },
     visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+_RIG_TEXTS_CASE_ADAPTER = "@rules_go//go/tools/bzltestutil/caprunner"
+
+_RIG_TEXTS_CAPS = go_case_cap(
+    "rig_texts_e2e_test",
+    {},
+    [
+        "//bazel/go:wrapper.sh",
+        _RIG_TEXTS_CASE_ADAPTER,
+    ],
+    None,
+)
+
+with_tools_test(
+    name = "rig_texts_e2e_test",
+    size = "small",
+    args = [
+        "$(rlocationpath //packages/pi-legion:scripts/skill-scenarios/label-texts.sh)",
+        "$(rlocationpath :rig_test_binaries)",
+        "$(rlocationpath %s)" % _RIG_TEXTS_CASE_ADAPTER,
+    ],
+    data = _RIG_TEXTS_CAPS.data + [
+        ":rig_test_binaries",
+        "//packages/daemon/internal/api:rig_test_files",
+        "//packages/daemon/internal/daemon:rig_test_files",
+        "//packages/daemon/internal/workflow:rig_test_files",
+        "//packages/pi-legion:scripts/skill-scenarios/label-texts.sh",
+    ],
+    deadline = 60,
+    env = _RIG_TEXTS_CAPS.env,
+    services = ["postgres"],
+    tags = [
+        "go-case-cap",
+        "x86_64",
+    ],
+    test = "rig-texts-e2e-run.sh",
+    tools = ["jj"],
 )
 
 bun_script_test(

@@ -623,6 +623,109 @@ describe("while the start-turn mark names the session", () => {
     expect(host.sent).toEqual([wakeMessage(oneCard)]);
   });
 
+  test("records the startup release when the first callback runs after the cap", async () => {
+    const host = cardWakeHarness({ record: true, startupTurnCapMs: 3_000 });
+    host.markSent(1_000);
+    host.setIdle(true);
+    host.message(host.card("delayed-first-check").message);
+    host.advance(4_500);
+    await host.fire();
+
+    expect(host.delays).toEqual([0]);
+    expect(host.records).toEqual([
+      { startupReleased: { sentAt: 1_000, capMs: 3_000, at: 5_500 } },
+      { woke: 1 },
+    ]);
+    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+  });
+
+  test("records the startup release at the poll that reaches the effective cap", async () => {
+    const host = cardWakeHarness({ record: true, startupTurnCapMs: 2_500 });
+    host.markSent(1_000);
+    host.setIdle(true);
+    host.message(host.card("polled-release").message);
+    await host.fire();
+    host.advance(1_000);
+    await host.fire();
+    host.advance(1_000);
+    await host.fire();
+    expect(host.sent).toEqual([]);
+
+    host.advance(500);
+    await host.fire();
+
+    expect(host.delays).toEqual([0, 1_000, 1_000, 500]);
+    expect(host.records).toEqual([
+      { heldFor: 1_000, at: 1_000 },
+      { heldFor: 1_000, at: 2_000 },
+      { heldFor: 500, at: 3_000 },
+      { startupReleased: { sentAt: 1_000, capMs: 2_500, at: 3_500 } },
+      { woke: 1 },
+    ]);
+    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+  });
+
+  test("records the default startup cap used by an expired sent mark", async () => {
+    const host = cardWakeHarness({ record: true });
+    host.markSent(1_000);
+    host.setIdle(true);
+    host.message(host.card("default-cap-release").message);
+    host.advance(30_000);
+    await host.fire();
+
+    expect(host.records).toEqual([
+      { startupReleased: { sentAt: 1_000, capMs: 30_000, at: 31_000 } },
+      { woke: 1 },
+    ]);
+    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+  });
+
+  test("does not repeat the startup release for a later folded card", async () => {
+    const host = cardWakeHarness({ record: true, startupTurnCapMs: 3_000 });
+    host.markSent(1_000);
+    host.setIdle(true);
+    host.message(host.card("first-release").message);
+    host.advance(3_000);
+    await host.fire();
+    host.message(host.card("after-release").message);
+    await host.fire();
+
+    expect(host.records).toEqual([
+      { startupReleased: { sentAt: 1_000, capMs: 3_000, at: 4_000 } },
+      { woke: 1 },
+      { woke: 1 },
+    ]);
+    expect(host.sent).toEqual([wakeMessage(oneCard), wakeMessage(oneCard)]);
+  });
+
+  for (const mark of ["absent", "unsent", "foreign"] as const) {
+    test(`records no startup release for an ${mark} start-turn mark`, async () => {
+      const host = cardWakeHarness({ record: true, startupTurnCapMs: 3_000 });
+      if (mark === "unsent") host.markUnsent();
+      if (mark === "foreign") host.markSent(1_000, "ses_task_subagent");
+      host.setIdle(true);
+      host.message(host.card(`no-release-${mark}`).message);
+      host.advance(4_000);
+      await host.fire();
+
+      expect(host.records).toEqual(
+        mark === "unsent" ? [{ heldFor: 1_000, at: 5_000 }] : [{ woke: 1 }]
+      );
+      expect(host.sent).toEqual(mark === "unsent" ? [] : [wakeMessage(oneCard)]);
+    });
+  }
+
+  test("releases the startup hold without recording when no recorder is configured", async () => {
+    const host = cardWakeHarness({ startupTurnCapMs: 3_000 });
+    host.markSent(1_000);
+    host.setIdle(true);
+    host.message(host.card("unrecorded-release").message);
+    host.advance(4_500);
+    await host.fire();
+
+    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+  });
+
   test("ignores a mark whose start was sent the cap ago or more", async () => {
     const rpc = cardWakeHarness();
     rpc.markSent(rpc.clock() - STARTUP_TURN_CAP_MS);

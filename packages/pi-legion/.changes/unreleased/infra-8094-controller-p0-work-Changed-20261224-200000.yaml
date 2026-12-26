@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+    The skill-scenario rig does less work in each controller-p0 run. `rig.sh batch-scored` compiles
+    the label's world, launch and plan-check tests without running them only for a scenario whose
+    runs read no world texts (scored-scenarios.ts `worldTexts`) over the prebuilt checkout, whose
+    tests `//packages/daemon:rig_texts_e2e_test` runs; every other tree runs them as before.
+    `rig_plugins` packs pi-envoy and pi-legion once in Bazel, and `rig.sh profile` of the checkout they
+    were packed from installs those tarballs (`SKILL_SCENARIOS_PREBUILT_PLUGINS`,
+    `install-plugin-profile.sh --tarball`) in place of two packs. Under
+    `SKILL_SCENARIOS_REQUIRE_PREBUILT` a rig process keys its checkout's tree once, at its first need,
+    reads the key again as it ends, and fails naming both keys when the tree changed;
+    `label-texts.sh key` keys a changed tree without the blobs of its commit. `launch_rpc` waits on
+    facts in place of polls: the claim's ready on a byte the daemon stand-in writes (`--wake`), each
+    RPC answer on its frame, a look that missed on the session's settling, and Oh My Pi's exit on the
+    end of a fifo whose one writer is its launcher, until the run's deadline, after which the rig
+    stops Oh My Pi and the run fails by name.
+    Where the label's launch answer holds `start`, the daemon's start, a controller-p0 run sends it
+    once the claim is ready and the kept tick's card is held, as the daemon's shim does, and ends on
+    the card wake's turn (`ENVOY_CARD_WAKE_RECORD_FILE`). A label tree whose launch answer holds no
+    `start`, or a run under `SKILL_SCENARIOS_STARTUP_TURN_CAP_MS`, sends no start, and the card waits
+    out pi-envoy's startup cap. Each rig service's start waits on its own listening line
+    (`start_listening`), which also gives the value the line names.
+time: 2026-12-24T20:00:00Z
+custom:
+    Issue: INFRA-8094

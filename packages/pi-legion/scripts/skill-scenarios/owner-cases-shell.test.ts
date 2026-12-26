@@ -279,6 +279,8 @@ describe("owner_cases_session", () => {
         "launch_env",
         "owner_launch",
         "owner_cases_launch",
+        "announced",
+        "start_listening",
         "owner_daemon",
         "owner_cases_arm",
         "owner_cases_entry",

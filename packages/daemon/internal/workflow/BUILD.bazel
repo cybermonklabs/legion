@@ -178,3 +178,16 @@ exports_files(
     ["engine_dispatch.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
+
+# keep
+filegroup(
+    name = "rig_test_files",
+    srcs = [
+        "handoff_line_extract.txt",
+        "rig_world_test.go",
+    ],
+    visibility = [
+        "//packages/daemon:__pkg__",
+        "//packages/pi-legion:__pkg__",
+    ],
+)
