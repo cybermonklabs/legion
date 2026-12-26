@@ -1759,16 +1759,15 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	for {
 		rule := facts.Rule.OrMain()
 		held := record.HoldersOf(issues, slots)
-		stopped, opened, resumed := false, false, false
+		opened, resumed := false, false
 		moves.round()
 		for at, candidate := range line {
 			issue := candidate.Issue
 			place := at + 1
 			if heldKeys(issue.Key) {
 				moves.pass(candidate, place, record.PassedHeldKey)
-				waits.stop(line[at:])
-				stopped = true
-				break
+				waits.stop(line[at : at+1])
+				continue
 			}
 			on := blockers.LineWaitsOn(rows, candidate)
 			waits.reach(issue.Key, on)
@@ -1908,7 +1907,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			admitted++
 		}
-		if stopped || (!opened && !resumed) {
+		if !opened && !resumed {
 			break
 		}
 		if err := refreshLine(); err != nil {
@@ -2578,7 +2577,14 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	if len(owed) > 0 || len(a.failedArchitects(read, floor)) > 0 {
+	if len(owed) > 0 {
+		return true, nil
+	}
+	failed, err := a.failedArchitects(ctx, tx, read)
+	if err != nil {
+		return false, err
+	}
+	if len(failed) > 0 {
 		return true, nil
 	}
 	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, false)
@@ -2903,7 +2909,7 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			pg.OnCommit(ctx, behind)
 		}
 	}
-	if err := a.retryFailedArchitects(ctx, tx, read, floor); err != nil {
+	if err := a.retryFailedArchitects(ctx, tx, read, owed); err != nil {
 		return err
 	}
 	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, false)

@@ -2,7 +2,7 @@ kind: Changed
 body: >-
     An answer or approval on a backlog or icebox root neither changes its status nor notifies the
     controller. Set the root to todo to restart it. The next architect reads the answer in
-    Dispatch. The daemon does not send copies queued by earlier builds.
+    Dispatch. The daemon retires earlier copies for its own project when it starts.
 time: 2026-12-22T18:45:33Z
 custom:
     Issue: INFRA-9487

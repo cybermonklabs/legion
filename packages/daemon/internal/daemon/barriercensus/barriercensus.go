@@ -89,7 +89,7 @@ var census = []string{
 	"internal/store/pause.go Store.Pause TransactScoped(treelock.Exclusive())",
 	"internal/store/project_release.go Store.StartProjectRelease TransactScoped(treelock.Exclusive())",
 	"internal/store/release_cancel.go Store.cancelIssueRelease TransactScoped(treelock.Exclusive())",
-	"internal/store/retired_outbox.go Store.RetireMergeForwardAtBoot TransactScoped(treelock.Exclusive())",
+	"internal/store/retired_outbox.go Store.RetireObsoleteWorkAtBoot TransactScoped(treelock.Exclusive())",
 	"internal/store/tree_lifecycle.go Store.AdmitClaim TransactScoped(treelock.Exclusive())",
 	"internal/store/tree_lifecycle.go Store.CheckLaunch TransactScoped(treelock.Exclusive())",
 	"internal/store/tree_lifecycle.go Store.CleanupReservedTree TransactScoped(treelock.Exclusive())",

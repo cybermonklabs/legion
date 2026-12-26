@@ -172,10 +172,12 @@ The daemon is one pipeline, and each stage has one home:
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
-- A root architect's claim failure queues a start of it in the same transaction while the daemon runs its tree, so its `worker-died` waits for the next session.
+- When a root architect fails while the daemon runs its tree, the daemon queues a start in the transaction that records the failure.
   The outbox runs that start as any start of a failed claim, and retries it on its backoff until a launch takes.
-  Admission also queues a taskless start for a failed root architect whose tree holds a slot and has no start queued.
-  A root architect's death and a missing design gate are reported to its architect, not to the controller.
+  Admission queues a taskless start for the failed architect of a root that holds a slot and has no start queued for its run.
+  Failure alone does not restart an architect whose issue waits on that architect's matching open question or approval request.
+  The root architect's failure notice waits for the next session even when admission queues the start later.
+  A root architect's failure and a missing design gate go to its architect, not to the controller.
 
 - The daemon sends no task on its own because an agent is silent.
   An agent between turns with no task gets its task through its plugin, which asks the daemon for it (`POST /legion/v1/claims/task`), and the daemon answers from its record: the task delivery the claim holds, the phase's resume task, or the owner step of an acceptance its architect owes.
@@ -295,7 +297,7 @@ The daemon is one pipeline, and each stage has one home:
 ## Build and deploy
 
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`.
-`docker/worker.Dockerfile` builds the worker image, `ghcr.io/cybermonklabs/legion-worker` (`.github/workflows/worker-image.yaml`).
+`docker/worker.Dockerfile` builds `ghcr.io/cybermonklabs/legion-worker` in `release.yaml` for production and `worker-image-build.yaml` for tests.
 Agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
 ## Where to start

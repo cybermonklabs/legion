@@ -55,6 +55,7 @@ go_library(
         "workspace_no_reader_notice.go",
         "workspace_release.go",
     ],
+    embedsrcs = ["retired_parked_answers.sql"],
     importpath = "github.com/sjawhar/legion/daemon/internal/store",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
