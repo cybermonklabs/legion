@@ -5,39 +5,68 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *server) writeStatusChangeAnswer(w http.ResponseWriter, r *http.Request, answer statusChangeAnswer) {
-	s.projectStatusChangeKeys(r.Context(), &answer.Issue, answer.Changed)
-	WriteJSON(w, http.StatusOK, answer)
+	answer.Changed = s.projectStatusChangeKeys(r.Context(), &answer.Issue, answer.Changed)
+	s.writeProjectedStatusChange(w, r, http.StatusOK, answer)
 }
 
-func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue, changed []statusChangeEntry) {
+func (s *server) projectStatusChangeKeys(ctx context.Context, issue *model.Issue, changed []statusChangeEntry) []statusChangeEntry {
 	if (issue == nil && len(changed) == 0) || !viewerHidesRows(ctx) {
-		return
+		return changed
 	}
-	fields := make([]**string, 0, 2+3*len(changed))
+	if len(changed) > 0 {
+		keys := make([]string, len(changed))
+		for i := range changed {
+			keys[i] = changed[i].Key
+		}
+		hidden, err := hiddenIssueKeys(ctx, s.deps.Store.Pool, keys)
+		if err != nil {
+			slog.WarnContext(ctx, "dispatch: omit unverified changed entries from a status reply", "route", routeName(ctx), "error", err)
+		}
+		changed = slices.DeleteFunc(slices.Clone(changed), func(entry statusChangeEntry) bool {
+			return err != nil || hidden[entry.Key]
+		})
+	}
+	fields := make([]**string, 0, len(changed))
 	if issue != nil {
-		fields = append(fields, &issue.Parent, &issue.PriorityFrom)
+		projectWrittenIssue(ctx, s.deps.Store.Pool, issue)
 	}
 	for i := range changed {
 		entry := &changed[i]
 		fields = append(fields, &entry.Parent)
 		if entry.Issue != nil {
-			fields = append(fields, &entry.Issue.Parent, &entry.Issue.PriorityFrom)
+			projectWrittenIssue(ctx, s.deps.Store.Pool, entry.Issue)
 		}
 	}
 	projectIssueKeyFields(ctx, s.deps.Store.Pool, fields...)
+	return changed
 }
 
-// It shapes the handler's refusals and the keyed layer's (refuseStatusChangeKey); every other
+func (s *server) writeProjectedStatusChange(w http.ResponseWriter, r *http.Request, status int, answer any) {
+	encoded, err := json.Marshal(answer)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	projected, _, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, status, encoded)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, status, json.RawMessage(projected))
+}
+
 func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request, err error, changed []statusChangeEntry) {
-	s.projectStatusChangeKeys(r.Context(), nil, changed)
+	changed = s.projectStatusChangeKeys(r.Context(), nil, changed)
 	if changed == nil {
 		changed = []statusChangeEntry{}
 	}
@@ -45,7 +74,7 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	if errors.As(err, &conflict) {
 		code, status := refusalPair(r, apicode.ParentStatusConflict)
 		body := conflict.body(code)
-		WriteJSON(w, status, statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
+		s.writeProjectedStatusChange(w, r, status, statusChangeConflict{Code: body.Code, Error: body.Error, Issues: body.Issues, Changed: changed})
 		return
 	}
 	refused := &errorAnswer{outer: w, header: http.Header{}, status: http.StatusOK}
@@ -56,10 +85,9 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		return
 	}
 	maps.Copy(w.Header(), refused.header)
-	WriteJSON(w, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
+	s.writeProjectedStatusChange(w, r, refused.status, statusChangeRefusal{Code: body.Code, Error: body.Error, Changed: changed})
 }
 
-// refuseStatusChangeKey is the route's keyedRoute.refuse: a refusal the request-key layer decides
 func (s *server) refuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
 	var point statusChangeRecovery
 	if recovery != nil {

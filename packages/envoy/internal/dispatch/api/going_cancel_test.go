@@ -7,7 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
 type heldCardAnswerer struct {
@@ -26,10 +28,14 @@ func (h heldCardAnswerer) Run(ctx context.Context, _ going.Request, _ func(going
 	return nil
 }
 
-func assertGoingCancel(t *testing.T, reason, code string, tryOther bool) {
+func assertGoingCancel(t *testing.T, reason, code string, tryOther, missingNode bool) {
 	t.Helper()
 	held := heldCardAnswerer{started: make(chan struct{}), release: make(chan struct{}), stopped: make(chan error, 1)}
-	rig := newGoingRoutesRig(t, held)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{answerer: held, clock: clocktest.Held()})
+	rig := goingRoutesRig{handler: handler, server: served, database: database}
+	if !served.deps.Store.Pool.IsRequest() {
+		t.Fatal("cancellation fixture must serve requests through the request-role pool")
+	}
 	t.Cleanup(func() { close(held.release) })
 	asked := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/going-requests", map[string]string{"words": "When do pelicans arrive?"}, "alice")
 	run := decodeBody[askedRun](t, wantStatus(t, "start card", asked, http.StatusCreated))
@@ -55,10 +61,27 @@ func assertGoingCancel(t *testing.T, reason, code string, tryOther bool) {
 	}
 	wantStatus(t, "invalid cancellation reason", dispatchRequest(t, rig.handler, http.MethodPut, cancelPath,
 		map[string]string{"reason": "pause"}, "alice"), http.StatusBadRequest)
+	if missingNode {
+		tag, err := rig.database.Pool.Exec(t.Context(), `delete from graph_nodes where kind = $1 and id = $2`, graphstore.KindInteraction, run.ID)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("remove only the card's interaction node: rows=%d err=%v, want one row", tag.RowsAffected(), err)
+		}
+	}
 	response := wantStatus(t, "owner PUT cancellation", dispatchRequest(t, rig.handler, http.MethodPut, cancelPath, body, "alice"), http.StatusOK)
 	cancelled := decodeBody[goingCancellation](t, response)
 	if cancelled.ID != run.ID || cancelled.CancelledAt.IsZero() {
 		t.Fatalf("cancellation = %+v, want run %s and a cancellation time", cancelled, run.ID)
+	}
+	if missingNode {
+		node, found, err := graphstore.ReadNode[graphstore.InteractionAttributes](t.Context(), rig.database.Pool, graphstore.KindInteraction, run.ID)
+		if err != nil || !found {
+			t.Fatalf("read the interaction node reconstructed by cancellation: found=%t err=%v", found, err)
+		}
+		attributes, ok := node.Attributes.(graphstore.InteractionAttributes)
+		if !ok || attributes.Source != graphstore.SourceGoingRequests || attributes.Words != "When do pelicans arrive?" ||
+			node.MadeBy.Kind != "user" || node.MadeBy.ID != "alice" {
+			t.Fatalf("cancellation reconstructed a different interaction: %+v", node)
+		}
 	}
 	select {
 	case err := <-held.stopped:
@@ -88,13 +111,17 @@ func assertGoingCancel(t *testing.T, reason, code string, tryOther bool) {
 }
 
 func TestANewQuestionCancelsTheCardBefore(t *testing.T) {
-	assertGoingCancel(t, "superseded", "ANSWER_SUPERSEDED", false)
+	assertGoingCancel(t, "superseded", "ANSWER_SUPERSEDED", false, false)
 }
 
 func TestACancelledCardStopsItsModelCallWithinOneSecond(t *testing.T) {
-	assertGoingCancel(t, "stopped", "ANSWER_STOPPED", false)
+	assertGoingCancel(t, "stopped", "ANSWER_STOPPED", false, false)
 }
 
 func TestOnlyTheAskerCancelsACard(t *testing.T) {
-	assertGoingCancel(t, "stopped", "ANSWER_STOPPED", true)
+	assertGoingCancel(t, "stopped", "ANSWER_STOPPED", true, false)
+}
+
+func TestACancelledCardRebuildsItsMissingInteractionNode(t *testing.T) {
+	assertGoingCancel(t, "stopped", "ANSWER_STOPPED", true, true)
 }

@@ -153,15 +153,14 @@ var consumerRepairsPublish = []string{
 }
 
 var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, []string{"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"}, sessionConsumerPublish, []string{namesRead}, selectionBucketPublish, consumerRepairsPublish),
-	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*")
+	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*", "dispatch.session-access.v1")
 
-var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}
+var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles", "dispatch.session-access.status.v1", "_INBOX_envoy_session_access.>"}
 
 var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}
 
 var listenerSubscribeDeny = []string{"notifications.ci.>"}
 
-// If this test fails because it is brittle, delete it.
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
@@ -180,7 +179,6 @@ func TestWebhookListenerHostPermissions(t *testing.T) {
 
 func init() { webhookListenerGrant = core.WebhookListenerHostPermissions }
 
-// If this test fails because it is brittle, delete it.
 func TestListenerHostPermissionsHoldTheConsumerCallsAndEveryTopic(t *testing.T) {
 	t.Parallel()
 	grant := core.ListenerHostPermissions("example-host-a")
@@ -193,7 +191,6 @@ func TestListenerHostPermissionsHoldTheConsumerCallsAndEveryTopic(t *testing.T) 
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestListenerPermissionsNameTheDurableAndQueueOfAMachineIDWithASpace(t *testing.T) {
 	t.Parallel()
 	p := core.ListenerPermissions("example host")
@@ -293,7 +290,6 @@ func TestNoRenderedSetSubscribesTheCILane(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T) {
 	t.Parallel()
 	require.NotContains(t, core.SessionPermissions().Subscribe.Allow, "notifications.>")
@@ -304,6 +300,42 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 func TestDispatchMayPublishDirectSendOrigins(t *testing.T) {
 	t.Parallel()
 	require.Contains(t, core.DispatchPermissions("example-host-a").Publish.Allow, "envoy.private.direct_send.origin.*.*.*")
+}
+
+func TestRenderedSessionAccessPermissionsKeepRequestsAndRepliesOnServiceAccounts(t *testing.T) {
+	t.Parallel()
+	requesters := map[string]bool{
+		"listener":              true,
+		"listener host":         true,
+		"webhook listener host": true,
+		"dispatch":              true,
+		"edge":                  true,
+	}
+	for name, p := range permissionSets(t) {
+		t.Run(name, func(t *testing.T) {
+			publish, subscribe := renderedRules(t, p)
+			for _, row := range []struct {
+				direction string
+				entries   []string
+				subject   string
+				want      bool
+			}{
+				{"publish requests", publish, "dispatch.session-access.v1", requesters[name]},
+				{"publish replies", publish, "_INBOX_envoy_session_access.test", name == "dispatch"},
+				{"subscribe requests", subscribe, "dispatch.session-access.v1", name == "dispatch"},
+				{"subscribe replies", subscribe, "_INBOX_envoy_session_access.test", requesters[name]},
+				{"publish status", publish, "dispatch.session-access.status.v1", name == "dispatch"},
+				{"subscribe status", subscribe, "dispatch.session-access.status.v1", requesters[name] || name == "host"},
+			} {
+				require.Equal(t, row.want, slices.ContainsFunc(row.entries, func(entry string) bool {
+					return subjectAdmits(entry, row.subject)
+				}), row.direction)
+			}
+			if name == "dispatch" {
+				require.Contains(t, subscribe, "dispatch.session-access.v1 dispatch-session-access")
+			}
+		})
+	}
 }
 
 func permissionSets(t *testing.T) map[string]core.Permissions {
@@ -379,7 +411,6 @@ func roomSetProblem(name string, p core.Permissions, dispatch bool) error {
 	return nil
 }
 
-// If this test fails because it is brittle, delete it.
 func TestOnlyTheListenersOwnSetsHoldTheSessionConsumersCalls(t *testing.T) {
 	t.Parallel()
 	require.Subset(t, core.ListenerPermissions("example-host-a").Publish.Allow, sessionConsumerPublish)
@@ -437,7 +468,6 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	require.Equal(t, listenerDeny, core.ListenerHostPermissions("example-host-a").Publish.Deny)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestDaemonPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
@@ -507,7 +537,6 @@ func TestTheTaskBucketMatcherAdmitsWhatNATSAdmits(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestListenerPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
 	for name, p := range map[string]core.Permissions{
@@ -521,19 +550,16 @@ func TestListenerPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestHostPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
 	requireNoTaskBucketGrant(t, core.HostPermissions("example-host-a"))
 }
 
-// If this test fails because it is brittle, delete it.
 func TestDispatchPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
 	requireNoTaskBucketGrant(t, core.DispatchPermissions("example-host-a"))
 }
 
-// If this test fails because it is brittle, delete it.
 func TestEdgePermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
 	for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {
@@ -541,13 +567,11 @@ func TestEdgePermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestDaemonPermissionsHoldNoTaskBucketGrant(t *testing.T) {
 	t.Parallel()
 	requireNoTaskBucketGrant(t, core.DaemonPermissions())
 }
 
-// If this test fails because it is brittle, delete it.
 func TestListenerBucketsHoldNoTaskBucket(t *testing.T) {
 	t.Parallel()
 	require.NotContains(t, bus.ListenerBuckets(), legiontasks.Bucket)

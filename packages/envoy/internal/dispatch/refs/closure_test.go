@@ -497,7 +497,7 @@ func ownItemBlocksJoinBefore(kind ItemKind, tables itemTables) explaintest.Part 
 	return explaintest.Part{
 		Name:   "the plain join of each own " + string(kind) + "'s blocks",
 		Opens:  "cross join lateral (\n\t\t\t\tselect b.node_id from " + tables.blocks + " b",
-		Closes: unhiddenKind(kind.BlockKind(), `b.node_id`, closureSeen),
+		Closes: VisibleKind(kind.BlockKind(), `b.node_id`, closureSeen),
 		Text:   "join " + tables.blocks + " b on b." + tables.item + " = o.id\n\t\t\twhere " + itemBlockCurrent + " and ",
 	}
 }

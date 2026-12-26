@@ -91,6 +91,7 @@ func presentCountedRead(t testing.TB, ctx context.Context, database *store.Store
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, tx, parameters.viewer)
 	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)

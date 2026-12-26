@@ -132,7 +132,12 @@ func (r *Reader) Issues(keys []string) (map[string]bool, error) {
 		}
 	}
 	if len(unknown) > 0 {
-		found, err := resolveIssueTargets(r.ctx, r.q, unknown)
+		var found map[string]struct{}
+		err := store.AsOwnerIn(r.ctx, r.q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
+			var err error
+			found, err = resolveIssueTargets(r.ctx, q, unknown)
+			return err
+		})
 		if err != nil {
 			r.failed("read the issues a text writes bare", err)
 			return nil, nil

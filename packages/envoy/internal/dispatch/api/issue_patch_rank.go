@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const rankMoveAttempts = 3
@@ -106,7 +107,12 @@ func (s *server) appendRankRunEvents(
 	for i, issue := range rewritten {
 		keys[i] = issue.Key
 	}
-	payloads, err := loadIssueEventPayloads(ctx, tx, keys)
+	var payloads map[string]model.IssueEventPayload
+	err := store.AsOwnerIn(ctx, tx, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
+		var err error
+		payloads, err = loadIssueEventPayloads(ctx, q, keys)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

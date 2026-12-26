@@ -414,7 +414,7 @@ func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pip
 		embedder, textVersion = &trace.embedder, &trace.textVersion
 	}
 	origin := trace.origin
-	_, err = s.deps.Store.Pool.Exec(ctx, searchRecordInsert,
+	_, err = s.deps.System.Pool.Exec(ctx, searchRecordInsert,
 		trace.id, trace.started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
 		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
 		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.totalUS,

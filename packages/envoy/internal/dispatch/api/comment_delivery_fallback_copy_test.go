@@ -157,12 +157,12 @@ func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, 
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		outbox.New(outbox.Deps{
+		outbox.New(withRecipientAccess(outbox.Deps{
 			Store: deps.Store, Publisher: publisher, Broker: deps.Events,
 			Listen:     deps.Store.Pool.Listener,
 			Intents:    relayOf(deps),
 			RoleClaims: claimedRole{}, Sessions: claimedRole{},
-		}).Run(ctx)
+		})).Run(ctx)
 	}()
 	defer func() {
 		cancel()

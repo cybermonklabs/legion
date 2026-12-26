@@ -1,14 +1,14 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
 )
 
 var _ = declareRoute(routeDecl{
-	Method:  http.MethodPost,
-	Pattern: "/api/v1/agents/{session_id}/artifacts",
-	Auth:    authAny,
-	Sight:   sightPath,
+	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+	Method:     http.MethodPost, Pattern: "/api/v1/agents/{session_id}/artifacts", Auth: authAny,
+	Sight: sightPath,
 	Description: "Upload a file or image to an agent's conversation (multipart, as an issue upload, its kind read from " +
 		"its bytes): ref_key agent/<session_id>/<slug>, addressed " +
 		"dispatch://agent/<session_id>/artifact/<slug>. It holds files and images only: a markdown document " +

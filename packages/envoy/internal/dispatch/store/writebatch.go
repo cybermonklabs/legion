@@ -14,22 +14,30 @@ type WriteBatch struct {
 	builds []func() ([]any, error)
 	last   []*lastStatement
 	run    string
+
+	ownerRules []OwnerRule
+	switches   []ownerSwitches
+	asOwner    bool
 }
 
 type lastStatement struct {
-	key    string
-	values []any
-	build  func(values []any) (what, sql string, args []any)
+	key     string
+	values  []any
+	build   func(values []any) (what, sql string, args []any)
+	asOwner bool
 }
 
+// QueueLast groups values by key and execution role, then builds one statement per group after
+// the batch's ordinary statements. An owner scope must survive deferral so private maintenance
+// cannot run after its authorization's role switches have already closed.
 func (b *WriteBatch) QueueLast(key string, value any, build func(values []any) (what, sql string, args []any)) {
 	for _, last := range b.last {
-		if last.key == key {
+		if last.key == key && last.asOwner == b.asOwner {
 			last.values = append(last.values, value)
 			return
 		}
 	}
-	b.last = append(b.last, &lastStatement{key: key, values: []any{value}, build: build})
+	b.last = append(b.last, &lastStatement{key: key, values: []any{value}, build: build, asOwner: b.asOwner})
 }
 
 type runContextKey struct{}
@@ -139,13 +147,26 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	b.last = nil
 	for _, statement := range last {
 		what, sql, args := statement.build(statement.values)
-		b.Queue(what, sql, args...)
+		if statement.asOwner {
+			queueAsOwner(b, func(b *WriteBatch) { b.Queue(what, sql, args...) })
+		} else {
+			b.Queue(what, sql, args...)
+		}
 	}
-	if b.batch.Len() == 0 {
+	queued, builds, rules, switches := b.batch.QueuedQueries, b.builds, b.ownerRules, b.switches
+	b.batch, b.builds, b.ownerRules, b.switches = pgx.Batch{}, nil, nil, nil
+	for _, rule := range rules {
+		if err := checkOwnerRule(ctx, rule); err != nil {
+			return err
+		}
+	}
+	if len(queued) == 0 {
 		return nil
 	}
-	queued, builds := b.batch.QueuedQueries, b.builds
-	b.batch, b.builds = pgx.Batch{}, nil
+	if len(switches) > 0 && requestRoleOf(tx) == nil {
+		queued, builds = withoutSwitches(queued, builds, switches)
+		switches = nil
+	}
 	measured := make([]int, len(queued))
 	for index := range measured {
 		measured[index] = -1
@@ -173,6 +194,9 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
 			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+				if len(switches) > 0 {
+					rollbackBounded(ctx, tx)
+				}
 				return err
 			}
 			for index := start; index < end; index++ {
@@ -180,6 +204,9 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 			}
 		}
 		if buildErr != nil {
+			if leftAsOwner(switches, end) {
+				rollbackBounded(ctx, tx)
+			}
 			return buildErr
 		}
 		start = end

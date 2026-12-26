@@ -31,6 +31,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
+  Its storage identity includes the retained comment and owner-scope captures, so missing capture storage or a disabled capture trigger also prevents reuse.
   The one exception is `receivingBodies` (`internal/dispatch/api/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
@@ -60,6 +61,30 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
+- One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
+  The fill of stored rows' keys (`store.FillKeys`) and the copy of a moved key to the rows below it (`store.CopyKeys`) are made from that list, so a table states where its project comes from once.
+  A migration that makes a relation adds its entry, and `TestEveryTableIsClassedForRowSecurity` fails on a relation of the migrated catalog that has none.
+  Retained comment marks and queued search vectors keep captured source protection after deletion; document revisions require recorded removal before they can become deployment-owned.
+  A retained search row without captured provenance keeps its earlier stored protection on an update, stays incomplete and cannot use null keys to admit a request reader.
+  Each fixed schema migration renders from the canonical registry at its installation stage, so later surface activation cannot add references to columns that do not exist yet.
+  A later migration that replaces shared propagation functions preserves every earlier installed child and copied-source restriction.
+  Activating message reader restrictions replaces the kept-count invalidation watchers in the same migration, so a warm scalar cannot outlive its source restriction.
+
+- An agent session belongs to the project of the first credential held to one that used it, and `agent_sessions` keeps that project for good.
+  A limited member's personal token can place an unplaced session only while that person alone has used it.
+  Dispatch records each use before the request that it comes with writes anything, and a use it cannot record refuses the request, so no write of a session comes before the record of who made it.
+  Listener registration and role-claim paths report a new receiving credential through the same canonical writer before storing it as the receiver.
+  Changes to the recorded person or held-project facts announce `events.SessionAccessChannel` in that transaction.
+  Stream readers must see every recorded held project, and a limited reader must also be the session's sole recorded person.
+  Registration reports neither fence direct-NATS producers nor reconstruct unreported uses.
+
+- Every request's SQL runs through the request pool as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction that sets the caller's viewer (`internal/dispatch/store/viewer.go`), and the server's own background work, migrations and viewer resolution run through `Deps.System` as the tables' owner.
+  A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` that its route declares (`OwnerRules`), and any undeclared rule is refused at run time.
+  Deferred write-batch statements retain the execution role of the declared operation that queued them, and restore the request role before later request statements.
+  Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+  Independent repeatable-read transport snapshots must resolve authoritative grants within that snapshot, restore `dispatch_app` and replace all five transaction-local viewer settings before protected reads.
+  No write-only listed-project hold may widen those reads.
+
 - A table derived from other rows is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
@@ -86,6 +111,15 @@ The three share one module, which pins their dependency versions, and one image;
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
+  A delivery is judged by the receiving registration's authenticated credential, not by a session's authors or its earlier project use.
+  The outbox and listener read the stored item's canonical protection again at their final send boundaries; an unread verdict keeps the durable delivery pending.
+  A role's kept copy stays private until a current eligible holder can take it.
+  Listeners share a five-second, database-dated public-status read across deliveries; only fresh positive evidence skips item authorization.
+  Access and connection notices invalidate that evidence without extending its lifetime, and status, use reports and item checks have separate bounded service capacity.
+
+- Undelivered-role notes and their summary messages retain every source's projects, required parties and author-only readers, so a visible destination issue cannot disclose protected counts or references.
+  Retries attach only verified source identities and retain protection already copied.
+  An unresolved summary remains an unfilled row; bounded late-marker repair acts per message and does not prevent unrelated ordinary messages or events from being read.
 
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
@@ -98,11 +132,20 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch runs the push sender under one renewable hold, woken by event commits and a timer.
   It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
+  The final send refreshes the recipient's whole waiting projection before building its badge and waiting IDs, so revoking one ask cannot disclose it through another ask's notification.
+  Waiting records inherit their ask's protection; devices and delivery queues remain server-only transport records.
   First-device enrollment records the asks already waiting on that person without sending them.
   Enrollment and the sender's comparison take the same transaction lock, so asks that begin waiting after enrollment are not mistaken for that baseline.
   The notification's data carries the waiting list and its read timestamp, so the worker can use them whether a browser delivers raw push data or a proposed notification.
   A delayed push never closes or replaces a newer notification.
   The worker silently re-shows the newer one when the tags match.
+
+- A live socket holds the credential that admitted it, and access notices retire its viewer before the next relayed batch.
+  One process-wide five-second epoch also retires viewers when a notice is lost; bounded rechecks end a socket rather than keep an unreadable viewer.
+  The event log's shared identity and cursor reads cover the whole log, while scoped rows are read under the receiving request viewer before they leave.
+  A document socket checks the protected document row before incoming appends and outgoing bytes, using the admission credential rather than the append's author.
+  A scoped document reader checks changed content as well as access changes, since its newest writer can change the row's protection without an access-list notice.
+  Sockets that can read every row share the public path without another per-batch database read.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
   Dispatch writes two kinds of row there: the version row of each migration it applies, and at each boot each project's visibility, which the views every tailnet member reads keep private projects' rows out by.

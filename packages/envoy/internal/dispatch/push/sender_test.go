@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -148,18 +149,20 @@ func (f *senderTest) put(s pushstore.Subscription) {
 }
 
 func (f *senderTest) storeDevice(ctx context.Context, s pushstore.Subscription) error {
-	return pushstore.Put(ctx, f.db, s, canonical, []string{former},
-		func(ctx context.Context, q store.Queryer, login string, now time.Time) ([]string, error) {
-			pairs, err := api.WaitingPairs(ctx, q, []string{login}, now)
-			if err != nil {
-				return nil, err
-			}
-			ids := make([]string, len(pairs))
-			for i, pair := range pairs {
-				ids[i] = pair.AskID
-			}
-			return ids, nil
-		})
+	return pgx.BeginTxFunc(ctx, f.db, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		return pushstore.Put(ctx, tx, s, canonical, []string{former},
+			func(ctx context.Context, q store.Queryer, login string, now time.Time) ([]string, error) {
+				pairs, err := api.WaitingPairs(ctx, q, []string{login}, now)
+				if err != nil {
+					return nil, err
+				}
+				ids := make([]string, len(pairs))
+				for i, pair := range pairs {
+					ids[i] = pair.AskID
+				}
+				return ids, nil
+			})
+	})
 }
 
 func (f *senderTest) reconcile() {
@@ -397,6 +400,80 @@ func TestSenderSendsNoPushForAWaitThatEnded(t *testing.T) {
 	if n := f.number(`select count(*) from push_deliveries`); n != 0 {
 		t.Fatalf("stale deliveries left = %d", n)
 	}
+}
+
+func TestSenderRefreshesWaitingIDsAndBadgeAfterAccessRevocation(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	f.exec(`insert into people (email) values ('owner@example.test')`)
+	f.exec(`insert into projects (key, name, owner, visibility, default_assignee)
+		values ('HUSH', 'Private notes', 'owner@example.test', 'private', $1)`, subscriberLogin)
+	f.exec(`insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('HUSH', 'person', $1, '{"kind":"user","id":"owner@example.test"}')`, subscriberLogin)
+	f.exec(`insert into issues (key, project_key, number, title, created_by, rank)
+		values ('HUSH-1', 'HUSH', 1, 'Private release plan', '{"kind":"user","id":"owner@example.test"}', 'U')`)
+	f.device(canonical, 0)
+	hidden, visible := uuid.NewString(), f.ask("Can we publish the public release?")
+	f.exec(`insert into asks (id, issue_key, author, question)
+		values ($1, 'HUSH-1', '{"kind":"user","id":"owner@example.test"}', 'Private release question?')`, hidden)
+	f.reconcile()
+	if len(f.waiting) != 2 {
+		t.Fatalf("initial waiting snapshot = %+v, want both asks", f.waiting)
+	}
+	f.exec(`delete from project_access where project_key = 'HUSH' and principal_kind = 'person' and principal = $1`, subscriberLogin)
+	f.send()
+	m := readNotification(t, f.requests(1)[0])
+	if m.Notification.Data.AskID != visible || !slices.Equal(m.Notification.Data.Waiting, []string{visible}) ||
+		!m.Notification.Data.Complete || m.AppBadge == nil || *m.AppBadge != 1 {
+		t.Fatalf("push after revocation disclosed a stale wait or suppressed the public ask: %+v", m)
+	}
+	if n := f.number(`select count(*) from push_deliveries where ask_id = $1 and sent_at is not null`, hidden); n != 0 {
+		t.Fatalf("sent hidden ask deliveries = %d, want 0", n)
+	}
+	if n := f.number(`select count(*) from push_deliveries where ask_id = $1 and sent_at is not null`, visible); n != 1 {
+		t.Fatalf("sent public ask deliveries = %d, want 1", n)
+	}
+}
+
+func TestSenderFailsClosedWhenTheWaitingProjectionCannotBeRefreshed(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	f.device(canonical, 0)
+	f.ask("Can we send without a current waiting projection?")
+	f.reconcile()
+	cfg := f.config()
+	unavailable := errors.New("waiting projection unavailable")
+	cfg.WaitingPairs = func(context.Context, store.Queryer, []string, time.Time) ([]WaitingPair, error) {
+		return nil, unavailable
+	}
+	_, err := NewSender(cfg).sendDue(f.ctx, f.waiting)
+	if !errors.Is(err, unavailable) {
+		t.Fatalf("send without a current waiting projection = %v, want its read error", err)
+	}
+	f.requests(0)
+	if n := f.number(`select count(*) from push_deliveries where sent_at is null and attempts = 0`); n != 1 {
+		t.Fatalf("unchanged due deliveries = %d, want 1", n)
+	}
+}
+
+func TestSenderRechecksTheCurrentAskAfterRefreshingWaitingProjection(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	f.device(canonical, 0)
+	id := f.ask("Answered after the waiting projection?")
+	f.reconcile()
+	cfg := f.config()
+	read := cfg.WaitingPairs
+	cfg.WaitingPairs = func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]WaitingPair, error) {
+		pairs, err := read(ctx, q, logins, now)
+		if err == nil {
+			f.answer(id)
+		}
+		return pairs, err
+	}
+	f.sender = NewSender(cfg)
+	f.send()
+	f.requests(0)
 }
 
 func TestSenderKeepsDeliveryWhenWaitReturnsBeforeComparison(t *testing.T) {

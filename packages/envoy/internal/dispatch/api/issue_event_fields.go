@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var unsetIssue = model.Issue{Components: model.IssueComponents{Mode: "inherit"}}
@@ -82,15 +83,39 @@ func buildIssueWriteEventPayload(ctx context.Context, tx pgx.Tx, before, after m
 	}
 	return newIssueEventPayload(ctx, tx, after, edges, changed)
 }
+func (s *server) ownerIssueRead(ctx context.Context, q store.Queryer, issue model.Issue) (model.Issue, error) {
+	if !viewerHidesRows(ctx) {
+		return issue, nil
+	}
+	var recorded model.Issue
+	err := store.AsOwnerIn(ctx, q, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
+		var err error
+		recorded, err = s.loadIssue(ctx, q, issue.Key)
+		return err
+	})
+	return recorded, err
+}
 
 func (s *server) queueIssueChangeEvent(ledger *docs.Ledger, kind string, actor model.Actor, payload model.IssueEventPayload, logins *events.Logins) (*model.Event, error) {
 	return s.queueLoggedEvent(ledger, issueOwner(payload.Key).event(kind, actor, payload), logins, "", "")
 }
 
-func (s *server) queueChildStatusEvent(ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
-	return s.queueEvent(ledger, issueOwner(*after.Parent).event(contracts.DispatchChildStatus, actor, map[string]any{
+func (s *server) queueChildStatusEvent(ctx context.Context, ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
+	return s.queueDerivedIssueEvent(ctx, ledger, issueOwner(*after.Parent).event(contracts.DispatchChildStatus, actor, map[string]any{
 		contracts.DispatchChildKeyField: after.Key, "from": previousStatus, "to": after.Status,
 	}))
+}
+func (s *server) queueDerivedIssueEvent(ctx context.Context, ledger *docs.Ledger, event model.Event) (*model.Event, error) {
+	if projectSeen(ctx)(legionProjectOf(*event.IssueKey)) {
+		return s.queueEvent(ledger, event)
+	}
+	return nil, ledger.Queue(func(b *store.WriteBatch) error {
+		var err error
+		store.QueueAsOwner(b, store.OwnerDerivesIssueEvents, func(b *store.WriteBatch) {
+			err = s.deps.Events.QueueAppend(b, event, func(model.Event) {})
+		})
+		return err
+	})
 }
 
 func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
@@ -116,5 +141,11 @@ func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue,
 			name(blocker)
 		}
 	}
-	return refs.CountedChanges(ctx, tx, targets)
+	var changes model.ReferenceChanges
+	err := store.AsOwnerIn(ctx, tx, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
+		var err error
+		changes, err = refs.CountedChanges(ctx, q, targets)
+		return err
+	})
+	return changes, err
 }

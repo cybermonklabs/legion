@@ -23,7 +23,8 @@ func (f *TypedFacts) readHeld(ctx context.Context, q store.Queryer, sources Type
 	f.heldNodes = make(map[string]heldNode, len(addresses))
 	if len(addresses) > 0 {
 		kinds := append([]string{graphstore.TupleDecidedBy, graphstore.TupleAuthoredBy}, decisionValues[:]...)
-		rows, err := q.Query(ctx, `
+		if err := store.AsOwnerIn(ctx, q, store.OwnerStatesDerivedGraph, func(q store.Queryer) error {
+			rows, err := q.Query(ctx, `
 			select typed.address, n.supertag, n.state, t.kind, t.to_kind, t.to_id, t.asserted
 			from unnest($2::text[]) as typed (address)
 			left join graph_nodes n on n.kind = $1 and n.id = typed.address
@@ -34,30 +35,34 @@ func (f *TypedFacts) readHeld(ctx context.Context, q store.Queryer, sources Type
 				order by h.kind, h.seq desc
 			) t on true
 		`, BlockNodeKind, addresses, kinds)
-		if err != nil {
-			return fmt.Errorf("read what the store holds of the decisions and readings of %s: %w", refKey, err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var address string
-			var supertag, state, kind, toKind, toID *string
-			var asserted *bool
-			if err := rows.Scan(&address, &supertag, &state, &kind, &toKind, &toID, &asserted); err != nil {
-				return fmt.Errorf("scan what the store holds of a decision or a reading of %s: %w", refKey, err)
+			if err != nil {
+				return fmt.Errorf("read what the store holds of the decisions and readings of %s: %w", refKey, err)
 			}
-			if supertag != nil && state != nil {
-				f.heldNodes[address] = heldNode{supertag: *supertag, state: *state}
+			defer rows.Close()
+			for rows.Next() {
+				var address string
+				var supertag, state, kind, toKind, toID *string
+				var asserted *bool
+				if err := rows.Scan(&address, &supertag, &state, &kind, &toKind, &toID, &asserted); err != nil {
+					return fmt.Errorf("scan what the store holds of a decision or a reading of %s: %w", refKey, err)
+				}
+				if supertag != nil && state != nil {
+					f.heldNodes[address] = heldNode{supertag: *supertag, state: *state}
+				}
+				if kind == nil {
+					continue
+				}
+				if f.held[address] == nil {
+					f.held[address] = map[string]heldTie{}
+				}
+				f.held[address][*kind] = heldTie{toKind: *toKind, toID: *toID, asserted: *asserted}
 			}
-			if kind == nil {
-				continue
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf("read what the store holds of the decisions and readings of %s: %w", refKey, err)
 			}
-			if f.held[address] == nil {
-				f.held[address] = map[string]heldTie{}
-			}
-			f.held[address][*kind] = heldTie{toKind: *toKind, toID: *toID, asserted: *asserted}
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("read what the store holds of the decisions and readings of %s: %w", refKey, err)
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 	var unauthored []string

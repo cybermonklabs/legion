@@ -31,7 +31,7 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 	hub := rig.hubOnClock(clock)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
 	createPlainIssue(t, rig.handler, "VAULT")
-	makeMessageProjectPrivate(t, rig.served.deps)
+	hideSocketProject(t, rig)
 	seedHubSettings(t, database)
 	first := hubPR(1, now.Add(-3*time.Hour))
 	first.IssueKey = &issue

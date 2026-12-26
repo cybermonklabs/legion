@@ -127,6 +127,7 @@ go_library(
         "upload_rebuild.go",
         "version_task_identities.go",
         "websocket.go",
+        "work_markers.go",
         "write_pauses.go",
         "write_queue.go",
         "yjs_state_testhook.go",

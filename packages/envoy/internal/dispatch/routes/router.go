@@ -107,6 +107,7 @@ type AppContextOptions struct {
 	SignInRule                   identity.SignInRule
 	GitHubLink                   GitHubLink
 	Store                        *store.Store
+	System                       *store.Store
 	AgentTokens                  *auth.SharedAgentTokens
 	CIStamps                     api.CIStamps
 	Admins                       []string
@@ -238,6 +239,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                        opts.Store,
+		System:                       opts.System,
 		Identity:                     opts.Identity,
 		IdentityCache:                opts.IdentityCache,
 		AgentTokens:                  opts.AgentTokens,
@@ -690,7 +692,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
-	if database := r.ctx.apiDeps.Store; database != nil {
+	if database := r.ctx.apiDeps.System; database != nil {
 		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
 			if !accesslog.ClosedByClient(w, err) {

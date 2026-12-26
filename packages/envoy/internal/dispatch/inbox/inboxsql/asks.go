@@ -229,16 +229,22 @@ func InboxListedAsks(project, viewer string) string {
 		  and ` + InboxAskVisible(viewer)
 }
 
-// InboxAskVisible checks the ask's joined project or conversation file.
+// InboxAskVisible checks the stored protection of the ask aliased a for the supplied viewer.
 func InboxAskVisible(viewer string) string {
-	return access.ConversationFilePostClause(AskOwnerProject, "ar.session_id", viewer)
+	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, "asks", "a", store.RowSecurityViewer{
+		Projects: "array(select jsonb_array_elements_text(" + viewer + "::jsonb->'sees'))",
+		Open:     access.ViewerFlag(viewer, "open"),
+		Parties:  "array['person:' || " + access.ViewerPerson(viewer) + "]",
+	})
+	if err != nil {
+		panic(err)
+	}
+	return "(" + access.ViewerFlag(viewer, "all") + " or (" + predicate + "))"
 }
 
-// InboxAskVisibleByLookup applies the same rule without joining the artifact when counting.
+// InboxAskVisibleByLookup applies the same stored-key rule without requiring an artifact join.
 func InboxAskVisibleByLookup(viewer string) string {
-	return access.ConversationFilePostClause(askOwnerProjectByLookup,
-		"(select ar.session_id from artifacts ar where ar.id = a.artifact_id)", viewer,
-	)
+	return InboxAskVisible(viewer)
 }
 
 // ThreadVisible limits a stored thread to projects the viewer can read. Use the project of the

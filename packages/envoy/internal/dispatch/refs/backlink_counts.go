@@ -94,12 +94,11 @@ func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toK
 //
 // The acting credential is bound as $3, which every arm's visibility predicate names: an edge
 // whose source who may not see raises no count. Each arm binds its source's predicate whole,
-// whatever the source's kind, where the list (readEdgeRows) binds it through the gate
-// (authorOnlyGate). The gate and predicate agree on every row the store's writers store, so a count
-// and its list agree on every such row. The count is
-// held to main's statement at 16d6d3e2 (refstest.Main16d6d3e2BacklinkCountSQL), which tests every
-// source, over whatever rows the tables hold, a row that reserves for its author a node of a kind
-// no writer reserves so among them.
+// whatever the source's kind, as the list (readEdgeRows) binds it, so a count and its list agree
+// on every row. The count is held to main's statement at 16d6d3e2
+// (refstest.Main16d6d3e2BacklinkCountSQL), which tests every source, over whatever rows the
+// tables hold, a row that reserves for its author a node of a kind no writer reserves so among
+// them.
 //
 // One address is bound as itself rather than as an array, so the planner knows the read
 // addresses one node. A multi-address read binds an array. Direct calls can use PostgreSQL's
@@ -208,7 +207,8 @@ func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, b
 		}
 		arms = append(arms, atBlocks...)
 	}
-	return `select to_id, count(*)::int from (` + strings.Join(arms, " union all ") + `) edge (to_id) group by to_id`, true
+	return `select to_id, count(*)::int from (` + strings.Join(arms, " union all ") + `) edge (to_id)
+		group by to_id having ` + VisibleKind(toKind, "edge.to_id", backlinkSeen), true
 }
 
 // backlinkTargetArms is every arm of graph_edges that can point at target: the mention arms
@@ -277,15 +277,10 @@ func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) 
 		keyed + ` and ` + where
 }
 
-// currentBlockOfItem is the view's rule for a current block of the item, written over its blocks
-// table aliased part: counted is the address an arm over those blocks counts, the item's id as
-// text, and keyed the predicate that keys the arm on the addresses bound as $1 and keeps a block
-// only while it has a position, which a block its item removed has not (itemBlockCurrent). read
-// and readOnce both key their arms by it, so the two ways an arm is read count the same blocks
-// under the same item.
 func (t backlinkTarget) currentBlockOfItem() (counted, keyed string) {
 	counted = `part.` + t.item + `::text`
-	return counted, counted + t.addressed() + ` and part.position is not null`
+	return counted, counted + t.addressed() + ` and part.position is not null and ` +
+		VisibleKind(t.kind, "part.node_id", backlinkSeen)
 }
 
 // addressed is the test every arm is keyed on: the one address bound as $1, or membership of

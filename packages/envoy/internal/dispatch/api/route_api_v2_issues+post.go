@@ -7,11 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerMaintainsDocumentWork, store.OwnerRecordsIssueWrites, store.OwnerStatesDerivedGraph, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
+		Method:     http.MethodPost, Pattern: "/issues", Auth: authAny, Versions: onlyV2,
 		Sight: sightOpenOnly,
 		Description: fmt.Sprintf("Create an issue, a bearer naming its session in actor: a "+
 			"native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every "+

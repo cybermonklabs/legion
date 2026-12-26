@@ -107,3 +107,115 @@ func TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 		})
 	}
 }
+
+func TestALegionBoardReadHoldsItsRecordedStateToTheGrantsOfItsOwnSnapshot(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			hook := &afterTheViewerRead{}
+			rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
+			seedSnapshotReader(t, rig.database)
+			requireTaken(t, "name the board's daemon", rig.asPerson(t, http.MethodPut,
+				"/api/v1/projects/"+brokerTestProject+"/legion/daemon",
+				map[string]any{"state_url": "http://legion-board.internal:13370"}), http.StatusOK)
+			const title = "Snapshot board authorized card marker"
+			const failure = "Snapshot board daemon failure marker"
+			const setting = "Snapshot board settings marker"
+			key := rig.issue(t, brokerTestProject, title, nil)
+			at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+			seedLegionObservation(t, rig.database, brokerTestProject, key, legion.FieldPhase, `"implementing"`, at)
+			seedLegionObservation(t, rig.database, brokerTestProject, legion.AdmissionKey, legion.FieldSettings,
+				fmt.Sprintf(`{"marker":%q}`, setting), at)
+			seedLegionRead(t, rig.database, brokerTestProject, at, failure)
+			path := "/api/" + version + "/projects/" + brokerTestProject + "/legion/board"
+			control := func() int {
+				response := rig.asPerson(t, http.MethodGet, path, nil)
+				requireTaken(t, "read the authorized board", response, http.StatusOK)
+				for _, marker := range []string{key, title, failure, setting} {
+					if !strings.Contains(response.Body.String(), marker) {
+						t.Errorf("authorized board lacks %q: %s", marker, response.Body)
+					}
+				}
+				return response.Code
+			}
+			requireTwoViewerReads(t, rig.served, hook, "ordinary authorized board", control)
+			hook.act = func() {
+				takeProjectFromTheReader(t, rig.database, rig.deps.Events, brokerTestProject)
+			}
+			hook.armed.Store(true)
+			requireTwoViewerReads(t, rig.served, hook, "board after the gate's grant was revoked", func() int {
+				response := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), snapshotReader))
+				if !hook.ran.Load() {
+					t.Fatal("the board did not run the grant-revocation boundary")
+				}
+				if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "PROJECT_NOT_FOUND") {
+					t.Errorf("board after revoke: %d %s, want 404 PROJECT_NOT_FOUND", response.Code, response.Body)
+				}
+				for _, marker := range []string{key, title, failure, setting} {
+					if strings.Contains(response.Body.String(), marker) {
+						t.Errorf("board after revoke exposes %q: %s", marker, response.Body)
+					}
+				}
+				return response.Code
+			})
+			requireTwoViewerReads(t, rig.served, hook, "owner's board after revoke", control)
+			missing := rig.serve(withPerson(brokerRequest(t, http.MethodGet,
+				"/api/"+version+"/projects/"+missingProject+"/legion/board", nil, "", ""), snapshotReader))
+			if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), "PROJECT_NOT_FOUND") {
+				t.Errorf("missing board: %d %s, want 404 PROJECT_NOT_FOUND", missing.Code, missing.Body)
+			}
+		})
+	}
+}
+
+func TestALegionBoardProjectsHiddenIssueReferencesInItsOwnSnapshot(t *testing.T) {
+	t.Parallel()
+	hook := &afterTheViewerRead{}
+	rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
+	seedSnapshotReader(t, rig.database)
+	requireTaken(t, "name the board's daemon", rig.asPerson(t, http.MethodPut,
+		"/api/v1/projects/"+brokerTestProject+"/legion/daemon",
+		map[string]any{"state_url": "http://legion-board.internal:13370"}), http.StatusOK)
+	visible := rig.issue(t, brokerTestProject, "Visible board card marker", nil)
+	hidden := rig.issue(t, privateTestProject, "Hidden board card marker", nil)
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	for _, key := range []string{visible, hidden} {
+		seedLegionObservation(t, rig.database, brokerTestProject, key, legion.FieldPhase, `"admitted"`, at)
+	}
+	seedLegionObservation(t, rig.database, brokerTestProject, visible, legion.FieldTree, fmt.Sprintf("%q", hidden), at)
+	seedLegionObservation(t, rig.database, brokerTestProject, legion.AdmissionKey, legion.FieldAdmission,
+		fmt.Sprintf(`{"cap":2,"active":[%[1]q],"trees":[%[1]q],"waiting":[%[1]q,%[2]q],"blocked":[{"issue":%[2]q,"blockedBy":[%[1]q]}]}`, hidden, visible), at)
+	hook.act = func() {
+		takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
+	}
+	awaitBackgroundWrites(t, rig.served)
+	hook.armed.Store(true)
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/projects/" + brokerTestProject + "/legion/board"
+		requireTwoViewerReads(t, rig.served, hook, "visible board with hidden references", func() int {
+			response := rig.serve(withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), snapshotReader))
+			requireTaken(t, "read the visible board", response, http.StatusOK)
+			if !hook.ran.Load() {
+				t.Fatal("the board did not run the grant-revocation boundary")
+			}
+			if strings.Contains(response.Body.String(), hidden) || !strings.Contains(response.Body.String(), visible) {
+				t.Errorf("board must retain %s and omit %s: %s", visible, hidden, response.Body)
+			}
+			board := decodeBody[legionBoardResponse](t, response)
+			if board.Header.SlotsInUse != 0 || board.Header.Trees != 0 || board.Header.QueueLength != 1 {
+				t.Errorf("visible board header = %+v, want no hidden slots or trees and one queued card", board.Header)
+			}
+			card := legionCard(t, board, visible)
+			if card.Tree != visible || len(card.BlockedBy) != 0 {
+				t.Errorf("visible card = %+v, want its own tree and no hidden blocker", card)
+			}
+			return response.Code
+		})
+		owner := rig.asPerson(t, http.MethodGet, path, nil)
+		requireTaken(t, "owner reads the whole board", owner, http.StatusOK)
+		if !strings.Contains(owner.Body.String(), hidden) {
+			t.Errorf("owner's board lacks hidden-reference control %s: %s", hidden, owner.Body)
+		}
+	}
+}

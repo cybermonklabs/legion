@@ -150,8 +150,6 @@ go_library(
 
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
-# Put one empty file named for each top-level Go test in test_membership/<group>/.
-# The shard exclusions and dedicated parts use the same names.
 _TEST_MEMBERSHIP = {
     group: [
         path.removeprefix("test_membership/" + group + "/")
@@ -171,6 +169,17 @@ _TEST_MEMBERSHIP = {
         "source_guards",
     ]
 }
+
+SESSION_USE = [
+    "TestACredentialThatNamesASessionAsTheActorCountsAsItsUser",
+    "TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject",
+    "TestANamedTokenGivesItsSessionItsProject",
+    "TestASessionKeepsItsFirstProject",
+]
+
+SOCKET_VISIBILITY = [
+    "TestASocketSendsNoRowItsRecipientMayNotRead",
+]
 
 COUNTED_WALK_PACKAGES = [
     "github.com/sjawhar/envoy/internal/dispatch/api",
@@ -196,7 +205,9 @@ go_test(
             _TEST_MEMBERSHIP["access_cases"] +
             _TEST_MEMBERSHIP["architecture_notes"] +
             _TEST_MEMBERSHIP["append_cost"] +
-            _TEST_MEMBERSHIP["board_telemetry"],
+            _TEST_MEMBERSHIP["board_telemetry"] +
+            SESSION_USE +
+            SOCKET_VISIBILITY,
         ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
@@ -386,7 +397,10 @@ go_test(
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/push",
         "//packages/envoy/internal/dispatch/push/pushstore",
+        "//packages/envoy/internal/dispatch/push/webpush",
+        "//packages/envoy/internal/dispatch/push/webpush/webpushtest",
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
@@ -539,6 +553,38 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = ["//:dispatch_architecture"],
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_session_use_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(SESSION_USE),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_socket_visibility_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(SOCKET_VISIBILITY),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     shared = True,
     tags = _API_PART_TAGS,

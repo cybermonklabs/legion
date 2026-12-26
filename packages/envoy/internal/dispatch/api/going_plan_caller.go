@@ -67,6 +67,9 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCal
 	if err != nil {
 		return nil, err
 	}
+	if err := reader.checkStoredSources(ctx, plan); err != nil {
+		return nil, err
+	}
 	var rows []agentwire.PlanRun
 	for _, row := range plan.Rows {
 		if row.State != "approved" {
@@ -120,6 +123,13 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	}
 	backend, err := a.s.goingPlanBackend(ctx, guard, caller.actor)
 	if err != nil {
+		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	if err := backend.checkStoredSources(ctx, plan); err != nil {
+		var hidden goingplan.Refusal
+		if errors.As(err, &hidden) {
+			return denied("the row's target is no longer available")
+		}
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	if err := goingplan.CheckVisibility(ctx, backend.lookups, row); err != nil {
@@ -238,6 +248,9 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 		reader, err := a.s.goingPlanReader(ctx, tx, current.actor)
 		if err != nil {
+			return err
+		}
+		if err := reader.checkStoredSources(ctx, plan); err != nil {
 			return err
 		}
 		if err := goingplan.CheckVisibility(ctx, reader.lookups, row); err != nil {

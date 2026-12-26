@@ -28,18 +28,23 @@ var _ = declareRow(func(s *server) routeRow {
 			"draft with GET /definitions/{id}/stream and its final result (defined or failed) with GET /definitions/{id}. " +
 			"The selections the ask's own text holds also send the session that asked it one " +
 			"side question, what it means by those words, when Envoy reads that session live and its host advertises btw. " +
+			"A project side question addressed to a current receiving credential that cannot read the definition is " +
+			"403 SESSION_OUTSIDE_PROJECT; an unread receiving credential is 503 ENVOY_UNAVAILABLE. " +
 			"That text is the ask's question and options, and a rewrite's original question and options, each as stored and " +
 			"as shown, a dispatch:// reference also as the card draws it (an issue's as its key), each run of " +
 			"white space read as one space; a decision block's is the block's own question and options, never the rest of " +
 			"its document. A selection that text does not hold gets the record's definition alone, and a Define none of whose " +
 			"selections it holds sends no side question. The side question is a frame from Dispatch whose message id is " +
-			"the definition's id, with no message row and no event; its answer comes within 60 s to POST " +
+			"the definition's id. Its top-level definition_id identifies the stored definition row; there is no message row " +
+			"and no stored event. Its answer comes within 60 s to POST " +
 			"/api/v1/messages/{id}/reply and GET /definitions/{id} reads it in agent {state: none, waiting, answered or " +
 			"unanswered, session?, question?, answer?, answered_at?, until?}. The definition's transaction records " +
 			"the side question as owed in question_owed (migration 20261208152428_definition_question_owed). " +
 			"If a process stops before sending, the delivery sweep sends the owed question once under the " +
 			"definition's key, while the answer's wait lasts and once the question is older than the listener call's " +
 			fmt.Sprintf("%d-second window. ", wholeDurationUnits(dispatchenvoy.CallWindow, time.Second)) +
+			"Every send checks the current receiving registration and the stored definition again. A refused or unread " +
+			"recipient sends nothing and leaves the question owed for retry while its answer's wait lasts. " +
 			"A successful send's settlement, by Define or the sweep, clears the owed mark and keeps the writer " +
 			"and question. A sent question reads unanswered once that wait has passed with no answer. The first delivery " +
 			"sweep pass after the wait clears a side question still owed with no answer, so the definition " +
@@ -58,6 +63,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, actingSessionMismatchRefusal, testModelRefusal, defineModelRefusal,
 			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, versionMissingRefusal, documentDeletedRefusal, definitionMissingRefusal,
+			sessionOutsideProjectRefusal, envoyUnreachableRefusal,
 		},
 	}
 })

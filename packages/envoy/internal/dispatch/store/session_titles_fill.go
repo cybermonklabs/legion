@@ -22,10 +22,10 @@ const fillSessionTitlesBatchQuery = `
 		 order by 1
 		 limit $2
 	), latest as (
-		select b.session_id, t.title, t.created_at
+		select b.session_id, t.title, t.created_at, t.actor
 		  from batch b
 		 cross join lateral (
-			select e.actor->'origin'->>'session_title' as title, e.created_at
+			select e.actor->'origin'->>'session_title' as title, e.created_at, e.actor
 			  from events e
 			 where e.actor->>'kind' = 'session' and e.actor->>'id' = b.session_id
 			   and nullif(e.actor->'origin'->>'session_title', '') is not null
@@ -33,14 +33,40 @@ const fillSessionTitlesBatchQuery = `
 			 limit 1
 		 ) t
 	), filled as (
-		insert into session_titles (session_id, title, titled_at)
-		select session_id, title, created_at from latest
+		insert into session_titles (session_id, title, titled_at, writer_actor)
+		select session_id, title, created_at, actor from latest
 		on conflict (session_id) do update
-		   set title = excluded.title, titled_at = excluded.titled_at
+		   set title = excluded.title, titled_at = excluded.titled_at, writer_actor = excluded.writer_actor
 		 where excluded.titled_at > session_titles.titled_at
+		    or (session_titles.writer_actor is null and excluded.titled_at = session_titles.titled_at
+		        and excluded.title = session_titles.title)
 		returning 1
 	)
 	select (select count(*) from filled), (select max(session_id) from batch)
+`
+
+const sessionTitleWritersOfEvents = `
+	with sources as materialized (
+		select title.ctid as row_place, title.session_id, title.title, title.titled_at, source.actor
+		from public.session_titles title
+		cross join lateral (
+			select event.actor
+			from public.events event
+			where event.actor->>'kind' = 'session' and event.actor->>'id' = title.session_id
+				and event.created_at = title.titled_at
+				and event.actor->'origin'->>'session_title' = title.title
+			order by event.id
+			limit 1
+		) source
+		where title.ctid >= $1::tid and title.ctid < $2::tid and title.writer_actor is null
+	), changed as (
+		update public.session_titles title set writer_actor = source.actor
+		from sources source
+		where title.ctid = source.row_place and title.writer_actor is null
+			and title.session_id = source.session_id and title.title = source.title and title.titled_at = source.titled_at
+		returning 1
+	)
+	select count(*) from changed
 `
 
 func (s *Store) FillSessionTitles(ctx context.Context) (int64, error) {

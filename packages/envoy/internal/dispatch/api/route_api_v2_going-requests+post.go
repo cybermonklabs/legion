@@ -6,11 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/going-requests", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph},
+		Method:     http.MethodPost, Pattern: "/going-requests", Auth: authAny, Versions: onlyV2,
 		Sight: sightFiltered,
 		Description: fmt.Sprintf("Ask a question of what Dispatch holds: records the question and "+
 			"answers 201 with its run - whose ends_at is the %s "+

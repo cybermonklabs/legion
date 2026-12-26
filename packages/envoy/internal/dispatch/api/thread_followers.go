@@ -38,6 +38,11 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 		return
 	}
 
+	if follow {
+		if r, ok = s.prepareRecipientRequest(w, r, []string{"session:" + sessionID}); !ok {
+			return
+		}
+	}
 	ctx := r.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -73,6 +78,12 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	if root == "" {
 		writeThreadRootless(w, r, comment.ID)
 		return
+	}
+	if follow {
+		if err := s.refuseStoredRecipients(ctx, tx, "comments", root, []string{"session:" + sessionID}, "follow this thread"); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	changed, err := setThreadFollow(ctx, tx, root, sessionID, follow)
 	if err != nil {

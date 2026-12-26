@@ -286,6 +286,146 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	}, message.CreatedAt.Add(time.Second))
 }
 
+func TestTheShadowsKeepPresentProtectionAtAPastCut(t *testing.T) {
+	w := newWorld(t)
+	seedEveryShadowedTable(t, w)
+	ctx := atCut(t, "2026-11-10T09:00:00Z")
+	protection := []string{
+		"project_key", "subject_project", "owner", "parties", "target_project_key", "target_project_keys",
+		"target_owner_required", "target_parties", "reader_person", "copied_project_keys",
+		"copied_owner_required", "copied_parties", "copied_reader_people",
+		"writer_project", "writer_person", "writer_recorded", "writer_decides",
+		"writer_project_known", "writer_origin", "recipient_project",
+		"previous_project_key", "previous_parties", "error_author",
+	}
+	for _, row := range []struct{ table, key string }{
+		{"asks", "id"},
+		{"comments", "id"},
+		{"messages", "id"},
+		{"ask_followers", "ask_id, session_id"},
+		{"comment_deliveries", "comment_id, target, attempt"},
+		{"message_deliveries", "message_id, attempt"},
+		{"artifacts", "id"},
+		{"artifact_retirements", "artifact_id"},
+		{"artifact_deletions", "artifact_id"},
+		{"issue_components", "issue_key"},
+		{"issue_links", "issue_key, kind, target_key"},
+		{"issue_external_links", "issue_key, url"},
+	} {
+		t.Run(row.table, func(t *testing.T) {
+			rows, err := w.database.Pool.Query(ctx, `
+				select stored.key, stored.value, to_jsonb(past)->stored.key as projected
+				from `+row.table+` past join public.`+row.table+` present using (`+row.key+`)
+				cross join lateral jsonb_each(to_jsonb(present)) stored
+				where stored.key = any($1::text[])
+					and (not (to_jsonb(past) ? stored.key)
+						or to_jsonb(past)->stored.key is distinct from stored.value)`, protection)
+			for _, mismatch := range scanAll(t, rows, err) {
+				t.Errorf("%s at the cut = %v, want the stored value %v",
+					mismatch["key"], mismatch["projected"], mismatch["value"])
+			}
+			var count int
+			if err := w.database.Pool.QueryRow(ctx, `select count(*) from `+row.table).Scan(&count); err != nil || count == 0 {
+				t.Fatalf("read %s at the cut: %d rows (%v), want a nonempty historical projection", row.table, count, err)
+			}
+		})
+	}
+}
+
+func TestTheMessageShadowKeepsVerifiedUndeliveredSourcesAndUnknownIdentities(t *testing.T) {
+	w := newWorld(t)
+	made := when(t, "2026-12-01T10:00:00Z")
+	const key = "ASOF-1"
+	w.project("ASOF", "carol", made.Add(-time.Hour))
+	issue := newIssue(key, "ASOF", 1, "Undelivered sources", made.Add(-time.Hour))
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, issue.CreatedAt)
+	sourceIDs := []int64{
+		w.issueEvent("issue.updated", issue, made.Add(-2*time.Minute)),
+		w.issueEvent("issue.updated", issue, made.Add(-time.Minute)),
+	}
+	outbox := model.Actor{Kind: "system", ID: "dispatch-outbox"}
+	messages := []struct {
+		name, id, role string
+		author         model.Actor
+		atInsert       bool
+	}{
+		{"sources stored at insert", "00000000-0000-4000-8000-0000000000d1", "reviewer", outbox, true},
+		{"sources attached by repair", "00000000-0000-4000-8000-0000000000d2", "implementer", outbox, false},
+		{"unresolved summary", "00000000-0000-4000-8000-0000000000d3", "", outbox, false},
+		{"ordinary message", "00000000-0000-4000-8000-0000000000d4", "", alice, false},
+	}
+	for _, row := range messages {
+		if row.role != "" {
+			for _, eventID := range sourceIDs {
+				w.exec(`insert into outbox_role_undelivered_notes
+					(event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
+					values ($1, $2, $3, 'issue.updated', 1, 'expired', $4)`,
+					eventID, row.role, key, made.Add(-time.Hour))
+			}
+		}
+		var role *string
+		var ids []int64
+		if row.atInsert {
+			role, ids = &row.role, sourceIDs
+		}
+		w.exec(`insert into messages (id, issue_key, author, body, created_at, undelivered_role, undelivered_event_ids)
+			values ($1, $2, $3, $4, $5, $6, $7)`,
+			row.id, key, w.encode(row.author), row.name, made, role, ids)
+		w.event(issueOwned(key), "message.created", row.author, messagePayload(model.Message{
+			ID: row.id, IssueKey: new(key), Author: row.author, Body: row.name, CreatedAt: made,
+		}), made)
+	}
+	check := func(t *testing.T, repaired bool) {
+		t.Helper()
+		for _, row := range messages {
+			t.Run(row.name, func(t *testing.T) {
+				for _, cut := range []struct {
+					name string
+					at   time.Time
+				}{
+					{"before creation", made.Add(-time.Microsecond)},
+					{"at creation", made},
+					{"after creation", made.Add(time.Minute)},
+				} {
+					t.Run(cut.name, func(t *testing.T) {
+						var role *string
+						var ids []int64
+						err := w.database.Pool.QueryRow(asof.WithCut(context.Background(), asof.CutAt(cut.at)),
+							`select undelivered_role, undelivered_event_ids from messages where id = $1`, row.id).
+							Scan(&role, &ids)
+						if cut.at.Before(made) {
+							if err != pgx.ErrNoRows {
+								t.Fatalf("message before creation: %v, want no row", err)
+							}
+							return
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+						if row.role == "" || !row.atInsert && !repaired {
+							if role != nil || ids != nil {
+								t.Fatalf("unknown identity became role=%v events=%v, want SQL NULLs", role, ids)
+							}
+							return
+						}
+						if role == nil || *role != row.role || !slices.Equal(ids, sourceIDs) {
+							t.Fatalf("sources role=%v events=%v, want %s and %v", role, ids, row.role, sourceIDs)
+						}
+					})
+				}
+			})
+		}
+	}
+	t.Run("before repair", func(t *testing.T) { check(t, false) })
+	const repaired = "00000000-0000-4000-8000-0000000000d2"
+	w.exec(`update outbox_role_undelivered_notes set message_id = $1, posted_at = $2
+		where role = 'implementer' and event_id = any($3::bigint[])`, repaired, made.Add(time.Hour), sourceIDs)
+	w.exec(`update messages set undelivered_role = 'implementer', undelivered_event_ids = $2::bigint[]
+		where id = $1`, repaired, sourceIDs)
+	t.Run("after repair", func(t *testing.T) { check(t, true) })
+}
+
 func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()

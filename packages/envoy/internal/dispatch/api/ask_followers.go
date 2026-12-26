@@ -126,7 +126,7 @@ func followerPathSession(w http.ResponseWriter, r *http.Request, follow bool) (s
 func (s *server) askFollowerActor(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, person bool, sessionID string, named *model.Actor,
 ) (model.Actor, bool) {
-	asTheSession, sessionErr := bearerSessionActor(r, actor, named)
+	asTheSession, sessionErr := s.bearerSessionActor(r, actor, named)
 	switch {
 	case sessionErr == nil && asTheSession.ID == sessionID:
 		return asTheSession, true
@@ -135,7 +135,7 @@ func (s *server) askFollowerActor(
 		if !ok {
 			return model.Actor{}, false
 		}
-		return actSessionFromBody(w, r, acting, named)
+		return s.actSessionFromBody(w, r, acting, named)
 	default:
 		if sessionErr != nil {
 			s.writeHandlerError(w, r, sessionErr)
@@ -151,6 +151,12 @@ func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
 	readBack func(ctx context.Context, q queryer) error,
 ) bool {
+	if follow {
+		var ok bool
+		if r, ok = s.prepareRecipientRequest(w, r, []string{"session:" + sessionID}); !ok {
+			return false
+		}
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -161,6 +167,12 @@ func (s *server) writeAskFollower(
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
+	}
+	if follow {
+		if err := s.refuseStoredRecipients(r.Context(), tx, "asks", askID, []string{"session:" + sessionID}, "follow this ask"); err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
 	}
 	if err := s.deps.Events.LockOwners(r.Context(), tx, own.event("", actor, nil)); err != nil {
 		s.writeHandlerError(w, r, err)

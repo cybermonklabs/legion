@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -26,6 +27,10 @@ const goingEventColumns = `sequence, name, data`
 const goingTerminalWrites = 3
 
 var errGoingRunGone = fmt.Errorf("the record holds no such run: %w", pgx.ErrNoRows)
+
+func goingRowMissing(err error) bool {
+	return errors.Is(err, pgx.ErrNoRows) || goingrun.HiddenRow(err)
+}
 
 type goingRequest struct {
 	ID        string                   `json:"id"`

@@ -618,10 +618,11 @@ var (
 	// searchItemsReady finds the search_items fill unfinished or its record missing. The search
 	// reads around indexes still being built (prepareSearchOfThePresent). A search at a past
 	// time reads none of this table and is never refused with it.
-	SearchItemsNotFilled = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
-	SearchTimeout        = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
-	SessionIDInput       = both("SESSION_ID_INPUT", http.StatusBadRequest)
-	SessionRequired      = both("SESSION_REQUIRED", http.StatusBadRequest)
+	SearchItemsNotFilled  = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
+	SearchTimeout         = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
+	SessionIDInput        = both("SESSION_ID_INPUT", http.StatusBadRequest)
+	SessionOutsideProject = both("SESSION_OUTSIDE_PROJECT", http.StatusForbidden)
+	SessionRequired       = both("SESSION_REQUIRED", http.StatusBadRequest)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.
 	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)

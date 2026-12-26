@@ -1,12 +1,14 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph, store.OwnerWritesTextReferences},
+		Method:     http.MethodPost, Pattern: "/agents/{session_id}/messages", Auth: authAny, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Description: "Send an issue-less targeted message to a session" +
 			", which needs the person scope: delivery is btw, aside or steer, and a reply names a message " +

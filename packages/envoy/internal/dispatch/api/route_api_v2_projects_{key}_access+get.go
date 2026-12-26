@@ -5,11 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/access", Auth: authAny,
+		OwnerRules: []store.OwnerRule{store.OwnerManagesProjectAccess},
+		Method:     http.MethodGet, Pattern: "/projects/{key}/access", Auth: authAny,
 		Sight: sightPath, AdminsReach: true,
 		Description: "Read who may see the project and who changes that: its owner, its visibility (public or private), " +
 			"the people and groups its list names, the people it names who have not signed in, and its Slack channels. " +

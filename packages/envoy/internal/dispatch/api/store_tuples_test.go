@@ -533,7 +533,7 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 		Credential: &model.Credential{Scopes: model.Scopes, Session: proved},
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/X/comments", nil)
-	actor, err := bearerSessionActor(request, brokered, nil)
+	actor, err := (&server{}).bearerSessionActor(request, brokered, nil)
 	if err != nil {
 		t.Fatalf("resolve the broker-issued credential: %v", err)
 	}
@@ -541,7 +541,7 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 		t.Fatalf("the actor records %+v, want an act naming the session the credential proved", actor.Act)
 	}
 	personal := model.Actor{Owner: &owner, Credential: &model.Credential{Scopes: model.Scopes, TokenID: "t-1"}}
-	claimedActor, err := bearerSessionActor(request,
+	claimedActor, err := (&server{}).bearerSessionActor(request,
 		model.Actor{Kind: "session", Owner: personal.Owner, Credential: personal.Credential},
 		&model.Actor{Kind: "session", ID: claimed})
 	if err != nil {

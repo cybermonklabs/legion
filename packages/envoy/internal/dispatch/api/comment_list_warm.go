@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type commentListWarmPlan struct {
@@ -22,6 +24,7 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 	if s.commentLists == nil || s.deps.Store == nil {
 		return
 	}
+	ctx = store.WithSystemWork(ctx)
 	clock := s.clock()
 	if plan.spread > 0 && clock.Sleep(ctx, rand.N(plan.spread)) != nil {
 		return

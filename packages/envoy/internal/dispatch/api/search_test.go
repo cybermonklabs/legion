@@ -535,6 +535,13 @@ func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, co
 	`, count).Scan(&ids, &createdAt); err != nil {
 		t.Fatalf("draw the ids of %d messages: %v", count, err)
 	}
+	if _, err := tx.Exec(ctx, `
+		insert into messages (id, issue_key, author, body, created_at)
+		select seeded.id::uuid, $2, $3::jsonb, 'Sextant reading ' || seeded.n || '.', $4::timestamptz
+		from unnest($1::text[]) with ordinality as seeded(id, n)
+	`, ids, issueKey, author, createdAt); err != nil {
+		t.Fatalf("write %d messages: %v", count, err)
+	}
 	nodes := make([]graphstore.Uncaused, len(ids))
 	for index, id := range ids {
 		if nodes[index], err = planMessageNode(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
@@ -545,11 +552,6 @@ func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, co
 		for _, node := range nodes {
 			graphstore.QueueNodes(b, node)
 		}
-		b.Queue("", `
-			insert into messages (id, issue_key, author, body, created_at)
-			select seeded.id::uuid, $2, $3::jsonb, 'Sextant reading ' || seeded.n || '.', $4::timestamptz
-			from unnest($1::text[]) with ordinality as seeded(id, n)
-		`, ids, issueKey, author, createdAt)
 		for _, node := range nodes {
 			graphstore.QueueCaused(b, node, graphstore.NoEvent)
 		}

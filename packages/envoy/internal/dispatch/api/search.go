@@ -322,7 +322,8 @@ select p.total, p.reachable, p.kind, p.owner_kind,
        p.artifact_slug, p.artifact_name, p.artifact_is_primary, p.id, p.block_id, p.hit_block_id, p.score::float8,
        p.headline, p.text, p.start_sel, p.stop_sel, p.is_free,
        p.window_start, p.origin_text, p.origin_pieces,
-       %[6]s, p.capped
+       %[6]s, p.capped, p.source_project, p.source_owner, p.source_parties, p.source_targets,
+       p.source_owner_required, p.source_target_parties
   from (
 select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 'issue' else 'document' end as owner_kind,
        r.issue_key, r.issue_title, r.issue_status,
@@ -330,7 +331,9 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        ar.slug as artifact_slug, ar.name as artifact_name, coalesce(ar.is_primary, false) as artifact_is_primary,
        r.id, r.block_id, hit.block_id as hit_block_id, r.score,
        %[4]s, t.capped,
-       r.own_lead, r.updated_at
+       r.own_lead, r.updated_at, protection.project as source_project, protection.owner as source_owner,
+       protection.parties as source_parties, protection.targets as source_targets,
+       coalesce(protection.owner_required, false) as source_owner_required, protection.target_parties as source_target_parties
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
 %[5]s order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
@@ -385,6 +388,23 @@ func searchSnippetLaterals(texts string, seen int) string {
      order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
+  left join lateral (
+    select i.project_key as project, null::text as owner, null::text[] as parties, '{}'::text[] as targets,
+           false as owner_required, '{}'::text[] as target_parties
+      from public.issues i where r.kind = 'issue' and i.key = r.id
+    union all
+    select a.subject_project, a.owner, a.parties, '{}'::text[], false, '{}'::text[]
+      from public.artifacts a where r.kind = 'document' and a.id = r.artifact_id
+    union all
+    select c.project_key, c.owner, c.parties, c.target_project_keys, c.target_owner_required, c.target_parties
+      from public.comments c where r.kind = 'comment' and c.id = `+store.CanonicalUUID("r.id")+`
+    union all
+    select k.project_key, k.owner, k.parties, '{}'::text[], false, '{}'::text[]
+      from public.asks k where r.kind = 'ask' and k.id = `+store.CanonicalUUID("r.id")+`
+    union all
+    select m.project_key, m.owner, m.parties, m.target_project_keys, m.target_owner_required, m.target_parties
+      from public.messages m where r.kind = 'message' and m.id = `+store.CanonicalUUID("r.id")+`
+  ) protection on true
 `, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars)
 }
 
@@ -401,7 +421,9 @@ snippets as (
          r.block_id, r.score, r.own_lead, r.updated_at, r.passage_id, r.passage_score,
          ar.slug as ar_slug, ar.name as ar_name, ar.is_primary as ar_is_primary,
          hit.block_id as match_block_id,
-         %[3]s
+         %[3]s, protection.project as source_project, protection.owner as source_owner,
+         protection.parties as source_parties, protection.targets as source_targets,
+         coalesce(protection.owner_required, false) as source_owner_required, protection.target_parties as source_target_parties
     from page r cross join q
     left join artifacts ar on ar.id = r.artifact_id
 %[4]s)
@@ -411,7 +433,8 @@ select p.total, p.reachable, p.kind, p.owner_kind,
        p.ar_slug, p.ar_name, p.ar_is_primary, p.id, p.block_id, p.hit_block_id, p.score,
        p.headline, p.text, p.start_sel, p.stop_sel, p.is_free,
        p.window_start, p.origin_text, p.origin_pieces,
-       %[5]s, p.capped
+       %[5]s, p.capped, p.source_project, p.source_owner, p.source_parties, p.source_targets,
+       p.source_owner_required, p.source_target_parties
   from (
 select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 'issue' else 'document' end as owner_kind,
        x.issue_key, x.issue_title, x.issue_status,
@@ -421,18 +444,19 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
        x.score::float8 as score,
        case when p.id is not null then p.headline else x.headline end as headline,
        case when p.id is not null then p.text else x.text end as text,
-       -- A page with no hit answers one row of totals and no snippet row (x is null), which the
-       -- scanner skips on its null kind; its sentinel pair and window start are still read into
-       -- non-null columns, so they fall back to the first pair and the text's head as the inline
-       -- sel lateral gives them for a null text (searchSentinelLateralSQL). Each snippet column
-       -- carries the name the scanner and searchTaskOriginColumns read it by, as main's does.
        case when p.id is not null then p.start_sel else coalesce(x.start_sel, U&'\E000') end as start_sel,
        case when p.id is not null then p.stop_sel else coalesce(x.stop_sel, U&'\E001') end as stop_sel,
        case when p.id is not null then p.is_free else coalesce(x.is_free, false) end as is_free,
        case when p.id is not null then p.window_start else coalesce(x.window_start, 1) end as window_start,
        case when p.id is not null then p.origin_text else x.origin_text end as origin_text,
        case when p.id is not null then p.origin_pieces else x.origin_pieces end as origin_pieces,
-       t.capped, x.passage_score, x.passage_id, x.own_lead, x.updated_at
+       t.capped, x.passage_score, x.passage_id, x.own_lead, x.updated_at,
+       case when p.id is not null then p.source_project else x.source_project end as source_project,
+       case when p.id is not null then p.source_owner else x.source_owner end as source_owner,
+       case when p.id is not null then p.source_parties else x.source_parties end as source_parties,
+       case when p.id is not null then p.source_targets else x.source_targets end as source_targets,
+       case when p.id is not null then p.source_owner_required else coalesce(x.source_owner_required, false) end as source_owner_required,
+       case when p.id is not null then p.source_target_parties else x.source_target_parties end as source_target_parties
   from totals t cross join q
   left join snippets x on true
   left join snippets p on x.passage_id is not null and p.id = x.passage_id and p.kind = 'document'
@@ -2154,9 +2178,9 @@ const (
 
 const embeddingProjectKeysFilledLockWait = `set local lock_timeout = '200ms'`
 
-const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key_backfill`
+const embeddingProjectKeysFilledQuery = `select public.dispatch_embedding_project_keys_filled()`
 
-const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
+const searchLabelFillDone = `(select public.dispatch_embedding_project_keys_filled())`
 
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
@@ -2204,6 +2228,12 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&headlineParts,
 			&textParts,
 			&response.TotalCapped,
+			&result.Protection.Project,
+			&result.Protection.Owner,
+			&result.Protection.Parties,
+			&result.Protection.TargetProjectKeys,
+			&result.Protection.TargetOwnerRequired,
+			&result.Protection.TargetParties,
 		); err != nil {
 			return displaymodel.SearchResponse{}, err
 		}

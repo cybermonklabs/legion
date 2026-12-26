@@ -121,32 +121,36 @@ func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (Bl
 	if err != nil {
 		return BlockIndex{}, err
 	}
-	rows, err := q.Query(ctx, `
+	var links []indexedLink
+	err = store.AsOwnerIn(ctx, q, store.OwnerWritesTextReferences, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
 		select block_id, kind, to_kind, to_id, to_types, created_at, source_seq, node_kind, node_address
 		from block_refs where artifact_id = $1
 	`, artifactID)
+		if err != nil {
+			return fmt.Errorf("read the block mentions of %s: %w", artifactID, err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var link indexedLink
+			var nodeKind, nodeAddress *string
+			if err := rows.Scan(&link.blockID, &link.kind, &link.target.Kind, &link.target.ID, &link.toTypes,
+				&link.createdAt, &link.sourceSeq, &nodeKind, &nodeAddress); err != nil {
+				return fmt.Errorf("scan a block mention of %s: %w", artifactID, err)
+			}
+			link.named = nodeKind != nil && nodeAddress != nil
+			if link.named && *nodeKind != BlockNodeKind {
+				link.nodeKind, link.nodeAddress = *nodeKind, *nodeAddress
+			}
+			links = append(links, link)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read the block mentions of %s: %w", artifactID, err)
+		}
+		return nil
+	})
 	if err != nil {
-		return BlockIndex{}, fmt.Errorf("read the block mentions of %s: %w", artifactID, err)
-	}
-	defer rows.Close()
-	var links []indexedLink
-	for rows.Next() {
-		var link indexedLink
-		var nodeKind, nodeAddress *string
-		if err := rows.Scan(&link.blockID, &link.kind, &link.target.Kind, &link.target.ID, &link.toTypes,
-			&link.createdAt, &link.sourceSeq, &nodeKind, &nodeAddress); err != nil {
-			return BlockIndex{}, fmt.Errorf("scan a block mention of %s: %w", artifactID, err)
-		}
-		link.named = nodeKind != nil && nodeAddress != nil
-		// A row marked with a node other than its block's - an ask block's shaped, on the ask's
-		// node - is stated out of that node, as its retraction is once the row goes.
-		if link.named && *nodeKind != BlockNodeKind {
-			link.nodeKind, link.nodeAddress = *nodeKind, *nodeAddress
-		}
-		links = append(links, link)
-	}
-	if err := rows.Err(); err != nil {
-		return BlockIndex{}, fmt.Errorf("read the block mentions of %s: %w", artifactID, err)
+		return BlockIndex{}, err
 	}
 	stand, err := readBlockStand(ctx, q, artifactID)
 	if err != nil {

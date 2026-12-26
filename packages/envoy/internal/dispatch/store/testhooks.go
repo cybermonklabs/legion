@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -26,3 +28,49 @@ func RetiredIndexRebuildsForTest() []string {
 }
 
 func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }
+
+// RequestViewerStateForTest is what the database held for one request operation: the role it ran
+// as and the viewer its settings carried. SQL is the caller's statement, or a transaction's begin.
+type RequestViewerStateForTest struct {
+	SQL    string
+	Role   string
+	Viewer Viewer
+}
+
+type requestViewerObserverKey struct{}
+
+// WithRequestViewerObserverForTest returns ctx under which each request statement and transaction
+// reports the database state it runs with to observe. A batched statement is sent with the read of
+// that state, so observe records and cannot stop it.
+func WithRequestViewerObserverForTest(ctx context.Context, observe func(context.Context, RequestViewerStateForTest)) context.Context {
+	return context.WithValue(ctx, requestViewerObserverKey{}, observe)
+}
+
+const requestViewerStateSQL = `select current_user::text, dispatch_viewer_projects(), coalesce(dispatch_viewer_person(), ''), ` +
+	`coalesce(dispatch_viewer_session(), ''), coalesce(dispatch_viewer_project(), ''), dispatch_viewer_open()`
+
+func requestViewerObserverOf(ctx context.Context) func(context.Context, RequestViewerStateForTest) {
+	observe, _ := ctx.Value(requestViewerObserverKey{}).(func(context.Context, RequestViewerStateForTest))
+	return observe
+}
+
+func scanRequestViewerState(row pgx.Row, sql string) (RequestViewerStateForTest, error) {
+	state := RequestViewerStateForTest{SQL: sql}
+	if err := row.Scan(&state.Role, &state.Viewer.Sees, &state.Viewer.Person, &state.Viewer.Session, &state.Viewer.HeldTo, &state.Viewer.Open); err != nil {
+		return RequestViewerStateForTest{}, fmt.Errorf("store: read the request viewer state: %w", err)
+	}
+	return state, nil
+}
+
+func observeRequestViewer(ctx context.Context, q Queryer, sql string) error {
+	observe := requestViewerObserverOf(ctx)
+	if observe == nil {
+		return nil
+	}
+	state, err := scanRequestViewerState(q.QueryRow(ctx, requestViewerStateSQL), sql)
+	if err != nil {
+		return err
+	}
+	observe(ctx, state)
+	return nil
+}

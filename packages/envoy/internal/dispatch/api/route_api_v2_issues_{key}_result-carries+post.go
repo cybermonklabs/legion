@@ -4,11 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/result-carries", Auth: authAny,
+		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
+		Method:     http.MethodPost, Pattern: "/issues/{key}/result-carries", Auth: authAny,
 		Sight:       sightPath,
 		Description: resultCarryDescription + " Answers 201 with the stored result and its line. A closed issue only takes a carry of an after_merge or default_branch check (409 ISSUE_CLOSED). A check reworded at each attempt gives 409 CHECK_CONTENDED, with nothing recorded.",
 		Handler:     s.recordResultCarry,

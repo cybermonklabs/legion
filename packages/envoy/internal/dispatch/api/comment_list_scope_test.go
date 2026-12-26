@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -284,17 +285,17 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentOfTheBlockAReplyQuotes(t *t
 	if err != nil {
 		t.Fatalf("the visibility of a document reserved for alice: %v", err)
 	}
-	setScopedDocumentVisibility(t, served.deps.Store, private.Artifact.RefKey, reserved)
+	setScopedDocumentVisibility(t, served.deps.System, private.Artifact.RefKey, reserved)
 	world.settle(t)
 	target := commentListOf(world.issue)
 	readers := map[string]model.Actor{"alice": privateNodeAuthor(), "bob": privateNodeReader()}
 	quoted := map[string]string{"alice": `"` + private.Artifact.ID + `"`, "bob": "null"}
 
-	basis, err := served.readCommentListBasis(context.Background(), issueOwner(world.issue))
+	basis, err := served.readCommentListBasis(store.WithSystemWork(context.Background()), issueOwner(world.issue))
 	if err != nil {
 		t.Fatalf("read the list's basis: %v", err)
 	}
-	if _, err := served.commentListAnswer(context.Background(), everyReader, issueOwner(world.issue), "", world.issue, true, basis); err != nil {
+	if _, err := served.commentListAnswer(store.WithSystemWork(context.Background()), everyReader, issueOwner(world.issue), "", world.issue, true, basis); err != nil {
 		t.Fatalf("warm the list as every reader: %v", err)
 	}
 	etags := map[string]string{}
@@ -314,7 +315,7 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentOfTheBlockAReplyQuotes(t *t
 			t.Fatalf("%s: the reply's block names %s, want %s", what, got, quoted[login])
 		}
 	}
-	setScopedDocumentVisibility(t, served.deps.Store, private.Artifact.RefKey, graphstore.VisibilityProject)
+	setScopedDocumentVisibility(t, served.deps.System, private.Artifact.RefKey, graphstore.VisibilityProject)
 	response := listRead(t, handler, target, listReadOptions{login: "bob", trees: true, gzip: true, etag: etags["bob"]})
 	if response.Code == http.StatusNotModified {
 		t.Fatal("bob's read once the document opened to him was answered 304 on his old validator")
@@ -323,4 +324,53 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentOfTheBlockAReplyQuotes(t *t
 	if got := replyBlockDocumentOf(t, answer, reply, "bob's read once the document opened to him"); got != `"`+private.Artifact.ID+`"` {
 		t.Fatalf("bob's read once the document opened to him: the reply's block names %s, want the document", got)
 	}
+}
+
+func TestACommentListRechecksOwnerWarmedRowsForRequestReadersAndCopiedParties(t *testing.T) {
+	t.Parallel()
+	const author, reader = "alice@example.com", "bob@example.com"
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t)})
+	seedPeople(t, database, author, reader)
+	issue := createTestIssue(t, handler, "WARMP", "An owner-warmed list with protected sources")
+	ordinary := decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "An ordinary comment."}, author)).ID
+	authorOnly := decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "The source author's private comment."}, author)).ID
+	parties := decodeBody[model.Comment](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A comment retaining copied source parties."}, author)).ID
+	seedExec(t, database, "the comment's source-only reader", `update comments set reader_person = $2 where id = $1::uuid`, authorOnly, author)
+	seedExec(t, database, "the comment's copied source parties", `update comments set copied_project_keys = '{}', copied_owner_required = true, copied_parties = array['person:' || $2::text] where id = $1::uuid`, parties, author)
+	awaitBackgroundWrites(t, served)
+	served.warmCommentLists(t.Context(), commentListWarmPlan{active: time.Hour, minComments: 1, lists: 10})
+	key := commentListKey{owner: issue, trees: true}
+	warmed := served.commentLists.get(key)
+	if warmed == nil || len(warmed.rows) != 3 {
+		t.Fatal("the owner warmed no complete list of the three comments")
+	}
+	read := func(login string, want []string) {
+		t.Helper()
+		served.listAnswers = newListAnswerCache(listAnswerCacheBytes)
+		body := commentListBody(t, listRead(t, handler, commentListOf(issue), listReadOptions{login: login, trees: true}), login+" reads the owner-warmed list")
+		var comments []model.Comment
+		if err := json.Unmarshal(body, &comments); err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, len(comments))
+		for index, comment := range comments {
+			ids[index] = comment.ID
+		}
+		slices.Sort(ids)
+		want = slices.Sorted(slices.Values(want))
+		if !slices.Equal(ids, want) {
+			t.Fatalf("%s reads comments %v, want %v", login, ids, want)
+		}
+	}
+	read(reader, []string{ordinary, parties})
+	read(author, []string{ordinary, authorOnly, parties})
+	read(reader, []string{ordinary, parties})
+	for _, login := range []string{author, reader} {
+		seedMember(t, database, deps, login, "restricted", "WARMP")
+	}
+	served.warmCommentLists(t.Context(), commentListWarmPlan{active: time.Hour, minComments: 1, lists: 10})
+	read(author, []string{ordinary, authorOnly, parties})
+	read(reader, []string{ordinary})
+	read(author, []string{ordinary, authorOnly, parties})
+	read(reader, []string{ordinary})
 }

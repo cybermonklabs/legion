@@ -39,8 +39,9 @@ func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed
 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
+	repairFull, repairFailed := o.repairUndeliveredMarks(ctx, hold)
 	pruneFailed := o.pruneKeptDeliveryExpiries(ctx, hold)
-	return readFull || keepFull || postFull, readFailed || keepFailed || postFailed || pruneFailed
+	return readFull || keepFull || postFull || repairFull, readFailed || keepFailed || postFailed || repairFailed || pruneFailed
 }
 
 func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (failed bool) {
@@ -293,6 +294,15 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			forward = forwardOf(held.role, item, read.resolution, read.err, read.at)
 		}
 		forward.settledKeys, forward.keepAttempt = item.MentionDedupeKeys, held.attempt+1
+		allowed, accessErr := recipientDestination(ctx, deps, item, forward)
+		if accessErr != nil {
+			fail(held)
+			continue
+		}
+		if !allowed {
+			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
+			continue
+		}
 		switch {
 		case forward.skip != "":
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})

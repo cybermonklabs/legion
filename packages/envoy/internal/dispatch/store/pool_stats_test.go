@@ -6,7 +6,7 @@ import (
 )
 
 // TestStatsNamesEveryPoolOfTheStore holds Pool.Stats to reporting only opened pools and, once
-// every separate pool has been opened, naming all thirteen pools of the store in one fixed order,
+// every pool has been opened, naming all fourteen pools of the store in one fixed order,
 // each with its own configured MaxConns.
 func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	t.Parallel()
@@ -14,8 +14,12 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	database := openTestStore(t)
 
 	initial := database.Pool.Stats()
-	if len(initial) != 1 || initial[0].Name != "requests" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != sharedPoolSize {
-		t.Fatalf("initial Stats = %+v, want only requests (MaxConns=%d)", initial, sharedPoolSize)
+	if len(initial) != 1 || initial[0].Name != "system" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != systemPoolSize {
+		t.Fatalf("initial Stats = %+v, want only system (MaxConns=%d)", initial, systemPoolSize)
+	}
+
+	if _, err := OpenRequestPool(ctx, database.Pool); err != nil {
+		t.Fatalf("open the request pool: %v", err)
 	}
 
 	if _, err := database.Pool.TextTrees(); err != nil {
@@ -61,7 +65,8 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		name     string
 		maxConns int32
 	}{
-		{"requests", sharedPoolSize},
+		{"requests", requestPoolSize},
+		{"system", systemPoolSize},
 		{"rooms", RoomsPoolSize},
 		{"room-appends", roomAppendsPoolSize},
 		{"health", healthPoolSize},

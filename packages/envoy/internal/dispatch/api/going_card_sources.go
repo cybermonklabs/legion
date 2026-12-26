@@ -19,6 +19,11 @@ const shortCardSources = `select kind, item_id from going_request_sources where 
     where request_id = $1::uuid and message_id is not null`
 
 func (s *server) canReplayShortCard(ctx context.Context, id string, reader model.Actor) (bool, error) {
+	viewer, err := s.viewerOf(ctx, reader)
+	if err != nil {
+		return false, err
+	}
+	ctx = s.requestContext(withReadViewer(ctx, &lazyViewer{caller: reader, viewer: viewer, held: true}))
 	rows, err := s.deps.Store.Pool.Query(ctx, shortCardSources, id, contracts.GoingEventItem)
 	if err != nil {
 		return false, err
@@ -29,16 +34,16 @@ func (s *server) canReplayShortCard(ctx context.Context, id string, reader model
 		err := row.Scan(&item.kind, &item.id)
 		return item, err
 	})
-	if err != nil || len(sources) == 0 {
-		return err == nil, err
-	}
-	viewer, err := access.Resolve(ctx, s.deps.Store.Pool, reader)
 	if err != nil {
 		return false, err
 	}
 	argument := access.VisibilityArgument(viewer)
 	batch := &pgx.Batch{}
 	visible := true
+	batch.Queue(`select exists (select from going_requests r where r.id = $1::uuid and `+
+		goingStoredSourceSeen("going_requests", "r", "$2")+`)`, id, argument).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&visible)
+	})
 	for _, item := range sources {
 		if item.kind == nil || item.id == nil {
 			return false, nil

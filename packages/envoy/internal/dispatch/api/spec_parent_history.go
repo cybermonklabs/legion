@@ -8,6 +8,8 @@ import (
 	"sort"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type parentChange struct {
@@ -29,7 +31,7 @@ const parentHistoryQuery = `
 	order by issue_key, id
 `
 
-func readParentHistory(ctx context.Context, q queryer, keys []string) (parentHistory, error) {
+func readParentHistory(ctx context.Context, q store.Queryer, keys []string) (parentHistory, error) {
 	history := parentHistory{}
 	for len(keys) > 0 {
 		rows, err := q.Query(ctx, parentHistoryQuery, keys)

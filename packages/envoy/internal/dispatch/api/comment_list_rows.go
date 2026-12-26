@@ -97,6 +97,7 @@ var commentListStorageSQL = store.StorageIdentity{
 		"comment_list_mark_document(uuid, text)",
 		"comment_quoted_item(text)",
 	},
+	Parts: []string{`select nullif(` + store.RowSecurityRetainedCommentStorage().SQL() + `, '')`},
 }.SQL()
 
 func (s *commentListStamp) settle() {
@@ -114,6 +115,7 @@ type commentListMark struct {
 type commentList struct {
 	commentListStamp
 	createdAt time.Time
+	reader    string
 	rows      []*commentListRow
 	pieces    []commentListPiece
 	size      int
@@ -142,7 +144,7 @@ func newCommentListCache(limit int64) *commentListCache {
 }
 
 func commentListEntrySize(key commentListKey, kept *commentList) int64 {
-	return kept.charge + int64(len(key.owner)+len(key.filter)+len(key.sight)) + commentListEntryBytes
+	return kept.charge + int64(len(key.owner)+len(key.filter)+len(key.sight)+len(kept.reader)) + commentListEntryBytes
 }
 
 func (c *commentListCache) get(key commentListKey) *commentList {
@@ -211,26 +213,41 @@ func (c *commentListCache) nearlyFull() bool {
 	return c.held >= c.limit/4*3
 }
 
+func commentListReader(ctx context.Context, who model.Actor) string {
+	viewer, held := cachedViewerFrom(ctx, false)
+	if !held {
+		return "owner\n" + readerCredential(who)
+	}
+	encoded, _ := json.Marshal(viewer)
+	return string(encoded) + "\n" + readerCredential(who)
+}
+
 func (s *server) commentListAnswer(ctx context.Context, who model.Actor, owner owner, filter, name string, trees bool, basis commentListBasis) (*commentList, error) {
 	key := commentListKey{owner: name, document: owner.ArtifactID != nil, filter: filter, trees: trees, sight: basis.sight}
+	identity := commentListReader(ctx, who)
 	var answer *commentList
 	var err error
 	if kept := s.commentLists.get(key); kept != nil && kept.createdAt.Equal(basis.createdAt) &&
 		kept.storage == basis.storage && kept.epoch == basis.epoch {
-		answer, err = s.updateCommentList(ctx, who, kept, owner, filter, trees)
+		if kept.reader == identity {
+			answer, err = s.updateCommentList(ctx, who, kept, owner, filter, trees)
+		} else {
+			answer, err = s.buildCommentList(ctx, who, owner, filter, trees, basis, kept)
+		}
 	} else {
-		answer, err = s.buildCommentList(ctx, who, owner, filter, trees, basis)
+		answer, err = s.buildCommentList(ctx, who, owner, filter, trees, basis, nil)
 	}
 	if err != nil {
 		return nil, err
 	}
+	answer.reader = identity
 	if basis.keeps() && !answer.unstored {
 		s.commentLists.put(key, answer)
 	}
 	return answer, nil
 }
 
-func (s *server) buildCommentList(ctx context.Context, who model.Actor, owner owner, filter string, trees bool, basis commentListBasis) (*commentList, error) {
+func (s *server) buildCommentList(ctx context.Context, who model.Actor, owner owner, filter string, trees bool, basis commentListBasis, kept *commentList) (*commentList, error) {
 	comments, err := readOwnerComments(ctx, s.deps.Store.Pool, owner, filter)
 	if err != nil {
 		return nil, err
@@ -246,7 +263,22 @@ func (s *server) buildCommentList(ctx context.Context, who model.Actor, owner ow
 	if err != nil {
 		return nil, err
 	}
-	return newCommentList(basis.commentListStamp, basis.createdAt, rows, nil), nil
+	var pieces []commentListPiece
+	if kept != nil {
+		held := make(map[string]*commentListRow, len(kept.rows))
+		for _, row := range kept.rows {
+			held[row.id] = row
+		}
+		for index, row := range rows {
+			if old := held[row.id]; old != nil && old.createdAt.Equal(row.createdAt) &&
+				old.repliesToBlock == row.repliesToBlock && old.blockScope == row.blockScope &&
+				bytes.Equal(old.encoded, row.encoded) {
+				rows[index] = old
+			}
+		}
+		pieces = kept.pieces
+	}
+	return newCommentList(basis.commentListStamp, basis.createdAt, rows, pieces), nil
 }
 
 func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *commentList, owner owner, filter string, trees bool) (*commentList, error) {
@@ -273,7 +305,7 @@ func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 	markedMarks := marked.marks()
 	if !kept.continuedBy(now, markedMarks) {
 		_ = tx.Rollback(ctx)
-		return s.buildCommentList(ctx, who, owner, filter, trees, commentListBasis{commentListStamp: now, createdAt: kept.createdAt})
+		return s.buildCommentList(ctx, who, owner, filter, trees, commentListBasis{commentListStamp: now, createdAt: kept.createdAt}, nil)
 	}
 	credential := readerCredential(who)
 	ids := make([]string, len(markedMarks))

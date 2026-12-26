@@ -151,7 +151,8 @@ func rankedTitleScansAlone(t testing.TB, read string, parameters searchParameter
 	if parameters.until != nil {
 		window = searchUntil
 	}
-	few, ranked := searchBM25TitleTests(searchBM25NameQuery(searchBM25ReadParams(window)))
+	p := searchBM25ReadParams(window)
+	few, ranked := searchBM25TitleTestsFor(parameters.projectScope(), parameters.kinds.candidateKinds(), p, searchBM25NameQuery(p))
 	if !strings.Contains(read, ranked) || !strings.Contains(read, few) {
 		t.Fatalf("the read's text does not hold both tests of its title scans:\n%s", read)
 	}
@@ -166,6 +167,7 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, tx, parameters.viewer)
 	engine, err := readSearchEngine(ctx, tx, parameters.text)
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
@@ -174,6 +176,9 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 		t.Fatalf("%s: %v", searchBM25ReadPlanSettings, err)
 	}
 	_, names := parameters.bm25Read(path)
+	if strings.Contains(read, searchOwnerReplacement) {
+		read = expandSearchCandidateStatements(t, ctx, tx, read)
+	}
 	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine, names)...)
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
@@ -187,15 +192,12 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 
 func bm25ReadReplacingOwnerFilter(tb testing.TB, read string, replace func(filter string) string) string {
 	tb.Helper()
-	filter := searchBM25OwnerFilter(searchOneProject, searchParam(searchBM25ReadParams(searchSince).viewer))
-	if !strings.Contains(read, filter) {
-		tb.Fatal("the BM25 read holds no owner filter to replace")
+	filter := `((s.subject_project = any((select public.dispatch_viewer_projects())::text[])))`
+	replacement := replace(filter)
+	if replacement == filter {
+		tb.Fatal("the control did not change the stored protection")
 	}
-	replaced := replace(filter)
-	if replaced == filter {
-		tb.Fatal("the replacement leaves the BM25 read's owner filter as it is")
-	}
-	return strings.ReplaceAll(read, filter, replaced)
+	return searchOwnerReplacement + replacement + " */\n" + read
 }
 
 func bm25ReadWithoutOwnerFilter(tb testing.TB, read string) string {

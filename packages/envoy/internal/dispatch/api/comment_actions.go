@@ -218,6 +218,10 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		writeError(w, r, apicode.InvalidComment, "blocks: requires base_revision, the comment's revision the blocks were read at")
 		return
 	}
+	r, ok := s.prepareRecipientRequest(w, r, parties.targets)
+	if !ok {
+		return
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -356,6 +360,16 @@ func (s *server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 	var intentIDs []string
 	if len(addedMentions) > 0 {
 		if err := queueMentionIntents(ledger, comment, addedMentions, &intentIDs); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		targets := make([]string, len(addedMentions))
+		for index, mention := range addedMentions {
+			targets[index] = mention.Target
+		}
+		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
+			return s.refuseStoredRecipients(r.Context(), tx, "comments", comment.ID, targets, "be mentioned on this comment")
+		}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

@@ -314,7 +314,7 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 	case store.OwnerArtifact:
 		what = "unlinked artifact"
 		row = `
-			select project_key, pg_current_xact_id()
+			select coalesce(project_key, ''), pg_current_xact_id()
 			from artifacts
 			where id = $1 and issue_key is null
 			for no key update

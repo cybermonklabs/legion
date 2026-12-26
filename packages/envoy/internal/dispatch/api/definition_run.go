@@ -64,7 +64,7 @@ func definitionVisible(alias, viewer string) string {
 var visibleDefinitionByID = `from definitions where id = $1 and person = $2 and ` + definitionVisible("definitions", "$3")
 
 func (s *server) checkDefinitionAccess(ctx context.Context, id, person string, caller model.Actor) error {
-	viewer, err := s.viewerOf(ctx, caller)
+	viewer, err := s.viewerAt(ctx, caller)
 	if err != nil {
 		return err
 	}

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -8,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
 // RE9 (dispatch://INFRA-5540/spec#b-re9-placement): a search ranks each issue directly above the
@@ -281,6 +285,119 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("borrowed_passage_keeps_document_protection", func(t *testing.T) {
+		served.deps.SearchAddedIssues = true
+		defer func() { served.deps.SearchAddedIssues = false }()
+		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+			"key": "PASSAGE", "name": "Passage source",
+		}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create the passage's project: status=%d body=%s", created.Code, created.Body.String())
+		}
+		seedExec(t, database, "give the plan a different canonical project from its issue",
+			`update artifacts set project_key = 'PASSAGE' where id = $1::uuid`, planAdded.ID)
+		var documentProject, issueProject string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select a.subject_project, i.project_key
+			  from artifacts a join issues i on i.key = a.issue_key
+			 where a.id = $1::uuid
+		`, planAdded.ID).Scan(&documentProject, &issueProject); err != nil {
+			t.Fatalf("read the plan's and issue's canonical protection: %v", err)
+		}
+		if documentProject != "PASSAGE" || issueProject != "PLACE" {
+			t.Fatalf("document project=%q issue project=%q, want PASSAGE and PLACE", documentProject, issueProject)
+		}
+
+		caller := model.BrowserActor("alice")
+		ctx := served.requestContext(withRequestViewer(t.Context(), caller))
+		viewer, err := served.requestViewer(ctx)
+		if err != nil {
+			t.Fatalf("resolve the passage's reader: %v", err)
+		}
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v2/going-requests", nil)
+		origin := searchorigin.ForAnswerRun(request)
+		for _, keywordsOnly := range []bool{true, false} {
+			parameters := searchParameters{
+				text: word, limit: searchMaxLimit, keywordsOnly: keywordsOnly, waitForMeaning: true,
+				who: caller.Recorded(), viewer: viewer,
+			}
+			whole, err := served.runSearch(ctx, origin, parameters)
+			if err != nil {
+				t.Fatalf("keywords_only=%t: search the protected passage: %v", keywordsOnly, err)
+			}
+			if !keywordsOnly && whole.Degraded != "" {
+				t.Fatalf("the meaning statement answered degraded=%q, want the full fused search", whole.Degraded)
+			}
+			issueAt := slices.IndexFunc(whole.Results, func(hit displaymodel.SearchResult) bool {
+				return hit.Kind == "issue" && hit.ID == issueAdded.Key
+			})
+			document := searchResultOf(whole, "document", planAdded.ID)
+			if issueAt < 0 || document == nil || !strings.Contains(whole.Results[issueAt].Snippet, word) {
+				t.Fatalf("keywords_only=%t: want the promoted issue borrowing its plan's passage:\n%s", keywordsOnly, dumpPlacement(whole.Results))
+			}
+			for _, hit := range []*displaymodel.SearchResult{&whole.Results[issueAt], document} {
+				if hit.Protection.Project == nil || *hit.Protection.Project != "PASSAGE" {
+					t.Fatalf("keywords_only=%t: %s %s carries protection %+v, want its passage's PASSAGE project",
+						keywordsOnly, hit.Kind, hit.ID, hit.Protection)
+				}
+			}
+
+			parameters.limit, parameters.offset = 1, issueAt
+			boundary, err := served.runSearch(ctx, origin, parameters)
+			if err != nil {
+				t.Fatalf("keywords_only=%t: read the page ending above the plan: %v", keywordsOnly, err)
+			}
+			if len(boundary.Results) != 1 || boundary.Results[0].Kind != "issue" || boundary.Results[0].ID != issueAdded.Key {
+				t.Fatalf("keywords_only=%t: page ending above the plan holds %+v, want only the promoted issue", keywordsOnly, boundary.Results)
+			}
+			hit := boundary.Results[0]
+			if strings.Contains(hit.Snippet, word) || !strings.Contains(hit.Snippet, "Pelican") ||
+				hit.Protection.Project == nil || *hit.Protection.Project != "PLACE" {
+				t.Fatalf("keywords_only=%t: the plan is off the page, so want the issue's title and PLACE protection, got snippet=%q protection=%+v",
+					keywordsOnly, hit.Snippet, hit.Protection)
+			}
+
+			parameters.offset = whole.Reachable
+			empty, err := served.runSearch(ctx, origin, parameters)
+			if err != nil {
+				t.Fatalf("keywords_only=%t: read the totals-only page: %v", keywordsOnly, err)
+			}
+			if len(empty.Results) != 0 || empty.Total != whole.Total || empty.Reachable != whole.Reachable {
+				t.Fatalf("keywords_only=%t: past the last hit got %+v, want no borrowed snippet and totals %d/%d",
+					keywordsOnly, empty, whole.Total, whole.Reachable)
+			}
+		}
+
+		run, err := directServer(deps).recordGoingRequest(t.Context(), caller.Recorded(), "", "What does the rollout plan say?")
+		if err != nil {
+			t.Fatalf("record the Going request: %v", err)
+		}
+		hits, err := served.goingSearchForRequest(origin, "", caller.Recorded(), caller, run.ID)(ctx, word)
+		if err != nil {
+			t.Fatalf("give the protected passage to Going: %v", err)
+		}
+		borrowed := false
+		for _, hit := range hits {
+			if hit.Kind == "issue" && hit.ID == issueAdded.Key && strings.Contains(hit.Snippet, word) {
+				borrowed = true
+			}
+		}
+		if !borrowed {
+			t.Fatalf("Going received %+v, want the promoted issue's borrowed plan passage", hits)
+		}
+		var project string
+		var copied, targets []string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select project, copied_project_keys, target_project_keys from going_requests where id = $1::uuid
+		`, run.ID).Scan(&project, &copied, &targets); err != nil {
+			t.Fatalf("read Going's copied source protection: %v", err)
+		}
+		if project != "" || !slices.Contains(copied, "PASSAGE") || !slices.Contains(targets, "PASSAGE") {
+			t.Fatalf("Going project=%q copied=%v targets=%v, want the passage's PASSAGE protection retained on the unscoped request",
+				project, copied, targets)
+		}
+	})
 }
 
 func dumpPlacement(results []displaymodel.SearchResult) string {

@@ -89,6 +89,18 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.SessionIDInput, problem)
 		return
 	}
+	reader := s.requestReader(r)
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		writeAgentInterruptNoAnswer(w, r, "no session is listening for the stop request", "no_responder")
+		return
+	}
+	reader.Viewer = &viewer
+	allowed, err := s.socketReadsSession(socketReaderContext(ctx, reader), sessionID)
+	if err != nil || !allowed {
+		writeAgentInterruptNoAnswer(w, r, "no session is listening for the stop request", "no_responder")
+		return
+	}
 	input := v2Body[agentInterruptInput](r)
 	if !agentstream.ValidTurnID(input.TurnID) {
 		writeError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars))
@@ -129,25 +141,38 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	answer, valid := agentstream.ParseInterruptAnswer(frame)
+	var response agentInterruptResponse
+	if valid {
+		partialWriteRecipients(r.Context())
+		outcome = string(answer.Outcome)
+		response = agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
+		if answer.Outcome == agentstream.Stopped {
+			write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
+			defer cancelWrite()
+			var withdrawn []string
+			withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)
+			recordError = err != nil
+			response.Withdrawn = &withdrawn
+		}
+	}
+	viewer, checkErr := s.resolveSocketViewer(ctx, s.requestReader(r))
+	if checkErr == nil {
+		reader.Viewer = &viewer
+		allowed, checkErr = s.socketReadsSession(socketReaderContext(ctx, reader), sessionID)
+	}
+	if checkErr != nil || !allowed {
+		outcome, cause = "no_answer", "no_responder"
+		writeAgentInterruptNoAnswer(w, r, "no session is listening for the stop request", cause)
+		return
+	}
 	if !valid {
 		cause = "unreadable"
 		writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
 		return
 	}
-	partialWriteRecipients(r.Context())
-	outcome = string(answer.Outcome)
-	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
-	if answer.Outcome == agentstream.Stopped {
-		write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
-		defer cancelWrite()
-		var withdrawn []string
-		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn, press)
-		if err != nil {
-			recordError = true
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		response.Withdrawn = &withdrawn
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	WriteJSON(w, http.StatusOK, response)
 }
@@ -308,90 +333,147 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		return nil, withdrawalCounts{}, err
 	}
 	defer tx.Rollback(ctx)
-	ownerRows, err := tx.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, valid)
-	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read withdrawal owners: %w", err)
-	}
-	owners, err := pgx.CollectRows(ownerRows, func(row pgx.CollectableRow) (model.Event, error) {
-		var event model.Event
-		err := row.Scan(&event.IssueKey)
-		return event, err
-	})
-	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read withdrawal owners: %w", err)
-	}
-	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawal owners: %w", err)
-	}
-	if err := lockWithdrawnMessages(ctx, tx, valid); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn messages: %w", err)
-	}
-	rows, err := tx.Query(ctx, `
-		select m.id::text, m.issue_key, coalesce(m.target, ''), d.attempt, d.withdrawn_at is not null
-		from unnest($1::uuid[]) with ordinality as wanted(id, position)
-		join messages m on m.id = wanted.id
-		cross join lateral (
-			select attempt, withdrawn_at from message_deliveries
-			where message_id = m.id and session_id = $2
-				and created_at <= $3
-			order by attempt desc limit 1
-		) d
-		order by wanted.position
+	visibleRows, err := tx.Query(ctx, `
+		select m.id::text from messages m
+		where m.id = any($1::uuid[]) and exists (
+			select from message_deliveries d
+			where d.message_id = m.id and d.session_id = $2 and d.created_at <= $3
+		)
 	`, valid, sessionID, pressedAt)
 	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
+		return nil, withdrawalCounts{}, fmt.Errorf("read visible withdrawals: %w", err)
+	}
+	visibleIDs, err := pgx.CollectRows(visibleRows, pgx.RowTo[string])
+	if err != nil {
+		return nil, withdrawalCounts{}, fmt.Errorf("read visible withdrawals: %w", err)
+	}
+	visible := make(map[string]bool, len(visibleIDs))
+	for _, id := range visibleIDs {
+		visible[id] = true
 	}
 	var changes []model.Event
-	var changeIDs []string
-	var attempts []int32
-	for rows.Next() {
-		var message model.Message
-		var target string
-		var attempt int32
-		var alreadyWithdrawn bool
-		if err := rows.Scan(&message.ID, &message.IssueKey, &target, &attempt, &alreadyWithdrawn); err != nil {
-			rows.Close()
-			return nil, withdrawalCounts{}, fmt.Errorf("read attempt to stop session: %w", err)
+	var published []model.Event
+	err = store.AsOwner(ctx, tx, store.OwnerRecordsWithdrawals, func(tx pgx.Tx) error {
+		ownerRows, err := tx.Query(ctx, `
+			select m.id::text, m.issue_key from messages m
+			where m.id = any($1::uuid[]) and exists (
+				select from message_deliveries d
+				where d.message_id = m.id and d.session_id = $2 and d.created_at <= $3
+			)
+		`, valid, sessionID, pressedAt)
+		if err != nil {
+			return fmt.Errorf("read withdrawal owners: %w", err)
 		}
-		withdrawn = append(withdrawn, message.ID)
-		if !alreadyWithdrawn {
-			changes = append(changes, messageEvent(message, "message.withdrawn", actor, model.MessageWithdrawnEventPayload{
-				MessageID: message.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
-			}))
-			changeIDs = append(changeIDs, message.ID)
-			attempts = append(attempts, attempt)
+		var owners []model.Event
+		var matched []string
+		for ownerRows.Next() {
+			var id string
+			var issueKey *string
+			if err := ownerRows.Scan(&id, &issueKey); err != nil {
+				ownerRows.Close()
+				return fmt.Errorf("read withdrawal owners: %w", err)
+			}
+			matched = append(matched, id)
+			if issueKey != nil {
+				owners = append(owners, model.Event{IssueKey: issueKey})
+			}
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
+		if err := ownerRows.Err(); err != nil {
+			return fmt.Errorf("read withdrawal owners: %w", err)
+		}
+		if len(matched) == 0 {
+			return nil
+		}
+		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
+			return fmt.Errorf("lock withdrawal owners: %w", err)
+		}
+		if err := lockWithdrawnMessages(ctx, tx, matched); err != nil {
+			return fmt.Errorf("lock withdrawn messages: %w", err)
+		}
+		rows, err := tx.Query(ctx, `
+			select m.id::text, m.issue_key, coalesce(m.target, ''), d.attempt, d.withdrawn_at is not null
+			from unnest($1::uuid[]) with ordinality as wanted(id, position)
+			join messages m on m.id = wanted.id
+			cross join lateral (
+				select attempt, withdrawn_at from message_deliveries
+				where message_id = m.id and session_id = $2
+					and created_at <= $3
+				order by attempt desc limit 1
+			) d
+			order by wanted.position
+		`, valid, sessionID, pressedAt)
+		if err != nil {
+			return fmt.Errorf("read attempts to stop session: %w", err)
+		}
+		var changeIDs []string
+		var attempts []int32
+		for rows.Next() {
+			var message model.Message
+			var target string
+			var attempt int32
+			var alreadyWithdrawn bool
+			if err := rows.Scan(&message.ID, &message.IssueKey, &target, &attempt, &alreadyWithdrawn); err != nil {
+				rows.Close()
+				return fmt.Errorf("read attempt to stop session: %w", err)
+			}
+			if visible[message.ID] {
+				withdrawn = append(withdrawn, message.ID)
+			}
+			if !alreadyWithdrawn {
+				by := actor
+				if !visible[message.ID] {
+					by.Act, by.Origin = nil, nil
+				}
+				changes = append(changes, messageEvent(message, "message.withdrawn", by, model.MessageWithdrawnEventPayload{
+					MessageID: message.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
+				}))
+				changeIDs = append(changeIDs, message.ID)
+				attempts = append(attempts, attempt)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read attempts to stop session: %w", err)
+		}
+		if len(changes) == 0 {
+			return nil
+		}
+		updated, err := tx.Exec(ctx, `
+			update message_deliveries d set withdrawn_at = now()
+			from unnest($1::uuid[], $2::int[]) as wanted(id, attempt)
+			where d.message_id = wanted.id and d.attempt = wanted.attempt and d.withdrawn_at is null
+		`, changeIDs, attempts)
+		if err != nil {
+			return fmt.Errorf("record message withdrawals: %w", err)
+		}
+		if updated.RowsAffected() != int64(len(changes)) {
+			return fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
+		}
+		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			for i, event := range changes {
+				if err := s.deps.Events.QueueAppend(batch, event, func(written model.Event) {
+					changes[i] = written
+					if visible[changeIDs[i]] {
+						published = append(published, written)
+					}
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return fmt.Errorf("append message withdrawals: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, withdrawalCounts{}, err
 	}
 	if len(changes) == 0 {
 		return withdrawn, counts, nil
 	}
-	updated, err := tx.Exec(ctx, `
-		update message_deliveries d set withdrawn_at = now()
-		from unnest($1::uuid[], $2::int[]) as wanted(id, attempt)
-		where d.message_id = wanted.id and d.attempt = wanted.attempt and d.withdrawn_at is null
-	`, changeIDs, attempts)
-	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("record message withdrawals: %w", err)
-	}
-	if updated.RowsAffected() != int64(len(changes)) {
-		return nil, withdrawalCounts{}, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
-	}
-	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-		for i, event := range changes {
-			if err := s.deps.Events.QueueAppend(batch, event, func(written model.Event) { changes[i] = written }); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("append message withdrawals: %w", err)
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("commit message withdrawals: %w", err)
 	}
-	s.publish(ctx, changes...)
+	s.publish(ctx, published...)
 	return withdrawn, withdrawalCounts{recorded: len(changes), skipped: len(ids) - len(changes)}, nil
 }

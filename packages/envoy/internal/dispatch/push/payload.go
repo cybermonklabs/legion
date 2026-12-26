@@ -33,13 +33,17 @@ func populateWaiting(people map[string]*waitingForPerson, pairs []WaitingPair) {
 		}
 	}
 	for _, p := range people {
-		p.ids = make([]string, 0, len(p.pairs))
-		for id := range p.pairs {
-			p.ids = append(p.ids, id)
-		}
-		slices.Sort(p.ids)
-		p.ids = p.ids[:min(len(p.ids), maxWaitingIDs)]
+		p.sortIDs()
 	}
+}
+
+func (p *waitingForPerson) sortIDs() {
+	p.ids = p.ids[:0]
+	for id := range p.pairs {
+		p.ids = append(p.ids, id)
+	}
+	slices.Sort(p.ids)
+	p.ids = p.ids[:min(len(p.ids), maxWaitingIDs)]
 }
 
 type notification struct {

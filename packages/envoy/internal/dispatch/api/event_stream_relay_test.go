@@ -265,7 +265,7 @@ func (c *relayClock) awaitOneTimer(t *testing.T, what string) time.Time {
 
 func subscribeRelay(t *testing.T, relay *eventStreamRelay) (<-chan relayedEvent, func(), int64) {
 	t.Helper()
-	subscription, err := relay.subscribe(context.Background(), liveEventsBuffer)
+	subscription, err := relay.subscribe(store.WithSystemWork(context.Background()), liveEventsBuffer)
 	if err != nil {
 		t.Fatalf("subscribe to the relay: %v", err)
 	}

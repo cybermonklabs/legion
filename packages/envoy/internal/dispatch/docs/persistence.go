@@ -318,7 +318,10 @@ func clearSettlementPending(ctx context.Context, tx pgx.Tx, room string, kept *m
 	if err != nil {
 		return fmt.Errorf("encode the closed issue's document's edit source: %w", err)
 	}
-	return writeExec(ctx, tx, "clear the document's pending settlement", clearSettlementPendingStatement, room, encoded)
+	return (writeStatement{
+		sql: clearSettlementPendingStatement, args: []any{room, encoded},
+		what: "clear the document's pending settlement", ownerRule: store.OwnerMaintainsDocumentWork,
+	}).write(ctx, tx)
 }
 
 const clearSettlementPendingStatement = `
@@ -334,14 +337,19 @@ const clearSettlementPendingStatement = `
 	where artifact_id = $1::uuid and $2::jsonb is null and exists (select 1 from pending)`
 
 func clearSettlementPendingRow(ctx context.Context, tx pgx.Tx, room string) error {
-	return writeExec(ctx, tx, "clear the document's pending settlement", `delete from doc_settlements_pending where artifact_id = $1::uuid`, room)
+	return (writeStatement{
+		sql: `delete from doc_settlements_pending where artifact_id = $1::uuid`, args: []any{room},
+		what: "clear the document's pending settlement", ownerRule: store.OwnerMaintainsDocumentWork,
+	}).write(ctx, tx)
 }
 
 func settlementPending(ctx context.Context, q store.Queryer, room string) (bool, error) {
 	var pending bool
-	if err := q.QueryRow(ctx, `
-		select exists(select 1 from doc_settlements_pending where artifact_id = $1)
-	`, room).Scan(&pending); err != nil {
+	if err := readWorkMarkers(ctx, q, func(markers store.Queryer) error {
+		return markers.QueryRow(ctx, `
+			select exists(select 1 from doc_settlements_pending where artifact_id = $1)
+		`, room).Scan(&pending)
+	}); err != nil {
 		return false, fmt.Errorf("read the document's pending settlement: %w", err)
 	}
 	return pending, nil
@@ -599,7 +607,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 		} {
 			b.Queue("delete rebuilt document data", deletion, room)
 		}
-		b.Queue("delete rebuilt document's compaction entry", `delete from doc_compaction_owed where artifact_id = $1`, room)
+		queueWorkMarker(b, "delete rebuilt document's compaction entry", `delete from doc_compaction_owed where artifact_id = $1`, room)
 		b.Queue("seed rebuilt document", `
 			insert into doc_updates (artifact_id, version, update, content_changed)
 			values ($1, $2, $3, true)

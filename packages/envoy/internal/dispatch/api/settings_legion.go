@@ -81,7 +81,7 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 	if !human && !sessionBound && !s.decodeOptionalJSON(w, r, &input) {
 		return
 	}
-	actor, err := recordedActor(r, caller, human, input.Actor)
+	actor, err := s.recordedActor(r, caller, human, input.Actor)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return

@@ -144,10 +144,12 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	defer tx.Rollback(r.Context())
 	var projectHeld, settingHeld bool
-	if err := tx.QueryRow(r.Context(), `
-		select exists(select 1 from projects where key = $1),
-			exists(select 1 from project_rank_orders where project_key = $1)
-	`, input.Key).Scan(&projectHeld, &settingHeld); err != nil {
+	if err := store.AsOwnerIn(r.Context(), tx, store.OwnerCreatesProject, func(q store.Queryer) error {
+		return q.QueryRow(r.Context(), `
+			select exists(select 1 from projects where key = $1),
+				exists(select 1 from project_rank_orders where project_key = $1)
+		`, input.Key).Scan(&projectHeld, &settingHeld)
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
@@ -171,29 +173,30 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	var created createdProject
 	var visibility string
-	if err := tx.QueryRow(r.Context(), `
-		insert into projects (key, name, default_assignee) values ($1, $2, $3)
-		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at, visibility
-	`, input.Key, input.Name, projectDefault).Scan(
-		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions, &created.DefaultAssignee, &created.CreatedAt, &visibility); err != nil {
-		if isUniqueViolation(err) {
-			writeError(w, r, apicode.ProjectExists, projectKeyHeldText)
-			return createdProject{}, false
+	var event model.Event
+	heldText := projectKeyHeldText
+	err = store.AsOwner(r.Context(), tx, store.OwnerCreatesProject, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(r.Context(), `
+			insert into projects (key, name, default_assignee) values ($1, $2, $3)
+			returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at, visibility
+		`, input.Key, input.Name, projectDefault).Scan(
+			&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions, &created.DefaultAssignee, &created.CreatedAt, &visibility); err != nil {
+			return err
 		}
-		s.writeHandlerError(w, r, err)
-		return createdProject{}, false
-	}
-	if _, err := tx.Exec(r.Context(), `insert into project_rank_orders (project_key) values ($1)`, created.Key); err != nil {
-		if isUniqueViolation(err) {
-			writeError(w, r, apicode.ProjectExists, rankSettingHeldText)
-			return createdProject{}, false
+		heldText = rankSettingHeldText
+		if _, err := tx.Exec(r.Context(), `insert into project_rank_orders (project_key) values ($1)`, created.Key); err != nil {
+			return err
 		}
-		s.writeHandlerError(w, r, err)
-		return createdProject{}, false
-	}
-	event, err := s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor,
-		model.ProjectCreatedPayload{Project: created.Project, Visibility: visibility}))
+		heldText = ""
+		event, err = s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor,
+			model.ProjectCreatedPayload{Project: created.Project, Visibility: visibility}))
+		return err
+	})
 	if err != nil {
+		if heldText != "" && isUniqueViolation(err) {
+			writeError(w, r, apicode.ProjectExists, heldText)
+			return createdProject{}, false
+		}
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}

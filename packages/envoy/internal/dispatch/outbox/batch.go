@@ -702,6 +702,15 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		if send.intentKey != "" {
 			routed.DedupeKey = send.intentKey
 		}
+		allowed, err := recipientDestination(ctx, deps, routed, send.dest.forward)
+		if err != nil || !allowed {
+			if err == nil {
+				send.state = skipped
+			}
+			send.answer = failedAnswer(err)
+			inflight = append(inflight, c)
+			return
+		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
 			send.answer = sender.PublishAsync(routed)

@@ -83,7 +83,11 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
 			return
 		}
-		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
+		if !canonicalUUID(r.PathValue("room")) {
+			socket.ServeHTTP(w, r)
+			return
+		}
+		if !s.roomReadBy(r, reader.actor) {
 			socket.RefuseHiddenDocument(w)
 			return
 		}
@@ -92,7 +96,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		if read, ok := ctx.Value(liveSocketReadKey{}).(liveSocketRead); ok {
 			actor.Viewer = read.viewer
 			if read.epoch != s.socketAccess.Epoch() {
-				viewer, err := s.viewerOf(ctx, actor)
+				viewer, err := s.resolveSocketViewer(ctx, actor)
 				if err != nil {
 					s.log().Error("dispatch: renew the document socket's reader before admission", "error", err)
 					socket.RefuseHiddenDocument(w)
@@ -104,11 +108,21 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		} else {
 			ctx = withSocketRequestReader(ctx, actor)
 		}
+		allowed, err := s.documentRoomReads(ctx, reader, r.PathValue("room"))
+		if err != nil || !allowed {
+			if err != nil {
+				s.log().Error("dispatch: verify the document socket's protected row before admission", "error", err)
+			}
+			socket.RefuseHiddenDocument(w)
+			return
+		}
 		if record, held := ctx.Value(socketAdmissionKey{}).(*socketAdmissionRecord); held {
 			record.admitted = admissionOf(pageCaller{caller: reader.actor})
 			close(record.recorded)
 		}
-		socket.ServeHTTP(w, r.WithContext(ctx))
+		socket.ServeHTTP(&documentPrivacyWriter{
+			ResponseWriter: w, server: s, reader: reader, room: r.PathValue("room"), ctx: ctx,
+		}, r.WithContext(ctx))
 	}
 }
 

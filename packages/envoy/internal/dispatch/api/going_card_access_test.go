@@ -86,6 +86,10 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 	defer host.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
+	caller, human, err := f.served.optionalActor(newDispatchRequest(t, http.MethodGet, "/api/v2/going-requests", nil, "bob"))
+	if err != nil || !human {
+		t.Fatalf("resolve bob: human=%t err=%v", human, err)
+	}
 	const opening = "Dispatch holds one item for this."
 	type card struct {
 		item, title string
@@ -100,7 +104,7 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 			t.Fatal(err)
 		}
 		c := card{item: item, title: "title-of-" + kind + "-" + id, run: asked.ID}
-		if _, err := f.served.goingBodies(c.run)(ctx, []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
+		if _, err := f.served.goingBodies(c.run, caller)(ctx, []going.Hit{{Kind: kind, ID: id, Title: c.title}}); err != nil {
 			t.Fatalf("give %s to the model of run %s: %v", item, c.run, err)
 		}
 		if _, err := appendGoingEvent(ctx, f.database.Pool, c.run, going.Text(opening)); err != nil {

@@ -99,6 +99,19 @@ func (f *roleForwarder) publish(sessionID string) {
 			}
 			forward = refreshed
 		}
+		authCtx, cancelAuth := clock.WithShownTimeout(f.cfg.clk(), context.Background(), listenerSendRequestBudget)
+		allowed, authErr := f.cfg.recipientAllows(authCtx, forward.sessionID, forward.item)
+		cancelAuth()
+		if authErr != nil || !allowed {
+			f.cfg.attemptCache.Clear(bus.MsgIDKey(forward.item), forward.sessionID)
+			role, _ := roleOfLaneTopic(forward.item.Topic)
+			if !keepRoleLaneMessage(f.cfg, role, forward.item, roleRecipientWithheld, forward.sessionID) {
+				f.finish(forward, fmt.Errorf("the current receiving registration could not take the role message, and its kept copy did not store: %v", authErr))
+			} else {
+				f.release()
+			}
+			continue
+		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
 		wait, err := f.cfg.forwardRole(context.Background(), subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
 		if err != nil {
