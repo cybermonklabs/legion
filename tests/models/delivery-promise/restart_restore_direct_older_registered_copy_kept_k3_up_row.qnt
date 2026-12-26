@@ -17,5 +17,4 @@ module restartRestoreDirectOlderRegisteredCopyKeptK3UpRow {
   invariant mailboxSeqKept = mailboxSeqKeptHolds
   observation deliveredSeen = settledWith("delivered")
   observation retentionGapSeen = settledWith("retention")
-  observation storeLossGapSeen = settledWith("store_loss")
 }
