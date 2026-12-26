@@ -506,7 +506,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_repository_ci_queue_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_review_merge_earliest_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_review_rounds_public_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_review_rounds_read_test": ("clickhouse_volume", 1500),
+    "telemetry_containers_review_rounds_read_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_review_rounds_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_spec_lock_segments_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_stage_ended_no_exit_test": _MIGRATED_CLICKHOUSE,
