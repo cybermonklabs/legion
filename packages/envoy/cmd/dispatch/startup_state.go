@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -112,6 +113,7 @@ type startupState struct {
 	recordGitHubRead       githubreads.Recorder
 	gitHubReadCopy         *githubreads.Copy
 	sweeper                *redeliver.Sweeper
+	ciRecordClock          clock.Clock
 	ciInstance             *registeredInstance
 	ciPollingAvailable     bool
 	ciPollingActive        atomic.Bool
