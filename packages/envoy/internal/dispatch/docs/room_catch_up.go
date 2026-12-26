@@ -257,7 +257,7 @@ func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, liv
 }
 
 func storedHistoryReplaced(stand roomStand, bounds storedBounds) bool {
-	return historyReplaced(stand, bounds.high, bounds.generation, bounds.low != 0 && bounds.low <= stand.through)
+	return historyReplaced(stand, bounds.high, stand.generation, bounds.low != 0 && bounds.low <= stand.through)
 }
 
 const (
