@@ -867,11 +867,26 @@ func TestSenderLimitCost(t *testing.T) {
 		t.Cleanup(func() { rig.deps.clock = routes })
 		const sender, target = "ses_cost_entry_409", "ses_cost_entry_409_target"
 		rig.register(t, target, nil)
-		stopped := rig.sendFrom(t, sender, target, map[string]any{"connected_only": true})
-		stopped.requireStatus(t, "the connected_only send to a stopped entry", http.StatusConflict)
-		stopped.requireOutcome(t, "the connected_only send to a stopped entry", outcomeSessionStopped)
-		stopped.requireUnnamed(t, "the connected_only send to a stopped entry")
+		refused := rig.sendFrom(t, sender, target, map[string]any{"connected_only": true})
+		refused.requireStatus(t, "the connected_only send to an entry nothing holds the relay subject of", http.StatusConflict)
+		refused.requireOutcome(t, "the connected_only send to an entry nothing holds the relay subject of", outcomeSessionStopped)
+		refused.requireUnnamed(t, "the connected_only send to an entry nothing holds the relay subject of")
 		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, target)
+		rig.requireCount(t, sender, true)
+	})
+
+	t.Run("409 for a task subagent's address costs nothing", func(t *testing.T) {
+		rig.limit(4, 1)
+		routes := rig.deps.clock
+		rig.deps.clock = heldToTheGiveUp(t)
+		t.Cleanup(func() { rig.deps.clock = routes })
+		const sender, parent, alias = "ses_cost_alias_409", "ses_cost_entry_409_parent", "subagent~c2VzX2Nvc3RfZW50cnlfNDA5X3BhcmVudA~task"
+		rig.register(t, parent, map[string]any{"topics": []string{contracts.LegacyAgentSubject(alias)}})
+		stopped := rig.sendFrom(t, sender, alias, nil)
+		stopped.requireStatus(t, "the send to the alias of an entry nothing holds the relay subject of", http.StatusConflict)
+		stopped.requireOutcome(t, "the send to the alias of an entry nothing holds the relay subject of", outcomeSessionStopped)
+		stopped.requireUnnamed(t, "the send to the alias of an entry nothing holds the relay subject of")
+		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, alias)
 		rig.requireCount(t, sender, true)
 	})
 

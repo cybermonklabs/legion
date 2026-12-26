@@ -297,9 +297,8 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 	client.subscribeOwn(session)
 
 	prober := rig.client
-	logger := logging.NewWithWriter("prober", &logtest.Buffer{})
-	if !probeSessionConnection(t.Context(), clock.Real(), prober, session, logger) {
-		t.Fatal("the probe of a session whose socket subscribes its relay subject read stopped, want connected")
+	if heard, err := probeRelaySubject(t.Context(), clock.Real(), prober, nil, session); heard != relaySilent {
+		t.Fatalf("the probe of a session whose socket subscribes its relay subject heard %d (%v), want silence", heard, err)
 	}
 	client.none(500*time.Millisecond, "the connection probe")
 	publishRelayFrame(t, rig.owner.url, session, natsgo.Header{bus.ConnectionProbeHeader: []string{"1"}})
@@ -309,8 +308,8 @@ func TestAProbeOfASocketIsNeitherForwardedNorAnswered(t *testing.T) {
 	waitFor(t, "the replica to drop the socket's subscription", func() bool {
 		return rig.client.Connection().NumSubscriptions() == held
 	})
-	if probeSessionConnection(t.Context(), clock.Real(), prober, session, logger) {
-		t.Fatal("the probe of a session whose socket closed read connected, want stopped")
+	if heard, err := probeRelaySubject(t.Context(), clock.Real(), prober, nil, session); heard != relayNoResponders {
+		t.Fatalf("the probe of a session whose socket closed heard %d (%v), want no responders", heard, err)
 	}
 }
 

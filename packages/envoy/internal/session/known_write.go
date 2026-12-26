@@ -1,0 +1,270 @@
+package session
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/store"
+)
+
+type knownWriteKind uint8
+
+const (
+	knownRegistration knownWriteKind = iota
+	knownUnadmitted
+	knownInterest
+	knownScope
+	knownSeen
+)
+
+type knownWrite struct {
+	kind         knownWriteKind
+	registration SessionEntry
+	read         bool
+	record       KnownSession
+	scope        *KnownScope
+	moveSeen     bool
+	seen         func(held, now int64) (int64, bool)
+	rows         func(context.Context) ([]string, bool, error)
+	rowChanged   bool
+}
+
+func (w knownWrite) next(held knownHeld, expired bool, now int64) (KnownSession, bool) {
+	switch {
+	case w.kind == knownRegistration:
+		next := w.record
+		next.LastSeen = now
+		return next, true
+	case w.kind == knownUnadmitted:
+		next := held.record
+		next.Principal, next.PrincipalRecorded = "", false
+		return next, true
+	case !held.found:
+		return KnownSession{}, false
+	case w.kind == knownInterest:
+		return w.reconciled(held, expired, now)
+	case expired:
+		return KnownSession{}, false
+	case w.kind == knownScope:
+		return w.rescoped(held.record, now)
+	case !held.record.covers(w.registration):
+		return KnownSession{}, false
+	}
+	lastSeen, due := w.seen(held.record.LastSeen, now)
+	if !due {
+		return KnownSession{}, false
+	}
+	next := held.record
+	next.LastSeen = lastSeen
+	return next, true
+}
+
+func entryScope(entry SessionEntry) *KnownScope {
+	if !entry.ScopeRecorded() {
+		return nil
+	}
+	return &KnownScope{projects: slices.Clone(entry.Projects), registration: entry.AdmissionToken}
+}
+
+func (w knownWrite) reconciled(held knownHeld, expired bool, now int64) (KnownSession, bool) {
+	next := held.record
+	next.Topics = slices.DeleteFunc(slices.Clone(held.record.Topics), func(topic string) bool { return !slices.Contains(held.rowTopics, topic) })
+	seen := (w.rowChanged || now-held.record.LastSeen >= KnownSessionRefreshAge.Milliseconds()) && !expired && next.ScopeRecorded() && next.covers(w.registration)
+	if seen {
+		next.LastSeen = now
+	}
+	return next, w.rowChanged || seen || held.damaged || len(next.Topics) < len(held.record.Topics)
+}
+
+func storedWithinRefresh(stored, written KnownSession, unknown map[string]json.RawMessage, now int64) bool {
+	if now-stored.LastSeen >= KnownSessionRefreshAge.Milliseconds() {
+		return false
+	}
+	stored.LastSeen, written.LastSeen = now, now
+	storedBytes, err := store.EncodeKeeping(stored, unknown)
+	if err != nil {
+		return false
+	}
+	writtenBytes, err := store.EncodeKeeping(written, unknown)
+	return err == nil && bytes.Equal(writtenBytes, storedBytes)
+}
+
+func (w knownWrite) rescoped(held KnownSession, now int64) (KnownSession, bool) {
+	scope := &KnownScope{projects: w.scope.projects, principal: held.Principal, registration: w.scope.registration}
+	if held.Scope != nil && held.Scope.principal == scope.principal && held.Scope.registration == scope.registration && slices.Equal(held.Scope.projects, scope.projects) {
+		return KnownSession{}, false
+	}
+	next := held
+	next.Scope = scope
+	switch {
+	case !w.sameRegistration(next.ScopeRecorded(), scope.projects, held):
+		next.Title, next.Capabilities, next.Topics = "", nil, nil
+		if w.read {
+			next.Title, next.Capabilities = w.registration.Title, slices.Clone(w.registration.Capabilities)
+		}
+		next.LastSeen = now
+	case w.moveSeen:
+		next.LastSeen = now
+	}
+	return next, true
+}
+
+func (w knownWrite) sameRegistration(scoped bool, projects []string, held KnownSession) bool {
+	if scoped != held.ScopeRecorded() || scoped && !slices.Equal(projects, held.Scope.projects) {
+		return false
+	}
+	return !w.read || held.Title == w.registration.Title && slices.Equal(held.Capabilities, w.registration.Capabilities)
+}
+
+type knownHeld struct {
+	kv        bus.KeyValue
+	epoch     uint64
+	record    KnownSession
+	found     bool
+	damaged   bool
+	unknown   map[string]json.RawMessage
+	layout    kvchunk.Layout
+	revision  uint64
+	full      bool
+	rowTopics []string
+	created   time.Time
+}
+
+var errKnownUndecodable = errors.New("decode it")
+
+func (s *KnownSessions) cachedHeld(watcher *kvwatch.Watcher, sessionID string) knownHeld {
+	kv, epoch := watcher.Handle()
+	cached, unknown, revision, found := s.cachedAt(sessionID, epoch)
+	return knownHeld{kv: kv, epoch: epoch, record: cached.session(), unknown: unknown, revision: revision, found: found, layout: cached.stored()}
+}
+
+func (held *knownHeld) takeFullCopy(copied knownHeld, generation string) {
+	held.record.Topics = nil
+	if copied.found && copied.epoch == held.epoch && copied.revision == held.revision && copied.layout.Chunked() && copied.layout.Generation == generation {
+		held.record.Topics, held.unknown, held.full = copied.record.Topics, copied.unknown, true
+	}
+}
+
+func (s *KnownSessions) readHeld(ctx context.Context, watcher *kvwatch.Watcher, sessionID string) (knownHeld, error) {
+	held := s.cachedHeld(watcher, sessionID)
+	stored, err := held.kv.ReadFromLeader(ctx, sessionID)
+	if err != nil {
+		return held, err
+	}
+	read, err := readStored(ctx, held, sessionID, stored)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return knownHeld{kv: held.kv, epoch: held.epoch, revision: stored.Revision}, nil
+	}
+	return read, err
+}
+
+func readStored(ctx context.Context, copied knownHeld, sessionID string, stored bus.LeaderEntry) (knownHeld, error) {
+	held := knownHeld{kv: copied.kv, epoch: copied.epoch, revision: stored.Revision}
+	if stored.Kind != bus.LeaderPut {
+		return held, nil
+	}
+	value, _, revision, err := kvchunk.Read(ctx, held.kv, sessionID, stored.Value, stored.Revision)
+	switch {
+	case errors.Is(err, kvchunk.ErrDamaged):
+		if json.Unmarshal(stored.Value, &held.record) != nil {
+			return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
+		}
+		manifest, _ := kvchunk.ReadLayout(stored.Value)
+		held.found, held.damaged = true, true
+		held.takeFullCopy(copied, manifest.Generation)
+		return held, fmt.Errorf("read it whole: %w", err)
+	case err != nil:
+		return held, fmt.Errorf("read it whole: %w", err)
+	}
+	held.revision = revision
+	var record KnownSession
+	unknown, err := store.DecodeKeeping(value, &record, knownSessionKeys)
+	if err != nil {
+		return held, fmt.Errorf("%w: %w", errKnownUndecodable, err)
+	}
+	held.record, held.found, held.full, held.unknown, held.layout, held.revision = record, true, true, unknown, copied.layout, revision
+	return held, nil
+}
+
+func (s *KnownSessions) write(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, held knownHeld, w knownWrite, sent kvchunk.Sent) (kvchunk.Written, bool, error) {
+	now := s.now().UnixMilli()
+	next, ok := w.next(held, held.record.LastSeen < s.cutoff(), now)
+	if !ok {
+		return kvchunk.Written{}, false, nil
+	}
+	if next.SessionID == "" {
+		next.SessionID = sessionID
+	}
+	buf, err := store.EncodeKeeping(next, held.unknown)
+	if err != nil {
+		return kvchunk.Written{}, false, err
+	}
+	written, err := s.writeRecord(ctx, watcher, held.kv, held.epoch, sessionID, next, buf, held.unknown, held.layout, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
+		if fault := s.registrationWriteFault.Load(); fault != nil && w.kind == knownRegistration {
+			if err := (*fault)(ctx, sessionID); err != nil {
+				return 0, err
+			}
+		}
+		if w.kind == knownInterest {
+			state, err := held.kv.ReadStreamState(ctx)
+			if err != nil {
+				return 0, err
+			}
+			if !state.FromLeader {
+				return 0, errors.New("the known-session bucket's creation time was not confirmed by its leader")
+			}
+			if !state.Created.Equal(held.created) {
+				return 0, fmt.Errorf("the known-session bucket was created again after the record's read: %w", nats.ErrKeyRevisionMismatch)
+			}
+		}
+		return kv.UpdateWithin(ctx, sessionID, value, held.revision)
+	}, sent)
+	return written, true, err
+}
+
+func (s *KnownSessions) writeOverLeader(ctx context.Context, watcher *kvwatch.Watcher, sessionID, what string, w knownWrite, sent kvchunk.Sent) error {
+	for attempt := 1; ; attempt++ {
+		_, created := watcher.StreamHandle()
+		held, err := s.readHeld(ctx, watcher, sessionID)
+		switch {
+		case w.kind == knownInterest && errors.Is(err, errKnownUndecodable):
+			return nil
+		case w.kind == knownInterest && errors.Is(err, kvchunk.ErrDamaged):
+		case err != nil && knownBucketGone(ctx, held.kv):
+			return nil
+		case err != nil:
+			return fmt.Errorf("session: %s the known-session record of %s: %w", what, sessionID, err)
+		}
+		if w.kind == knownInterest && held.found {
+			topics, judged, err := w.rows(ctx)
+			if err != nil {
+				return fmt.Errorf("session: %s the known-session record of %s: %w", what, sessionID, err)
+			}
+			if !judged {
+				return nil
+			}
+			held.rowTopics, held.created = topics, created
+		}
+		written, attempted, err := s.write(ctx, watcher, sessionID, held, w, sent)
+		switch {
+		case errors.Is(err, ErrKnownSessionsUnavailable):
+			return nil
+		case err != nil:
+			return err
+		case !attempted || written.Stored:
+			return nil
+		case attempt == knownKeepAttempts:
+			return fmt.Errorf("session: the known-session record of %s was written by another write before each of %d writes over the revision the bucket's leader held", sessionID, knownKeepAttempts)
+		}
+	}
+}

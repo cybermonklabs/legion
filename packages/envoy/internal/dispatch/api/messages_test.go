@@ -542,6 +542,75 @@ func TestTargetedMessageRecordsCapabilityAndListenerFailures(t *testing.T) {
 	}
 }
 
+func TestATargetedSteerToASessionReadFromItsRecordWithNoCapabilitiesIsSent(t *testing.T) {
+	t.Parallel()
+	var listenerState struct {
+		sync.Mutex
+		registry map[string]any
+		sends    int
+	}
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		listenerState.Lock()
+		defer listenerState.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
+			_ = json.NewEncoder(w).Encode(listenerState.registry)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			_ = json.NewEncoder(w).Encode([]map[string]any{listenerState.registry})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			listenerState.sends++
+			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1","recipient_state":"unresponsive","state":"connected"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not found"}`))
+		}
+	}))
+	defer listener.Close()
+	handler, database := newTargetedMessageHandler(t, listener.URL)
+	issue := createInteractionIssue(t, handler, "TEST", "Record-built rows", "before")
+
+	listenerState.Lock()
+	listenerState.registry = map[string]any{"session_id": "s1", "state": "unresponsive", "last_seen": 1, "title": "planner", "capabilities": []string{}, "topics": []string{}, "from_record": true}
+	listenerState.Unlock()
+	recordBuilt := createIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "A steer for a session read from its record", "target": "session:s1", "delivery": "steer",
+	}, "alice")
+	recordDelivery := settledMessageDelivery(t, database, recordBuilt.ID, 1)
+	listenerState.Lock()
+	sends := listenerState.sends
+	listenerState.Unlock()
+	if len(recordBuilt.Deliveries) != 1 || recordDelivery.State != "sent" || sends != 1 {
+		t.Fatalf("a steer to an unresponsive session read from its record with no capabilities: delivery %#v, %d sends; want it sent once", recordDelivery, sends)
+	}
+
+	for _, row := range []struct {
+		name     string
+		registry map[string]any
+	}{
+		{"a live session read from its entry", map[string]any{"session_id": "s1", "state": "live", "machine_id": "m1", "host": "m1", "dir": "/work",
+			"title": "planner", "capabilities": []string{}, "topics": []string{}, "roles": []string{}}},
+		{"an unresponsive session read from its entry", map[string]any{"session_id": "s1", "state": "unresponsive", "machine_id": "m1", "host": "m1", "dir": "/work",
+			"title": "planner", "capabilities": []string{}, "topics": []string{}, "roles": []string{}}},
+		{"an unresponsive session read from a legacy entry that names no machine", map[string]any{"session_id": "s1", "state": "unresponsive", "machine_id": "", "host": "", "dir": "/work",
+			"title": "planner", "capabilities": []string{}, "topics": []string{}, "roles": []string{}}},
+	} {
+		listenerState.Lock()
+		listenerState.registry = row.registry
+		listenerState.Unlock()
+		refused := createIssueMessage(t, handler, issue.Key, map[string]any{
+			"body": "A steer for " + row.name, "target": "session:s1", "delivery": "steer",
+		}, "alice")
+		delivery := settledMessageDelivery(t, database, refused.ID, 1)
+		listenerState.Lock()
+		sends := listenerState.sends
+		listenerState.Unlock()
+		if len(refused.Deliveries) != 1 || delivery.State != "failed" ||
+			delivery.Error == nil || *delivery.Error != "session s1 (planner) does not advertise steer" || sends != 1 {
+			t.Errorf("a steer to %s with no capabilities: delivery %#v, %d sends; want it refused with nothing sent", row.name, delivery, sends)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTargetedMessagePrefixesUnavailableListenerErrors(t *testing.T) {
 	t.Parallel()

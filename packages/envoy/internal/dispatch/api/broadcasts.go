@@ -25,9 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const broadcastResolveConcurrency = 8
+const broadcastResolveConcurrency = contracts.MaxBroadcastRecipients
 
 const broadcastResolveTimeout = 5 * time.Second
 
@@ -163,7 +164,7 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, err
 	}
-	if !validDelivery(delivery) {
+	if !listenerwire.IsDeliveryMode(delivery) {
 		return nil, errorf(apicode.BroadcastInput, "delivery must be one of btw, aside, steer")
 	}
 	seen := make(map[string]struct{}, len(sessionIDs))

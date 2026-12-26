@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -42,6 +43,7 @@ type legionHandoffTarget struct {
 	confirmMiss func() bool
 	read        *legionEntryRead
 	hold        *privateHold
+	msgID       string
 }
 
 var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, which says whose agent it is")
@@ -121,6 +123,25 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		Project:       agent.LegionProject,
 		Envelope:      target.envelope,
 	}}
+	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
+	msgID := "legion.handoff." + bus.MsgIDKey(handoff.Envelope).String() + ":" + subject
+	if target.msgID != "" {
+		lane := bus.ExceptionTopicPrefix + target.envelope.Topic
+		if h.client.UndeployedRefusal(ctx, lane) == nil {
+			ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
+				seq, found, err := h.client.StoredUnderID(ctx, lane, msgID)
+				return bus.StoredAck{Sequence: seq, Duplicate: found}, err
+			})
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", errKeyedLookupFailed, err)
+			}
+			if ack.Duplicate {
+				handoff.subject, handoff.ack = subject, bus.StoredAck{Sequence: ack.Sequence, Duplicate: true}
+				return &handoff, nil
+			}
+			msgID = target.msgID
+		}
+	}
 	if target.stampSender {
 		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
 	}
@@ -128,8 +149,6 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	if err != nil {
 		return nil, fmt.Errorf("encode legion hand-off: %w", err)
 	}
-	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
-	msgID := "legion.handoff." + bus.MsgIDKey(handoff.Envelope).String() + ":" + subject
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 		return h.client.PublishRetained(ctx, subject, data, msgID)
 	})
@@ -156,47 +175,89 @@ func workflowRoleToken(token string) bool {
 	return ok
 }
 
-func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, duplicate bool, err error) {
+func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, repeat *keyedRepeat, duplicate bool, err error) {
 	target.envelope = *item
 	handed, err = h.handOffToLegion(ctx, target)
 	if err != nil {
-		record.charge.published(bus.StoredAck{}, err)
-		return nil, false, err
+		if !errors.Is(err, errKeyedLookupFailed) {
+			record.charge.published(bus.StoredAck{}, err)
+		}
+		return nil, nil, false, err
 	}
 	if handed == nil {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	record.charge.published(handed.ack, nil)
-	if duplicate, err = answerHandedOff(ctx, h.client, record, sender, handed, item); err != nil {
-		return nil, false, err
+	if repeat, duplicate, err = answerHandedOff(ctx, h.client, record, sender, handed, item, target.msgID != ""); err != nil {
+		return nil, nil, false, err
 	}
-	return handed, duplicate, nil
+	if repeat != nil {
+		return nil, repeat, false, nil
+	}
+	return handed, nil, duplicate, nil
 }
 
-func handedOffSendResponse(item contracts.Envelope, expectsReply json.RawMessage, handed *legionHandedOff, duplicate bool) listenerwire.SendResponse {
+func (h *legionHandoff) handOffSend(ctx context.Context, w http.ResponseWriter, logger *logging.Logger, record *requestRecord, sender requestSender, item *contracts.Envelope, target legionHandoffTarget) (handed *legionHandedOff, repeat *keyedRepeat, duplicate, answered bool) {
+	handed, repeat, duplicate, err := h.handOffForRequest(ctx, target, record, sender, item)
+	switch {
+	case err == nil:
+		return handed, repeat, duplicate, false
+	case errors.Is(err, errHiddenAgent), errors.Is(err, errPrivateProjectsUnknown):
+		refuseHiddenSend(w, record, target.session, err)
+	case errors.Is(err, errLegionEntryUnread):
+		logger.Warn("listener could not read a send target's Legion agent registry entry for a broker token the private rule holds; the send is answered 503 with nothing stored, handed off or woken",
+			slog.String("target_session", target.session), slog.String("error", err.Error()))
+		w.Header().Set("Retry-After", "1")
+		record.refuseWith(w, http.StatusServiceUnavailable, outcomeBusUnavailable,
+			listenerwire.APIError{Error: fmt.Sprintf("%s: %s", busUnansweredPrefix, errLegionEntryUnread)})
+	default:
+		record.refuseBusUnavailable(w, err)
+	}
+	return nil, nil, false, true
+}
+
+func handedOffSendResponse(ctx context.Context, r *http.Request, d *listenerDeps, item contracts.Envelope, expectsReply json.RawMessage, handed *legionHandedOff, duplicate bool) listenerwire.SendResponse {
+	recipient := handed.TargetSession
+	if recipient != agentSubjectSession(item.Topic) {
+		recipient = shownRecipient(ctx, d, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), recipient)
+	}
 	return listenerwire.SendResponse{
 		Envelope:       item,
 		ExpectsReply:   expectsReplyAnswer(expectsReply, item.ExpectsReply),
-		Recipient:      handed.TargetSession,
+		Recipient:      recipient,
 		RecipientState: session.Gone,
 		Duplicate:      duplicate,
 	}
 }
 
-func answerHandedOff(ctx context.Context, reader storedReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope) (duplicate bool, err error) {
+func answerHandedOff(ctx context.Context, reader storedReader, record *requestRecord, sender requestSender, handed *legionHandedOff, item *contracts.Envelope, keyed bool) (repeat *keyedRepeat, duplicate bool, err error) {
 	if !handed.ack.Duplicate {
 		*item = handed.Envelope
-		return false, nil
+		return nil, false, nil
+	}
+	if keyed {
+		repeat, err := readKeyedCopy(ctx, reader, handed.Envelope, handed.ack.Sequence)
+		if err != nil {
+			if handed.ack.Resent {
+				err = mayBeOwnUnread{err}
+			}
+			return nil, false, err
+		}
+		if repeat.handoff == nil {
+			return repeat, false, nil
+		}
+		handed.LegionHandoff, handed.subject = repeat.handoff.LegionHandoff, repeat.handoff.subject
+		return nil, record.answerStored(item, repeat.held, sender), nil
 	}
 	held, _, err := storedCopy(ctx, handoffCopies{reader}, handed.subject, handed.Envelope, handed.ack.Sequence)
 	if err != nil {
 		if handed.ack.Resent {
-			return false, mayBeOwnUnread{err}
+			return nil, false, mayBeOwnUnread{err}
 		}
-		return false, err
+		return nil, false, err
 	}
 	*item = handed.Envelope
-	return record.answerStored(item, held, sender), nil
+	return nil, record.answerStored(item, held, sender), nil
 }
 
 type handoffCopies struct{ storedReader }
@@ -247,18 +308,22 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	}
 	ctx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 	defer cancel()
-	agent, err := agents.Get(ctx, target.session)
-	read := entryRead(agent, err)
-	if target.read != nil {
-		*target.read = read
+	var read legionEntryRead
+	if target.read != nil && target.read.made {
+		read = *target.read
+	} else {
+		read = entryRead(agents.Get(ctx, target.session))
+		if target.read != nil {
+			*target.read = read
+		}
 	}
-	if errors.Is(err, legionagents.ErrNotFound) || errors.Is(err, legionagents.ErrInvalid) {
+	if errors.Is(read.err, legionagents.ErrNotFound) || errors.Is(read.err, legionagents.ErrInvalid) {
 		return nil, false, nil
 	}
-	if err != nil {
-		return nil, false, err
+	if read.err != nil {
+		return nil, false, read.err
 	}
-	answers, err = legionProjectAnswers(ctx, agents, agent.LegionProject)
+	answers, err = legionProjectAnswers(ctx, agents, read.entry.LegionProject)
 	return read.entry, answers, err
 }
 

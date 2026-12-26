@@ -250,7 +250,7 @@ func runRecordCounterRows(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				recordFollowedTopics(testwait.Context(t), r.deps, id, nil, logging.NewWithWriter("test", io.Discard))
+				recordFollowedTopics(testwait.Context(t), r.deps, id, nil, false, logging.NewWithWriter("test", io.Discard))
 				kvchunktest.HeadLayout(t, r.interests, id)
 			}
 			if row.name == "role takeover chunked" || row.name == "takeover empties former row" {
@@ -459,7 +459,7 @@ func runAbsentRecordCounterRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := r.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: id, Title: entry.Title, Capabilities: entry.Capabilities, Topics: []string{}}, nil); err != nil {
+		if err := reconcileKnown(testwait.Context(t), r.known, id, []string{}, entry, false); err != nil {
 			t.Fatal(err)
 		}
 		w := startCounterWindow(t, r)

@@ -314,6 +314,8 @@ func TestAStoppedSessionIsJudgedByOneRegistrationsScope(t *testing.T) {
 		{"a record naming PUB written since an entry naming PRIV", entry("PRIV"), record(3_000, "PUB"), true, true},
 		{"an entry naming PUB after a record naming PRIV (control)", entry("PUB"), record(1_000, "PRIV"), true, false},
 		{"both naming PUB (control)", entry("PUB"), record(3_000, "PUB"), true, false},
+		{"a legacy entry with no machine naming PRIV after a record naming PUB", session.SessionEntry{Projects: []string{"PRIV"}, BrokerToken: true, UpdatedAt: 2_000, CredentialAt: 2_000}, record(1_000, "PUB"), true, true},
+		{"a legacy entry with a machine and no registration time naming PRIV under a record naming PUB", session.SessionEntry{MachineID: "other-machine", Projects: []string{"PRIV"}, BrokerToken: true}, record(1_000, "PUB"), true, true},
 		{"the entry alone naming PRIV", entry("PRIV"), session.KnownSession{}, false, true},
 		{"the record alone naming PRIV", session.SessionEntry{}, record(1_000, "PRIV"), true, true},
 		{"the record alone naming PUB (control)", session.SessionEntry{}, record(1_000, "PUB"), true, false},

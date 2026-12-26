@@ -58,13 +58,7 @@ func successorsRequest(ctx context.Context, session, identity string) *http.Requ
 func registerAs(t *testing.T, known *session.KnownSessions, principal string, sessionIDs ...string) {
 	t.Helper()
 	for _, sessionID := range sessionIDs {
-		admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, principal, nil, nil)
-		if err != nil {
-			t.Fatalf("admit %s's registration as %q: %v", sessionID, principal, err)
-		}
-		if err := known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: sessionID, Principal: principal}, nil); err != nil {
-			t.Fatalf("record %s's registration as %q: %v", sessionID, principal, err)
-		}
+		recordKnown(t, known, session.KnownSession{SessionID: sessionID, Principal: principal})
 	}
 }
 

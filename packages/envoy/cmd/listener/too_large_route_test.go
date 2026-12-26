@@ -571,8 +571,12 @@ func watchSubjects(t *testing.T, url string, subjects ...string) *subjectWatch {
 		if msg.Subject != w.control && !slices.ContainsFunc(w.patterns, func(pattern string) bool { return subjectMatches(pattern, msg.Subject) }) {
 			return
 		}
+		subject := msg.Subject
+		if msg.Header.Get(bus.ConnectionProbeHeader) != "" {
+			subject += " (probe)"
+		}
 		w.mu.Lock()
-		w.seen = append(w.seen, msg.Subject)
+		w.seen = append(w.seen, subject)
 		w.mu.Unlock()
 	})
 	if err != nil {

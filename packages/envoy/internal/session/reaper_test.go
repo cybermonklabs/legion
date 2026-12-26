@@ -351,7 +351,7 @@ func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	unfenced := goneCandidate{sessionID: "ses_back", lastSeen: candidates[0].lastSeen}
+	unfenced := goneCandidate{sessionID: "ses_back", entry: candidates[0].entry}
 	switch deleted, err := r.deleteGone(ctx, unfenced, nil); {
 	case err != nil:
 		t.Fatalf("delete ses_back with no judged revision: %v", err)
@@ -366,7 +366,7 @@ func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 		t.Fatalf("ses_back after the pass = %s, want it live on the registration that landed", state)
 	}
 
-	missing := goneCandidate{sessionID: "ses_never_stored", lastSeen: candidates[0].lastSeen}
+	missing := goneCandidate{sessionID: "ses_never_stored", entry: candidates[0].entry}
 	switch deleted, err := r.deleteGone(ctx, missing, nil); {
 	case err != nil:
 		t.Fatalf("delete a key the bucket does not hold: %v", err)

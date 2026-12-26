@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -502,23 +503,25 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	rig.register(t, s, token, "epoch-1")
 	senderToken := rig.mustTrade(t, sender).token
 
-	send := func() string {
+	type sendState struct {
+		State          string `json:"state"`
+		RecipientState string `json:"recipient_state"`
+	}
+	send := func() sendState {
 		t.Helper()
 		status, body := rig.call(t, sender, rig.a, senderToken, http.MethodPost, "/v1/messages/send",
 			`{"target_session":"`+s.id+`","source_session":"`+sender.id+`","source":"agent","message":"are you there?"}`)
 		if status != http.StatusOK {
 			t.Fatalf("the send to %s was answered %d %s", s.id, status, body)
 		}
-		var answer struct {
-			State string `json:"state"`
-		}
+		var answer sendState
 		if err := json.Unmarshal([]byte(body), &answer); err != nil {
 			t.Fatalf("decode the send's answer %s: %v", body, err)
 		}
-		return answer.State
+		return answer
 	}
-	if state := send(); state != sessionStateConnected {
-		t.Fatalf("a send to %s, whose socket subscribes its relay subject, read %q, want %q", s.id, state, sessionStateConnected)
+	if got := send(); got.State != sessionStateConnected {
+		t.Fatalf("a send to %s, whose socket subscribes its relay subject, read %+v, want state %q", s.id, got, sessionStateConnected)
 	}
 	frame := client.next(15 * time.Second)
 	if _, probe := frame.Headers[bus.ConnectionProbeHeader]; probe {
@@ -534,12 +537,13 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 		t.Fatalf("close the socket: %v", err)
 	}
 	<-client.closed
-	var state string
+	unanswered := sendState{RecipientState: string(session.Unresponsive)}
+	var got sendState
 	if !testwait.Holds(listenerWaitBound(t), 200*time.Millisecond, func() bool {
-		state = send()
-		return state == sessionStateStopped
+		got = send()
+		return got == unanswered
 	}) {
-		t.Fatalf("a send to %s, whose socket closed, read %q for the time it was given, want %q", s.id, state, sessionStateStopped)
+		t.Fatalf("a send to %s, whose socket closed, read %+v for the time it was given, want %+v", s.id, got, unanswered)
 	}
 	rig.requireNoViolation(t)
 }

@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/session"
@@ -2313,7 +2312,7 @@ func TestTheOldestOwedAgeIsReportedForLiveAndForUnresponsiveRecipients(t *testin
 	}
 }
 
-// A connection probe (probeSessionConnection), on a reply subject of its own, is no frame of a
+// A connection probe (probeRelaySubject), on a reply subject of its own, is no frame of a
 // session relay: it does not count as sent, and the relay's own frame after it counts one.
 func TestConnectionProbesAreNotCountedAsSent(t *testing.T) {
 	t.Parallel()
@@ -2334,9 +2333,8 @@ func TestConnectionProbesAreNotCountedAsSent(t *testing.T) {
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
-	ctx := testwait.Context(t)
-	if !probeSessionConnection(ctx, clock.Real(), rig.harness.client, sessionID, logging.New("test")) {
-		t.Fatal("the probe read the session stopped while it holds its relay subject")
+	if heard, err := probeRelaySubject(testwait.Context(t), clock.Real(), rig.harness.client, nil, sessionID); heard != relayAnswered || err != nil {
+		t.Fatalf("the probe heard %d (%v) while the session holds its relay subject, want its answer", heard, err)
 	}
 	testwait.Receive(t, "the connection probe", received)
 	item, _ := storeAs(t, rig.relayRig, sessionID, "manual-")

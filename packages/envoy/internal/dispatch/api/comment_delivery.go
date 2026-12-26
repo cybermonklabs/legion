@@ -577,7 +577,7 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, actor model.Actor, input createCommentDeliveryInput) {
-	if !validDelivery(input.Delivery) {
+	if !listenerwire.IsDeliveryMode(input.Delivery) {
 		writeError(w, r, apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		return
 	}

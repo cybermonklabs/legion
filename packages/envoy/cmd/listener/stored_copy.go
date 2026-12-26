@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -76,8 +80,7 @@ func (s requestSender) mayRead(held contracts.Envelope) bool {
 }
 
 func publishHeld(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope) (duplicate bool, err error) {
-	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx, *item) })
-	record.charge.published(ack, err)
+	ack, err := publishAndCharge(ctx, publish, record, *item)
 	if err != nil || !ack.Duplicate {
 		return false, err
 	}
@@ -89,6 +92,31 @@ func publishHeld(ctx context.Context, reader storedReader, publish storedPublish
 		return false, err
 	}
 	return record.answerStored(item, held, sender), nil
+}
+
+func publishAndCharge(ctx context.Context, publish storedPublish, record *requestRecord, item contracts.Envelope) (bus.StoredAck, error) {
+	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) { return publish(ctx, item) })
+	record.charge.published(ack, err)
+	return ack, err
+}
+
+func publishSend(ctx context.Context, reader storedReader, publish storedPublish, record *requestRecord, sender requestSender, item *contracts.Envelope, keyed bool) (handed *legionHandedOff, duplicate bool, err error) {
+	if !keyed {
+		duplicate, err = publishHeld(ctx, reader, publish, record, sender, item)
+		return nil, duplicate, err
+	}
+	ack, err := publishAndCharge(ctx, publish, record, *item)
+	if err != nil || !ack.Duplicate {
+		return nil, false, err
+	}
+	repeat, err := readKeyedCopy(ctx, reader, *item, ack.Sequence)
+	if err != nil {
+		if ack.Resent {
+			err = mayBeOwnUnread{err}
+		}
+		return nil, false, err
+	}
+	return repeat.handoff, record.answerStored(item, repeat.held, sender), nil
 }
 
 func (rec *requestRecord) answerStored(item *contracts.Envelope, held contracts.Envelope, sender requestSender) (duplicate bool) {
@@ -125,11 +153,131 @@ func readStoredAt(ctx context.Context, reader storedReader, subject string, seq 
 		return bus.StoredMessage{}, fmt.Errorf("the stream's duplicate verdict on %s named no sequence", subject)
 	}
 	stored, err := reader.NextStoredMessage(ctx, subject, seq)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return bus.StoredMessage{}, &notAtSequence{seq: seq, err: fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)}
+	}
 	if err != nil {
 		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
 	}
 	if stored.Sequence != seq {
-		return bus.StoredMessage{}, fmt.Errorf("the stream holds nothing at sequence %d of %s, and its next message there is at %d", seq, subject, stored.Sequence)
+		return bus.StoredMessage{}, &notAtSequence{seq: seq, err: fmt.Errorf("the stream holds nothing at sequence %d of %s, and its next message there is at %d", seq, subject, stored.Sequence)}
 	}
 	return stored, nil
+}
+
+type notAtSequence struct {
+	seq uint64
+	err error
+}
+
+func (e *notAtSequence) Error() string { return e.err.Error() }
+
+func (e *notAtSequence) Unwrap() error { return e.err }
+
+func keyedSendMsgID(item contracts.Envelope, idempotencyKey string) string {
+	if idempotencyKey == "" {
+		return ""
+	}
+	return bus.KeyedMsgID(item, item.Topic)
+}
+
+type keyedRepeat struct {
+	held    contracts.Envelope
+	handoff *legionHandedOff
+	unread  error
+}
+
+var errKeyedLookupFailed = errors.New("the keyed send lookup failed")
+
+func readKeyedCopy(ctx context.Context, reader storedReader, item contracts.Envelope, seq uint64) (*keyedRepeat, error) {
+	stored, err := readStoredAt(ctx, reader, ">", seq)
+	if err == nil && stored.Subject != item.Topic && !isLegionHandoffSubject(stored.Subject) {
+		err = fmt.Errorf("sequence %d holds a message on %s, which is neither %s nor a hand-off subject", seq, stored.Subject, item.Topic)
+	}
+	var handoff listenerwire.LegionHandoff
+	held := &handoff.Envelope
+	if err == nil && stored.Subject == item.Topic {
+		held = &contracts.Envelope{}
+		err = json.Unmarshal(stored.Data, held)
+	} else if err == nil {
+		err = json.Unmarshal(stored.Data, &handoff)
+	}
+	if err == nil && held.DedupeKey != item.DedupeKey {
+		err = fmt.Errorf("sequence %d of %s holds dedupe key %q, not %q", seq, stored.Subject, held.DedupeKey, item.DedupeKey)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errStoredCopyUnread, err)
+	}
+	repeat := &keyedRepeat{held: *held}
+	if stored.Subject != item.Topic {
+		repeat.handoff = &legionHandedOff{LegionHandoff: handoff, subject: stored.Subject, ack: bus.StoredAck{Sequence: seq, Duplicate: true}}
+	}
+	return repeat, nil
+}
+
+func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item *contracts.Envelope, sender requestSender, expectsReply json.RawMessage, keyed string) (repeat *keyedRepeat, answered bool) {
+	if keyed == "" {
+		return nil, false
+	}
+	lane := bus.ExceptionTopicPrefix + item.Topic
+	if d.client.UndeployedRefusal(ctx, lane) != nil {
+		if d.lookupLaneWarnings.first(lane) {
+			record.logger.Warn("listener skipped a keyed send lookup because the deployed stream does not capture its lane",
+				slog.String("lane", lane))
+		}
+		return nil, false
+	}
+	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
+		seq, found, err := d.client.StoredUnderID(ctx, lane, keyed)
+		return bus.StoredAck{Sequence: seq, Duplicate: found}, err
+	})
+	if err != nil {
+		record.refuseBusUnavailable(w, fmt.Errorf("%w: %w", errKeyedLookupFailed, err))
+		return nil, true
+	}
+	if !ack.Duplicate {
+		return nil, false
+	}
+	repeat, err = readKeyedCopy(ctx, d.client, *item, ack.Sequence)
+	record.charge.forgive()
+	if err != nil {
+		return &keyedRepeat{unread: err}, false
+	}
+	if repeat.handoff == nil {
+		return repeat, false
+	}
+	duplicate := record.answerStored(item, repeat.held, sender)
+	record.accept(w, handedOffSendResponse(ctx, r, d, *item, expectsReply, repeat.handoff, duplicate))
+	return nil, true
+}
+
+const lookupLaneWarningLimit = 4096
+
+type lookupLaneWarnings struct {
+	mu    sync.Mutex
+	lanes map[[sha256.Size]byte]struct{}
+	order [lookupLaneWarningLimit][sha256.Size]byte
+	next  int
+}
+
+func (w *lookupLaneWarnings) first(lane string) bool {
+	if w == nil {
+		return true
+	}
+	digest := sha256.Sum256([]byte(lane))
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, recorded := w.lanes[digest]; recorded {
+		return false
+	}
+	if w.lanes == nil {
+		w.lanes = make(map[[sha256.Size]byte]struct{}, lookupLaneWarningLimit)
+	}
+	if len(w.lanes) == len(w.order) {
+		delete(w.lanes, w.order[w.next])
+	}
+	w.lanes[digest] = struct{}{}
+	w.order[w.next] = digest
+	w.next = (w.next + 1) % len(w.order)
+	return true
 }

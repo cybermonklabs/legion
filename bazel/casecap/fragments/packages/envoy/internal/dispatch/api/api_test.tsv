@@ -3946,7 +3946,6 @@
 ["TestTheCheckRowsAgreeWithDeployInput"]	300
 ["TestTheCheckRowsAgreeWithDeployProgram"]	300
 ["TestTheCheckRowsAgreeWithParseIssuePriority"]	300
-["TestTheCheckRowsAgreeWithValidDelivery"]	300
 ["TestTheCheckRowsAgreeWithValidMessageUrgency"]	300
 ["TestTheCheckRowsAgreeWithValidSpecCheckResultInput"]	300
 ["TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith"]	300

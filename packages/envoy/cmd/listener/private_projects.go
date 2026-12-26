@@ -87,6 +87,17 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			writeEdgeReleaseRefusal(ctx, w, r, refusals, err)
 		}
 	}
+	var failedStep string
+	var originalFailure error
+	var completionErr error
+	reconcileAfterFailure := func(sent bus.Sent) error {
+		err := reconcileFollowedTopics(ctx, d, sessionID, sent, true)
+		if err != nil {
+			logger.Warn("known-session record not written after an interest change",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		}
+		return err
+	}
 	filterHeld := false
 	stored, _, err := d.registry.FromLeader(ctx, sessionID)
 	switch {
@@ -109,6 +120,7 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	case err != nil:
 		return unavailable("read the stored interests", err)
 	}
+	var rowChanged bool
 	if !filterHeld {
 		refused, _, err := hold.private.refusedTopics(sessionID, stored.Topics)
 		if err != nil {
@@ -117,35 +129,60 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			}
 		}
 		if len(refused) > 0 {
-			removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+			mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused")}
+			removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, mutation)
 			if err != nil {
-				return unavailable("remove the stored topics of a private project", err)
+				if mutation.mayHaveWritten.Load() && !storeAnswer(err) {
+					completionErr = reconcileAfterFailure(mutation.sent)
+				}
+				failedStep, originalFailure = "remove the stored topics of a private project", err
 			}
-			logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
-				slog.String("session_id", sessionID), slog.Any("topics", removal.Removed))
+			if originalFailure == nil {
+				rowChanged = removalChangedRow(removal)
+				logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
+					slog.String("session_id", sessionID), slog.Any("topics", removal.Removed))
+			}
 		}
-		err = d.consumers.refollowStrict(ctx, d, sessionID)
-		filterHeld = errors.Is(err, errFilterHeld)
-		if err != nil && !filterHeld {
-			return unavailable("set the consumer filter", err)
+		if originalFailure == nil {
+			err = d.consumers.refollowStrict(ctx, d, sessionID)
+			filterHeld = errors.Is(err, errFilterHeld)
+			if err != nil && !filterHeld {
+				if rowChanged {
+					completionErr = reconcileAfterFailure(sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+				}
+				failedStep, originalFailure = "set the consumer filter", err
+			}
 		}
 	}
 	if !filterHeld {
-		err = writeFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), true)
-		if err == nil {
+		if originalFailure == nil {
+			completionErr = reconcileFollowedTopics(ctx, d, sessionID, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"), rowChanged)
+		}
+		if !errors.Is(completionErr, errInterestRowMissing) {
+			if originalFailure != nil {
+				return unavailable(failedStep, originalFailure)
+			}
+			if completionErr != nil {
+				return unavailable("write the known-session record's topics", completionErr)
+			}
 			return refusedNarrowing{}, nil
 		}
-		if !errors.Is(err, errInterestRowMissing) {
-			return unavailable("write the known-session record's topics", err)
-		}
 		var held *interestRowHeldError
-		if errors.As(err, &held) && held.delivery == session.DeliveryConsumer {
+		if errors.As(completionErr, &held) && held.delivery == session.DeliveryConsumer {
 			d.consumers.recordInterestRowHold(sessionID, filterAfterUnsubscribe, held.cause)
 		}
 	}
 	projects, made, err := d.sessions.NarrowCredentialWithin(ctx, sessionID, hold.private.named)
 	if err != nil {
+		if originalFailure != nil {
+			logger.Warn("listener could not narrow the session's recorded projects after its cleanup failed",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			return unavailable(failedStep, originalFailure)
+		}
 		return unavailable("narrow the session's recorded projects", err)
+	}
+	if originalFailure != nil {
+		return unavailable(failedStep, originalFailure)
 	}
 	return refusedNarrowing{made: made, projects: projects}, nil
 }
@@ -624,7 +661,7 @@ type sessionScope struct {
 }
 
 func entryScope(entry session.SessionEntry) sessionScope {
-	return sessionScope{projects: entry.Projects, known: len(entry.Projects) > 0 || entry.CredentialRecorded()}
+	return sessionScope{projects: entry.Projects, known: entry.ScopeRecorded()}
 }
 
 func recordScope(record session.KnownSession) sessionScope {
@@ -635,8 +672,16 @@ func (s sessionScope) same(other sessionScope) bool {
 	return s.known == other.known && (!s.known || slices.Equal(s.projects, other.projects))
 }
 
+func answersFromEntry(entry session.SessionEntry) bool {
+	return entry.UpdatedAt != 0
+}
+
+func weighsEntry(entry session.SessionEntry) bool {
+	return entry.MachineID != "" || answersFromEntry(entry)
+}
+
 func stoppedScopes(known *session.KnownSessions, sessionID string, entry session.SessionEntry, record session.KnownSession, recorded bool) (scopes []sessionScope, held bool, err error) {
-	hasEntry := entry.MachineID != ""
+	hasEntry := weighsEntry(entry)
 	if !recorded && !known.Opened() && !known.BucketMissing() {
 		return nil, false, fmt.Errorf("read the known-session record of session %s: %w", sessionID, session.ErrKnownSessionsUnavailable)
 	}
@@ -686,6 +731,13 @@ func (h *privateHold) hidesStopped(known *session.KnownSessions, sessionID strin
 		return false, nil
 	}
 	record, recorded := known.Get(sessionID)
+	return h.hidesStoppedRecord(known, sessionID, entry, record, recorded, unheld)
+}
+
+func (h *privateHold) hidesStoppedRecord(known *session.KnownSessions, sessionID string, entry session.SessionEntry, record session.KnownSession, recorded, unheld bool) (bool, error) {
+	if !h.mayHide() {
+		return false, nil
+	}
 	scopes, held, err := stoppedScopes(known, sessionID, entry, record, recorded)
 	switch {
 	case err != nil:
@@ -696,6 +748,21 @@ func (h *privateHold) hidesStopped(known *session.KnownSessions, sessionID strin
 		scopes = []sessionScope{{}}
 	}
 	return h.hidesScope(scopes...)
+}
+
+func (h *privateHold) stoppedRecord(known *session.KnownSessions, sessionID string, entry session.SessionEntry, recordedOnly bool) (record session.KnownSession, recorded, hidden bool, err error) {
+	record, recorded = known.Get(sessionID)
+	if !recorded && recordedOnly {
+		return session.KnownSession{}, false, false, nil
+	}
+	if hidden, err = h.hidesStoppedRecord(known, sessionID, entry, record, recorded, false); err != nil || hidden || !recorded {
+		return session.KnownSession{}, false, hidden, err
+	}
+	recordHidden, err := h.hidesScope(recordScope(record))
+	if err != nil || recordHidden {
+		return session.KnownSession{}, false, false, err
+	}
+	return record, true, false, nil
 }
 
 func (h *privateHold) hidesSession(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {

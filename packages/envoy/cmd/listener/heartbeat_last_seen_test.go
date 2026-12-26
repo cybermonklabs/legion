@@ -35,7 +35,7 @@ func newClockedCase(t *testing.T, url string, sessionOptions ...session.SessionR
 	start := time.Now().Add(10 * time.Minute).Truncate(time.Millisecond)
 	fake, timers := clocktest.New(start), clocktest.New(start)
 	var sessions atomic.Pointer[session.SessionRegistry]
-	touches := session.KnownSessionTouches{Sessions: func() []session.ListedSession {
+	touches := session.KnownSessionTouches{Sessions: func() []session.ListEntry {
 		if registry := sessions.Load(); registry != nil {
 			return knownTouchSessions(registry, "test-machine").Sessions()
 		}

@@ -914,6 +914,53 @@ func TestARegistrationThroughAListenerWhoseKnownSessionBucketIsNotOpenIsAdmitted
 			t.Errorf("%s's record after the registration = %+v, found %t, %v; want it written, naming person:%s", gateClaimant, after, found, err, gatePerson)
 		}
 	})
+	t.Run("case: a session that registered with the bucket shut over a record another person's admission cleared is refused", func(t *testing.T) {
+		const shut, role = "ses_gate_registered_shut_cleared", "gate-shut-cleared-role"
+		shutToken := rig.personToken(shut, gatePerson)
+		rig.deps.known = open
+		if recorder := rig.registerTitled(t, shutToken, shut, "registered with the bucket open"); recorder.Code != http.StatusOK {
+			t.Fatalf("%s's registration with the bucket open answered %d %s; want 200", shut, recorder.Code, recorder.Body.String())
+		}
+		open.SetRegistrationWriteFault(func(_ context.Context, id string) error {
+			if id != shut {
+				return nil
+			}
+			return bus.ErrRefused
+		})
+		rig.registerTitled(t, rig.personToken(shut, gateOther), shut, "registered as another person")
+		open.SetRegistrationWriteFault(nil)
+		if record, found, err := open.Read(testwait.Context(t), shut); err != nil || !found || record.Principal != "" || record.PrincipalRecorded {
+			t.Fatalf("%s's record after another person's registration whose record write the bucket refused = %+v, found %t, %v; the case needs one whose principal that registration's admission cleared", shut, record, found, err)
+		}
+
+		rig.deps.known = &session.KnownSessions{}
+		recorder := rig.registerTitled(t, shutToken, shut, "registered with the bucket shut")
+		var registered listenerwire.SubscribeResponse
+		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &registered) != nil || !slices.Contains(registered.Warnings, knownBucketNotOpenWarning) {
+			t.Fatalf("%s's registration with the bucket shut answered %d %s; want 200 with the warning %q", shut, recorder.Code, recorder.Body.String(), knownBucketNotOpenWarning)
+		}
+		rig.deps.known = open
+		if record, found, err := open.Read(testwait.Context(t), shut); err != nil || !found || record.Principal != "" || record.PrincipalRecorded {
+			t.Fatalf("%s's record after its registration with the bucket shut = %+v, found %t, %v; the case needs the cleared one, naming no principal", shut, record, found, err)
+		}
+
+		claim, err := json.Marshal(map[string]any{"session_id": gateClaimant, "role": role, "previous_session_id": shut})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorder = rig.postOn(t, token, "/v1/roles/set", string(claim))
+		var answer roleSetResponse
+		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &answer) != nil {
+			t.Fatalf("%s claims %s naming %s: status %d %s; want 200", gateClaimant, role, shut, recorder.Code, recorder.Body.String())
+		}
+		want := "no message of " + shut + " is handed over to this session: the record of " + shut + " names no principal that a registration through a listener of this build recorded"
+		if !slices.Contains(answer.Warnings, want) {
+			t.Errorf("the claim's warnings are %q; want %q", answer.Warnings, want)
+		}
+		if n := rig.handoverRecords(t, role, shut, gateClaimant); n != 0 {
+			t.Errorf("role %s holds %d handover records from %s to %s; want none", role, n, shut, gateClaimant)
+		}
+	})
 	t.Run("case: a session that registered with the bucket shut has no record after an interest change, so a claim naming it is pending", func(t *testing.T) {
 		const shut, role, topic = "ses_gate_registered_shut", "gate-shut-role", "notifications.team.gate-shut"
 		shutToken := rig.personToken(shut, gatePerson)

@@ -349,6 +349,8 @@ export function sendConfirmationText(
     readonly duplicate: boolean;
   } & SendTargetState
 ): string {
+  const forRecipient = result.recipient === "" ? "" : ` for ${result.recipient}`;
+  const toRecipient = result.recipient === "" ? "" : ` to ${result.recipient}`;
   if (result.state === "stopped" || result.state === "no_receiver") {
     const seen =
       result.lastSeen === undefined ? "" : ` (last seen ${lastSeenText(result.lastSeen)})`;
@@ -357,12 +359,12 @@ export function sendConfirmationText(
         ? `the session is stopped${seen}; if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours, it gets the message`
         : `the session runs but takes no message into its conversation now; the message is stored, and if the session takes messages within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours, it gets the message`;
     if (result.duplicate) {
-      return `queued once for ${result.recipient}: ${STORED_ONCE}; ${waits}`;
+      return `queued once${forRecipient}: ${STORED_ONCE}; ${waits}`;
     }
-    return `queued ${result.envelope.event_id} for ${result.recipient}: ${waits}`;
+    return `queued ${result.envelope.event_id}${forRecipient}: ${waits}`;
   }
   if (result.duplicate) {
-    return `sent to ${result.recipient} once: ${STORED_ONCE}`;
+    return `sent${toRecipient} once: ${STORED_ONCE}`;
   }
   const since =
     result.lastSeen === undefined ? "" : ` since ${new Date(result.lastSeen).toISOString()}`;
@@ -370,7 +372,7 @@ export function sendConfirmationText(
     result.recipientState === "unresponsive"
       ? `unresponsive${since}, so it is stored until that session answers; ${UNRESPONSIVE_RULE}`
       : result.recipientState;
-  return `sent ${result.envelope.event_id} to ${result.recipient} (${state})${result.confirmed ? "" : " (recipient unconfirmed by listener)"}`;
+  return `sent ${result.envelope.event_id}${toRecipient} (${state})${result.confirmed ? "" : " (recipient unconfirmed by listener)"}`;
 }
 
 const KEY_TAKEN_AGAIN = {

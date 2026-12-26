@@ -370,6 +370,14 @@ func readyReply(replies *nats.Subscription) *nats.Msg {
 	return nil
 }
 
+// ErrNoReply is wrapped, with ctx's error, by RequestCore's answer to a request the server
+// accepted whose ctx ended before any reply came: published, and unanswered. No other answer
+// carries it: not a request that was never published (a window that ended before the publish,
+// ErrWindowEndedBeforePublish, or a connection that was reconnecting, ErrReconnecting), not one
+// whose publish is not known to have been accepted (ErrPublishUnconfirmed), and not one whose
+// connection was lost before its reply came (ErrRequestLostWithConnection).
+var ErrNoReply = errors.New("the request was published and no reply came")
+
 func (c *Client) RequestCore(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
@@ -423,16 +431,20 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	select {
 	case answer = <-replies:
 	case <-requestCtx.Done():
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, cmp.Or(err, ctxErr)
-		}
-		if !lostWithConnection(requestCtx) {
-			return nil, requestCtx.Err()
-		}
+		lost := lostWithConnection(requestCtx)
 		select {
 		case answer = <-replies:
 		default:
-			return nil, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, false))
+			if lost {
+				return nil, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, false))
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				if err == nil {
+					return nil, fmt.Errorf("bus: request to %q: %w: %w", subject, ErrNoReply, ctxErr)
+				}
+				return nil, err
+			}
+			return nil, requestCtx.Err()
 		}
 	}
 	replied = true

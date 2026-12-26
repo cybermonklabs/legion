@@ -256,6 +256,24 @@ func (rig *knownSessionRig) registryRoute(t *testing.T, sessionID, query string)
 	return recorder
 }
 
+func (rig *knownSessionRig) sessionsRoute(t *testing.T, query string) map[string]listenerwire.SessionInfo {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions"+query, nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("GET /v1/sessions%s: status %d, body %s; want 200", query, recorder.Code, recorder.Body.String())
+	}
+	var rows []listenerwire.SessionInfo
+	if err := json.Unmarshal(recorder.Body.Bytes(), &rows); err != nil {
+		t.Fatalf("decode GET /v1/sessions%s: %s: %v", query, recorder.Body.String(), err)
+	}
+	listed := make(map[string]listenerwire.SessionInfo, len(rows))
+	for _, row := range rows {
+		listed[row.SessionID] = row
+	}
+	return listed
+}
+
 func (rig *knownSessionRig) storedOn(t *testing.T, subject string) uint64 {
 	t.Helper()
 	info, err := rig.harness.client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
@@ -294,7 +312,7 @@ func awaitNoRelaySubscriber(t *testing.T, uri, sessionID string) {
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it requires the send to answer within 1.5 s of a session whose connection closed, half a second past the probe's 1 s connectionProbeTimeout. The routes are put back on the real clock, which the rig holds: the row measures the probe's 1 s on it, and the route's budget, the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends at a bound of the bus's on the machine's clock.
-func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
+func TestASendReadsASessionWhoseConnectionClosedUnderItsEntryAsUnresponsive(t *testing.T) {
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
 	budgetsUntilTheDeadline(t, rig.deps)
@@ -314,17 +332,17 @@ func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
 
 	proxy.Cut()
 	awaitNoRelaySubscriber(t, rig.url, checked)
-	stopped := rig.send(t, checked, nil)
+	unanswered := rig.send(t, checked, nil)
 
-	stopped.requireAnswer(t, "a send to a session whose connection closed", sessionStateStopped, session.Live)
-	if stopped.LastSeen != entry.UpdatedAt {
-		t.Fatalf("the stopped answer's last_seen = %d, want the entry's updated_at %d: %s",
-			stopped.LastSeen, entry.UpdatedAt, stopped.raw)
+	unanswered.requireAnswer(t, "a send to a session whose connection closed under its standing entry", "", session.Unresponsive)
+	if unanswered.LastSeen != entry.UpdatedAt {
+		t.Fatalf("the unresponsive answer's last_seen = %d, want the entry's updated_at %d: %s",
+			unanswered.LastSeen, entry.UpdatedAt, unanswered.raw)
 	}
-	if stopped.elapsed > 1500*time.Millisecond {
-		t.Fatalf("the send answered stopped after %s, want within 1.5s", stopped.elapsed)
+	if unanswered.elapsed > 1500*time.Millisecond {
+		t.Fatalf("the send answered unresponsive after %s, want within 1.5s", unanswered.elapsed)
 	}
-	t.Logf("the send to a session whose connection closed answered stopped after %s", stopped.elapsed)
+	t.Logf("the send to a session whose connection closed answered unresponsive after %s", unanswered.elapsed)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -389,7 +407,7 @@ func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 		t.Fatalf("the registration left the entry %+v, want consumer delivery", entry)
 	}
 	probed := rig.send(t, older, nil)
-	probed.requireAnswer(t, "the same session in consumer mode, nothing on its relay subject", sessionStateStopped, session.Live)
+	probed.requireAnswer(t, "the same session in consumer mode, nothing on its relay subject", "", session.Unresponsive)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -539,32 +557,51 @@ func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 	const cleanlyStopped = "ses_switch_stopped"
 	rig.register(t, cleanlyStopped, nil)
 	rig.stop(t, cleanlyStopped)
+	subject := contracts.LegacyAgentSubject(cleanlyStopped)
+	if held := rig.storedOn(t, subject); held != 0 {
+		t.Fatalf("the stream already holds %d messages on %s", held, subject)
+	}
+	refused := rig.send(t, cleanlyStopped, map[string]any{"connected_only": true})
+	if refused.status != http.StatusConflict {
+		t.Fatalf("a connected_only send to the stopped %s: status %d, body %s; want 409", cleanlyStopped, refused.status, refused.raw)
+	}
+	if refused.raw != `{"error":"the session is stopped"}`+"\n" {
+		t.Fatalf("the 409 reads %q, want {\"error\":\"the session is stopped\"}", refused.raw)
+	}
+	if held := rig.storedOn(t, subject); held != 0 {
+		t.Fatalf("the refused send stored %d messages on %s, want none", held, subject)
+	}
+	if stored := rig.send(t, cleanlyStopped, nil); stored.status != http.StatusOK || stored.State != sessionStateStopped {
+		t.Fatalf("the same send to %s without the flag: status %d, body %s; want 200 stopped", cleanlyStopped, stored.status, stored.raw)
+	}
+	if held := rig.storedOn(t, subject); held != 1 {
+		t.Fatalf("the stream holds %d messages on %s after the send without the flag, want 1", held, subject)
+	}
+
 	const unheld = "ses_switch_unheld"
 	rig.register(t, unheld, nil)
-
-	for _, target := range []string{cleanlyStopped, unheld} {
-		subject := contracts.LegacyAgentSubject(target)
-		if held := rig.storedOn(t, subject); held != 0 {
-			t.Fatalf("the stream already holds %d messages on %s", held, subject)
+	unheldSubject := contracts.LegacyAgentSubject(unheld)
+	for _, age := range []struct {
+		name    string
+		advance time.Duration
+	}{
+		{"live by its age", 0},
+		{"past the live window", session.LiveWindow + time.Minute},
+	} {
+		rig.harness.sessionClock.Advance(age.advance)
+		refused := rig.send(t, unheld, map[string]any{"connected_only": true})
+		if refused.status != http.StatusConflict || refused.raw != `{"error":"the session is stopped"}`+"\n" {
+			t.Fatalf("a connected_only send to an entry that stands %s with nothing on its relay subject: status %d, body %s; want 409 {\"error\":\"the session is stopped\"}",
+				age.name, refused.status, refused.raw)
 		}
-
-		refused := rig.send(t, target, map[string]any{"connected_only": true})
-
-		if refused.status != http.StatusConflict {
-			t.Fatalf("a connected_only send to the stopped %s: status %d, body %s; want 409", target, refused.status, refused.raw)
+		if held := rig.storedOn(t, unheldSubject); held != 0 {
+			t.Fatalf("the refused send to an entry that stands %s stored %d messages on %s, want none", age.name, held, unheldSubject)
 		}
-		if refused.raw != `{"error":"the session is stopped"}`+"\n" {
-			t.Fatalf("the 409 reads %q, want {\"error\":\"the session is stopped\"}", refused.raw)
-		}
-		if held := rig.storedOn(t, subject); held != 0 {
-			t.Fatalf("the refused send stored %d messages on %s, want none", held, subject)
-		}
-		if stored := rig.send(t, target, nil); stored.status != http.StatusOK || stored.State != sessionStateStopped {
-			t.Fatalf("the same send to %s without the flag: status %d, body %s; want 200 stopped", target, stored.status, stored.raw)
-		}
-		if held := rig.storedOn(t, subject); held != 1 {
-			t.Fatalf("the stream holds %d messages on %s after the send without the flag, want 1", held, subject)
-		}
+	}
+	stored := rig.send(t, unheld, nil)
+	stored.requireAnswer(t, "the same send to the standing entry without the flag", "", session.Unresponsive)
+	if held := rig.storedOn(t, unheldSubject); held != 1 {
+		t.Fatalf("the stream holds %d messages on %s after the send without the flag, want 1", held, unheldSubject)
 	}
 
 	const live = "ses_switch_connected"
@@ -699,7 +736,7 @@ func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 	return reporter
 }
 
-func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *testing.T) {
+func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotWhereItStands(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
@@ -715,13 +752,13 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 		t.Fatalf("flush the wake subscription: %v", err)
 	}
 
-	const unheld = "ses_wake_probe_stopped"
+	const unheld = "ses_wake_entry_unheld"
 	rig.register(t, unheld, nil)
 	entry := rig.entry(t, unheld)
-	probeStopped := rig.send(t, unheld, nil)
-	probeStopped.requireAnswer(t, "a send to an entry nothing holds the relay subject of", sessionStateStopped, session.Live)
-	if probeStopped.LastSeen != entry.UpdatedAt {
-		t.Fatalf("the probe-stopped answer's last_seen = %d, want the entry's %d: %s", probeStopped.LastSeen, entry.UpdatedAt, probeStopped.raw)
+	standing := rig.send(t, unheld, nil)
+	standing.requireAnswer(t, "a send to an entry nothing holds the relay subject of", "", session.Unresponsive)
+	if standing.LastSeen != entry.UpdatedAt {
+		t.Fatalf("the standing entry's answer's last_seen = %d, want the entry's %d: %s", standing.LastSeen, entry.UpdatedAt, standing.raw)
 	}
 	forbidWake(t, wakes, wakeKindAgent, unheld)
 
@@ -831,11 +868,34 @@ func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
 				Title:        "the stopped one",
 				Capabilities: []string{"aside", "btw"},
 				Topics:       stored.Topics,
+				FromRecord:   true,
 			}
 			if !reflect.DeepEqual(info, want) {
 				t.Fatalf("the stopped answer is %+v, want %+v: %s", info, want, answer.Body.String())
 			}
 		})
+	}
+
+	const standing = "ses_registry_standing"
+	rig.register(t, standing, nil)
+	standingEntry := rig.entry(t, standing)
+	rig.harness.sessionClock.Advance(session.LiveWindow + time.Minute)
+	if plain := rig.registryRoute(t, standing, ""); plain.Code != http.StatusNotFound {
+		t.Fatalf("GET /v1/registry/%s: status %d, body %s; want 404", standing, plain.Code, plain.Body.String())
+	}
+	for _, query := range []string{"?include=stopped", "?include=unresponsive,stopped"} {
+		answer := rig.registryRoute(t, standing, query)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("GET /v1/registry/%s%s: status %d, body %s; want 200", standing, query, answer.Code, answer.Body.String())
+		}
+		var info listenerwire.SessionInfo
+		if err := json.Unmarshal(answer.Body.Bytes(), &info); err != nil {
+			t.Fatalf("decode %s: %v", answer.Body.String(), err)
+		}
+		if info.SessionID != standing || info.State != session.Unresponsive || info.LastSeen != standingEntry.UpdatedAt || info.MachineID == "" {
+			t.Fatalf("GET /v1/registry/%s%s answers %s, want its entry's body with state unresponsive and last_seen %d",
+				standing, query, answer.Body.String(), standingEntry.UpdatedAt)
+		}
 	}
 
 	const live = "ses_registry_live"
