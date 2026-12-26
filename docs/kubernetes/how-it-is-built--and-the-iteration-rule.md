@@ -25,7 +25,7 @@ The final build tripwire, `release-push.sh no-credential`, runs under Bash 3.2 o
 It checks Git configuration names, SSH directory entries and the presence of all five Git, SSH, deploy-key and OIDC credential variables, including empty-but-set variables.
 Failed configuration reads or directory enumeration refuse the build rather than pass as an empty result.
 It prints credential names or presence, never credential values.
-Run the native clean check with the runner's actual home, Git configuration and environment before any synthetic fixture:
+An untouched-runner check uses the runner's actual home, Git configuration and environment:
 
 ```sh
 /bin/bash .github/scripts/release-push.sh no-credential
@@ -34,6 +34,49 @@ NO_CREDENTIAL_BASH=/bin/bash /bin/bash .github/scripts/release-push.test.sh no-c
 
 The second command isolates only synthetic cases and executes the whole helper with the selected interpreter.
 It runs no archive or changelog fixtures and needs only Bash, Git and standard Unix tools.
+
+The AWS provider's `verify` job ends with `verify-aws-provider.sh`, not a separate schema step and terminal tripwire.
+The wrapper accepts only `--work-dir`, `--source-archive` and `--archive` data and runs the fixed provider `build.sh verify` path.
+It runs the whole `release-push.sh no-credential` helper before and after the verifier, under the same Bash interpreter and process environment.
+The workflow checker admits only that exact terminal invocation in the AWS `verify` job, without a condition, error tolerance, custom shell or environment names outside `GOPROXY`, `NAME` and `VERSION`.
+Every other dependency-running job still ends with the exact `release-push.sh no-credential` command.
+
+On a disposable Darwin runner the wrapper reads the real system Git configuration and removes only a single exact `credential.helper=osxkeychain` binding.
+An absent binding is allowed; unexpected values and failed reads or writes fail preparation.
+This removes the helper binding, not Keychain contents or every possible Keychain capability.
+The wrapper disables and boots out only `gui/<current UID>/com.openssh.ssh-agent` and requires both commands to succeed.
+It requires a nonempty inherited `SSH_AUTH_SOCK`, retains its original value privately and proves that endpoint has no file or symlink.
+It also requires `/usr/bin/ssh-add -l` with the original binding to exit 2 and `launchctl print` not to report a loaded service.
+Exit 1 means the agent answered without identities, not that it was removed.
+The wrapper neither parses `launchctl print` output nor deletes sockets, kills processes or boots out domains.
+Only after that proof does it unset the stale socket variable.
+Linux makes no Git or service mutations.
+After verification the complete guard and original-endpoint proof run again without cleanup, so introduced credentials or a resurrected endpoint fail.
+A verifier error remains the result when the final checks pass.
+
+The focused native fixture copies the checked-in wrapper and full helper into a temporary tree with a marker at the fixed provider `build.sh` path:
+
+```sh
+/bin/bash .github/scripts/verify-aws-provider.test.sh native
+```
+
+Run it on each native Darwin architecture with the runner's Bash 3.2, actual HOME, effective Git configuration and inherited environment.
+It uses actual Git, noninteractive sudo, launchctl and `/usr/bin/ssh-add`; it does not isolate configuration discovery or stub preparation.
+The marker asserts `SSH_AUTH_SOCK` is unset and returns success without running downloaded code.
+This result is prepared-runner preparation and guard evidence only, not an untouched-runner pass, a release or a schema comparison.
+Keep the original failed untouched-runner log separate from any prepared-runner success.
+
+The synthetic provider fixture exercises the actual wrapper and whole helper with isolated HOME and Git configuration, known OS-program stand-ins and a fixed marker provider:
+
+```sh
+/bin/bash .github/scripts/verify-aws-provider.test.sh synthetic
+bash .github/scripts/check-release-credentials.test.sh provider-boundary
+```
+
+The first command needs Python 3, Git and standard Unix tools in addition to the selected Bash.
+Its synthetic SSH contact program replaces only the known `/usr/bin/ssh-add` backend path in the fixture copy; the native copy is unchanged.
+The second command needs modern Bash, Python 3 with PyYAML and standard Unix tools.
+Neither command downloads test inputs.
 
 For a test image, [run the release workflow on your ref](../deployment.md).
 The publisher records the `test-<full commit SHA>` tag and its digest without a production attestation.

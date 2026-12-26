@@ -123,6 +123,12 @@ Each package below belongs to one part or is shared by several; its line names t
   Whole, serialized, wildcard and computed secret-context accesses are refused independently of the job's declared credentials; named reusable-workflow forwarding remains explicit.
   The build tripwire runs the whole helper's `no-credential` path under Bash 3.2 or newer before modern Bash initialization.
   It refuses credential-bearing Git configuration, unexpected SSH entries, failed reads and any set Git, SSH, deploy-key or OIDC credential variable without printing their values.
+  The AWS provider's native verify job instead ends in one fixed-purpose wrapper that owns preparation, verification and both complete credential checks in the same process environment.
+  On disposable Darwin runners it removes only the stock system `osxkeychain` helper binding and disables and boots out only the current UID's `gui` SSH agent service.
+  Before unsetting the inherited socket variable, it requires the original endpoint to be absent, `ssh-add -l` with that binding to exit 2, and the service not to be loaded.
+  Linux performs no OS preparation mutations.
+  The final checks make no repairs and retain the verifier's failure when the credential checks pass.
+  A native marker-provider fixture proves the prepared-runner path with actual HOME, Git and OS tools; it proves neither untouched-runner cleanliness nor provider schema correctness.
 
 - Each project runs one daemon: on a shared box, with its tmux server (`docs/deployment.md`), or on Kubernetes, with one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
   A host runs one Envoy listener for its sessions (`packages/envoy/docs/architecture.md`); a pod reaches the listener at the deployment's `envoy_url`.

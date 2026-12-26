@@ -126,6 +126,12 @@ NOT_DEPENDENCY_SCRIPTS = (
 # the checkout, wherever its step runs.
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
+PROVIDER_INVOCATION = (
+    '"$GITHUB_WORKSPACE/.github/scripts/verify-aws-provider.sh" --work-dir "$RUNNER_TEMP/work" '
+    '--source-archive "$RUNNER_TEMP/source/pulumi-resource-aws-v$VERSION-source.tar.gz" '
+    '--archive "$RUNNER_TEMP/target/pulumi-resource-aws-v$VERSION-$NAME.tar.gz"'
+)
+PROVIDER_DATA_ENV = {"GOPROXY", "NAME", "VERSION"}
 KEY_STEP = "only the checkout's release-push.sh push-pin or reserve-tag"
 KEY_TAG = r"(?:[A-Za-z0-9_.-]|\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}))+"
 KEYED_INVOCATION = re.compile(
@@ -254,6 +260,8 @@ def dependency_command(words: list[str]) -> str | None:
             return f"'docker {rest[0]} {rest[1]}'"
         return None
     path = PATH_PREFIX.sub("", command)
+    if path.rsplit("/", 1)[-1] == "verify-aws-provider.sh":
+        return f"'{command}'"
     if path == "packages/envoy/infra/aws-provider/build.sh":
         return f"'{command}'"
     if path.rsplit("/", 1)[-1] == "release-plan.sh":
@@ -323,6 +331,35 @@ def shell_of(step: Mapping, job: Mapping, workflow: Mapping) -> tuple[str, int |
         if isinstance(shell, str):
             return (shell.split() or [""])[0], scope.lines.get("shell")
     return "bash", None
+
+
+def provider_execution(step: Mapping, job: Mapping, workflow: Mapping) -> bool:
+    run = step.get("run")
+    if ("uses" in step or not isinstance(run, str)
+            or re.sub(r"[ \t\n]+", " ", run.replace("\\\n", "")).strip() != PROVIDER_INVOCATION
+            or "working-directory" in step or "container" in job):
+        return False
+    shell_scopes = [step]
+    for scope in (step, job, workflow):
+        defaults = scope.get("defaults")
+        run_defaults = defaults.get("run") if isinstance(defaults, Mapping) else None
+        if isinstance(run_defaults, Mapping) and "working-directory" in run_defaults:
+            return False
+        if isinstance(run_defaults, Mapping):
+            shell_scopes.append(run_defaults)
+    shell = full_shell_of(step, job, workflow)
+    if shell is None:
+        if job.get("runs-on") not in ("${{ matrix.runner }}", "macos-15", "macos-15-intel"):
+            return False
+        if any("shell" in scope for scope in shell_scopes):
+            return False
+    elif shell != "bash":
+        return False
+    for scope in (workflow, job, step):
+        env = scope.get("env", {})
+        if not isinstance(env, Mapping) or any(name not in PROVIDER_DATA_ENV for name in env):
+            return False
+    return True
 
 
 # The job and the workflow a composite action's step is read under: none of either's defaults
@@ -600,6 +637,16 @@ def check_job(
         if (found := dependency_code(step, job, workflow, set()))
     ]
     check_secret_contexts(path, name, texts, steps)
+    provider_job = path == AWS and name == "verify"
+    if provider_job and (
+        not steps or not provider_execution(steps[-1], job, workflow)
+        or any(key in steps[-1] for key in ("if", "continue-on-error"))
+    ):
+        problem(
+            path, line_of(steps[-1], job_line) if steps else job_line,
+            "job 'verify' must end with the exact mandatory AWS provider wrapper under ordinary "
+            "Bash, with only provider data environment names and no condition or error tolerance",
+        )
 
     # 3. Every checkout leaves no token behind, whatever the job holds.
     for index, step in enumerate(steps):
@@ -746,7 +793,10 @@ def check_job(
             )
         last = steps[-1]
         run = last.get("run")
-        if not (isinstance(run, str) and run.strip() == TRIPWIRE and "uses" not in last):
+        terminal_provider = provider_job and provider_execution(last, job, workflow)
+        if not (terminal_provider or (
+            not provider_job and isinstance(run, str) and run.strip() == TRIPWIRE and "uses" not in last
+        )):
             problem(
                 path, line_of(last, job_line),
                 f"job '{name}' runs dependency code ({what}), so its last step must be the "
@@ -1015,6 +1065,11 @@ def check_production() -> None:
                 problem(path, doc.lines.get("on", 1),
                         f"the {signer_label[path]} must require its named release secrets")
 
+
+    if AWS in loaded:
+        target = required_job(AWS, "verify", "prepares and verifies each native provider")
+        if target is not None and not isinstance(target[0].get("steps"), list):
+            problem(AWS, target[1], "job 'verify' must execute the fixed provider wrapper, not a reusable workflow")
     if RELEASE in loaded:
         doc, jobs = loaded[RELEASE]
         on = doc.get("on", doc.get(True))

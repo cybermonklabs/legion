@@ -182,16 +182,14 @@ jobs:
         with:
           name: aws-provider-${{ matrix.name }}
           path: ${{ runner.temp }}/target
-      - name: Check the schema the ${{ matrix.target }} binary returns
+      - name: Prepare the runner, verify the schema and check the credential boundary
         env:
           NAME: ${{ matrix.name }}
           VERSION: ${{ needs.targets.outputs.version }}
         run: |
-          packages/envoy/infra/aws-provider/build.sh verify --work-dir "$RUNNER_TEMP/work" \
+          "$GITHUB_WORKSPACE/.github/scripts/verify-aws-provider.sh" --work-dir "$RUNNER_TEMP/work" \
             --source-archive "$RUNNER_TEMP/source/pulumi-resource-aws-v$VERSION-source.tar.gz" \
             --archive "$RUNNER_TEMP/target/pulumi-resource-aws-v$VERSION-$NAME.tar.gz"
-      - name: Check this job holds no credential (tripwire)
-        run: .github/scripts/release-push.sh no-credential
 
   assemble:
     needs: [targets, verify]

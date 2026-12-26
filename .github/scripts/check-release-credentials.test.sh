@@ -487,6 +487,23 @@ jobs:
       - name: Build the provider
         run: go build ./provider
       - run: .github/scripts/release-push.sh no-credential
+  verify:
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the provider boundary
+        env:
+          NAME: ${{ matrix.name }}
+          VERSION: ${{ needs.targets.outputs.version }}
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/verify-aws-provider.sh" --work-dir "$RUNNER_TEMP/work" \
+            --source-archive "$RUNNER_TEMP/source/pulumi-resource-aws-v$VERSION-source.tar.gz" \
+            --archive "$RUNNER_TEMP/target/pulumi-resource-aws-v$VERSION-$NAME.tar.gz"
   assemble:
     needs: build
     runs-on: ubuntu-24.04
@@ -608,6 +625,128 @@ add_publish_step() {
 add_run_step() {
   add_publish_step "$1" "      - name: $2"$'\n        run: |\n'"$3"
 }
+
+if [ "${1:-}" = provider-boundary ] || [ "$#" = 0 ]; then
+  provider_root=$(fixture provider-boundary)
+  python3 - "$provider_root" <<'PY'
+import copy
+from pathlib import Path
+import subprocess
+import sys
+
+import yaml
+
+root = Path(sys.argv[1])
+path = root / ".github/workflows/aws-provider.yaml"
+original = yaml.safe_load(path.read_text())
+cases = 0
+
+
+def check(label, doc, accepted=False):
+    global cases
+    cases += 1
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    result = subprocess.run(["bash", ".github/scripts/check-release-credentials.sh"],
+                            cwd=root, capture_output=True, text=True)
+    if result.returncode != (0 if accepted else 1) or "Traceback" in result.stderr:
+        sys.exit(f"{label}: expected accepted={accepted}, exit={result.returncode}\n"
+                 f"{result.stdout}{result.stderr}")
+
+
+def fixture():
+    doc = copy.deepcopy(original)
+    job = doc["jobs"]["verify"]
+    return doc, job, job["steps"][-1]
+
+
+def shell_at(doc, job, step, scope, value):
+    if scope == "step":
+        step["shell"] = value
+    else:
+        {"workflow": doc, "job": job}[scope].setdefault("defaults", {}).setdefault("run", {})["shell"] = value
+
+
+check("green AWS verify and all current caller boundaries", copy.deepcopy(original), True)
+for body in ("echo verified", ".github/scripts/release-push.sh no-credential", "bash arbitrary.sh"):
+    doc, job, step = fixture()
+    step["run"] = body
+    check("generic terminal is not the provider boundary", doc)
+for suffix in (" || true", " ; true", " > /dev/null", "\necho after"):
+    doc, job, step = fixture()
+    step["run"] = step["run"].rstrip() + suffix
+    check("extra shell behavior is not the provider boundary", doc)
+for key, value in (("if", "always()"), ("continue-on-error", False),
+                   ("uses", "./.github/actions/verify"), ("working-directory", "/tmp")):
+    doc, job, step = fixture()
+    step[key] = value
+    check(f"terminal rejects {key}", doc)
+doc, job, step = fixture()
+job["steps"].pop()
+check("missing terminal wrapper", doc)
+doc, job, step = fixture()
+job["steps"].append({"run": ".github/scripts/release-push.sh no-credential"})
+check("wrapper must itself be terminal", doc)
+doc, job, step = fixture()
+del doc["jobs"]["verify"]
+check("missing verify job", doc)
+doc, job, step = fixture()
+job["continue-on-error"] = False
+check("job error tolerance is forbidden even when false", doc)
+for scope in ("workflow", "job", "step"):
+    for shell in ("bash", "sh", "cat {0}", "bash -e {0}", "bash -c 'env; bash {0}'",
+                  "${{ inputs.shell }}", "python", None):
+        doc, job, step = fixture()
+        shell_at(doc, job, step, scope, shell)
+        check(f"{scope} shell {shell}", doc, shell == "bash")
+    doc, job, step = fixture()
+    shell_at(doc, job, step, scope, "bash -c 'env; bash {0}'")
+    step["shell"] = "bash"
+    check(f"literal step Bash overrides {scope} shell", doc, True)
+    for variable in ("HOME", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_GLOBAL",
+                     "GIT_CONFIG_COUNT", "PATH", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS",
+                     "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "SSH_AUTH_SOCK", "ARBITRARY_DATA"):
+        doc, job, step = fixture()
+        {"workflow": doc, "job": job, "step": step}[scope].setdefault("env", {})[variable] = ""
+        check(f"{scope} cannot alter provider environment with {variable}", doc)
+    for secret in ("${{ secrets.DEPLOY_KEY }}", "${{ secrets.NPM_TOKEN }}", "${{ secrets }}",
+                   "${{ toJSON(secrets) }}", "${{ secrets.* }}", "${{ secrets[inputs.name] }}"):
+        doc, job, step = fixture()
+        {"workflow": doc, "job": job, "step": step}[scope].setdefault("env", {})["VERSION"] = secret
+        check(f"{scope} refuses {secret}", doc)
+for scope in ("workflow", "job"):
+    doc, job, step = fixture()
+    {"workflow": doc, "job": job}[scope]["defaults"] = {"run": {"working-directory": "/tmp"}}
+    check("inherited working directory", doc)
+doc, job, step = fixture()
+job["container"] = "example.invalid/image"
+check("container is not native preparation", doc)
+for scope in ("contents", "id-token", "packages", "attestations", "actions"):
+    doc, job, step = fixture()
+    job["permissions"][scope] = "write"
+    check(f"wrapper is dependency-running for {scope} write", doc)
+for job_name in ("build", "assemble"):
+    doc, job, step = fixture()
+    doc["jobs"][job_name]["steps"][-1] = copy.deepcopy(step)
+    check("wrapper is no generic terminal exemption", doc)
+doc, job, step = fixture()
+doc["jobs"]["other"] = doc["jobs"].pop("verify")
+check("wrapper is limited to AWS verify", doc)
+for flag in ("--work-dir", "--source-archive", "--archive"):
+    doc, job, step = fixture()
+    step["run"] = step["run"].replace(flag, "--arbitrary", 1)
+    check("only existing verify data flags", doc)
+for source in ("$RUNNER_TEMP/work", "$RUNNER_TEMP/source/pulumi-resource-aws-v$VERSION-source.tar.gz",
+               "$RUNNER_TEMP/target/pulumi-resource-aws-v$VERSION-$NAME.tar.gz"):
+    doc, job, step = fixture()
+    step["run"] = step["run"].replace(source, "$(echo arbitrary)")
+    check("arguments remain exact data expansions", doc)
+print(f"PASS: {cases} AWS provider terminal wrapper shell/env/secret boundary cases")
+PY
+  if [ "${1:-}" = provider-boundary ]; then
+    summary "check-release-credentials.sh provider boundary"
+    exit 0
+  fi
+fi
 
 boundary_root=$(fixture keyed-boundary)
 python3 - "$boundary_root" <<'PY'
