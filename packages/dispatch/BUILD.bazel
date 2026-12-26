@@ -766,6 +766,7 @@ filegroup(
     name = "e2e_group_command",
     testonly = True,
     srcs = [
+        "e2e/tools/audit-webkit-trace.cjs",
         "e2e/run-browser-shard.sh",
         "e2e/tools/module-timing-preload.cjs",
         ":e2e_data",

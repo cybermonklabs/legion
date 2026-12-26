@@ -318,8 +318,9 @@ if [ -n "${XML_OUTPUT_FILE:-}" ]; then
   reporters+=,junit
   junit_env=(PLAYWRIGHT_JUNIT_OUTPUT_FILE="$XML_OUTPUT_FILE" PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1 PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1)
 fi
+mkdir -p "$RUNNER_TEMP/webkit-trace"
 GST_DEBUG=2 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  env --default-signal=INT,QUIT "${junit_env[@]}" setsid "$LEGION_PREPUSH_STRACE" -f -e trace=process,openat -s 256 bun x playwright test --config e2e/playwright.config.ts --project=webkit e2e/file-views-media.e2e.ts --grep "browser plays the synthetic tone directly" --workers 1 \
+  env --default-signal=INT,QUIT "${junit_env[@]}" setsid "$LEGION_PREPUSH_STRACE" -ff -e trace=process,openat -s 256 -o "$RUNNER_TEMP/webkit-trace/browser-trace" bun x playwright test --config e2e/playwright.config.ts --project=webkit e2e/file-views-media.e2e.ts --grep "browser plays the synthetic tone directly" --workers 1 \
   --output "$RUNNER_TEMP/test-results" \
   --reporter="$reporters" > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
 browser=$!
@@ -332,6 +333,9 @@ report_status=0
 wait "$reporter" || report_status=$?
 reporter=
 [ "$status" -ne 0 ] || status=$report_status
+audit_status=0
+node e2e/tools/audit-webkit-trace.cjs "$RUNNER_TEMP/webkit-trace" || audit_status=$?
+[ "$status" -ne 0 ] || status=$audit_status
 if [ "$status" -eq 0 ] &&
    [ ! -s "$report/rows/$leg.selection.jsonl" ]; then
   echo "::error::$leg selected no rows in the full lane" >&2
