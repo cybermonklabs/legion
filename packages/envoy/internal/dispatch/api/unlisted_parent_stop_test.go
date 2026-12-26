@@ -51,14 +51,20 @@ func TestWhetherAnUnlistedProjectLetsAParentUndoAPersonsStop(t *testing.T) {
 				},
 			})
 
-			// Record the code and the resulting status either way; this test reports what the
-			// boundary does rather than asserting what it should do on the path nobody ruled on.
+			// INFRA-3570's owner ruled at 2026-12-26T10:38:33Z that both policies belong in one
+			// scoped correction, "with permission only for the parent's own park and refusal
+			// after a person or controller stop". So the unlisted path's correct behaviour is
+			// decided: it must refuse here too, and the assertion below is sanctioned rather
+			// than a guess. Until that correction lands the unlisted arm is RED, and that red is
+			// the defect it documents, not a broken test.
 			t.Logf("listed=%t: the parent's todo over a person's stop answered %d: %s",
 				project.listed, answer.Code, answer.Body.String())
 			if answer.Code == http.StatusOK {
 				after := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil)
 				t.Errorf("FAIL-OPEN with listed=%t: the managing parent's todo over a PERSON's stop was accepted (%d). "+
-					"R35 gives that release to a person or the controller. The child now reads: %s",
+					"R35 gives that release to a person or the controller, and INFRA-3570's owner ruled on 2026-12-26 "+
+					"that the unlisted path must refuse it too, permitting only the parent's own park. "+
+					"The child now reads: %s",
 					project.listed, answer.Code, after.Body.String())
 				return
 			}
