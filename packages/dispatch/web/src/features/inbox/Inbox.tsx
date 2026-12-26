@@ -162,7 +162,7 @@ import {
 import { answerChangeUnderWay, askMovedTo, changedAskOf, useAnswerChanges } from "./answer-changes";
 import { answerFailure, clarificationFailure } from "./answer-failure";
 import { outsideAskCard } from "./ask-card";
-import { ASK_OPTION_KEYS, askCardActions, askOptionIndex, useAskCardKeys } from "./ask-card-keys";
+import { askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
@@ -223,6 +223,7 @@ import {
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
+import { ASK_OPTION_KEYS, askOptionForKey, OptionDigitsContext } from "./option-digits";
 import {
   AskAnswerWritesContext,
   AskClarificationWritesContext,
@@ -2382,11 +2383,9 @@ function InboxBody({
     const row = handRow();
     return row?.kind === "ask" && !isSnoozed(row.ask);
   };
-  const focusedAskWithOptions = (): string | undefined => {
+  const focusedOptionCount = (): number => {
     const row = handRow();
-    return row?.kind === "ask" && row.ask.kind !== "approval" && (row.ask.options?.length ?? 0) > 0
-      ? row.ask.id
-      : undefined;
+    return row?.kind === "ask" && row.ask.kind !== "approval" ? (row.ask.options?.length ?? 0) : 0;
   };
   // The reader's own Send waits for the server's read, and the selection's own settling hands it
   // on when the row goes (`ownSend`). A decline, and a review from the column's head, hand it on
@@ -3176,10 +3175,7 @@ function InboxBody({
       keys: ASK_OPTION_KEYS,
       label: "Pick an option",
       suppressRepeat: true,
-      run: (event) => {
-        const options = cardHand()?.querySelectorAll<HTMLElement>("[data-ask-option]");
-        options?.[askOptionIndex(event.key)]?.click();
-      },
+      run: (event) => askOptionForKey(cardHand(), event.key)?.click(),
       when: () => mode !== "list" && cardHand()?.querySelector("[data-ask-option]") != null,
     },
     {
@@ -3320,20 +3316,19 @@ function InboxBody({
       when: () => mode === "list" && focusedRow() !== null,
     },
     {
-      // Below 1280 px with no row open the focused row draws no options, so the key opens the
-      // row's reading view in the list's place at that option (`openFocused`), which moves the
-      // reader.
+      // The short row has no option controls until its reading view opens.
       effect: "moves the reader",
       id: "open-option",
       keys: ASK_OPTION_KEYS,
       label: `Pick an option of the ${acted} ask`,
       suppressRepeat: true,
       run: (event) => {
-        if (focusedAskWithOptions() !== undefined) {
-          openFocused({ index: askOptionIndex(event.key), kind: "option" }, event);
+        const offered = ASK_OPTION_KEYS.slice(0, focusedOptionCount() + 1);
+        if (offered.some((key) => key === event.key)) {
+          openFocused({ key: event.key, kind: "option" }, event);
         }
       },
-      when: () => mode === "list" && focusedAskWithOptions() !== undefined,
+      when: () => mode === "list" && focusedOptionCount() > 0,
     },
     {
       effect: "moves the reader",
@@ -5138,7 +5133,7 @@ function InboxBody({
         "aria-label": "Inbox list",
         className: `focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
           mode === "columns"
-            ? "-ml-4 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-4"
+            ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
             : phonePage
               ? ""
               : "pb-[var(--inbox-selection-bar-top,0px)]"
@@ -5217,9 +5212,11 @@ function InboxBody({
   // reading view is keeping for an unsent answer, and `showing` hands that one back from an
   // empty list too, so it keeps its column there: the reader's text is in it.
   return (
-    <>
+    <OptionDigitsContext
+      value={mode === "cards" ? { kind: "row" } : { askId: paneSelection.paneId, kind: "drawn" }}
+    >
       {headerLineOf(listControls)}
       {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
-    </>
+    </OptionDigitsContext>
   );
 }

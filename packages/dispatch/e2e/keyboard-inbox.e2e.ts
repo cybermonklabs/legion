@@ -6,9 +6,11 @@ import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, getInbox, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
+import { indexedBlockAsk } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { clearAssigneeFilter, closeAssigneeFilter, pickAssignee } from "./inbox-filter";
-import { inboxList, inboxPane, paneScroller, selectedRow, selectRow } from "./inbox-pane";
+import { inboxList, inboxPane, inboxRow, paneScroller, selectedRow, selectRow } from "./inbox-pane";
+import { decisionBlock } from "./inbox-reading-pane";
 import {
   agentRowId,
   replyRowId,
@@ -691,5 +693,73 @@ test("l moves the focus into the reading pane, the keyboard scrolls the document
     await expect(rows.nth(0)).toBeFocused();
   } finally {
     await context.close();
+  }
+});
+
+// SLOW(>=2s): index a real decision block, then exercise the same options in all Inbox layouts.
+test("k-other-key: nine picks the ninth option and zero picks Other and focuses its draft", async ({
+  page,
+}) => {
+  await createProject({ key: "KEYS", name: "Keyboard controls" });
+  const block = "mirror-window";
+  const issue = await createIssue({
+    project: "KEYS",
+    spec: decisionBlock(
+      block,
+      "Which window does the mirror replay?",
+      Array.from({ length: 9 }, (_, index) => `Window ${index + 1}`)
+    ).join("\n"),
+    title: "Mirror replay",
+  });
+  const ask = await indexedBlockAsk(issue.key, block);
+  expect(ask.options.map(({ label }) => label)).toHaveLength(9);
+  expect(ask.options[8]?.label).toBe("Window 9");
+  for (const width of [390, 1023, 1024]) {
+    await test.step(`${width} px: the ninth option and Other get different keys`, async () => {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto("/");
+      const row = inboxRow(page, ask.id);
+      await expect(row).toBeVisible();
+      if (width >= 1024) await selectRow(page, ask.id);
+      await row.focus();
+      await page.keyboard.press("9");
+      const card = page.getByTestId(`ask-${ask.id}`);
+      const other = card.getByRole("radio", { name: "Other" });
+      const answer = card.locator("[data-ask-answer]");
+      await expect(card.getByRole("radio", { name: "Window 9" })).toBeChecked();
+      await expect(other).not.toBeChecked();
+      await expect(card.locator("label:has(input[type=radio]) kbd")).toHaveText(
+        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+      );
+
+      if (width < 1024) {
+        await page.goto("/");
+        await expect(row).toBeVisible();
+        await row.focus();
+        await page.keyboard.press("0");
+        await expect(other).toBeChecked();
+        await expect(answer).toBeFocused();
+        await card.getByRole("radio", { name: "Window 9" }).click();
+        await expect(other).not.toBeChecked();
+      }
+
+      await other.click();
+      await expect(other).toBeChecked();
+      await expect(answer).toBeFocused();
+      await answer.fill("Wait until the mirror is current.");
+      const ninth = card.getByRole("radio", { name: "Window 9" });
+      await ninth.click();
+      await expect(other).not.toBeChecked();
+      await ninth.focus();
+      await page.keyboard.down("0");
+      await expect(other).toBeChecked();
+      await expect(answer).toBeFocused();
+      await page.keyboard.down("0");
+      await page.keyboard.up("0");
+      await expect(answer).toHaveValue("Wait until the mirror is current.");
+      await page.keyboard.press("End");
+      await page.keyboard.press("0");
+      await expect(answer).toHaveValue("Wait until the mirror is current.0");
+    });
   }
 });

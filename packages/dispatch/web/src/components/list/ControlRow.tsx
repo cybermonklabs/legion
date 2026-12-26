@@ -517,7 +517,7 @@ export function ControlRow<TData = unknown>({
 
   const searchBox =
     search === undefined ? null : <SearchBox {...search} className="w-full" inBar size={size} />;
-  const searchFloorClass = `invisible h-0 border-x text-sm whitespace-pre ${searchGivesWay ? "" : "max-xl:text-base"} ${controlSidePadding[size]} ${search?.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`;
+  const searchFloorClass = `invisible h-0 border-x text-sm whitespace-pre ${searchGivesWay ? "mr-px self-start" : "max-xl:text-base"} ${controlSidePadding[size]} ${search?.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`;
 
   const searchSlot =
     inPhone || search === undefined ? null : (
@@ -529,18 +529,16 @@ export function ControlRow<TData = unknown>({
         {search.placeholder === undefined ? null : (
           <span
             aria-hidden="true"
-            className={`${searchFloorClass}${searchGivesWay ? " self-start" : ""}`}
+            className={searchFloorClass}
             data-row-search-floor={searchGivesWay ? "" : undefined}
           >
             {search.placeholder}
           </span>
         )}
         {searchGivesWay && search.value !== "" ? (
-          <div aria-hidden="true" className="absolute size-0 overflow-hidden">
-            <span className={`${searchFloorClass} inline-block`} data-row-search-floor="">
-              {search.value}
-            </span>
-          </div>
+          <span aria-hidden="true" className={searchFloorClass} data-row-search-floor="">
+            {search.value}
+          </span>
         ) : null}
         {searchBox}
       </div>

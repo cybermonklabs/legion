@@ -1,4 +1,4 @@
-import { moveTheBox, scrollportHeight, scrollportTop } from "../doc/readers-place";
+import { moveTheBox, placeInView, scrollportHeight, scrollportTop } from "../doc/readers-place";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { PANE_CONTENT_SELECTOR, PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
@@ -18,6 +18,15 @@ export function theAnswerKeeperMovedIt(scroller: HTMLElement): boolean {
   const left = keeperLeftAt.get(scroller);
   keeperLeftAt.delete(scroller);
   return left === scroller.scrollTop;
+}
+
+export function keepAnswerVisible(field: HTMLElement): void {
+  const scroller = field.closest<HTMLElement>(PANE_SCROLLER_SELECTOR);
+  const before = scroller?.scrollTop;
+  placeInView(field, { block: "nearest" });
+  if (scroller !== null && scroller.scrollTop !== before) {
+    keeperLeftAt.set(scroller, scroller.scrollTop);
+  }
 }
 
 function heightOf(room: HTMLElement): number {

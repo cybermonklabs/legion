@@ -4,6 +4,7 @@ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
 import { ROW_SELECTOR } from "./inbox-row";
+import { askOptionForKey } from "./option-digits";
 import { ROW_SNOOZE_SELECTOR } from "./SnoozeControl";
 
 export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';
@@ -13,7 +14,7 @@ export const PANE_CONTENT_SELECTOR = "[data-inbox-pane-content]";
 export type ReadingViewTarget =
   | { readonly kind: "answer" }
   | { readonly kind: "copy-ref" }
-  | { readonly kind: "option"; readonly index: number }
+  | { readonly kind: "option"; readonly key: string }
   | { readonly kind: "reply" }
   | { readonly kind: "scroller" }
   | { readonly kind: "snooze" };
@@ -53,8 +54,8 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
     case "option": {
       const card = view.querySelector(`[data-ask-card="${CSS.escape(askId)}"]`);
       if (card === null) return null;
-      const option = card.querySelectorAll<HTMLElement>("[data-ask-option]")[target.index];
-      return option === undefined ? scroller() : { press: option };
+      const option = askOptionForKey(card, target.key);
+      return option === null ? scroller() : { press: option };
     }
   }
 }

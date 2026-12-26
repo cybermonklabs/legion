@@ -1,5 +1,6 @@
 import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
+import { ASK_OPTION_KEYS, askOptionForKey } from "./option-digits";
 
 export interface AskCardActions {
   rewrite?: () => void;
@@ -18,12 +19,6 @@ export interface AskCardActions {
 const cards = new WeakMap<Element, AskCardActions>();
 
 const ANSWERING = "[data-ask-answering]";
-
-export const ASK_OPTION_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] as const;
-
-export function askOptionIndex(key: string): number {
-  return key === "0" ? 9 : Number(key) - 1;
-}
 
 export function registerAskCard(element: Element, actions: AskCardActions): () => void {
   cards.set(element, actions);
@@ -45,10 +40,7 @@ export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
       keys: ASK_OPTION_KEYS,
       label: "Pick an option",
       suppressRepeat: true,
-      run: (event) => {
-        const options = card()?.querySelectorAll<HTMLElement>("[data-ask-option]");
-        options?.[askOptionIndex(event.key)]?.click();
-      },
+      run: (event) => askOptionForKey(card(), event.key)?.click(),
       when: () => card()?.querySelector("[data-ask-option]") != null,
     },
     {
@@ -79,7 +71,6 @@ export function useAskCardKeys(
   scope: KeymapScope = "ask"
 ): void {
   const actions = () => askCardActions(card());
-  const options = () => card()?.querySelectorAll<HTMLElement>("[data-ask-option]");
   useKeymap(scope, [
     ...lead,
     ...OPTION_PLACES.map(
@@ -88,8 +79,8 @@ export function useAskCardKeys(
         id: `option-${place}`,
         keys: [],
         label: `Pick option ${place}`,
-        run: () => options()?.[place - 1]?.click(),
-        when: () => (options()?.length ?? 0) >= place,
+        run: () => askOptionForKey(card(), String(place))?.click(),
+        when: () => askOptionForKey(card(), String(place)) !== null,
       })
     ),
     {

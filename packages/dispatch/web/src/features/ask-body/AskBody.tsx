@@ -50,11 +50,13 @@ import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
+import { keepAnswerVisible } from "../inbox/answer-place";
 import { clarificationFailure } from "../inbox/answer-failure";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { useBlockQuestion } from "../inbox/block-question";
+import { ASK_OPTION_KEYS, OptionDigitsContext } from "../inbox/option-digits";
 import { RewriteBadge } from "../inbox/RewriteBadge";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
@@ -215,6 +217,8 @@ export function AskBody({
     words,
   } = form;
   const inBlock = frame === "block";
+  const optionDigits = useContext(OptionDigitsContext);
+  const showOptionDigits = optionDigits?.kind === "row" || optionDigits?.askId === displayedAsk.id;
   const retriedNote = useRef<typeof mutation.kept>(undefined);
   useLayoutEffect(() => {
     if (mutation.kept !== undefined || !mutation.keptPending) retriedNote.current = undefined;
@@ -231,7 +235,10 @@ export function AskBody({
   useLayoutEffect(() => {
     if (!focusOtherOnPick.current) return;
     focusOtherOnPick.current = false;
-    if (otherSelected) answerFieldRef.current?.textarea()?.focus();
+    const field = answerFieldRef.current?.textarea();
+    if (!otherSelected || field == null) return;
+    field.focus({ preventScroll: true });
+    keepAnswerVisible(field);
   });
   useEffect(() => {
     if (reasonRequired === reasonFieldShownBefore.current) return;
@@ -621,11 +628,11 @@ export function AskBody({
           <legend className="sr-only" {...marks?.pageChrome}>
             {ASK_FORM_WORDS.options}
           </legend>
-          {(displayedAsk.options ?? []).map((option) => (
+          {(displayedAsk.options ?? []).map((option, index) => (
             <AskChoiceRow
               checked={selected.includes(option.label)}
               held={refusing}
-              hotkey
+              hotkey={ASK_OPTION_KEYS[index]}
               key={option.label}
               multiple={displayedAsk.multiple}
               name={`ask-${displayedAsk.id}`}
@@ -636,6 +643,8 @@ export function AskBody({
               option={original === undefined ? option : originalOption(option, original)}
               palette={palette}
               renderText={renderText}
+              showHotkey={showOptionDigits}
+              showHotkeyOnFocus={optionDigits?.kind === "row"}
               source={source}
             />
           ))}
@@ -643,7 +652,7 @@ export function AskBody({
             <AskChoiceRow
               checked={otherSelected}
               held={refusing}
-              hotkey
+              hotkey={ASK_OPTION_KEYS[displayedAsk.options?.length ?? 0]}
               multiple={displayedAsk.multiple}
               name={`ask-${displayedAsk.id}`}
               onChange={() => {
@@ -653,6 +662,8 @@ export function AskBody({
               option={{ label: ASK_FORM_WORDS.other }}
               palette={palette}
               renderText={renderText}
+              showHotkey={showOptionDigits}
+              showHotkeyOnFocus={optionDigits?.kind === "row"}
               source={source}
             />
           )}

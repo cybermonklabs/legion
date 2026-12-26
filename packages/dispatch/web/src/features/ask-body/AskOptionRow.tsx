@@ -12,7 +12,14 @@ import {
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
-import { borderDefault, linkText, pageInkText, pageMutedText } from "../../theme/shell-classes";
+import {
+  borderDefault,
+  kbdHint,
+  linkText,
+  pageInkText,
+  pageMutedText,
+} from "../../theme/shell-classes";
+import type { AskOptionDigit } from "../inbox/option-digits";
 import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";
@@ -82,25 +89,29 @@ export function AskChoiceRow({
   checked,
   className = "",
   held = false,
-  hotkey = false,
+  hotkey,
   multiple,
   name,
   onChange,
   option,
   palette = "main",
   renderText,
+  showHotkey = false,
+  showHotkeyOnFocus = false,
   source,
 }: {
   checked: boolean;
   className?: string;
   held?: boolean;
-  hotkey?: boolean;
+  hotkey?: AskOptionDigit | undefined;
   multiple: boolean;
   name: string;
   onChange: () => void;
   option: AskOptionWithTrees;
   palette?: AskPalette;
   renderText: AskTextRenderer;
+  showHotkey?: boolean;
+  showHotkeyOnFocus?: boolean;
   source?: TextSource;
 }): ReactNode {
   const tones = TONES[palette];
@@ -110,11 +121,19 @@ export function AskChoiceRow({
         {...heldChoice(held, onChange)}
         className="mt-0.5 size-4 shrink-0"
         checked={checked}
-        data-ask-option={hotkey ? "" : undefined}
+        data-ask-option={hotkey}
         name={name}
         type={multiple ? "checkbox" : "radio"}
       />
       <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+      {showHotkey && hotkey !== undefined ? (
+        <kbd
+          aria-hidden="true"
+          className={`ml-auto shrink-0 rounded px-1 text-xs ${kbdHint} ${showHotkeyOnFocus ? "invisible group-focus:visible [.group:has([data-ask-option]:focus)_&]:visible" : ""}`}
+        >
+          {hotkey}
+        </kbd>
+      ) : null}
     </label>
   );
 }
