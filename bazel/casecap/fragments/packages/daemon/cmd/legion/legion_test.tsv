@@ -163,7 +163,6 @@
 ["TestConfigCheckNamesTheResolvedPluginPair"]	300
 ["TestConfigCheckPrintsEachProjectsDefaultSteps"]	300
 ["TestConfigCheckPrintsEachProjectsProductionCheck"]	300
-["TestConfigCheckPrintsEachProjectsWatchedWorkflows"]	300
 ["TestConfigCheckPrintsThePlanGuidance"]	300
 ["TestConfigCheckReadsAHooksPromptFile"]	300
 ["TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes"]	300

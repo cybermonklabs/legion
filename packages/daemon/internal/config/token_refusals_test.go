@@ -120,9 +120,8 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 	pod := func(lines string) string { return kubernetesFile + "    pod:\n" + lines }
 	asName := ghrepo.IsName
 	asOwner := func(token string) bool { return repositoryShape.MatchString(token + "/a") }
-	asFile := func(token string) bool { return workflowFilePattern.MatchString(token + ".yaml") }
 	asPool := func(token string) bool { return workloadPool.MatchString(token + ".svc.id.goog") }
-	for place, takes := range map[string]func(string) bool{"a repository's name": asName, "an owner": asOwner, "a workflow's file": asFile} {
+	for place, takes := range map[string]func(string) bool{"a repository's name": asName, "an owner": asOwner} {
 		if !slices.ContainsFunc(fakeTokens(), func(token fakeToken) bool {
 			return token.mixed && takes(token.text) && !holdsFakeRun(token.text) && holdsFakeRun(strings.ToLower(token.text))
 		}) {
@@ -152,7 +151,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 	}
 	upper := strings.ToUpper
 	asVariable := func(token string) bool { return providerVarName.MatchString("AGENT_SECRETS_" + upper(token)) }
-	asChannel := func(token string) bool { return slackChannelPattern.MatchString("C" + upper(token)) }
 	asIssue := func(token string) bool { return claim.IsIssueKey(upper(token) + "-7") }
 	sessionLogin := func(account string) string {
 		return withSessionStore("    session_store: cloudsql-iam\n" +
@@ -198,8 +196,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 				place: "controller has no key's shape"},
 			"project": {body: strings.Replace(minimalFile, "project: DEMO\n", "project: "+token.text+"\n", 1),
 				place: "project is no Dispatch project key"},
-			"a project's slack_channels": {body: project("slack_channels: [" + token.text + "]"),
-				place: "projects.DEMO.slack_channels entry 1 "},
 			"a project's commit_issue_trailer_repos": {body: project("commit_issue_trailer_repos: [" + token.text + "]"),
 				place: "projects.DEMO.commit_issue_trailer_repos[0] must be "},
 			"a project's commit_issue_trailer_repos, ending in .git": {body: project("commit_issue_trailer_repos: [acme/" + token.text + ".git]"),
@@ -209,30 +205,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 			"two commit_issue_trailer_repos repositories a rename makes one": {body: project("commit_issue_trailer_repos: [acme/"+token.text+", acme/gadgets]") +
 				"repository_renames: [{from: acme/" + token.text + ", to: acme/gadgets}]\n",
 				place: "projects.DEMO.commit_issue_trailer_repos[0] and projects.DEMO.commit_issue_trailer_repos[1] (acme/gadgets) name one repository", takes: asName},
-			"watched_workflows that is no list": {body: project("watched_workflows: " + token.text),
-				place: "projects.DEMO.watched_workflows is a string, not a list of entries"},
-			"a watched workflow that is no string": {body: project("watched_workflows: [!x " + token.text + "]"),
-				place: "projects.DEMO.watched_workflows[0] is a scalar of another tag, not a string"},
-			"a watched workflow": {body: project("watched_workflows: [" + token.text + "]"),
-				place: "projects.DEMO.watched_workflows[0]"},
-			"a watched workflow's form": {body: project("watched_workflows: [acme/" + token.text + "]"),
-				place: "projects.DEMO.watched_workflows[0] is not "},
-			"a watched workflow's repository": {body: project("watched_workflows: [acme/" + token.text + ".git/x.yaml]"),
-				place: "projects.DEMO.watched_workflows[0]: the repository must be ", takes: asName},
-			"a watched workflow's repository, the token in its events": {body: project("watched_workflows: ['acme/wid gets/x.yaml@" + token.text + "']"),
-				place: "projects.DEMO.watched_workflows[0]: the repository must be "},
-			"a watched workflow's file, the token in its events": {body: project("watched_workflows: ['acme/widgets/x y.yaml@" + token.text + "']"),
-				place: "projects.DEMO.watched_workflows[0]: the workflow file is not "},
-			"a watched workflow's event": {body: project("watched_workflows: ['acme/widgets/x.yaml@" + token.text + "']"),
-				place: "projects.DEMO.watched_workflows[0] event 1 has no key's shape "},
-			"an empty watched event beside the token": {body: project("watched_workflows: ['acme/widgets/x.yaml@," + token.text + "']"),
-				place: `projects.DEMO.watched_workflows[0]: "@" must be followed `},
-			"one watched event twice beside the token": {body: project("watched_workflows: ['acme/widgets/x.yaml@push,push," + token.text + "']"),
-				place: `projects.DEMO.watched_workflows[0] names the event "push" twice`},
-			"one watched workflow twice": {body: project("watched_workflows: [acme/" + token.text + "/x.yaml, acme/" + token.text + "/x.yaml]"),
-				place: "projects.DEMO.watched_workflows[0] and projects.DEMO.watched_workflows[1] name one workflow", takes: asName},
-			"one watched workflow twice, the token as its file": {body: project("watched_workflows: [acme/widgets/" + token.text + ".yaml, acme/widgets/" + token.text + ".yaml]"),
-				place: "projects.DEMO.watched_workflows[0] and projects.DEMO.watched_workflows[1] name one workflow", takes: asFile},
 			"repository_renames": {body: minimalFile + "repository_renames: [{from: " + token.text + ", to: acme/widgets}]\n",
 				place: "repository_renames[0].from must be "},
 			"repository_renames' to": {body: minimalFile + "repository_renames: [{from: acme/widgets, to: " + token.text + "}]\n",
@@ -317,10 +289,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 				place: "projects.DEMO.experiments.memory names the variants memory, variants[1]: ", takes: asExperimentName},
 			"the overlays of a variant the token names": {body: kubernetesExperimentsFile("{alpha: {variants: [{name: "+token.text+", config_files: [/etc/nowhere/x.yml]}]}}", ""),
 				place: "projects.LEGSMOKE.experiments.alpha.variants[0].config_files entry /etc/nowhere/x.yml is under no ", kubernetes: true, takes: asExperimentName},
-			"a project's slack_channels twice": {body: project("slack_channels: [C" + upper(token.text) + ", C" + upper(token.text) + "]"),
-				place: "projects.DEMO.slack_channels entry 2 names the channel entry 1 names", takes: asChannel},
-			"a slack channel two projects name": {body: strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO: {slack_channels: [C"+upper(token.text)+"]}\n  OTHER: {slack_channels: [C"+upper(token.text)+"]}\n", 1),
-				place: "projects.OTHER.slack_channels entry 1 names the channel projects.DEMO.slack_channels entry 1 names", takes: asChannel},
 			"an AGENT_SECRETS_ provider variable": {body: minimalFile + "provider_keys: {AGENT_SECRETS_" + upper(token.text) + ": A_KEY}\n",
 				place: "provider_keys names the variable of entry 1: an AGENT_SECRETS_* variable", takes: asVariable},
 			"a provider variable twice": {body: minimalFile + "provider_keys: {" + upper(token.text) + ": A_KEY, " + upper(token.text) + ": B_KEY}\n",
@@ -393,11 +361,10 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 			return strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n  DEMO: {}\n"+lines, 1)
 		}
 		for name, reader := range map[string]struct{ body, place string }{
-			"a refusal of the project":     {projects("  " + key + ": {production_check: bogus}\n"), `projects[1].production_check must be off or tester (got "bogus")`},
-			"the project's key twice":      {projects("  " + key + ": {}\n  " + key + ": {}\n"), "projects[2] names the project projects[1] names: "},
-			"the project's default_steps":  {projects("  " + key + ": {default_steps: [implementer, checker]}\n"), "projects[1].default_steps: step 2 of task default names the role checker"},
-			"the project's slack_channels": {projects("  " + key + ": {slack_channels: [C0ABCXYZ]}\n"), "projects[1].slack_channels needs controller: daemon"},
-			"the project's memory":         {projects("  " + key + ": {memory: {mode: on}}\n"), "projects[1].memory is on and names no config_files"},
+			"a refusal of the project":    {projects("  " + key + ": {production_check: bogus}\n"), `projects[1].production_check must be off or tester (got "bogus")`},
+			"the project's key twice":     {projects("  " + key + ": {}\n  " + key + ": {}\n"), "projects[2] names the project projects[1] names: "},
+			"the project's default_steps": {projects("  " + key + ": {default_steps: [implementer, checker]}\n"), "projects[1].default_steps: step 2 of task default names the role checker"},
+			"the project's memory":        {projects("  " + key + ": {memory: {mode: on}}\n"), "projects[1].memory is on and names no config_files"},
 			"two of the project's experiments that set plan": {projects("  " + key + ": {experiments: {alpha: {unit: issue, variants: [{name: a, plan: default}]}, beta: {unit: issue, variants: [{name: b, plan: owner}]}}}\n"),
 				"projects[1].experiments.alpha and projects[1].experiments.beta both set plan"},
 			"two of the project's trailer repositories a rename makes one": {projects("  "+key+": {commit_issue_trailer_repos: [acme/widgets, acme/gadgets]}\n") +

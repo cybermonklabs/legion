@@ -83,7 +83,7 @@ var runtimeOwned = func() map[string]bool {
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
 		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
-		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true, slackChannelsVariable: true,
+		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true,
 		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
 		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true,
 		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
@@ -147,8 +147,6 @@ func (r *Runtime) specOwned() map[string]bool {
 	}
 	return runtimeOwnedOrComposed
 }
-
-const slackChannelsVariable = "LEGION_SLACK_CHANNELS"
 
 const (
 	machineIdentityVariable  = "AGENT_SECRETS_MACHINE_IDENTITY"
@@ -1222,9 +1220,6 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	}
 	if _, issue := l.kind.(issuePod); issue && r.testPostgres {
 		add(launcher.TestPGVariable, testPGStartDSN)
-	}
-	if spec.Role == claim.RoleController {
-		add(slackChannelsVariable, r.slackChannelsValue())
 	}
 	if l.runsClaude() {
 		for _, pair := range claudelaunch.Environment(claudeConfigDir(slot)) {

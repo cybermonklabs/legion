@@ -67,7 +67,7 @@ var runtimeOwned = map[string]bool{
 
 var EmptiedGHVariables = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"}
 
-var controllerOwned = map[string]bool{"LEGION_CONTROLLER": true, "LEGION_SLACK_CHANNELS": true}
+var controllerOwned = map[string]bool{"LEGION_CONTROLLER": true}
 
 var composed = map[string]bool{runtime.SpendAttributesVariable: true}
 
@@ -218,9 +218,7 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	add("LEGION_PROJECT", spec.Project)
 	add("LEGION_DAEMON_URL", in.DaemonURL)
 	add("LEGION_STATE_DIR", cmp.Or(in.PaneStateDir, in.StateDir))
-	if controller {
-		add("LEGION_SLACK_CHANNELS", "")
-	} else {
+	if !controller {
 		add("LEGION_WORKSPACE", in.Workspace)
 	}
 	if len(in.NATSURLs) > 0 {

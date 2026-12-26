@@ -38,7 +38,6 @@ type ControllerSecretRequest struct {
 type ControllerSecretResponse struct {
 	Secret           string                `json:"secret"`
 	DesignGateSteps  []record.DesignStep   `json:"designGateSteps"`
-	WatchedWorkflows []WatchedWorkflow     `json:"watchedWorkflows"`
 	RoleProfile      string                `json:"roleProfile,omitempty"`
 	RepositoryRole   string                `json:"repositoryRole,omitempty"`
 	RepositorySkills []RepositorySkillFile `json:"repositorySkills,omitempty"`
@@ -57,6 +56,9 @@ type ControllerRepository struct {
 	Skills []RepositorySkillFile
 }
 
+// WatchedWorkflow is an entry of the controller registration's `watchedWorkflows`, which no daemon
+// fills: shapeAnswer serves the key only to a caller between the watched-workflows entry and the
+// daemon-slack-and-watched-workflows-gone entry, whose records describe it.
 type WatchedWorkflow struct {
 	Owner    string   `json:"owner"`
 	Repo     string   `json:"repo"`
@@ -144,7 +146,7 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "controller secret failed: the daemon could not record it")
 		return
 	}
-	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps, WatchedWorkflows: []WatchedWorkflow{},
+	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps,
 		RoleProfile: runtime.RebuiltRoleProfile, RepositoryRole: repository.Role, RepositorySkills: repository.Skills})
 }
 
