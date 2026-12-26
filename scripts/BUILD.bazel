@@ -478,7 +478,11 @@ filegroup(
 )
 
 exports_files(
-    ["e2e/dispatch-live-stop.sh"],
+    [
+        "e2e/dispatch-live-stop.sh",
+        "e2e/own-worktree-kind.sh",
+        "e2e/task-placement-kind.sh",
+    ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 

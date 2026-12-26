@@ -227,6 +227,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   The task brief names the working copy and the exact checkout it should use.
+  Every role gets the issue's working copy as `LEGION_WORKSPACE`. A task's own copy is a sibling named for its branch.
+  A launch that places its task in a working copy or pod of its own starts its process in that task's copy, which the runtime finds or makes at the launch's revision.
+  A tmux deployment refuses a launch whose binding requires a pod, even if it accepted the task before an edit changed a later attempt's placement. A relaunch still uses its own attempt's binding.
   In a virtual pod, secondary tasks' working copies live on the issue volume and the issue's working copy uses the virtual path.
   The daemon's delivery of a task changes no working copy.
   Before delivery, a launch can provision the issue's working copy: on tmux the daemon does (`provisionIn` in `internal/daemon/outbox.go`), and under Kubernetes the pod's `workspace-init` does.
@@ -245,10 +248,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Removing a task from a plan does not remove its working copy.
   On tmux, issue-wide removal still removes the task working copies before the issue's own, in the daemon's process without a pane user or in the pane user's bounded helper.
 
-- A launch can warm the workspace's codegraph index (`internal/workspace/codegraph.go`), and the pod's role prompt tells a session never to build it (`internal/prompts/roles/pod.md`).
+- Roles query the CodeGraph index rather than building it themselves. A shared launch in an issue pod skips warm-up if another process there is live or if the daemon cannot read the pod or its claims. A task worktree in the same pod still shares the clone.
 
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
-  A pod's home and `/tmp` go with the pod.
+  A launch that places its task in a pod of its own runs it in a Sandbox named from a hash of the executing issue and the placement's branch. The Sandbox has the executing issue and tree labels so the tree sweep removes it with the issue's pod.
+  The pod's volume holds the clones, workspaces, `$TMPDIR` and caches; home and `/tmp` go with the pod.
   Where the pod's launcher runs watchman as jj's file monitor for the issue's workspace, it runs it for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
 
 - A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.
@@ -313,7 +317,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`, when `.github/scripts/release-plan.sh` finds a new version in the commits since the last public release, from their Changie fragments or from those of them on Legion's paths, by their types and the patch paths they touch.
 `release.yaml` builds the same worker image for pushes to `main` and for manual test runs on other refs.
-An issue's agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
+Agents run as tmux panes on one host (`docs/deployment.md`) or in Agent Sandbox pods, one per issue and one for each task a launch places in a pod of its own (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
 ## Where to start
 

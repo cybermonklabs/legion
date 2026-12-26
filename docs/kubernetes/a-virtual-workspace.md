@@ -130,6 +130,12 @@ So the launcher's read of unpushed work and its git lock sweep follow exactly th
 The read still runs jj on the virtual workspace's own path, since the shim makes each task's working copy beside the workspace its role was told.
 A link there to anywhere else is refused by the guards, and the daemon keeps the pod, as for any read that cannot be made.
 
+## A task's working copy
+
+A launch that places a task in a working copy of its own in a virtual-mode pod gets that copy on the issue volume, at `/legion/workspaces/<owner>/<repo>/<issue>.<part>`, as a checkout pod's task gets it.
+role-init makes or finds it there, then links `/vws/workspaces/<owner>/<repo>/<issue>.<part>` to it and starts the role through that link (`startInRoleWorkspace`, `internal/launcher/roleinit_linux.go`), since the plugin derives a task's working copy from `LEGION_WORKSPACE`, which stays the issue's virtual workspace.
+The launcher's read snapshots each task's working copy at its path on the volume, which `workspace.TaskDir` gives, so the guards never see the link.
+
 ## File monitor
 
 A virtual workspace runs no file monitor.

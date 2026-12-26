@@ -219,7 +219,7 @@ type PlanSlotsDrift interface {
 }
 
 type WorkerImageReader interface {
-	WorkerImageReference(issue string) (image string, found bool)
+	WorkerImageReference(loc Locator) (image string, found bool)
 }
 
 type IssuePodReviewCommits interface {
@@ -348,7 +348,10 @@ type GatewayClassWrite struct {
 }
 
 type ProjectPods interface {
-	IssueSuspender
+	// SuspendIssueSandbox ends the pod of the Sandbox the caller names, which it selected among the
+	// Sandboxes of issue and tree: the issue's own pod, or one of its task pods.
+	SuspendIssueSandbox(ctx context.Context, sandbox, issue, tree string, authorize func(context.Context) (bool, error),
+		settle ...func(context.Context, ActRead) error) error
 	PodWorkspaceReader
 	ProjectSandboxes(ctx context.Context) ([]ProjectSandbox, error)
 	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
@@ -395,6 +398,10 @@ type WorkspaceWorkReader interface {
 
 type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (WorkspaceWork, error)
+}
+
+type PodWorkspaceOfReader interface {
+	PodWorkspaceWorkOf(ctx context.Context, issue, podUID string, mergedHeads []string) (WorkspaceWork, error)
 }
 
 var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
@@ -538,36 +545,58 @@ type SpawnSpec struct {
 	TaskPodUID               string
 	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
 
-	TaskScope         bool
-	Claim             claim.Token
-	Project           string
-	Tree              string
-	Issue             string
-	Role              claim.Role
-	RoleType          string
-	Generation        uint64
-	BootToken         string
-	Env               map[string]string
-	Secrets           map[string]string
-	Prompt            PromptParts
-	Repository        ghrepo.Repository
-	DefaultBranch     string
-	ResumeSessionFile string
-	ResumeSessionID   string
-	ResumeSession     string
-	ResumeByAgent     bool
-	Plugins           *PluginInstall
-	InPlaceOfResume   bool
-	Variants          []Variant
-	IssueTrailer      string
-	Backend           Backend
-	ReviewHead        string
-	ReviewBase        string
-	Model             string
-	MergedHeads       []string
-	PlanRole          bool
-	PhaseCommits      PhaseCommits
+	TaskScope           bool
+	Claim               claim.Token
+	Project             string
+	Tree                string
+	Issue               string
+	Role                claim.Role
+	RoleType            string
+	Generation          uint64
+	BootToken           string
+	Env                 map[string]string
+	Secrets             map[string]string
+	Prompt              PromptParts
+	Repository          ghrepo.Repository
+	DefaultBranch       string
+	ResumeSessionFile   string
+	ResumeSessionID     string
+	ResumeSession       string
+	ResumeByAgent       bool
+	Plugins             *PluginInstall
+	InPlaceOfResume     bool
+	Variants            []Variant
+	IssueTrailer        string
+	Backend             Backend
+	ReviewHead          string
+	ReviewBase          string
+	Model               string
+	MergedHeads         []string
+	PlanRole            bool
+	PhaseCommits        PhaseCommits
+	Place               Place
+	SkipCodegraphWarmup bool
 }
+
+type PlaceKind string
+
+const (
+	PlaceIssue    PlaceKind = "issue"
+	PlaceWorktree PlaceKind = "worktree"
+	PlacePod      PlaceKind = "pod"
+)
+
+// Place is where a task's process runs. The zero Place, like PlaceIssue, is the issue's own
+// copy in the issue's pod; a worktree or pod place names a copy of the task's own, made at At
+// for a task with none, and a pod place also a Sandbox of the task's own.
+type Place struct {
+	Kind   PlaceKind
+	Task   string
+	Branch string
+	At     string
+}
+
+func (p Place) OwnCopy() bool { return p.Kind == PlaceWorktree || p.Kind == PlacePod }
 
 type PhaseCommits struct {
 	Known   bool

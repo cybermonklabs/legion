@@ -169,9 +169,11 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
 	var sessionStops sessionStopsInFlight
-	conns, specs := stagedSupervision(listener,
-		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
-		sup, log)
+	launch := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
+	if pods, ok := rt.(runtime.IssuePodReader); ok && cfg.Runtime.Name == "kubernetes" {
+		launch.issueClaims, launch.issuePod = sup.IssueClaims, pods.IssuePod
+	}
+	conns, specs := stagedSupervision(listener, launch, sup, log)
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
 		Conns:                   conns,

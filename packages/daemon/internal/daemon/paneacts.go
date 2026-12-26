@@ -22,6 +22,7 @@ import (
 
 type workspaceActs interface {
 	Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error)
+	ProvisionTask(ctx context.Context, stateDir string, issue workspace.Workspace, place runtime.Place, store sync.Locker, token func(context.Context) (string, error), log paneuser.Lines) (string, error)
 	PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error
 	RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
 	Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error)
@@ -94,6 +95,14 @@ func (a ownActs) Provision(ctx context.Context, request workspace.Request, token
 	defer relay.End()
 	request.Source, request.Log = workspace.FromGitHub(tokenOf(ctx, token), a.credentialDir(request.StateDir)), relay.Line
 	return workspace.Provision(ctx, a.runner(), request)
+}
+
+func (a ownActs) ProvisionTask(ctx context.Context, stateDir string, issue workspace.Workspace, place runtime.Place, store sync.Locker, token func(context.Context) (string, error), log paneuser.Lines) (string, error) {
+	relay := paneuser.NewRelay(log)
+	defer relay.End()
+	source := workspace.FromGitHub(tokenOf(ctx, token), a.credentialDir(stateDir))
+	made, err := workspace.ProvisionTaskAtWithSource(ctx, ctx, a.runner(), issue.Dir, place.Branch, place.At, relay.Line, store, source)
+	return made.Dir, err
 }
 
 func (a ownActs) PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, _ paneuser.Lines) error {
@@ -170,6 +179,21 @@ func (a paneUserActs) Provision(ctx context.Context, request workspace.Request, 
 		return workspace.Workspace{}, err
 	}
 	return located, nil
+}
+
+func (a paneUserActs) ProvisionTask(ctx context.Context, stateDir string, issue workspace.Workspace, place runtime.Place, store sync.Locker, token func(context.Context) (string, error), log paneuser.Lines) (string, error) {
+	task, err := workspace.TaskLocation(issue, place.Branch)
+	if err != nil {
+		return "", err
+	}
+	_, err = PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, paneuser.WorkspaceRequest{
+		Act: paneuser.ActProvisionTask, Tools: a.tools, Workspace: WorkspaceAt(issue),
+		CredentialDir: a.credentialDir(stateDir), Branch: place.Branch, Revision: place.At,
+	}, PaneAnswers{Store: store, Token: token, Log: log, Located: WorkspaceAt(task)})
+	if err != nil {
+		return "", err
+	}
+	return task.Dir, nil
 }
 
 func (a paneUserActs) PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error {

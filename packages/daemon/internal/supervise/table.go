@@ -1953,8 +1953,8 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
 		return err
 	}
-	if reader, ok := m.deps.Runtime.(runtime.WorkerImageReader); ok && m.recordsWorkerEvents() {
-		image, found := reader.WorkerImageReference(m.claim.Issue)
+	if reader, ok := m.deps.Runtime.(runtime.WorkerImageReader); ok && m.recordsWorkerEvents() && m.claim.Locator != nil {
+		image, found := reader.WorkerImageReference(*m.claim.Locator)
 		if !found {
 			m.log.Warn("supervise: the worker image of the registering process was not read; its launch names none",
 				"issue", m.claim.Issue, "session", r.Session)

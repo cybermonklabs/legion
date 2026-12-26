@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	taskplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -35,12 +36,17 @@ func taskLaunchDefinition(snapshot dispatch.WorkflowSnapshot, attempt dispatch.W
 	return definition
 }
 
-func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, p report.Placement) string {
+// place is where the launch's process runs, which is not always the place its binding names: a
+// launch delivered into a live session runs where that session's process was started.
+func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, p report.Placement, place runtime.Place) string {
 	definition := taskLaunchDefinition(snapshot, attempt)
 	var text strings.Builder
 	fmt.Fprintf(&text, "Work on task %s of %s as %s.", launch.Task, launch.Issue, definition.Role)
 	if p.Revision != "" {
 		fmt.Fprintf(&text, "\n\nUse %s at revision %s.", p.Repository, p.Revision)
+	}
+	if place.OwnCopy() {
+		fmt.Fprintf(&text, "\n\nWorking copy: your own, on branch %s; your process starts in it.", place.Branch)
 	}
 	if p.PullRequest != 0 {
 		fmt.Fprintf(&text, "\n\nAssigned pull request: %s#%d.", p.Repository, p.PullRequest)

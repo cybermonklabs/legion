@@ -124,6 +124,7 @@ go_test(
         "roleinit_review_runner_test.go",
         "roleinit_review_test.go",
         "roleinit_storetoken_test.go",
+        "roleinit_task_test.go",
         "roleinit_temporaries_linux_test.go",
         "roleinit_test.go",
         "rolenamespace_test.go",

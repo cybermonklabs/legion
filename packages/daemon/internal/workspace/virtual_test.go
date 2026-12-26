@@ -76,6 +76,38 @@ func TestLocationOfAVirtualWorkspace(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // points the package's virtual root and its state directory at the rig's own directories.
+func TestTaskProvisionInAFreshVirtualWorkspaceCreatesTheLockParent(t *testing.T) {
+	r := newVirtualRig(t)
+	savedRoot, savedStateDir := virtualRoot, virtualStateDir
+	virtualRoot, virtualStateDir = r.request.WorkspaceRoot, r.request.StateDir
+	t.Cleanup(func() { virtualRoot, virtualStateDir = savedRoot, savedStateDir })
+	issue := r.provision()
+	diskParent := filepath.Join(r.request.StateDir, "workspaces", "acme", "widgets")
+	if _, err := os.Stat(diskParent); !os.IsNotExist(err) {
+		t.Fatalf("fresh virtual mount's issue disk already has a task parent: %v", err)
+	}
+	at := hex.EncodeToString(r.onlyMount().GetCommitId())
+	r.history.git("--git-dir="+r.run.remote, "config", "uploadpack.allowFilter", "true")
+	r.history.git("--git-dir="+r.run.remote, "config", "uploadpack.allowAnySHA1InWant", "true")
+	runSetup(t, issue.Clone, "git", "config", "remote.origin.url", "file://"+r.run.remote)
+	ctx := testwait.Context(t)
+	task, err := ProvisionTaskAt(ctx, ctx, r.run, issue.Dir, "legion/WIDGETS-42.lemma-a", at, r.log)
+	if err != nil {
+		t.Fatalf("provision the first task copy of the virtual issue: %v", err)
+	}
+	want := filepath.Join(diskParent, "widgets-42.lemma-a")
+	if task.Dir != want {
+		t.Fatalf("task.Dir = %s, want the copy on the issue disk at %s", task.Dir, want)
+	}
+	if info, err := os.Stat(want + ".lock"); err != nil || !info.Mode().IsRegular() {
+		t.Errorf("the task's copy lock is not on the issue disk: %v", err)
+	}
+	if got := commitOf(t, want, "@-"); got != at {
+		t.Errorf("the task's copy has parent %s, want %s", got, at)
+	}
+}
+
 type virtualRig struct {
 	t        *testing.T
 	run      *k6Runner

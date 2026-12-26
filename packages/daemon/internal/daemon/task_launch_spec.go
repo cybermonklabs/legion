@@ -20,6 +20,7 @@ import (
 type taskLaunchSpecKey struct{}
 
 type taskLaunchSpec struct {
+	Task          string
 	Definition    dispatch.WorkflowTask
 	Placement     report.Placement
 	Snapshot      dispatch.WorkflowSnapshot
@@ -49,6 +50,38 @@ func withTaskLaunch(ctx context.Context, launch taskLaunchSpec) context.Context 
 func taskLaunchFrom(ctx context.Context) (taskLaunchSpec, bool) {
 	task, ok := ctx.Value(taskLaunchSpecKey{}).(taskLaunchSpec)
 	return task, ok
+}
+
+func (s specs) checkTaskWorkspace(task, workspace string) error {
+	if s.runtimeName == "tmux" && workspace == string(runtime.PlacePod) {
+		return fmt.Errorf("task %s asks for a pod of its own, and this deployment runs no pods", task)
+	}
+	return nil
+}
+
+// taskPlace reads the place from the launch binding rather than the plan, so every launch of an
+// attempt starts where its first launch did. The branch of a task's own copy fixes its path, which
+// is the path a role's own copy of that branch takes. It is named for the binding's place key,
+// which is of one placement alone, so two teams that take one task id from two issues work in two
+// copies on two branches.
+func taskPlace(p report.Placement, task, issue string) (runtime.Place, error) {
+	switch kind := runtime.PlaceKind(p.Workspace); kind {
+	case runtime.PlaceIssue:
+		return runtime.Place{Kind: kind}, nil
+	case runtime.PlaceWorktree, runtime.PlacePod:
+		return runtime.Place{Kind: kind, Task: task, Branch: claim.TaskBranch(issue, placeSlug(p.PlaceKey, issue)), At: p.Revision}, nil
+	}
+	return runtime.Place{}, fmt.Errorf("the launch binding of task %s names the place %q, which is none of issue, worktree or pod", task, p.Workspace)
+}
+
+// placeSlug keeps the branch of a place key that is already a task branch of the issue, which is
+// what the import of a legacy run binds its launches to, so such a run goes on in the copy that
+// holds its work rather than in a new copy at the commit it started from.
+func placeSlug(placeKey, issue string) string {
+	if key, part, ok := claim.BranchTask(placeKey); ok && part != "" && key == issue {
+		return part
+	}
+	return stepplan.PlaceSlug(placeKey)
 }
 
 func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {

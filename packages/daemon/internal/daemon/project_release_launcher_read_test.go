@@ -78,12 +78,12 @@ func TestProjectReleaseReadsAPodWithNoRunningRoleThroughItsLauncher(t *testing.T
 					t.Errorf("dry run %v: the pod's launcher read %v and a role's shim %d times, want the launcher once and no shim: no role process runs there",
 						dryRun, launcherReads, reads)
 				}
-				if want := []string{"LEGION-208"}; dryRun {
+				if want := []string{launcherReadPod}; dryRun {
 					if len(deleted) != 0 {
-						t.Errorf("the dry run deleted the pods of %v, want none", deleted)
+						t.Errorf("the dry run deleted the Sandboxes %v, want none", deleted)
 					}
 				} else if !slices.Equal(deleted, want) {
-					t.Errorf("the release deleted the pods of %v, want %v", deleted, want)
+					t.Errorf("the release deleted the Sandboxes %v, want %v", deleted, want)
 				}
 			}
 		})

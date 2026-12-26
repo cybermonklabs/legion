@@ -120,8 +120,8 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	})
 	pods.mu.Lock()
 	defer pods.mu.Unlock()
-	if !slices.Equal(pods.deleted, []string{"LEGION-208"}) {
-		t.Fatalf("the release taken once the project resumed deleted the pods of %v, want LEGION-208's", pods.deleted)
+	if !slices.Equal(pods.deleted, []string{"legion-legion-legion-208"}) {
+		t.Fatalf("the release taken once the project resumed deleted the Sandboxes %v, want LEGION-208's pod", pods.deleted)
 	}
 }
 
@@ -442,8 +442,8 @@ func TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired(t *testin
 			pods.mu.Lock()
 			deleted := slices.Clone(pods.deleted)
 			pods.mu.Unlock()
-			if !slices.Equal(deleted, []string{"LEGION-208"}) {
-				t.Fatalf("the release deleted the pods of %v, want LEGION-208's", deleted)
+			if !slices.Equal(deleted, []string{"legion-legion-legion-208"}) {
+				t.Fatalf("the release deleted the Sandboxes %v, want LEGION-208's pod", deleted)
 			}
 			if len(result.Claims) != 1 || result.Claims[0].Ended != api.ReleasedClaimEnd(ended) || result.Claims[0].BootStarts || result.Claims[0].Detail != "" {
 				t.Fatalf("the claim's line is %+v, want it ended %s, which the next boot does not start", result.Claims, ended)

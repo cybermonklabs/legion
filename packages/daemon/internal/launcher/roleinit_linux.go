@@ -100,6 +100,40 @@ func roleWorkspace(ctx context.Context) error {
 	if err := prepareReviewObjects(ctx, dir); err != nil {
 		return err
 	}
+	branch := os.Getenv(workspace.TaskCopyBranchEnv)
+	var run workspace.Runner
+	if branch != "" {
+		git, jj := CompiledOnPath("git"), CompiledOnPath("jj")
+		if git == "" || jj == "" {
+			return errors.New("a task's working copy requires compiled git and jj executables")
+		}
+		run = workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git, "jj": jj}, enterRoleUserNamespace(0))
+	}
+	return startInRoleWorkspace(ctx, run, dir, branch, os.Getenv(workspace.TaskCopyRevisionEnv))
+}
+
+func startInRoleWorkspace(ctx context.Context, run workspace.Runner, dir, branch, at string) error {
+	if branch != "" {
+		issue := dir
+		rel, virtual := inVirtualRoot(dir)
+		if virtual {
+			issue = filepath.Join(workspace.WorkspaceRoot(virtualStateDir), rel)
+		}
+		task, err := workspace.ProvisionTaskAt(ctx, ctx, run, issue, branch, at, func(line string) {
+			fmt.Fprintln(os.Stderr, "role-init: "+line)
+		})
+		if err != nil {
+			return fmt.Errorf("prepare the task's working copy: %w", err)
+		}
+		start := task.Dir
+		if virtual {
+			start = filepath.Join(filepath.Dir(dir), filepath.Base(task.Dir))
+			if err := linkTaskCopy(start, task.Dir); err != nil {
+				return err
+			}
+		}
+		dir = start
+	}
 	if err := os.Chdir(dir); err != nil {
 		return fmt.Errorf("start the role in %s: %w", dir, err)
 	}

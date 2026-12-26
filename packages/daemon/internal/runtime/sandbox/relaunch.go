@@ -77,12 +77,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// A launch that waited for its issue's own Sandbox's turn while another launch of the issue
 	// adopted a warm pod launches into that warm pod, under the warm pod's turn, which the adopting
 	// launch held until its end.
-	if adopted := r.sandboxOf(spec.Claim); adopted != l.name {
-		release()
-		l.name = adopted
-		if release, err = r.lockPod(ctx, l.name); err != nil {
-			release = func() {}
-			return runtime.Locator{}, fmt.Errorf("launch %s: take its warm pod's launch turn: %w", spec.Claim, err)
+	if spec.Place.Kind != runtime.PlacePod {
+		if adopted := r.sandboxOf(spec.Claim); adopted != l.name {
+			release()
+			l.name = adopted
+			if release, err = r.lockPod(ctx, l.name); err != nil {
+				release = func() {}
+				return runtime.Locator{}, fmt.Errorf("launch %s: take its warm pod's launch turn: %w", spec.Claim, err)
+			}
 		}
 	}
 	// Read the plan for the pod's extra slots once the launch holds the turn, so a launch that
@@ -312,7 +314,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 					spec.Claim, pod.UID, spec.Issue, spec.Role)
 			}
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim,
-				runtime.AwaitsPodUpdate(r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation), spec.Issue, lacks.Names(slot, spec.Role)))
+				runtime.AwaitsPodUpdate(r.locatorForPod(l, pod.UID), spec.Issue, lacks.Names(slot, spec.Role)))
 		}
 		kept, readable := r.keptBy(s, string(pod.UID), l)
 		if !readable {
@@ -335,7 +337,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if !replace && covered {
 		if _, moved := r.movedSessionStore(pod); moved {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
-				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
+				Pod:    r.locatorForPod(l, pod.UID),
 				Reason: fmt.Sprintf("pod %s uses a different session store; its update round replaces it", pod.Name),
 			})
 		}
@@ -457,7 +459,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("bind its role launchers to the new pod", err)
 		}
 	}
-	loc := r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation)
+	loc := r.locatorForPod(l, pod.UID)
 	if taskPod {
 		loc.Sandbox.TaskRepository = spec.Repository.String()
 	}
@@ -771,7 +773,7 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 		return nil
 	}
 	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
-		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+		Pod:    r.locatorForPod(l, pod.UID),
 		Reason: fmt.Sprintf("%s. Pod %s lacks this capability. Its update round replaces the pod", reason.Text, l.name),
 	})
 }
@@ -805,7 +807,7 @@ func (r *Runtime) listenerCredential(l *launch, pod *corev1.Pod) error {
 
 func (r *Runtime) awaitingPodRound(l *launch, pod *corev1.Pod, missing string) error {
 	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
-		Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+		Pod:    r.locatorForPod(*l, pod.UID),
 		Reason: fmt.Sprintf("pod %s carries no exchange identity and %s; its update round replaces it", l.name, missing),
 	})
 }
@@ -1182,7 +1184,7 @@ func sameAccessModes(a, b []corev1.PersistentVolumeAccessMode) bool {
 
 func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *sandbox, reason sandboxReplacement) (*sandbox, error) {
 	r.log.Info("sandbox runtime: replacing the issue's Sandbox, with any volume claim it owns",
-		"issue", l.spec.Issue, "sandbox", l.name, "uid", s.UID, "claim", IssueClaimName(l.spec.Claim), "reason", string(reason))
+		"issue", l.spec.Issue, "sandbox", l.name, "uid", s.UID, "claim", issueClaimName(l.name), "reason", string(reason))
 	if named := s.Annotations[displacedAnnotation]; named != "" {
 		r.strand(l.name, named)
 	}

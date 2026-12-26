@@ -40,8 +40,8 @@ func TestProjectReleaseAsksAndWaitsForALoneReviewerWhoseReportNamesBackgroundWor
 	if len(line.Asked) != 1 || line.Asked[0].Token != reviewer || line.Asked[0].AnsweredAt == nil || line.Asked[0].Bound {
 		t.Errorf("the pod's line is %s, want its reviewer asked and answered before the bound", lineJSON(line))
 	}
-	if deleted := rel.deleted(); !slices.Equal(deleted, []string{"LEGION-209"}) {
-		t.Errorf("the release deleted the pods of %v, want LEGION-209's", deleted)
+	if deleted := rel.deleted(); !slices.Equal(deleted, []string{"legion-legion-legion-209"}) {
+		t.Errorf("the release deleted the Sandboxes %v, want LEGION-209's pod", deleted)
 	}
 }
 
@@ -91,8 +91,8 @@ func TestProjectReleaseHoldsAnAnsweredPodWhileARoleReportsBackgroundWork(t *test
 				line.Asked[0].AnsweredAt == nil || line.Asked[0].Bound {
 				t.Errorf("the pod's line is %s, want deleted_clean with its implementer answered before the bound", lineJSON(line))
 			}
-			if deleted := rel.deleted(); !slices.Equal(deleted, []string{"LEGION-208"}) {
-				t.Errorf("the release deleted the pods of %v, want LEGION-208's", deleted)
+			if deleted := rel.deleted(); !slices.Equal(deleted, []string{"legion-legion-legion-208"}) {
+				t.Errorf("the release deleted the Sandboxes %v, want LEGION-208's pod", deleted)
 			}
 		})
 	}

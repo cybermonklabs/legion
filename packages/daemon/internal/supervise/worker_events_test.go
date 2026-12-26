@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
@@ -430,8 +431,8 @@ type imageRuntime struct {
 	images map[string]string
 }
 
-func (r imageRuntime) WorkerImageReference(issue string) (string, bool) {
-	image, found := r.images[issue]
+func (r imageRuntime) WorkerImageReference(loc runtime.Locator) (string, bool) {
+	image, found := r.images[string(loc.Claim)]
 	return image, found
 }
 
@@ -441,7 +442,7 @@ func TestRegistrationKeepsThePodsWorkerImageAndTakesAnUnreadOne(t *testing.T) {
 		images map[string]string
 		want   string
 	}{
-		{"read", map[string]string{"LEGION-209": "worker:v1"}, "worker:v1"},
+		{"read", map[string]string{string(queuedClaim().Token): "worker:v1"}, "worker:v1"},
 		{"unread", nil, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -69,6 +69,8 @@ type specs struct {
 	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
 	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
 	mergedHeads             func(ctx context.Context, issue string) ([]string, error)
+	issueClaims             func(context.Context, string) ([]supervise.Claim, error)
+	issuePod                func(string) (string, bool)
 }
 
 func (s specs) ownersOf(app appauth.AppRole) []string {
@@ -149,6 +151,11 @@ func OwnsPlan(c supervise.Claim) bool {
 
 func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	task, exact := taskLaunchFrom(ctx)
+	if exact {
+		if err := s.checkTaskWorkspace(task.Task, task.Placement.Workspace); err != nil {
+			return runtime.SpawnSpec{}, err
+		}
+	}
 	spec := runtime.SpawnSpec{Env: map[string]string{}, Secrets: maps.Clone(s.secrets)}
 	var resolved claimRole
 	if !exact {
@@ -182,6 +189,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		var err error
 		resolved, err = s.resolveTaskRole(ctx, c, task, spec.Repository, spec.DefaultBranch)
 		if err != nil {
+			return runtime.SpawnSpec{}, err
+		}
+		if spec.Place, err = taskPlace(task.Placement, task.Task, c.Issue); err != nil {
 			return runtime.SpawnSpec{}, err
 		}
 		if !claim.IsBuiltin(c.Role) && task.Definition.RolePrompt == nil {
@@ -305,6 +315,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Env[runtime.RoleIdentitiesVariable] = runtime.RoleIdentities(identities)
 	}
 	maps.Copy(spec.Env, reviewerEnv)
+	if !spec.Place.OwnCopy() {
+		spec.SkipCodegraphWarmup = s.issuePodMayBeInUse(ctx, c.Issue, c.Token)
+	}
 	return spec, nil
 }
 
@@ -320,6 +333,34 @@ func (s specs) scopesTaskRepository(ctx context.Context, teamIssue string, repo 
 		return !s.same(team.Repo.String(), repo.String()), nil
 	}
 	return !strings.EqualFold(team.Repo.String(), repo.String()), nil
+}
+
+func (s *specs) issuePodMayBeInUse(ctx context.Context, issue string, token claim.Token) bool {
+	if s.issuePod == nil {
+		return false
+	}
+	pod, read := s.issuePod(issue)
+	if !read {
+		return true
+	}
+	if pod == "" {
+		return false
+	}
+	if s.issueClaims == nil {
+		return true
+	}
+	claims, err := s.issueClaims(ctx, issue)
+	if err != nil {
+		return true
+	}
+	for i := range claims {
+		peer := &claims[i]
+		if peer.Token != token && peer.Locator != nil && peer.Locator.Sandbox != nil &&
+			peer.Locator.Sandbox.PodUID == pod && peer.ProcessEndedAt().IsZero() {
+			return true
+		}
+	}
+	return false
 }
 
 func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec runtime.SpawnSpec) (map[string]string, error) {

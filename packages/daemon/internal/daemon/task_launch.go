@@ -164,6 +164,16 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	return fmt.Sprintf("task-%x", sum[:12])
 }
 
+const taskLaunchDeliveredLine = "task launch: the task goes to the live session of its claim"
+
+// taskLaunchCopy names the copy a launch's process works in, for the record of where it ran.
+func taskLaunchCopy(place runtime.Place) string {
+	if place.OwnCopy() {
+		return place.Branch
+	}
+	return string(runtime.PlaceIssue)
+}
+
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
 	sup := w.outbox.supervisor
 	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
@@ -421,10 +431,22 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	readyProcess := c.Locator != nil && c.ProcessEndedAt().IsZero() && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
 	endedProcess := c.State == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
 	outside := issue != snapshot.Issue
+	architectInIssue := readyProcess && c.Session != "" && name == string(claim.RoleArchitect) &&
+		cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect &&
+		(launch.ProcessGeneration != c.Generation || launch.Session != "")
+	if readyProcess && !architectInIssue {
+		if live, elsewhere := liveLaunchElsewhere(snapshot, held, c, launch, attempt); elsewhere &&
+			(!outside || live.Issue == launch.Issue && live.Task == launch.Task && outsideTaskSessionOwnsLaunch(c, live, attempt.TeamRun)) {
+			if err := w.endReleasedTaskLaunch(ctx, live, m); err != nil {
+				return err
+			}
+			c, readyProcess = m.View().Claim, false
+		}
+	}
 	if readyProcess && outside && !outsideTaskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
 		return nil
 	}
-	if readyProcess && !taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository) {
+	if readyProcess && !architectInIssue && !taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository) {
 		if outside {
 			return nil
 		}
@@ -468,8 +490,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		!strings.EqualFold(confirmed.Placement.Repository, binding.Repository) || confirmed.Placement.Revision != binding.Revision) {
 		return store.ErrTaskCustodyChanged
 	}
+	runs, _ := taskPlace(*confirmed.Placement, launch.Task, issue)
+	if binding.Session != "" && architectInIssue {
+		runs = runtime.Place{}
+	}
 	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID,
-		Task: renderTaskLaunchBrief(snapshot, attempt, launch, *confirmed.Placement), PlanTask: slot.Key,
+		Task: renderTaskLaunchBrief(snapshot, attempt, launch, *confirmed.Placement, runs), PlanTask: slot.Key,
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
 	if binding.Session != "" {
 		if issue != snapshot.Issue {
@@ -488,6 +514,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
 		}
+		if w.log != nil {
+			w.log.Info(taskLaunchDeliveredLine, "issue", launch.Issue, "task", launch.Task, "attempt", launch.Attempt,
+				"launch", launch.Launch, "session", binding.Session, "placed", confirmed.Placement.Workspace, "copy", taskLaunchCopy(runs))
+		}
 		if adoptQueued {
 			if err := m.AdoptQueuedTaskDelivery(ctx, queued.ID, delivery); err != nil {
 				return err
@@ -505,7 +535,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
-	launchSpec.Placement = *confirmed.Placement
+	launchSpec.Task, launchSpec.Placement = launch.Task, *confirmed.Placement
 	if replaceSession != "" {
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
@@ -714,6 +744,34 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	return b
 }
 
+// liveLaunchElsewhere names the launch whose binding placed the claim's live process, when that
+// place is not the one this launch is bound to, so the launch starts a process in its own place
+// rather than going to that session. Both places are Dispatch's launch bindings in the snapshot. A
+// launch not bound yet takes the place Dispatch binds an attempt's first launch to: its frozen
+// definition's workspace, absent being the issue's copy.
+func liveLaunchElsewhere(snapshot dispatch.WorkflowSnapshot, held []store.SavedTaskLaunch, c supervise.Claim, launch store.SavedTaskLaunch, attempt dispatch.WorkflowAttempt) (store.SavedTaskLaunch, bool) {
+	want := taskBindingPlace(snapshot, launch.TaskLaunch)
+	if want == nil {
+		workspace := "issue"
+		if attempt.Definition.Workspace != nil {
+			workspace = *attempt.Definition.Workspace
+		}
+		key := snapshot.Issue
+		if workspace != "issue" {
+			key += "/" + attempt.TaskKey
+		}
+		want = &report.Placement{Workspace: workspace, PlaceKey: key}
+	}
+	for _, other := range held {
+		if other.TaskLaunch == launch.TaskLaunch || other.ProcessGeneration != c.Generation {
+			continue
+		}
+		live := taskBindingPlace(snapshot, other.TaskLaunch)
+		return other, live != nil && (live.Workspace != want.Workspace || live.PlaceKey != want.PlaceKey)
+	}
+	return store.SavedTaskLaunch{}, false
+}
+
 func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue, attempt string) (store.LegacyTaskDelivery, error) {
 	stage, err := store.ReadTaskWorkflowImport(ctx, w.pool, issue)
 	if err != nil || !stage.Imported {
@@ -884,7 +942,7 @@ func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team st
 	}
 	local = slices.DeleteFunc(local, func(l store.SavedTaskLaunch) bool { return l.TeamRun != team })
 	for _, launch := range local {
-		if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
+		if err := w.endReleasedTaskLaunch(ctx, launch, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -969,11 +1027,7 @@ func (w *workflowRuntime) endObservedTaskLaunch(ctx context.Context, launch stor
 
 func (w *workflowRuntime) recordObservedTaskLaunchExit(ctx context.Context, launch store.SavedTaskLaunch, observed runtime.Observation) error {
 	if isOutsideTaskLaunch(launch) {
-		stopper, ok := w.outbox.supervisor.deps.Runtime.(runtime.TaskScopeStopper)
-		if !ok || launch.ProcessLocator == nil {
-			return fmt.Errorf("release of %s task %s cannot prove its exact process scope ended", launch.Issue, launch.Task)
-		}
-		if err := stopper.StopTaskScope(ctx, *launch.ProcessLocator, launch.ProcessGeneration); err != nil {
+		if err := w.stopOutsideTaskScope(ctx, launch); err != nil {
 			saved, readErr := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
 			if readErr == nil && saved.BindingID == launch.BindingID && saved.EndedAt != nil {
 				return nil
@@ -987,14 +1041,29 @@ func (w *workflowRuntime) recordObservedTaskLaunchExit(ctx context.Context, laun
 	return w.bootStore.RecordObservedTaskExit(ctx, launch, observed)
 }
 
-func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch) error {
+func (w *workflowRuntime) stopOutsideTaskScope(ctx context.Context, launch store.SavedTaskLaunch) error {
+	stopper, ok := w.outbox.supervisor.deps.Runtime.(runtime.TaskScopeStopper)
+	if !ok || launch.ProcessLocator == nil {
+		return fmt.Errorf("release of %s task %s cannot prove its exact process scope ended", launch.Issue, launch.Task)
+	}
+	return stopper.StopTaskScope(ctx, *launch.ProcessLocator, launch.ProcessGeneration)
+}
+
+func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch, moving *supervise.Machine) error {
 	sup := w.outbox.supervisor
-	m, unpin, exists, err := sup.MachineOf(ctx, launch.Claim)
-	if err != nil {
-		return err
+	m, exists := moving, moving != nil
+	if !exists {
+		var unpin func()
+		var err error
+		m, unpin, exists, err = sup.MachineOf(ctx, launch.Claim)
+		if err != nil {
+			return err
+		}
+		if exists {
+			defer unpin()
+		}
 	}
 	if exists {
-		defer unpin()
 		if err := m.DropTaskDelivery(ctx, launch.TaskLaunch); err != nil {
 			return err
 		}
@@ -1031,7 +1100,18 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 			}
 			launch = saved
 		}
-		return w.endObservedTaskLaunch(ctx, launch, w.clockNow())
+		if moving == nil {
+			return w.endObservedTaskLaunch(ctx, launch, w.clockNow())
+		}
+		if err := w.stopOutsideTaskScope(ctx, launch); err != nil {
+			return err
+		}
+		if err := moving.StopTaskProcess(ctx, launch.ProcessGeneration); err != nil {
+			return err
+		}
+		return w.bootStore.RecordObservedTaskExit(ctx, launch, runtime.Observation{
+			Locator: *launch.ProcessLocator, Kind: runtime.Gone, At: w.clockNow(),
+		})
 	}
 	var c supervise.Claim
 	if exists {

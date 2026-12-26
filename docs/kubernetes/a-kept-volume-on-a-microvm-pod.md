@@ -78,7 +78,7 @@ Where the class's reclaim policy is `Delete`, the disk goes with the claim.
 
 - The tree's cleanup when its linger ends (`CleanupTree`), and the orphan sweep (`ReconcileOrphans`).
 
-- The project release ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)), which ends each issue pod through `SuspendIssue`.
+- The project release ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)), which ends each issue pod through `SuspendIssueSandbox`, naming the Sandbox it listed.
 
 - The reset (below).
 
@@ -135,6 +135,8 @@ A reset loses all the work on the volume that no role pushed.
 - A failed read of the provisioning token, its check of the repository cache's token, the wait for
   the repository cache, a cache request that refuses or does not answer, or a transfer or ref
   listing from GitHub that fails.
+
+- A task's revision that the shared clone does not hold after the fetch of the task's branch.
 
 - A refusal while restoring a running task's working copy, such as a conflicting local bookmark or an incomplete checkout that Jujutsu cannot finish.
 

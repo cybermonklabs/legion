@@ -256,7 +256,7 @@ func (issuePod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.Volume
 	if l.keepsVolume() {
 		templates := keptVolumeTemplates(r.project, labelValue(l.spec.Issue), r.diskSpec(l))
 		return templates, corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-			ClaimName: IssueClaimName(l.spec.Claim),
+			ClaimName: issueClaimName(l.name),
 		}}
 	}
 	return nil, ephemeralDisk(r.diskSpec(l))
@@ -289,6 +289,9 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 		legion, "workspace-init", "provision", "--issue", l.spec.Issue, "--repo", l.spec.Repository.String(),
 		"--default-branch", l.spec.DefaultBranch, "--root", TreeRoot,
 		"--credential-helper", workspace.GitHubCredentialHelper,
+	}
+	if place := l.spec.Place; place.Kind == runtime.PlacePod {
+		command = append(command, "--task-branch", place.Branch, "--task-revision", place.At)
 	}
 	mounts := []corev1.VolumeMount{
 		{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
@@ -649,11 +652,17 @@ func ghAgentEnv(l launch) []corev1.EnvVar {
 }
 
 func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox) error {
-	branches, err := r.store.RunningTaskBranches(ctx, r.project, l.spec.Issue)
-	if err != nil {
-		return err
+	if place := l.spec.Place; place.Kind != runtime.PlacePod {
+		branches, err := r.store.RunningTaskBranches(ctx, r.project, l.spec.Issue)
+		if err != nil {
+			return err
+		}
+		if place.Kind == runtime.PlaceWorktree && place.At != "" {
+			// Role init applies the launch revision. Workspace init restores the branch tip.
+			branches = slices.DeleteFunc(slices.Clone(branches), func(branch string) bool { return branch == place.Branch })
+		}
+		l.taskBranches = branches
 	}
-	l.taskBranches = branches
 	minting, cancel := call(ctx)
 	token, err := r.tokens.Token(minting, l.spec.Repository)
 	cancel()
@@ -724,7 +733,7 @@ func (controllerPod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.V
 		Spec:     r.diskSpec(l),
 	}}
 	return templates, corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-		ClaimName: IssueClaimName(l.spec.Claim),
+		ClaimName: issueClaimName(l.name),
 	}}
 }
 

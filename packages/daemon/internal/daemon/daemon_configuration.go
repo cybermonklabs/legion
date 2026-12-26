@@ -125,6 +125,7 @@ type plan struct {
 	launchRepository        func(ctx context.Context, issue string) (launchRepository, error)
 	recordedRepository      func(ctx context.Context, issue string) (string, error)
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
+	provisionTask           func(context.Context, string, runtime.Place) (string, error)
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	reviewHead              func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
 	reviewCommits           func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
@@ -233,7 +234,9 @@ type plan struct {
 	projectHold             *projectHold
 }
 
-func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
+// The runtime factory prepareTmux and prepareSandbox install keeps the plan they are handed, and
+// reads fields the boot fills after this returns, so the caller works the same plan, not a copy.
+func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 	getenv := o.getenv
 	if getenv == nil {
 		getenv = os.Getenv
@@ -248,7 +251,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, o.paneLegion, log)
 	if err != nil {
-		return plan{}, err
+		return nil, err
 	}
 	if reads.privateNameRules != nil {
 		logPrivateNameRules(log, cfg.PrivateNameRulesFile, reads.privateNameRules)
@@ -256,16 +259,16 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	warnWhatEveryPaneReaches(cfg, reads, log)
 	paneModes := reads.tmux.pane.Modes()
 	if err := paneuser.PrepareStateDir(cfg.StateDir, paneModes, tmux.StateDirLayout(cfg.StateDir), log); err != nil {
-		return plan{}, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
+		return nil, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
 	}
 	composer, err := prompts.NewForReview(cfg.StateDir, promptReview(cfg))
 	if err != nil {
-		return plan{}, fmt.Errorf("construct role prompts: %w", err)
+		return nil, fmt.Errorf("construct role prompts: %w", err)
 	}
 
 	copies, instructions, planGuidance, err := writeInstructionsCopies(cfg, reads, log)
 	if err != nil {
-		return plan{}, err
+		return nil, err
 	}
 
 	clock := o.clock
@@ -302,7 +305,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if o.pluginRelaunchable != nil {
 		pluginRelaunchable = *o.pluginRelaunchable
 	}
-	p := plan{
+	p := &plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
@@ -322,12 +325,12 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	if cfg.Runtime.Name == "kubernetes" {
 		p.paneActs = ownActs{}
-		err = prepareSandbox(cfg, o, reads.sandbox, &p)
+		err = prepareSandbox(cfg, o, reads.sandbox, p)
 	} else {
-		err = prepareTmux(cfg, log, o, reads.paneDispatchToken, reads.tmux, &p)
+		err = prepareTmux(cfg, log, o, reads.paneDispatchToken, reads.tmux, p)
 	}
 	if err != nil {
-		return plan{}, err
+		return nil, err
 	}
 	return p, nil
 }

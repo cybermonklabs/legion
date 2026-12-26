@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
@@ -258,6 +259,9 @@ func (s *server) authoredTask(task plan.Task, roles map[string]plan.RoleDef) (di
 	}
 	if task.MissingParent != "" || len(task.Unresolved) != 0 {
 		return dispatch.WorkflowTask{}, errors.New("a task names a prerequisite or parent outside its selected plan")
+	}
+	if input.Workspace != nil && *input.Workspace == "pod" && !s.deployment.PodSlots {
+		return dispatch.WorkflowTask{}, fmt.Errorf("task %s asks for a pod of its own, and this deployment runs no pods", task.ID)
 	}
 	definition := roles[input.Role]
 	typ := string(definition.Type)

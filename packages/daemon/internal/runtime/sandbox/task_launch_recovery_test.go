@@ -72,6 +72,30 @@ func TestSandboxTaskScopeEndUsesTheRecordedTerminatedPodAfterRestart(t *testing.
 	}
 }
 
+// A task launched in a pod of its own is found there after a restart, not looked for in the issue's
+// pod alone, so its live process is recovered and never launched a second time.
+func TestSandboxFindsTheRecordedTaskGenerationInTheTasksOwnPod(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withWaitsToTheirSpan())
+	g.spawn(rootSpec(t))
+	spec := withTaskPlace(workerSpec(t), runtime.PlacePod, "review")
+	spec.Generation = 17
+	loc := g.spawn(spec)
+	if loc.Sandbox.Name == g.r.sandboxOf(spec.Claim) {
+		t.Fatalf("the task's launch ran in the issue's Sandbox %s, so this case proves nothing about a pod of its own", loc.Sandbox.Name)
+	}
+	restarted := secondRuntime(t, g, func(*Options) {})()
+	g.connectIn(loc.Sandbox.Name, spec.Claim, spec.Generation)
+	g.eventually("the task pod's launcher to report its child to the restarted daemon", func() bool {
+		state, connected := restarted.launchers.state(spec.Claim, loc.Sandbox.PodUID)
+		return connected && state.Child != nil && state.Child.Generation == spec.Generation
+	})
+	recovered, found, err := restarted.FindTaskProcess(g.ctx, spec.Claim, spec.Generation)
+	if err != nil || !found || recovered.Incarnation != loc.Incarnation || recovered.Sandbox == nil || *recovered.Sandbox != *loc.Sandbox {
+		t.Fatalf("recover generation %d = %+v, %t, %v, want %+v", spec.Generation, recovered, found, err, loc)
+	}
+}
+
 func TestSandboxReportsCheckoutMismatchOnlyForTheExactSetupExit(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

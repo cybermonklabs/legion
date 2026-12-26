@@ -103,6 +103,11 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 		if !claim.IsRole(role) || !s.cfg.Deployment().Lists(task.Model) {
 			return fmt.Errorf("%w: the original task's role or model is unavailable", api.ErrTaskTakeRefused)
 		}
+		if task.Workspace != nil {
+			if err := launch.checkTaskWorkspace(task.ID, *task.Workspace); err != nil {
+				return fmt.Errorf("%w: %s", api.ErrTaskTakeRefused, err)
+			}
+		}
 		if s.cfg.Runtime.Name == "tmux" {
 			for _, tool := range daemonTools {
 				path := s.plan.tools[tool]
