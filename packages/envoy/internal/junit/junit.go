@@ -174,11 +174,21 @@ func xmlMetadata(name xml.Name) bool {
 	}
 }
 
-func validateAttributeNamespace(element, attr xml.Name) error {
-	if attr.Space == "" || attr.Space == element.Space && attr.Space != xmlURI {
-		return nil
-	}
+func foreignAttribute(element, attr xml.Name) bool {
+	return attr.Space != "" && attr.Space != element.Space
+}
+
+func unexpectedAttributeNamespace(element, attr xml.Name) error {
 	return fmt.Errorf("unrecognised JUnit <%s> attribute %q in namespace %q", element.Local, attr.Local, attr.Space)
+}
+
+func isOutcomeAttribute(field string) bool {
+	switch field {
+	case "status", "result", "outcome", "state", "executed", "enabled", "disabled", "skipped":
+		return true
+	default:
+		return false
+	}
 }
 
 func validateSuiteOutcomes(element xml.StartElement) error {
@@ -187,13 +197,11 @@ func validateSuiteOutcomes(element xml.StartElement) error {
 			continue
 		}
 		field := localName(attr.Name)
-		switch field {
-		case "status", "result", "outcome", "state", "executed", "enabled", "disabled", "skipped":
-		default:
+		if !isOutcomeAttribute(field) {
 			continue
 		}
-		if err := validateAttributeNamespace(element.Name, attr.Name); err != nil {
-			return err
+		if attr.Name.Space == xmlURI || foreignAttribute(element.Name, attr.Name) {
+			return unexpectedAttributeNamespace(element.Name, attr.Name)
 		}
 		if field != "disabled" && field != "skipped" {
 			return fmt.Errorf("JUnit <%s> has a testcase outcome attribute %q", element.Name.Local, field)
@@ -207,11 +215,11 @@ func validateSuiteOutcomes(element xml.StartElement) error {
 }
 
 // suppression reports whether a supported testcase attribute says the case did
-// not run. An unknown attribute or outcome value leaves the testcase unreadable.
+// not run. An unknown JUnit attribute or outcome value leaves the testcase unreadable.
 func suppression(field, value string) (bool, error) {
 	switch field {
 	case "status", "result", "disabled", "skipped":
-	case "file", "line", "time", "duration", "timestamp", "group",
+	case "name", "classname", "file", "line", "time", "duration", "timestamp", "group",
 		"assertions", "type_param", "value_param", "note":
 		return false, nil
 	default:
@@ -237,17 +245,22 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 		if xmlMetadata(attr.Name) {
 			continue
 		}
-		if err := validateAttributeNamespace(start.Name, attr.Name); err != nil {
-			return Case{}, err
-		}
+		name := attr.Name.Local
 		field := localName(attr.Name)
-		switch field {
-		case "name", "classname":
-			if seenIdentity[field] {
-				return Case{}, fmt.Errorf("<%s> repeats attribute %q", start.Name.Local, field)
+		foreign := foreignAttribute(start.Name, attr.Name)
+		if foreign || attr.Name.Space == xmlURI {
+			if isOutcomeAttribute(field) || !foreign && (name == "name" || name == "classname") {
+				return Case{}, unexpectedAttributeNamespace(start.Name, attr.Name)
 			}
-			seenIdentity[field] = true
-			if field == "name" {
+			continue
+		}
+		switch name {
+		case "name", "classname":
+			if seenIdentity[name] {
+				return Case{}, fmt.Errorf("<%s> repeats attribute %q", start.Name.Local, name)
+			}
+			seenIdentity[name] = true
+			if name == "name" {
 				c.Name = attr.Value
 			} else {
 				c.Class = attr.Value
