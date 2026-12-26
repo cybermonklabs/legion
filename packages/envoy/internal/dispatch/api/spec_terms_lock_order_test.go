@@ -14,6 +14,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -99,7 +101,9 @@ func roomTermsTree(t *testing.T) (specFormTree, *roomTermsTrace) {
 	t.Helper()
 	trace := &roomTermsTrace{}
 	database := storetest.Open(t)
-	traced := storetest.TracedStore(t, database, trace)
+	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, trace)
+	})
 	tree := newSpecFormTree(t, testServerOptions{store: traced, specRoots: "ACME-1", parentStatusRuleProjects: []string{"ACME"}, settle: time.Hour, documentSocket: true})
 	return tree, trace
 }
