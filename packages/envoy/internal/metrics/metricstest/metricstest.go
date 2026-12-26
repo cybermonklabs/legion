@@ -1,14 +1,17 @@
 // Package metricstest checks the series a registry serves against an inventory a test writes:
 // the metrics the test selects by name, with the labels it keeps whole for each, and the
-// histograms whose maximum gauges it requires. It reads the registry only through
-// Registry.Series, so it checks what the registry declares and its samples carry, and nothing a
-// test lists in their place. It checks no series the test does not select.
+// histograms whose maximum gauges it requires. Its checks read the registry only through
+// Registry.Series, so they check what the registry declares and its samples carry, and nothing a
+// test lists in their place. They check no series the test does not select. ServedSeries reads a
+// program's /metrics answer as the lines of a served-series list, the inventory of every series
+// the program serves.
 package metricstest
 
 import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -95,6 +98,33 @@ func CheckMaxGauges(r *metrics.Registry, histograms ...string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// ServedSeries is the served-series list of a /metrics answer, sorted: each # TYPE line, and the
+// series of each sample that carries labels, its name and labels without its value. A sample with
+// no label is left out. It is an error for a sample line with no value and for an answer that gives
+// the list no line.
+func ServedSeries(body string) ([]string, error) {
+	var served []string
+	for line := range strings.Lines(body) {
+		switch line = strings.TrimSpace(line); {
+		case strings.HasPrefix(line, "# TYPE "):
+			served = append(served, line)
+		case line != "" && !strings.HasPrefix(line, "#"):
+			value := strings.LastIndexByte(line, ' ')
+			if value < 0 {
+				return nil, fmt.Errorf("the sample line %q has no value", line)
+			}
+			if series := line[:value]; strings.HasSuffix(series, "}") {
+				served = append(served, series)
+			}
+		}
+	}
+	if len(served) == 0 {
+		return nil, errors.New("the answer holds no # TYPE line and no sample with labels")
+	}
+	slices.Sort(served)
+	return served, nil
 }
 
 type descriptorIndex map[string]struct {

@@ -220,13 +220,19 @@ func readPresenceOnce(t *testing.T, rig *causeRig) heldStreamFront {
 // still holds the first sequence it read before the purge. A presence cycle then reads the stream,
 // with no registration; the heartbeat after it is answered gap true, records the point as told on
 // the session's entry and counts one gap notice, and the heartbeat after that, with the same point,
-// is answered no gap, counts none and keeps the told point. Last, the listener holds a remade
-// stream's identity, whose first sequence lies above the resume point a second session sends on
-// the older stream, a point no answer has told: that heartbeat is answered no gap, since the held
-// first sequence judges only a point of its own stream.
+// is answered no gap, counts none and keeps the told point. Last, while a second session's relay
+// waits between two pull requests, so it has not found its consumer gone, the stream is made again
+// (recreateStream) and its start purged until its first sequence lies above the resume point the
+// second session then sends on the older stream, a point no answer has told. A presence cycle
+// reads the remade stream and leaves the listener holding its identity and first sequence, and
+// that heartbeat is answered no gap, since the held first sequence judges only a point of its own
+// stream. Skipping the remake leaves the listener holding the older stream, which the row refuses.
 func TestAnUnchangedHeartbeatTellsAResumePointGapFromTheHeldFirstSequence(t *testing.T) {
 	t.Parallel()
-	c := newCauseCase(t, causeRigConfig{})
+	second := newCauseSession(t, "held_gap_remade", "notifications.team.held-gap-remade")
+	url := testnats.URL(t)
+	shortPulls := testnats.StartPublishRewriteRelayOn(t, url, causePullSubject(second.consumer), shortenRepairPull)
+	c := newCauseCaseOn(t, url, causeRigConfig{deliveryURL: shortPulls.URL()})
 	met := metrics.New()
 	c.a.deps.consumers.outcomes = newDeliveryOutcomes(met)
 	const other = "notifications.team.held-gap-other"
@@ -280,29 +286,31 @@ func TestAnUnchangedHeartbeatTellsAResumePointGapFromTheHeldFirstSequence(t *tes
 	}
 	requireTold("the heartbeat naming the told point again")
 
-	second := newCauseSession(t, "held_gap_remade", "notifications.team.held-gap-remade")
 	if registered := c.register(t, second, "the first registration of the second session", wantFullPath); registered.Delivery == nil || registered.Delivery.StreamID != stream {
 		t.Fatalf("the first registration of %s answered %s, want stream %s", second.id, registered.raw, stream)
 	}
 	awaitPulled(t, c.a.consumers, []string{second.id})
 	c.register(t, second, "the heartbeat that finds the second session kept", wantUnchangedPath)
-	remade := &presenceObserver{
-		relays:  c.a.relays,
-		reads:   &fakePresence{state: bus.StreamPresence{StreamID: "a-stream-made-again", FirstSeq: kept + 100}, missing: map[uint64]bool{}, fail: map[uint64]error{}},
-		logger:  logging.NewWithWriter("test", io.Discard),
-		present: map[uint64]struct{}{},
+	c.holdBetweenPulls(t, second)
+	recreateStream(t, c.a.harness.client, false)
+	remade := c.a.streamID(t)
+	front := c.a.store(t, other)
+	for front <= kept+1 {
+		front = c.a.store(t, other)
 	}
-	remade.cycle(testwait.Context(t))
-	if held := c.a.deps.consumers.heldStream.Load(); held == nil || held.streamID != "a-stream-made-again" {
-		t.Fatalf("the plant did not take: the presence read of the remade stream left the listener holding %+v", held)
+	if err := c.a.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: front}); err != nil {
+		t.Fatalf("purge the remade stream below %d: %v", front, err)
+	}
+	if held := readPresenceOnce(t, c.a); held.streamID == stream || held != (heldStreamFront{streamID: remade, firstSeq: front}) {
+		t.Fatalf("after the stream was made again a presence cycle left the listener holding %+v, want the remade stream %s at first sequence %d, not the older stream %s", held, remade, front, stream)
 	}
 	if told := c.a.entry(t, second.id).ToldResumeGap; told != nil {
-		t.Fatalf("the plant did not take: the entry of %s records the told point %+v before its heartbeat, want none", second.id, told)
+		t.Fatalf("the entry of %s records the told point %+v before its heartbeat, want none", second.id, told)
 	}
 	second.body = second.body.with("delivery", map[string]any{"consumer": true, "epoch": "epoch-1", "resume": map[string]any{"stream_id": stream, "seq": kept}})
 	remadeBefore := gaps()
 	if answer := c.register(t, second, "the heartbeat on the older stream after the listener read a remade one", wantUnchangedPath); gapOf(answer) {
-		t.Errorf("the heartbeat naming %d on the older stream %s, while the listener holds a remade stream's first sequence %d, was answered %s, want gap false: a held first sequence judges only a point of its own stream", kept, stream, kept+100, answer.raw)
+		t.Errorf("the heartbeat naming %d on the older stream %s, while the listener holds the remade stream's first sequence %d, was answered %s, want gap false: a held first sequence judges only a point of its own stream", kept, stream, front, answer.raw)
 	}
 	if got := gaps() - remadeBefore; got != 0 {
 		t.Errorf("the heartbeat on the older stream counted %g gap notices, want none", got)

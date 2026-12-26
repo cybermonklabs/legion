@@ -773,7 +773,7 @@ func (h *privateHold) topics(sessionID string, topics []string) ([]string, error
 
 func privateProjectsUnknownRefusal() *edgeRefusal {
 	refusal := refuseEdge(http.StatusServiceUnavailable, privateProjectsUnknown,
-		"this listener has not read the list of private projects yet, or its last read is too old, so it acts for no project the access token does not name; try again shortly")
+		"this listener holds no list of private projects it may act on, so it acts for no project the access token does not name; try again shortly")
 	refusal.retryAfter = 1
 	return refusal
 }

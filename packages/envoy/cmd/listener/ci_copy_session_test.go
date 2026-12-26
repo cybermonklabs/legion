@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -104,6 +105,76 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			}
 			rig.noneThroughMarker(t, other, wildcard)
 		})
+	}
+}
+
+// The relay acknowledges a frame whose CI copy reference names a raw copy the copies stream no
+// longer holds (ci_copy_absent), outside any frame's answer. That acknowledgement settles the
+// message. The session naked its first copy, so no client entry of the message is open: once the
+// stream removes it, the removal counts no stream_removed, and the floor that the next start reads
+// drops it from the record. Control: an absent copy's acknowledgement that the record does not take
+// leaves the message owed, so its removal counts one stream_removed.
+func TestAnAbsentCICopysAcknowledgementSettlesTheMessage(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRig(t)
+	rig.relays.nakDelay = 20 * time.Millisecond
+	counted := &outcomeRig{relayRig: rig, met: countOutcomes(rig)}
+	ctx := testwait.Context(t)
+	js := rig.harness.client.JS()
+	if _, err := js.AddStream(&natsgo.StreamConfig{
+		Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}, MaxAge: 12 * time.Hour,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const sessionID = "ses_ci_absent_acknowledged"
+	subjects := []string{contracts.LegacyAgentSubject(sessionID), "notifications.github.acme.widgets.ci.>"}
+	registerFollowedSession(t, rig.sessionConsumerRig, sessionID, "first", subjects...)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	const body = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":52,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
+	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "d-absent", EventID: "raw", TraceID: "trace"}
+	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
+		t.Fatal(err)
+	}
+	raw, ok := contracts.GithubCICopy(input, []byte(body))
+	if !ok {
+		t.Fatal("fixture has no raw copy")
+	}
+	delivery := raw
+	raw.Topic = contracts.GitHubCICopyReferenceStreamSubject(raw.Topic)
+	store := func(item contracts.Envelope) uint64 {
+		t.Helper()
+		ack, err := js.Publish(item.Topic, marshalListenerEnvelope(t, item), natsgo.Context(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ack.Sequence
+	}
+	rawSeq := store(raw)
+	input.EventID = "receipt"
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, rawSeq, testCopyEpoch(t, js))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refSeq := store(contracts.GitHubCICopyReference(delivery, receipt))
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "resume", subjects...))
+	frame := standIn.receive(t, 1)[0]
+	if frame.seq != refSeq || frame.item.Payload != body {
+		t.Fatalf("the session was sent %+v at %d, want the raw copy's body at the reference's sequence %d", frame.item, frame.seq, refSeq)
+	}
+	if err := js.DeleteMsg("ENVOY_CI_COPIES", rawSeq, natsgo.Context(ctx)); err != nil {
+		t.Fatalf("delete the raw copy: %v", err)
+	}
+	standIn.reply(frame, bus.RelayReplyNak)
+	awaitAcked(t, rig.consumers, sessionID, refSeq)
+	relayPassedTo(t, rig, standIn, sessionID)
+	counted.streamRemoved(t, refSeq)
+	requireCounts(t, counted.met, outcomeCounts{
+		expirySeries(expiryStreamRemoved): 0, outcomeSeries(outcomeNak): 1, outcomeSeries(outcomeDone): 1,
+	})
+	view := counted.restartedView(t, standIn, sessionID, consumerRegistration(sessionID, "resume-2", subjects...))
+	if slices.Contains(view.kept, refSeq) || slices.Contains(view.identities, refSeq) {
+		t.Fatalf("after the restart's floor read the record holds messages %v and settled %v, want neither to hold %d", view.identities, view.kept, refSeq)
 	}
 }
 

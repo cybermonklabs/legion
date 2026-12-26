@@ -86,7 +86,7 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 			delete(o.present, seq)
 		}
 	}
-	if state.NumDeleted == 0 {
+	if state.NumDeleted == 0 || state.Interest {
 		o.relays.outcomes().presenceBacklog(0)
 		return
 	}
@@ -119,16 +119,20 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64
 	var owed []uint64
 	removed := 0
 	m.framesMu.Lock()
+	unseen := m.unseenLocked()
 	for record := range m.records {
 		for key, identity := range record.identities {
+			if key.streamID != streamID {
+				m.dropAfterReceiptCheckLocked(record, identity)
+				continue
+			}
+			owes := owedNow(identity, unseen)
 			switch {
-			case key.streamID != streamID:
-				m.retireLocked(record, identity)
-			case identity.sends == 0:
 			case key.seq < firstSeq:
-				m.settleLocked(record, identity)
-				removed++
-			default:
+				if m.removedLocked(record, identity, relayRemovalBelowFirst, owes) {
+					removed++
+				}
+			case owes && !identity.phase.acknowledged():
 				owed = append(owed, key.seq)
 			}
 		}
@@ -148,9 +152,16 @@ func (m *sessionRelays) presenceRemoved(streamID string, seq uint64) {
 	key := relayIdentityKey{streamID: streamID, seq: seq}
 	removed := 0
 	m.framesMu.Lock()
+	var unseen map[*relayIdentity]bool
 	for record := range m.records {
-		if identity := record.identities[key]; identity != nil && identity.sends > 0 {
-			m.settleLocked(record, identity)
+		identity := record.identities[key]
+		if identity == nil {
+			continue
+		}
+		if unseen == nil && identity.phase.settled() && !identity.phase.completed() {
+			unseen = m.unseenLocked()
+		}
+		if m.removedLocked(record, identity, relayRemovalNotFound, owedNow(identity, unseen)) {
 			removed++
 		}
 	}

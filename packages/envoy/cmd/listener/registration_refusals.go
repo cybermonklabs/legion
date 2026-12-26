@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -44,6 +46,7 @@ const (
 	refusedRepositoriesUnknown       registrationRefusal = edgeRepositoriesUnknown
 	refusedPrivateProjectsUnknown    registrationRefusal = privateProjectsUnknown
 	refusedKnownRecordUnreadable     registrationRefusal = "known_record_unreadable"
+	refusedRegistrationContinuity    registrationRefusal = "registration_continuity"
 	refusedEdgeBusUnavailable        registrationRefusal = "edge_bus_unavailable"
 	refusedEdgeReleaseFailed         registrationRefusal = "edge_release_failed"
 	refusedRegistrationRepairFailed  registrationRefusal = registrationRepairFailed
@@ -94,6 +97,7 @@ var registrationRefusalCauses = []registrationRefusal{
 	refusedRepositoriesUnknown,
 	refusedPrivateProjectsUnknown,
 	refusedKnownRecordUnreadable,
+	refusedRegistrationContinuity,
 	refusedEdgeBusUnavailable,
 	refusedEdgeReleaseFailed,
 	refusedRegistrationRepairFailed,
@@ -140,7 +144,7 @@ func newRegistrationRefusals(met *metrics.Registry) *registrationRefusals {
 		causes[i] = string(cause)
 	}
 	return &registrationRefusals{refused: met.NewFixedCounter(registrationsRefusedMetric,
-		"Registrations (POST /v1/interests/subscribe) refused, once each where the refusal is written, by its cause: each cause of docs/architecture.md's Registration refusals, and other for one outside that list",
+		"Registrations (POST /v1/interests/subscribe) refused, once each where the refusal is written, by its cause: each cause of docs/architecture.md's Registration refusals, and other for a cause outside that list or an answer of status 400 or above written with no cause counted",
 		metrics.Label{Name: "cause", Values: causes})}
 }
 
@@ -153,7 +157,62 @@ func (c *registrationRefusals) count(r *http.Request, cause registrationRefusal)
 	if c == nil || !isRegistration(r) {
 		return
 	}
+	if answer, wrapped := r.Context().Value(registrationAnswerKey{}).(*registrationAnswer); wrapped {
+		if answer.status != 0 {
+			return
+		}
+		answer.counted = true
+	}
 	c.refused.Inc(string(cause))
+}
+
+type registrationAnswerKey struct{}
+
+type registrationAnswer struct {
+	http.ResponseWriter
+	status  int
+	counted bool
+	caused  bool
+}
+
+func (a *registrationAnswer) answered(status int) {
+	if a.status == 0 {
+		a.status, a.caused = status, a.counted
+	}
+}
+
+func (a *registrationAnswer) WriteHeader(status int) {
+	if status >= http.StatusOK {
+		a.answered(status)
+	}
+	a.ResponseWriter.WriteHeader(status)
+}
+
+func (a *registrationAnswer) Write(body []byte) (int, error) {
+	a.answered(http.StatusOK)
+	return a.ResponseWriter.Write(body)
+}
+
+func (a *registrationAnswer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
+
+const uncausedRegistrationAnswer = "listener registration answered an error status with no refusal cause counted; counted under other"
+
+func (c *registrationRefusals) countUncaused(logger *logging.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isRegistration(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		answer := &registrationAnswer{ResponseWriter: w}
+		next.ServeHTTP(answer, r.WithContext(context.WithValue(r.Context(), registrationAnswerKey{}, answer)))
+		if answer.caused || answer.status < http.StatusBadRequest {
+			return
+		}
+		logger.Warn(uncausedRegistrationAnswer, slog.String("route", subscribeRoute), slog.Int("status", answer.status))
+		if c != nil {
+			c.refused.Inc(metrics.Other)
+		}
+	})
 }
 
 func (c *registrationRefusals) writeError(w http.ResponseWriter, r *http.Request, cause registrationRefusal, status int, message string, expected ...string) {

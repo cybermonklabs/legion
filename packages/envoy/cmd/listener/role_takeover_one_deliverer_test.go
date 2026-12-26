@@ -604,6 +604,67 @@ func TestARoleMessageIsNotDeliveredToASessionWhoseRoleWasTaken(t *testing.T) {
 	})
 }
 
+// A role takeover acknowledges the session's message outside any frame's answer once it copied the
+// message to the role's kept lane for the role's new holder, and that acknowledgement settles the
+// message: it closes the open receipt, and once the stream removes the message the removal counts
+// no stream_removed. Where the session naked its copy, no client entry of the message is open, and
+// the floor that the next start reads drops it from the record. Where the session answered received
+// and a new epoch of the same client sent the message again, the client's entry stays open, so that
+// floor keeps it and the session's done through the forgotten reply token counts one completion.
+// Control: a takeover's acknowledgement that the record does not take leaves the message owed, so
+// its removal counts one stream_removed.
+func TestARoleTakeoversAcknowledgementSettlesTheMessage(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, holder string
+		open         bool
+	}{
+		{"the session naked its copy", "ses_taken_ack_naked", false},
+		{"the session's entry is open", "ses_taken_ack_open", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newDelivererRig(t)
+			rig.relays.nakDelay = 20 * time.Millisecond
+			counted := &outcomeRig{relayRig: rig.relayRig, met: countOutcomes(rig.relayRig)}
+			const role = "taken-ack"
+			taker := row.holder + "_taker"
+			standIn := startSessionStandIn(t, rig.url, row.holder, nil)
+			rig.subscribe(t, consumerRegistration(row.holder, "epoch-1"))
+			rig.claim(t, row.holder, role, "")
+			event := rig.storeDispatchMessage(t, row.holder, role)
+			frame := standIn.receive(t, 1)[0]
+			if frame.item.EventID != event {
+				t.Fatalf("the holder was sent %s, want the role message %s", frame.item.EventID, event)
+			}
+			rig.subscribe(t, consumerRegistration(taker, "epoch-1"))
+			rig.claim(t, taker, role, "")
+			if row.open {
+				standIn.reply(frame, bus.RelayReplyReceived)
+				awaitCounts(t, counted.met, outcomeCounts{outcomeSeries(outcomeReceived): 1, openReceiptsMetric: 1})
+				awaitSessionConsumerStored(t, rig.harness.client.Conn, row.holder)
+				rig.subscribe(t, consumerRegistration(row.holder, "epoch-2"))
+			} else {
+				standIn.reply(frame, bus.RelayReplyNak)
+			}
+			awaitAcked(t, rig.consumers, row.holder, frame.seq)
+			relayPassedTo(t, rig.relayRig, standIn, row.holder)
+			counted.streamRemoved(t, frame.seq)
+			requireCounts(t, counted.met, outcomeCounts{expirySeries(expiryStreamRemoved): 0, openReceiptsMetric: 0})
+			view := counted.restartedView(t, standIn, row.holder, consumerRegistration(row.holder, "epoch-3"))
+			if held := slices.Contains(view.kept, frame.seq) || slices.Contains(view.identities, frame.seq); held != row.open {
+				t.Fatalf("after the restart's floor read the record holds messages %v and settled %v, want %d held: %t", view.identities, view.kept, frame.seq, row.open)
+			}
+			if !row.open {
+				return
+			}
+			standIn.reply(frame, bus.RelayReplyDone)
+			awaitCounts(t, counted.met, outcomeCounts{outcomeSeries(outcomeDone): 3})
+			requireCounts(t, counted.met, outcomeCounts{expirySeries(expiryStreamRemoved): 0, outcomeSeries(outcomeReceived): 3})
+		})
+	}
+}
+
 const (
 	relayBenchSession = "ses_relay_bench"
 	relayBenchRole    = "relay-bench"

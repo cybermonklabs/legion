@@ -112,6 +112,12 @@ Bazel's Bun dependency install also keeps the caller's `BUN_INSTALL_CACHE_DIR` w
 Bazel runs the same analyzers beside each non-race compile of a package in this module (`//bazel/go:nogo`).
 The package's result includes its declared files even if the build leaves them out.
 `//packages/envoy:code_rules_vet` fails on findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those sets against the source build constraints.
+The `headsreads` rule treats a registered composed SQL read as its own statement boundary, so a scalar stored-history query can reuse attribution SQL without becoming a second entry to that read.
+An owner of a statement that embeds another registered statement must reference it directly, with no indirect alternate path; alias or re-export registrations are refused for private and exported owners alike.
+Canonical statements may still use transitive wrappers, and independent direct or aliased statement bypasses remain errors.
+For one-to-one declarations, the dependency graph pairs each name with its own initializer; unmatched declarations are read conservatively as a whole.
+It follows omitted initializer lists within a `const` declaration and accumulates references from repeated initializers of the same statement field.
+Initializers assigned to blank names still contribute explicit keyed statement fields, but neither the blank name nor its ordinary references enter the named dependency graph.
 
 The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file of the repository, whatever Go module holds it, by its syntax.
 A Bazel package whose Go tests keep a real-clock sleep lists it in its own `go_sleeps.txt` beside its BUILD file, one line for each file and category, `<path> <count> <category> <reason>`, with the path relative to that directory.
@@ -136,6 +142,11 @@ The legacy consumer-cap test uses the NATS 2.10.29 executable that Bazel supplie
 For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
 The release workflow still runs its Docker smoke tests against the image it builds for publication.
 GitHub CI runs affected small Bazel tests. The merge bot runs the full Bazel suite, including the tests that need Docker.
+
+The listener's mode-dependent answer-order tests run full walks in `listener_order_norace_test` and its named parts.
+Their existing race parts run the reduced scopes; `-short` is a developer cut, not the plain CI workload.
+Each worker reuses metric registrations only after the preceding order's work drains, reads real counter deltas, and keeps fresh relay state and absolute gauges for every order.
+Four larger full walks are split by disjoint layout or scope groups into additional top-level plain tests, with the original aggregate order floors; their original race and short cuts still run whole.
 
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.
 `bazel test //packages/envoy/internal/smoke:smoke_test` runs the packaged listener and infrastructure tool against a declared JetStream service on loopback without Docker.
