@@ -972,7 +972,7 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 | Command | What it does |
 | --- | --- |
 | `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets` and `loadgen` into `$LOADTEST_ROOT/bin`. Writes `bin/envoy-dispatch.json`, including whether the built tree supports `migrate` (`migrate_step`). Builds `nats-server` there too, on every run, from the module `packages/envoy/go.mod` pins for it. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
-| `stack.sh build-loadgen` | Builds `loadgen` alone from `LOADTEST_SRC` into `$LOADTEST_ROOT/bin`, as `setup` builds it, and leaves `envoy-dispatch` and `bin/envoy-dispatch.json` as they are. `recipients-parity.sh --compare-only` runs it. |
+| `stack.sh build-loadgen` | Builds `loadgen` alone from `LOADTEST_SRC` into `$LOADTEST_ROOT/bin`, as `setup` builds it, and leaves `envoy-dispatch` and `bin/envoy-dispatch.json` as they are. `recipients-parity.sh --compare-only` and `--latency` run it before using the comparator. |
 | `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. NATS starts on a fresh store, and `fixturebuckets` gives it the buckets a listener copies before the listener starts; where `$LOADTEST_ROOT/bin` holds no `fixturebuckets`, `start` stops and says to run `stack.sh setup` first. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
 | `stack.sh seed [--force] [--min-events N] [--polls]` | Makes the seed template `dispatch_seed` (The seed, below). It does nothing when `dispatch_seed` and `seed.meta.json` exist. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. `--polls` runs `loadgen seed-polls` after `seed-refs`, links the recorded reply chains' `reply_to` in one statement before `seed-finish`, writes `polls-seed.json` and marks `seed.meta.json` with `polls`; over a kept seed without that mark it is refused, naming `--force --polls` (The polls run, above). |
 | `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
@@ -3117,6 +3117,8 @@ rule refuses, and drops the copy. A count above 0 stops the run before the base'
 count. A template that holds the rule ran its own read already, and is not checked. The probe runs
 on the template, the rule and the count in the copy, every `psql` through `common.sh` (`pg_tool`,
 as `sql_dispatch`) with its own `-d`.
+The probe must succeed with exactly `t` or `f`; a failed query or any other result stops the run
+before it can claim the template was already checked or proceed to replay.
 
 **`loadgen recipients-parity -base-db NAME -head-db NAME -base-step DIR -head-step DIR [-out FILE]`**
 reads each database through the stack's Postgres URL with the database replaced, and each step
@@ -3269,6 +3271,10 @@ breached figure again, base and head in turn on one box, with no outbox wait:
 head, base, head, base, head; Measuring a change, above), `answers` by six `polls-limits.sh
 --step base` and `--step head` runs on the kept seed (`LOADTEST_REUSE_SEED=1`), each beneath its
 identity-owned measurement directory.
+Every invocation builds this checkout's `loadgen` through `stack.sh build-loadgen` before starting
+the stack or recovering retained evidence.
+If that build fails, recovery stops without using the root's previous executable or replacing
+retained reports and judgments.
 `--deadline` is the Unix second the Job's pod ends at.
 A figure starts only where the time left holds its six runs by the normal estimates (`writes` 23,400 s,
 `answers` 28,080 s), and each run only where the time left holds it (3,960 s and 4,680 s).

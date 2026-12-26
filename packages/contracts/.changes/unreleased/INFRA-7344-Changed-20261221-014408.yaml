@@ -10,6 +10,8 @@ body: |-
   `400 INVALID_QUERY`. After either incompatible-cursor refusal, a consumer reads the full list
   and replaces its cached items and cursor. Alternating builds can require repeated full reads.
   The v2 route remains a full-page read without `after`.
+  The v1 route description no longer promises that every source's membership is fixed at the
+  cursor's event horizon; membership follows each source's own position rules.
 time: 2026-12-21T01:44:08Z
 custom:
     Issue: INFRA-7344

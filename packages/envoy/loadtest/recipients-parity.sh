@@ -249,11 +249,17 @@ guard_migration() {
 
 # seed_check TEMPLATE: the seed check (header) on the base's prepared template.
 seed_check() {
-  local template=$1 copy=$seed_db migration count=""
-  if [ "$(parity_sql "$template" "select to_regprocedure('public.artifact_versions_authors_refusal(jsonb)') is null")" != t ]; then
-    note "seed check: $template holds the shape rule already, so its own read of the stored versions ran: skipped"
-    return 0
-  fi
+  local template=$1 copy=$seed_db migration count="" missing
+  missing=$(parity_sql "$template" "select to_regprocedure('public.artifact_versions_authors_refusal(jsonb)') is null") ||
+    die "seed check: the shape-rule probe of $template failed, so its stored versions were not checked"
+  case $missing in
+    f)
+      note "seed check: $template holds the shape rule already, so its own read of the stored versions ran: skipped"
+      return 0
+      ;;
+    t) ;;
+    *) die "seed check: the shape-rule probe of $template gave '$missing', not t or f" ;;
+  esac
   migration=$(guard_migration)
   parity_sql postgres "drop database if exists $copy" >/dev/null
   parity_sql postgres "create database $copy template $template" >/dev/null
@@ -896,6 +902,7 @@ case $mode in
     exit "$rc"
     ;;
   latency)
+    "$stack" build-loadgen || die "stack.sh build-loadgen failed (its message above), so no latency evidence is recovered or measured"
     "$stack" start
     latency_runs
     exit 0

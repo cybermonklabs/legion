@@ -90,6 +90,9 @@ body: |-
   loads and retained raw reports remain unchanged, and identity switches remove stale public raw text.
   Initial latency comparison and raw remeasurement require readable whole-object step summaries
   and refuse set-aside steps, even when their producer completed successfully.
+  Each standalone latency invocation builds this checkout's comparator before recovering retained
+  evidence; a failed build preserves reports and judgments without running the cached executable.
+  The seed-rule preflight refuses failed queries and replies other than a successful `t` or `f`.
 
   The role-message answers regression waits for an inherited-target reply's delivery intent to
   settle before requiring its sent attempt.
