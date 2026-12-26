@@ -81,8 +81,12 @@ async function newPageAt(
     }),
     act(),
   ]);
+  // The initial blank document can finish loading before the destination starts.
   await page
-    .waitForLoadState("domcontentloaded", { timeout: expectTimeout })
+    .waitForURL((url) => url.href !== "about:blank", {
+      timeout: expectTimeout,
+      waitUntil: "domcontentloaded",
+    })
     .catch((error: unknown) => {
       throw new Error(
         `${what}: the new page at ${page.url()} did not load its document within ${expectTimeout} ms`,
@@ -1074,8 +1078,9 @@ for (const view of ["the past version", "the reading pane"] as const) {
   });
 }
 
-// SLOW(>=2s): seeds a conversation and plan, then opens each link with two browser gestures.
+// SLOW(>=2s): seeds a conversation and plan, opens both links with two gestures, and holds a new tab blank.
 test("k-link-click: a comment's Plan and Conversation links use their own routes in both tabs @firefox", async ({
+  browserName,
   page,
 }) => {
   const seed = await seedLinkSpec();
@@ -1101,6 +1106,32 @@ test("k-link-click: a comment's Plan and Conversation links use their own routes
     await link.click();
     await expect(page).toHaveURL(new URL(path, original).href);
     expect(await reloaded(page)).toBe(false);
+  }
+
+  if (browserName === "chromium") {
+    const step = "a Chromium popup that starts on a loaded blank document";
+    const context = page.context();
+    expect(
+      await openedAddress(
+        page,
+        async () => {
+          const [popup] = await Promise.all([
+            context.waitForEvent("page", { timeout: expectTimeout }),
+            page.evaluate(() => {
+              window.open("about:blank", "_blank", "noopener");
+            }),
+          ]);
+          await expect(popup, `${step} starts blank`).toHaveURL("about:blank");
+          await popup.waitForLoadState("domcontentloaded", { timeout: expectTimeout });
+          await popup.evaluate((destination) => {
+            // Reproduce a popup where the initial document loads before navigation begins.
+            window.setTimeout(() => window.location.assign(destination), 500);
+          }, AWAY);
+        },
+        step
+      ),
+      `${step} opens the exact destination`
+    ).toBe(AWAY);
   }
 });
 
