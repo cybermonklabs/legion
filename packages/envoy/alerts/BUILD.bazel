@@ -102,9 +102,9 @@ harness_test(
             part,
         ],
         data = [
+            "delivery.rules.test.yaml",
             "delivery.rules.test-horizon.yaml",
             "delivery.rules.test-stack.yaml",
-            "delivery.rules.test.yaml",
             "rule-test-parts.txt",
             "@promtool_linux_amd64//:promtool",
         ],
