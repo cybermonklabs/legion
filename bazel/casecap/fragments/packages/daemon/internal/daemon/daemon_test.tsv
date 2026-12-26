@@ -62,7 +62,6 @@
 ["TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt"]	120
 ["TestABreakingDriftOpensARoundAtOnce"]	120
 ["TestABurstOfLaunchWordsIsQueuedInFull"]	120
-["TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsAtItsStreamsEnd"]	120
 ["TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot"]	120
 ["TestACatchUpCopyCommittedAfterTheFreshOneIsNotPublished"]	120
 ["TestACatchUpDeliveredInAFillWindowKeepsTheKeptApprovalItWithholds"]	120
@@ -127,7 +126,6 @@
 ["TestACrashBeforeSettlementKeepsOneMerge"]	120
 ["TestACreateOfASupervisedClaimDoesNotReadOrWriteTheStore"]	120
 ["TestACreateThatWaitsOnTheStoreHoldsNoOtherClaim"]	120
-["TestACreateWritingItsPromptHoldsNoOtherClaim"]	120
 ["TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite"]	120
 ["TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt"]	120
 ["TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch"]	120
@@ -686,7 +684,6 @@
 ["TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade"]	120
 ["TestATerminalAttemptEndedByCtrlCIsInterrupted"]	120
 ["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]	120
-["TestATickAndAPodWaitHeldNoticeGoToTheControllersRoleTopic"]	120
 ["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]	120
 ["TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks"]	120
 ["TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld"]	120
@@ -1043,7 +1040,6 @@
 ["TestPollHoldReleaseAppliesNoPositionShortOfTheTarget"]	120
 ["TestPollHoldReleaseRetriesAFailedClosingPass"]	120
 ["TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound"]	120
-["TestPostMessageSendsTheRowsKeyOnEveryTry"]	120
 ["TestPrepareIssueReadsWhoSetTheLabelOfAnUnrecordedTriageRoot"]	120
 ["TestPrepareReadsTheDispatchChainAboveAParent"]	120
 ["TestPrepareResolvesThePluginPairFromTheConfiguration"]	120
@@ -1174,7 +1170,6 @@
 ["TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick"]	120
 ["TestSlotAndRoleWaitsAreDatedAndNamed"]	120
 ["TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds"]	120
-["TestSpawnSpecPluginsCoversTheDaemonsControllerToo"]	120
 ["TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther"]	120
 ["TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound"]	120
 ["TestStallNoticeBasePushDebtIgnoresEqualButNotOlderCommits"]	120
@@ -1199,7 +1194,6 @@
 ["TestTheAncestryReadReadsTheHeadOfThePassPastAMergeOfMain"]	120
 ["TestTheAnswerOfAHandoffSaysWhetherTheSessionWasShortened"]	120
 ["TestTheArchitectHandshakeOutlastsTheTurnThatConfirmedIt"]	120
-["TestAFactsPassSendsAMissingRootArchitectTheWorkOfItsEntry"]	120
 ["TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository"]	120
 ["TestTheBackfillNamesTheFirstEntriesAPaneLeftAndCountsTheRest"]	120
 ["TestTheBackfillUnderAPaneUserPassesWhatAPaneLeftBelowTheClones"]	120
@@ -1285,7 +1279,6 @@
 ["TestTheDesignGateAnswersABootsResetMovedReachTheLaneThoughTheBootFailsAfterItsRecord"]	120
 ["TestTheEarlierCloneReadPassesEachEntryAPaneLeftOfItsOwn"]	120
 ["TestTheEngineAndTheOutboxReadTheDaemonsOneClock"]	120
-["TestAFactsPassSendsALiveRoleNothing"]	120
 ["TestTheFactoryGivesTheRuntimeAReaderOfOriginWithTheImplementLease"]	120
 ["TestTheFailedClaimFactNamesTheFailure"]	120
 ["TestTheFirstRateReadingStartsWithoutLiveRepositories"]	120
@@ -1463,3 +1456,7 @@
 ["TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick"]	120
 ["TestWithNoPaneUserTheWorkspaceLayoutKeepsTheModeItsWriterAlwaysLeft"]	120
 ["TestWorkspaceReaderLifecycleInventory"]	120
+["TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsAtItsStreamsEnd"]	120
+["TestATickAndAPodWaitHeldNoticeGoToTheControllersRoleTopic"]	120
+["TestAFactsPassSendsAMissingRootArchitectTheWorkOfItsEntry"]	120
+["TestAFactsPassSendsALiveRoleNothing"]	120

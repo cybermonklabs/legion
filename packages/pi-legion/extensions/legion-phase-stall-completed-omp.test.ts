@@ -7,6 +7,7 @@ import { ACTIVITY_ROUTE } from "../test/activity-wakes";
 import {
   COLD_PANE_GUARD_MS,
   COMPLETE,
+  expectOwedAnswers,
   expectRemindedOfNothing,
   NEVER,
   OWES_NOTHING,
@@ -97,7 +98,7 @@ test.skipIf(skip)(
     ).toHaveLength(2);
     expect(pane.turns()).toHaveLength(4);
     expect(pane.completions()).toHaveLength(1);
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   60_000
@@ -143,7 +144,7 @@ test.skipIf(skip)(
     ).toHaveLength(2);
     expect(pane.turns()).toHaveLength(5);
     expect(pane.completions()).toHaveLength(1);
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   60_000
@@ -175,7 +176,7 @@ test.skipIf(skip)(
 
     expect(pane.turns()).toHaveLength(4);
     expect(pane.completions()).toHaveLength(1);
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING, OWES_NOTHING]);
+    expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS
@@ -218,7 +219,7 @@ test.skipIf(skip)(
     expect(pane.toolResults().map((result) => result.text)).toContainEqual(
       expect.stringContaining("The CI time")
     );
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
   },
   COLD_PANE_GUARD_MS
@@ -287,7 +288,7 @@ test.skipIf(skip)(
 
     expect(pane.turns()).toHaveLength(1);
     expect(pane.completions()).toEqual([]);
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
+    expectOwedAnswers(pane, [OWES_NOTHING, OWES_NOTHING]);
     await expectRemindedOfNothing(pane);
     const reports = pane.requests
       .filter((request) => request.path === ACTIVITY_ROUTE)
@@ -328,7 +329,7 @@ test.skipIf(skip)(
     );
     expect(userText(turns[0] as Request)).toContain("repeats at the end of every turn");
     expect(userText(turns[1] as Request).split("repeats at the end of every turn")).toHaveLength(3);
-    expect(pane.owedAnswers()).toEqual([owed, owed, OWES_NOTHING]);
+    expectOwedAnswers(pane, [owed, owed, OWES_NOTHING]);
     expect(pane.completions()).toHaveLength(1);
     expect(record.phase).toBe("testing");
     expect(stallCounts(await pane.phaseEntries()).filter((count) => count !== 0)).toEqual([1, 2]);

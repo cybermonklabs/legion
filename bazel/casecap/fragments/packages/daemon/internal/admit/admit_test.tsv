@@ -289,7 +289,6 @@
 ["TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState"]	300
 ["TestASubArchitectsDoneOnAnIssueUnderItsOwnStands"]	300
 ["TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep"]	300
-["TestAFactsPassKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun"]	300
 ["TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController"]	300
 ["TestATimeOnlyReadOfANewerApprovalOpensTheGate"]	300
 ["TestATodoIssueNotHandedToLegionWakesTheControllerWhileASlotIsFree"]	300
@@ -554,3 +553,4 @@
 ["TestWithNoBoundEveryP0IssueStarts"]	300
 ["TestWithNoResolvedPriorityOnlyAnIssuesOwnP0StartsIt"]	300
 ["TestWorkPastReviewAtTheReleaseKeepsItsOldRule"]	300
+["TestAFactsPassKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun"]	300

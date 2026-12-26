@@ -55,6 +55,34 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 			t.Errorf("PluginRelaunchFor after the turn ended = %d, want this daemon's %d", c.PluginRelaunchFor, PodUpdateContract)
 		}
 	})
+
+	t.Run("the reconnected shim replays the end of a turn a restart left open", func(t *testing.T) {
+		h := updateHarness(t, PodUpdateContract-1)
+		h.reach(StateIdle)
+		h.must(StreamTurnStart{Claim: h.token})
+		h.wantState(StateWorking)
+		h.restart()
+		h.wantState(StateWorking)
+		h.m.deps.PluginContract = PodUpdateContract
+		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
+		if h.m.staleRelaunch == nil {
+			t.Fatal("no relaunch is held for the turn")
+		}
+
+		if err := h.handle(StreamHello{Claim: h.token, Generation: h.generation()}); err != nil {
+			t.Fatalf("the reconnected shim's hello = %v, want nil", err)
+		}
+		h.wantState(StateWorking)
+		h.wantCalls("Resume", 0)
+
+		h.mustQuiet(StreamTurnEnd{Claim: h.token, Generation: h.generation(), Number: 1})
+
+		h.wantState(StateLaunching)
+		h.wantCalls("Resume", 1)
+		if c := h.claim(); c.PluginRelaunchFor != PodUpdateContract {
+			t.Errorf("PluginRelaunchFor after the turn ended = %d, want this daemon's %d", c.PluginRelaunchFor, PodUpdateContract)
+		}
+	})
 }
 
 func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunches(t *testing.T) {

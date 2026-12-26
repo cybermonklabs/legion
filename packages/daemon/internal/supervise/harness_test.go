@@ -234,6 +234,7 @@ type memStore struct {
 	holds      map[Hold]claim.Token
 	left       map[string]bool
 	stopIn     string
+	loseTold   bool
 	stop       func()
 }
 
@@ -523,12 +524,39 @@ func (s *memStore) PutDelivery(_ context.Context, token claim.Token, d Delivery)
 	if _, ok := s.claims[token]; !ok {
 		return fmt.Errorf("put delivery %s: no claim %s", d.ID, token)
 	}
+	if held, ok := s.deliveries[token]; ok && held.ID == d.ID && held.AnsweredTold {
+		d.AnsweredTold = true
+	}
 	s.deliveries[token] = d
 	if !d.ConfirmedAt.IsZero() {
 		s.confirmed[token] = d
 	}
 	s.writes = append(s.writes, "put "+d.ID)
 	return nil
+}
+
+func (s *memStore) TellAnsweredFailures(ctx context.Context, token claim.Token, d Delivery, tell func(context.Context) error) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held, ok := s.deliveries[token]
+	switch {
+	case !ok:
+		return false, fmt.Errorf("mark delivery %s told on %s: %w", d.ID, token, ErrNoSuchDelivery)
+	case held.ID != d.ID:
+		return false, fmt.Errorf("mark delivery %s told on %s: the row holds delivery %s: %w", d.ID, token, held.ID, ErrOtherDelivery)
+	case held.AnsweredTold:
+		return false, nil
+	}
+	if err := tell(ctx); err != nil {
+		return false, err
+	}
+	held.AnsweredFailures, held.AnsweredTold, held.IssuedSends = d.AnsweredFailures, true, d.IssuedSends
+	s.deliveries[token] = held
+	if s.loseTold {
+		s.loseTold = false
+		return false, errAnswerLost
+	}
+	return true, nil
 }
 
 func (s *memStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) (bool, error) {
@@ -1393,6 +1421,27 @@ func (g *gatedConn) lastSend() runtime.Send {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.sends[len(g.sends)-1]
+}
+
+func (h *harness) sweepEvent() RuntimeObservation {
+	return RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}}
+}
+
+func (h *harness) sendGated(start Event) (gated *gatedConn, delivery, send string) {
+	h.t.Helper()
+	gated = newGatedConn()
+	h.conns.Register(h.token, gated)
+	if err := h.m.Handle(h.ctx, start); err != nil {
+		h.t.Fatalf("handle %T: %v", start, err)
+	}
+	delivery = waitFor(h.t, "the send", gated.entered)
+	return gated, delivery, gated.lastSend().ID
+}
+
+func (h *harness) releaseSend(gated *gatedConn) {
+	h.t.Helper()
+	gated.release <- struct{}{}
+	testwait.Returns(h.t, "the machine's decisions in flight to end", h.m.Wait)
 }
 
 type gatedRuntime struct {

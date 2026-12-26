@@ -117,6 +117,10 @@ func (s *switchStore) ReadClaim(ctx context.Context, token claim.Token) (supervi
 	return s.now().ReadClaim(ctx, token)
 }
 
+func (s *switchStore) TellAnsweredFailures(ctx context.Context, token claim.Token, d supervise.Delivery, tell func(context.Context) error) (bool, error) {
+	return s.now().TellAnsweredFailures(ctx, token, d, tell)
+}
+
 type detachedWrites struct{ supervise.Store }
 
 func (s detachedWrites) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {

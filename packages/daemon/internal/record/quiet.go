@@ -14,6 +14,8 @@ type TreeClaim struct {
 	TurnStartedAt time.Time
 }
 
+var restingStates = []supervise.ClaimState{supervise.StateIdle, supervise.StateQueued, supervise.StateFailed}
+
 func TreeClaimsOf(claims []supervise.Claim) []TreeClaim {
 	read := make([]TreeClaim, 0, len(claims))
 	for _, c := range claims {

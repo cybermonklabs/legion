@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -10,7 +11,23 @@ func TestMigrationDropsTheEngineTimersNoticesTheLookBoundsAndTheTicksLists(t *te
 	t.Parallel()
 	store := emptyStore(t)
 	ctx := context.Background()
-	migrateThrough(t, store, 20261224115059)
+	migrateThrough(t, store, unownedReleaseRemovedVersion)
+	indexPredicate := func() string {
+		t.Helper()
+		var predicate string
+		err := store.Pool().QueryRow(ctx, `select pg_get_expr(indpred, indrelid) from pg_index
+			where indexrelid = 'outbox_project_kind_due'::regclass`).Scan(&predicate)
+		if err != nil {
+			t.Fatalf("read outbox_project_kind_due: %v", err)
+		}
+		return predicate
+	}
+	before := indexPredicate()
+	for _, kind := range []string{"'check_look'", "'retro_bound'", "'check_bound'"} {
+		if !strings.Contains(before, kind) {
+			t.Fatalf("outbox_project_kind_due before migration: %s, want %s", before, kind)
+		}
+	}
 	if _, err := store.Pool().Exec(ctx, `insert into issues
 		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'admitted', 1, 'todo', 'A', 1)`); err != nil {
@@ -34,6 +51,10 @@ func TestMigrationDropsTheEngineTimersNoticesTheLookBoundsAndTheTicksLists(t *te
 	}
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
+	}
+	after := indexPredicate()
+	if strings.Contains(after, "'check_look'") || strings.Contains(after, "'retro_bound'") || !strings.Contains(after, "'check_bound'") {
+		t.Fatalf("outbox_project_kind_due after migration: %s, want check_bound and neither retired timer kind", after)
 	}
 	rows, err := store.Pool().Query(ctx, `select kind || ':' || coalesce(payload->>'kind', '') || ':' || (payload ? 'silent')::text || ':' ||
 		(payload ? 'stalledMerges')::text from outbox order by id`)

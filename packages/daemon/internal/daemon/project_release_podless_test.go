@@ -22,7 +22,7 @@ func TestProjectReleaseStopsAClaimWhoseStartHasNoPodYet(t *testing.T) {
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1, State: supervise.StateQueued,
-		Session: "ses-" + string(claim.RoleImplementer), SessionFile: t.TempDir() + "/session.jsonl"}, "")
+		Session: "ses-" + string(claim.RoleImplementer), SessionFile: t.TempDir() + "/session.jsonl"})
 	if err != nil {
 		t.Fatalf("create the implementer's claim: %v", err)
 	}

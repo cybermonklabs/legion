@@ -20,7 +20,7 @@ For a refusal the plugin records, the turn that was refused stays refused, and t
 A run on the model that refused sends the session's history to it again, the content it refused included, so the turn may be refused again; how often is not measured.
 If it is, that model cools again, unless the refusal is OpenAI's `cyber_policy`, which cools nothing.
 
-That needs an Oh My Pi build with the router, which gives extensions `ctx.models.recordFailure`; `.omp-pin` names one, `18.18.6-sami.20261221-233719`.
+The Oh My Pi build named by `.omp-pin` provides the router API `ctx.models.recordFailure` that the extension uses.
 A build with the router from before `18.18.6-sami.20261209-063202` makes the return only at the session's next run: a task whose run goes on for hours stays on the fallback for all of it.
 On a build without it, such as an older release that an operator's own `omp_invocation` names for a tmux daemon or for `legion controller start`, the plugin records nothing and logs one warning for each such refusal, OpenAI's `cyber_policy` refusal apart, for which it logs nothing, and that build's own fallback is all the session has: after a refusal that lands after the text, the session's next turn goes to the model that refused.
 Before its router serves the turn on the next route, Oh My Pi sends a classifier refusal (Anthropic's `refusal` stop) to the model that refused it up to two more times, at once and inside `retry.maxRetries`; an OpenAI `cyber_policy` refusal it never sends again.
@@ -89,7 +89,7 @@ A fresh session that cancels a start in flight checks at the cancel, before taki
 If the step already moved, the daemon returns `409`.
 An architect asks the controller with the `legion` tool's `escalate`, which the daemon queues for the controller as an `architect-escalation` notice (`packages/pi-legion/src/tools.ts`); a phase worker asks its architect.
 The controller's compaction and fresh session have the operator's effect, codes and answer, and only the authentication differs.
-The controller's own agent is a case of its own: a fresh session of it is refused whatever state its claim is in, because the daemon's controller keeper is what starts the controller — it launches a queued one and retries one that failed — where a compaction of it is not refused, since the session, its process and everything the controller holds stay and only the transcript gets shorter.
+The controller's own agent is a case of its own: a fresh session of it is refused whatever state its claim is in, because the daemon's controller keeper is what starts the controller — it launches a queued one, retries one that failed, and ends a turn that stays open longer than `controller_turn_bound_minutes` (90 by default, `0` off) — where a compaction of it is not refused, since the session, its process and everything the controller holds stay and only the transcript gets shorter.
 The controller cannot target its own claim through these actions.
 So the operator's `--claim` is the one way onto that claim.
 A relaunch the daemon makes of a controller whose session is older than `controller_session_max_age_hours` (72 by default, `0` off) starts a fresh session instead of resuming it, and the daemon stops no live controller for its age.

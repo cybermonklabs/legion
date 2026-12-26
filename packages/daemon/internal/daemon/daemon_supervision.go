@@ -276,6 +276,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			supervisionOf.confirmMu.Unlock()
 		}
 	}
+	sup.deps.PromptAnswersReached = supervisionOf.promptAnswersReached
 	supervisionOf.holdReviewDeliveries(sup)
 	p.release.unmarked = sup.sendHeldTasks
 	return supervisionOf, nil

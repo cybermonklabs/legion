@@ -11,7 +11,7 @@ body: >-
   `legion project resume` starts each agent it stopped whose issue is still in the workflow, never
   one in backlog. A new image reaches an issue's pod when that pod is next made: after a backlog and
   `todo`, a pod loss, or an update round that breaking drift opens. Migration
-  `20261224080633_backstop_wakes_removed` deletes each start a backstop queued before the upgrade,
+  `20261225235300_backstop_wakes_removed` deletes each start a backstop queued before the upgrade,
   and the daemon refuses a queued row of the idle release or its backstop.
 time: 2026-12-14T12:23:00Z
 custom:

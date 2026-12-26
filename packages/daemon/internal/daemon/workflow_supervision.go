@@ -214,6 +214,25 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	}()
 }
 
+// The notice a task whose sends keep failing with an answer is told as. The worker stall
+// backstop that first used this kind is gone; the kind is not a timer and stays, so its one
+// remaining writer keeps it here.
+const stallBackstopNotice = "worker-stalled"
+
+func (s *supervision) promptAnswersReached(ctx context.Context, c supervise.Claim, reason string) (bool, error) {
+	if c.Issue == "" || s.plan.enqueue == nil {
+		s.log.Warn("supervise: a pending task keeps failing with an answer, and this daemon has no owner of its issue to tell",
+			"claim", c.Token, "issue", c.Issue, "reason", reason)
+		return false, nil
+	}
+	written, err := s.plan.enqueue(ctx, c.Issue, record.Notice{Kind: stallBackstopNotice, Role: c.Role, Reason: reason})
+	if err == nil && !written {
+		s.log.Warn("supervise: a pending task of a claim of another project's issue keeps failing with an answer; no owner is told",
+			"claim", c.Token, "issue", c.Issue, "reason", reason)
+	}
+	return written, err
+}
+
 func (w *workflowRuntime) releaseReadied(ctx context.Context) {
 	for {
 		architects, ok := w.readied.take(ctx)

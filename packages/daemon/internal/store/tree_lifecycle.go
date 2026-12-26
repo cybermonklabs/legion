@@ -331,3 +331,21 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 		return agents, nil
 	})
 }
+
+func (s *Store) RunningTaskBranches(ctx context.Context, project, issue string) ([]string, error) {
+	what := fmt.Sprintf("read the branches of the running tasks of %s", issue)
+	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, `select distinct t.branch from plan_tasks t
+			join issues i on i.key = t.issue and i.generation = t.generation
+			where lower(i.project) = $1 and i.key = $2 and t.state = 'running' and t.branch not in ('', $3)
+			order by t.branch`, project, issue, claim.IssueBranch(issue))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		branches, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		return branches, nil
+	})
+}

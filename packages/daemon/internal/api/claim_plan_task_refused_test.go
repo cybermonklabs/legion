@@ -25,7 +25,7 @@ func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
 	}
 	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateQueued,
-	}, "role prompt")
+	})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -80,7 +80,7 @@ func TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused(t *testing.T) {
 				}
 			}
 			wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{Tree: "LEGION-208", Issue: key,
-				Role: claim.RoleImplementer, Prompt: "role prompt", PlanTask: tc.planTask}), http.StatusConflict,
+				Role: claim.RoleImplementer, OldPrompt: "role prompt", PlanTask: tc.planTask}), http.StatusConflict,
 				"spawn refused: "+tc.want+". This request launched no agent and sent no task.")
 
 			for token, was := range before {
@@ -147,6 +147,7 @@ func TestControllerStopNamesTheStoppedClaim(t *testing.T) {
 }
 
 func TestControllerStopByClaimAlone(t *testing.T) {
+	t.Parallel()
 	const tree, issue = "LEGION-208", "LEGION-209"
 	h := freshSessionHarness(t, &phaseRestarter{})
 	implementersOfTwoTasks(t, h, true)
@@ -167,7 +168,7 @@ func TestControllerStopByClaimAlone(t *testing.T) {
 	}
 	_, release, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: foreign, Project: outside, Tree: tree, Issue: issue, Role: claim.RoleImplementer, State: supervise.StateQueued,
-	}, "role prompt")
+	})
 	if err != nil {
 		t.Fatalf("create the foreign claim: %v", err)
 	}
@@ -237,7 +238,7 @@ func TestOperatorSpawnRefusesAnAmbiguousRole(t *testing.T) {
 	first := readyPlanAgent(t, h, "implementer")
 	second := readyPlanAgent(t, h, "impl-b")
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{
-		Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, Prompt: "role prompt",
+		Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, OldPrompt: "role prompt",
 	})
 	if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), string(first)) ||
 		!strings.Contains(recorder.Body.String(), string(second)) {
@@ -270,7 +271,7 @@ func TestSpawnNamingAPlanTaskSelectsItsClaimAmongSameRole(t *testing.T) {
 	readyPlanAgent(t, h, "implementer")
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{
 		Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer,
-		Prompt: "role prompt", PlanTask: "b",
+		OldPrompt: "role prompt", PlanTask: "b",
 	})
 	if recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn naming task b beside two live implementer claims = %d %s, want 201", recorder.Code, recorder.Body)

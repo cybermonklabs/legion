@@ -22,7 +22,7 @@ func TestTheSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectAtItsRea
 	seedOtherProjectIssue(t, r, issue)
 	const task = "Summarize the incident for the operator."
 	r.board.place(issue, "todo", "", false)
-	token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, Prompt: "Reply ready and wait.", Task: task})
+	token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait.", Task: task})
 	testwait.Eventually(t, "the spawn to launch", func() bool { return len(r.rt.launchesOf(token)) == 1 })
 	const session = "ses-other-root-architect"
 
@@ -106,7 +106,7 @@ func TestAFactOfTheSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject(t *testi
 			r.boot()
 			seedOtherProjectIssue(t, r, issue)
 			r.board.place(issue, "todo", "", false)
-			token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: role, Prompt: "Reply ready and wait.",
+			token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: role, OldPrompt: "Reply ready and wait.",
 				Task: "Summarize the incident for the operator."})
 			testwait.Eventually(t, "the spawn to launch", func() bool { return len(r.rt.launchesOf(token)) == 1 })
 
@@ -165,7 +165,7 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 		return n, *lease
 	}
 	r.board.place(issue, "todo", "", false)
-	token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."})
+	token := r.d.spawn(api.SpawnRequest{Tree: issue, Issue: issue, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."})
 	testwait.Eventually(t, "the spawn to launch", func() bool { return len(r.rt.launchesOf(token)) == 1 })
 	launched := r.claim(token)
 	const session = "ses-other-architect"

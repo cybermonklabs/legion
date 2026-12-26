@@ -93,7 +93,7 @@ func (p *legionIssuePage) next(t *testing.T, stored time.Time, set ...string) wi
 	if got, want := slices.Sorted(maps.Keys(delta.Set)), slices.Sorted(slices.Values(set)); !slices.Equal(got, want) {
 		t.Fatalf("%s's delta sets %v, want %v: %s", p.what(), got, want, raw)
 	}
-	p.held = requireLandsOnGET(t, p.rig.handler, issueLegionKind, p.held, delta, "")
+	p.held = requireLandsOnRead(t, p.rig.handler, p.rig.database, issueLegionKind, p.held, delta, "")
 	answer := p.answer(t)
 	requireLegionNames(t, p.key, answer)
 	return answer

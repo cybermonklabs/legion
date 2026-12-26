@@ -48,7 +48,7 @@ func TestOverClaimsLeaveTheSupervisor(t *testing.T) {
 		}
 		pending := supervise.Delivery{ID: fmt.Sprintf("delivery-%d", i), Task: strings.Repeat("x", 4096), QueuedAt: time.Now()}
 		_, release, created, err := sup.Create(ctx, supervise.Claim{Token: token, Project: project, Tree: tree,
-			Issue: issue, Role: claim.RoleTester, State: supervise.StateQueued, Pending: &pending}, "")
+			Issue: issue, Role: claim.RoleTester, State: supervise.StateQueued, Pending: &pending})
 		if err != nil || !created {
 			t.Fatalf("create %s: created=%t err=%v", token, created, err)
 		}

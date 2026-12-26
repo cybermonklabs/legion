@@ -27,7 +27,7 @@ func TestAnOperatorsStopOfAClaimAnOutboxStartLaunchesHoldsWhenTheOutboxRunsAgain
 	rt.InPod = true
 	token := mustClaimToken(t, issue.Key, claim.RoleTester)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleTester, State: supervise.StateQueued}, ""); err != nil {
+		Role: claim.RoleTester, State: supervise.StateQueued}); err != nil {
 		t.Fatalf("create the queued tester: %v", err)
 	}
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -118,7 +118,7 @@ func TestAStartQueuedWhileTheStopCutsTheLaunchCanStillRun(t *testing.T) {
 	rt.InPod = true
 	token := mustClaimToken(t, issue.Key, claim.RoleTester)
 	m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleTester, State: supervise.StateQueued}, "")
+		Role: claim.RoleTester, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create the queued tester: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestAnOutboxLaunchThatWaitsOutItsFailedStartsRelaunchesAtItsHeldWakesDeadli
 	for i := 19; i > 0; i-- {
 		failed.LaunchFailureTimes = append(failed.LaunchFailureTimes, now.Add(-time.Duration(i)*time.Minute))
 	}
-	m, _, err := createPinnedForTest(t, sup, ctx, failed, "")
+	m, _, err := createPinnedForTest(t, sup, ctx, failed)
 	if err != nil {
 		t.Fatalf("create the failed claim: %v", err)
 	}
@@ -270,7 +270,7 @@ func TestAStartQueuedAfterARequestThatEndsTheClaimStillLaunches(t *testing.T) {
 			sup.deps.Clock = clock
 			token := mustClaimToken(t, issue.Key, claim.RoleTester)
 			m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree,
-				Issue: issue.Key, Role: claim.RoleTester, State: supervise.StateFailed}, "")
+				Issue: issue.Key, Role: claim.RoleTester, State: supervise.StateFailed})
 			if err != nil {
 				t.Fatalf("create the failed claim: %v", err)
 			}

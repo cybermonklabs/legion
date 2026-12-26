@@ -96,6 +96,7 @@ func TestAnOperatorsSpawnIntoAPodThatCarriesNoExchangeIdentityKeepsItsTask(t *te
 // agent, at its ready, is sent the task the spawn carried. The control is the decision that
 // answered GitHub's answer as its error: the route answered 500 and returned before the task.
 func TestAnOperatorsSpawnWhoseGitHubTokenIsHeldOrWaitsKeepsItsTask(t *testing.T) {
+	t.Parallel()
 	for name, refusal := range map[string]error{
 		"refused": &runtime.CredentialRefused{Err: errors.New("the implement App's github_apps.implement.token_command released no installation on acme")},
 		"waits":   &runtime.CredentialWaits{Err: errors.New("you have exceeded a secondary rate limit"), RetryAfter: time.Minute},

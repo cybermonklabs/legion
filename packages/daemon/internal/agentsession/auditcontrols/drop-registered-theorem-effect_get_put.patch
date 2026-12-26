@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
++++ b/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
+@@ -88,11 +88,6 @@
+       "module": "Cores.AgentSession.Wire",
+       "test": "TestLean_event_get_put"
+     },
+-    {
+-      "name": "AgentSession.effect_get_put",
+-      "module": "Cores.AgentSession.Wire",
+-      "test": "TestLean_effect_get_put"
+-    },
+     {
+       "name": "Codec.decode_encode",
+       "module": "Cores.AgentSessionCodec",

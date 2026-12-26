@@ -348,6 +348,7 @@
     "linger_hours": 72,
     "production_check_hours": 336,
     "pod_update_grace_minutes": 30,
+    "goal_check_interval_minutes": 60,
     "pod_update_max_open_rounds": null,
     "pod_update_rounds_per_minute": null,
     "controller": "operator",

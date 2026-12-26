@@ -71,7 +71,7 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 		putOutboxIssue(t, pool, records, issue)
 		token, session := mustClaimToken(t, issue.Key, claim.RoleImplementer), "ses_implementer_"+issue.Key
 		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-			Role: claim.RoleImplementer, Generation: 1, Session: session, State: supervise.StateQueued, ProjectReleaseStopped: true}, ""); err != nil {
+			Role: claim.RoleImplementer, Generation: 1, Session: session, State: supervise.StateQueued, ProjectReleaseStopped: true}); err != nil {
 			t.Fatal(err)
 		}
 		stop = append(stop, store.ProjectReleaseClaim{Token: token, Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
@@ -285,7 +285,7 @@ func releaseStoppedClaimOf(r *retroOutboxRig, issue record.Issue, role claim.Rol
 	token := mustClaimToken(r.t, issue.Key, role)
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1,
 		Issue: issue.Key, Role: role, Generation: 1, State: supervise.StateQueued, ProjectReleaseStopped: true,
-		Session: retroAgentSession, SessionFile: sessionFileOf(retroAgentSession)}, "")
+		Session: retroAgentSession, SessionFile: sessionFileOf(retroAgentSession)})
 	if err != nil {
 		r.t.Fatalf("record the %s of %s the project release stopped: %v", role, issue.Key, err)
 	}

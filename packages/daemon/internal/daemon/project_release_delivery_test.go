@@ -115,7 +115,7 @@ func stoppedByRelease(t *testing.T, role claim.Role) supervise.Claim {
 
 func (r *releaseDeliveryRig) supervise(t *testing.T, held supervise.Claim) *supervise.Machine {
 	t.Helper()
-	machine, _, err := createPinnedForTest(t, r.sup, context.Background(), held, "")
+	machine, _, err := createPinnedForTest(t, r.sup, context.Background(), held)
 	if err != nil {
 		t.Fatalf("supervise %s: %v", held.Token, err)
 	}

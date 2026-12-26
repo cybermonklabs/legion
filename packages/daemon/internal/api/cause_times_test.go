@@ -151,7 +151,7 @@ func TestALastStartFailureCarriesItsTimeUntilReady(t *testing.T) {
 	}
 	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateQueued,
-	}, "role prompt")
+	})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -193,6 +193,7 @@ func TestALastStartFailureCarriesItsTimeUntilReady(t *testing.T) {
 // charged no launch failure, and both claim views serve GitHub's refusal as its
 // `lastStartFailure`, with its time, and carry no `failure`.
 func TestAHeldLaunchServesGitHubsRefusalAsItsLastStartFailure(t *testing.T) {
+	t.Parallel()
 	h, _ := newSteppedHarness(t)
 	token, err := claim.NewToken(testProject, "LEGION-209", claim.RoleImplementer)
 	if err != nil {
@@ -203,7 +204,7 @@ func TestAHeldLaunchServesGitHubsRefusalAsItsLastStartFailure(t *testing.T) {
 	}
 	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateQueued,
-	}, "role prompt")
+	})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}

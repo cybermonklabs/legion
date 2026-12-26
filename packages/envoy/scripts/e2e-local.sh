@@ -340,7 +340,7 @@ wait_for_listener() {
   local deadline=$((SECONDS + 30))
   local addr
   while ((SECONDS < deadline)); do
-    addr="$(jq -Rnr '[inputs | fromjson? | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$listener_log_file")"
+    addr="$(jq -Rnr '[inputs | fromjson? | objects | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$listener_log_file")"
     if [[ -n "$addr" ]]; then
       listener_url="http://${addr}"
       return 0

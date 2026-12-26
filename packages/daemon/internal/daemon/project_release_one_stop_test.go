@@ -23,7 +23,7 @@ func TestASecondStopOfAClaimAfterAFailedSettlementMakesNoSecondCut(t *testing.T)
 	pane := workingPane(token)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, Session: "ses_implementer", State: supervise.StateReady,
-		Locator: pane, ActivityAt: time.Now()}, ""); err != nil {
+		Locator: pane, ActivityAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	stop := []store.ProjectReleaseClaim{{Token: token, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,

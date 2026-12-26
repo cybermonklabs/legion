@@ -63,7 +63,7 @@ func TestSupervisorEvictsEachCleanOverClaim(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		m, release, created, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: tree, Issue: issue, Role: claim.RoleTester, State: supervise.StateQueued}, "")
+		m, release, created, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: tree, Issue: issue, Role: claim.RoleTester, State: supervise.StateQueued})
 		if err != nil || !created {
 			t.Fatalf("create %s: created=%t err=%v", token, created, err)
 		}
@@ -116,7 +116,7 @@ func TestMachineOfReturnsAnOverClaimWithoutRememberingIt(t *testing.T) {
 	}
 	created := make(chan createdClaim, 1)
 	go func() {
-		other, releaseOther, wasCreated, err := r.sup.Create(ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-881", Issue: "LEGION-881", Role: claim.RoleTester, State: supervise.StateQueued}, "")
+		other, releaseOther, wasCreated, err := r.sup.Create(ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-881", Issue: "LEGION-881", Role: claim.RoleTester, State: supervise.StateQueued})
 		created <- createdClaim{other, releaseOther, wasCreated, err}
 	}()
 	other := <-created
@@ -172,7 +172,7 @@ func TestConcurrentCreateAndLookupShareOnePinnedOverMachine(t *testing.T) {
 			<-start
 			if create {
 				m, release, created, err := r.sup.Create(ctx, supervise.Claim{Token: token, Project: r.project, Tree: stored.Tree,
-					Issue: stored.Issue, Role: stored.Role, State: supervise.StateQueued}, "")
+					Issue: stored.Issue, Role: stored.Role, State: supervise.StateQueued})
 				results <- result{m, release, err, !created, true}
 				return
 			}

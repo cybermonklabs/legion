@@ -766,21 +766,21 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		if act := "setting " + waitChild + " to icebox, then to done"; !strings.Contains(body, act) {
 			t.Fatalf("the message of the close of %s = %q, want it to name the asker's act %q", waitChild, body, act)
 		}
-		checkerSuspends := func() int {
+		checkerEnds := func() int {
 			count := 0
-			for _, row := range superviseRowsOf(t, rig.pool, waitChild, "suspend") {
+			for _, row := range superviseRowsOf(t, rig.pool, waitChild, "end_session") {
 				if row.Role == claim.RoleTester {
 					count++
 				}
 			}
 			return count
 		}
-		suspended, pods := checkerSuspends(), len(issueSuspensions(t, rig.pool, waitChild))
+		ended, pods := checkerEnds(), len(issueSuspensions(t, rig.pool, waitChild))
 		icebox := closedBy("a-person", 4)
 		icebox.Status, icebox.Type = "icebox", "issue.updated"
 		rig.observe(icebox)
-		if got := checkerSuspends(); got != suspended {
-			t.Errorf("the suspends of %s's checking role after a-person's icebox = %d, want %d: the icebox keeps its running check", waitChild, got, suspended)
+		if got := checkerEnds(); got != ended {
+			t.Errorf("the session ends of %s's checking role after a-person's icebox = %d, want %d: the icebox keeps its running check", waitChild, got, ended)
 		}
 		if got := len(issueSuspensions(t, rig.pool, waitChild)); got != pods {
 			t.Errorf("the issue suspensions of %s after a-person's icebox = %d, want %d: the running check keeps the pod", waitChild, got, pods)

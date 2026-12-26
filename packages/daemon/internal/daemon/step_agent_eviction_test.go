@@ -46,7 +46,7 @@ func overStepAgent(t *testing.T, keep bool) (workflow.StepAgent, *store.Store, c
 	}
 	machine, release, created, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209",
 		Issue: "LEGION-209", Role: claim.RoleTester, TreeEpoch: life.Epoch, State: supervise.StateWorking, Session: "ses-fixed",
-		SessionFile: "/sessions/fixed.jsonl", Generation: 3}, "")
+		SessionFile: "/sessions/fixed.jsonl", Generation: 3})
 	if err != nil || !created {
 		t.Fatalf("keep=%t: create the tester's claim: created=%t err=%v", keep, created, err)
 	}

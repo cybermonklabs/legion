@@ -146,8 +146,8 @@ func TestTransformedBaseCarryRename(t *testing.T) {
 	if !slices.Equal(o.result.Moves, []string{asksID}) {
 		t.Fatalf("Moves = %v, want [%s]", o.result.Moves, asksID)
 	}
-	if p1, p2 := testrepo.Git(t, h.dir, "rev-parse", "HEAD^1"), testrepo.Git(t, h.dir, "rev-parse", "HEAD^2"); p1 != h.head || p2 != h.upstream {
-		t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p1, p2, h.head, h.upstream)
+	if p := revParse(t, h.dir, "HEAD^1", "HEAD^2"); p[0] != h.head || p[1] != h.upstream {
+		t.Fatalf("the carry's merge has parents %s %s, want H %s and U %s", p[0], p[1], h.head, h.upstream)
 	}
 	checkCarried(t, h.dir, "HEAD")
 	if status := testrepo.Git(t, h.dir, "status", "--porcelain"); status != "" {
@@ -241,8 +241,8 @@ func TestTransformedBaseCarryJJWorkspace(t *testing.T) {
 			if o.err != nil || o.code != 0 {
 				t.Fatalf("the jj carry did not carry clean:\n%s", o)
 			}
-			merge := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", "commit_id")
-			if parents := testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", `parents.map(|c| c.commit_id()).join(" ")`); parents != h.head+" "+h.upstream {
+			merge, parents, _ := strings.Cut(testrepo.JJ(t, ws, "log", "--no-graph", "-r", "@-", "-T", `commit_id ++ " " ++ parents.map(|c| c.commit_id()).join(" ")`), " ")
+			if parents != h.head+" "+h.upstream {
 				t.Fatalf("the jj merge has parents %s, want %s %s", parents, h.head, h.upstream)
 			}
 			r := openRepo(t, ws)
@@ -253,7 +253,7 @@ func TestTransformedBaseCarryJJWorkspace(t *testing.T) {
 			if got != want {
 				t.Fatalf("the jj carry gave tree %s, the git carry %s", got, want)
 			}
-			noLeftovers(t, ws)
+			noLeftovers(t, r)
 		})
 	}
 }

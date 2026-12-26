@@ -17,7 +17,7 @@ func TestASecondIssueCloseOfAnEndedClaimChangesNothingAnyoneSees(t *testing.T) {
 	ctx := context.Background()
 	token := mustClaimToken(t, pauseIssue, claim.RoleTester)
 	machine, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: pauseIssue, Issue: pauseIssue,
-		Role: claim.RoleTester, State: supervise.StateQueued}, "")
+		Role: claim.RoleTester, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create the tester: %v", err)
 	}

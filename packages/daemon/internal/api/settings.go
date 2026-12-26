@@ -62,6 +62,7 @@ type Settings struct {
 	LingerHours                             float64                    `json:"linger_hours"`
 	ProductionCheckHours                    float64                    `json:"production_check_hours"`
 	PodUpdateGraceMinutes                   float64                    `json:"pod_update_grace_minutes"`
+	GoalCheckIntervalMinutes                float64                    `json:"goal_check_interval_minutes,omitempty"`
 	PodUpdateMaxOpenRounds                  *int                       `json:"pod_update_max_open_rounds"`
 	PodUpdateRoundsPerMinute                *int                       `json:"pod_update_rounds_per_minute"`
 	Controller                              config.ControllerLaunch    `json:"controller"`
@@ -350,6 +351,7 @@ func SettingsOf(cfg config.Config) Settings {
 		LingerHours:                             cfg.Linger.Hours(),
 		ProductionCheckHours:                    cfg.ProductionCheckBound.Hours(),
 		PodUpdateGraceMinutes:                   cfg.PodUpdateGrace.Minutes(),
+		GoalCheckIntervalMinutes:                cfg.GoalCheckInterval.Minutes(),
 		PodUpdateMaxOpenRounds:                  cfg.PodUpdateMaxOpenRounds,
 		PodUpdateRoundsPerMinute:                cfg.PodUpdateRoundsPerMinute,
 		Controller:                              cfg.ControllerLaunch,

@@ -375,9 +375,10 @@ func TestMicroVMRoleStageHelper(t *testing.T) {
 }
 
 type microVMStage struct {
-	t     *testing.T
-	plan  microVMPlan
-	cover RoleCover
+	t      *testing.T
+	plan   microVMPlan
+	cover  RoleCover
+	launch roleInitLauncher
 }
 
 func runMicroVMStage(t *testing.T, plan microVMPlan) error {
@@ -387,8 +388,7 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 	if err := mountTmpfs(plan.Mount, "size=32m"); err != nil {
 		return err
 	}
-	roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
-	s := &microVMStage{t: t, plan: plan, cover: RoleCover{
+	s := &microVMStage{t: t, plan: plan, launch: roleInitHelperLaunch(t, stageSelf), cover: RoleCover{
 		RolesDir: filepath.Join(plan.Mount, "roles"), Home: filepath.Join(plan.Mount, "home"),
 		HomeMounts: filepath.Join(plan.Mount, "home-mounts"), FixedRoot: filepath.Join(plan.Mount, "fixed"),
 	}}

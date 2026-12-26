@@ -451,10 +451,21 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil {
 		return err
 	}
-	checks, statuses := ciListed(*pr, statusesUnread)
-	body := "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(now.shown) + statuses + ciMessageEnd
+	delivered, err := deliveredCheckFailures(ctx, tx, *pr)
+	if err != nil {
+		return err
+	}
+	bodyOf := func(pr record.PullRequest) string {
+		checks, statuses := ciListed(pr, statusesUnread)
+		return "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(settledViewOf(pr).shown) + statuses + ciMessageEnd
+	}
+	body := bodyOf(*pr)
 	for _, to := range addressed {
-		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
+		message := body
+		if remaining := withoutDeliveredCheckFailures(*pr, delivered[string(to.token)]); len(remaining.Failing) != len(pr.Failing) {
+			message = bodyOf(remaining) + " Failures already reported are omitted from this summary."
+		}
+		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: message}); err != nil {
 			return err
 		}
 	}
@@ -1054,6 +1065,8 @@ func (r round) stuckAs(other round) bool {
 		r.cause == other.cause && r.head == other.head
 }
 
+const headChecksUnrecorded = "GitHub's read of the head found no check of it running, and no check run of it is stored"
+
 func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome) string {
 	held := ""
 	switch outcome {
@@ -1063,8 +1076,12 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 	case classify.MergeWaitsToldReviewRequested:
 		held = fmt.Sprintf(" GitHub holds %d review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet.", *pr.ReviewsRequested)
 	}
+	checks := headChecks(pr)
+	if checks == "" {
+		checks = headChecksUnrecorded
+	}
 	return fmt.Sprintf("the reviewer's approval stands on head %s of pull request %s, and GitHub reports that head %s.%s %s",
-		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, headChecks(pr))
+		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, checks)
 }
 
 func mergesInRound(pr record.PullRequest, own bool) bool {
