@@ -1374,21 +1374,25 @@ var (
 // own and reads the stored rows with them laid on.
 // A proposed basis instead previews the edit against stored heads only.
 func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis) ([]AttributedHead, error) {
-	var rows pgx.Rows
-	var err error
+	rows, err := queryAttributedHeads(ctx, q, issueKey, answers, proposed, nil)
+	return scanAttributedHeads(rows, err, issueKey)
+}
+
+func queryAttributedHeads(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis, shared *[2]string) (pgx.Rows, error) {
 	switch {
+	case shared != nil:
+		return q.Query(ctx, sharedPullRequestHeadRepoQuery, issueKey, shared[0], shared[1])
 	case proposed != nil:
 		var urls []string
 		if proposed.Links != nil {
 			urls = *proposed.Links
 		}
-		rows, err = q.Query(ctx, headsAttributedAfterRead, issueKey, proposed.Repo, proposed.Links != nil, urls)
+		return q.Query(ctx, headsAttributedAfterRead, issueKey, proposed.Repo, proposed.Links != nil, urls)
 	case answers.empty():
-		rows, err = q.Query(ctx, headsAttributedWriterRead, issueKey)
+		return q.Query(ctx, headsAttributedWriterRead, issueKey)
 	default:
-		rows, err = q.Query(ctx, headsAttributedAnsweredRead, append([]any{issueKey}, answers.args()...)...)
+		return q.Query(ctx, headsAttributedAnsweredRead, append([]any{issueKey}, answers.args()...)...)
 	}
-	return scanAttributedHeads(rows, err, issueKey)
 }
 
 var headsAttributedAfterRead = "with recursive " + linkedPullsTerm("\n\t"+storedIssueLinkURLs+` and not $3::boolean

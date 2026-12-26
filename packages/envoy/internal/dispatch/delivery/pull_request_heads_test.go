@@ -557,6 +557,112 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 	}
 }
 
+func TestSharedPullRequestHeadRepoKeepsTheHistoryOfOneIssuePullRequest(t *testing.T) {
+	t.Parallel()
+	type pull struct {
+		repo, readVia, state string
+		number               int
+		otherIssue, linked   bool
+		former               []string
+	}
+	for _, tc := range []struct {
+		name  string
+		pulls []pull
+		want  string
+	}{
+		{name: "no attributed or linked pull requests"},
+		{
+			name:  "both commits are former heads",
+			pulls: []pull{{repo: gadgetsRepo, number: 720, state: "open", former: []string{formerH0, formerH1}}},
+			want:  gadgetsRepo,
+		},
+		{
+			name: "former heads of different pull requests do not combine",
+			pulls: []pull{
+				{repo: gadgetsRepo, number: 720, state: "open", former: []string{formerH0}},
+				{repo: gadgetsRepo, number: 721, state: "open", former: []string{formerH1}},
+			},
+		},
+		{
+			name: "the same number in different repositories does not combine histories",
+			pulls: []pull{
+				{repo: gadgetsRepo, number: 720, state: "open", former: []string{formerH0}},
+				{repo: forkRepo, number: 720, state: "open", former: []string{formerH1}},
+			},
+		},
+		{
+			name:  "a closed unmerged pull request proves nothing",
+			pulls: []pull{{repo: gadgetsRepo, number: 720, state: "closed", former: []string{formerH0, formerH1}}},
+		},
+		{
+			name:  "another issues pull request proves nothing",
+			pulls: []pull{{repo: gadgetsRepo, number: 720, state: "open", otherIssue: true, former: []string{formerH0, formerH1}}},
+		},
+		{
+			name:  "an external link supplies the pull request",
+			pulls: []pull{{repo: gadgetsRepo, number: 720, state: "open", otherIssue: true, linked: true, former: []string{formerH0, formerH1}}},
+			want:  gadgetsRepo,
+		},
+		{
+			name:  "a merged parents history is keyed by the parent and answers for the fork",
+			pulls: []pull{{repo: parentRepo, readVia: forkRepo, number: 720, state: "merged", former: []string{formerH0, formerH1}}},
+			want:  forkRepo,
+		},
+		{
+			name: "matching repositories keep their order regardless of read time",
+			pulls: []pull{
+				{repo: gadgetsRepo, number: 720, state: "open", former: []string{formerH0, formerH1}},
+				{repo: forkRepo, number: 721, state: "open", former: []string{formerH0, formerH1}},
+			},
+			want: gadgetsRepo,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 320)
+			other := seedHeadIssue(t, ctx, pool, 321)
+			for index, row := range tc.pulls {
+				owner := issue
+				if row.otherIssue {
+					owner = other
+				}
+				at := formerHeadsAt(index)
+				head := PullRequestHead{
+					Repo: row.repo, Number: row.number, HeadSHA: formerH2, HeadRef: "legion/work", BaseRef: "main",
+					State: row.state, IssueKey: &owner, AttributionSource: "title", AttributionComplete: true,
+					ReadVia: row.readVia, CheckedAt: &at, URL: fmt.Sprintf("https://github.com/%s/pull/%d", row.repo, row.number),
+				}
+				if row.state == "merged" {
+					head.MergeCommitSHA, head.MergedAt = formerH3, &at
+				}
+				if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `
+					insert into pull_request_former_heads (repo, number, head_sha)
+					select $1, $2, unnest($3::text[])`, row.repo, row.number, row.former); err != nil {
+					t.Fatal(err)
+				}
+				if row.linked {
+					if _, err := pool.Exec(ctx, `
+						insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, head.URL); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			recorder := &storetest.StatementRecorder{}
+			traced := storetest.Traced(t, pool, recorder, nil)
+			if got, err := SharedPullRequestHeadRepo(ctx, traced, issue, formerH0, formerH1); err != nil || got != tc.want {
+				t.Fatalf("shared pull request repository = %q, %v; want %q", got, err, tc.want)
+			}
+			if sent := recorder.Statements(); len(sent) != 1 {
+				t.Fatalf("shared pull request membership sent %d statements, want one snapshot of attribution and history", len(sent))
+			}
+		})
+	}
+}
+
 func TestNewestPullRequestHeadTakesTheOpenOneElseTheMergedOne(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

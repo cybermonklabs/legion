@@ -2,10 +2,7 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -95,13 +92,21 @@ var sharedPullRequestHeadRepoQuery = `
 
 // SharedPullRequestHeadRepo reads the repository of a stored open or merged issue pull request
 // that has held both commits as heads. An empty repository means no such pull request is stored.
+// Attribution and former-head membership use one statement so a concurrent close or reopen
+// cannot combine a former lifetime's attribution with the next lifetime's history.
 func SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
-	var repo string
-	err := q.QueryRow(ctx, sharedPullRequestHeadRepoQuery, issue, from, to).Scan(&repo)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+	rows, err := queryAttributedHeads(ctx, q, issue, HeadAnswers{}, nil, &[2]string{from, to})
+	if err != nil {
+		return "", err
 	}
-	return repo, err
+	defer rows.Close()
+	var repo string
+	if rows.Next() {
+		if err := rows.Scan(&repo); err != nil {
+			return "", err
+		}
+	}
+	return repo, rows.Err()
 }
 
 func headAttributedQuery() string {

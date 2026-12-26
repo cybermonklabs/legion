@@ -150,20 +150,6 @@ func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *t
 			run(t, tour.served, row, route, row.setup(t, tour, unborn), unborn)
 		})
 	}
-	for _, row := range issueKeyBodyRows() {
-		t.Run(row.name(), func(t *testing.T) {
-			route := tour.mountedRoute(t, row.route)
-			project, request := row.base(t, tour, route)
-			if project == "" {
-				project = tour.project(t)
-			}
-			unborn := unbornKey(t, project)
-			body := tourBodyMap(t, request.Body)
-			row.mutate(body, unborn)
-			request.Body = body
-			run(t, tour.served, row, route, request, unborn)
-		})
-	}
 	reviewRow := issueKeyRow{
 		route: "PUT /api/v2/going-runs/{id}/plan-review", field: "rows[].values{}",
 		status: http.StatusBadRequest, code: "GOING_PLAN_REVIEW_INPUT",
@@ -206,6 +192,20 @@ func TestEveryWriteThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLock(t *t
 			t.Fatalf("the review did not approve the edited blocker: %+v, %v", reviewed, err)
 		}
 	})
+	for _, row := range issueKeyBodyRows() {
+		t.Run(row.name(), func(t *testing.T) {
+			route := tour.mountedRoute(t, row.route)
+			project, request := row.base(t, tour, route)
+			if project == "" {
+				project = tour.project(t)
+			}
+			unborn := unbornKey(t, project)
+			body := tourBodyMap(t, request.Body)
+			row.mutate(body, unborn)
+			request.Body = body
+			run(t, tour.served, row, route, request, unborn)
+		})
+	}
 	for _, name := range slices.Sorted(maps.Keys(wanted)) {
 		if !covered[name] {
 			t.Errorf("no row ran for %s, which the census records as taking an issue key", name)
