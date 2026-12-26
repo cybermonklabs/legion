@@ -232,7 +232,7 @@ func wakeProducers() []wakeProducer {
 				sent := rig.sendFrom(t, "ses_wake_row_sender", target, fields)
 				sent.requireStatus(t, "the send to the stopped session", http.StatusOK)
 				awaitNoWakeInFlight(t, rig.deps.wakes)
-				return wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}
+				return wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, bus.MsgIDKey(contracts.Envelope{DedupeKey: dedupeKey}))}
 			},
 		},
 		{
@@ -247,7 +247,7 @@ func wakeProducers() []wakeProducer {
 				}) {
 					t.Fatalf("the durable logged no wake of %s for event %s; its wake lines: %+v", target, item.EventID, reports)
 				}
-				return wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, item.DedupeKey)}
+				return wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, bus.MsgIDKey(item))}
 			},
 		},
 		{
@@ -521,7 +521,7 @@ func TestAWakeOfAProjectReachesNoOtherProjectsSubject(t *testing.T) {
 	handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), stored.Sequence)
 	awaitNoWakeInFlight(t, rig.deps.wakes)
 	requireOneWakeOnEachSubject(t, "P's agent wake", storedWakeCopies(t, rig.harness.client, wakeKindAgent, target),
-		wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, dedupeKey)}, privateSubject)
+		wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, bus.MsgIDKey(contracts.Envelope{DedupeKey: dedupeKey}))}, privateSubject)
 	requireConsumerHoldsNothing(t, rig.harness.client, consumer)
 }
 
@@ -563,7 +563,7 @@ func TestAProjectWakeCopyRaisesNoDeliveryAndNoWake(t *testing.T) {
 	}
 
 	agent := "ses_wake_copy_subject"
-	key := agentWakeKeyOf(agent, id.New())
+	key := agentWakeKeyOf(agent, bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()}))
 	report := wakeReport{Kind: wakeKindAgent, Session: agent, At: contracts.NowMillis()}
 	item, ok := wakeReportEnvelope(logging.New("test"), report, keyedEventID(key), key)
 	if !ok {
