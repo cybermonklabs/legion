@@ -284,6 +284,7 @@ refresh_interval_ms = 300000
 [mcp_servers.legion]
 command = %s
 args = [%s]
+tools = { legion = { approval_mode = "approve" } }
 env_vars = [
   "CODEX_HOME", "LEGION_CODEX_THREAD_FILE", "LEGION_CODEX_CLAIM_FILE", "LEGION_CODEX_LEGION_BINARY",
   "LEGION_BOOT_TOKEN_FILE", "LEGION_DAEMON_URL", "LEGION_ROLE", "LEGION_GENERATION", "LEGION_ISSUE", "LEGION_WORKSPACE",
