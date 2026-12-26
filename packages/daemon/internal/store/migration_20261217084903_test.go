@@ -63,12 +63,37 @@ func applyNoWayBackAbove(t *testing.T, store *Store, version int) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
+	prerequisiteCleanup := map[int]string{
+		coreRunnerVersion: `drop table core_effects, core_events, core_subjects`,
+		20261217084904:    `drop table core_live_obligations, core_outage_origins, core_obligation_tables`,
+		20261217084905:    `drop table core_start_errors`,
+		20261221033520:    `drop table close_comments`,
+		20261221115720:    `drop table experiment_owner_plan_selections`,
+		treeFenceVersion:  `drop function legion_tree_fence() cascade;
+			drop function legion_fence_cascades(oid, text, text[], oid[])`,
+		20261222161400:    `alter table task_attestations
+				drop constraint task_attestations_pkey,
+				drop column task_block_id, drop column attester_block_id, drop column step_id,
+				add primary key (issue, generation, task, attester, position);
+			alter table step_starts drop column block_id;
+			alter table plan_tasks drop column block_id`,
+	}
+	var temporaryVersions []int
 	for _, migration := range all {
 		if migration.Version <= version {
 			continue
 		}
-		if _, err := migrations.WayBack(migration.Version); errors.Is(err, migrations.ErrNoWayBack) {
+		if _, needed := prerequisiteCleanup[migration.Version]; needed {
 			applyVersion(t, store, migration.Version)
+			temporaryVersions = append(temporaryVersions, migration.Version)
+		} else if _, err := migrations.WayBack(migration.Version); errors.Is(err, migrations.ErrNoWayBack) {
+			applyVersion(t, store, migration.Version)
+		}
+	}
+	for _, temporary := range slices.Backward(temporaryVersions) {
+		execAll(t, store, prerequisiteCleanup[temporary])
+		if _, err := store.Pool().Exec(t.Context(), `delete from schema_version where version = $1`, temporary); err != nil {
+			t.Fatalf("remove the expected schema's temporary migration %d: %v", temporary, err)
 		}
 	}
 }

@@ -3,12 +3,14 @@ package daemon
 import (
 	"context"
 	"testing"
+	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
-
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func TestTaskLaunchKeepsPlacementOnlyInDispatch(t *testing.T) {
@@ -16,54 +18,75 @@ func TestTaskLaunchKeepsPlacementOnlyInDispatch(t *testing.T) {
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	r := newIssueRig(t)
+	const task, role = "test", "critic"
+	const repo = "acme/widgets"
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	const base = "1123456789abcdef0123456789abcdef01234567"
+	const marker = "confirmed-native-tester-prompt"
+	const readiness = 6
+	var prepared []string
+	var legacyReads int
+	builder := planCriticSpecs(t, r.project, custodyTestIssue, planwords.TypeTesting, marker,
+		func(context.Context, string, claim.Role, claim.Token, time.Time) (string, string, error) {
+			legacyReads++
+			return head, base, nil
+		}, &prepared)
+	builder.models = []string{"m-plan"}
 	r.sup.store, r.sup.deps.Store = st, st
-	r.sup.deps.Specs = custodyPlacementSpecs{}
-	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "review", 5)
+	r.sup.deps.Specs = builder
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, readiness)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
 		t.Fatal(err)
 	}
-	const repo = "acme/widgets"
-	const head = "afc27ea4919b09d87d4eded8c9fd40ff2636f666"
-	client := &custodyPlacementClient{taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}
-	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
-	definition := dispatch.WorkflowTask{ID: "review", Role: "reviewer", Repository: repo, PullRequest: 41}
+	client := &taskConfirmationTestClient{team: take.TeamRun}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
+		outbox: &outbox{supervisor: r.sup}}
+	definition := dispatch.WorkflowTask{ID: task, Role: role, Type: string(planwords.TypeTesting), Model: "m-plan",
+		RolePrompt: new("# Critic\n\n" + marker), Repository: repo, PullRequest: 41}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
-		PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: 41, Head: head}},
-		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "review", TeamRun: take.TeamRun,
+		PullRequests: []dispatch.WorkflowPull{{Repository: repo, Number: 41, Head: head, Base: base}},
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
 			Definition: definition, Current: true}},
 	}
-	slot := dispatch.WorkflowTaskSlot{Key: "review", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: readiness}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	if calls := r.rt.CallsOf("Spawn"); len(calls) != 0 {
+		t.Fatalf("the refused tester confirmation started %d processes", len(calls))
+	}
+	client.acceptedRevision = readiness
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}
 	calls := r.rt.CallsOf("Spawn")
-	if len(calls) != 1 || calls[0].Spec.ReviewHead != head {
-		t.Fatalf("runtime launches = %+v, want exactly one using Dispatch's confirmed revision %s", calls, head)
+	if len(calls) != 1 || client.confirmations == 0 {
+		t.Fatalf("the tester started %d processes after %d accepted confirmations, want one confirmed launch", len(calls), client.confirmations)
+	}
+	spec := calls[0].Spec
+	requirePlanCriticLaunch(t, "the confirmed native tester", spec, marker)
+	if spec.Role != role || spec.ReviewHead != head || spec.ReviewBase != base || legacyReads != 0 {
+		t.Fatalf("the confirmed launch is role %s at %q..%q with %d legacy reads, want %s at %s..%s without a legacy read",
+			spec.Role, spec.ReviewBase, spec.ReviewHead, legacyReads, role, base, head)
+	}
+	if spec.Env[workspace.ReviewHeadEnv] != head || spec.Env[workspace.ReviewBaseEnv] != base {
+		t.Fatalf("the tester's launch environment gives %q..%q, want %s..%s",
+			spec.Env[workspace.ReviewBaseEnv], spec.Env[workspace.ReviewHeadEnv], base, head)
 	}
 	var localPlacement bool
 	var generation uint64
 	if err := st.Pool().QueryRow(ctx, `select to_jsonb(l) ? 'placement', process_generation from task_agent_launches l
-		where issue = $1 and task_key = 'review' and attempt = $2::uuid and launch = 1`, custodyTestIssue, custodyTestAttempt).
+		where issue = $1 and task_key = $2 and attempt = $3::uuid and launch = 1`, custodyTestIssue, task, custodyTestAttempt).
 		Scan(&localPlacement, &generation); err != nil {
 		t.Fatal(err)
 	}
-	if generation == 0 || localPlacement {
-		t.Fatalf("local custody has process generation %d and placement column %t, want a process generation with placement kept in Dispatch", generation, localPlacement)
+	if generation == 0 || generation != spec.Generation || localPlacement {
+		t.Fatalf("local custody has process generation %d and placement column %t, want generation %d with placement kept in Dispatch",
+			generation, localPlacement, spec.Generation)
 	}
-}
-
-type custodyPlacementClient struct{ taskConfirmationTestClient }
-
-func (c *custodyPlacementClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
-	confirmed, err := c.taskConfirmationTestClient.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
-	if err == nil {
-		confirmed.Placement = &report.Placement{Workspace: "issue", PlaceKey: issue, Repository: binding.Repository,
-			Revision: binding.Revision, PullRequest: binding.PullRequest}
-	}
-	return confirmed, err
 }
 
 type custodyPlacementSpecs struct{}

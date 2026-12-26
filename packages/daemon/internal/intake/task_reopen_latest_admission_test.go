@@ -100,3 +100,42 @@ func TestFirstRootStartKeepsOnlyTheCurrentReadmission(t *testing.T) {
 		})
 	}
 }
+
+func TestParentStatusRepairEndsClosedPeriodWithoutAdmitting(t *testing.T) {
+	const issue = "ACME-1"
+	closedAt := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	history := []json.RawMessage{
+		json.RawMessage(`{"id":115,"seq":15,"type":"issue.closed","issue_key":"ACME-1","payload":{"key":"ACME-1","status":"done","closed_at":"2026-12-10T12:00:00Z","close":{"disposition":"verified","request_id":"a45df778-7cbd-44bf-88a8-904d3f019d26"}}}`),
+		json.RawMessage(`{"id":116,"seq":16,"type":"result.recorded","issue_key":"ACME-1","created_at":"2026-12-10T12:01:00Z","payload":{"verdict":"fail","result_id":"closed-receipt","check_block_id":"doc"}}`),
+		json.RawMessage(`{"id":117,"seq":17,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"system","id":"parent-status-rule"},"payload":{"key":"ACME-1","status":"in_progress","labels":["legion"],"changed":["status","closed_at"]}}`),
+		json.RawMessage(`{"id":118,"seq":18,"type":"result.recorded","issue_key":"ACME-1","created_at":"2026-12-10T12:01:00Z","payload":{"verdict":"fail","result_id":"after-repair","check_block_id":"doc"}}`),
+		json.RawMessage(`{"id":119,"seq":19,"type":"issue.updated","issue_key":"ACME-1","actor":{"kind":"user","id":"admitter"},"payload":{"key":"ACME-1","status":"todo","labels":["legion"],"changed":["status"]}}`),
+	}
+	read := func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+		if key != issue || after != 14 {
+			t.Fatalf("read %s after %d, want %s after 14", key, after, issue)
+		}
+		return dispatch.EventPage{Events: history, Last: 19}, nil
+	}
+	if got, err := ReadTaskReopenRecovery(t.Context(), read, issue, 15, 17, closedAt); err == nil || !strings.Contains(err.Error(), "no authorized admission") {
+		t.Fatalf("the repair alone returned %+v, %v, want no authorized admission", got, err)
+	}
+	got, err := ReadTaskReopenRecovery(t.Context(), read, issue, 15, 19, closedAt)
+	if err != nil || got.Reopen.Event != 117 || got.Hint.Event != 119 || got.Issue.PersonActor != "admitter" ||
+		len(got.Failures) != 1 || got.Failures[0].Event != 116 {
+		t.Fatalf("recovery returned %+v, %v, want repair 117, admission 119, and only the closed result 116", got, err)
+	}
+	scoped := []json.RawMessage{history[0], history[1], history[2], history[4]}
+	for _, through := range []int64{0, 17, 19} {
+		withGap := func(context.Context, string, int64) (dispatch.EventPage, error) {
+			return dispatch.EventPage{Events: scoped, Last: 19, OwnIssueThrough: through}, nil
+		}
+		result, err := ReadTaskReopenRecovery(t.Context(), withGap, issue, 15, 19, closedAt)
+		if through < 18 && (err == nil || !strings.Contains(err.Error(), "unavailable at revision 18")) {
+			t.Fatalf("the unqualified page hid a record: returned %+v, %v", result, err)
+		}
+		if through >= 18 && (err != nil || result.Hint.Event != 119 || len(result.Failures) != 1 || result.Failures[0].Event != 116) {
+			t.Fatalf("the scoped page returned %+v, %v, want authorized admission 119 and closed result 116", result, err)
+		}
+	}
+}

@@ -192,7 +192,14 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			snapshot.Status == record.DoneStatus && hint.Kind == "result.recorded"):
 			err = q.applyTaskChildResult(ctx, snapshot, hint)
 		case hint.Lifecycle && !resumed:
-			resumed, err = q.applyLifecycle(ctx, snapshot, hint)
+			change, fact, readErr := intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+			if readErr != nil {
+				return readErr
+			}
+			if change.ParentStatusRepair {
+				return q.observeParentStatusRepair(ctx, snapshot, hint.Event, fact)
+			}
+			resumed, err = q.applyLifecycle(ctx, snapshot, hint, change, fact)
 		case hint.Reload && snapshot.Open && snapshot.Status == "todo" && snapshot.Parent == nil && snapshot.Labeled:
 			var history *intake.TaskRootHistoryRead
 			history, resumed, err = q.recoverTaskRootReopen(ctx, snapshot)
@@ -665,14 +672,22 @@ func (q *taskIssueQueue) applyRecoveredTaskClosedPeriod(ctx context.Context, clo
 	return nil
 }
 
-func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through int64) (*intake.TaskRootHistoryRead, error) {
-	issue, err := store.ReadOnly(ctx, q.work.pool, "read a root before its stop", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+func (q *taskIssueQueue) recoverUnobservedVerifiedClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through int64) (*intake.TaskRootHistoryRead, error) {
+	return q.recoverUnobservedClose(ctx, snapshot, through, false)
+}
+
+func (q *taskIssueQueue) recoverUnobservedClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through int64, parentRepair bool) (*intake.TaskRootHistoryRead, error) {
+	issue, err := store.ReadOnly(ctx, q.work.pool, "read a root before applying its status move", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, snapshot.Issue)
 	})
 	if err != nil || issue == nil || issue.VerifiedClosedRoot() || !issue.TaskRootNeedsHistory(through) {
 		return nil, err
 	}
-	closed, err := intake.ReadUnobservedTaskClose(ctx, q.work.dispatch.EventsPage, issue.Key, issue.LastDispatchSeq, through)
+	read := intake.ReadUnobservedTaskClose
+	if parentRepair {
+		read = intake.ReadCloseBeforeParentStatusRepair
+	}
+	closed, err := read(ctx, q.work.dispatch.EventsPage, issue.Key, issue.LastDispatchSeq, through)
 	if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
 		return nil, nil
 	}
@@ -687,6 +702,9 @@ func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context,
 		return &intake.TaskRootHistoryRead{After: issue.LastDispatchSeq, Through: through}, nil
 	}
 	fact := closed.Fact.(intake.DispatchIssue)
+	if fact.VerifiedCloseAt == nil {
+		return nil, q.applyTaskCloseFact(ctx, closed.Event, fact)
+	}
 	recovered, err := intake.ReadTaskReopenProgress(ctx, q.work.dispatch.EventsPage, issue.Key, fact.Seq, through, *fact.VerifiedCloseAt)
 	if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
 		return nil, nil
@@ -720,13 +738,27 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 	return q.applyTaskLifecycle(ctx, snapshot, reopen.Hint, reopen.Change, reopen.Issue, false)
 }
 
-func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) (bool, error) {
-	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
-	if err != nil {
-		return false, err
+func (q *taskIssueQueue) observeParentStatusRepair(ctx context.Context, snapshot dispatch.WorkflowSnapshot, id int64, fact intake.DispatchIssue) error {
+	if snapshot.Status != fact.Status {
+		return nil
 	}
+	if snapshot.Revision > fact.Seq {
+		_, latest, err := intake.ReadLatestParentStatusRepair(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq-1, snapshot.Revision)
+		if err != nil || latest != id {
+			return err
+		}
+	}
+	if snapshot.Parent == nil {
+		if _, err := q.recoverUnobservedClose(ctx, snapshot, fact.Seq, true); err != nil {
+			return err
+		}
+	}
+	return q.work.applyParentStatusRepair(ctx, id, fact)
+}
+
+func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, change intake.TaskIssueLifecycle, fact intake.DispatchIssue) (bool, error) {
 	if snapshot.Open && snapshot.Parent == nil && taskLifecycleStops(snapshot, change) {
-		history, err := q.recoverVerifiedCloseBeforeTaskStop(ctx, snapshot, hint.Revision)
+		history, err := q.recoverUnobservedVerifiedClose(ctx, snapshot, hint.Revision)
 		if err != nil {
 			return false, err
 		}

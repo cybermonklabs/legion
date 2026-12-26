@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func generationRig(t *testing.T) (*newsPathRig, *supervise.Machine, *fake.Conn, claim.Token) {
@@ -55,6 +58,58 @@ func (r *newsPathRig) reenter(key string) {
 	}
 }
 
+func (r *newsPathRig) approveReentryGate(child string, version int) {
+	r.t.Helper()
+	reentered := readIssue(r.t, r.pool, child)
+	if reentered.Phase != phase.Admitted {
+		r.t.Fatalf("%s entered %s before approval of version %d, want admitted", child, reentered.Phase, version)
+	}
+	r.inTx(func(tx pgx.Tx) error {
+		gates, err := r.records.GatesOf(r.ctx, tx, r.root)
+		if err != nil {
+			return err
+		}
+		gate := gates[record.DesignStepSpec]
+		if gate.LatestVersion != version || record.GateOpen(gate) {
+			return fmt.Errorf("the root gate %+v before approval, want version %d with its gate closed", gate, version)
+		}
+		return nil
+	})
+	var reads []string
+	r.admission.UseTaskReader(func(issue string) { reads = append(reads, issue) })
+	r.dispatchEvent(intake.DispatchArtifactApproved, version)
+	r.admission.UseTaskReader(nil)
+	if !slices.Contains(reads, child) {
+		r.t.Fatalf("approval of version %d asked to reload %v, want a reload of the reentered child %s", version, reads, child)
+	}
+
+	// This legacy fixture has no task queue to consume the reload.
+	ctx := r.engine.OpenFact(r.ctx)
+	if err := store.TransactScoped(ctx, r.pool, "the approved child's first phase", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		gates, err := r.records.GatesOf(ctx, tx, r.root)
+		if err != nil {
+			return err
+		}
+		gate := gates[record.DesignStepSpec]
+		if !record.GateOpen(gate) || gate.ApprovedVersion == nil || *gate.ApprovedVersion != version {
+			return fmt.Errorf("the root gate %+v does not stand open at version %d", gate, version)
+		}
+		issue, err := r.records.Issue(ctx, tx, child)
+		if err != nil {
+			return err
+		}
+		if issue == nil || issue.Generation != reentered.Generation || issue.Status != "in_progress" || issue.Phase != phase.Admitted {
+			return fmt.Errorf("the reloaded child is %+v, want generation %d admitted and in progress", issue, reentered.Generation)
+		}
+		if err := r.engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
+			return err
+		}
+		return r.engine.SettleFact(ctx, tx)
+	}); err != nil {
+		r.t.Fatalf("start the child's first phase after the approval: %v", err)
+	}
+}
+
 func (r *newsPathRig) toldRows(issue string) int {
 	r.t.Helper()
 	var rows int
@@ -92,7 +147,7 @@ func TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt(t *tes
 	}
 	r.wantUntold("after the old run's turn ended", pathChild)
 
-	r.dispatchEvent(intake.DispatchArtifactApproved, 6)
+	r.approveReentryGate(pathChild, 6)
 	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
 		t.Fatalf("%s still stands at admitted after the gate opened, want its first phase started: the case's own premise", pathChild)
 	}
@@ -118,7 +173,7 @@ func TestAPromptSentBeforeAChildsReentryConfirmsNothingForItsNextRun(t *testing.
 	}
 	r.wantUntold("after the old run's turn ended", pathChild)
 
-	r.dispatchEvent(intake.DispatchArtifactApproved, 6)
+	r.approveReentryGate(pathChild, 6)
 	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
 		t.Fatalf("%s still stands at admitted after the gate opened, want its first phase started: the case's own premise", pathChild)
 	}

@@ -56,6 +56,15 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 		fact := intake.ListedIssue(summary)
 		if !fact.AdmissionBound() {
+			if recorded := records[fact.Key]; recorded != nil && recorded.Project == w.dispatchProject &&
+				(recorded.Phase == phase.Done || recorded.Phase == phase.Verifying && recorded.Parent == nil) &&
+				fact.Status == "in_progress" && recorded.Behind(fact.Seq) &&
+				(!w.engine.NeedsTaskRootReopen(*recorded) || recorded.DispatchStatus != fact.Status) {
+				if err := w.observeParentStatusRepair(ctx, fact.Key, recorded.LastDispatchSeq, fact.Seq); err != nil {
+					w.log.Warn("could not observe the parent status repair; it will be read again", "issue", fact.Key, "error", err)
+					w.oweIssueReconcile(fact.Key)
+				}
+			}
 			continue
 		}
 		recorded := records[fact.Key]
@@ -150,6 +159,52 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 		return snapshot.Revision > fact.Seq, nil
 	}
 	return w.taskIssues.recoverTaskChildTodo(ctx, snapshot)
+}
+
+func (w *workflowRuntime) observeParentStatusRepair(ctx context.Context, issue string, after, through int64) error {
+	fact, id, err := intake.ReadLatestParentStatusRepair(ctx, w.dispatch.EventsPage, issue, after, through)
+	if err != nil || id == 0 {
+		return err
+	}
+	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, issue)
+	if err != nil {
+		return err
+	}
+	if snapshot.Issue != issue || snapshot.Project != w.dispatchProject || snapshot.Revision < fact.Seq {
+		return fmt.Errorf("the current workflow does not cover the parent status repair of %s at revision %d", issue, fact.Seq)
+	}
+	return w.taskIssues.observeParentStatusRepair(ctx, snapshot, id, fact)
+}
+
+func (w *workflowRuntime) applyParentStatusRepair(ctx context.Context, id int64, fact intake.DispatchIssue) error {
+	write := taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, fact.Key)
+		if err != nil || issue == nil || issue.Outdates(record.EventSeq, fact.Seq) {
+			return err
+		}
+		if issue.Phase != phase.Done {
+			return fmt.Errorf("Dispatch repaired %s at revision %d before the daemon recorded its close", fact.Key, fact.Seq)
+		}
+		if err := w.records.PutDispatchIssue(ctx, tx, record.DispatchReading{
+			Key: issue.Key, Project: issue.Project, Seq: fact.Seq, Status: record.Carry(fact.Status), Applied: true,
+		}); err != nil {
+			return err
+		}
+		var shown string
+		var revision int64
+		err = tx.QueryRow(ctx, `select status, status_seq from dispatch_issues where key = $1`, issue.Key).Scan(&shown, &revision)
+		if err != nil || revision != fact.Seq || shown != fact.Status {
+			return err
+		}
+		issue.DispatchStatus = shown
+		// Recovery uses the verified close's sequence to find its retained results.
+		if !w.engine.NeedsTaskRootReopen(*issue) {
+			issue.LastDispatchSeq = revision
+		}
+		return w.engine.WriteIssue(ctx, tx, *issue)
+	})
+	_, err := intake.ApplyFact(ctx, w.pool, "dispatch", intake.DispatchEventID(id), fact, write)
+	return err
 }
 
 func (w *workflowRuntime) taskRootIssueAt(ctx context.Context, key, project, status string, revision int64) (dispatch.Issue, error) {

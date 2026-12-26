@@ -388,6 +388,7 @@ func TestOutsideSpawnKeepsTheSelectedTeamPodAndItsArchitect(t *testing.T) {
 	worker := workerSpec(t)
 	worker.TaskScope, worker.TaskPodUID = true, architect.Sandbox.PodUID
 	worker.Repository = ghrepo.MustParse("acme/source")
+	worker.DefaultBranch = "release"
 	worker.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: "review", Profile: "tester"}
 	var bound runtime.Locator
 	worker.PrepareTaskPodStart = func(_ context.Context, loc runtime.Locator) error {
@@ -399,7 +400,8 @@ func TestOutsideSpawnKeepsTheSelectedTeamPodAndItsArchitect(t *testing.T) {
 		t.Fatalf("placed worker = %+v, reserved worker = %+v, architect = %+v", loc, bound, architect)
 	}
 	start := lastStart(t, g, worker.Claim)
-	if env := startEnv(start); env[workspace.TaskRepositoryVariable] != "acme/source" || env["LEGION_WORKSPACE"] == "" {
+	if env := startEnv(start); env[workspace.TaskRepositoryVariable] != "acme/source" ||
+		env[workspace.TaskDefaultBranchVariable] != "release" || env["LEGION_WORKSPACE"] == "" {
 		t.Fatalf("the selected slot did not receive its workspace inputs: %+v", env)
 	}
 	if old, err := g.r.Probe(g.ctx, architect); err != nil || old.Kind != runtime.Alive {

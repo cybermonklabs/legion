@@ -74,10 +74,19 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		basis, err := s.issueEventBasis(r.Context(), page, arguments)
+		var historyAfter *int64
+		if r.Header.Get("Dispatch-Issue-History") == "own" && r.URL.Query().Has("after") &&
+			len(options.ids) == 0 && len(options.excludeTypes) == 0 {
+			historyAfter = &options.after
+		}
+		basis, err := s.readIssueEventBasis(r.Context(), page, arguments, historyAfter)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		if basis.ownHistory {
+			// Only child events can be hidden from the issue feed through this revision.
+			w.Header().Set("Dispatch-Issue-History", strconv.Itoa(basis.lastSeq))
 		}
 		kept = listAnswerKeyFor(r, eventFeedRoute, key, "")
 		kept.etag = s.eventFeedETag(who, basis, options, kept.sight, trees)
@@ -136,19 +145,31 @@ func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options ev
 }
 
 type eventFeedBasis struct {
-	lastSeq   int
-	createdAt time.Time
-	scopes    string
-	held      bool
+	lastSeq    int
+	createdAt  time.Time
+	scopes     string
+	ownHistory bool
+	held       bool
 }
 
 func (s *server) issueEventBasis(ctx context.Context, page string, arguments []any) (eventFeedBasis, error) {
+	return s.readIssueEventBasis(ctx, page, arguments, nil)
+}
+
+func (s *server) readIssueEventBasis(ctx context.Context, page string, arguments []any, historyAfter *int64) (eventFeedBasis, error) {
 	query := issueEventBasisNoPage
 	if page != "" {
 		query = issueEventBasisHead + page + issueEventBasisTail
 	}
 	var basis eventFeedBasis
-	err := s.deps.Store.Pool.QueryRow(ctx, query, arguments...).Scan(&basis.lastSeq, &basis.createdAt, &basis.scopes)
+	destinations := []any{&basis.lastSeq, &basis.createdAt, &basis.scopes}
+	if historyAfter != nil {
+		arguments = append(arguments, *historyAfter)
+		query += fmt.Sprintf(`, (select count(*) from events h
+			where h.issue_key = i.key and h.seq > $%[1]d and h.seq <= i.last_seq) = i.last_seq - $%[1]d`, len(arguments))
+		destinations = append(destinations, &basis.ownHistory)
+	}
+	err := s.deps.Store.Pool.QueryRow(ctx, query+` from issues i where i.key = $1`, arguments...).Scan(destinations...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return eventFeedBasis{}, nil
 	}
@@ -162,8 +183,8 @@ func (s *server) issueEventBasis(ctx context.Context, page string, arguments []a
 var (
 	issueEventBasisHead = `select i.last_seq, i.created_at, coalesce((select md5(string_agg(` + eventScopeEvidence("p") + `, ',' order by p.seq))
 			from (select e.seq, e.type, e.payload from events e`
-	issueEventBasisTail   = `) p), '') from issues i where i.key = $1`
-	issueEventBasisNoPage = `select i.last_seq, i.created_at, ''::text from issues i where i.key = $1`
+	issueEventBasisTail   = `) p), '')`
+	issueEventBasisNoPage = `select i.last_seq, i.created_at, ''::text`
 )
 
 func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {

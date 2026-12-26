@@ -254,6 +254,13 @@ func TestTaskIssueLifecycleUsesOnlyTheMatchingDispatchReceipt(t *testing.T) {
 			next:    TaskIssueLifecycle{Resumed: true}},
 		{name: "unqualified session parks", actor: `{"kind":"session","id":"worker"}`,
 			payload: `{"key":"LEGION-1","status":"backlog","changed":["status"]}`},
+		{name: "the parent status rule repaired the issue", actor: `{"kind":"system","id":"parent-status-rule"}`,
+			payload: `{"key":"LEGION-1","status":"in_progress","changed":["status"]}`,
+			next:    TaskIssueLifecycle{ParentStatusRepair: true}},
+		{name: "a session named like the parent status rule", actor: `{"kind":"session","id":"parent-status-rule"}`,
+			payload: `{"key":"LEGION-1","status":"in_progress","changed":["status"]}`},
+		{name: "the parent status rule changed no status", actor: `{"kind":"system","id":"parent-status-rule"}`,
+			payload: `{"key":"LEGION-1","status":"in_progress","changed":["labels"]}`},
 		{name: "payload names another issue", actor: `{"kind":"user","id":"operator"}`,
 			payload: `{"key":"LEGION-2","status":"backlog","changed":["status"]}`,
 			refused: true},
@@ -273,4 +280,42 @@ func TestTaskIssueLifecycleUsesOnlyTheMatchingDispatchReceipt(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLatestParentStatusRepairStopsAtTheListedRevision(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-1"
+	events := []json.RawMessage{
+		json.RawMessage(`{"id":21,"seq":3,"type":"issue.updated","issue_key":"LEGION-1","actor":{"kind":"system","id":"parent-status-rule"},"payload":{"key":"LEGION-1","status":"in_progress","changed":["status"]}}`),
+		json.RawMessage(`{"id":22,"seq":4,"type":"issue.updated","issue_key":"LEGION-1","actor":{"kind":"user","id":"operator"},"payload":{"key":"LEGION-1","status":"in_progress","changed":["labels"]}}`),
+		json.RawMessage(`{"id":23,"seq":5,"type":"issue.updated","issue_key":"LEGION-1","actor":{"kind":"user","id":"operator"},"payload":{"key":"LEGION-1","status":"todo","changed":["status"]}}`),
+	}
+	read := func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+		if key != issue || after != 2 {
+			t.Fatalf("read %s after %d, want %s after 2", key, after, issue)
+		}
+		return dispatch.EventPage{Events: events, Last: 5}, nil
+	}
+	fact, id, err := ReadLatestParentStatusRepair(t.Context(), read, issue, 2, 4)
+	if err != nil || id != 21 || fact.Key != issue || fact.Seq != 3 || fact.Status != "in_progress" {
+		t.Fatalf("the listing at revision 4 gives event %d, fact %+v, %v, want the repair at revision 3", id, fact, err)
+	}
+	if _, id, err = ReadLatestParentStatusRepair(t.Context(), read, issue, 2, 5); err != nil || id != 0 {
+		t.Fatalf("the listing after the person's newer move gave event %d, %v, want no repair", id, err)
+	}
+	short := func(context.Context, string, int64) (dispatch.EventPage, error) {
+		return dispatch.EventPage{Events: events[:1], Last: 3}, nil
+	}
+	if _, id, err = ReadLatestParentStatusRepair(t.Context(), short, issue, 2, 4); err == nil || id != 0 {
+		t.Fatalf("the short history gave event %d, %v, want an unavailable observation", id, err)
+	}
+	t.Run("the parent repair remains visible across a hidden child event", func(t *testing.T) {
+		scoped := func(context.Context, string, int64) (dispatch.EventPage, error) {
+			return dispatch.EventPage{Events: events[:1], Last: 3, OwnIssueThrough: 4}, nil
+		}
+		fact, id, err := ReadLatestParentStatusRepair(t.Context(), scoped, issue, 1, 4)
+		if err != nil || id != 21 || fact.Seq != 3 || fact.Status != "in_progress" {
+			t.Fatalf("the scoped read through the repair gave event %d, fact %+v, %v", id, fact, err)
+		}
+	})
 }

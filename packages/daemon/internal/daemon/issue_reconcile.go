@@ -37,6 +37,11 @@ type issueReconcileOwed struct {
 }
 
 func (w *workflowRuntime) wakeIssueReconcile(issue string) {
+	w.oweIssueReconcile(issue)
+	wake(w.issueReconcileWake)
+}
+
+func (w *workflowRuntime) oweIssueReconcile(issue string) {
 	w.issueReconcileMu.Lock()
 	if w.issueReconcileOwed.issues == nil {
 		w.issueReconcileOwed.issues = map[string]bool{}
@@ -44,7 +49,6 @@ func (w *workflowRuntime) wakeIssueReconcile(issue string) {
 	w.issueReconcileOwed.issues[issue] = true
 	w.flowReasonVersion.Add(1)
 	w.issueReconcileMu.Unlock()
-	wake(w.issueReconcileWake)
 }
 
 func (w *workflowRuntime) wakeIssueRelist() {

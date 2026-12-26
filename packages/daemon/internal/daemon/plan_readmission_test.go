@@ -33,9 +33,17 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 			board := startScratchDispatchOn(t, scratchDispatchOptions{})
 			r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, 1, config.Project{})
 			root, child := r.key, r.childInBacklog()
-			r.givePlan("implementer", "reviewer")
-			r.openGate(phase.Implementing)
-			r.walkSteps([]string{"implementer", "reviewer"})
+			mergingPhase(t, r.st.Pool(), root)
+			branch := claim.IssueBranch(root)
+			if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen,
+					Issue: root, Repo: liveRepo, Number: r.number, Branch: branch, HeadSHA: stepRecordsHead, Failing: []string{}})
+			}); err != nil {
+				t.Fatalf("record the retained plan's pull request: %v", err)
+			}
+			r.github.open(branch, r.number)
+			r.github.merged(r.number)
+			r.publishMergeOf(r.number, root, stepRecordsHead, "main")
 			r.waitPhaseOf(root, phase.Verifying)
 			r.doneByPerson()
 			r.waitLingerEnded(1)

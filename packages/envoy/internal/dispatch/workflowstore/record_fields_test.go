@@ -47,12 +47,15 @@ func TestEveryNameARecordWriteChangesIsAFieldOfItsRecord(t *testing.T) {
 	grouped := PlanWrite{
 		ID: uuid.NewString(), Issue: "LEG-1", Group: "owner", Source: new(PlanSourceOwner), Generation: new(int64(1)),
 		Document: PlanDocument{ArtifactID: uuid.NewString(), Version: 2},
+		ProductionCheckRole: new("tester"), TextEditBaseVersion: new(1),
 		Tasks:    []PlanTask{{ID: "default", Role: "implementer"}},
 	}
-	requireEveryFieldStated(t, []any{owner, grouped})
+	cancelled := owner
+	cancelled.Tasks, cancelled.CancelAll = []PlanTask{}, true
+	requireEveryFieldStated(t, []any{owner, grouped, cancelled})
 	defaulted := owner
 	defaulted.Source, defaulted.Document = new(PlanSourceDefault), PlanDocument{}
-	for _, write := range []PlanWrite{owner, defaulted, grouped} {
+	for _, write := range []PlanWrite{owner, defaulted, grouped, cancelled} {
 		_, stated, err := write.attributes()
 		if err != nil {
 			t.Fatalf("state the plan write %+v: %v", write, err)
@@ -80,7 +83,7 @@ func requireRecordFields(t *testing.T, name string, record reflect.Type, stated 
 	names, want := []string{}, []string{}
 	for _, field := range stated {
 		names = append(names, field.name)
-		if field.name != AttributeProject && field.name != AttributeStartOrdinal {
+		if field.name != AttributeProject && field.name != AttributeStartOrdinal && field.name != attributePlanTextEditReceipt {
 			want = append(want, field.name)
 		}
 	}
