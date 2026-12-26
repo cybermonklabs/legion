@@ -7,9 +7,11 @@ body: |-
   weights, Identifier warnings and Dispatch topics. Code comments that held text moved out of the
   server README are deleted, the package comments of `cmd/dispatch` and `internal/pgmigrate`
   among them, and each fact of theirs that the code cannot show is now on its module's page or in
-  `packages/envoy/ARCHITECTURE.md`. The migration header notes that cited deleted text keep only
-  their replaces lines; no migration statement changes. The running-dispatch, merge-bot, envoy
-  and infrastructure pages say what the code does. The usage of `natstail` says that `NATS_URLS`
+  `packages/envoy/ARCHITECTURE.md`. Migration header notes and complete standalone comment blocks
+  between statements that cited deleted text are removed, including comments whose citations
+  depended on those cuts. Existing replacement identities remain, and no migration statement changes.
+  The running-dispatch, merge-bot, envoy and infrastructure pages say what the code does.
+  The usage of `natstail` says that `NATS_URLS`
   overrides `envoy.natsUrls`, names the service token or Google identity token it connects with
   beside the nkey seed, and says which of those variables conflict. The HTTP API reference
   includes routes that require a person's current sign-in and states that agent tokens cannot
