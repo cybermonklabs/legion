@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { COMMIT_ID } from "./commit-id";
 import { DISPATCH_HANDOFF_BODY_MAX, isJsonObjectText, PROJECT_KEY_PATTERN } from "./dispatch-tools";
-import { COMMIT_ID_PATTERN } from "./dispatch-tools-constants";
 import { goBlankPattern } from "./go-blank";
 import { legionStepRole as stepRole } from "./legion-claim-recovery";
 import {
@@ -696,6 +695,7 @@ const legionIssue = z.object({
   assignments: z.array(legionAssignment).optional(),
   podHold: legionPodHold.optional(),
   closeWait: legionCloseWait.optional(),
+  goal: z.object({ openedAt: timestamp.optional(), nextCheckAt: timestamp.optional() }).optional(),
   branchRefused: legionBranchRefused.optional(),
   claimLeft: legionClaimLeft.optional(),
   startWaitsForPod: z
@@ -877,6 +877,7 @@ const legionCapabilityState = z.object({
 const legionSettings = z.looseObject({
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
   blocker_merge_ends_wait: z.boolean().optional(),
+  goal_check_interval_minutes: z.number().positive().optional(),
 });
 
 const legionCacheView = z.object({
@@ -1913,7 +1914,7 @@ export const LegionHandoffCompleteRequest = z
       .strictObject({
         repo: nonEmptyString,
         number: z.number().int().positive(),
-        mergeCommit: z.string().regex(COMMIT_ID_PATTERN),
+        mergeCommit: z.string().regex(COMMIT_ID),
       })
       .optional(),
   })
@@ -1941,7 +1942,7 @@ export const LegionHandoffCompleteRequest = z
     (request) =>
       request.mergedPullRequest === undefined ||
       (request.commit !== undefined &&
-        COMMIT_ID_PATTERN.test(request.commit) &&
+        COMMIT_ID.test(request.commit) &&
         request.verdict === "" &&
         request.report === undefined &&
         request.checkOpenedAt === undefined &&

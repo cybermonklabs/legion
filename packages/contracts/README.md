@@ -38,9 +38,9 @@ Change the source and regenerate; never edit these by hand.
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile),
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
-  `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go` and
-  `role_chain_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
-  `fixtures/envoy-native/`),
+  `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
+  `role_chain_generated.go` and `marks_generated.go` (the words and bounds of
+  `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
   and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
@@ -308,6 +308,15 @@ In that case, a consumer reads `check_runs` as each App's newest run.
 `check_runs`, the groups and `failing_checks` are unchanged by this field.
 `fixtures/checks-settlement/runs-of-two-apps.json` holds a settlement with it.
 Older consumers ignore the field; older listeners send none and drop the extra App runs when they next write the record.
+
+The payload's `repository_id` and `repository_node_id` name the repository by GitHub's ids, beside `repo`, its owner/name: the numeric id in decimal digits, as the lane writes ids, and the GraphQL node id.
+A renamed repository keeps both ids under its new name, and a repository made later under the old name has ids of its own, so a consumer tells apart two repositories that held one name by the ids, where `repo` is the same.
+The listener's record of the head keeps the ids of the newest webhook delivery that changed it: a check run, a check suite, a workflow run, a commit status, a verdict run the listener left out, or a delivery that only gave the record its webhook mark.
+A write that names none, such as Dispatch's read of GitHub's check runs, keeps the record's.
+Each field is left out where no such delivery named it: a record such a delivery has not changed since the listener's release with the fields, or one only Dispatch's reads wrote.
+The ids are no part of the snapshot, so a settlement with them and one without them, of the same runs, have one `snapshot`.
+`fixtures/checks-settlement/repository-ids.json` holds a settlement with both.
+Older consumers ignore the fields; older listeners send neither and drop the record's ids when they next write it.
 
 The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status.
 The field is left out when the record holds no status.

@@ -32,8 +32,9 @@ const ISSUE = "LEGION-208";
 const STANDING = "c0de0000000000000000000000000000000000ff";
 const TIP = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
 const HEAD = "9f2c81d4e6b70a35c9d8e1f4a2b6038d5c7e9a14";
-const HEAD_64 = "24cad8b4dbeabf4cddb5eafd08bb6f35c93bbbbab76561714b75ff8eb1f13da8";
-const STANDING_64 = "8accd64783894c6c0f3f89c649bd92d210eea3d5d339a8e738446388ec20862c";
+const SHA256_STANDING = `4e3aaa1c${"5".repeat(52)}f560`;
+const SHA256_TIP = `210d${"3".repeat(56)}1323`;
+const SHA256_HEAD = `9f2c${"8".repeat(56)}9a14`;
 const REMOTE = 'remote_bookmarks(exact:"legion/LEGION-208", exact:"origin")';
 const body = (head?: unknown) =>
   JSON.stringify({ schemaVersion: 1, issue: ISSUE, ...(head === undefined ? {} : { head }) });
@@ -47,18 +48,14 @@ function daemonFixture(name: string): Record<string, unknown> {
   );
 }
 
-function fakeJj(
-  pushed = true,
-  branch?: string,
-  standing = STANDING
-): { jj: JjRunner; calls: string[][] } {
+function fakeJj(pushed = true, branch?: string): { jj: JjRunner; calls: string[][] } {
   const calls: string[][] = [];
   const jj: JjRunner = async (args, cwd) => {
     expect(cwd).toBe(env.LEGION_WORKSPACE);
     calls.push([...args]);
     const revision = args[args.indexOf("-r") + 1];
-    if (revision === "@-") return standing;
-    if (revision === `${REMOTE} & ${standing}::`) return pushed ? TIP : "";
+    if (revision === "@-") return STANDING;
+    if (revision === `${REMOTE} & ${STANDING}::`) return pushed ? TIP : "";
     if (revision === REMOTE && branch !== undefined) return branch;
     throw new Error(`unexpected jj ${args.join(" ")}`);
   };
@@ -235,30 +232,15 @@ test("every file-backed role sends its report and the head it names", async () =
   }
 });
 
-test("a report whose head has 64 digits sends that head", async () => {
-  for (const [phase, role] of [
-    ["planning", "planner"],
-    ["testing", "tester"],
-    ["reviewing", "reviewer"],
-  ] as const) {
-    const { jj, calls } = fakeJj();
-    const report = body(HEAD_64);
-    await expect(
-      findHandoffReport({ phase, completionPhase: phase, role, env, jj, report })
-    ).resolves.toEqual({ commit: HEAD_64, report });
-    expect(calls).toEqual([]);
-  }
-});
-
 test("a report naming no head, or one of another shape, leaves those three without a commit", async () => {
   const unreadable = [
     body(),
     body(HEAD.slice(0, 39)),
     body(HEAD.toUpperCase()),
     body(`${HEAD} `),
-    body(HEAD_64.slice(0, 63)),
-    body(`${HEAD_64}0`),
-    body(HEAD_64.toUpperCase()),
+    body(SHA256_HEAD.slice(0, 63)),
+    body(`${SHA256_HEAD}0`),
+    body(SHA256_HEAD.toUpperCase()),
     body(42),
     body(null),
   ];
@@ -275,6 +257,67 @@ test("a report naming no head, or one of another shape, leaves those three witho
       expect(calls).toEqual([]);
     }
   }
+});
+
+test("every file-backed role sends the 64-digit head of a SHA-256 repository its report names", async () => {
+  const report = body(SHA256_HEAD);
+  for (const [phase, role] of [
+    ["planning", "planner"],
+    ["testing", "tester"],
+    ["reviewing", "reviewer"],
+  ] as const) {
+    const { jj, calls } = fakeJj();
+    await expect(
+      findHandoffReport({ phase, completionPhase: phase, role, env, jj, report })
+    ).resolves.toEqual({ commit: SHA256_HEAD, report });
+    expect(calls).toEqual([]);
+  }
+});
+
+test("the implementer of a SHA-256 repository sends its report and the pushed 64-digit @- it names", async () => {
+  const carried = `${REMOTE} & ${SHA256_STANDING}::`;
+  const calls: string[][] = [];
+  const jj: JjRunner = async (args, cwd) => {
+    expect(cwd).toBe(env.LEGION_WORKSPACE);
+    calls.push([...args]);
+    const revision = args[args.indexOf("-r") + 1];
+    if (revision === "@-") return SHA256_STANDING;
+    if (revision === carried) return SHA256_TIP;
+    throw new Error(`unexpected jj ${args.join(" ")}`);
+  };
+  const report = body(SHA256_STANDING);
+  await expect(findHandoffReport({ ...IMPLEMENTING, env, jj, report })).resolves.toEqual({
+    commit: SHA256_STANDING,
+    report,
+  });
+  expect(calls).toEqual([READ_STANDING, ["log", "-r", carried, "--no-graph", "-T", "commit_id"]]);
+});
+
+test("the implementer of a SHA-256 repository whose branch went after its pull request merged sends the 64-digit merged head", async () => {
+  const calls: string[][] = [];
+  const jj: JjRunner = async (args, cwd) => {
+    expect(cwd).toBe(env.LEGION_WORKSPACE);
+    calls.push([...args]);
+    const revision = args[args.indexOf("-r") + 1];
+    if (revision === "@-") return SHA256_STANDING;
+    if (revision === REMOTE || revision === `${REMOTE} & ${SHA256_STANDING}::`) return "";
+    throw new Error(`unexpected jj ${args.join(" ")}`);
+  };
+  const report = body(SHA256_STANDING);
+  await expect(
+    findHandoffReport({
+      ...IMPLEMENTING,
+      env,
+      jj,
+      report,
+      pullRequest: { ...MERGED, head: SHA256_STANDING },
+    })
+  ).resolves.toEqual({ commit: SHA256_STANDING, report });
+  expect(calls).toEqual([
+    READ_STANDING,
+    ["log", "-r", `${REMOTE} & ${SHA256_STANDING}::`, "--no-graph", "-T", "commit_id"],
+    READ_BRANCH,
+  ]);
 });
 
 test("every other completion sends the commit the workspace stands on, and any report it is given for the daemon to judge", async () => {
@@ -522,7 +565,7 @@ test("an implementer whose report names no readable head is refused naming what 
       const { jj, calls } = fakeJj();
       await expect(findHandoffReport({ ...IMPLEMENTING, phase, env, jj, report })).rejects.toThrow(
         new Error(
-          'your implement report names no head: complete again with the report\'s `head` set to the full lower-case commit id you pushed as `@-`, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded'
+          'your implement report names no head: complete again with the report\'s `head` set to the commit you pushed as `@-`, its whole id of 40 lowercase hex characters, or 64 for a SHA-256 repository, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded'
         )
       );
       expect(calls).toEqual([]);
@@ -536,7 +579,7 @@ test("a phase the role works with no report is refused naming the report", async
     findHandoffReport({ phase: "testing", completionPhase: "testing", role: "tester", env, jj })
   ).rejects.toThrow(
     new Error(
-      "the tester's completion of testing carries its test report: call handoff_complete again with `report`, the text of one JSON object holding `head`, the full lower-case commit id the work it reports was done against, and the fields your role's instructions give"
+      "the tester's completion of testing carries its test report: call handoff_complete again with `report`, the text of one JSON object holding `head`, the commit the work it reports was done against, its whole id of 40 lowercase hex characters, or 64 for a SHA-256 repository, and the fields your role's instructions give"
     )
   );
   expect(calls).toEqual([]);
@@ -716,23 +759,6 @@ test("an implementer standing on the merged head of the branch GitHub deleted se
   expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
 });
 
-test("a merged pull request's 64-digit head is kept, and an implementer standing on it reports it as its record names it", async () => {
-  const { jj, calls } = fakeJj(false, "", STANDING_64);
-  await expect(
-    findHandoffReport({
-      ...IMPLEMENTING,
-      env,
-      jj,
-      report: body(STANDING_64),
-      pullRequest: { ...MERGED, head: STANDING_64 },
-    })
-  ).resolves.toEqual({ commit: STANDING_64, report: body(STANDING_64) });
-  expect(calls).toEqual([
-    READ_STANDING,
-    ["log", "-r", `${REMOTE} & ${STANDING_64}::`, "--no-graph", "-T", "commit_id"],
-    READ_BRANCH,
-  ]);
-});
 test("an implementer standing on another commit than the merged head of its deleted branch is refused naming that head", async () => {
   for (const named of [STANDING, TIP]) {
     const { jj, calls } = fakeJj(false, "");
@@ -760,7 +786,7 @@ test("an implementer whose branch is not on origin and whose pull request has no
     { ...MERGED, state: "closed" },
     { repo: MERGED.repo, number: MERGED.number, state: "merged" },
     { ...MERGED, head: STANDING.toUpperCase() },
-    { ...MERGED, head: STANDING_64.toUpperCase() },
+    { ...MERGED, head: SHA256_STANDING.toUpperCase() },
     { ...MERGED, head: "HEAD; true" },
   ];
   for (const pullRequest of cases) {

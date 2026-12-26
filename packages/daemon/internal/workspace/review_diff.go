@@ -26,9 +26,9 @@ func (d ReviewDiff) Decision() string {
 }
 
 func ReadReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, base, head, previous string) (ReviewDiff, error) {
-	format, err := reviewFormat(base, head)
-	if err != nil {
-		return ReviewDiff{}, err
+	format, ok := reviewFormatOf(base, head)
+	if !ok {
+		return ReviewDiff{}, fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
 	}
 	if previousFormat, ok := commitid.FormatOf(previous); previous != "" && (!ok || previousFormat != format) {
 		return ReviewDiff{}, fmt.Errorf("review needs a full previous commit ID of the head's object format, got %q", previous)

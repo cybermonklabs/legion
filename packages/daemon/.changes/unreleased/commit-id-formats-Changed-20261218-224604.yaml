@@ -7,10 +7,10 @@ body: >-
   workspace-read frames, the merged heads a
   workspace read leaves out, `legion tree-waits`, `legion review-read` and the build a NATS
   connection name carries. Each
-  reads the form from `packages/envoy/commitid`. Migration `20261222193707_commit_id_formats`
-  widens the head checks of `review_assignments` and `submitted_reviews` to either format; its way
-  back deletes its version row alone, since the release before reads and writes 40-digit heads,
-  which the wider checks take. `assign_review` takes a head of either format, and `submit_review`
+  reads the form from `packages/envoy/commitid`. The head checks of `review_assignments` and
+  `submitted_reviews` use the existing widening from migration `20261224171038_review_heads_sha256`,
+  which preserves both formats and carries no way back. `assign_review` takes a head of either
+  format, and `submit_review`
   a pull request recorded at one (daemon API entry `commit-id-formats`), and its refusal names a
   full commit id rather than a count of digits. The reviewer's prompt asks for the full lower-case commit id in a
   review's footer. The daemon refuses to start with a jj older than 0.44, where it refused one

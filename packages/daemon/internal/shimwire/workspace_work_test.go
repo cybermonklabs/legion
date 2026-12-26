@@ -170,3 +170,44 @@ func TestAWorkspaceWorkFrameNeitherEndCanActOnIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// A pod's shim reads a SHA-256 repository's workspace at 64-digit commit ids, and the daemon reads
+// its answer, from an older shim as from a current one. The request takes 64-digit merged heads as
+// well: the daemon's read again sends the 64-digit commits origin holds (runtime/sandbox
+// leaveOutOriginHeld); an older shim refuses that request as malformed.
+func TestAWorkspaceWorkAnswerOfASHA256RepositoryIsRead(t *testing.T) {
+	head, commit := strings.Repeat("3f", 32), strings.Repeat("a1", 32)
+	for name, answer := range map[string]WorkspaceWorkResult{
+		"a reading at a SHA-256 head":        {ID: "x", OK: true, Head: head},
+		"a reading listing a SHA-256 commit": {ID: "x", OK: true, Head: head, Commits: []string{commit}, Count: 1},
+		"a refusal naming a SHA-256 head":    {ID: "x", Error: "jj failed", Head: head},
+	} {
+		if err := answer.Validate(); err != nil {
+			t.Errorf("%s: Validate = %v, want nil: a SHA-256 repository's commit id is 64 lowercase hex digits", name, err)
+		}
+	}
+	for name, answer := range map[string]WorkspaceWorkResult{
+		"a reading whose head is 41 hex digits":       {ID: "x", OK: true, Head: strings.Repeat("c", 41)},
+		"a reading whose head is 63 hex digits":       {ID: "x", OK: true, Head: strings.Repeat("c", 63)},
+		"a reading whose head is 65 hex digits":       {ID: "x", OK: true, Head: strings.Repeat("c", 65)},
+		"a reading listing a commit of 63 hex digits": {ID: "x", OK: true, Head: head, Commits: []string{strings.Repeat("c", 63)}, Count: 1},
+		"a reading whose 64-digit head is upper case": {ID: "x", OK: true, Head: strings.ToUpper(head)},
+	} {
+		if err := answer.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("%s: Validate = %v, want ErrMalformedFrame", name, err)
+		}
+	}
+	request := WorkspaceWork{ID: "x", Issue: "OSSV-1424", TimeoutMs: 1, MergedHeads: []string{strings.Repeat("5d", 32)}}
+	if err := request.Validate(); err != nil {
+		t.Errorf("a request naming a 64-digit merged head: Validate = %v, want nil: the read again sends the 64-digit commits origin holds", err)
+	}
+	for name, heads := range map[string][]string{
+		"a merged head of 63 hex digits":       {strings.Repeat("5", 63)},
+		"a 64-digit merged head in upper case": {strings.Repeat("5D", 32)},
+	} {
+		bad := WorkspaceWork{ID: "x", Issue: "OSSV-1424", TimeoutMs: 1, MergedHeads: heads}
+		if err := bad.Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("a request naming %s: Validate = %v, want ErrMalformedFrame", name, err)
+		}
+	}
+}

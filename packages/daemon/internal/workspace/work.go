@@ -169,7 +169,7 @@ func mergedAncestry(mergedHeads []string) string {
 func CheckMergedHeads(mergedHeads []string) error {
 	for _, head := range mergedHeads {
 		if !commitid.Valid(head) {
-			return fmt.Errorf("the merged head %q is not a commit id: the read takes the final head of each merged pull request as a whole commit id, in lowercase hexadecimal as jj prints it", head)
+			return fmt.Errorf("the merged head %q is not a commit id: the read takes the final head of each merged pull request as a whole commit id, %s", head, commitid.Words)
 		}
 	}
 	return nil

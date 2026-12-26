@@ -5668,6 +5668,45 @@ test("a refused switch shows the session's reason and the header keeps its value
   expect(picker("Thinking level").value).toBe("auto");
 });
 
+test("a pending switch shows a failed delivery even after the reply deadline", async () => {
+  const at = new Date().toISOString();
+  const attempt = {
+    ...messageDeliveryFields(),
+    attempt: 1,
+    created_at: at,
+    delivery: "steer",
+    envelope_id: null,
+    error: null,
+    message_id: "switch-1",
+    reply_id: null,
+    session_id: "",
+    state: "pending",
+  } as const;
+  const sent = message("switch-1", "/model anthropic/model-b", { deliveries: [attempt] });
+  spyOnSwitchSends().mockResolvedValue(sent);
+  const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
+  await onFakeClock(async () => {
+    const user = userOnFakeClock();
+    await user.selectOptions(picker("Model"), "anthropic/model-b");
+    await tick(0);
+    expect(screen.getByTestId("agent-switch-status").textContent).toBe(
+      "Switching model to anthropic/model-b…"
+    );
+    await jump(30_000);
+    expect(screen.getByTestId("agent-switch-status").textContent).toContain(
+      "No answer came from the session within 30 seconds"
+    );
+    expect(held(picker("Model"))).toBe(false);
+  });
+  const failed = { ...attempt, state: "failed", error: "The session stopped before delivery." };
+  await view.storeThread([{ message: { ...sent, deliveries: [failed] }, replies: [] }]);
+  await waitFor(() =>
+    expect(screen.getByTestId("agent-switch-status").textContent).toBe(
+      "No answer came from the session: The session stopped before delivery."
+    )
+  );
+});
+
 const stoppedSwitch = stoppedWriteNote("the switch", "sent", {
   anew: "Picking a model or thinking level again sends a new switch.",
 });
@@ -5691,7 +5730,6 @@ test("a switch whose key has run out says so, and frees the pickers", async () =
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test("a switch the reader stopped says picking again sends a new switch", async () => {
   const createAgentMessage = answerAgentMessages().mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })

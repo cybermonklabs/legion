@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
 import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
-import { COMMIT_ID } from "@legion/contracts/commit-id";
+import { COMMIT_ID, COMMIT_ID_RULE_WORDS } from "@legion/contracts/commit-id";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
 import { staleGitLockNote } from "./git-lock";
 
@@ -205,6 +205,10 @@ function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Pr
 
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
+/** The words a refusal names a report's `head` in: the whole commit id, in the contracts' rule
+ * for either object format (COMMIT_ID): a SHA-256 repository's commits are 64 digits. */
+const HEAD_WORDS = `its whole id of ${COMMIT_ID_RULE_WORDS}`;
+
 function reportHead(report: string): string | undefined {
   let parsed: unknown;
   try {
@@ -264,7 +268,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   if (report === undefined) {
     if (!works) return standingReport(input, jj);
     throw new Error(
-      `the ${role}'s completion of ${of} carries its ${handoff.word} report: call handoff_complete again with \`report\`, the text of one JSON object holding \`head\`, the full lower-case commit id the work it reports was done against, and the fields your role's instructions give`
+      `the ${role}'s completion of ${of} carries its ${handoff.word} report: call handoff_complete again with \`report\`, the text of one JSON object holding \`head\`, the commit the work it reports was done against, ${HEAD_WORDS}, and the fields your role's instructions give`
     );
   }
   const head = reportHead(report);
@@ -273,7 +277,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   if (head === undefined) {
     if (role !== "implementer") return { report };
     throw new Error(
-      `your ${handoff.word} report names no head: complete again with the report's \`head\` set to the full lower-case commit id you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded`
+      `your ${handoff.word} report names no head: complete again with the report's \`head\` set to the commit you pushed as \`@-\`, ${HEAD_WORDS}, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded`
     );
   }
   if (role !== "implementer" || !works) return { commit: head, report };

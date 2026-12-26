@@ -5,7 +5,7 @@ import {
   tokenAgent,
   zodSchemaApi,
 } from "@legion/contracts";
-import { COMMIT_ID } from "@legion/contracts/commit-id";
+import { COMMIT_ID, COMMIT_ID_RULE_WORDS } from "@legion/contracts/commit-id";
 import {
   LEGION_PHASES,
   type LegionClaimRequest,
@@ -537,7 +537,7 @@ function toolSchema(pi: PiApi): unknown {
     pull_request: z
       .unknown()
       .describe(
-        "submit_review's pull request where it is not your task's own: an object of repo, as owner/name, and number, a whole number of 1 or more. assign_review's pull request: its number in repo. head is its full lower-case head commit id"
+        `submit_review's pull request where it is not your task's own: an object of repo, as owner/name, and number, a whole number of 1 or more. assign_review's pull request: its number in repo. head is its whole head commit, ${COMMIT_ID_RULE_WORDS}`
       )
       .optional(),
     round: phaseOp.round,
@@ -977,8 +977,8 @@ export function createLegionTool(deps: {
         "An answer to a rerun_child can also say that the write may have landed: a 409 ISSUE_CHANGED or a 502. " +
         "Then read the child again before you decide again. " +
         "assign_review (issue, repo, pull_request, head) records the pull request the reviewer of an issue of your tree " +
-        "reviews: pull request pull_request of repo, the issue's own repository, at head, its full lower-case " +
-        "head commit id as GitHub answers it. Record the assignment before you ask the reviewer to review. " +
+        "reviews: pull request pull_request of repo, the issue's own repository, at head, its whole head commit as GitHub answers it, " +
+        `${COMMIT_ID_RULE_WORDS}. Record the assignment before you ask the reviewer to review. ` +
         "The reviewer launches at the assigned pull request's head, even if the issue's own pull request is open. " +
         "If the reviewer runs at another head, the daemon restarts it at the assigned head when its turn ends or before the daemon delivers a task. " +
         "Nothing updates an " +
@@ -1546,7 +1546,7 @@ export function createLegionTool(deps: {
             const head = requiredString(parameters, operation, "head");
             if (!COMMIT_ID.test(head)) {
               throw new Error(
-                `${operation}'s head is the pull request's full lower-case head commit id`
+                `${operation}'s head is the pull request's whole head commit: ${COMMIT_ID_RULE_WORDS}`
               );
             }
             await client.reviewAssign({

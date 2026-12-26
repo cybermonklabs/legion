@@ -31,6 +31,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Free disk space
+        id: free-disk
+        background: true
         run: |
           df -h /
           sudo rm -rf -- \
@@ -43,15 +45,16 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.event.after }}
           fetch-depth: 1
           filter: blob:none
           persist-credentials: false
 
       - name: Find the comparison base
         env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PUSH_HEAD: ${{ github.event.after }}
         run: |
           set -euo pipefail
@@ -61,10 +64,28 @@ jobs:
             git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$@"
           }
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            fetch_history "$head" "+$PR_BASE:refs/remotes/origin/$PR_BASE_REF"
-            base=$(git merge-base HEAD "$PR_BASE")
+            if [[ "$GITHUB_REF" != "refs/pull/$PR_NUMBER/merge" || "$head" != "$GITHUB_SHA" ]]; then
+              echo '::error::Expected the GitHub pull request merge commit; resolve any merge conflict shown on the pull request.' >&2
+              exit 1
+            fi
+            fetch_history "$head"
+            parents=$(git show -s --format=%P "$head")
+            read -r base pr_parent extra <<< "$parents"
+            if [[ -z "$base" || -z "$pr_parent" || "$pr_parent" != "$PR_HEAD" || -n "$extra" ]]; then
+              echo '::error::Expected the pull request head as the second parent of the GitHub merge commit; resolve any merge conflict shown on the pull request.' >&2
+              exit 1
+            fi
+            git update-ref "refs/remotes/origin/$PR_BASE_REF" "$base"
             kind=pull-request
             registry_mode='head'
+            # The merge bot ties a run that stopped at its limit to the pull request whose event
+            # started it by this record (INFRA-7964's R16). GitHub's pull_requests field of a run
+            # can name another pull request of the same head branch.
+            mkdir -p -- "$RUNNER_TEMP/bazel-bep"
+            jq -n --argjson pull_request "$PR_NUMBER" --arg base_ref "$PR_BASE_REF" --arg base_sha "$PR_BASE" \
+              --arg head_sha "$head" --arg kind "$kind" --arg base "$base" \
+              '{pull_request: $pull_request, base_ref: $base_ref, base_sha: $base_sha, head_sha: $head_sha, kind: $kind, base: $base}' \
+              > "$RUNNER_TEMP/bazel-bep/event.json"
           else
             if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/heads/automation/merge-bot/* ||
                   ! "$PUSH_HEAD" =~ ^[a-f0-9]{40}$ || "$head" != "$PUSH_HEAD" || "$head" != "$GITHUB_SHA" ]]; then
@@ -199,13 +220,24 @@ jobs:
           fi
           printf '%s\n' "$settings" >> "$GITHUB_ENV"
 
+      - wait: free-disk
+
+      - name: Report free space before build
+        run: df -h /
+
       - name: Build and test
         # Leave time in the job to upload the Build Event Protocol even when this step times out.
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          mkdir -p "$BEP_DIR"
-          .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
+          if [[ -f .github/scripts/ci-build-and-test.sh ]]; then
+            source .github/scripts/ci-build-and-test.sh
+            ci_bazel_prepare 1190
+            bazel() { ci_bazel_run "$@"; }
+          else
+            mkdir -p "$BEP_DIR"
+            .github/scripts/ci-oom-kills.sh > "$RUNNER_TEMP/oom-kills-before"
+          fi
           # A remote cache lookup holds a job slot without reserving local execution resources.
           bazel_flags=(--config=ci --remote_download_minimal
             --skip_incompatible_explicit_targets
@@ -248,14 +280,16 @@ jobs:
         timeout-minutes: 4
         run: |
           set -euo pipefail
+          capture_cache_access() {
+            [[ "$GITHUB_JOB" == ci ]] || return 0
+            bash .github/actions/setup-bazel/remote-cache.sh capture ||
+              printf '%s\n' '::warning::Could not record the Bazel cache access trace.'
+          }
+          trap capture_cache_access EXIT
           export BEP_DIR="$RUNNER_TEMP/bazel-bep"
           # Run after a failure or step timeout as well as after a successful Bazel exit.
           if [[ -s "$RUNNER_TEMP/oom-kills-before" ]]; then
             .github/scripts/ci-oom-kills.sh "$RUNNER_TEMP/oom-kills-before" > "$BEP_DIR/oom-kills.json"
-          fi
-          # Keep the last Bazel invocation at bep.json even when a PR fails before it can test.
-          if [[ ! -f "$BEP_DIR/bep.json" && -f "$BEP_DIR/build.json" ]]; then
-            mv -- "$BEP_DIR/build.json" "$BEP_DIR/bep.json"
           fi
           [[ -f "$BEP_DIR/bep.json" ]] || exit 0
           [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
@@ -303,8 +337,13 @@ jobs:
                   cache.close()
                   partial.unlink(missing_ok=True)
 
+          def report_key(identity):
+              return (identity['label'], *(identity.get(key, 1) for key in ('run', 'shard', 'attempt')))
+
           failed = set()
           attempts = []
+          report_keys = set()
+          repeated_keys = set()
           with (dest / 'bep.json').open() as events:
               for line in events:
                   try:
@@ -319,7 +358,12 @@ jobs:
                       failed.add(event['id']['testSummary']['label'])
                   result = event.get('testResult')
                   if result:
-                      attempts.append((event['id']['testResult'], result))
+                      identity = event['id']['testResult']
+                      key = report_key(identity)
+                      if key in report_keys:
+                          repeated_keys.add(key)
+                      report_keys.add(key)
+                      attempts.append((identity, result))
 
           def collect(entry):
               identity, result = entry
@@ -339,6 +383,9 @@ jobs:
                   return
               # Only the first unsharded attempt uses the historical unsuffixed path.
               suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()
+              if report_key(identity) in repeated_keys:
+                  suffix /= hashlib.sha256(identity.get('configuration', {}).get('id', '').encode()).hexdigest()
+              xml = None
               for output in result.get('testActionOutput', []):
                   name = output.get('name')
                   if name not in reports or (name == 'test.log' and not failed_attempt):
@@ -346,20 +393,38 @@ jobs:
                   uri = output.get('uri', '')
                   report = root / relative / suffix / name
                   parsed = urlsplit(uri)
+                  copied = False
                   if parsed.scheme == 'file' and not parsed.netloc:
                       source = Path(unquote(parsed.path)).resolve()
                       if source.is_relative_to(logs) and source.is_file():
                           report.parent.mkdir(parents=True, exist_ok=True)
                           shutil.copyfile(source, report)
-                          continue
-                  if not copy_cached_report(uri, report):
+                          copied = True
+                  if not copied and not copy_cached_report(uri, report):
                       print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')
+                      continue
+                  if name == 'test.xml':
+                      xml = (uri, report.relative_to(dest).as_posix())
+              return xml
 
           # Fetch independent XML blobs concurrently without downloading passing logs.
           with ThreadPoolExecutor(max_workers=12) as workers:
-              for _ in workers.map(collect, attempts):
-                  pass
+              xml_index = dict(row for row in workers.map(collect, attempts) if row is not None)
+          (dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\n')
           PY
+
+      - name: Record failed targets and how Bazel ended
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          CI_TEST_HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}
+        run: |
+          if [[ -f .github/scripts/ci-build-and-test.sh ]]; then
+            bash .github/scripts/ci-build-and-test.sh record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
+          elif [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" && -f "$RUNNER_TEMP/bazel-bep/build.json" ]]; then
+            mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
+          fi
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()

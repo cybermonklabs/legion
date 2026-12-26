@@ -394,6 +394,7 @@ func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t
 }
 
 func TestSubmittingAnAssignedReviewLeavesItsReplacementUntilReplay(t *testing.T) {
+	t.Parallel()
 	h, _, github := newReviewHarness(t)
 	const issue = "LEGION-208"
 	seedTree(t, h, issue)
@@ -438,6 +439,7 @@ func TestSubmittingAnAssignedReviewLeavesItsReplacementUntilReplay(t *testing.T)
 }
 
 func TestRepeatingAnOwnApprovalCompletesTheReplacementAssignment(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ format, head, pushed, side string }{
 		{format: "sha1", head: headSHA, pushed: pushedSHA, side: assignedSideHead},
 		{format: "sha256", head: strings.Repeat("c0de", 16), pushed: strings.Repeat("b0de", 16), side: strings.Repeat("7", 64)},
@@ -509,6 +511,7 @@ func TestRepeatingAnOwnApprovalCompletesTheReplacementAssignment(t *testing.T) {
 }
 
 func TestANamedReviewSubmissionUsesTheActiveAssignmentHead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		assign    bool

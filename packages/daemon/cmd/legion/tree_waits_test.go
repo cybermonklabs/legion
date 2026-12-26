@@ -18,7 +18,7 @@ func TestTreeWaits(t *testing.T) {
 	t.Parallel()
 	binary := buildLegion(t)
 	const note = "dispatch://EX-2/comment/ace2045a-ae93-4318-ae9a-e76a567631a1"
-	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const sha1Head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	heads := map[string]string{
 		"required-sha256":   strings.Repeat("a", 64),
 		"head-of-63-digits": strings.Repeat("a", 63),
@@ -41,10 +41,15 @@ func TestTreeWaits(t *testing.T) {
 		{"no-selection", `[]`, "true", "41", "queued", "unknown", "", ""},
 		{"unrelated-pr", `[]`, "false", "41", "queued", "unknown", "https://github.com/example/project/pull/9", "https://github.com/example/project/pull/9"},
 		{"explicit-issue-link", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/10", "https://github.com/example/project/pull/10"},
+		{"sha256-conflict", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/7", "https://github.com/example/project/pull/7"},
+		{"sha256-required", `[]`, "true", "41", "queued", "required_check_pending", "https://github.com/example/project/actions/runs/5/job/6", "https://github.com/example/project/pull/7"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := t.TempDir()
-			head := head
+			head := sha1Head
+			if strings.HasPrefix(row.name, "sha256-") {
+				head = strings.Repeat("a", 64) // a pull request of a SHA-256 repository
+			}
 			if own, ok := heads[row.name]; ok {
 				head = own
 			}

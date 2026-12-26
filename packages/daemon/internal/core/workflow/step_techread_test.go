@@ -1,7 +1,10 @@
 package workflow
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
@@ -13,7 +16,8 @@ const (
 	trClaim2  = "LEG-7/critic-2"
 	trHeadOne = "1111111111111111111111111111111111111111"
 	trHeadTwo = "2222222222222222222222222222222222222222"
-	trHead64  = "6464646464646464646464646464646464646464646464646464646464646464"
+	// trHeadSHA256 is a head of a SHA-256 repository, 64 digits.
+	trHeadSHA256 = "3333333333333333333333333333333333333333333333333333333333333333"
 )
 
 func TestStepReviewReports(t *testing.T) {
@@ -23,6 +27,18 @@ func TestStepReviewReports(t *testing.T) {
 			t.Parallel()
 			runSequence(t, c)
 		})
+	}
+}
+
+func TestReviewedHeadUsesTheCommitIDRule(t *testing.T) {
+	t.Parallel()
+	for _, commit := range []string{"", "c0ffee", trHeadOne, strings.Repeat("a", 39), strings.Repeat("a", 41),
+		strings.Repeat("A", 40), strings.Repeat("g", 40), "0123456789abcdef0123456789abcdef01234567",
+		strings.Repeat("b2", 32), strings.Repeat("b", 63), strings.Repeat("b", 65), strings.Repeat("B", 64)} {
+		row := reviewedHead(Row{}, Run{Role: trCritic, Claim: trClaim, Entry: 1, ReviewType: true, Given: true}, trCriticReport(commit))
+		if got, want := len(row.Reviews) == 1, commitid.Valid(commit); got != want {
+			t.Errorf("reviewedHead(%q) keeps a review = %v, commitid.Valid says %v", commit, got, want)
+		}
 	}
 }
 
@@ -122,9 +138,9 @@ func reviewReportSequences() []sequence {
 	secondRow := trCriticRow(trHeadTwo)
 	secondRow.ReviewedHead = trHeadTwo
 	secondRow.Reviews = []ReviewRead{{Claim: trClaim, Head: trHeadTwo, Entry: 2}, {Claim: trClaim2, Head: trHeadOne, Entry: 1}}
-	sha256Row := trCriticRow(trHead64)
-	sha256Row.ReviewedHead = trHead64
-	sha256Row.Reviews = []ReviewRead{{Claim: trClaim, Head: trHead64, Entry: 1}}
+	sha256Row := trCriticRow(trHeadSHA256)
+	sha256Row.ReviewedHead = trHeadSHA256
+	sha256Row.Reviews = []ReviewRead{{Claim: trClaim, Head: trHeadSHA256, Entry: 1}}
 
 	return []sequence{
 		{
@@ -208,12 +224,12 @@ func reviewReportSequences() []sequence {
 			},
 		},
 		{
-			name:    "a review step keeps a SHA-256 repository's head of 64 digits",
-			control: "the head is held to the 40 digits of a SHA-1 head",
+			name:    "a review step of a SHA-256 repository keeps its 64-digit head under the run's claim and entry",
+			control: "a 64-digit head is held to a SHA-1 head's 40 digits and kept in no review history",
 			start:   trReviewStep(),
 			steps: []step{
-				{NewReport(200, trCriticReport(trHead64)), trMovedOn(trReviewStep(), trCriticReport(trHead64), sha256Row),
-					trTesterOwed(trHead64, 1)},
+				{NewReport(200, trCriticReport(trHeadSHA256)), trMovedOn(trReviewStep(), trCriticReport(trHeadSHA256), sha256Row),
+					trTesterOwed(trHeadSHA256, 1)},
 			},
 		},
 	}

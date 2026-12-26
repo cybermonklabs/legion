@@ -43,8 +43,6 @@ func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(
 	before := emptyStore(t)
 	migrateThrough(t, before, retroEndCausesVersion-1)
 	applyNoWayBackAbove(t, before, retroEndCausesVersion-1)
-	applyVersion(t, before, commitIDFormatsVersion)
-	execAll(t, before, wayBackOf(t, commitIDFormatsVersion, commitIDFormatsRelease))
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the way back left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", extra, missing)

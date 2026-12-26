@@ -68,9 +68,9 @@ func OriginWithHelper(url string) ReviewOrigin {
 }
 
 func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head string, origin ReviewOrigin) error {
-	format, err := reviewFormat(base, head)
-	if err != nil {
-		return err
+	format, ok := reviewFormatOf(base, head)
+	if !ok {
+		return fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
 	}
 	store, err := openReviewObjectStore(ctx, run, dir, format)
 	if err != nil {
@@ -93,9 +93,9 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 		}
 		origin.CAFile, _ = keptOriginCA(workspace.Clone)
 	}
-	format, err := reviewFormat(base, head)
-	if err != nil {
-		return err
+	format, ok := reviewFormatOf(base, head)
+	if !ok {
+		return fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
 	}
 	store, err := openReviewObjectStore(ctx, run, dir, format)
 	if err != nil {
@@ -106,6 +106,10 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 }
 
 func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, origin ReviewOrigin) error {
+	if !store.isID(base) || !store.isID(head) {
+		return fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
+	}
+
 	ids := [2]string{base, head}
 	tips := ids[:]
 	if base == head {
@@ -228,7 +232,7 @@ func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned strin
 	for i := range 2 {
 		id := pinned
 		if i == 1 {
-			id = reviewNegotiationTip(filepath.Dir(store.objects))
+			id = reviewNegotiationTip(filepath.Dir(store.objects), store.format)
 			if id == pinned {
 				break
 			}
