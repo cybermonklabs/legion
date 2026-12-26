@@ -30,7 +30,7 @@ func TestTheOldTreeAndTheWorkspaceTakeTheClaimOfARoleOfThePlan(t *testing.T) {
 		checker := mustClaimToken(t, child.Key, "checker")
 		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: checker, Project: "legion", Tree: parent, Issue: child.Key, Role: "checker", Generation: 2,
 			State: supervise.StateWorking, Session: "ses_checker", SessionFile: "/sessions/checker.jsonl",
-			Pending: &supervise.Delivery{ID: "outbox:1", Task: "Check it.", Generation: 2, Phase: phase.Step, ConfirmedAt: time.Now()}}, ""); err != nil {
+			Pending: &supervise.Delivery{ID: "outbox:1", Task: "Check it.", Generation: 2, Phase: phase.Step, ConfirmedAt: time.Now()}}); err != nil {
 			t.Fatalf("create the checker's claim in the old tree: %v", err)
 		}
 		runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, project: "legion", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -53,7 +53,7 @@ func TestTheOldTreeAndTheWorkspaceTakeTheClaimOfARoleOfThePlan(t *testing.T) {
 		checker := mustClaimToken(t, issue.Key, "checker")
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: checker, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: "checker",
 			Generation: 2, State: supervise.StateWorking, Session: "ses_checker", SessionFile: "/sessions/checker.jsonl",
-			Pending: &supervise.Delivery{ID: "outbox:1", Task: "Check it.", Generation: 2, Phase: phase.Step, ConfirmedAt: time.Now()}}, ""); err != nil {
+			Pending: &supervise.Delivery{ID: "outbox:1", Task: "Check it.", Generation: 2, Phase: phase.Step, ConfirmedAt: time.Now()}}); err != nil {
 			t.Fatalf("create the checker's claim: %v", err)
 		}
 		removed := false

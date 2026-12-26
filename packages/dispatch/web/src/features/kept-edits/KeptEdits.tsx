@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { exactTimeLabel } from "../../components/list/age";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -18,7 +19,6 @@ import {
 import { DocumentRuntime } from "../doc/runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "../doc/schema";
 import { UnsavedInput } from "../doc/UnsavedInput";
-import { exactTimeLabel } from "../refs/Timestamp";
 import {
   type DocumentAddressOwner,
   type DocumentAnswer,

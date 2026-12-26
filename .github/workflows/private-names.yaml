@@ -22,11 +22,14 @@ permissions: {}
 jobs:
   # A fork's pull request is skipped: actions/checkout refuses a fork's head under
   # pull_request_target, and the verdict would let a fork's author probe the list one guess at a
-  # time. A skipped run posts the name expression's text, not private-names.
+  # time. A skipped run posts the name expression's text, not private-names. The rules
+  # check-private-names.sh spells still run over a fork's head, with no list, in ci.yaml's ci job
+  # (the Bazel test //:check_private_names).
   private-names:
     name: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base) && 'private-names' || 'private-names (not run)' }}
     if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && (github.event.action != 'edited' || github.event.changes.title || github.event.changes.body || github.event.changes.base)
     runs-on: ubuntu-24.04
+    cache-mode: none
     timeout-minutes: 10
     # The Environment holds PRIVATE_NAME_TERMS and admits main alone; deployment: false reads its
     # secrets and creates no deployment.
@@ -34,10 +37,8 @@ jobs:
       name: private-names
       deployment: false
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # check-pr-text.sh reads the pull request's commits, reviews and issue comments, and
-    # private-names-text-rules.sh GitHub's compare of main with the head and the pull request's
-    # mergeable state; nothing is written.
+      JOB_TIMEOUT_MINUTES: 10
+    # The text scan reads commits, reviews and issue comments without writing.
     permissions:
       contents: read
       issues: read
@@ -47,6 +48,7 @@ jobs:
       - name: Check out main's commit, whose scripts run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           path: trusted
           persist-credentials: false
 
@@ -64,19 +66,10 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-private-names.sh"
 
-      - name: Choose the rules the text step applies to this edit
-        id: text-rules
-        if: ${{ !cancelled() && (github.event.changes.title || github.event.changes.body) }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          "$GITHUB_WORKSPACE/trusted/.github/scripts/private-names-text-rules.sh" "$GITHUB_WORKSPACE/candidate"
-
       - name: Check the title, body, branch name, commits, comments and reviews
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
-          PR_TEXT_LIST_ONLY: ${{ steps.text-rules.outputs.list_only == 'yes' && 'yes' || 'no' }}
         run: |
           "$GITHUB_WORKSPACE/trusted/.github/scripts/check-pr-text.sh"

@@ -24,6 +24,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.43.5
 	github.com/aws/aws-sdk-go-v2/service/sts v1.51.5
 	github.com/aws/smithy-go v1.28.6
+	github.com/coder/acp-go-sdk v0.20.0
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/docker/docker v28.5.2+incompatible
 	github.com/docker/go-connections v0.6.0
@@ -177,7 +178,7 @@ require (
 	go.opentelemetry.io/contrib/detectors/gcp v1.47.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0 // indirect
-	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.47.0 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.47.0 // indirect
 	go.opentelemetry.io/otel/log v1.47.0 // indirect
 	go.opentelemetry.io/otel/metric v1.47.0 // indirect
 	go.opentelemetry.io/otel/sdk v1.47.0 // indirect
@@ -244,9 +245,8 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.28
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the
 // daemon's k8s.io/client-go requires a later one). The root go.work holds it for every build in the
-// workspace; this line holds it for a build with no workspace: the server image
-// (docker/Dockerfile copies no root go.work) and .github/scripts/build-envoy-command.sh's GOWORK=off
-// builds. The hold ends when a ygo fork release fixes the closing handshake for the later version.
+// workspace; this line also holds it for release binaries and images built with GOWORK=off.
+// The hold ends when a ygo fork release fixes the closing handshake for the later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 
 tool github.com/nats-io/nats-server/v2

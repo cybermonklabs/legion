@@ -52,8 +52,8 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 			stops[0].Generation != root.Generation || stops[0].Reason != stopsBy {
 			t.Fatalf("the step stops = %+v, want one of the tester naming why", stops)
 		}
-		if suspends := superviseRowsOf(t, pool, root.Key, "suspend"); len(suspends) != 0 {
-			t.Fatalf("the stop wrote the suspends %+v, want none: a stopped task's issue stays in the workflow", suspends)
+		if ends := superviseRowsOf(t, pool, root.Key, "end_session"); len(ends) != 0 {
+			t.Fatalf("the stop wrote the session ends %+v, want none: a stopped task's issue stays in the workflow", ends)
 		}
 		if got := len(issueOutboxOf(t, pool, root.Key, string(record.OutboxKindDispatchStatus))); got != statuses {
 			t.Fatalf("the stop wrote %d Dispatch status rows, want none: held has no status", got-statuses)
@@ -120,7 +120,7 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != stopsBy || task.Place != (record.TaskPlace{}) {
 			t.Fatalf("task a is %s (%q) at %+v, want stopped at no act with the reason %q", task.State, task.StoppedReason, task.Place, stopsBy)
 		}
-		for _, op := range []string{"step_stop", "suspend"} {
+		for _, op := range []string{"step_stop", "end_session"} {
 			if rows := superviseRowsOf(t, pool, root.Key, op); len(rows) != 0 {
 				t.Fatalf("the stop wrote the %s rows %+v, want none: no step runs at admitted, and the architect's claim is not the step's", op, rows)
 			}

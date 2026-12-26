@@ -696,6 +696,7 @@ const legionIssue = z.object({
   assignments: z.array(legionAssignment).optional(),
   podHold: legionPodHold.optional(),
   closeWait: legionCloseWait.optional(),
+  goal: z.object({ openedAt: timestamp.optional(), nextCheckAt: timestamp.optional() }).optional(),
   branchRefused: legionBranchRefused.optional(),
   claimLeft: legionClaimLeft.optional(),
   startWaitsForPod: z
@@ -877,6 +878,7 @@ const legionCapabilityState = z.object({
 const legionSettings = z.looseObject({
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
   blocker_merge_ends_wait: z.boolean().optional(),
+  goal_check_interval_minutes: z.number().positive().optional(),
 });
 
 const legionCacheView = z.object({
@@ -1892,10 +1894,7 @@ export const LegionReviewSubmitRequest = z
   .strictObject({
     grantId: nonEmptyString,
     event: z.enum(LEGION_REVIEW_EVENTS),
-    head: z
-      .string()
-      .regex(/^[0-9a-f]{40}$/)
-      .optional(),
+    head: z.string().regex(COMMIT_ID_PATTERN).optional(),
     body: z.string(),
     comments: z
       .array(
@@ -2056,7 +2055,7 @@ export const LegionReviewAssignRequest = z.strictObject({
   issue: nonEmptyString,
   repo: nonEmptyString,
   pullRequest: z.number().int().positive(),
-  head: z.string().regex(/^[0-9a-f]{40}$/),
+  head: z.string().regex(COMMIT_ID_PATTERN),
 });
 
 export const LegionPlanRegisterRequest = z.strictObject({

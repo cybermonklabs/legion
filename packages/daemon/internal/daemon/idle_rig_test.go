@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -99,6 +100,9 @@ type idleRigIssue struct {
 }
 
 type idleRigOptions struct {
+	holdAPIPort              bool
+	idleTick                 time.Duration
+	storeTracer              pgx.QueryTracer
 	orphanSweep              time.Duration
 	entrySweep               time.Duration
 	outboxSweep              time.Duration
@@ -114,6 +118,8 @@ type idleRigOptions struct {
 	secondCluster, aimSecond bool
 	configure                func(*config.Config)
 	controllerPlan           *idleRigPlan
+	launchTools              func(*sandbox.Options)
+	wrapRuntime              func(*sandbox.Runtime) legionruntime.Runtime
 	ListenerEnv              []string
 	BeforeBoot               func(*idleWakeRig)
 	Clock                    supervise.Clock
@@ -576,6 +582,10 @@ func (r *idleWakeRig) boot() {
 		wakePaceClock: r.options.wakePaceClock,
 		releaseTiming: r.options.releaseTiming,
 	}
+	if r.options.idleTick > 0 {
+		o.idleTick = r.options.idleTick
+	}
+	o.storeTracer = r.options.storeTracer
 	if r.options.outboxSweep > 0 {
 		o.outboxSweep = r.options.outboxSweep
 	}
@@ -802,12 +812,18 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	if r.options.unpacedKubeRequests {
 		restConfig.RateLimiter = flowcontrol.NewFakeAlwaysRateLimiter()
 	}
+	if r.options.launchTools != nil {
+		r.options.launchTools(&opts)
+	}
 	rt, err := sandbox.New(ctx, restConfig, opts)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox.New: %w", err)
 	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
 	_ = tokens
+	if r.options.wrapRuntime != nil {
+		return r.options.wrapRuntime(rt), nil
+	}
 	return rt, nil
 }
 
@@ -1104,4 +1120,56 @@ func releaseLogLines(logs *syncBuffer, message string) []string {
 		}
 	}
 	return found
+}
+
+type idlePassRig struct {
+	*idleWakeRig
+	passes *idleRigPassCount
+}
+
+func newIdlePassRig(t *testing.T, tick time.Duration, options idleRigOptions, plans map[string]idleRigPlan, issues ...string) *idlePassRig {
+	t.Helper()
+	passes := &idleRigPassCount{}
+	options.idleTick, options.storeTracer = tick, passes
+	return &idlePassRig{idleWakeRig: newIdleWakeRigWith(t, options, plans, issues...), passes: passes}
+}
+
+type idleRigPassCount struct {
+	idle, wake, waitReads atomic.Int64
+}
+
+func (p *idleRigPassCount) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	switch {
+	case strings.Contains(q.SQL, "where i.project = $1 and i.key <> i.tree"):
+		p.idle.Add(1)
+	case strings.Contains(q.SQL, "from pod_wake_backstops where project = $1 and not fired and due_at <= $2"):
+		p.wake.Add(1)
+	case strings.Contains(q.SQL, "select key from issues where key = any($1) and released_for_wait_at is not null"):
+		p.waitReads.Add(1)
+	}
+	return ctx
+}
+
+func (*idleRigPassCount) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *idlePassRig) settle(what string, passes int64, counts []*atomic.Int64, check func()) {
+	r.t.Helper()
+	from := make([]int64, len(counts))
+	for i, count := range counts {
+		from[i] = count.Load()
+	}
+	observeUntil := time.Now().Add(time.Duration(passes) * r.options.idleTick)
+	idleRigEventually(r.t, what, func() bool {
+		check()
+		if time.Now().Before(observeUntil) {
+			return false
+		}
+		for i, count := range counts {
+			if count.Load() <= from[i]+passes {
+				return false
+			}
+		}
+		return true
+	})
+	check()
 }

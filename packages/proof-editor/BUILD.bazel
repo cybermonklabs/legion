@@ -1,16 +1,19 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")
+load(":parts.bzl", "bun_test_parts")
 
 _HARD_BREAK_TEST = "tests/hard-break-before-html.test.ts"
 
-_HARD_BREAK_GRID_FIRST_TEST = "tests/hard-break-before-html-grid-first.test.ts"
-
-_HARD_BREAK_GRID_TAIL_TEST = "tests/hard-break-before-html-grid-tail.test.ts"
-
-_HARD_BREAK_GRID_TAIL_2_TEST = "tests/hard-break-before-html-grid-tail-2.test.ts"
-
-_HARD_BREAK_GRID_TAIL_3_TEST = "tests/hard-break-before-html-grid-tail-3.test.ts"
+_HARD_BREAK_GRID_TESTS = [
+    "tests/hard-break-before-html-grid-1.test.ts",
+    "tests/hard-break-before-html-grid-2.test.ts",
+    "tests/hard-break-before-html-grid-3.test.ts",
+    "tests/hard-break-before-html-grid-4.test.ts",
+    "tests/hard-break-before-html-grid-5.test.ts",
+    "tests/hard-break-before-html-grid-6.test.ts",
+]
 
 _HARD_BREAK_GRID = "tests/hard-break-before-html-grid.ts"
 
@@ -79,19 +82,15 @@ _MARKDOWN_ONLY_HELPERS = [
     "tests/paste-matrix-cases.ts",
 ]
 
-bun_test(
+_MAIN_TESTS = glob(
+    ["**/*.test.ts"],
+    exclude = [_HARD_BREAK_TEST] + _HARD_BREAK_GRID_TESTS + _LIVE_EDITING_TESTS + _LIVE_TABLE_TESTS + _LIVE_COLLABORATION_TESTS + _LONG_MARKDOWN_TESTS + _MARKDOWN_TESTS + _PARSER_TESTS + _MARKDOWN_PASTE_TESTS,
+)
+
+bun_test_parts(
     name = "bun_test_main",
     size = "small",
-    srcs = glob(
-        ["**/*.test.ts"],
-        exclude = [
-            _HARD_BREAK_GRID_FIRST_TEST,
-            _HARD_BREAK_GRID_TAIL_TEST,
-            _HARD_BREAK_GRID_TAIL_2_TEST,
-            _HARD_BREAK_GRID_TAIL_3_TEST,
-            _HARD_BREAK_TEST,
-        ] + _LIVE_EDITING_TESTS + _LIVE_TABLE_TESTS + _LIVE_COLLABORATION_TESTS + _LONG_MARKDOWN_TESTS + _MARKDOWN_TESTS + _PARSER_TESTS + _MARKDOWN_PASTE_TESTS,
-    ),
+    srcs = _MAIN_TESTS,
     data = _EDITOR_TEST_DATA + glob(
         ["tests/**/*.ts"],
         exclude = [
@@ -107,11 +106,17 @@ bun_test(
         "//packages/envoy/cmd/dispatch:reads_proof_editor",
         "//packages/envoy/going:reads_proof_editor",
     ],
+    parts = [
+        [path for path in _MAIN_TESTS if path.startswith("tests/") and path[6] < "e"],
+        [path for path in _MAIN_TESTS if path.startswith("tests/") and "e" <= path[6] and path[6] < "m"],
+        [path for path in _MAIN_TESTS if path.startswith("tests/") and "m" <= path[6] and path[6] < "t"],
+        [path for path in _MAIN_TESTS if not path.startswith("tests/") or "t" <= path[6]],
+    ],
     tags = ["resources:memory:1200"],
     tools = ["tar"],
 )
 
-bun_test(
+bun_test_parts(
     name = "bun_test_live_editing",
     size = "small",
     srcs = _LIVE_EDITING_TESTS,
@@ -119,6 +124,17 @@ bun_test(
         "tests/menu-dom.ts",
         "tests/table-actions.ts",
         "tests/two-editors.ts",
+    ],
+    parts = [
+        [
+            "tests/file-insertion.test.ts",
+            "tests/insert-menu-items.test.ts",
+            "tests/insert-menu.test.ts",
+        ],
+        [
+            "tests/empty-list-paragraph.test.ts",
+            "tests/whole-text-input.test.ts",
+        ],
     ],
     tags = ["resources:memory:1200"],
 )
@@ -136,7 +152,7 @@ bun_test(
     tags = ["resources:memory:1200"],
 )
 
-bun_test(
+bun_test_parts(
     name = "bun_test_live_collaboration",
     size = "small",
     srcs = _LIVE_COLLABORATION_TESTS,
@@ -146,6 +162,17 @@ bun_test(
         "tests/progressive-build-fixture.ts",
         "tests/table-actions.ts",
         "tests/two-editors.ts",
+    ],
+    parts = [
+        [
+            "tests/outliner-generated.test.ts",
+            "tests/progressive-build-host.test.ts",
+            "tests/progressive-build.test.ts",
+        ],
+        [
+            "tests/outliner.test.ts",
+            "tests/shared-undo.test.ts",
+        ],
     ],
     tags = ["resources:memory:1200"],
 )
@@ -158,35 +185,12 @@ bun_test(
     tags = ["resources:memory:1200"],
 )
 
-bun_test(
-    name = "bun_test_hard_break_before_html_grid_first",
+bun_test_parts(
+    name = "bun_test_hard_break_before_html_grid",
     size = "small",
-    srcs = [_HARD_BREAK_GRID_FIRST_TEST],
+    srcs = _HARD_BREAK_GRID_TESTS,
     data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
-    tags = ["resources:memory:1200"],
-)
-
-bun_test(
-    name = "bun_test_hard_break_before_html_grid_tail",
-    size = "small",
-    srcs = [_HARD_BREAK_GRID_TAIL_TEST],
-    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
-    tags = ["resources:memory:1200"],
-)
-
-bun_test(
-    name = "bun_test_hard_break_before_html_grid_tail_2",
-    size = "small",
-    srcs = [_HARD_BREAK_GRID_TAIL_2_TEST],
-    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
-    tags = ["resources:memory:1200"],
-)
-
-bun_test(
-    name = "bun_test_hard_break_before_html_grid_tail_3",
-    size = "small",
-    srcs = [_HARD_BREAK_GRID_TAIL_3_TEST],
-    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
+    parts = [[path] for path in _HARD_BREAK_GRID_TESTS],
     tags = ["resources:memory:1200"],
 )
 
@@ -231,15 +235,22 @@ test_suite(
     name = "bun_test",
     tests = [
         ":bun_test_hard_break_before_html",
-        ":bun_test_hard_break_before_html_grid_first",
-        ":bun_test_hard_break_before_html_grid_tail",
-        ":bun_test_hard_break_before_html_grid_tail_2",
-        ":bun_test_hard_break_before_html_grid_tail_3",
+        ":bun_test_hard_break_before_html_grid",
+        ":bun_test_hard_break_before_html_grid_2",
+        ":bun_test_hard_break_before_html_grid_3",
+        ":bun_test_hard_break_before_html_grid_4",
+        ":bun_test_hard_break_before_html_grid_5",
+        ":bun_test_hard_break_before_html_grid_6",
         ":bun_test_live_collaboration",
+        ":bun_test_live_collaboration_2",
         ":bun_test_live_editing",
+        ":bun_test_live_editing_2",
         ":bun_test_live_tables",
         ":bun_test_long_markdown",
         ":bun_test_main",
+        ":bun_test_main_2",
+        ":bun_test_main_3",
+        ":bun_test_main_4",
         ":bun_test_markdown",
         ":bun_test_markdown_parsers",
         ":bun_test_markdown_paste",
@@ -265,6 +276,12 @@ bun_script_test(
 )
 
 filegroup(
+    name = "design_lint_sources",
+    srcs = glob(["src/**"]),
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "srcs",
     srcs = glob(
         ["src/**"],
@@ -279,16 +296,26 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-filegroup(
-    name = "reads_github_scripts",
-    srcs = glob(
-        [
-            "src/**/*.ts",
-            "src/**/*.tsx",
-        ],
-        allow_empty = True,
-    ),
-    visibility = ["//.github/scripts:__pkg__"],
+with_tools_test(
+    name = "proof_sdk_offline",
+    size = "small",
+    args = [
+        "bazel/bun/proof-sdk-offline.sh",
+        "check",
+        "$(rlocationpath @proof_sdk_offline_fetch//:fetch)",
+    ],
+    data = [
+        "//:bazel_pins",
+        "//:bun_install_inputs",
+        "//bazel/bun:ci-fault-proxy.py",
+        "//bazel/bun:proof-sdk-offline.sh",
+        "@proof_sdk_offline_fetch//:fetch",
+    ],
+    test = "//bazel/sh:harness.sh",
+    tools = [
+        "bun",
+        "tar",
+    ],
 )
 
 filegroup(

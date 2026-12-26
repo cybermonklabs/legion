@@ -548,3 +548,52 @@ func roleMessageTokens(t *testing.T, pool *pgxpool.Pool) []string {
 	}
 	return tokens
 }
+
+func oneWake(t *testing.T, pool *pgxpool.Pool, role claim.Role, kind string, names ...string) {
+	t.Helper()
+	oneWakeOf(t, pool, "LEGION-208", role, kind, names...)
+}
+func oneWakeOf(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, kind string, names ...string) record.SuperviseRequest {
+	t.Helper()
+	if all := wakeStarts(t, pool); len(all) != 1 {
+		t.Fatalf("supervise start rows = %+v, want the one wake of %s's %s", all, issue, role)
+	}
+	starts := superviseRowsOf(t, pool, issue, "start")
+	if len(starts) != 1 {
+		t.Fatalf("start rows of %s = %+v, want the one wake of its %s", issue, starts, role)
+	}
+	start := starts[0]
+	if start.Role != role || start.WakeKind != kind {
+		t.Fatalf("the wake started %s of %s with kind %q, want %s with kind %q", start.Role, issue, start.WakeKind, role, kind)
+	}
+	for _, name := range names {
+		if !strings.Contains(start.Task, name) {
+			t.Fatalf("the woken role's task = %q, want it to name %q", start.Task, name)
+		}
+	}
+	if resumes := podResumesOf(t, pool, issue); len(resumes) != 1 || resumes[0] != [2]string{string(role), kind} {
+		t.Fatalf("pod resumes of %s = %v, want the one %s wake of its %s", issue, resumes, kind, role)
+	}
+	return start
+}
+
+func podResumesOf(t *testing.T, pool *pgxpool.Pool, issue string) [][2]string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select role, kind from pod_resumes where issue = $1 order by id`, issue)
+	if err != nil {
+		t.Fatalf("read the pod resumes: %v", err)
+	}
+	defer rows.Close()
+	var resumes [][2]string
+	for rows.Next() {
+		var role, kind string
+		if err := rows.Scan(&role, &kind); err != nil {
+			t.Fatalf("read a pod resume: %v", err)
+		}
+		resumes = append(resumes, [2]string{role, kind})
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the pod resumes: %v", err)
+	}
+	return resumes
+}

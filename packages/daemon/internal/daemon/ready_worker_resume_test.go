@@ -87,7 +87,7 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	logs := &syncBuffer{}
 	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories}, jsonLogger(logs), workflowtest.Core)
-	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
+	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).claimDurableState)
 	rig := &readyWorkerRig{t: t, pool: pool, st: st, sup: sup, rt: rt, issue: issue, engine: engine, logs: logs,
 		runner: &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
 			trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), handlers: []intake.Handler{engine},
@@ -460,7 +460,7 @@ func bootAfterCompletedTask(t *testing.T, missing, legacy bool) (*readyWorkerRig
 	records := record.NewStore()
 	sup.deps.StepStands = (&workflowRuntime{pool: rig.pool, records: records}).stepStands
 	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
-	sup.OnDurableState((&workflowRuntime{pool: rig.pool, records: records, handlers: []intake.Handler{rig.engine}, log: quietLogger()}).terminal)
+	sup.OnDurableState((&workflowRuntime{pool: rig.pool, records: records, handlers: []intake.Handler{rig.engine}, log: quietLogger()}).claimDurableState)
 	if _, err := sup.restore(ctx, []supervise.Claim{saved}); err != nil {
 		t.Fatalf("restore the tester: %v", err)
 	}

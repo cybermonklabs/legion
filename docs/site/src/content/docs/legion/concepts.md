@@ -97,7 +97,8 @@ The daemon also wakes it when an admission slot frees and on a timer, every
 `controller_wake_interval_seconds` (an hour by default), and on its first turn of each UTC day the
 controller posts a report on what Legion finished, closed and is running. That same timer runs the
 daemon's status repair, which puts back the Dispatch status of any issue Legion works whose status
-is not the status of the phase it stands in, so a longer interval slows that repair as well. A free
+is not the status of the phase it stands in, except a status of an issue in `verifying` that the
+daemon took as it is, so a longer interval slows that repair as well. A free
 slot is never a reason for the controller to take an issue: it takes only what a person hands over
 and the clear defects Legion's agents report.
 
@@ -760,6 +761,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   it runs, while GitHub has not computed whether it merges, and while GitHub holds a review request
   open; once it is mergeable, nothing of it runs, its own checks have concluded and no review is
   asked for, the approval ends the round and the merger's merge answers the blocked state.
+  A CI settlement of the head supplies the check evidence. If no settlement reached the daemon,
+  the read that supplies the merge state can also supply it. That read must find no check run
+  or commit status still running on the same head.
   A project whose `review_on_github` is `comment` ([legion.yaml](/legion/legion/running-legion/#legionyaml))
   takes no review of the review App as deciding, the reviewer's own included: its reviewer submits
   a `COMMENT`, and a person's review decides as above.
@@ -1202,9 +1206,10 @@ Work that is owed after the merge and is no defect is a check of the Verificatio
 Legion keeps no second list.
 When merged work awaits verification, Legion sets back an agent session's `done`, `backlog`,
 `icebox` or `triage`, even when that session has no claim in the tree. The controller can pause
-verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo` resumes
-verification. A controller cannot mark merged work done. The owning architect's `done` on a merged
-child is also set back.
+verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo`, or any
+move to another status of the workflow that Legion does not set back, resumes verification; that
+other status stands. A controller cannot mark merged work done. The owning architect's `done` on a
+merged child is also set back.
 A child held with its task stopped before its merge does not await its merge, so the merge moves it
 nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
 checks decide its close.
@@ -1263,6 +1268,22 @@ For a closed issue, only that confirmation runs the tree again whole, as a new g
 architect.
 An issue parked before it closed is no closed issue: where its record shows no merge, its `todo`
 runs its tree again as a new generation, from its architect.
+
+## The goal
+
+A root architect's goal is to deliver the approved spec as fast as possible without compromising its goals.
+The goal opens when the root's [design gate](#the-design-gate) first opens on a person's approval of the spec, the moment its architect is told it now owns the work.
+With `gates.design: off` no person approves the spec, so the root has no goal and no goal check.
+Approving a new version changes the goal's spec; writing a draft does not close the goal.
+
+The daemon sends the root architect a `goal-check` notice every `goal_check_interval_minutes` (60 by default), even while the root is verifying without an admission slot.
+The notice links to the spec, the plan Legion runs and `goal-check.md`, where the architect records the outcome.
+`legion state --json` shows the open goal's start and next check under `goal`.
+
+Closing the root ends the timer.
+Parking the root in triage, icebox or backlog, removing its `legion` label, or pausing the project suspends it and discards any waiting goal check.
+When the root is eligible again, the next check is one full interval away; a root that returns to `todo` from backlog waits until its design gate opens again.
+A next change that starts before the root closes leaves its existing check time in place.
 
 ## The production check
 
@@ -1377,6 +1398,9 @@ A requirement observed as not met is a `fail`.
 A check closed as not run is no pass, so the issue stays open, and its owning architect is told
 once.
 After that, each result recorded for a check without a pass opens one more look.
+While the controller has paused verification with `backlog` or `icebox`, no look starts.
+A last look that ends during the pause leaves the check open rather than closing it as not run.
+`todo`, or any other move out of the pause, such as a person's `done` or `triage`, then starts the look the pause held back, woken by a result recorded during the pause if one came; a wake or bound the pause dropped comes due again.
 `legion state` prints how many checks
 are open and the oldest of them, with when its next look is due.
 
@@ -1436,8 +1460,15 @@ closes one hour later, so that a finding the retro sent at its end still wakes t
 ## Supervision
 
 The daemon counts what goes wrong with each agent: launches that fail, deaths while it had work
-outstanding, prompts it acknowledged without taking a turn, and the times it was relaunched for
-that. When a phase worker runs out of a budget, its claim fails without holding its task.
+outstanding, prompts it acknowledged without taking a turn or answering, and the times it was
+relaunched for that. A prompt the agent refused, answered busy, or ran no turn for is an answer:
+it charges nothing and ends the run of silent prompts. A turn that starts, a pending task that is
+delivered (a turn took it), and a production check look's report each set both counts back to
+zero. Once `prompt_failure_limit` sends of one task have failed with an answer other than
+a busy answer, the issue's architect is told once for that task with a `worker-stalled` notice,
+and the agent is kept. The count and the notice's mark stay with the task, so a restart neither
+drops the count nor tells twice, and a notice whose write failed is told at a later sweep. When a
+phase worker runs out of a budget, its claim fails without holding its task.
 The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
 the same run. At the limit, the architect receives `worker-restarts-stopped` and can escalate to
 the controller for a retry. A root's architect that runs out goes to the controller. The controller

@@ -141,7 +141,6 @@
 ["TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession"]	300
 ["TestClaimsRetryPostsToTheClaimsRetryRoute"]	300
 ["TestClaimsSpawnPostsTheClaimWithTheOperatorBearer"]	300
-["TestClaimsSpawnRefusesAPromptFileItCannotRead"]	300
 ["TestClaimsSpawnWithoutATaskSendsNone"]	300
 ["TestClaimsSpawnWithoutPromptFileUsesTheDaemonRolePrompt"]	300
 ["TestClaudeBridgeEndsAClaudeCodeItIsBlockedWritingTo"]	300
@@ -221,7 +220,6 @@
 ["TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn"]	300
 ["TestGhRepoGitConfigRefusalSeesWhatALaterGitReads"]	300
 ["TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit"]	300
-["TestGhRunWatchArgsReadsTheIntervalAsPflagDoes"]	300
 ["TestGhTellsAVisibilityRead404AsNotFound"]	300
 ["TestGhVisibilityReadLetsThroughOnlyTheExactReads"]	300
 ["TestGhsChildEnvironmentGivesGhNeitherOfLegionGhsOwnVariables"]	300
@@ -316,6 +314,7 @@
 ["TestLegionGhLookupFixtureReadsFormattedJSON"]	300
 ["TestLegionGhNamesAStrayArgumentOrOptionWithoutItsValue"]	300
 ["TestLegionGhPassesAHelpCallAndOpensNothing"]	300
+["TestLegionGhPassesARunWatchHelpCall"]	300
 ["TestLegionGhPrintsNoCredentialARemotesURLCarries"]	300
 ["TestLegionGhPrintsNoTokenOfAURLScopedGitConfigKey"]	300
 ["TestLegionGhPrivateNamesAlias"]	300
@@ -335,14 +334,13 @@
 ["TestLegionGhRefusesAReadWhoseGuardCannotRun"]	300
 ["TestLegionGhRefusesAReadWhoseGuardIsStopped"]	300
 ["TestLegionGhRefusesARealGhThatRunsLegionGhAgain"]	300
+["TestLegionGhRefusesAWatchAndNamesTheEnvoyEventThatEndsIt"]	300
 ["TestLegionGhRefusesDuplicateRESTHistoryKeys"]	300
 ["TestLegionGhRefusesTheGuardsVisibilityReadForAnUnheldOwnerWithoutACallerToken"]	300
 ["TestLegionGhRefusesUnscannedTypedRESTField"]	300
 ["TestLegionGhRefusesUnseenPrivateNamesInput"]	300
 ["TestLegionGhRequiresPrivateNamesRulesForProtectedWrites"]	300
 ["TestLegionGhResolvesGraphQLPrivateNameFindingsBeforeWriting"]	300
-["TestLegionGhRunWatchHelpGetsNoInterval"]	300
-["TestLegionGhRunWatchIntervalFloor"]	300
 ["TestLegionGhRunsAWriteWithNoRuleFile"]	300
 ["TestLegionGhRunsItsGuardUnderTheCallersDeadline"]	300
 ["TestLegionGhRunsOneGhProcessForARepeatedAPICall"]	300

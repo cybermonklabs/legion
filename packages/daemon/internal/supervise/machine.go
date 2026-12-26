@@ -328,6 +328,7 @@ type Store interface {
 	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]Hold, error)
 	ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error)
 	ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error)
+	TellAnsweredFailures(ctx context.Context, token claim.Token, d Delivery, tell func(context.Context) error) (bool, error)
 }
 
 const LaunchCaller = "launch"
@@ -426,6 +427,7 @@ type Deps struct {
 	RoleHolder              func(ctx context.Context, role string) (holder, state string, err error)
 	StallBackstopped        func(c Claim, stop StallBackstopStop)
 	ProviderErrorRunReached func(c Claim, reason string)
+	PromptAnswersReached    func(ctx context.Context, c Claim, reason string) (bool, error)
 	ClaimWriteRefused       func(WriteRefusal)
 	Paused                  func() (int64, bool)
 	PausedController        func() (int64, bool)
@@ -556,6 +558,7 @@ type Machine struct {
 	refusedEarlierRelease uint64
 	outstanding           *awaitedPrompt
 	answeredBusy          string
+	issued                []issuedSend
 	waitedOut             waitedOut
 	shimCopy              shimCopy
 	sends                 []recordedSend
@@ -607,6 +610,7 @@ type Machine struct {
 	enrollmentSent        bool
 	heldNames             map[Hold]bool
 	unheldDelivery        string
+	staleHeldDelivery     string
 	refusalLogged         string
 	unagedSession         string
 	admitted              atomic.Pointer[admittedSession]
@@ -637,6 +641,7 @@ type sending struct {
 	request    string
 	generation uint64
 	resulted   bool
+	failed     bool
 }
 
 type awaitedPrompt struct {
@@ -701,11 +706,17 @@ func (m *Machine) build(c Claim, event string) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
-	m.send, m.helloDuringSend, m.heldSend, m.refusedEarly, m.unansweredPrompt, m.unsaved, m.owedWrite = nil, false, "", nil, unansweredSend{}, false, nil
+	early := m.refusedEarly
+	if s := m.lastSend; early == nil || s == nil || early.DeliveryID != s.id || early.SendID != s.request ||
+		s.generation != c.Generation || pendingID(c.Pending) != s.id {
+		early = nil
+	}
+	m.send, m.helloDuringSend, m.heldSend, m.refusedEarly, m.unansweredPrompt, m.unsaved, m.owedWrite = nil, false, "", early, unansweredSend{}, false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.waitedOut, m.ranTask, m.carryPending = nil, "", waitedOut{}, "", false
 	m.markedThrough = 0
 	m.prompts = restoredPrompts(c.Pending)
+	m.restoreIssued(m.claim.Pending)
 	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
@@ -720,6 +731,12 @@ func (m *Machine) build(c Claim, event string) {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
+	if pendingID(c.Pending) != m.staleHeldDelivery {
+		m.staleHeldDelivery = ""
+	}
+	if pendingID(c.Pending) != m.floorHeld {
+		m.floorHeld = ""
+	}
 	m.admitted.Store(nil)
 	m.endRetires = endRetiresOf(c)
 	m.restoredDoubt = restoredDoubt{}
@@ -1617,7 +1634,8 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		superseded := ev.ConnSequence != 0 && ev.ConnSequence < m.markedThrough
 		named := pending != nil && pending.MarkedBy != "" && pending.ID == ev.DeliveryID
 		pendingNamed := pending != nil && pending.ID == ev.DeliveryID && (!ev.unawaited() || ev.Unanswered || m.refusesHeldSend(ev))
-		if pending == nil || superseded || !(named || pendingNamed || m.takesBackConfirmed(ev)) {
+		issued := pending != nil && pending.ID == ev.DeliveryID && m.issuedUnanswered(ev.DeliveryID, ev.SendID)
+		if pending == nil || superseded || !(named || pendingNamed || issued || m.takesBackConfirmed(ev)) {
 			m.dropStale("StreamLateRefusal", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
@@ -1687,18 +1705,22 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 		return false, nil
 	}
 	own := m.send != nil && m.send.id == deliveryID && m.send.generation == generation
-	resulted := own && m.send.resulted
+	failed := own && m.send.failed
+	answered := (own && m.send.resulted) || (m.send == nil && send != nil && send == m.lastSend && send.resulted)
 	if own {
 		m.send = nil
 	}
 	forgotUnsent := unsent && !own
 	p := m.claim.Pending
 	ran := p != nil && p.ID == deliveryID && !p.ConfirmedAt.IsZero() && p.Ran
-	if !resulted && !ran && !forgotUnsent && generation == m.claim.Generation && pendingID(p) == deliveryID {
+	if !answered && !ran && !forgotUnsent && generation == m.claim.Generation && pendingID(p) == deliveryID {
 		return true, nil
 	}
 	if own {
 		m.helloDuringSend = false
+		if failed && pendingID(p) == deliveryID {
+			return false, nil
+		}
 		return false, m.sendPending(ctx)
 	}
 	switch {
@@ -1706,6 +1728,8 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 		m.dropStale(event, "generation", fmt.Sprint(generation), fmt.Sprint(m.claim.Generation))
 	case ran:
 		m.dropStale(event, "result", deliveryID, "ran")
+	case answered:
+		m.dropStale(event, "answered", deliveryID, pendingID(p))
 	case forgotUnsent:
 		m.dropStale(event, "answered", deliveryID, pendingID(p))
 	default:
@@ -3391,8 +3415,13 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 	return m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))
 }
 
+func (m *Machine) forStore(d Delivery) Delivery {
+	d.ShimRecord, d.IssuedSends = m.shimRecord(d), m.issuedOf(d.ID)
+	return d
+}
+
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
-	d.ShimRecord = m.shimRecord(d)
+	d = m.forStore(d)
 	return m.writeDelivery(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) }))
 }
 
@@ -3409,7 +3438,7 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 }
 
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
-	d.ShimRecord = m.shimRecord(d)
+	d = m.forStore(d)
 	var over bool
 	write := m.withOwedEvents(func(ctx context.Context) (err error) {
 		over, err = m.deps.Store.PutClaimAndDelivery(ctx, c, d)

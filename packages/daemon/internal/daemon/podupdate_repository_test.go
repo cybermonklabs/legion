@@ -319,7 +319,7 @@ func TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound(t *testing.
 	want := implementerLostWith(podUpdateDrift,
 		keptVolumeMovedTo(podUpdateCorrectedRepo), pushedMovedTo(podUpdateCorrectedRepo))
 	if messages[0] != want {
-		t.Fatalf("the message on the issue =\n%s\nwant\n%s", messages[0], want)
+		t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
 	}
 }
 
@@ -351,7 +351,7 @@ func TestAPodGoneAfterASecondCorrectionNamesThePodsRepositoryAndTheRecordsNow(t 
 				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 			}
 			if want := implementerLostWith(podUpdateRepositoryReason, tc.disk, tc.pushed); messages[0] != want {
-				t.Fatalf("the message on the issue =\n%s\nwant\n%s", messages[0], want)
+				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
 			}
 		})
 	}
@@ -391,7 +391,7 @@ func TestACorrectionWhileAnAccountRoundRunsNamesThePodsRepositoryWhenThePodGoes(
 				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 			}
 			if want := implementerLostWith(recordedReasons(podUpdateDrift), tc.disk, pushedMovedTo(podUpdateCorrectedRepo)); messages[0] != want {
-				t.Fatalf("the message on the issue =\n%s\nwant\n%s", messages[0], want)
+				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
 			}
 		})
 	}
@@ -542,7 +542,7 @@ func TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) 
 				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 			}
 			if want := implementerLostWith(podUpdateDrift, tc.disk, podUpdatePushedUnread); messages[0] != want {
-				t.Fatalf("the message on the issue =\n%s\nwant\n%s", messages[0], want)
+				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
 			}
 		})
 	}

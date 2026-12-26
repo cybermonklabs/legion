@@ -70,7 +70,7 @@ func TestAnOperatorsSpawnOfARoleReachesTheClaimOfItsStepsAgent(t *testing.T) {
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the tree's architect = %d; body %s", recorder.Code, recorder.Body)
 	}
-	worker := SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."}
+	worker := SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, OldPrompt: "Reply ready and wait."}
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", worker); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn key a's agent = %d; body %s", recorder.Code, recorder.Body)
 	}
@@ -149,7 +149,7 @@ func TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim(t *testing.T) {
 		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 			t.Fatalf("spawn the tree's architect = %d; body %s", recorder.Code, recorder.Body)
 		}
-		worker := SpawnRequest{Tree: "LEGION-208", Issue: "ACME-7", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."}
+		worker := SpawnRequest{Tree: "LEGION-208", Issue: "ACME-7", Role: claim.RoleImplementer, OldPrompt: "Reply ready and wait."}
 		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", worker); recorder.Code != http.StatusCreated {
 			t.Fatalf("spawn (ACME-7, implementer) = %d; body %s", recorder.Code, recorder.Body)
 		}
@@ -253,7 +253,7 @@ func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
 			spawns := len(h.runtime.CallsOf("Spawn"))
 
 			recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims",
-				SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleTester, Prompt: "Reply ready and wait.", Task: "Test it."})
+				SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleTester, OldPrompt: "Reply ready and wait.", Task: "Test it."})
 			launched := h.runtime.CallsOf("Spawn")[spawns:]
 			if !tc.moves {
 				if recorder.Code != http.StatusCreated || len(launched) != 1 || launched[0].Spec.Claim != keyed || launched[0].Spec.Role != claim.RoleTester {
@@ -282,8 +282,8 @@ type afterCreatingClaim struct {
 	hook func()
 }
 
-func (s afterCreatingClaim) Create(ctx context.Context, c supervise.Claim, prompt string) (*supervise.Machine, func(), bool, error) {
-	m, release, created, err := s.testSupervisor.Create(ctx, c, prompt)
+func (s afterCreatingClaim) Create(ctx context.Context, c supervise.Claim) (*supervise.Machine, func(), bool, error) {
+	m, release, created, err := s.testSupervisor.Create(ctx, c)
 	if err == nil && created {
 		s.hook()
 	}
@@ -297,7 +297,7 @@ func TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched(t *testing.T) {
 	if got := h.operator(http.MethodPost, route, spawnBody()); got.Code != http.StatusCreated {
 		t.Fatalf("spawn the tree's architect = %d %s, want 201", got.Code, got.Body)
 	}
-	body := SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleTester, Prompt: "Reply ready and wait."}
+	body := SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleTester, OldPrompt: "Reply ready and wait."}
 	token := freshSessionToken(t, body.Issue, body.Role)
 	keyedTester(t, h, token)
 	sup := afterCreatingClaim{testSupervisor: h.supervisor, hook: func() {

@@ -23,12 +23,12 @@ In the `packages/daemon` of the daemon worktree it runs `go test ./internal/daem
 The daemon's test binary compiles against the `packages/envoy` of its own worktree, through `go.work` and the daemon module's `replace`.
 
 It needs git, go, python3, psql, curl and Docker.
-It starts its own PostgreSQL from CI's pgvector-textsearch image, with the settings and the `/dev/shm` of CI's Postgres service.
-It names that server in `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL` and `LEGION_E2E_PG_DSN`, as the test legs of `ci.yaml` do.
+It starts its own PostgreSQL from the pinned pgvector-textsearch image with a 1 GiB `/dev/shm`.
+It names that server in `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL` and `LEGION_E2E_PG_DSN`.
 The container is named `$DAEMON_DISPATCH_SKEW_PG_PREFIX-<random>`, and the default prefix is `daemon-dispatch-skew`.
 The tests' `testnats` starts NATS containers of its own, as under Bazel, unless `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL` name a server.
-The tests that run the real Oh My Pi skip without `LEGION_TEST_OMP`, and CI names the build that the commit's `.omp-pin` pins.
-Unless the caller's `LEGION_TEST_OMP` names an Oh My Pi, the script downloads that build for the daemon commit as [`.github/actions/install-omp`](../../../.github/actions/install-omp/action.yml) does, held to `ARG OMP_SHA256` of `packages/daemon/docker/worker.Dockerfile`.
+The tests that run the real Oh My Pi skip without `LEGION_TEST_OMP`.
+Unless the caller sets that variable, the script downloads the build from the daemon commit's `.omp-pin` and checks it against `ARG OMP_SHA256` in that commit's worker Dockerfile.
 
 ## A run in a build Job
 

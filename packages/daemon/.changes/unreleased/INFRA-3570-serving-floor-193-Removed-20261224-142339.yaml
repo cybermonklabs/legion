@@ -2,7 +2,7 @@ kind: Removed
 body: >-
   The daemon serves plugin contracts from 193, where it served them from 46. Contract 193 is the
   first whose plugins read `strandedClaims` as optional, so the state answer no longer carries the
-  empty `strandedClaims: []` it served to callers below claim-suspension-removed (20261223233348).
+  empty `strandedClaims: []` it served to callers below claim-suspension-removed (20261225163407).
   The 38 contracts from 46 to 189 and their shape records are gone; a caller that states a contract
   below 193 is served contract 193's answers, and the daemon logs a warning. A caller that states no
   `Legion-Plugin-Contract` is served the daemon's own answers: the daemon no longer places it by the

@@ -11,7 +11,7 @@ body: |-
     stop (backlog, icebox, triage or done, a close included) cuts the running turn, as a person's
     stop does; a left tree's end and every other end answer `ErrInTurn`, and their rows ask
     again. The supervise outbox op that ends a session is `end_session`, which
-    migration 20261224080635 renames a pending `suspend` row to; that migration also releases every
+    migration 20261225235301 renames a pending `suspend` row to; that migration also releases every
     claim a database holds suspended (queued, no process, its session kept), drops the two columns
     and narrows the check of `claims.state`. The routes `POST /legion/v1/agents/suspend`,
     `/agents/resume`, `/legion/v1/operator/claims/{token}/suspend`, `/resume` and `/forget-session`
