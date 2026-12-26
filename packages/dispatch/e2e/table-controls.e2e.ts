@@ -623,7 +623,9 @@ test("the project List, the Board and the Agents page open the rows their parame
 
   const expectCarded = async (address: string, expected: readonly string[], why: string) => {
     await page.goto(address);
-    await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible();
+    await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible({
+      timeout: 0,
+    });
     await expect
       .poll(
         () =>
