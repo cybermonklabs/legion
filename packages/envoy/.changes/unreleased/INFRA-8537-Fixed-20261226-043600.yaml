@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The infrastructure module declares its direct AWS credentials dependency so workspace
+  synchronization and module tidying preserve the checked-in module files.
+time: 2026-12-26T04:36:00Z
+custom:
+    Issue: INFRA-8537
