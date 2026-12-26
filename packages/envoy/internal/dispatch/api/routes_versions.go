@@ -225,6 +225,7 @@ type routeRow struct {
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	CallerIntrospection bool
 	DelegationRead      bool
+	DeploysScope        bool
 
 	CLI        []cliBinding
 	NoCommand  string
@@ -317,7 +318,7 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 		Description: declaration.Description,
 		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
 		Shape: declaration.Shape, IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		VariesOnAsks: declaration.VariesOnAsks,
+		VariesOnAsks: declaration.VariesOnAsks, DeploysScope: declaration.DeploysScope,
 	}
 	if declaration.Recovery != nil {
 		row.Recovery = declaration.Recovery(s)

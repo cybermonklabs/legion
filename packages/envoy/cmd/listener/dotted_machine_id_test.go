@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -14,7 +13,7 @@ import (
 func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	t.Parallel()
 	const machineID = "host.example.internal"
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := heldRequestWaitListenerBinary(t)
 	uri := testnats.URL(t)
 
 	t.Run("a dotted machine id reaches ready and delivers one message to a session", func(t *testing.T) {

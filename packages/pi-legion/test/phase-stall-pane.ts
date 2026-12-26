@@ -62,6 +62,7 @@ export function calls(pane: LegionPaneProgress, route: string): number {
 
 export const COMPLETE_ROUTE = "/legion/v1/handoff/complete";
 export const OWED_ROUTE = "/legion/v1/claims/owed";
+export const TASK_ROUTE = "/legion/v1/claims/task";
 export const ASKS_ROUTE = "/api/v1/asks/open";
 
 type AskReadKind = "arming" | "turn-end" | "self-check";
@@ -211,7 +212,6 @@ const STALL_STATE = {
   },
   pendingStatusWrites: [],
   heldOutboxRows: [],
-  strandedClaims: [],
   wakesWaiting: [],
   capabilities: [],
   repositories: {

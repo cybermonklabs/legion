@@ -101,7 +101,6 @@ type Options struct {
 	PromptAgents            []string
 	CapabilityReported      func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	RoleHoldersChanged      func(ctx context.Context, c supervise.Claim) error
-	ReleaseRecords          ReleaseRecordStore
 	ClaimActivity           ClaimActivityStore
 	GateRegistrationRead    func(ctx context.Context, issue string)
 	AfterSignOffStatusWrite func(ctx context.Context, issue string)
@@ -124,10 +123,6 @@ type TreeLifecycles interface {
 	CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser store.TreeReleaser) error
 }
 
-type ReleaseRecordStore interface {
-	PodReleaseRecords(ctx context.Context, project string, since time.Time) (store.PodReleaseRecords, error)
-}
-
 type ClaimActivityStore interface {
 	PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error)
 }
@@ -138,87 +133,84 @@ type AcceptanceJudge interface {
 }
 
 type server struct {
-	state                     StateSource
-	stateTransactions         store.TxPool
-	stateBound                time.Duration
-	consumerLag               func(ctx context.Context) []intake.ConsumerLag
-	giveUps                   GiveUps
-	callerPod                 func(addr netip.Addr) (runtime.CallerPod, bool)
-	supervisor                Supervisor
-	awaitStream               func(ctx context.Context, token claim.Token)
-	streamPoint               func(ctx context.Context) (intake.StreamPoint, error)
-	podUpdateRounds           func() PodUpdateRounds
-	requestPodUpdate          func(ctx context.Context, issue string) (PodUpdateResponse, error)
-	bootTokens                *BootTokens
-	project                   string
-	dispatchProject           string
-	operatorSet               bool
-	operatorHash              [sha256.Size]byte
-	stateTokenSet             bool
-	stateTokenHash            [sha256.Size]byte
-	controller                ControllerStore
-	steps                     []record.DesignStep
-	deployment                plan.Deployment
-	repositoryRoles           func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
-	controllerRepository      func(ctx context.Context) (ControllerRepository, error)
-	controllerSkills          func() []RepositorySkillFile
-	controllerLaunched        bool
-	controllerRegistered      func(ctx context.Context, c supervise.Claim)
-	pluginRelaunchable        bool
-	noPluginInstall           func(c supervise.Claim) bool
-	backend                   func(role claim.Role) runtime.Backend
-	controllerMu              sync.Mutex
-	tokens                    appauth.Source
-	served                    func(ghrepo.Repository) bool
-	renames                   ghrepo.Renames
-	serving                   func(recorded ghrepo.Repository) ghrepo.Repository
-	repositoryVisibilityRead  RepositoryVisibilityReader
-	githubAPI                 string
-	grants                    *credential.Grants
-	releaser                  store.TreeReleaser
-	trees                     TreeLifecycles
-	experiments               []config.Experiment
-	source                    func(uint64) (uint64, error)
-	now                       func() time.Time
-	pool                      *store.Pool
-	handlers                  []intake.Handler
-	prepare                   func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
-	unread                    func(resolved string) bool
-	await                     func(repo, tree, child, parent string) bool
-	records                   record.Store
-	dispatch                  dispatch.Client
-	claimReady                func(c supervise.Claim)
-	handoffCompleted          func(issue, task string)
-	confirmReportedMerge      func(context.Context, record.PullRequest, string, string) (bool, error)
-	workingCopyArg            func(issue record.Issue, branch string) string
-	promptAgents              []string
-	capabilityReported        func(ctx context.Context, c supervise.Claim, report capabilities.Report)
-	roleHoldersChanged        func(ctx context.Context, c supervise.Claim) error
-	releaseRecordStore        ReleaseRecordStore
-	claimActivity             ClaimActivityStore
-	gateRead                  func(ctx context.Context, issue string)
-	signOffWritten            func(ctx context.Context, issue string)
-	statusWriteRead           func(ctx context.Context, route, issue string)
-	acceptanceRetryWait       time.Duration
-	acceptance                AcceptanceJudge
-	claimTasks                ClaimTaskReader
-	completions               workflowcore.CompletionRunner
-	issueLocks                *issuelock.Locks
-	reviewSubmissions         issuelock.Locks
-	pause                     PauseService
-	p0BoundConfigured         *int
-	podReleases               PodReleaseConfirmer
-	issuePods                 runtime.IssuePodReader
-	readiness                 func() bool
-	stopping                  context.Context
-	drained                   context.Context
-	decisions                 *RouteDecisions
-	releaseHolds              func() bool
-	projectRelease            ProjectRelease
-	log                       *slog.Logger
-	otherViews                otherViewWarnings
-	beforeForgetSessionHandle func()
-	beforeFreshSessionResume  func()
+	state                    StateSource
+	stateTransactions        store.TxPool
+	stateBound               time.Duration
+	consumerLag              func(ctx context.Context) []intake.ConsumerLag
+	giveUps                  GiveUps
+	callerPod                func(addr netip.Addr) (runtime.CallerPod, bool)
+	supervisor               Supervisor
+	awaitStream              func(ctx context.Context, token claim.Token)
+	streamPoint              func(ctx context.Context) (intake.StreamPoint, error)
+	podUpdateRounds          func() PodUpdateRounds
+	requestPodUpdate         func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	bootTokens               *BootTokens
+	project                  string
+	dispatchProject          string
+	operatorSet              bool
+	operatorHash             [sha256.Size]byte
+	stateTokenSet            bool
+	stateTokenHash           [sha256.Size]byte
+	controller               ControllerStore
+	steps                    []record.DesignStep
+	deployment               plan.Deployment
+	repositoryRoles          func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
+	controllerRepository     func(ctx context.Context) (ControllerRepository, error)
+	controllerSkills         func() []RepositorySkillFile
+	controllerLaunched       bool
+	controllerRegistered     func(ctx context.Context, c supervise.Claim)
+	pluginRelaunchable       bool
+	noPluginInstall          func(c supervise.Claim) bool
+	backend                  func(role claim.Role) runtime.Backend
+	controllerMu             sync.Mutex
+	tokens                   appauth.Source
+	served                   func(ghrepo.Repository) bool
+	renames                  ghrepo.Renames
+	serving                  func(recorded ghrepo.Repository) ghrepo.Repository
+	repositoryVisibilityRead RepositoryVisibilityReader
+	githubAPI                string
+	grants                   *credential.Grants
+	releaser                 store.TreeReleaser
+	trees                    TreeLifecycles
+	experiments              []config.Experiment
+	source                   func(uint64) (uint64, error)
+	now                      func() time.Time
+	pool                     *store.Pool
+	handlers                 []intake.Handler
+	prepare                  func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
+	unread                   func(resolved string) bool
+	await                    func(repo, tree, child, parent string) bool
+	records                  record.Store
+	dispatch                 dispatch.Client
+	claimReady               func(c supervise.Claim)
+	handoffCompleted         func(issue, task string)
+	confirmReportedMerge     func(context.Context, record.PullRequest, string, string) (bool, error)
+	workingCopyArg           func(issue record.Issue, branch string) string
+	promptAgents             []string
+	capabilityReported       func(ctx context.Context, c supervise.Claim, report capabilities.Report)
+	roleHoldersChanged       func(ctx context.Context, c supervise.Claim) error
+	claimActivity            ClaimActivityStore
+	gateRead                 func(ctx context.Context, issue string)
+	signOffWritten           func(ctx context.Context, issue string)
+	statusWriteRead          func(ctx context.Context, route, issue string)
+	acceptanceRetryWait      time.Duration
+	acceptance               AcceptanceJudge
+	claimTasks               ClaimTaskReader
+	completions              workflowcore.CompletionRunner
+	issueLocks               *issuelock.Locks
+	reviewSubmissions        issuelock.Locks
+	pause                    PauseService
+	p0BoundConfigured        *int
+	podReleases              PodReleaseConfirmer
+	issuePods                runtime.IssuePodReader
+	readiness                func() bool
+	stopping                 context.Context
+	drained                  context.Context
+	decisions                *RouteDecisions
+	releaseHolds             func() bool
+	projectRelease           ProjectRelease
+	log                      *slog.Logger
+	otherViews               otherViewWarnings
 }
 
 func NewServer(bind string, port int, opts Options) *http.Server {
@@ -289,7 +281,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		promptAgents:             opts.PromptAgents,
 		capabilityReported:       opts.CapabilityReported,
 		roleHoldersChanged:       opts.RoleHoldersChanged,
-		releaseRecordStore:       opts.ReleaseRecords,
 		claimActivity:            opts.ClaimActivity,
 		gateRead:                 opts.GateRegistrationRead,
 		signOffWritten:           opts.AfterSignOffStatusWrite,
@@ -390,7 +381,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/task", s.claimTask},
 		{"POST /legion/v1/claims/wait", s.wait},
 		{"POST /legion/v1/claims/wait-news", s.waitNews},
-		{"POST /legion/v1/claims/release-records", s.releaseRecords},
+		{"POST /legion/v1/claims/release-records", s.removedReleaseRecordsRoute},
 		{"POST /legion/v1/repositories/visibility", s.repositoryVisibility},
 		{"POST /legion/v1/grants", s.grant},
 		{"POST /legion/v1/controller/secret", s.controllerSecret},
@@ -404,8 +395,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/compact", s.claimCompact},
 		{"POST /legion/v1/agents/stop", s.stopAgent},
 		{"POST /legion/v1/agents/retry", s.retryAgent},
-		{"POST /legion/v1/agents/suspend", s.suspendAgent},
-		{"POST /legion/v1/agents/resume", s.resumeAgent},
+		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},
+		{"POST /legion/v1/agents/resume", s.removedSuspensionRoute},
 		{"POST /legion/v1/gates/register", s.gateRegister},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST /legion/v1/tasks/stop", s.stopTask},
@@ -433,12 +424,12 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/claims", s.operator(s.spawn)},
 		{"GET /legion/v1/operator/claims", s.operator(s.list)},
 		{"POST /legion/v1/operator/claims/{token}/deliver", s.operator(s.claimRequest("deliver", s.deliverEvent, s.startedStatus))},
-		{"POST /legion/v1/operator/claims/{token}/suspend", s.operator(s.claimRequest("suspend", suspendEvent, s.answeredStatus))},
-		{"POST /legion/v1/operator/claims/{token}/resume", s.operator(s.claimRequest("resume", s.resumeEvent, s.startedStatus))},
+		{"POST /legion/v1/operator/claims/{token}/suspend", s.removedSuspensionRoute},
+		{"POST /legion/v1/operator/claims/{token}/resume", s.removedSuspensionRoute},
 		{"POST /legion/v1/operator/claims/{token}/stop", s.operator(s.claimRequest("stop", stopEvent, s.answeredStatus))},
 		{"POST /legion/v1/operator/claims/{token}/retry", s.operator(s.retryClaim)},
 		{"POST /legion/v1/operator/claims/{token}/compact", s.operator(s.compactClaim)},
-		{"POST /legion/v1/operator/claims/{token}/forget-session", s.operator(s.forgetSession)},
+		{"POST /legion/v1/operator/claims/{token}/forget-session", s.removedSuspensionRoute},
 		{"POST /legion/v1/operator/claims/{token}/release-names", s.operator(s.releaseNames)},
 		{"POST /legion/v1/operator/claims/{token}/close", s.operator(s.closeTree)},
 		{"POST /legion/v1/operator/intake/replay", s.operator(s.operatorIntakeReplay)},
