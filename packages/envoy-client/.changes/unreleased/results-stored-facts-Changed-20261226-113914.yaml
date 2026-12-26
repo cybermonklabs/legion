@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dispatch results` explains when Dispatch has not recorded a comparison fact or has spent its hourly comparison share. Open pull request heads appear in the order Dispatch last learned them through a writer; polling does not refresh that order.
+time: 2026-12-26T11:39:14Z
+custom:
+    Issue: results-stored-facts

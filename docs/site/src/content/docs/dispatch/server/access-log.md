@@ -16,30 +16,33 @@ From `packages/envoy`, run `go doc ./internal/dispatch/accesslog` for the full c
 
 A request that sent GitHub any call of a pull request's history read (its commit list's pages, its read of the pull request and its comparison's pages, all of caller kind `commit_history`) also writes `github_history_calls`, the number of those calls among `github_calls`, right after `github_calls`; the line of a request that sent none leaves the field out.
 
+A results GET that sends a fixed-commit comparison also writes `github_comparison_calls`: the sends for that attempt, including any token requests, pages and retries sent through Dispatch's GitHub transport.
+These calls also count in `github_calls`.
+The request that starts the attempt counts its calls; requests that wait for its answer do not.
+A stored answer or a permit refused before any call was sent leaves `github_comparison_calls` out.
+With the continuous integration (CI) record serving, `github_calls` on either results GET is exactly the comparison count, or zero if that field is absent.
+
 A results read at the present time (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) writes `log_id`, an id the request makes for the lines of its own work, among the optional fields, once it has read the checks of the issue's Verification document and their results.
 A read of an issue with no Verification document, a read that fails before then and a read at a cut (`as_of`) write none.
-A result's record (`POST /api/v1/issues/{key}/results`, `POST /api/v2/issues/{key}/results`) writes one where it starts a read-through of its commit's pull requests: where Dispatch reads GitHub for results, the check's issue resolves to a repository, and the read of its stored heads finds no open or merged pull request headed at the commit that is credited to the issue or that the issue links in a repository it does not resolve to.
+A result write (`POST /api/v1/issues/{key}/results`, `POST /api/v2/issues/{key}/results`) also uses a `log_id` when it reads and stores the facts its result needs.
 A merge bot gate read, which has no request, makes an id of its own where a request's read would write `log_id`.
 Where Dispatch reads results through the secrets broker, a request whose work takes a broker token for GitHub writes one too.
 
-`log_id` is on the request line, on the lines a results read or a merge bot gate read writes through its own logger, and on the `dispatch: broker-backed GitHub token used` and `dispatch: broker-backed GitHub comparison answered` lines (below), and on no other line.
-A result's record writes its own lines through slog's default logger, so none of them carries it, except, where Dispatch reads results through the secrets broker, its broker-backed lines: those of its check that the repository holds the commit, before the write, and those of its read-through.
-A results read's own lines include `dispatch: a results read's history read stopped at the results history deadline`, at INFO, which names a history read the read's GitHub deadline stopped: its `dependency`, `issue`, `repo`, `number` and `head`, `calls`, the pages it held a repository token for, each counted once however many tries it took, `pages_left`, its comparison's pages it had not read (`-1` where the comparison's first page had not answered), `github_wait_ms`, the time its calls waited on GitHub, `results_slot_wait_ms`, the time the read waited for its results slot, and `error`.
-Delivery's lines of the attributions a results read makes go through the read's logger too, the first three `read_id` lines below among them.
+Use `log_id` to join the request line to the results cause lines, the result write's bound line and the broker-backed GitHub lines below.
 
 A results read at the present time writes `dispatch: a results read could not learn a fact its answer rests on`, at INFO, for each check whose pass or a result's commit reads `unknown`, whose CI reads `unread`, or a subject of whose pass reads `unknown` for `read_failed` or has its CI `unread`:
 one line for each cause the read met reading that check, written once however many checks it serves.
 The line's fields are `dependency`, what the read was of (such as `a commit's pull requests` or `a pull request's history`); `issue`, `repo`, `commit`, `branch`, `merge` and `number`, those that name that read; `checks`, the block ids of the checks the cause served; and `error`.
-`earlier_at` and `earlier_error`, with `earlier_log_id` where that read had an id, name the earlier read whose failure the cause rests on, as a failed claim, a hold, a stored row's stamp or another read's fetch that the read joined records it: when it was made, its error and its id.
-The stamp the database gives a row it judges incomplete for want of a whole read's marker names no id, so a line resting on it has no `earlier_log_id`, and its `earlier_error` is `judged before the whole commit-history read`.
-A row left incomplete before migration `20261224055604` added the stamp holds none until a later write gives it one, and an older build's write, while a release rolls or after a rollback, can leave an incomplete row with none; a line resting on such a row has none of the three fields.
+For a stored unread fact, `earlier_at` and `earlier_error` come from the stored row, with `earlier_log_id` when the writer recorded an ID.
+For a fact left unread by the writer's read bound, the cause explains that bound instead of reporting a failed GitHub request.
+If no writer recorded the fact, there is no earlier attempt to identify.
 
 `read_id` names the read a line is part of, and only these lines carry it:
 Delivery's `dispatch delivery: a pull request head is attributed without its commit messages` and `dispatch delivery: a pull request's history read met a rate limit`, where that read has an id;
-Delivery's `dispatch delivery: a read stamps a pull request head it could not complete`, with the `repo`, the `number` and the `cause`, which a read writes where it stamps a pull request's head row incomplete with its own id for a cause other than its history read; a read-only caller's read stamps only its own answer, so no stored row holds that stamp;
+Delivery's `dispatch delivery: a read stamps a pull request head it could not complete`, with `repo`, `number` and `cause`, records a writer's incomplete head stamp;
 and the merge window reconcile's summary lines, `dispatch: merge window refresh` and `dispatch: merge window reconcile pass`, with their pass's id.
-The id is a results read's `log_id`, the id a merge bot gate read makes, a result's record's `log_id`, an intake's GitHub delivery id, or the id of a delivery reconcile pass, which its close step shares, or of a merge window refresh or reconcile pass.
-An `earlier_log_id` is one of these ids, so the lines that carry it as `log_id` or `read_id` are that earlier read's.
+The ID can come from a result write's `log_id`, an intake's GitHub delivery ID, or the ID of a delivery reconcile pass, merge window refresh or merge window reconcile pass.
+An `earlier_log_id` can match an earlier line's `log_id`, `read_id` or `delivery_id`.
 
 Dispatch can use short-lived, repository-scoped tokens from the secrets broker to read GitHub for check result comparisons without a GitHub App key.
 Architecture reads and the App's background jobs still use the configured App.
@@ -55,6 +58,14 @@ A member whose single read panics ends the read of several as a panicking handle
 The live-stream relay also writes agent-stop and late-answer diagnostic lines.
 [`createAgentInterrupt`, `recordLateAgentStop` and `logAgentStop`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/agent_interrupts.go) define their timing, asynchronous registry lookup and withdrawal fields.
 
+
+## Results writer bound
+
+When a webhook intake event or result write needs more than 20 GitHub reads to settle its results facts, the writer leaves the remaining facts unread with `read_bound`.
+It logs `dispatch: a results writer reached its bound of GitHub reads` at INFO and increments `envoy_dispatch_results_writer_bound_total` once.
+The line has `writer` and `unread`, the number of facts it stored unread.
+For `writer=result_write`, it also has `issue` and `log_id`.
+For `writer=intake`, it has `delivery_id`, `repo` and either `branch` for a push or `number` and `issues` for a merge.
 
 ## Handler error lines
 

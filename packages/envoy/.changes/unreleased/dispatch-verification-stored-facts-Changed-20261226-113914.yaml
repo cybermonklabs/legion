@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The Dispatch web app's Verification tab distinguishes an unrecorded fact from a failed read or a spent comparison share. Open pull request heads appear in the order Dispatch last learned them through a writer; reloading the tab does not refresh that order.
+time: 2026-12-26T11:39:14Z
+custom:
+    Issue: dispatch-verification-stored-facts

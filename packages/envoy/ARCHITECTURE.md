@@ -42,7 +42,8 @@ The three share one module, which pins their dependency versions, and one image;
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
 - Dispatch credits a pull request to an issue from its whole commit history: where GitHub's list of the pull request's commits holds 250, the most GitHub's REST documentation says it lists, and the pull request counts more, it reads the history through GitHub's comparison of the base and head (`internal/dispatch/delivery/commit_history.go`).
-  A complete write of a pull request's head row stores a whole-read marker (`attribution_whole_read_at`), and the record of a commit's answered pull requests holds one of its own (`commit_pull_reads.answered_whole_at`); a trigger on each table clears the head row's marker on a write that changes its head, base branch, issue, source or completeness and names no marker, and the record's marker on any update that names none, an older build's included.
+  A complete write of a pull request's head row stores a whole-read marker (`attribution_whole_read_at`).
+  A trigger clears that marker on a write that changes the head, base branch, issue, source or completeness without naming a marker.
   A complete write's marker is always later than the stored one, so the trigger sees the write name its marker, and the insert that takes the lock of a pull request with no head row writes the row incomplete, so the trigger does not cap the rule of a row the write has yet to judge and leave it for the reconcile to read again.
   `attribution_history_decided` says a whole history decided the credit: its deciding source ranks at a commit trailer or below, or no source named an issue, which the stored source cannot say, since `title_body` also holds a body trailer, which ranks above the commit trailers.
   A write stores it only with keys read at the row's head, never on a copy of the head a push replaced or a row the walk of stored attributions moves, and a read counts it only beside the marker; it goes with the keys where the head or base branch moves, since they are of the history at one head and base, so the keys' check constraint never refuses a write.
@@ -53,7 +54,6 @@ The three share one module, which pins their dependency versions, and one image;
   A refusal of the history, pull request or repository can end that retry without proving the credit.
   A read whose history went unanswered leaves the row unread for a pass to read again, but an open parent row stays stamped, since the parent pull requests step reads every open parent row again once its last read is old enough, whatever that read left.
   For a source a history can change, the whole-read trigger caps an unmarked complete write's attribution rule at the previous release's version, below this build's: a row that previous release writes at its own rule is offered for recovery by this build, not again by that release's rule arm.
-  A results read takes a record of a commit's answered pull requests as an answer only where the record holds its marker.
   The commit keys a head row holds of the whole history read at its head stand in for that history at that head and base branch under this build's rule only where the row is complete and marked, not where its source alone makes it proven: a read of a commit's pull requests takes them before it reads any history, and a head write whose own history read failed is judged from them.
   The base branch is matched by name, not by commit, so keys read before the branch took in some of the head's commits, or was reset or rebased, still stand in.
   A read that names a commit (`?at=`, the merge bot gate's read at a head) takes each stored credit as it stands, proven or not.
@@ -65,27 +65,37 @@ The three share one module, which pins their dependency versions, and one image;
   The intake's own history read ends at two thirds of the handler's message timeout, so the head write that follows keeps the rest.
   A merge completion whose history read fails or is incomplete writes nothing, since a delivery row completed from what was read would record its sessions and commit-message keys short for good.
 
-- A Dispatch process keeps at most 88 GitHub calls of four components in flight, under GitHub's documented 100 concurrent requests: 64 of its results reads, 8 of the job intake, 8 of the delivery reconcile and 8 of the pull-request intake.
-  The bound is per process, not per installation: two replicas each keep their own 88.
-  The results reads' 64 are one pool, which the API's results reads and the merge bot's gate reads share (`api.NewDeps`, `internal/dispatch/api/server_results_state.go`), and of which one read takes at most 32 at once for its pages and one-call reads (`delivery.WithCallSlots`); the API's server and the gate reader each admit at most eight results reads that may ask GitHub at once.
-  A call takes its read's cap before the pool, so a call waiting on that cap holds none of the pool, and a read waiting on another read's fetch holds no call of either.
-  The delivery reconcile runs the steps of its pass in turn inside its 8, its close step (`internal/dispatch/prclose`) and its read of whether a repository holds a deploy's commit among them, and the pull-request intake handles at most 4 messages at once (`intakeMaxAckPending`), each asking at most 2 calls at once (`intakeHistoryWidth`).
+- Per process, the results computations and the legacy CI reads share a pool of 64 GitHub calls in flight (`internal/dispatch/api/server_results_state.go`).
+  A results computation admits at most 32 calls at once; the API and the merge bot gate each admit at most eight computations at once.
+  The limit on one computation is taken before the shared pool, so a call waiting on the first limit holds no place in the pool.
+  The job intake, delivery reconcile and pull request intake each have a separate pool of eight calls.
+  The delivery reconcile runs its steps in turn inside its pool, including its close step (`internal/dispatch/prclose`) and its deploy attribution reads.
+  The pull request intake handles at most four messages at once (`intakeMaxAckPending`), each asking for at most two calls at once (`intakeHistoryWidth`).
   The reconcile's backfill of attribution inputs reserves the rest of a row's comparison from the pass's call budget with a reservation that never waits, since the wait of the row's first reservation lasts while any reservation is out, the asking read's own among them, and would wait on itself for good.
   A row that reservation refuses is left unread and not backed off, for a later pass, while a row whose whole history GitHub refuses for good backs off as a gone row does, rather than coming back at every pass.
-  On top of the 88 come the process's other GitHub calls: token mints, installation lookups and grant reads, each `POST /results` read-through, `delivery.RepositoryHoldsCommit` where the record route, its dry run and the deploy route call it, and the calls of the process's other GitHub loops (`cmd/dispatch/startup_github_loops.go`) and of the routes that call GitHub, the API's GitHub proxy (`/api/github/rest/*`) among them.
+  These pools do not include every caller: result writes, other background loops and the GitHub read proxy also send calls.
 
-- Each results read, an API route's or one of the merge bot gate's, asks GitHub under a deadline of its own, 40 s from the moment it starts to wait for its results slot (`api`'s `resultsGitHubTimeout`), and a recorded result's read-through under one of 40 s from once it has read the stored heads (`delivery.WithGitHubDeadline`).
-  At the deadline each GitHub call of the read's own ends, the `POST` that mints an installation token and the lookup of whether the App is installed on a fork's parent (`githubapp.Client.Installed`) among them, while an installation lookup or grant read that the GitHub client runs once for all its callers on a context with no cancellation (`githubapp`'s `ttlCache.get`) goes on and the read stops waiting for it.
-  The wait for the results slot itself ends only with the read's own context (`takeResultsRead`).
-  The deadline ends the GitHub calls alone, never the read's own context: its database reads and writes go on, and a call it cut is a failed read, never an answer refused for good.
+- The results GETs (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) answer from stored facts.
+  The GitHub intake, result writes, delivery reconcile and `envoy-dispatch results-fill` store the facts the reads need.
+  With the continuous integration (CI) record serving, a GET with all its facts stored sends no GitHub requests.
+  The legacy CI lane can still list check runs; it is separate from the results facts read.
+  A GET queues no repairs.
+  When GitHub reads are configured, a fact no writer recorded answers `not_recorded`, and a writer's stored failure answers `read_failed`.
+  An open pull request head is ordered by when a writer last recorded it, not by the time of the GET.
 
-- A writer's results read of the API server registers each fetch of a commit's pull requests it planned and makes itself, from the fetch's start until that read has walked its results, every fetch has returned, where its request ended it has kept their answers, and it has swept its expired records, which is before that read reads CI and answers; a fetch that landed cut stops being registered earlier, once another read registers its own fetch of the pair.
-  A later read of the same server whose planned fetch of that pair finds such a fetch under way, or landed with an answer no deadline cut, waits for that answer after its own access check and within its own deadline, instead of asking GitHub.
-  Where that fetch failed for any cause but its deadline, the later read answers not known as that read does, and where the fetch was cut before it held a whole answer, the later read starts over while its own request lasts: it waits on a fetch of the pair another read has registered since, and else asks GitHub itself.
-  No other ask is joined: a read-only caller's fetch, and an ask a read's walk makes of a pair its planning left out, register nothing, and reads of separate processes do not join.
-  A registered fetch asks GitHub with Dispatch's own repository token, whatever the credential of the read that started it, and ends on that read's bounds alone, so a read that joined it ends nothing of it when its own caller leaves.
-  A results read's maps and the causes it serves belong to its serial walk and take no lock, so work that runs beside the walk touches neither and reads a `Clone` of the request's answers.
-  Each answer's version (`delivery.HeadAnswers`) comes from one counter for the process, since a copy and its source can each take answers after the copy, and counts of their own would give two different answers one version.
+- The only GitHub read the results facts reader can start is a missing comparison between two fixed commits, not between a commit and a moving branch.
+  A Postgres lease lets one attempt read a missing pair across all server processes.
+  The attempt rechecks `commit_holds` after taking the lease, shares its outcome with waiters and stores a successful answer for reuse.
+  With an App key, each REST send takes a permit from one Postgres allowance of 60 sends per sliding hour across the App.
+  The permit applies to token requests, pages and retries as well as the comparison (`internal/dispatch/delivery/commit_holds_miss.go`).
+  A comparison refused by the allowance answers `comparison_budget_spent`.
+  The comparison's GitHub work is bounded by the results read's deadline, 40 seconds from when it starts waiting for its results slot.
+  The merge bot gate reads only stored comparison answers.
+
+- A webhook intake event or result write can look up at most 20 missing results facts during settlement.
+  Facts beyond that bound are stored unread as `read_bound` and answer `not_recorded`.
+  The result write's separate read-through of its own commit's pull requests records coverage or an unread fact after the result, without refusing the record.
+  The delivery reconcile repairs unread facts; it shares a separate allowance of 240 sends per sliding hour with the history fill and takes priority over it.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.

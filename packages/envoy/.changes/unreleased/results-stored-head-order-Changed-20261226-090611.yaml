@@ -1,0 +1,5 @@
+kind: Changed
+body: Open pull request heads in results now appear by when Dispatch last learned them through a writer, not by metadata refreshed by the results read.
+time: 2026-12-26T09:06:11Z
+custom:
+    Issue: results-stored-head-order

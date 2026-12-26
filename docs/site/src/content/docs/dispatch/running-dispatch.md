@@ -776,6 +776,12 @@ the whole installation, so a rise can include points another server or program s
 of `304 Not Modified` and a call to `GET /rate_limit` cost nothing and are in none of the three.
 No label holds a repository, a path or a token.
 
+`envoy_dispatch_results_writer_bound_total{writer}` counts webhook intake events (`intake`) and
+result writes (`result_write`) that reached their bound of 20 GitHub reads of results facts.
+It counts one event or write, not the number of unread facts. See the
+[results writer bound log line](/legion/dispatch/server/access-log/#results-writer-bound)
+to identify the event or write and how many facts it left unread.
+
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
 each request and each socket upgrade spends resolving its credential and in the limited-token and
@@ -848,12 +854,15 @@ its first reading, and after GitHub no longer has the repository it read before.
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's
   reads, the results reads of its gate among them), `merge_state` (the merge-state reader: its
   queries of pull requests' `mergeable`, and for a topic record its reads of an installation's
-  repositories), `webhook_intake` (the delivery intakes), `results` (the calls a results read on a
-  route of the API makes, check-run listings among them only in legacy serving), `commit_history` (a pull
-  request's history read: its commit list, its read of the pull request and its comparison,
-  whichever of the parts here asked for it, so those calls count here and not under that part),
-  `proxy` (the GitHub proxy), `api` (every other call a route of the API makes), `rate_reading`
-  (the reading itself) and `other` (a call whose context no part of Dispatch tagged with its kind,
+  repositories), `webhook_intake` (the delivery intakes, including writes of results facts),
+  `results` (the results GET routes, which send only missing fixed-commit comparisons and their
+  token requests with the CI record serving; in legacy CI serving they also list check runs),
+  `results_repair` (the delivery reconcile's repair of unread results facts),
+  `results_history_fill` (`envoy-dispatch results-fill` reading missing results facts),
+  `commit_history` (a pull request's commit list, pull request and full-history comparison,
+  regardless of which writer asked for them), `proxy` (the GitHub proxy),
+  `api` (other API calls to GitHub, including result writes),
+  `rate_reading` (the reading itself) and `other` (a call whose context no part of Dispatch tagged with its kind,
   `githubrate.Other`).
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
   it calls with the App's own credential alone. The merge-group cancel calls with the cancel
