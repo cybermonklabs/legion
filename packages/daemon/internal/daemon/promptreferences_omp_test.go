@@ -130,7 +130,6 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=11\n", "LEGION_ENVOY_INTERFACE=11\n"}, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
 			dir := testbin.OMPDirForChild(t)
 			home := filepath.Join(dir, "home")
 			testbin.OMPHome(t, omp, home)
