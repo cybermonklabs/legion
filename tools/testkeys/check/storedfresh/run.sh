@@ -86,7 +86,10 @@ fi
 previous=""
 for c in "${COMMITS[@]}"; do
 	if [ ! -d "$W/trees/$c/.git" ] && [ ! -f "$W/trees/$c/.git" ]; then
-		git -C "$root" worktree add --detach -q "$W/trees/$c" "$c" ||
+		# -f takes back this one path where an earlier run with the same output directory left its
+		# registration behind. `git worktree prune` would do it by dropping every stale entry of
+		# the clone, which in a shared clone is other sessions' business, not this run's.
+		git -C "$root" worktree add -f --detach -q "$W/trees/$c" "$c" ||
 			{ say "FATAL: cannot make a worktree at $c"; exit 70; }
 	fi
 	got=$(git -C "$W/trees/$c" rev-parse HEAD)

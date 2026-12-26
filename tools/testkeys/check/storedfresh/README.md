@@ -54,20 +54,49 @@ depends on, so it cannot show what the clause is for — a dependant served stal
 
 ## How a run is made
 
+The run ref is the head of the tool under test with this harness on it: a Job takes one `--ref`,
+and the two live on separate branches. Make it with git plumbing, so neither branch is disturbed:
+
 ```bash
-tools/testkeys/check/storedfresh/launch.sh controls <run ref> <older> <newer> <program> <variant>
-tools/testkeys/check/storedfresh/launch.sh arms <run ref> <shards>
-tools/testkeys/check/storedfresh/launch.sh reference <labels dir> <workdir> <commit>...
-python3 tools/testkeys/check/storedfresh/compare.py <workdir> commits.txt programs.tsv window.tsv
+cd <clone>; git fetch -q origin <tool branch> infra-9656-stored-fresh
+export GIT_INDEX_FILE=$(mktemp); git read-tree origin/<tool branch>
+git read-tree --prefix=tools/testkeys/check/storedfresh \
+  "$(git rev-parse origin/infra-9656-stored-fresh:tools/testkeys/check/storedfresh)"
+RUN=$(git commit-tree "$(git write-tree)" -p origin/<tool branch> \
+  -p origin/infra-9656-stored-fresh -m 'test(testkeys): the run ref of c-stored-equals-fresh')
+git push -f origin "$RUN:refs/heads/infra-9656-stored-fresh-run"
 ```
 
-The run ref is the head of the tool under test with this harness on it: a Job takes one `--ref`, and
-the two live on separate branches.
+Then, in this order. `$W` is one directory that both halves write into.
+
+```bash
+H=tools/testkeys/check/storedfresh
+W=$HOME/storedfresh-run                       # not /work: it fills
+
+# 1. The five negative controls, before any result they guard is believed.
+$H/launch.sh controls "$RUN" \
+  f2129c8d5a47abdca7008ca3f919157ad9c0ad33 91fc06795e922adecf7af82c96afa1c066fe5e2a \
+  ./packages/envoy/internal/dispatch/push plain
+
+# 2. The two runs of testkeys at every commit, 445 programs over 12 shards.
+$H/launch.sh arms "$RUN" 12
+
+# 3. Every finished program, out of the shards' stores and into one tree.
+$H/launch.sh collect "$RUN" 12 "$W"
+
+# 4. The executed reference: each commit's own test targets, run at that commit.
+$H/launch.sh reference "$H/labels" "$W" $(grep -v '^#' $H/commits.txt)
+
+# 5. The verdict.
+python3 $H/compare.py "$W" $H/commits.txt $H/programs.tsv $H/window.tsv
+```
+
+Step 2 is restartable: run it again with the same ref and shard count and each Job takes back every
+program an earlier Job stored, then runs only the rest. Step 3 exits 70 and says UNKNOWN if it
+collected nothing, so an empty tree is never read as a clean one.
 
 The unit of work of `arms` is one (program, variant) over all ten commits: it has its own kept
-store, and nothing of it depends on another program. A finished unit is marked under `done/` and
-stored at once with `rt-store`, so a pod that dies costs the programs it was holding. Started again
-with the same ref and shard count, a Job takes each stored program back and runs only the rest.
+store, and nothing of it depends on another program.
 
 The ten commits are checked out side by side, one worktree each, so a program moves between commits
 without a checkout and the Go build cache is shared.
