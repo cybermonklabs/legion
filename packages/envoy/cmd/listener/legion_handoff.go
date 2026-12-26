@@ -128,12 +128,15 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	if target.msgID != "" {
 		lane := bus.ExceptionTopicPrefix + target.envelope.Topic
 		if h.client.UndeployedRefusal(ctx, lane) == nil {
-			seq, found, err := h.client.StoredUnderID(ctx, lane, msgID)
+			ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
+				seq, found, err := h.client.StoredUnderID(ctx, lane, msgID)
+				return bus.StoredAck{Sequence: seq, Duplicate: found}, err
+			})
 			if err != nil {
 				return nil, fmt.Errorf("%w: %w", errKeyedLookupFailed, err)
 			}
-			if found {
-				handoff.subject, handoff.ack = subject, bus.StoredAck{Sequence: seq, Duplicate: true}
+			if ack.Duplicate {
+				handoff.subject, handoff.ack = subject, bus.StoredAck{Sequence: ack.Sequence, Duplicate: true}
 				return &handoff, nil
 			}
 			msgID = target.msgID

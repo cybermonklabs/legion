@@ -211,9 +211,10 @@ const grantGuardPrefix = "envoy: the role grant guard refused the claim because 
 func writeBusUnavailable(w http.ResponseWriter, err error) int {
 	switch {
 	case errors.Is(err, errLateFrameUnsettled):
-		return writeRetryableStoredError(w, err, errLateFrameUnsettled, lateFrameUnsettledPrefix, true)
+		reason := strings.TrimPrefix(err.Error(), errLateFrameUnsettled.Error()+": ")
+		return writeRetryableStoredError(w, fmt.Sprintf("%s: %s", lateFrameUnsettledPrefix, reason), true)
 	case errors.Is(err, errStoredCopyUnread):
-		return writeRetryableStoredError(w, err, errStoredCopyUnread, storedCopyUnreadablePrefix, mayHaveStored(err))
+		return writeRetryableStoredError(w, storedCopyUnreadablePrefix+": try the same request again", mayHaveStored(err))
 	}
 	if errors.Is(err, bus.ErrPublishDenied) {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
@@ -245,10 +246,9 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 	return http.StatusServiceUnavailable
 }
 
-func writeRetryableStoredError(w http.ResponseWriter, err, kind error, prefix string, maybeStored bool) int {
+func writeRetryableStoredError(w http.ResponseWriter, message string, maybeStored bool) int {
 	w.Header().Set("Retry-After", "1")
-	reason := strings.TrimPrefix(err.Error(), kind.Error()+": ")
-	answer := listenerwire.APIError{Error: fmt.Sprintf("%s: %s", prefix, reason)}
+	answer := listenerwire.APIError{Error: message}
 	if maybeStored {
 		answer.Code = listenerwire.CodeMaybeStored
 	}

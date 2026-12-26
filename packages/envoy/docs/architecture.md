@@ -254,37 +254,39 @@ takes, on that exception lane, a subject apart from the agent subject: a refused
 still reaches the core subscribers of its subject, so a host that reads the session's messages over
 core NATS does not receive the lookup, though a core subscriber of the lane does; the server
 answers it as a duplicate, naming the stored message's sequence, or refuses it, storing nothing
-and recording no id. A lookup failure answers the existing
-not-sent `503`, with `Retry-After: 1` and no `maybe_stored` code, because no message publish
-occurred; a denied lookup keeps its `403`. Each keyed send makes one lookup publish, which the
-server refuses for an id with nothing stored and answers with a duplicate acknowledgement for a
-stored one. Before a keyed hand-off, after its subject is known, the listener also looks up the
-subject-specific `legion.handoff.<dedupe key>:<hand-off subject>` id an earlier build stores its
-hand-off under, so a retained hand-off that build wrote on the same hand-off subject is answered
-instead of stored again; only a keyed hand-off attempt makes this second lookup. Within the
-stream's 72 hours after the deploy, a key that an earlier build handed off can still take a second
-destination. A retry that this build routes to a copy for the session, since the session's plugin
-now answers its probe, stores that copy beside the earlier build's hand-off, and the message
-reaches both the daemon and the session. A marked retry that selects another stopped agent of the
-role names another hand-off subject, so it finds no earlier build's hand-off and stores a second
-hand-off, for that agent. While the deployed stream does not capture a send's lookup lane, the
-send makes neither lookup and logs one WARN per lane, since no stream would answer it, and its
-hand-off is stored under the earlier build's id, so the key is deduplicated as an earlier build
-deduplicates it: a hand-off retried on the same subject as an earlier build's stores nothing new,
-and the key can store both a copy for the session and a hand-off. A retry stores a second hand-off
-on the same subject in two cases, in each because the first hand-off is stored under the key's id
-and the retry's under the earlier build's id, which no lookup tells apart. One is a retry that an
-earlier build serves after this build handed the key off, during the rollout that first brings
-this build or a rollback below it; the other order, a first attempt at an earlier build and its
-retry at this one, finds that build's hand-off and stores none. The other is a narrowing of the
-deployed stream, after an attempt of this build handed the key off, that takes the lookup lane and
-leaves the hand-off subject. A rollout between two builds that both carry this rule stores no
-second hand-off on a subject. The daemon's answer loop, which reads the hand-off subjects, records a
-question once for its project, identity and role token (`ReceiveQuestion` in
-`packages/daemon/internal/store` at the repository root): an Envoy message's identity is its
-envelope's dedupe key (`Envelope.DedupeKey`) and a Dispatch message's is Dispatch's own id
-(`readOrigin` in `packages/daemon/internal/answerloop`), so a second hand-off stored for a key
-delivers once. Every duplicate sequence,
+and recording no id.
+An unanswered lookup without an earlier in-process verdict answers the existing not-sent `503`, with `Retry-After: 1` and no `maybe_stored` code, because no message publish occurred.
+A denied lookup keeps its `403`.
+Both this lookup and the subject-specific compatibility lookup retry only `bus.ErrDuplicateInProcess`, every 50 ms through `publishPastInProcess` under the existing request deadline.
+These retries remain body-free lookups, with no message publish, publication charge or additional budget.
+If a lookup cannot settle after an in-process verdict, it answers `503` with `Retry-After: 1`, `maybe_stored`, the earlier-attempt prefix and outcome `earlier_attempt_in_process`.
+That verdict is positive evidence that an earlier same-ID proposal may still commit, unlike an unanswered lookup alone.
+Each keyed send starts with one lookup of its keyed ID.
+Only a keyed hand-off attempt makes the additional compatibility lookup, once its hand-off subject is known.
+That lookup asks for `legion.handoff.<bus.MsgIDKey(envelope)>:<hand-off subject>`, so it finds a retained hand-off an earlier build wrote on the same subject within the same namespace.
+Caller-owned keys use `envoy.caller.<dedupe key>`, while publisher-owned IDs remain raw.
+The compatibility lookup never tries a raw caller-owned ID.
+Its pending ID belongs to an earlier build or an attempt before the lookup lane was deployed, not an ordinary same-build keyed publication.
+The following compatibility cases assume both builds use that same key namespace.
+Within the stream's 72 hours after the deploy, a key that an earlier build handed off can still take a second destination.
+A retry that this build routes to a session copy, because the session's plugin now answers its probe, stores it beside the earlier hand-off.
+The message then reaches both the daemon and the session.
+A marked retry that selects another stopped agent of the role names another hand-off subject, finds no earlier hand-off and stores one for that agent.
+While the deployed stream does not capture a send's lookup lane, the send makes neither lookup and logs one WARN per lane.
+No stream would answer the lookup.
+Its hand-off uses the earlier build's subject-specific ID in the same key namespace.
+A retry on that same subject stores no second hand-off, but the key can store both a session copy and a hand-off.
+A retry stores a second hand-off on the same subject in two cases within that namespace.
+In both, the first hand-off uses the key's ID and the retry uses the earlier build's ID, which no lookup tells apart.
+One is an earlier build serving a retry after this build handed the key off, during the first rollout or a rollback below it.
+The opposite order, an earlier build's first attempt and this build's retry, finds that hand-off and stores none.
+The other is a deployed-stream narrowing that removes the lookup lane after this build's hand-off, but leaves its hand-off subject.
+A rollout between two builds that both carry this rule stores no second hand-off on a subject.
+The daemon's answer loop, which reads the hand-off subjects, records a question once for its project, identity and role token (`ReceiveQuestion` in `packages/daemon/internal/store` at the repository root).
+An Envoy message's identity is its envelope's dedupe key (`Envelope.DedupeKey`).
+A Dispatch message's identity is Dispatch's own ID (`readOrigin` in `packages/daemon/internal/answerloop`).
+A second hand-off stored for a key therefore delivers once.
+Every duplicate sequence,
 whether found by either lookup or returned by a later message publish, goes through the same
 checked read of the stored
 destination; none resumes keep, hand-off or refusal selection. A stored hand-off whose recipient
@@ -560,7 +562,7 @@ attempt:
 | The publish is refused for its subject or key (`bus.ErrRefused`) | `400` naming the refusal, with no `Retry-After` |
 | The stream refuses the publish because it holds its byte limit (`bus.ErrStreamFull`) | `503 {"error":"envoy: the message bus refused the message because its stream is full: <reason>"}` with `Retry-After: 1`, recorded `stream_full` |
 | The stream answers the publish as a duplicate of another request's copy (a repeat under the same key), and the listener reads that copy back at the sequence the verdict named | `200` as the rows above, with `duplicate: true` and an answer read from the stored copy (`publishHeld`, `cmd/listener/stored_copy.go`): the copy's envelope whole (its `event_id`, `issued_at` and body) to the request's own copy and to the copy's own sender (the same `source` and the `source_session` the copy names, and, where the request presents a broker token, the session it proves; a copy that names no session is whole only to its own request); to anyone else, where the request names `Envoy-Reads: key-taken` (`listenerwire.ReadsHeader`), only the copy's `event_id`, times, `topic`, `dedupe_key` and `expects_reply`, and otherwise the envelope the listener built for the request (`requestSender.answer`); the record line names the copy's `event_id` and the request's own sender; a verdict on a resend (`bus.StoredAck.Resent`: the bus's own after the connection's loss took the first send's answer, or one `publishPastInProcess` made after an unanswered send was refused as still in process) that names this request's first send is answered as a new copy, with no `duplicate`; a role send's repeat from a session that has since taken the role, which forwards nothing, is answered from the forward this listener's record names for the earlier holder for the same request (`settledBeforeForward`): the record is the listener's own and lasts 10 minutes; a repeat after that or on another listener answers its own new envelope |
-| The stream answers the publish as a duplicate, and the copy cannot be read back: the read fails or does not answer, the verdict names sequence 0, or that sequence no longer holds a copy with the request's dedupe key | `503 {"error":"envoy: the stream already knows this message's id, and no stored copy of it was read: <reason>"}` with `Retry-After: 1` and no envelope, recorded `stored_copy_unreadable`, and with `"code":"maybe_stored"` where an earlier send of the same publish went unanswered (`bus.ErrUnacknowledged`); the same request again gets the copy once it can be read |
+| The stream answers the publish as a duplicate, and the copy cannot be read back: the read fails or does not answer, the verdict names sequence 0, or that sequence no longer holds a copy with the request's dedupe key | `503 {"error":"envoy: the stream already knows this message's id, and no stored copy of it was read: try the same request again"}` with `Retry-After: 1` and no envelope, recorded `stored_copy_unreadable`, and with `"code":"maybe_stored"` where an earlier send of the same publish went unanswered (`bus.ErrUnacknowledged`). The response names no stored subject or key. The single server request record retains the full original cause in `error`. The same request again gets the copy once it can be read |
 | The server denies the publish under this listener's own grant (`bus.ErrPublishDenied`) | `403 {"error":"envoy: the message bus denied the publish under this listener's own permissions: <reason>"}` with no `Retry-After`, recorded `publish_denied` (below) |
 | NATS was reconnecting and the publish waited for the connection until the budget ended (`bus.ErrReconnecting`) before it sent anything | `503 {"error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1`, whose reason says `bus: NATS is reconnecting`; nothing was sent, and nothing is sent later |
 | The publish was sent and no acknowledgement arrived: the budget ended first, or the connection's loss took the answer and the resend's too, or came too near the budget's end for a resend (`bus.ErrUnacknowledged`) | `503 {"error":"envoy: the message bus did not answer: <reason>","code":"maybe_stored"}` with `Retry-After: 1`. A send whose answer the connection's loss took on a running client is sent again under the same `Nats-Msg-Id` once the connection is back (`bus.Reconnected`), so the stream keeps one copy, and the route answers that resend's acknowledgement, marked `Resent`, as the rows above. A retry under the same event-naming key answers the stored copy with `duplicate: true` if the first send landed, or stores the first copy otherwise. The failed send does not increment `envoy_sends_unresponsive_total`; its retry increments it only for a successful nonduplicate send to an unresponsive session |
@@ -768,7 +770,8 @@ The principal is the broker session, Kubernetes service-account subject, or Goog
 There is no verified principal for a shared token or an unauthenticated request.
 The peer is the socket peer, except on `ENVOY_PROXY_PORT`, where the required PROXY header supplies the peer, and from a forwarding proxy (`ENVOY_TRUSTED_PROXY_RANGES`, and Google's front ends at an edge listener), where it is the client address the proxy appended to `X-Forwarded-For`.
 A request the listener answers before it reads that address, such as the `503` of a starting listener, and the `400` of a request from such a proxy without that address, name the socket peer.
-The record contains no credential or message content.
+The record adds no credential or envelope body fields.
+For `stored_copy_unreadable`, its `error` field retains the complete stored-read cause, which can name stored subjects and keys.
 The `event_id` of an accepted repeat is the stored copy's, whatever its answer carries.
 The `holder` field names a holder where the role topic resolved one.
 The `outcome` for a handler response is one of `accepted`, `invalid_request`, `too_large`,
@@ -2203,6 +2206,8 @@ its scope, principal, recorded flag, key thumbprint and proof hash included, wit
 copy of the manifest's chunk generation ∩ the row's, and no topic where no such copy is held,
 since a manifest's view can carry a wildcard no registration followed. The write checks the known
 bucket's creation time before it writes, as an admission does.
+The gap between that check and a revision-conditional write assumes the operator does not delete and recreate the bucket while an admitted writer can still finish.
+Listeners create no copied bucket, but operator provisioning beside a live admitted writer is not fenced by that rule.
 Before a registration changes anything of the session (its entry, its consumer, its
 relay, a role claim it releases or renews), the listener reads the session's record from the
 bucket's leader, and where it names another principal, recorded, writes it again with no
@@ -2268,6 +2273,7 @@ with `Retry-After: 1`, without re-admission or overwrite.
 The settled permanent-refusal warning/`200` and unopened-known-store exceptions remain.
 Optional proof metadata is omitted on timeout and uses the earlier of its existing timeout and
 the registration's final deadline.
+`RegistrationBucket` checks the bucket incarnation after the write to supply that optional proof metadata, not as a pre-write incarnation fence.
 A refused private-topic registration still judges a missing row and narrows the live credential
 when the known record is absent, undecodable or unopened, without creating a record.
 The same typed missing-row judgment applies after an uncertain removal or failed filter repair:

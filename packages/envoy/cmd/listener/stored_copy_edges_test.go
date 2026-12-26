@@ -78,12 +78,27 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" {
 			t.Fatalf("a read that did not answer was answered %d with Retry-After %q, want 503 with 1; body %s", recorder.Code, recorder.Header().Get("Retry-After"), body)
 		}
-		if !strings.Contains(body, storedCopyUnreadablePrefix+": read sequence 7 of notifications.team.slow-read: context deadline exceeded") || strings.Contains(body, `"event_id"`) {
-			t.Fatalf("a read that did not answer was answered %s, want the stored-copy error naming the read's deadline once, and no envelope", body)
+		for _, private := range []string{"notifications.team.slow-read", "read sequence 7", "context deadline exceeded", `"event_id"`} {
+			if strings.Contains(body, private) {
+				t.Errorf("a read that did not answer exposes %q: %s", private, body)
+			}
+		}
+		var refusal struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}
+		if decodeErr := json.Unmarshal(recorder.Body.Bytes(), &refusal); decodeErr != nil || refusal.Error == "" || refusal.Code != "" {
+			t.Errorf("a read that did not answer returned %s (%v); want an error with no uncertainty code", body, decodeErr)
 		}
 		lines := linesIn(logs.String(), "listener publish", nil)
 		if len(lines) != 1 || lines[0]["outcome"] != string(outcomeStoredCopyUnreadable) {
 			t.Fatalf("a read that did not answer wrote %v, want one line recorded %s", lines, outcomeStoredCopyUnreadable)
+		}
+		if diagnostic, _ := lines[0]["error"].(string); diagnostic != err.Error() {
+			t.Errorf("server diagnostic = %q; want the complete stored-read cause %q", diagnostic, err.Error())
+		}
+		if lines[0]["sender"] != nil {
+			t.Errorf("a duplicate's failed read charged a sender: %v", lines[0])
 		}
 	})
 }

@@ -542,27 +542,23 @@ func TestTargetedMessageRecordsCapabilityAndListenerFailures(t *testing.T) {
 	}
 }
 
-// Dispatch judges a delivery mode by the rule the listener applies to the same send. A session
-// with no entry whose plugin answers the listener's probe reads unresponsive from a row the
-// listener built from its known-session record, which says so in a field of its own (from_record,
-// Session.FromRecord), and a record that holds no capabilities takes any mode, as a stopped
-// session's does: the steer is sent. A session read from a standing entry that advertises no mode,
-// live or unresponsive, is refused the steer with nothing sent, and so is one whose entry names no
-// machine - a legacy entry that names no session_id, which the listener answers unresponsive with
-// an empty machine_id - and a row of a listener older than the field, which carries none: an empty
-// machine does not make a row a record's.
 func TestATargetedSteerToASessionReadFromItsRecordWithNoCapabilitiesIsSent(t *testing.T) {
 	t.Parallel()
-	var registry map[string]any
-	sends := 0
+	var listenerState struct {
+		sync.Mutex
+		registry map[string]any
+		sends    int
+	}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		listenerState.Lock()
+		defer listenerState.Unlock()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			_ = json.NewEncoder(w).Encode(registry)
+			_ = json.NewEncoder(w).Encode(listenerState.registry)
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_ = json.NewEncoder(w).Encode([]map[string]any{registry})
+			_ = json.NewEncoder(w).Encode([]map[string]any{listenerState.registry})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			sends++
+			listenerState.sends++
 			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1","recipient_state":"unresponsive","state":"connected"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -570,15 +566,21 @@ func TestATargetedSteerToASessionReadFromItsRecordWithNoCapabilitiesIsSent(t *te
 		}
 	}))
 	defer listener.Close()
-	handler, _ := newTargetedMessageHandler(t, listener.URL)
+	handler, database := newTargetedMessageHandler(t, listener.URL)
 	issue := createInteractionIssue(t, handler, "TEST", "Record-built rows", "before")
 
-	registry = map[string]any{"session_id": "s1", "state": "unresponsive", "last_seen": 1, "title": "planner", "capabilities": []string{}, "topics": []string{}, "from_record": true}
+	listenerState.Lock()
+	listenerState.registry = map[string]any{"session_id": "s1", "state": "unresponsive", "last_seen": 1, "title": "planner", "capabilities": []string{}, "topics": []string{}, "from_record": true}
+	listenerState.Unlock()
 	recordBuilt := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "A steer for a session read from its record", "target": "session:s1", "delivery": "steer",
 	}, "alice")
-	if got := recordBuilt.Deliveries; len(got) != 1 || got[0].State != "sent" || sends != 1 {
-		t.Fatalf("a steer to an unresponsive session read from its record with no capabilities: deliveries %#v, %d sends; want it sent once", got, sends)
+	recordDelivery := settledMessageDelivery(t, database, recordBuilt.ID, 1)
+	listenerState.Lock()
+	sends := listenerState.sends
+	listenerState.Unlock()
+	if len(recordBuilt.Deliveries) != 1 || recordDelivery.State != "sent" || sends != 1 {
+		t.Fatalf("a steer to an unresponsive session read from its record with no capabilities: delivery %#v, %d sends; want it sent once", recordDelivery, sends)
 	}
 
 	for _, row := range []struct {
@@ -592,13 +594,19 @@ func TestATargetedSteerToASessionReadFromItsRecordWithNoCapabilitiesIsSent(t *te
 		{"an unresponsive session read from a legacy entry that names no machine", map[string]any{"session_id": "s1", "state": "unresponsive", "machine_id": "", "host": "", "dir": "/work",
 			"title": "planner", "capabilities": []string{}, "topics": []string{}, "roles": []string{}}},
 	} {
-		registry = row.registry
+		listenerState.Lock()
+		listenerState.registry = row.registry
+		listenerState.Unlock()
 		refused := createIssueMessage(t, handler, issue.Key, map[string]any{
 			"body": "A steer for " + row.name, "target": "session:s1", "delivery": "steer",
 		}, "alice")
-		if got := refused.Deliveries; len(got) != 1 || got[0].State != "failed" ||
-			got[0].Error == nil || *got[0].Error != "session s1 (planner) does not advertise steer" || sends != 1 {
-			t.Errorf("a steer to %s with no capabilities: deliveries %#v, %d sends; want it refused with nothing sent", row.name, got, sends)
+		delivery := settledMessageDelivery(t, database, refused.ID, 1)
+		listenerState.Lock()
+		sends := listenerState.sends
+		listenerState.Unlock()
+		if len(refused.Deliveries) != 1 || delivery.State != "failed" ||
+			delivery.Error == nil || *delivery.Error != "session s1 (planner) does not advertise steer" || sends != 1 {
+			t.Errorf("a steer to %s with no capabilities: delivery %#v, %d sends; want it refused with nothing sent", row.name, delivery, sends)
 		}
 	}
 }

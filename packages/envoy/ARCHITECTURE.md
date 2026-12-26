@@ -154,10 +154,19 @@ The three share one module, which pins their dependency versions, and one image;
   A session whose entry stands is never `stopped`, and Dispatch's issue claim, which reads the registry read, reads that probe too.
 
 - While the deployed stream captures a key's lookup lane through all of its attempts, a send that names its `idempotency_key` takes one message id for its copy and every hand-off of it, and its retry asks the stream what that id stored before any probe or decision (`bus.Client.StoredUnderID`, `lookUpKeyedRepeat`), so the send attempts of that key choose no second destination.
-  A retry of a key an earlier build handed off is answered that hand-off on the same hand-off subject, and can still store a copy for the session or a hand-off to another agent of the role.
-  While the lane is not captured, a keyed send makes no lookup and its hand-off takes the earlier build's subject-specific id, so the key is deduplicated as an earlier build deduplicates it.
+  A retry finds an earlier build's retained hand-off on the same hand-off subject only within the same `bus.MsgIDKey` namespace.
+  Caller-owned keys have the `envoy.caller.` prefix, while publisher-owned IDs remain raw.
+  Compatibility reads never fall back to raw caller-owned IDs.
+  Within that namespace, a key an earlier build handed off can still store a session copy or a hand-off to another agent of the role.
+  While the lane is not captured, a keyed send makes no lookup and its hand-off takes the earlier build's subject-specific id in that namespace, so the key is deduplicated as an earlier build using that namespace deduplicates it.
   A retry stores a second hand-off on the same subject in two cases alone: an earlier build serves the retry of a key this build handed off, during the rollout that first brings this build or a rollback below it, though not in the other order; or a narrowing of the deployed stream takes the lane after this build handed the key off (`docs/architecture.md`, "Session state").
   A rollout between two builds that both carry this rule stores none, and the daemon's answer loop, the reader of a hand-off subject, records a question once for its project, identity and role token, where an Envoy message's identity is its envelope's dedupe key and a Dispatch message's is Dispatch's own, so a second hand-off stored for a key delivers once.
+  Both keyed-ID lookups retry only `bus.ErrDuplicateInProcess` through `publishPastInProcess`, every 50 ms within the existing request deadline.
+  The retries remain body-free lookups and acquire no publication charge or new budget.
+  A lookup that cannot settle after that positive earlier-attempt evidence answers `503` with `maybe_stored` and the earlier-attempt prefix and outcome.
+  An unanswered lookup without that evidence remains not-sent, and a denied lookup keeps its `403`.
+  An unreadable stored copy returns generic client text under its existing prefix, status and uncertainty code, with the full cause on its single server request record.
+  Late-forward errors keep their separate diagnostic text.
 
 - A session's interest row is deleted only once the session is gone, save a row this build cannot decode, which a removal of every topic deletes: a removal that empties a row stores it with no topics.
   Every registration stores the session's own agent subject, so a row with no topics is a session that follows nothing, which every reader that decides delivery takes as no row: it names no listener that owns the session's direct messages.
@@ -202,7 +211,10 @@ The three share one module, which pins their dependency versions, and one image;
   The settled permanent-refusal warning/`200` and unopened-known-store exceptions remain; required maintenance still precedes response selection, and optional proof metadata shares the earlier of its own timeout and final.
 
 - Over a record whose chunks are gone, admission, principal clear and reconcile use the head's own fields, its scope, principal, key thumbprint and proof hash included, with topics and newer-build fields only from a full copy read before the leader read matching revision, bucket epoch and chunk generation, and no topic otherwise, since a manifest's view can carry a wildcard no registration followed.
-  The write carries the known bucket's creation time, which its leader confirms before it writes, as an admission does; the window between that check and the write is the one a registration's own write has, closed by the rule that no listener recreates a bucket it copies.
+  The known bucket's leader confirms its creation time before admission and before these writes.
+  The gap between that check and a revision-conditional write assumes the operator does not delete and recreate the bucket while an admitted writer can still finish.
+  No listener recreates a copied bucket, but operator provisioning is not an atomic write fence.
+  `RegistrationBucket` checks the incarnation after the write for optional proof metadata, not as a pre-write fence.
   A full registration admitted over unreadable metadata replaces it only at the exact admitted revision, using its supplied complete record and no unverified layout for chunk deletion.
 
 - An unknown-outcome removal attempts forced reconciliation within its budget before returning `503`, including remove-all, administrator DELETE, named removal, private refusal and edge prune; a conclusively empty remove-all replay does not force a known-record write.

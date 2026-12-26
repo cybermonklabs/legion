@@ -64,10 +64,10 @@ func unavailableStatus(code int, err error) error {
 // ErrReceiptTimeout reports a send the listener never answered within the client's window.
 // The message may have landed: the listener publishes the envelope, or keeps a role's copy,
 // before it answers (cmd/listener/api.go), so the agent may already hold it. ErrStoreUnconfirmed
-// reports the same uncertainty when the listener did answer 503 maybe_stored: the publish's
-// acknowledgement did not arrive in time, or the connection's loss took it. Only the two delivery
-// paths return ErrReceiptTimeout (Send, PublishToRole); a resolution lookup that times out sent
-// nothing.
+// reports the same uncertainty when the listener did answer 503 maybe_stored: a publish was not
+// acknowledged, or a keyed lookup found an earlier same-ID publish still in process and could not
+// settle it. Only the two delivery paths return ErrReceiptTimeout (Send, PublishToRole).
+// A session or role resolution lookup that times out sends no message.
 var ErrReceiptTimeout = errors.New("envoy listener did not answer the send in time")
 
 // ErrNotFound reports that the listener has no record of the requested session.
@@ -1272,10 +1272,11 @@ func listenerResponseError(response *http.Response) error {
 }
 
 // ErrStoreUnconfirmed reports a send, or a role publish (PublishToRole), the listener answered 503
-// with the code that says the message may be stored (listenerwire.CodeMaybeStored): it published
-// the envelope and the message bus never acknowledged the publish, so the session may already hold
-// it, as after ErrReceiptTimeout. It is a failure of its own rather than ErrReceiptTimeout because
-// the listener did answer; it is ErrUnavailable and ErrUnreachable too, as every 503 is.
+// with the code that says the message may be stored (listenerwire.CodeMaybeStored).
+// A publish was not acknowledged, or a keyed lookup found an earlier same-ID publish still in
+// process and could not settle it. The message may already be stored, as after ErrReceiptTimeout.
+// Unlike ErrReceiptTimeout, the listener did answer. It is ErrUnavailable and ErrUnreachable too,
+// as every 503 is.
 var ErrStoreUnconfirmed = errors.New("envoy listener could not confirm the send was stored")
 
 func listenerRefusal(response *http.Response, reason string) error {

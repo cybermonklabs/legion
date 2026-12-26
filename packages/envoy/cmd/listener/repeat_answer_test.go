@@ -204,8 +204,13 @@ func TestARepeatWhoseStoredCopyCannotBeReadAnswers503(t *testing.T) {
 			if repeat.envelope.EventID != "" || repeat.Duplicate {
 				t.Fatalf("the %s repeated while the read is denied answered an envelope: %s", route.name, repeat.raw)
 			}
-			if !strings.HasPrefix(repeat.Error, "envoy: the stream already knows this message's id, and no stored copy of it was read: ") {
-				t.Fatalf("the %s repeated while the read is denied answered the error %q, want the unread stored copy's", route.name, repeat.Error)
+			if repeat.Error == "" {
+				t.Fatalf("the %s repeated while the read is denied answered no error: %s", route.name, repeat.raw)
+			}
+			for _, private := range []string{route.subject, "$JS.API.STREAM.MSG.GET", "Permissions Violation", firsts[i].envelope.DedupeKey} {
+				if private != "" && strings.Contains(repeat.Error, private) {
+					t.Errorf("the %s repeated while the read is denied exposes %q: %s", route.name, private, repeat.raw)
+				}
 			}
 			repeat.requireOutcome(t, "the "+route.name+" repeated while the read is denied", "stored_copy_unreadable")
 			if stored := rig.storedOn(t, route.subject); stored != 1 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -78,16 +79,19 @@ func TestAKeyedRepeatShowsOnlyAnAuthorizedStoredHandoffRecipient(t *testing.T) {
 	for _, row := range []struct {
 		name         string
 		namesPrivate bool
+		key          string
+		unread       bool
 	}{
-		{"private_actual_recipient_is_hidden", false},
-		{"control_token_names_actual_recipients_project", true},
+		{"private_actual_recipient_is_hidden", false, "stored-recipient:steer x", false},
+		{"control_token_names_actual_recipients_project", true, "stored-recipient:steer x", false},
+		{"distinct_key_with_header_equivalent_newline", false, "stored-recipient:steer\nx", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newPrivateRig(t)
 			useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
 			const original = "ses_keyed_authorized_original"
 			const actual = "ses_keyed_private_actual"
-			const key = "stored-recipient:steer"
+			const key = "stored-recipient:steer x"
 			entry := legionAgentEntry(actual, "INFRA-206", "reviewer")
 			withLegionAgent(t, rig.deps, entry)
 			claimRole(t, rig.deps, original, entry.RoleToken)
@@ -123,25 +127,52 @@ func TestAKeyedRepeatShowsOnlyAnAuthorizedStoredHandoffRecipient(t *testing.T) {
 			}
 			body := sendBody(map[string]any{
 				"target_session": original, "source_session": privIntruder,
-				"message": "repeat the addressed key", "idempotency_key": key,
+				"message": "repeat the addressed key", "idempotency_key": row.key,
 			})
 			request := brokerTokenRequest(t, rig.caller, http.MethodPost, sendRoute, token, body)
 			readingKeyTaken(request)
 			response := keyedBoundaryServe(rig.handler, request)
-			requireStatus(t, response, http.StatusOK, "the broker caller's repeat to the authorized original target")
-			answer := keyedBoundaryAnswer(t, response)
-			if !answer.Duplicate || answer.EventID != stored.EventID {
-				t.Errorf("repeat = %s; want duplicate event %s", response.Body.String(), stored.EventID)
-			}
-			if answer.Payload != "" || answer.PayloadSummary != "" || answer.Source != "" || answer.SourceSession != "" {
-				t.Errorf("repeat exposes another sender's envelope: %s", response.Body.String())
-			}
-			if row.namesPrivate {
-				if answer.Recipient != actual {
-					t.Errorf("authorized repeat recipient = %q; want %s", answer.Recipient, actual)
+			if row.unread {
+				requireStatus(t, response, http.StatusServiceUnavailable, "the lookup of a different raw key")
+				var refusal listenerwire.APIError
+				if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil {
+					t.Fatalf("decode the stored-copy refusal: %v", err)
 				}
-			} else if answer.Recipient != "" || strings.Contains(response.Body.String(), actual) {
-				t.Errorf("repeat to %s exposes its hidden actual recipient: %s", original, response.Body.String())
+				if refusal.Error == "" || refusal.Code != "" || response.Header().Get("Retry-After") != "1" {
+					t.Errorf("stored-copy refusal = %s, Retry-After %q; want an error, no uncertainty code and Retry-After 1", response.Body.String(), response.Header().Get("Retry-After"))
+				}
+				for _, private := range []string{actual, key, "agent." + original + "." + key} {
+					if strings.Contains(response.Body.String(), private) {
+						t.Errorf("stored-copy refusal exposes %q: %s", private, response.Body.String())
+					}
+				}
+				diagnosed := false
+				for _, line := range linesIn(rig.harness.logs.String(), "listener send", map[string]any{"source_session": privIntruder}) {
+					cause, _ := line["error"].(string)
+					diagnosed = diagnosed || strings.Contains(cause, actual) && strings.Contains(cause, "holds dedupe key") && strings.Contains(cause, key)
+					if line["outcome"] != string(outcomeStoredCopyUnreadable) || line["sender"] != nil {
+						t.Errorf("stored-copy refusal changed request accounting: %v", line)
+					}
+				}
+				if !diagnosed {
+					t.Errorf("the server log lost the stored handoff's subject and raw-key mismatch:\n%s", rig.harness.logs.String())
+				}
+			} else {
+				requireStatus(t, response, http.StatusOK, "the broker caller's repeat to the authorized original target")
+				answer := keyedBoundaryAnswer(t, response)
+				if !answer.Duplicate || answer.EventID != stored.EventID {
+					t.Errorf("repeat = %s; want duplicate event %s", response.Body.String(), stored.EventID)
+				}
+				if answer.Payload != "" || answer.PayloadSummary != "" || answer.Source != "" || answer.SourceSession != "" {
+					t.Errorf("repeat exposes another sender's envelope: %s", response.Body.String())
+				}
+				if row.namesPrivate {
+					if answer.Recipient != actual {
+						t.Errorf("authorized repeat recipient = %q; want %s", answer.Recipient, actual)
+					}
+				} else if answer.Recipient != "" || strings.Contains(response.Body.String(), actual) {
+					t.Errorf("repeat to %s exposes its hidden actual recipient: %s", original, response.Body.String())
+				}
 			}
 			if count, _ := handoffs(t, rig.harness.client, actual); count != 1 {
 				t.Errorf("repeat left %d handoffs; want the original one", count)
@@ -153,35 +184,131 @@ func TestAKeyedRepeatShowsOnlyAnAuthorizedStoredHandoffRecipient(t *testing.T) {
 	}
 }
 
+func TestStoredCopyFailuresKeepTheirDiagnosticsServerSide(t *testing.T) {
+	const subject = "notifications.legion.infra.agents.ses_private_stored_recipient"
+	const storedKey = "another-senders-private-key"
+	const payload = "another sender's private message"
+	for _, path := range []string{"keyed_message_publish", "keyed_handoff", "unkeyed_handoff"} {
+		for _, resent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/own_unanswered_send_%t", path, resent), func(t *testing.T) {
+				item := listenerTestEnvelope("notifications.agent.ses_stored_copy_addressed", "the-requested-key")
+				held := item
+				held.DedupeKey, held.PayloadSummary = storedKey, payload
+				handoff := listenerwire.LegionHandoff{
+					OriginalTopic: item.Topic, TargetSession: "ses_private_stored_recipient",
+					RoleToken: "legion-infra-infra-206-reviewer", Project: "infra", Envelope: held,
+				}
+				data, err := json.Marshal(handoff)
+				if err != nil {
+					t.Fatal(err)
+				}
+				const seq = 7
+				reader := &standInReader{stored: &bus.StoredMessage{Sequence: seq, Subject: subject, Data: data}}
+				ack := bus.StoredAck{Sequence: seq, Duplicate: true, Resent: resent}
+				var logs strings.Builder
+				charge := &senderCharge{sender: "ses_stored_copy_sender"}
+				record := &requestRecord{logger: logging.NewWithWriter("test", &logs), line: "listener send", laneKey: "target_session", item: &item, charge: charge}
+				if path == "keyed_message_publish" {
+					_, _, err = publishSend(t.Context(), reader, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
+						return ack, nil
+					}, record, requestSender{}, &item, true)
+				} else {
+					charge.published(ack, nil)
+					handed := &legionHandedOff{LegionHandoff: handoff, subject: subject, ack: ack}
+					handed.Envelope = item
+					_, _, err = answerHandedOff(t.Context(), reader, record, requestSender{}, handed, &item, path == "keyed_handoff")
+				}
+				if !errors.Is(err, errStoredCopyUnread) || reader.reads != 1 {
+					t.Fatalf("stored-copy read = %v, reads %d; want an unreadable copy after one read", err, reader.reads)
+				}
+				cause := err.Error()
+				if !strings.Contains(cause, subject) || !strings.Contains(cause, storedKey) {
+					t.Fatalf("fixture did not reach a diagnostic containing the stored subject and key: %v", err)
+				}
+				response := httptest.NewRecorder()
+				record.refuseBusUnavailable(response, err)
+				var refusal listenerwire.APIError
+				if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil {
+					t.Fatal(err)
+				}
+				wantCode := ""
+				if resent {
+					wantCode = listenerwire.CodeMaybeStored
+				}
+				if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "1" || refusal.Code != wantCode || refusal.Error == "" {
+					t.Errorf("stored-copy refusal = %d %s, Retry-After %q; want 503, code %q and Retry-After 1", response.Code, response.Body.String(), response.Header().Get("Retry-After"), wantCode)
+				}
+				for _, private := range []string{subject, storedKey, payload, `"event_id"`} {
+					if strings.Contains(response.Body.String(), private) {
+						t.Errorf("stored-copy refusal exposes %q: %s", private, response.Body.String())
+					}
+				}
+				lines := linesIn(logs.String(), "listener send", nil)
+				if len(lines) != 1 || lines[0]["outcome"] != string(outcomeStoredCopyUnreadable) {
+					t.Fatalf("stored-copy refusal wrote %v; want one stored_copy_unreadable record", lines)
+				}
+				if (lines[0]["sender"] == charge.sender) != resent {
+					t.Errorf("stored-copy refusal changed sender charging: %v", lines[0])
+				}
+				if diagnostic, _ := lines[0]["error"].(string); diagnostic != cause {
+					t.Errorf("server diagnostic = %q; want the complete cause %q", diagnostic, cause)
+				}
+			})
+		}
+	}
+	t.Run("control_late_forward_preserves_its_diagnostic", func(t *testing.T) {
+		const cause = "the late forward's withdrawal could not be read"
+		response := httptest.NewRecorder()
+		writeBusUnavailable(response, fmt.Errorf("%w: %s", errLateFrameUnsettled, cause))
+		var refusal listenerwire.APIError
+		if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil {
+			t.Fatal(err)
+		}
+		if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "1" || refusal.Code != listenerwire.CodeMaybeStored || !strings.Contains(refusal.Error, cause) {
+			t.Errorf("late-forward refusal lost its distinct diagnostic or uncertainty: %d %s, Retry-After %q", response.Code, response.Body.String(), response.Header().Get("Retry-After"))
+		}
+	})
+}
+
 func TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored(t *testing.T) {
 	for _, row := range []struct {
 		name            string
 		holdLookup      bool
 		holdMessage     bool
+		denyLookup      bool
 		wantStatus      int
 		wantCode        string
 		wantUnconfirmed bool
 	}{
-		{"unanswered_lookup_is_not_sent", true, false, http.StatusServiceUnavailable, "", false},
-		{"control_unanswered_message_publish_may_be_stored", false, true, http.StatusServiceUnavailable, listenerwire.CodeMaybeStored, true},
-		{"control_absent_id_allows_the_message_publish", false, false, http.StatusOK, "", false},
+		{"unanswered_lookup_is_not_sent", true, false, false, http.StatusServiceUnavailable, "", false},
+		{"denied_lookup_is_not_sent", false, false, true, http.StatusForbidden, "", false},
+		{"control_unanswered_message_publish_may_be_stored", false, true, false, http.StatusServiceUnavailable, listenerwire.CodeMaybeStored, true},
+		{"control_absent_id_allows_the_message_publish", false, false, false, http.StatusOK, "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			uri := testnats.URL(t)
-			relay := startListenerRelay(t, uri)
+			const target = "ses_keyed_lookup_outcome"
+			subject := contracts.LegacyAgentSubject(target)
+			var uri string
+			var relay *listenerRelay
 			fake := clocktest.New(time.Unix(0, 0))
-			client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), answeredRequests(t), bus.WithPublishAcknowledgementClock(fake))
-			if err != nil {
-				t.Fatalf("connect through the relay: %v", err)
+			var client *bus.Client
+			var err error
+			if row.denyLookup {
+				client = deniedGrantClient(t, bus.ExceptionTopicPrefix+subject)
+			} else {
+				uri = testnats.URL(t)
+				relay = startListenerRelay(t, uri)
+				client, err = bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), answeredRequests(t), bus.WithPublishAcknowledgementClock(fake))
+				if err != nil {
+					t.Fatalf("connect through the relay: %v", err)
+				}
+				t.Cleanup(client.Close)
 			}
-			t.Cleanup(client.Close)
 			bustest.Fixture(client.Conn)
 			state := budgetRouteDeps(t, client, fake)
-			const target = "ses_keyed_lookup_outcome"
 			if err := state.sessions.Put(target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register %s: %v", target, err)
 			}
-			subject := contracts.LegacyAgentSubject(target)
 			if row.holdLookup {
 				relay.arm(" "+bus.ExceptionTopicPrefix+subject+" ", 1)
 			} else if row.holdMessage {
@@ -207,14 +334,21 @@ func TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored(t *testing.T) {
 				if err := json.Unmarshal([]byte(body), &refusal); err != nil || refusal.Code != row.wantCode {
 					t.Errorf("refusal = %s (%v); want code %q", body, err, row.wantCode)
 				}
-				if strings.HasPrefix(refusal.Error, contracts.MessageNotSentPrefix+": ") != (row.wantCode == "") || retryAfter != "1" {
+				if row.denyLookup {
+					if retryAfter != "" || !strings.HasPrefix(refusal.Error, listenerwire.PublishDeniedPrefix+": ") || errors.Is(sendErr, dispatchenvoy.ErrUnavailable) {
+						t.Errorf("denied lookup = %s (%v), Retry-After %q; want the unchanged grant refusal with no retry header", body, sendErr, retryAfter)
+					}
+				} else if strings.HasPrefix(refusal.Error, contracts.MessageNotSentPrefix+": ") != (row.wantCode == "") || retryAfter != "1" {
 					t.Errorf("refusal = %s with Retry-After %q; want Retry-After 1, and an error opening with %q only where it carries no code", body, retryAfter, contracts.MessageNotSentPrefix+": ")
 				}
-				if !errors.Is(sendErr, dispatchenvoy.ErrUnavailable) || errors.Is(sendErr, dispatchenvoy.ErrStoreUnconfirmed) != row.wantUnconfirmed || errors.Is(sendErr, dispatchenvoy.ErrReceiptTimeout) {
+				if !row.denyLookup && (!errors.Is(sendErr, dispatchenvoy.ErrUnavailable) || errors.Is(sendErr, dispatchenvoy.ErrStoreUnconfirmed) != row.wantUnconfirmed || errors.Is(sendErr, dispatchenvoy.ErrReceiptTimeout)) {
 					t.Errorf("Dispatch read the failure as %v; want unavailable, store-unconfirmed %t, and no receipt timeout", sendErr, row.wantUnconfirmed)
 				}
 			}
-			direct := setupPublishTestClientOn(t, uri)
+			direct := client
+			if !row.denyLookup {
+				direct = setupPublishTestClientOn(t, uri)
+			}
 			wantStored := uint64(0)
 			if row.wantStatus == http.StatusOK {
 				wantStored = 1
