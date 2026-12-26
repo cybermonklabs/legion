@@ -44,12 +44,15 @@ class ConnectionBoundaryTest(unittest.TestCase):
     def test_shell_guard_passes_the_credential_opt_in(self):
         shell_guard = Path(__file__).with_name("loopback-dsn.sh")
         marker = "SYNTHETIC_SHELL_PASSPHRASE"
-        for dsn, options, status in (
-            ("host=127.0.0.1", ["--reject-sslpassword"], 0),
-            (f"host=127.0.0.1 sslpassword='{marker}'", [], 0),
-            (f"host=127.0.0.1 sslpassword='{marker}'", ["--reject-sslpassword"], 1),
+        valid = "host=127.0.0.1"
+        protected = f"{valid} sslpassword='{marker}'"
+        for dsn, options, outcome in (
+            (valid, ["--reject-sslpassword"], "host"),
+            (protected, [], "host"),
+            (protected, ["--reject-sslpassword"], "refusal"),
+            (protected, ["--dbname", "--reject-sslpassword"], "usage"),
         ):
-            with self.subTest(dsn=dsn, options=options):
+            with self.subTest(options=options, outcome=outcome):
                 result = subprocess.run(
                     [
                         "bash", "-c",
@@ -61,12 +64,22 @@ class ConnectionBoundaryTest(unittest.TestCase):
                     capture_output=True,
                     check=False,
                 )
-                self.assertEqual(result.returncode, status)
-                if status == 0:
+                self.assertEqual(result.stderr, b"")
+                if outcome == "host":
+                    self.assertEqual(result.returncode, 0)
                     self.assertEqual(result.stdout.strip(), b"127.0.0.1")
                 else:
-                    self.assertIn(b"sslpassword", result.stdout)
-                    self.assertNotIn(marker.encode(), result.stdout + result.stderr)
+                    self.assertEqual(result.returncode, 1)
+                    lines = result.stdout.splitlines()
+                    credential_refusal = (
+                        len(lines) == 1
+                        and lines[0].startswith(b"TEST_DSN ")
+                        and b"sslpassword" in lines[0]
+                    )
+                    self.assertEqual(credential_refusal, outcome == "refusal")
+                    if outcome == "usage":
+                        self.assertIn(b"usage:", result.stdout)
+                    self.assertNotIn(marker.encode(), result.stdout)
 
     def test_database_rewrite_keeps_the_same_credential_opt_in(self):
         script = Path(__file__).with_name("loopback-dsn.py")
