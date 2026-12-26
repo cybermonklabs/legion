@@ -54,7 +54,10 @@ body: |-
   The heads-read inventory includes the stored same-pull-request lookup used to carry check
   results between commits. Its composed SQL retains one snapshot; the analyzer checks its
   registered statement and owner without treating that scalar lookup as another heads-list
-  entry point.
+  entry point. A derived statement that embeds another inventoried read must have a direct-only
+  owner; indirect alias or helper ownership is refused, including a mixed direct and indirect
+  path. Registering another read's unmodified statement is refused for private and public owners
+  alike. Canonical statements assembled from column or order fragments keep their helper paths.
 
   The shared text readers reject repeated field names and a quoted value followed immediately by
   other characters, rather than reading an overwritten field or a valid prefix. CI checks raw
