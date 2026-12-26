@@ -262,13 +262,19 @@ export function sessionLiveSubject(sid: string, ctx: string): string {
   return `${ENVOY_SESSION_LIVE_PREFIX}${sessionAndContext(sid, ctx)}`;
 }
 
+function repositoryToken(part: string, lowerASCII: boolean): string {
+  const sanitized = sanitizeSubjectSegment(part);
+  const token = lowerASCII
+    ? sanitized.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+    : sanitized;
+  if (!isSubjectToken(token)) refuse("not a repository part of one subject token", part);
+  return token;
+}
+
 export function repositoryAuthoritySubject(owner: string, repo: string): string {
-  const key = [owner, repo].map((part) => {
-    const token = sanitizeSubjectSegment(part).replace(/[A-Z]/g, (letter) => letter.toLowerCase());
-    if (!isSubjectToken(token)) refuse("not a repository part of one subject token", part);
-    return token;
-  });
-  return bounded(`${ENVOY_AUTHORITY_RECORD_PREFIX}${key.join(".")}`);
+  return bounded(
+    `${ENVOY_AUTHORITY_RECORD_PREFIX}${repositoryToken(owner, true)}.${repositoryToken(repo, true)}`
+  );
 }
 
 export function contextSubject(sid: string, ctx: string): string {
@@ -355,18 +361,19 @@ export function brokerWakeSubject(sid: string): string {
   return `${ENVOY_BROKER_WAKE_PREFIX}${nativeSessionId(sid)}`;
 }
 
-export function noticeSubject(project: string, sid: string): string {
+function underProjectSession(prefix: string, project: string, sid: string): string {
   if (project !== NO_PROJECT && !PROJECT_KEY_PATTERN.test(project)) {
     refuse("not a project key", project);
   }
-  return `${ENVOY_NOTICE_PREFIX}${project}.${nativeSessionId(sid)}`;
+  return `${prefix}${project}.${nativeSessionId(sid)}`;
+}
+
+export function noticeSubject(project: string, sid: string): string {
+  return underProjectSession(ENVOY_NOTICE_PREFIX, project, sid);
 }
 
 export function dispatchAgentSubject(project: string, sid: string): string {
-  if (project !== NO_PROJECT && !PROJECT_KEY_PATTERN.test(project)) {
-    refuse("not a project key", project);
-  }
-  return `${DISPATCH_AGENT_PREFIX}${project}.${nativeSessionId(sid)}`;
+  return underProjectSession(DISPATCH_AGENT_PREFIX, project, sid);
 }
 
 export const PULL_REQUEST_NUMBER_PATTERN = /^[1-9][0-9]*$/;
@@ -378,16 +385,13 @@ export function mergeStateSubject(
   pullRequest: string,
   sid: string
 ): string {
-  const parts = [owner, repo].map((part) => {
-    const token = sanitizeSubjectSegment(part);
-    if (!isSubjectToken(token)) refuse("not a repository part of one subject token", part);
-    return token;
-  });
+  const ownerToken = repositoryToken(owner, false);
+  const repoToken = repositoryToken(repo, false);
   if (!PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)) {
     refuse("not a pull request number", pullRequest);
   }
   return bounded(
-    `${GITHUB_MERGE_STATE_PREFIX}${nativeSessionId(sid)}.${parts.join(".")}.${pullRequest}`
+    `${GITHUB_MERGE_STATE_PREFIX}${nativeSessionId(sid)}.${ownerToken}.${repoToken}.${pullRequest}`
   );
 }
 

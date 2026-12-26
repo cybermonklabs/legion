@@ -554,6 +554,13 @@ func itemRows(viewer string, atCut bool) string {
 
 const itemOrder = ` order by at desc, id desc`
 
+func compareItems(a, b model.SessionAnswer) int {
+	if order := b.At.Compare(a.At); order != 0 {
+		return order
+	}
+	return strings.Compare(b.ID, a.ID)
+}
+
 // ErrPublicationAtCutUnknown means an event in the window names the session's topic, but
 // the outbox's settlement does not confirm its publication by the cut (cutPublicationQuery). No
 // items are returned.
@@ -693,12 +700,7 @@ func withFormsItems(ctx context.Context, pool *store.Pool, session string, items
 		}
 	}
 	if added {
-		slices.SortStableFunc(items, func(a, b model.SessionAnswer) int {
-			if order := b.At.Compare(a.At); order != 0 {
-				return order
-			}
-			return strings.Compare(b.ID, a.ID)
-		})
+		slices.SortStableFunc(items, compareItems)
 	}
 	return items, nil
 }

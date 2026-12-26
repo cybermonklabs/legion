@@ -12,17 +12,15 @@ import {
   ENVOY_COPY_FENCE_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_MAILBOX_FENCE_PREFIX,
-  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_NOTICE_PREFIX,
   ENVOY_RETIRE_PREFIX,
   ENVOY_ROLE_MAILBOX_PREFIX,
-  ENVOY_SESSION_ID_PATTERN,
   ENVOY_SESSION_MAILBOX_PREFIX,
   ENVOY_TRANSFERS_BUCKET,
   GITHUB_MERGE_STATE_PREFIX,
+  isNativeSessionId,
   legionTokenProject,
-  PULL_REQUEST_NUMBER_PATTERN,
-  SUBJECT_TOKEN_PATTERN,
+  parseMergeStateSubject,
 } from "./envoy-native-subjects";
 import { DISPATCH_KEY_PATTERN } from "./legion-roles";
 import {
@@ -200,42 +198,37 @@ export function subjectProject(subject: string): SubjectProject {
 /** The four forms that carry a copy for one session. */
 export type PerSessionFormKind = "dispatch" | "merge_state" | "broker_wake" | "notice";
 
+function projectSession(subject: string, prefix: string): string | undefined {
+  const [project = "", session, ...extra] = subject.slice(prefix.length).split(".");
+  return extra.length === 0 && (project === NO_PROJECT || PROJECT_KEY_PATTERN.test(project))
+    ? session
+    : undefined;
+}
+
 const PER_SESSION_FORMS: readonly {
   readonly kind: PerSessionFormKind;
   readonly prefix: string;
-  readonly session: (tokens: readonly string[]) => string | undefined;
+  readonly session: (subject: string) => string | undefined;
 }[] = [
   {
     kind: "dispatch",
     prefix: DISPATCH_AGENT_PREFIX,
-    session: ([project = "", session, ...extra]) =>
-      extra.length === 0 && (project === NO_PROJECT || PROJECT_KEY_PATTERN.test(project))
-        ? session
-        : undefined,
+    session: (subject) => projectSession(subject, DISPATCH_AGENT_PREFIX),
   },
   {
     kind: "merge_state",
     prefix: GITHUB_MERGE_STATE_PREFIX,
-    session: ([session, owner = "", repo = "", pullRequest = "", ...extra]) =>
-      extra.length === 0 &&
-      SUBJECT_TOKEN_PATTERN.test(owner) &&
-      SUBJECT_TOKEN_PATTERN.test(repo) &&
-      PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)
-        ? session
-        : undefined,
+    session: (subject) => parseMergeStateSubject(subject)?.sid,
   },
   {
     kind: "broker_wake",
     prefix: ENVOY_BROKER_WAKE_PREFIX,
-    session: ([session, ...extra]) => (extra.length === 0 ? session : undefined),
+    session: (subject) => subject.slice(ENVOY_BROKER_WAKE_PREFIX.length),
   },
   {
     kind: "notice",
     prefix: ENVOY_NOTICE_PREFIX,
-    session: ([project = "", session, ...extra]) =>
-      extra.length === 0 && (project === NO_PROJECT || PROJECT_KEY_PATTERN.test(project))
-        ? session
-        : undefined,
+    session: (subject) => projectSession(subject, ENVOY_NOTICE_PREFIX),
   },
 ];
 
@@ -248,10 +241,8 @@ export function perSessionForm(
 ): { kind: PerSessionFormKind; session: string } | undefined {
   const form = PER_SESSION_FORMS.find((candidate) => subject.startsWith(candidate.prefix));
   if (form === undefined || utf8Bytes(subject) > SUBJECT_MAX_BYTES) return undefined;
-  const session = form.session(subject.slice(form.prefix.length).split("."));
-  return session !== undefined &&
-    session.length <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES &&
-    ENVOY_SESSION_ID_PATTERN.test(session)
+  const session = form.session(subject);
+  return session !== undefined && isNativeSessionId(session)
     ? { kind: form.kind, session }
     : undefined;
 }

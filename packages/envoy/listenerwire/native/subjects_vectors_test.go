@@ -427,6 +427,16 @@ func TestEachPerSessionSubjectParserAnswersTheSharedParserVectors(t *testing.T) 
 	}
 }
 
+func brokerWake(subject string) ([]string, bool) {
+	sid, ok := native.ParseBrokerWakeSubject(subject)
+	return []string{sid}, ok
+}
+
+func notice(subject string) ([]string, bool) {
+	project, sid, ok := native.ParseNoticeSubject(subject)
+	return []string{project, sid}, ok
+}
+
 func mergeState(subject string) ([]string, bool) {
 	owner, repo, pullRequest, sid, ok := native.ParseMergeStateSubject(subject)
 	return []string{owner, repo, pullRequest, sid}, ok

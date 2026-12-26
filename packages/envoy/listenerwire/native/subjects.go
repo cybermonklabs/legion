@@ -87,7 +87,7 @@ func SessionLiveSubject(sid, ctx string) (string, error) {
 	return underContext(SessionLivePrefix, sid, ctx)
 }
 
-func repositoryToken(part string) (string, error) {
+func repositoryToken(part string, lowerASCII bool) (string, error) {
 	if !utf8.ValidString(part) {
 		return "", fmt.Errorf("native: repository part %q is not UTF-8", part)
 	}
@@ -95,7 +95,7 @@ func repositoryToken(part string) (string, error) {
 		switch {
 		case strings.ContainsRune(subjectSegmentReplaced, r):
 			return '_'
-		case 'A' <= r && r <= 'Z':
+		case lowerASCII && 'A' <= r && r <= 'Z':
 			return r + ('a' - 'A')
 		}
 		return r
@@ -107,11 +107,11 @@ func repositoryToken(part string) (string, error) {
 }
 
 func RepositoryAuthoritySubject(owner, repo string) (string, error) {
-	ownerToken, err := repositoryToken(owner)
+	ownerToken, err := repositoryToken(owner, true)
 	if err != nil {
 		return "", err
 	}
-	repoToken, err := repositoryToken(repo)
+	repoToken, err := repositoryToken(repo, true)
 	if err != nil {
 		return "", err
 	}
@@ -294,14 +294,18 @@ func ParseBrokerWakeSubject(subject string) (sid string, ok bool) {
 	return sid, true
 }
 
-func NoticeSubject(project, sid string) (string, error) {
+func underProjectSession(prefix, project, sid string) (string, error) {
 	if project != noProject && !projectKeyPattern.MatchString(project) {
 		return "", fmt.Errorf("native: %q is not a project key", project)
 	}
 	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
 	}
-	return NoticePrefix + project + "." + sid, nil
+	return prefix + project + "." + sid, nil
+}
+
+func NoticeSubject(project, sid string) (string, error) {
+	return underProjectSession(NoticePrefix, project, sid)
 }
 
 func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
@@ -318,13 +322,7 @@ func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
 
 // DispatchAgentSubject is Dispatch's copy for session sid under project.
 func DispatchAgentSubject(project, sid string) (string, error) {
-	if project != noProject && !projectKeyPattern.MatchString(project) {
-		return "", fmt.Errorf("native: %q is not a project key", project)
-	}
-	if err := checkNativeSessionID(sid); err != nil {
-		return "", err
-	}
-	return DispatchAgentPrefix + project + "." + sid, nil
+	return underProjectSession(DispatchAgentPrefix, project, sid)
 }
 
 func ParseDispatchAgentSubject(subject string) (project, sid string, ok bool) {
@@ -343,30 +341,14 @@ func validPullRequestNumber(n string) bool {
 	return n != "" && n[0] != '0' && strings.Trim(n, "0123456789") == ""
 }
 
-func githubSegment(part string) (string, error) {
-	if !utf8.ValidString(part) {
-		return "", fmt.Errorf("native: repository part %q is not UTF-8", part)
-	}
-	token := strings.Map(func(r rune) rune {
-		if strings.ContainsRune(subjectSegmentReplaced, r) {
-			return '_'
-		}
-		return r
-	}, part)
-	if !ValidSubjectToken(token) {
-		return "", fmt.Errorf("native: repository part %q is not one subject token", part)
-	}
-	return token, nil
-}
-
 // MergeStateSubject is the subject of the merge-state copy for session sid of pull request
 // pullRequest of owner/repo.
 func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
-	ownerToken, err := githubSegment(owner)
+	ownerToken, err := repositoryToken(owner, false)
 	if err != nil {
 		return "", err
 	}
-	repoToken, err := githubSegment(repo)
+	repoToken, err := repositoryToken(repo, false)
 	if err != nil {
 		return "", err
 	}
