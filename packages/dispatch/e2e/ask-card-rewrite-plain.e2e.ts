@@ -10,6 +10,7 @@ import {
   seedSurface,
 } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
+import { drawer, peekTrigger } from "./inbox-drawer";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -521,6 +522,54 @@ test("a plain card opens one draft stream per press", async ({ browser }) => {
     });
     expect(grew, "the card drew the draft's words before the end").toBe(true);
     expect(count, "a press opens one draft stream").toBe(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a rewrite in 50 ms pieces, read by two cards of the same ask on one page.
+test("two cards of one ask on a page read one draft stream", async ({ browser }) => {
+  await seedProject();
+  const seeded = await seedCard();
+  const reply = await keptRewrite(seeded.askId, rewritten);
+  await setModelRules([rewriteRule(reply, { chunkMs: 50, delayMs: 1_000 })]);
+  const alice = await asUser(browser, "alice", { viewport: VIEWPORT });
+  try {
+    const page = await alice.newPage();
+    const streams = countStreams(page, seeded.askId);
+    await page.goto(`/issues/${seeded.issueKey}/conversation`);
+    const onPage = page.locator(`[data-ask-card="${seeded.askId}"]`);
+    await expect(onPage.first(), "the conversation tab draws the ask's card").toBeVisible();
+    await peekTrigger(page).click();
+    const peeked = drawer(page).locator(`[data-ask-card="${seeded.askId}"]`);
+    await expect(peeked, "the drawer draws the same ask again").toBeVisible();
+    const copies = page.locator(`[data-ask-card="${seeded.askId}"]`);
+    expect(await copies.count(), "the page draws the ask twice").toBe(2);
+
+    const option = peeked.locator("[data-ask-option]").first();
+    await option.focus();
+    await expect(option).toBeFocused();
+    await pressRewrite(page, seeded.askId);
+    const words = REWRITTEN_PARAGRAPHS[0].slice(0, 40);
+    await expect(peeked.locator("[data-ask-question]")).toContainText(words, { timeout: 30_000 });
+    const drawnInBoth = await page.evaluate(
+      ({ askId, shown }) =>
+        [...document.querySelectorAll(`[data-ask-card="${askId}"] [data-ask-question]`)].filter(
+          (question) => (question.textContent ?? "").includes(shown)
+        ).length,
+      { askId: seeded.askId, shown: words }
+    );
+    const count = streams();
+    test.info().annotations.push({
+      description: `${count} stream requests for ${await copies.count()} cards of the ask`,
+      type: "one stream for two cards",
+    });
+    test.info().annotations.push({
+      description: `${drawnInBoth} of 2 cards drew the draft's words`,
+      type: "cards drawing the draft",
+    });
+    expect(count, "two cards of one ask read one draft stream").toBe(1);
+    expect(drawnInBoth, "both cards draw the draft as it streams").toBe(2);
   } finally {
     await alice.close();
   }
