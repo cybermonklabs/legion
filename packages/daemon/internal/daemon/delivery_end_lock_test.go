@@ -28,7 +28,8 @@ func (s *admitBehindTheFactLock) AdmitClaim(ctx context.Context, c supervise.Cla
 	if err != nil {
 		return supervise.Claim{}, err
 	}
-	return admitted, s.Store.PutClaim(ctx, admitted)
+	_, err = s.Store.PutClaim(ctx, admitted)
+	return admitted, err
 }
 
 type endEntered struct {
