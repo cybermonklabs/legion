@@ -28,6 +28,10 @@
     "legacy_place": {
       "type": "integer"
     },
+    "legacy_review_id": {
+      "format": "int64",
+      "type": "integer"
+    },
     "legacy_task": {
       "type": "string"
     },

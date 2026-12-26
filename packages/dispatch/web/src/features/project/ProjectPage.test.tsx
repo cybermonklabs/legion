@@ -148,7 +148,7 @@ function renderPage(
   };
 }
 
-test("Delivery shows finished work across pages even when delivery telemetry is unavailable", async () => {
+test("Finished shows issue records across pages", async () => {
   const offsets: string[] = [];
   const defaultPlan = {
     id: "default-plan",
@@ -180,16 +180,6 @@ test("Delivery shows finished work across pages even when delivery telemetry is 
     fixes: 1,
   };
   answerRequests(
-    http.get("/api/v2/projects/CORE/delivery", () =>
-      Response.json({
-        project: "CORE",
-        window: { from: "2026-11-15T12:00:00Z", to: "2026-11-16T12:00:00Z" },
-        computed_at: "2026-11-16T12:00:00Z",
-        telemetry: { state: "not_configured", note: null },
-        lead_times: [],
-        ci_runs: [],
-      })
-    ),
     http.get("/api/v2/projects/CORE/plans", ({ request }) => {
       const offset = new URL(request.url).searchParams.get("offset") ?? "0";
       offsets.push(offset);
@@ -223,7 +213,7 @@ test("Delivery shows finished work across pages even when delivery telemetry is 
     })
   );
   const consoleError = spyOn(console, "error");
-  const page = renderPage("/projects/CORE/delivery");
+  const page = renderPage("/projects/CORE/finished");
   try {
     const table = await screen.findByRole("table", { name: "Finished issues" });
     const row = within(table).getByRole("row", { name: /CORE-18/ });
@@ -671,6 +661,32 @@ test("the bare project path opens on Issues with the filter parameters forwarded
     expect(await screen.findByRole("searchbox", { name: "Search issues" })).toHaveValue("core");
   } finally {
     page.restore();
+  }
+});
+
+test("an old Delivery or Pipeline tab address opens on Issues, even with an architecture source, and neither tab is offered", async () => {
+  for (const tab of ["delivery", "pipeline"]) {
+    const page = renderPage(
+      `/projects/CORE/${tab}?from=2026-12-01T00%3A00%3A00Z`,
+      undefined,
+      "alice",
+      0,
+      [coreSource]
+    );
+    try {
+      await waitFor(() =>
+        expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/issues")
+      );
+      expect(await screen.findByRole("tab", { name: "Issues" })).toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+      expect(screen.queryByRole("heading", { name: "Page not found" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("tab", { name: "Delivery" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("tab", { name: "Pipeline" })).not.toBeInTheDocument();
+    } finally {
+      page.restore();
+    }
   }
 });
 

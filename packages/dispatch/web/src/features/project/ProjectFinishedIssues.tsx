@@ -1,5 +1,6 @@
 import { LEGION_PLAN_RATING_MOST } from "@legion/contracts";
 import type { FinishedIssue, PlanRecord } from "@legion/contracts/dispatch-api-v2";
+import { durationText } from "@legion/contracts/elapsed-text";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
@@ -17,10 +18,8 @@ import {
   TableRow,
   TableShell,
 } from "../../components/TableShell";
-import { linkText } from "../../theme/shell-classes";
-import { formatMinutes } from "../delivery/lib/format";
+import { linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
-import { FlowSection } from "./project-flow";
 
 function PlanSelection({ plan }: { plan: PlanRecord }): ReactNode {
   const tasks = (plan.tasks ?? []).map((task) => {
@@ -62,7 +61,7 @@ function FinishedIssueRow({ issue }: { issue: FinishedIssue }): ReactNode {
           </ul>
         )}
       </TableCell>
-      <TableCell align="right">{formatMinutes(minutes)}</TableCell>
+      <TableCell align="right">{minutes === null ? "n/a" : durationText(minutes)}</TableCell>
       <TableCell align="right">{issue.attempts ?? "—"}</TableCell>
       <TableCell align="right">{issue.failures ?? "—"}</TableCell>
       <TableCell align="right">{issue.fixes}</TableCell>
@@ -96,7 +95,8 @@ export function ProjectFinishedIssues({ project }: { project: string }): ReactNo
   const issues = page?.items ?? [];
   const nextOffset = page === undefined ? 0 : page.offset + page.limit;
   return (
-    <FlowSection title="Finished issues">
+    <section aria-label="Finished issues" className="flex flex-col gap-1">
+      <h2 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>Finished issues</h2>
       {query.isError ? (
         <QueryError
           message="Could not load this project's finished issues."
@@ -145,6 +145,6 @@ export function ProjectFinishedIssues({ project }: { project: string }): ReactNo
           ) : null}
         </>
       )}
-    </FlowSection>
+    </section>
   );
 }
