@@ -221,6 +221,7 @@ type deliveryPopulation struct {
 	unownedP0     []delivery.UnownedIssue
 	groups        []delivery.SessionGroup
 	titles        map[string]string
+	hiddenParent  map[delivery.PullRequestKey]bool
 	issues        map[string]deliveryIssue
 	components    map[string]delivery.DeliveryComponentView
 	unfetchable   int
@@ -288,6 +289,9 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 		})
 	}
 	if err := poolguard.ReadSideBySide(ctx, independent...); err != nil {
+		return deliveryPopulation{}, err
+	}
+	if err := s.projectDeliveryRows(ctx, &pop); err != nil {
 		return deliveryPopulation{}, err
 	}
 	if withMeasures {
@@ -358,7 +362,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 	}
 	for _, pr := range p.prs {
 		nameIssue(pr)
-		if len(pr.Sessions) == 0 {
+		if len(pr.Sessions) == 0 || p.hiddenParent[delivery.PullRequestKey{Repo: pr.Repo, Number: pr.Number}] {
 			continue
 		}
 		first := pr.Sessions[0]
@@ -399,7 +403,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 				}
 			}
 		}
-		if len(pr.Sessions) > 0 {
+		if len(pr.Sessions) > 0 && !p.hiddenParent[delivery.PullRequestKey{Repo: pr.Repo, Number: pr.Number}] {
 			agent := parentAgents.Value(pr.Sessions[0])
 			view.ParentAgent = &agent
 		}

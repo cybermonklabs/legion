@@ -12,6 +12,8 @@ var searchRecordKeyColumns = []RowSecurityColumn{
 	{Name: "maker_project_key", Type: "text"},
 }
 
+var contentMigrationRegistry RowSecurityList
+
 var contentRelations = []string{
 	"agent_sessions", "answer_agreements", "architecture_snapshots", "architecture_sources",
 	"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts",
@@ -25,8 +27,8 @@ var contentRelations = []string{
 	"doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "doc_snapshots",
 	"doc_updates", "document_block_texts", "document_block_versions", "document_blocks", "document_edit_notices",
 	"document_indexed_versions", "document_search", "embedding_issue_sources", "embedding_window_states",
-	"embeddings", "event_write_ids", "events", "file_text", "going_events", "going_plan_rows", "going_plans",
-	"going_request_posts", "going_requests", "going_run_events", "going_run_steps", "going_runs", "handoffs",
+	"embeddings", "event_write_ids", "events", "file_text", "going_events", "going_plan_landings", "going_plan_rows", "going_plans",
+	"going_request_posts", "going_request_sources", "going_requests", "going_run_events", "going_run_steps", "going_runs", "handoffs",
 	"issue_component_members", "issue_components", "issue_external_links", "issue_facts", "issue_filings",
 	"issue_links", "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules",
 	"item_person_mentions", "kept_delivery_expiries",
@@ -207,6 +209,30 @@ func init() {
 			}
 		}
 	}
+	contentMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
+	documentRevisionSources(RowSecurityClasses, true)
+	queue := RowSecurityClasses["search_term_queue"]
+	queue.Class, queue.Parents, queue.Owner = RowSecurityLink, nil, "null::text"
+	queue.EachTarget, queue.Reader = true, true
+	RowSecurityClasses["search_term_queue"] = queue
+	for _, name := range []string{"comment_list_marks", "comment_watermarks"} {
+		table := RowSecurityClasses[name]
+		table.RetainedComment = true
+		for index, parent := range table.Parents {
+			if parent.Table == "comments" {
+				table.Parents[index].Copy = true
+			}
+		}
+		for index, target := range table.Targets {
+			if target.Table == "comments" {
+				table.Targets[index].Copy = true
+			}
+		}
+		RowSecurityClasses[name] = table
+	}
+	sessions := RowSecurityClasses["issue_sessions"]
+	sessions.ParentGuard = true
+	RowSecurityClasses["issue_sessions"] = sessions
 }
 
 func contentSQLTables() []string {
@@ -256,10 +282,11 @@ func RowSecuritySurfaceActive(surface string) bool {
 }
 
 func contentSQLRegistry() RowSecurityList {
-	classes := maps.Clone(RowSecurityClasses)
+	classes := cloneRowSecurityClasses(contentMigrationRegistry)
 	withoutLiveRowSecurity(classes)
 	for name, table := range classes {
-		if table.Surface != "" && table.Surface != "content" {
+		surface := RowSecurityClasses[name].Surface
+		if surface != "" && surface != "content" {
 			table.Activated = false
 			if initial, ok := rowSecurityInitialActivation[name]; ok {
 				table.Unkeyed = initial
@@ -268,6 +295,19 @@ func contentSQLRegistry() RowSecurityList {
 			}
 			classes[name] = table
 		}
+	}
+	return classes
+}
+
+func cloneRowSecurityClasses(source RowSecurityList) RowSecurityList {
+	classes := maps.Clone(source)
+	for name, table := range classes {
+		table.Parents = slices.Clone(table.Parents)
+		table.Targets = slices.Clone(table.Targets)
+		table.Changes = slices.Clone(table.Changes)
+		table.CustomKeyColumns = slices.Clone(table.CustomKeyColumns)
+		table.CopyChanges = slices.Clone(table.CopyChanges)
+		classes[name] = table
 	}
 	return classes
 }

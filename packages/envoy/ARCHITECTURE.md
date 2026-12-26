@@ -31,6 +31,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
+  Its storage identity includes the retained comment and owner-scope captures, so missing capture storage or a disabled capture trigger also prevents reuse.
   The one exception is `receivingBodies` (`internal/dispatch/api/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
@@ -63,6 +64,9 @@ The three share one module, which pins their dependency versions, and one image;
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
   The fill of stored rows' keys (`store.FillKeys`) and the copy of a moved key to the rows below it (`store.CopyKeys`) are made from that list, so a table states where its project comes from once.
   A migration that makes a relation adds its entry, and `TestEveryTableIsClassedForRowSecurity` fails on a relation of the migrated catalog that has none.
+  Retained comment marks and queued search vectors keep captured source protection after deletion; document revisions require recorded removal before they can become deployment-owned.
+  Each fixed schema migration renders from the canonical registry at its installation stage, so later surface activation cannot add references to columns that do not exist yet.
+  A later migration that replaces shared propagation functions preserves every earlier installed child and copied-source restriction.
 
 - An agent session belongs to the project of the first credential held to one that used it, and `agent_sessions` keeps that project for good.
   A limited member's personal token can place an unplaced session only while that person alone has used it.
@@ -74,6 +78,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Every request's SQL runs through the request pool as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction that sets the caller's viewer (`internal/dispatch/store/viewer.go`), and the server's own background work, migrations and viewer resolution run through `Deps.System` as the tables' owner.
   A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` that its route declares (`OwnerRules`), and any undeclared rule is refused at run time.
+  Deferred write-batch statements retain the execution role of the declared operation that queued them, and restore the request role before later request statements.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
   Independent repeatable-read transport snapshots must resolve authoritative grants within that snapshot, restore `dispatch_app` and replace all five transaction-local viewer settings before protected reads.
   No write-only listed-project hold may widen those reads.
@@ -82,15 +87,23 @@ The three share one module, which pins their dependency versions, and one image;
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
 
-- Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).
+- A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`).
+  Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
+  The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
+  A counted run takes precedence at that repository and commit, even if it arrives after the agent's result.
+  Expiry of the listener record does not restore a superseded result.
   A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since ci-ok is a roll-up of every job and a check names the job or target that proves it, and the ci-ok runs from before then still decide a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`): the one selection of a check's runs holds the rule for the results read, the check states settler and the merge gate alike (`internal/dispatch/cichecks`).
   A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
   Dispatch records GitHub's commit statuses; the listener records the statuses its App's webhook delivers, the terminal ones, onto the records it holds of their commit, since a status names no pull request, and with `ENVOY_GITHUB_CI_COPIES=on` it publishes those statuses' copies.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
-- Dispatch's CI intake writes a Postgres CI record from copies on the GitHub lane, using the `dispatch-ci` durable on the notification stream.
-  The intake binds an existing durable without deleting or changing it, because an interest-retention stream can remove unread copies when a consumer is deleted.
+- Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
+  The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself; it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.
   Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub the one object a later event proves owed and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
+  A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
+  `check.state_changed` carries that failure as evidence without making it the check's verdict.
+  A plan, step or role-holder change can change whether an absent-job result counts.
+  Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
@@ -207,13 +220,21 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
+- The listener derives key-based storage ids and delivery-record keys through `bus.MsgIDKey`.
+  For a publisher-owned key and for the daemon's `legion-` family, the base is the dedupe key itself, followed by a content digest for a daemon outbox key; for every other key it is `envoy.caller.` followed by the key, a prefix no publisher writes.
+  `ENVOY_LEGION_KEY_POLICY` stages who may publish under that family: one decision allows only the daemon's own broker token, `observe` (the default) records it on the request record line and changes no outcome, and `enforce` refuses every other caller with a retryable `403`.
+  That refusal is a plain `APIError` naming `dedupe_key`, neither a capability refusal nor a publish-denied text, because the daemon's outbox finishes a row on those two and retries it under the same key on any other refusal.
+  Enforcement follows evidence from real traffic that every deployed daemon's credential is allowed, because a refused notice waits in the daemon's outbox until the listener accepts it.
+  A takeover copy and its withdrawal mark instead share an id containing the original frame's stream sequence, which remains readable across listener releases.
+  Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
+
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers and the role service's chain request and answer) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.

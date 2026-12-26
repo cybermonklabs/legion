@@ -11,6 +11,15 @@ alter table public.search_opened_hits
   add column maker_key text,
   add column maker_project_key text;
 
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (filter_project_keys, filter_projects_truncated, maker_key, maker_project_key) on public.search_records to dispatch_reader;
+    grant select (filter_project_keys, filter_projects_truncated, maker_key, maker_project_key) on public.search_opened_hits to dispatch_reader;
+  end if;
+end
+$$;
+
 create function public.dispatch_stamp_search_record() returns trigger
 language plpgsql security definer
 set search_path = pg_catalog, public, pg_temp

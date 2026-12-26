@@ -7,3 +7,11 @@ paths: [packages/envoy/internal/dispatch/api, packages/envoy/internal/dispatch/d
 
 Credential resolution records a proven or writer-named session's first project and the people who use it before the request can write content.
 That bookkeeping never changes the session-owner ties used to address deliveries.
+
+Agent control replies check the named session before validating the requested turn and refresh the recipient's access after the producer answers.
+An admitted stop still records its withdrawals before that final response check, even if the caller disconnects or loses access.
+
+Live delivery keeps raw settings, populations, job names and the generation's freshness verdict separate from recipient-visible answers.
+Viewer-specific selection uses local projected display text, while job matching and grouping use the raw values.
+Encoded answers and expiry results belong to the viewer-keyed cache; standalone freshness is projected at the frame writer.
+The frame writer rejects an obsolete access epoch, and the all-public path adds no projection reads.

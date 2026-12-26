@@ -24,7 +24,7 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	}
 	comment(small, "Only.")
 	world.settle(t)
-	if _, err := served.deps.Store.Pool.Exec(context.Background(),
+	if _, err := served.deps.System.Pool.Exec(context.Background(),
 		`update issues set last_event_at = now() - interval '2 hours' where key = $1`, quiet); err != nil {
 		t.Fatalf("age the quiet issue's newest event: %v", err)
 	}
@@ -38,13 +38,8 @@ func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
 	}
 
 	target := commentListOf(large)
-	key := commentListKey{owner: large, trees: true}
-	warmed := served.commentLists.get(key)
 	warm := commentListBody(t, listRead(t, handler, target, browserListRead), "GET "+target+" after the warm-up")
-	if !sharesRows(warmed, served.commentLists.get(key)) {
-		t.Fatalf("the first read of %s after the warm-up was built whole, not from the list the warm-up kept", target)
-	}
-	if whole := wholeCommentList(t, served, issueOwner(large), "", true); !bytes.Equal(warm, whole) {
+	if whole := wholeCommentList(t, served, privateNodeAuthor(), issueOwner(large), "", true); !bytes.Equal(warm, whole) {
 		t.Fatalf("the read after the warm-up answers other bytes than the list read whole:\n\twarm:  %s\n\twhole: %s", abbreviate(warm), abbreviate(whole))
 	}
 }

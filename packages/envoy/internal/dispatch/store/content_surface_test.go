@@ -28,12 +28,16 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 		contentCopiedSourceKeyCase(),
 		contentSearchRecordKeyCase(),
 		contentIndexedVersionKeyCase(),
+		contentRetainedSearchQueueKeyCase(),
+		contentRetainedSpecMarkerKeyCase(),
 		contentNearCopyCheckKeyCase(),
 		relatedChecks,
 		contentSessionKeyCase("podview_metric_cache"),
 		contentSessionKeyCase("session_owners"),
 		contentInsertOnlyCatalogKeyCase("recorded-command-posts", "going_request_posts", moveContentCatalogRuns,
 			"api.server.recordGoingPosts inserts each source post identity; it never updates a recorded post row."),
+		contentInsertOnlyCatalogKeyCase("recorded-command-sources", "going_request_sources", moveContentCatalogRuns,
+			"api.server.recordGoingSources inserts each model input identity with ON CONFLICT DO NOTHING; no production writer updates an existing source row."),
 		contentPushWaitsKeyCase(),
 		contentIssueChildrenKeyCase(),
 		contentIssueTargetsKeyCase(),
@@ -46,9 +50,9 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 		owner  string
 	}{
 		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends", "component_facts", "components", "core_outage_effects", "core_outage_items", "legion_current", "legion_event_cursors", "legion_event_parts", "legion_observations", "legion_reads", "legion_settings", "meaning_vectors", "meaning_vectors_default", "project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "project_role_holder_marks", "projects", "question_project_revisions", "search_term_stats", "search_term_totals", "search_text_versions", "spec_check_results", "spec_check_run_reads", "spec_sources"}, nil, "These rows state the project in their original project identity column; no parent or writing credential can move that identity.", ""},
-		{"live-issue-and-document-parents", []string{"answer_agreements", "artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts", "artifact_version_forms", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "check_result_retractions", "check_results", "check_state_serials", "check_state_sets", "check_states", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "decision_keeps", "definitions", "design_gate_changes", "design_gate_publications", "design_gates", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_conditional_edit_queue", "doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "document_block_versions", "document_edit_notices", "embedding_issue_sources", "embedding_window_states", "embeddings", "event_write_ids", "file_text", "handoffs", "issue_component_members", "issue_components", "issue_sessions", "item_person_mentions", "kept_delivery_expiries", "message_block_state", "message_blocks", "message_send_request_keys", "question_document_revisions", "question_owner_revisions", "question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed", "search_coverage_issues", "search_term_queue", "search_text_versions_spec", "user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_threads", "word_questions", "write_suggestions"}, moveContentCatalogParents, "", ""},
+		{"live-issue-and-document-parents", []string{"answer_agreements", "artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts", "artifact_version_forms", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "check_result_retractions", "check_results", "check_state_serials", "check_state_sets", "check_states", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "decision_keeps", "definitions", "design_gate_changes", "design_gate_publications", "design_gates", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_conditional_edit_queue", "doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "document_block_versions", "document_edit_notices", "embedding_issue_sources", "embedding_window_states", "embeddings", "event_write_ids", "file_text", "handoffs", "issue_component_members", "issue_components", "issue_sessions", "item_person_mentions", "kept_delivery_expiries", "message_block_state", "message_blocks", "message_send_request_keys", "question_document_revisions", "question_owner_revisions", "question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed", "search_coverage_issues", "user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_threads", "word_questions", "write_suggestions"}, moveContentCatalogParents, "", ""},
 		{"copied-document-and-post-history", []string{"doc_checkpoints", "doc_snapshots", "doc_updates", "outbox_role_copy_expiries", "post_body_history", "project_access_changes"}, nil, "Document checkpoints, snapshots and updates retain the document protection stamped with their stored bytes; body history retains its post protection, and event-derived rows follow the event's immutable copied home, not a later source move.", ""},
-		{"command-runs-and-plans", []string{"going_events", "going_plan_rows", "going_plans", "going_requests", "going_run_events", "going_run_steps", "going_runs"}, moveContentCatalogRuns, "", ""},
+		{"command-runs-and-plans", []string{"going_events", "going_plan_landings", "going_plan_rows", "going_plans", "going_requests", "going_run_events", "going_run_steps", "going_runs"}, moveContentCatalogRuns, "", ""},
 		{"personal-state", []string{"user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state"}, nil, "Personal agent state belongs to its login, not to any project of the session named in its address.", "person:carol"},
 		{"deployment-roster", []string{"route_roster"}, nil, "The roster is deployment-owned and has no project parent or writing credential.", "deployment"},
 		{"broadcast-writing-credential", []string{"broadcasts"}, moveContentCatalogBroadcast, "", ""},
@@ -60,6 +64,7 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 
 func contentCatalogKeyCase(name string, tables []string, move func(*testing.T, *Store), reason, owner string) rowSecurityKeyCase {
 	var identities map[string]string
+	var oldWriteAt json.RawMessage
 	return rowSecurityKeyCase{
 		Name:              name,
 		Tables:            tables,
@@ -82,8 +87,18 @@ func contentCatalogKeyCase(name string, tables []string, move func(*testing.T, *
 				if !found {
 					t.Fatalf("%s has no real old-style writer UPDATE", table)
 				}
-				contentExec(t, database, "update "+pgx.Identifier{"public", table}.Sanitize()+" t set "+assignment+
-					" where exists (select from jsonb_array_elements($1::jsonb) seeded(identity) where to_jsonb(t) @> (seeded.identity -> 'key'))", identities[table])
+				statement := "update " + pgx.Identifier{"public", table}.Sanitize() + " t set " + assignment
+				if table == "asks" {
+					var writtenAt string
+					var written int
+					if err := database.Pool.QueryRow(context.Background(), "with written as ("+statement+
+						" returning 1) select to_jsonb(now())::text, count(*) from written").Scan(&writtenAt, &written); err != nil || written == 0 {
+						t.Fatalf("the old ask edit wrote %d rows (%v)", written, err)
+					}
+					oldWriteAt = json.RawMessage(writtenAt)
+					continue
+				}
+				contentExec(t, database, statement)
 			}
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
@@ -108,7 +123,24 @@ func contentCatalogKeyCase(name string, tables []string, move func(*testing.T, *
 						movedData = `{"author":{"kind":"user","id":"carol","project":"SEEDB"}}`
 					}
 				}
+				if phase == "old-write" && (table == "asks" || table == "ask_block_state") {
+					patch := map[string]json.RawMessage{"edited_at": oldWriteAt}
+					if table == "ask_block_state" {
+						patch = map[string]json.RawMessage{"owed_at": oldWriteAt, "windows_owed_at": oldWriteAt}
+					}
+					encoded, err := json.Marshal(patch)
+					if err != nil {
+						t.Fatal(err)
+					}
+					movedData = string(encoded)
+				}
 				identity, data := "(seeded.identity -> 'key')", "((seeded.identity -> 'data') || $3::jsonb)"
+				if phase == "old-write" && table == "asks" {
+					question := "(seeded.identity -> 'data' ->> 'question') || ' writer update'"
+					search := "public.search_vector('', public.search_text((" + question +
+						") || ' ' || public.ask_search_suffix(seeded.identity -> 'data' -> 'options', seeded.identity -> 'data' -> 'answer')))"
+					data = "(" + data + " || jsonb_build_object('question', " + question + ", 'search', " + search + "))"
+				}
 				if phase == "moved" && table == "question_document_revisions" {
 					identity += " - 'xid'"
 					data += " - 'xid'"
@@ -157,7 +189,7 @@ var contentOldAssignments = map[string]string{
 	"ask_blocks":                   "excerpt = excerpt || ' writer update'",
 	"ask_followers":                "since = since + interval '1 microsecond'",
 	"ask_rewrites":                 "reason = 'writer update'",
-	"asks":                         "question = question || ' writer update'",
+	"asks":                         "question = question || ' writer update', options = options, multiple = multiple, urgency = urgency, edited_at = now()",
 	"broadcasts":                   "body = body || ' writer update'",
 	"check_result_retractions":     "reason = reason || ' writer update'",
 	"check_results":                "observed = observed || ' writer update'",
@@ -200,6 +232,7 @@ var contentOldAssignments = map[string]string{
 	"event_write_ids":              "created_at = created_at + interval '1 microsecond'",
 	"file_text":                    "failures = failures + 1",
 	"going_events":                 "data = data || '{\"writer_update\":true}'::jsonb",
+	"going_plan_landings":          "reversal = '{\"plan\":1,\"row\":0,\"fields\":[]}'::jsonb",
 	"going_plan_rows":              "shown = json_build_object('writer_update', true)",
 	"going_plans":                  "summary = summary || ' writer update'",
 	"going_requests":               "words = words || ' writer update'",
@@ -240,7 +273,6 @@ var contentOldAssignments = map[string]string{
 	"reference_excerpt_owed":       "version = version + 1",
 	"route_roster":                 "reason = reason || ' writer update'",
 	"search_coverage_issues":       "inputs = inputs || ' writer update'",
-	"search_term_queue":            "old_search = to_tsvector('simple', 'writer update')",
 	"search_term_stats":            "ndoc = ndoc + 1",
 	"search_term_totals":           "items = items + 1",
 	"search_text_versions":         "body = body || ' writer update'",
@@ -270,7 +302,7 @@ func contentCatalogIdentities(t *testing.T, database *Store, tables []string, ow
 		if RowSecurityClasses[table].PartitionOf != "" {
 			assignment = contentOldAssignments[RowSecurityClasses[table].PartitionOf]
 		}
-		if column, _, found := strings.Cut(assignment, " = "); found {
+		if column, _, found := strings.Cut(assignment, " = "); found && table != "asks" {
 			columns = append(columns, column)
 		}
 		key := pgx.Identifier{RowSecurityClasses[table].KeyColumn()}.Sanitize()
@@ -280,8 +312,10 @@ func contentCatalogIdentities(t *testing.T, database *Store, tables []string, ow
 		}
 		identity := "to_jsonb(t) - $1::text[]"
 		switch table {
-		case "going_requests", "going_runs", "broadcasts":
+		case "going_requests", "going_runs", "broadcasts", "asks":
 			identity = "jsonb_build_object('id', t.id)"
+		case "ask_block_state":
+			identity = "jsonb_build_object('ask_id', t.ask_id)"
 		}
 		var encoded string
 		statement := "select coalesce(jsonb_agg(jsonb_build_object('key', " + identity + ", 'data', to_jsonb(t) - $1::text[])), '[]'::jsonb)::text from " +
@@ -433,6 +467,56 @@ func contentIndexedVersionKeyCase() rowSecurityKeyCase {
 			contentWant(t, database, `select count(*)::text from document_indexed_versions where artifact_id = '20000000-0000-4000-8000-000000000001'`, "2")
 		},
 	}
+}
+
+func contentRetainedSearchQueueKeyCase() rowSecurityKeyCase {
+	const quoted = "45000000-0000-4000-8000-000000000001"
+	const replacement = "45000000-0000-4000-8000-000000000002"
+	const reply = "45000000-0000-4000-8000-000000000003"
+	var captured string
+	return rowSecurityKeyCase{
+		Name:                  "retained-search-term-queue",
+		Tables:                []string{"search_term_queue"},
+		MoveNotApplicable:     "A queued vector retains the actual before/after source protection captured when it was appended; later source moves cannot move that capture.",
+		WriteOldNotApplicable: "The source search-term triggers append through dispatch_search_term_enqueue; api.searchTermStatsStep, searchTermStatsRebuild and sweepSearchTermQueue delete consumed rows and never update old_search or an existing queue identity.",
+		Seed: func(t *testing.T, database *Store) {
+			seedContentProjects(t, database)
+			contentExec(t, database, `insert into messages (id, target, author, body) values
+				($1, 'person:dave', '{"kind":"user","id":"carol","project":"ALPHA"}', 'captured quote'),
+				($2, 'person:dave', '{"kind":"user","id":"carol","project":"GAMMA"}', 'replacement quote')`, quoted, replacement)
+			contentExec(t, database, `insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote)
+				values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'retained queue words', $2, 'captured quote')`, reply, quoted)
+			contentExec(t, database, `delete from search_term_queue`)
+			contentExec(t, database, `select public.dispatch_search_term_enqueue('message', m.issue_key, null::uuid,
+				m.id, coalesce(m.search, ''::tsvector), to_jsonb(m), null::jsonb)
+				from public.messages m where m.id = $1`, reply)
+			captured = rowSecurityContentRows(t, database, []string{"search_term_queue"})["search_term_queue"]
+			contentExec(t, database, `update messages set issue_key = 'KEYCASE-2', in_reply_to = $2, replies_to_quote = 'replacement quote'
+				where id = $1`, reply, replacement)
+		},
+		Verify: func(t *testing.T, database *Store, phase string) {
+			contentWant(t, database, `select count(*)::text from search_term_queue`, "1")
+			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from search_term_queue`, "SEEDA {ALPHA}")
+			contentWant(t, database, `select project_key || ' ' || target_project_keys::text from messages where id = '`+reply+`'`, "SEEDB {ALPHA,GAMMA}")
+			contentWant(t, database, `select body from messages where id = '`+reply+`'`, "retained queue words")
+			if got := rowSecurityContentRows(t, database, []string{"search_term_queue"})["search_term_queue"]; got != captured {
+				t.Errorf("queued identities and data changed in phase %s\ncaptured: %s\nheld: %s", phase, captured, got)
+			}
+		},
+	}
+}
+
+func contentRetainedSpecMarkerKeyCase() rowSecurityKeyCase {
+	fixture := contentCatalogKeyCase("retained-issue-history-markers", []string{"search_text_versions_spec"}, nil,
+		"A spec-vector marker takes the project of its exact retained issue history row, not the issue's current project.", "")
+	seed := fixture.Seed
+	fixture.Seed = func(t *testing.T, database *Store) {
+		seed(t, database)
+		moveContentCatalogParents(t, database)
+		contentWant(t, database, `select project_key from issues where key = 'KEYCASE-1'`, "SEEDB")
+		contentWant(t, database, `select project_key from search_text_versions where kind = 'issue' and id = 'KEYCASE-1' and event_seq = 1`, "SEEDA")
+	}
+	return fixture
 }
 
 func moveContentCatalogBroadcast(t *testing.T, database *Store) {
@@ -849,7 +933,10 @@ func contentSeedOverrides(table string) map[string]string {
 		"definitions":                 {"person": "'carol'", "project": "null", "artifact_id": artifact, "ask_id": "null"},
 		"going_requests":              {"project": "'SEEDA'", "author": `'{"kind":"user","id":"carol"}'`},
 		"going_runs":                  {"context": `'{"issue":"KEYCASE-1"}'`, "author_login": "'carol'", "continues": "null", "issues": "'{}'"},
+		"going_plans":                 {"approver_kind": "'sign_in'", "approver_generation": "1", "approver_expires_at": "'2026-01-02'"},
 		"going_request_posts":         {"comment_id": "null", "message_id": message},
+		"going_request_sources":       {"kind": "'issue'", "item_id": issue},
+		"going_plan_landings":         {"answer": `'{"ok":true,"body":"saved landing answer"}'`, "effect": `'{"kind":"patch","item":"KEYCASE-1","fields":["title"],"before":{"title":"before"},"after":{"title":"after"},"sequence":1}'`, "reversal": "null"},
 		"document_blocks":             {"artifact_id": artifact, "node_id": "(select ref_key from artifacts order by id limit 1) || '#seed-1'", "block_id": "'seed-1'", "parent_block_id": "null"},
 		"document_block_texts":        {"artifact_id": artifact, "version": "1"},
 		"document_indexed_versions":   {"artifact_id": artifact, "version": "1"},
@@ -859,8 +946,8 @@ func contentSeedOverrides(table string) map[string]string {
 		"meaning_vectors":             {"project_key": "'SEEDA'", "kind": "'issue'", "id": issue},
 		"meaning_vectors_default":     {"project_key": "'SEEDA'", "kind": "'issue'", "id": issue},
 		"search_items":                {"kind": "'issue'", "id": issue},
-		"search_term_queue":           {"kind": "'message'", "item_id": message, "issue_key": issue, "artifact_id": "null"},
-		"search_text_versions_spec":   {"id": issue},
+		"search_text_versions":        {"kind": "'issue'", "id": issue, "event_seq": "1"},
+		"search_text_versions_spec":   {"id": issue, "event_seq": "1"},
 		"search_coverage_issues":      {"key": issue},
 		"related_checks":              {"source_kind": "'issue'", "source_issue_key": issue, "source_artifact_id": "null", "source_ask_id": "null", "source_block_id": "null", "actor_kind": "'user'", "actor_id": "'carol'", "outcome": "'found'", "search": "'meaning_and_keywords'", "reason": "null", "terms": "'{catalog,control}'", "keyword_ms": "1", "meaning_ms": "2", "total_ms": "3", "related_count": "1"},
 		"spec_sources":                {"repo": "'example/specs'", "branch": "'main'", "created_by": `'{"kind":"user","id":"carol"}'`},

@@ -54,6 +54,7 @@ type listenerDeps struct {
 	legionAgents                 *legionAgentRegistry
 	handoff                      *legionHandoff
 	keepRoleWithoutSourceSession bool
+	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
@@ -105,15 +106,17 @@ type kvCache interface {
 	NeedsRead() bool
 	Disconnected()
 	Ping() error
+	ReadErr() error
 	StopWatch()
 	EndWatch(context.Context)
 }
 
 type listenerCache struct {
-	name    string
-	cache   kvCache
-	buckets []string
-	missing *missingBuckets
+	name               string
+	cache              kvCache
+	buckets            []string
+	missing            *missingBuckets
+	readsReportedApart bool
 }
 
 func (c listenerCache) bucketMissing() bool {
@@ -127,7 +130,7 @@ func (c listenerCache) readsAnyOf(buckets []string) bool {
 func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry, ciStore *cistore.Store, missing *missingBuckets) []listenerCache {
 	caches := []listenerCache{
 		{name: "interest", cache: registry.InterestCache(), buckets: []string{bus.InterestBucket}, missing: missing},
-		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing},
+		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing, readsReportedApart: true},
 		{name: "session", cache: sessions, buckets: []string{bus.SessionBucket}, missing: missing},
 	}
 	if ciStore != nil {
@@ -598,6 +601,17 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 	if d.ciStore == nil {
 		response.CICache = "not_applicable"
 	}
+	for _, c := range d.caches {
+		if c.readsReportedApart {
+			continue
+		}
+		if err := c.cache.ReadErr(); err != nil {
+			carryReport(&response, c.name+" KV read", err)
+		}
+	}
+	if err := d.known.ReadErr(); err != nil {
+		carryReport(&response, "known session KV read", err)
+	}
 	viewErr := d.registry.RoleViewErr()
 	repair := d.registry.RoleClaimRepair()
 	response.RoleClaimRepair = roleClaimRepairHealthOf(repair)
@@ -804,12 +818,14 @@ var (
 	sessionScanIdleBuild    string
 	sessionRereadDelayBuild string
 	listStaleBoundBuild     string
+	interestScanIdleBuild   string
 )
 
 var (
 	listenerSessionScanIdle    = listenerBuildDuration("sessionScanIdleBuild", sessionScanIdleBuild, 0)
 	listenerSessionRereadDelay = listenerBuildDuration("sessionRereadDelayBuild", sessionRereadDelayBuild, 0)
 	listenerListStaleBound     = listenerBuildDuration("listStaleBoundBuild", listStaleBoundBuild, 0)
+	listenerInterestScanIdle   = listenerBuildDuration("interestScanIdleBuild", interestScanIdleBuild, 0)
 )
 
 const ciSummaryTick = time.Second
@@ -916,6 +932,11 @@ func main() {
 	}
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
+	legionKeys, err := legionKeyPolicyFrom(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	logger.Info("listener legion key policy", slog.String("legion_key_policy", string(legionKeys)))
 	apiToken := os.Getenv("ENVOY_API_TOKEN")
 	oidcIssuer, oidcAudience, err := resolveListenerOIDCConfig(os.Getenv)
 	if err != nil {
@@ -1217,7 +1238,7 @@ func main() {
 
 	registry, err := openExisting(awaitBuckets, func() (*store.Registry, error) {
 		return store.Open(starting, client.Conn, store.WithReplicas(cfg.NATSReplicas), store.WithLogger(logger.Slog()), store.WithLegacySubjectCounter(legacySubjects), store.WithRequestWait(storeRequestWait()),
-			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound))
+			store.WithReaperCounters(checkCounters.reaper()), store.WithInterestStaleBound(listenerListStaleBound), store.WithInterestScanIdleTimeout(listenerInterestScanIdle))
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -1549,6 +1570,7 @@ func main() {
 		registrationBudget:   storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
+		legionKeyPolicy:              legionKeys,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 

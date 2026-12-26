@@ -21,3 +21,11 @@ create table agent_sessions (
     target_project_keys text[] not null default '{}',
     first_at timestamptz not null default now()
 );
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (id, project_key, placed_by_broker, person, target_project_keys, first_at) on public.agent_sessions to dispatch_reader;
+  end if;
+end
+$$;

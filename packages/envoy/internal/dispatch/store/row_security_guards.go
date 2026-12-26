@@ -171,6 +171,21 @@ end
 $$;
 revoke all on function public.comments_watermark() from public;
 `, l.semanticChange("comments"))
+		for _, signature := range []string{
+			"comment_list_mark_scope(uuid[])",
+			"comment_list_mark_below(uuid[])",
+			"comment_list_mark_document(uuid,text)",
+			"comments_scope_marks()",
+			"asks_scope_marks()",
+			"messages_scope_marks()",
+			"artifacts_scope_marks()",
+			"graph_nodes_scope_marks()",
+		} {
+			fmt.Fprintf(&sql, `alter function public.%[1]s security definer;
+alter function public.%[1]s set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.%[1]s from public, dispatch_row_limited, dispatch_app;
+`, signature)
+		}
 	}
 	var unchanged []string
 	for _, table := range []string{"comment_mentions", "comment_deliveries"} {

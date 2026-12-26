@@ -5,12 +5,22 @@ body: |-
   writes use the current receiving registration and the stored item's projects and parties.
   Browser push notifications refresh their waiting IDs and badge before sending, so another
   notification cannot disclose an ask whose access was revoked.
+  Agent stop replies hide inaccessible sessions before turn validation and recheck access after
+  the producer answers, while admitted withdrawals still commit after a client disconnects.
   Undelivered role summaries retain the source events' project and party restrictions when
   written or retried, rather than disclosing their counts and references through a visible issue.
   Late summary markers are repaired in bounded per-message batches without blocking unrelated
   messages or events. Listener reports announce changes to recorded credential use at commit;
   they do not establish direct-NATS pre-frame ordering, unchanged behavior on recording failure
   or complete session-use history.
+  Kept comment lists rebuild when retained-source capture is unavailable. The task-run-start
+  rollback holds its table lock and column change in one transaction.
+  Live schema additions preserve the reader's named-column access without granting later columns,
+  credentials, device secrets or additional request-role privileges.
+  Comment edits retain declared owner authorization when deferred reply-list invalidation runs,
+  without granting private maintenance functions to the request role.
+  Live delivery projects display titles, reconciliation errors and job labels per recipient without
+  changing shared freshness, raw cached inputs, production matching or PR-check grouping.
 time: 2026-12-25T19:00:00Z
 custom:
   Issue: INFRA-10021

@@ -374,8 +374,9 @@ func TestAKeptRoleCopyReachesOnlyAHolderThatSeesItsProject(t *testing.T) {
 	const role = "kept-privacy"
 	rig := newPrivateRig(t)
 	receiver := startSessionStandIn(t, rig.url, privIntruder, answerDone)
-	requireStatus(t, rig.subscribe(t, rig.personToken(privIntruder, "INFRA"), privIntruder, infraEvent), http.StatusOK, "the receiving registration")
-	requireStatus(t, rig.claimAs(t, rig.personToken(privIntruder, "INFRA"), privIntruder, role), http.StatusOK, "the role claim")
+	token := listenerCredentialToken(t, rig, privIntruder, "outside@example.com", "INFRA")
+	requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, "the receiving registration")
+	requireStatus(t, rig.claimAs(t, token, privIntruder, role), http.StatusOK, "the role claim")
 	rig.makePrivate(t, "PRIV")
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-private-project")
 	item.Source = "dispatch"
@@ -405,7 +406,8 @@ func TestAKeptRoleCopyReachesOnlyAHolderThatSeesItsProject(t *testing.T) {
 	if count := storedForwards(t, rig.harness.client, contracts.LegacyAgentSubject(privIntruder)); count != 0 {
 		t.Fatalf("the hidden holder's private lane holds %d forwards, want none", count)
 	}
-	requireStatus(t, rig.subscribe(t, rig.personToken(privIntruder, "INFRA", "PRIV"), privIntruder, infraEvent), http.StatusOK, "the now eligible credential")
+	next := listenerCredentialToken(t, rig, privIntruder, "outside@example.com", "INFRA", "PRIV")
+	requireStatus(t, rig.subscribe(t, next, privIntruder, infraEvent), http.StatusOK, "the now eligible credential")
 	if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
 		t.Fatal(err)
 	}

@@ -209,10 +209,14 @@ func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) 
 
 type ownerSwitches struct{ to, back int }
 
-// QueueAsOwner confines a write phase's derived effects to a declared owner operation.
+// QueueAsOwner confines a write phase's derived effects, including deferred statements, to a declared owner operation.
 // It returns no protected row to the request's caller.
 func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 	b.ownerRules = append(b.ownerRules, rule)
+	queueAsOwner(b, queue)
+}
+
+func queueAsOwner(b *WriteBatch, queue func(*WriteBatch)) {
 	if b.asOwner {
 		queue(b)
 		return
@@ -222,6 +226,12 @@ func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 	b.asOwner = true
 	queue(b)
 	b.asOwner = false
+	if b.batch.Len() == switches.to+1 {
+		b.batch.QueuedQueries[switches.to] = nil
+		b.batch.QueuedQueries = b.batch.QueuedQueries[:switches.to]
+		b.builds = b.builds[:switches.to]
+		return
+	}
 	switches.back = b.batch.Len()
 	b.Queue("give the transaction back to "+RequestRole, switchBackSQL)
 	b.switches = append(b.switches, switches)

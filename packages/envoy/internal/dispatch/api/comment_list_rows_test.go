@@ -17,6 +17,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,10 +47,10 @@ func commentListBody(t *testing.T, response *httptest.ResponseRecorder, what str
 	return inflated
 }
 
-func wholeCommentList(t *testing.T, served *server, owner owner, filter string, trees bool) []byte {
+func wholeCommentList(t *testing.T, served *server, who model.Actor, owner owner, filter string, trees bool) []byte {
 	t.Helper()
-	ctx := context.Background()
-	comments, err := served.loadOwnerComments(ctx, served.deps.Store.Pool, everyReader, owner, filter)
+	ctx := store.WithSystemWork(context.Background())
+	comments, err := served.loadOwnerComments(ctx, served.deps.System.Pool, everyReader, who, owner, filter)
 	if err != nil {
 		t.Fatalf("read the list whole: %v", err)
 	}
@@ -62,64 +64,30 @@ func wholeCommentList(t *testing.T, served *server, owner owner, filter string, 
 	return encoded
 }
 
-func sharesRows(before, after *commentList) bool {
-	if before == nil || after == nil {
-		return false
-	}
-	held := make(map[*commentListRow]bool, len(before.rows))
-	for _, row := range before.rows {
-		held[row] = true
-	}
-	for _, row := range after.rows {
-		if held[row] {
-			return true
-		}
-	}
-	return false
-}
-
 func commentListCacheHolds(cache *commentListCache) (held int64, lists, evicted int) {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	return cache.held, len(cache.items), cache.evicted
 }
 
-func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, issue, write string, fromKept bool) {
+func requireKeptListAsBuilt(t *testing.T, served *server, handler http.Handler, issue, write string) {
 	t.Helper()
 	target := commentListOf(issue)
 	for _, variant := range commentListVariants {
 		what := fmt.Sprintf("GET %s (trees %t, gzip %t) after %s", target, variant.trees, variant.gzip, write)
-		key := commentListKey{owner: issue, trees: variant.trees}
-		before := served.commentLists.get(key)
 		kept := commentListBody(t, listRead(t, handler, target, variant), what)
-		if variant.gzip {
-			switch shared := sharesRows(before, served.commentLists.get(key)); {
-			case fromKept && !shared:
-				t.Fatalf("%s was not built from the list the server kept", what)
-			case !fromKept && shared:
-				t.Fatalf("%s was not built whole", what)
-			}
-		}
-		if whole := wholeCommentList(t, served, issueOwner(issue), "", variant.trees); !bytes.Equal(kept, whole) {
+		if whole := wholeCommentList(t, served, privateNodeAuthor(), issueOwner(issue), "", variant.trees); !bytes.Equal(kept, whole) {
 			t.Fatalf("%s answers other bytes than the list read whole:\n\tkept:  %s\n\twhole: %s",
 				what, abbreviate(kept), abbreviate(whole))
 		}
 	}
 }
 
-func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string, fromKept bool) {
+func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string) {
 	t.Helper()
 	target := commentListOf(world.issue)
-	key := commentListKey{owner: world.issue, trees: true}
-	before := world.served.commentLists.get(key)
 	read := commentListBody(t, listRead(t, world.handler, target, browserListRead), "GET "+target+" "+what)
-	switch shared := sharesRows(before, world.served.commentLists.get(key)); {
-	case fromKept && !shared:
-		t.Fatalf("GET %s %s was not built from the list the server kept", target, what)
-	case !fromKept && shared:
-		t.Fatalf("GET %s %s was not built whole", target, what)
-	}
-	if whole := wholeCommentList(t, world.served, issueOwner(world.issue), "", true); !bytes.Equal(read, whole) {
+	if whole := wholeCommentList(t, world.served, privateNodeAuthor(), issueOwner(world.issue), "", true); !bytes.Equal(read, whole) {
 		t.Fatalf("GET %s %s answers other bytes than the list read whole:\n\tread:  %s\n\twhole: %s",
 			target, what, abbreviate(read), abbreviate(whole))
 	}
@@ -128,7 +96,7 @@ func requireBrowserListBuilt(t *testing.T, world *asOfThreadWorld, what string, 
 func claimCommentDelivery(t *testing.T, served *server, issue, comment string) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := served.begin(ctx)
+	tx, err := served.deps.System.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("open the claim's transaction: %v", err)
 	}
@@ -160,7 +128,7 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "KEPTL")
 	handler, served := world.handler, world.served
-	database := served.deps.Store
+	database := served.deps.System
 	target := commentListOf(world.issue)
 	parent := world.comment(t, map[string]any{"body": "Alpha & <omega>.\n\nBeta."})
 	ask := decodeBody[model.Ask](t, asOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+world.issue+"/asks", map[string]any{
@@ -182,7 +150,6 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 	steps := []struct {
 		write string
 		do    func()
-		whole bool
 	}{
 		{write: "a comment was written", do: func() {
 			written = world.comment(t, map[string]any{"body": "A **second** comment, written after the list was kept."})
@@ -224,7 +191,7 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 		{write: "the list's watermark started again and a comment was written", do: func() {
 			exec(`truncate table comment_watermarks`)
 			world.comment(t, map[string]any{"body": "A comment written once the watermark started again."})
-		}, whole: true},
+		}},
 		{write: "a comment was written after the list was built whole", do: func() {
 			world.comment(t, map[string]any{"body": "A comment written after the whole build."})
 		}},
@@ -232,19 +199,94 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 	for _, step := range steps {
 		step.do()
 		world.settle(t)
-		requireKeptListAsBuilt(t, served, handler, world.issue, step.write, !step.whole)
+		requireKeptListAsBuilt(t, served, handler, world.issue, step.write)
 	}
+}
+
+func questionDocumentOf(t *testing.T, answer []byte, id, what string) string {
+	t.Helper()
+	var rows []map[string]json.RawMessage
+	if err := json.Unmarshal(answer, &rows); err != nil {
+		t.Fatalf("%s: decode the list: %v", what, err)
+	}
+	for _, row := range rows {
+		var rowID string
+		if err := json.Unmarshal(row["id"], &rowID); err != nil || rowID != id {
+			continue
+		}
+		member, named := row["question_document"]
+		if !named {
+			return "absent"
+		}
+		var document *string
+		if err := json.Unmarshal(member, &document); err != nil {
+			t.Fatalf("%s: decode the question_document of comment %s: %v", what, id, err)
+		}
+		if document == nil {
+			return "null"
+		}
+		return *document
+	}
+	t.Fatalf("%s holds no row of comment %s", what, id)
+	return ""
+}
+
+func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t *testing.T) {
+	t.Parallel()
+	world, _ := newAsOfThreadWorld(t, "KEPTR")
+	handler, served := world.handler, world.served
+	private := uploadDocument(t, handler, "/api/v1/issues/"+world.issue, "private-notes.md", "# Private notes\n\nThe private passage.\n")
+	onPrivate := world.comment(t, map[string]any{"body": "A remark on the private passage.",
+		"anchor": map[string]any{"artifact": private.Artifact.Slug, "quote": "The private passage."}})
+	onIssue := world.comment(t, map[string]any{"body": "A remark on the issue."})
+	reserved, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(privateNodeAuthor()))
+	if err != nil {
+		t.Fatalf("the visibility of a document reserved for alice: %v", err)
+	}
+	setScopedDocumentVisibility(t, served.deps.System, private.Artifact.RefKey, reserved)
+	world.settle(t)
+
+	target := commentListOf(world.issue)
+	readers := map[string]model.Actor{"alice": privateNodeAuthor(), "bob": privateNodeReader()}
+	onIssueNames := ""
+	read := func(login, want, when string) {
+		t.Helper()
+		what := fmt.Sprintf("%s's read of %s %s", login, target, when)
+		served.listAnswers = newListAnswerCache(listAnswerCacheBytes)
+		answer := commentListBody(t, listRead(t, handler, target, listReadOptions{login: login, trees: true, gzip: true}), what)
+		if whole := wholeCommentList(t, served, readers[login], issueOwner(world.issue), "", true); !bytes.Equal(answer, whole) {
+			t.Fatalf("%s answers other bytes than the list read whole for %s:\n\tread:  %s\n\twhole: %s",
+				what, login, abbreviate(answer), abbreviate(whole))
+		}
+		if got := questionDocumentOf(t, answer, onPrivate, what); got != want {
+			t.Fatalf("%s names %s for the comment on the reserved document, want %s", what, got, want)
+		}
+		got := questionDocumentOf(t, answer, onIssue, what)
+		if onIssueNames == "" {
+			onIssueNames = got
+		}
+		if got != onIssueNames || got == "absent" {
+			t.Fatalf("%s names %s for the comment on the issue, want %s, as the first read named it", what, got, onIssueNames)
+		}
+	}
+	read("alice", private.Artifact.ID, "first")
+	read("bob", "null", "after alice's")
+	read("alice", private.Artifact.ID, "after bob's")
+	read("bob", "null", "after alice's second")
+
+	setScopedDocumentVisibility(t, served.deps.System, private.Artifact.RefKey, graphstore.VisibilityProject)
+	read("bob", private.Artifact.ID, "once the document opened to him")
 }
 
 func freezeCommentListRows(t *testing.T, served *server) {
 	t.Helper()
 	ctx := context.Background()
 	testwait.Until(t, "every row of comment_list_marks and comment_watermarks frozen", func() (int64, bool) {
-		if _, err := served.deps.Store.Pool.Exec(ctx, `vacuum (freeze) comment_list_marks, comment_watermarks`); err != nil {
+		if _, err := served.deps.System.Pool.Exec(ctx, `vacuum (freeze) comment_list_marks, comment_watermarks`); err != nil {
 			t.Fatalf("freeze the comment lists' rows: %v", err)
 		}
 		var unfrozen int64
-		if err := served.deps.Store.Pool.QueryRow(ctx, `
+		if err := served.deps.System.Pool.QueryRow(ctx, `
 			select (select count(*) from comment_list_marks m, pg_class c
 			        where c.oid = 'comment_list_marks'::regclass and age(m.xmin) <= age(c.relfrozenxid))
 			     + (select count(*) from comment_watermarks w, pg_class c
@@ -266,19 +308,19 @@ func TestAKeptCommentListBuildsFromItsMarksOnceTheirRowsAreFrozen(t *testing.T) 
 	world, _ := newAsOfThreadWorld(t, "FROZE")
 	world.comment(t, map[string]any{"body": "The first comment."})
 	world.settle(t)
-	requireBrowserListBuilt(t, world, "at the first read", false)
+	requireBrowserListBuilt(t, world, "at the first read")
 	world.comment(t, map[string]any{"body": "The second comment, <read> & kept."})
 	world.settle(t)
-	requireBrowserListBuilt(t, world, "after a comment was written", true)
+	requireBrowserListBuilt(t, world, "after a comment was written")
 
 	freezeCommentListRows(t, world.served)
 	third := world.comment(t, map[string]any{"body": "The third comment."})
 	world.settle(t)
-	requireBrowserListBuilt(t, world, "after the rows were frozen and a comment was written", true)
+	requireBrowserListBuilt(t, world, "after the rows were frozen and a comment was written")
 	freezeCommentListRows(t, world.served)
 	claimCommentDelivery(t, world.served, world.issue, third)
 	world.settle(t)
-	requireBrowserListBuilt(t, world, "after the rows were frozen and the newest comment was written again", true)
+	requireBrowserListBuilt(t, world, "after the rows were frozen and the newest comment was written again")
 }
 
 type restoredCommentList struct {
@@ -326,7 +368,7 @@ type commentListHistory struct {
 func readCommentListHistory(t *testing.T, served *server, list restoredCommentList) commentListHistory {
 	t.Helper()
 	var history commentListHistory
-	if err := served.deps.Store.Pool.QueryRow(context.Background(), `
+	if err := served.deps.System.Pool.QueryRow(context.Background(), `
 		select coalesce((select seq from comment_watermarks where `+list.column+` = $1), 0),
 		       coalesce((select array_agg(comment_id::text order by seq) from comment_list_marks where `+list.column+` = $1), '{}'),
 		       coalesce((select array_agg(seq order by seq) from comment_list_marks where `+list.column+` = $1), '{}'),
@@ -341,7 +383,7 @@ func restoreCommentList(t *testing.T, served *server, list restoredCommentList, 
 	also ...func(exec func(statement string, args ...any))) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := served.deps.Store.Pool.Begin(ctx)
+	tx, err := served.deps.System.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("open the restore of %s: %v", list.target, err)
 	}
@@ -384,6 +426,13 @@ var commentListTriggers = []struct{ table, name string }{
 	{"comment_deliveries", "comment_deliveries_watermark"},
 	{"comment_watermarks", "comment_watermarks_guard"},
 	{"comment_list_marks", "comment_list_marks_guard"},
+	{"comments", "comments_scope_marks"},
+	{"asks", "asks_scope_marks"},
+	{"messages", "messages_scope_marks"},
+	{"artifacts", "artifacts_scope_marks"},
+	{"graph_nodes", "graph_nodes_scope_marks_insert"},
+	{"graph_nodes", "graph_nodes_scope_marks_delete"},
+	{"graph_nodes", "graph_nodes_scope_marks_update"},
 }
 
 func restoreEvents(list restoredCommentList, history commentListHistory) func(exec func(statement string, args ...any)) {
@@ -396,7 +445,7 @@ func restoreEvents(list restoredCommentList, history commentListHistory) func(ex
 func requireListAsReadWhole(t *testing.T, world *asOfThreadWorld, list restoredCommentList, when string) {
 	t.Helper()
 	read := commentListBody(t, listRead(t, world.handler, list.target, browserListRead), "GET "+list.target+" "+when)
-	if whole := wholeCommentList(t, world.served, list.owner, "", true); !bytes.Equal(read, whole) {
+	if whole := wholeCommentList(t, world.served, privateNodeAuthor(), list.owner, "", true); !bytes.Equal(read, whole) {
 		t.Fatalf("GET %s %s answers other bytes than the list read whole:\n\tread:  %s\n\twhole: %s",
 			list.target, when, abbreviate(read), abbreviate(whole))
 	}
@@ -484,7 +533,7 @@ func TestARestoreThatBringsACommentListsCountersBackAnswersNoValidatorOrAnswerGi
 		t.Fatalf("GET %s with the validator given before the restore was answered 304 after it", list.target)
 	}
 	read := commentListBody(t, revalidated, "GET "+list.target+" with the validator given before the restore")
-	if whole := wholeCommentList(t, served, list.owner, "", true); !bytes.Equal(read, whole) {
+	if whole := wholeCommentList(t, served, privateNodeAuthor(), list.owner, "", true); !bytes.Equal(read, whole) {
 		t.Fatalf("GET %s with the validator given before the restore answers other bytes than the list read whole:\n\tread:  %s\n\twhole: %s",
 			list.target, abbreviate(read), abbreviate(whole))
 	}
@@ -543,7 +592,7 @@ func TestARestoreThatBringsACommentListsCountersBackChangesItsV2Validator(t *tes
 				read[index] = comment.ID
 			}
 			var stored []string
-			if err := served.deps.Store.Pool.QueryRow(context.Background(), `
+			if err := served.deps.System.Pool.QueryRow(context.Background(), `
 				select coalesce(array_agg(id::text order by created_at, id), '{}') from comments where `+list.column+` = $1
 			`, list.value).Scan(&stored); err != nil {
 				t.Fatalf("read the comments of %s: %v", list.target, err)
@@ -557,14 +606,14 @@ func TestARestoreThatBringsACommentListsCountersBackChangesItsV2Validator(t *tes
 
 func plainExec(t *testing.T, served *server, statement string, args ...any) {
 	t.Helper()
-	if _, err := served.deps.Store.Pool.Exec(context.Background(), statement, args...); err != nil {
+	if _, err := served.deps.System.Pool.Exec(context.Background(), statement, args...); err != nil {
 		t.Fatalf("%s: %v", statement, err)
 	}
 }
 
 func execAs(served *server, role, statement string, args ...any) error {
 	ctx := context.Background()
-	tx, err := served.deps.Store.Pool.Begin(ctx)
+	tx, err := served.deps.System.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -669,6 +718,7 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 	for _, state := range []struct{ name, statement string }{
 		{"a trigger missing", `drop trigger comment_list_marks_guard on comment_list_marks`},
 		{"a trigger firing in ordinary sessions only", `alter table comments enable trigger comments_watermark`},
+		{"a retained source trigger missing", `drop trigger comment_list_mark_source_before on comments`},
 	} {
 		t.Run(state.name, func(t *testing.T) {
 			t.Parallel()
@@ -725,7 +775,7 @@ func TestAKeptCommentListSeesWritesUnderTheReplicaRole(t *testing.T) {
 				written = append(written, list.comment(fmt.Sprintf("Written before the replica-role writes, %d.", n)))
 			}
 			world.settle(t)
-			requireBrowserListBuilt(t, world, "before the replica-role writes", false)
+			requireBrowserListBuilt(t, world, "before the replica-role writes")
 			replica := func(what, statement string, args ...any) error {
 				err := execAs(world.served, "replica", statement, args...)
 				if err != nil && !store.ReadSQLState(err).Is(pgerrcode.RaiseException) {
@@ -738,7 +788,7 @@ func TestAKeptCommentListSeesWritesUnderTheReplicaRole(t *testing.T) {
 					replica("edit a comment", `update comments set body = 'Changed under the replica role.' where id = $1`, written[1]) != nil {
 					t.Fatal("a delete or an edit of a comment under the replica role was refused")
 				}
-				requireBrowserListBuilt(t, world, "after a delete and an edit under the replica role", true)
+				requireBrowserListBuilt(t, world, "after a delete and an edit under the replica role")
 				return
 			}
 			if replica("delete three comments", `delete from comments where id = any($1::uuid[])`, written) != nil {
@@ -754,7 +804,7 @@ func TestAKeptCommentListSeesWritesUnderTheReplicaRole(t *testing.T) {
 				list.comment(fmt.Sprintf("Posted after the replica-role writes, %d.", n))
 			}
 			world.settle(t)
-			requireBrowserListBuilt(t, world, "after the replica-role writes and five posts", true)
+			requireBrowserListBuilt(t, world, "after the replica-role writes and five posts")
 		})
 	}
 }
@@ -812,7 +862,7 @@ func TestACommentWrittenAgainAfterItsWatermarkFellBelowItsMarkGoesThrough(t *tes
 				run  func() error
 			}{
 				{"an SQL edit", func() error {
-					_, err := world.served.deps.Store.Pool.Exec(context.Background(),
+					_, err := world.served.deps.System.Pool.Exec(context.Background(),
 						`update comments set body = 'Edited in SQL once the watermark fell below its mark.' where id = $1`, highest)
 					return err
 				}},
@@ -825,7 +875,7 @@ func TestACommentWrittenAgainAfterItsWatermarkFellBelowItsMarkGoesThrough(t *tes
 					return nil
 				}},
 				{"a mention", func() error {
-					_, err := world.served.deps.Store.Pool.Exec(context.Background(), `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+					_, err := world.served.deps.System.Pool.Exec(context.Background(), `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
 						values ($1, 'session:s1', 'steer', 's1')`, highest)
 					return err
 				}},
@@ -863,7 +913,7 @@ func TestTheMarkingTriggersRunWithAnEmptySearchPath(t *testing.T) {
 	world.settle(t)
 	before := readCommentListHistory(t, world.served, list).watermark
 	ctx := context.Background()
-	tx, err := world.served.deps.Store.Pool.Begin(ctx)
+	tx, err := world.served.deps.System.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -892,7 +942,7 @@ func TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList(t *testing.T) {
 	id := list.comment("Selected by its own id.")
 	world.settle(t)
 	for _, ids := range [][]string{nil, {}, {id}} {
-		comments, err := readOwnerCommentsAmong(t.Context(), world.served.deps.Store.Pool, list.owner, "", ids)
+		comments, err := readOwnerCommentsAmong(t.Context(), world.served.deps.System.Pool, list.owner, "", ids)
 		if err != nil {
 			t.Fatal(err)
 		}

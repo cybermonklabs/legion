@@ -18,6 +18,7 @@ type liveRowSecurityChange struct {
 
 var liveRowSecurityChanges map[string]liveRowSecurityChange
 var liveRowSecurityReached []string
+var liveMigrationRegistry RowSecurityList
 
 func init() {
 	before := maps.Clone(RowSecurityClasses)
@@ -112,7 +113,7 @@ func withoutLiveRowSecurity(classes RowSecurityList) {
 
 func liveRowSecurityTables() []string {
 	return slices.DeleteFunc(slices.Clone(liveRowSecurityReached), func(name string) bool {
-		table := RowSecurityClasses[name]
+		table := liveMigrationRegistry[name]
 		return table.Unkeyed || table.Surface != "" && !table.Activated || table.PartitionOf != ""
 	})
 }
@@ -123,11 +124,12 @@ func RowSecurityLiveSQL() (string, error) {
 	var sql strings.Builder
 	sql.WriteString("-- Undelivered role notices retain every copied source's project, owner and reader protection.\n-- Existing rows are repaired by the bounded key fills without rewriting content in this migration.\n")
 	sql.WriteString("alter table public.messages add column if not exists undelivered_role text, add column if not exists undelivered_event_ids bigint[];\n")
+	sql.WriteString("do $$\nbegin\n  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then\n    grant select (undelivered_role, undelivered_event_ids) on public.messages to dispatch_reader;\n  end if;\nend\n$$;\n")
 	for _, name := range tables {
 		relation := pgx.Identifier{"public", name}.Sanitize()
 		fmt.Fprintf(&sql, "drop policy if exists %s on %s;\ndrop policy if exists dispatch_other_roles on %s;\n", RowSecurityPolicyName, relation, relation)
 	}
-	rendered, err := RowSecuritySQL(RowSecurityClasses, tables)
+	rendered, err := RowSecuritySQL(liveMigrationRegistry, tables)
 	if err != nil {
 		return "", err
 	}

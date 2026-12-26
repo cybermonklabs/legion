@@ -11,6 +11,14 @@ import (
 
 func (l RowSecurityList) stampSQL(name string) (string, error) {
 	table := l[name]
+	if table.RetainedComment {
+		if sql, found, err := RowSecurityRetainedCommentStampSQL(name); found || err != nil {
+			return sql, err
+		}
+	}
+	if name == "search_term_queue" && table.Class == RowSecurityLink && table.EachTarget && table.Reader {
+		return searchTermQueueStampSQL(), nil
+	}
 	keys, err := l.keysOfRow(name, true)
 	if err != nil {
 		return "", err
@@ -19,8 +27,12 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	planCache := ""
+	if slices.Contains(graphRowSecurityRelations, name) {
+		planCache = " set plan_cache_mode = force_generic_plan"
+	}
 	var body strings.Builder
-	fmt.Fprintf(&body, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$\ndeclare t public.%s; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;\nbegin\n", name, name)
+	fmt.Fprintf(&body, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare t public.%s; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;\nbegin\n", name, planCache, name)
 	unfilled := "old." + table.KeyColumn() + " is null"
 	if l.HoldsOwner(name) {
 		unfilled += " and old.owner is null"
@@ -41,18 +53,31 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	}
 	body.WriteString("t := new;\n")
 	body.WriteString(liveRowSecuritySourceGuard(name, table))
+	guardParent := requiresParent(name)
+	switch name {
+	case "question_document_revisions", "question_version_revisions", "question_owner_revisions":
+		guardParent = table.Owner != ""
+	case "search_coverage_issues":
+		guardParent = l["search_term_queue"].Class == RowSecurityLink
+	case "issue_sessions":
+		guardParent = table.ParentGuard
+	}
 	for _, parent := range slices.Concat(table.Parents, table.Targets) {
 		if l[parent.Table].Unkeyed {
 			continue
 		}
-		if parent.Required != "" && (requiresParent(name) || table.Surface == "live" || name == "events" && parent.Table == "events") {
+		lock := " for key share"
+		if name == "search_coverage_issues" && parent.Table == "issues" {
+			lock = ""
+		}
+		fmt.Fprintf(&body, "perform 1 from public.%s p where %s%s;\n", parent.Table, parent.On, lock)
+		if parent.Required != "" && (guardParent || table.Surface == "live" || name == "events" && parent.Table == "events") {
 			when := "tg_op = 'INSERT' or replacing"
 			if table.Surface == "live" || name == "events" && parent.Table == "events" {
 				when += " or copy_replacing"
 			}
-			fmt.Fprintf(&body, "if (%s) and (%s) and not exists (select from public.%s p where %s) then\n  raise exception 'the named parent of %s is missing' using errcode = 'foreign_key_violation';\nend if;\n", when, parent.Required, parent.Table, parent.On, name)
+			fmt.Fprintf(&body, "if (%s) and (%s) and not found then\n  raise exception 'the named parent of %s is missing' using errcode = 'foreign_key_violation';\nend if;\n", when, parent.Required, name)
 		}
-		fmt.Fprintf(&body, "perform 1 from public.%s p where %s for key share;\n", parent.Table, parent.On)
 	}
 	if name == "messages" {
 		body.WriteString("perform 1 from public.messages parent where parent.id = new.in_reply_to for key share;\n")
@@ -102,7 +127,16 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 }
 
 func requiresParent(name string) bool {
-	return slices.Contains([]string{"messages", "comments", "asks", "artifact_versions", "check_results", "check_result_retractions", "going_plans", "going_plan_rows", "going_request_posts", "going_events", "going_run_events", "going_run_steps", "handoffs", "write_suggestions", "issue_task_progress_rules"}, name)
+	return slices.Contains([]string{
+		"messages", "comments", "asks", "artifact_versions", "check_results", "check_result_retractions",
+		"going_plans", "going_plan_rows", "going_plan_landings", "going_request_posts", "going_request_sources", "going_events", "going_run_events",
+		"going_run_steps", "handoffs", "write_suggestions", "issue_task_progress_rules",
+		"check_states", "check_state_sets", "comment_fallback_copies", "document_search",
+		"embedding_issue_sources", "event_write_ids", "issue_facts", "issue_filings",
+		"message_send_request_keys", "reference_excerpt_freshness", "reference_excerpt_owed",
+		"user_agent_thread_dismissed", "search_text_versions_spec", "search_coverage_issues",
+		"question_document_revisions", "question_version_revisions", "question_owner_revisions",
+	}, name)
 }
 
 func changedColumns(columns []string) string {
@@ -118,22 +152,42 @@ func changedColumns(columns []string) string {
 
 func sourceChanged(name string) string {
 	fields := map[string][]string{
-		"messages":           {"author", "body", "issue_key", "target", "in_reply_to", "replies_to_quote", "replies_to_block"},
-		"comments":           {"author", "body", "issue_key", "artifact_id", "answers", "reply_to", "ask_id", "replies_to_quote", "replies_to_block"},
-		"asks":               {"author", "question", "options", "issue_key", "artifact_id"},
-		"events":             {"actor", "payload", "type", "issue_key", "artifact_id", "project_key"},
-		"artifact_versions":  {"authors", "markdown", "content", "artifact_id", "number"},
-		"artifacts":          {"created_by", "name", "session_id", "project_key", "issue_key"},
-		"session_titles":     {"title", "titled_at", "writer_actor"},
-		"broadcasts":         {"author", "body"},
-		"message_deliveries": {"message_id"},
-		"comment_deliveries": {"comment_id"},
-		"delivery_intents":   {"post_kind", "post_id"},
-		"graph_tuples":       {"from_kind", "from_id", "to_kind", "to_id", "who"},
-		"post_body_history":  {"comment_id", "message_id", "body"},
-		"going_runs":         {"context", "issues", "words"},
-		"going_requests":     {"author", "project", "words"},
-		"request_keys":       {"recovery", "source_relation", "source_id"},
+		"messages":                    {"author", "body", "issue_key", "target", "in_reply_to", "replies_to_quote", "replies_to_block"},
+		"comments":                    {"author", "body", "issue_key", "artifact_id", "answers", "reply_to", "ask_id", "replies_to_quote", "replies_to_block"},
+		"asks":                        {"author", "question", "options", "issue_key", "artifact_id"},
+		"events":                      {"actor", "payload", "type", "issue_key", "artifact_id", "project_key"},
+		"artifact_versions":           {"authors", "markdown", "content", "artifact_id", "number"},
+		"artifacts":                   {"created_by", "name", "session_id", "project_key", "issue_key"},
+		"session_titles":              {"title", "titled_at", "writer_actor"},
+		"broadcasts":                  {"author", "body"},
+		"message_deliveries":          {"message_id"},
+		"comment_deliveries":          {"comment_id"},
+		"delivery_intents":            {"post_kind", "post_id"},
+		"graph_tuples":                {"from_kind", "from_id", "to_kind", "to_id", "who"},
+		"post_body_history":           {"comment_id", "message_id", "body"},
+		"going_runs":                  {"context", "issues", "words"},
+		"going_requests":              {"author", "project", "words"},
+		"going_plan_landings":         {"run_id", "plan", "row"},
+		"going_request_sources":       {"request_id"},
+		"request_keys":                {"recovery", "source_relation", "source_id"},
+		"check_states":                {"issue_key", "check_artifact_id"},
+		"check_state_sets":            {"issue_key", "check_artifact_id"},
+		"comment_fallback_copies":     {"comment_id"},
+		"document_search":             {"artifact_id"},
+		"embedding_issue_sources":     {"key"},
+		"event_write_ids":             {"issue_key"},
+		"issue_facts":                 {"issue_key", "root_key"},
+		"issue_filings":               {"issue_key", "filer_issue", "root_key"},
+		"message_send_request_keys":   {"message_id"},
+		"reference_excerpt_freshness": {"artifact_id"},
+		"reference_excerpt_owed":      {"artifact_id"},
+		"user_agent_thread_dismissed": {"message_id"},
+		"search_text_versions_spec":   {"id", "event_seq"},
+		"question_document_revisions": {"artifact_id"},
+		"question_version_revisions":  {"artifact_id"},
+		"question_owner_revisions":    {"issue_key", "artifact_id"},
+		"issue_sessions":              {"issue_key"},
+		"search_coverage_issues":      {"key"},
 	}
 	return changedColumns(fields[name])
 }
@@ -180,8 +234,12 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	if len(reverse) != 0 {
 		changed = append(changed, "to_jsonb(old) is distinct from to_jsonb(new)")
 	}
+	planCache := ""
+	if slices.Contains(graphRowSecurityRelations, parent) {
+		planCache = " set plan_cache_mode = force_generic_plan"
+	}
 	return fmt.Sprintf(`create or replace function public.%s_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp%s as $$
 begin
 if tg_op = 'INSERT' then
 %s
@@ -196,5 +254,5 @@ end
 $$;
 revoke all on function public.%s_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert or update on public.%s for each row execute function public.%s_row_security_propagate();
-`, parent, strings.Join(inserted, "\n"), strings.Join(changed, " or "), parent, strings.Join(live, "\n"), strings.Join(reverse, "\n"), parent, parent, parent), nil
+`, parent, planCache, strings.Join(inserted, "\n"), strings.Join(changed, " or "), parent, strings.Join(live, "\n"), strings.Join(reverse, "\n"), parent, parent, parent), nil
 }

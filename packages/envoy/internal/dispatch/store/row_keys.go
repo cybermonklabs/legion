@@ -134,6 +134,9 @@ func (l RowSecurityList) fillStatement(name string) (string, error) {
 	if table := l[name]; table.HasTargets() {
 		unfilled += ` or t.` + table.TargetColumn() + ` is null`
 	}
+	if table := l[name]; name == "search_term_queue" && table.Class == RowSecurityLink && table.EachTarget && table.Reader {
+		return searchTermQueueFillStatementSQL(), nil
+	}
 	return l.keyStatement(name, `select t.ctid as row_place, t.* from public.`+name+` t where `+unfilled, false)
 }
 
@@ -168,6 +171,14 @@ func (l RowSecurityList) keysOfRow(name string, copying bool) (string, error) {
 
 func (l RowSecurityList) keysOfRowWithCopies(name string, copying, retainCopies bool) (string, error) {
 	table := l[name]
+	if table.RetainedComment {
+		if keys, found := RowSecurityRetainedCommentKeys(name); found {
+			return keys, nil
+		}
+	}
+	if name == "search_term_queue" && table.Class == RowSecurityLink && table.EachTarget && table.Reader {
+		return searchTermQueueExpectedKeysSQL(), nil
+	}
 	key := table.KeyColumn()
 	holdsOwner := l.HoldsOwner(name)
 	var homes []string

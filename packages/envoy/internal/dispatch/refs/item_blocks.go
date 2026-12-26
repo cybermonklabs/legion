@@ -876,7 +876,9 @@ func queueReplyListsRaise(b *store.WriteBatch, kind ItemKind, itemID string) {
 	if kind != ItemComment && kind != ItemAsk {
 		return
 	}
-	b.QueueLast(replyListsRaise, raisedItem{kind: kind, id: itemID}, replyListsRaiseStatement)
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+		b.QueueLast(replyListsRaise, raisedItem{kind: kind, id: itemID}, replyListsRaiseStatement)
+	})
 }
 
 // replyListsRaiseStatement is the one statement of the batch's mark over the items its indexes

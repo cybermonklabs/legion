@@ -115,6 +115,8 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 	t.Helper()
 	groups := []string{
 		"artifacts artifact_versions artifact_version_counts artifact_version_forms artifact_reviews artifact_deletions artifact_retirements file_text document_blocks document_block_texts document_block_versions document_edit_notices document_indexed_versions document_search decision_keeps user_document_reads question_document_revisions question_owner_revisions question_project_revisions question_version_revisions",
+		"question_document_removals",
+		"comment_list_mark_sources comment_list_mark_scopes search_term_queue_sources",
 		"doc_ask_block_authors doc_checkpoints doc_closed_edit_sources doc_conditional_edit_queue doc_guarded_ranges doc_pending_authors doc_refused_clients doc_retired_clients doc_snapshots doc_updates",
 		"asks answer_agreements ask_block_state ask_block_texts ask_blocks ask_followers ask_rewrites definitions user_ask_snooze user_threads word_questions item_person_mentions",
 		"projects project_access project_access_changes project_controllers project_privacy_acks project_privacy_preparations project_rank_orders project_role_holder_marks",
@@ -124,7 +126,7 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		"comments comment_block_state comment_block_texts comment_blocks comment_fallback_copies comment_list_marks comment_mentions comment_thread_follows comment_watermarks messages message_block_state message_blocks message_send_request_keys broadcasts post_body_history write_suggestions",
 		"comment_deliveries message_deliveries delivery_intents",
 		"agent_sessions session_owners session_titles issue_sessions user_agent_pin user_agent_read user_agent_reply_read user_agent_state user_agent_thread_dismissed",
-		"events event_write_ids going_requests going_events going_request_posts going_runs going_run_events going_run_steps going_plans going_plan_rows",
+		"events event_write_ids going_requests going_events going_request_posts going_request_sources going_runs going_run_events going_run_steps going_plans going_plan_rows going_plan_landings",
 		"check_results check_result_retractions check_states check_state_sets check_state_serials spec_check_results spec_check_run_reads handoffs",
 		"architecture_sources architecture_snapshots components component_facts component_depends issue_components issue_component_members spec_sources",
 		"issue_external_links issue_facts issue_filings issue_role_holders issue_role_session_holders issue_task_progress_rules issue_links",
@@ -355,6 +357,21 @@ func TestMigratedContentStampsOldWritersAndRefusesMissingParents(t *testing.T) {
 	}
 	if _, err := database.Pool.Exec(ctx, `insert into messages (issue_key, author, body) values ('MISSING-1', '{"kind":"user","id":"carol"}', 'missing parent')`); err == nil {
 		t.Fatal("a writer naming a missing issue was accepted")
+	}
+}
+
+func TestGoingStoredContentRefusesMissingRequestsAndPlanRows(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, statement := range []string{
+		`insert into going_request_sources (request_id, kind, item_id)
+			values ('99000000-0000-4000-8000-000000000001', 'issue', 'MISSING-1')`,
+		`insert into going_plan_landings (run_id, plan, row, step, call, answer)
+			values ('99000000-0000-4000-8000-000000000001', 1, 0, 1, 1, '{"ok":true}')`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement); !ReadSQLState(err).Is("23503") {
+			t.Errorf("missing Going parent returned %v, want foreign_key_violation", err)
+		}
 	}
 }
 

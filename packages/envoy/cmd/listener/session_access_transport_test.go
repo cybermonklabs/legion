@@ -93,6 +93,7 @@ func listenerStoredMessage(t *testing.T, database *dispatchstore.Store, topic, t
 
 func TestSessionTransportListenerHolderOnlyCountsAsSessionUser(t *testing.T) {
 	t.Parallel()
+	const holder = "00000000-0000-4000-8000-000000001021"
 	rig := newPrivateRig(t)
 	database := seedListenerAccess(t)
 	if _, err := database.Pool.Exec(t.Context(), `update people set member_kind = 'restricted' where email = 'alice';
@@ -100,11 +101,11 @@ func TestSessionTransportListenerHolderOnlyCountsAsSessionUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	canonicalListenerAccess(t, rig, database)
-	token := listenerCredentialToken(t, rig, privIntruder, "outside@example.com", "INFRA")
-	requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the listener-only registration")
-	const page = `{"v":1,"kind":"history","session_id":"` + privIntruder + `","frames":[{"kind":"opaque","seq":1}]}`
+	token := listenerCredentialToken(t, rig, holder, "outside@example.com", "INFRA")
+	requireStatus(t, rig.subscribe(t, token, holder), http.StatusOK, "the listener-only registration")
+	const page = `{"v":1,"kind":"history","session_id":"` + holder + `","frames":[{"kind":"opaque","seq":1}]}`
 	source := agentstream.NewMemory()
-	source.SetHistory(privIntruder, "cursor", agentstream.Frame(page))
+	source.SetHistory(holder, "cursor", agentstream.Frame(page))
 	handler, _, _ := dispatchMux(t, database, "", nil, nil, func(input *dispatchapi.DepsInput) { input.AgentStream = source })
 	for _, viewer := range []struct {
 		person string
@@ -113,7 +114,7 @@ func TestSessionTransportListenerHolderOnlyCountsAsSessionUser(t *testing.T) {
 		{"outside@example.com", http.StatusOK},
 		{"alice", http.StatusConflict},
 	} {
-		request := httptest.NewRequest(http.MethodGet, "/api/v2/agents/"+privIntruder+"/stream/history?before=cursor", nil)
+		request := httptest.NewRequest(http.MethodGet, "/api/v2/agents/"+holder+"/stream/history?before=cursor", nil)
 		request.Header.Set(rigUserHeader, viewer.person)
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
@@ -123,7 +124,7 @@ func TestSessionTransportListenerHolderOnlyCountsAsSessionUser(t *testing.T) {
 		}
 	}
 	var written int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where actor ->> 'id' = $1`, privIntruder).Scan(&written); err != nil || written != 0 {
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where actor ->> 'id' = $1`, holder).Scan(&written); err != nil || written != 0 {
 		t.Fatalf("the listener holder wrote %d content events (%v), want none", written, err)
 	}
 }

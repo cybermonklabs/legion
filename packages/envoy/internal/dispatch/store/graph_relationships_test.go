@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -49,6 +50,92 @@ func TestGraphRelationshipsRequireBothEndpointProjects(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGraphProtectionUpdatesReusePlansWithCurrentSources(t *testing.T) {
+	ctx := context.Background()
+	database := openTestStore(t)
+	graphRelationshipExec(t, database.Pool, `
+		insert into projects (key, name, default_assignee) values
+			('GPLANONE', 'First', 'alice@d.example'), ('GPLANTWO', 'Second', 'alice@d.example');
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('GPLANONE-1', 'GPLANONE', 1, 'First', '{"kind":"user","id":"alice"}', '00000001'),
+			('GPLANTWO-1', 'GPLANTWO', 1, 'Second', '{"kind":"user","id":"alice"}', '00000001');
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event) values
+			('issue', 'GPLANONE-1', 'issue', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0),
+			('issue', 'GPLANTWO-1', 'issue', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0),
+			('note', 'plan-reuse-source', 'note', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0);
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('note', 'plan-reuse-source', 'mentions', 'issue', 'GPLANONE-1', now(), '{"kind":"user","id":"alice"}', 0)
+	`)
+	plans := map[string]int{
+		"graph_nodes_row_security_stamp":     0,
+		"graph_nodes_row_security_propagate": 0,
+		"graph_tuples_row_security_stamp":    0,
+	}
+	config := database.Pool.Config().ConnConfig.Copy()
+	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+		if notice.Message == "PLANNER STATISTICS" {
+			for function := range plans {
+				if strings.Contains(notice.Where, function+"()") {
+					plans[function]++
+				}
+			}
+		}
+	}
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	graphRelationshipExec(t, tx, keyFillSettings)
+	graphRelationshipExec(t, tx, `set local client_min_messages = log;
+		set local log_statement_stats = off; set local log_planner_stats = on`)
+	graphRelationshipExec(t, tx, `
+		update graph_tuples set to_id = 'GPLANTWO-1' where from_kind = 'note' and from_id = 'plan-reuse-source';
+		update graph_tuples set project_key = project_key where from_kind = 'note' and from_id = 'plan-reuse-source';
+		update graph_nodes set made_by = '{"kind":"user","id":"bob"}' where kind = 'note' and id = 'plan-reuse-source'
+	`)
+	for function, count := range plans {
+		if count == 0 {
+			t.Fatalf("the first writes reported no planning inside %s", function)
+		}
+		t.Logf("first writes planned %d statements inside %s", count, function)
+		plans[function] = 0
+	}
+	graphRelationshipExec(t, tx, `
+		update graph_nodes set made_by = '{"kind":"user","id":"carol"}' where kind = 'note' and id = 'plan-reuse-source';
+		update graph_tuples set to_id = 'GPLANONE-1' where from_kind = 'note' and from_id = 'plan-reuse-source';
+		update graph_tuples set project_key = 'GPLANTWO', owner = null, parties = null,
+			target_project_keys = '{}' where from_kind = 'note' and from_id = 'plan-reuse-source'
+	`)
+	for function, count := range plans {
+		if count != 0 {
+			t.Errorf("repeated writes planned %d statements inside %s, want reused plans", count, function)
+		}
+	}
+	graphRelationshipExec(t, tx, `set local log_planner_stats = off`)
+	var mode, nodeOwner, tupleOwner string
+	var tupleProject *string
+	var targets, parties []string
+	if err := tx.QueryRow(ctx, `select current_setting('plan_cache_mode'), n.owner, t.project_key, t.owner,
+		t.parties, t.target_project_keys from graph_nodes n join graph_tuples t
+		on t.from_kind = n.kind and t.from_id = n.id
+		where n.kind = 'note' and n.id = 'plan-reuse-source'`).
+		Scan(&mode, &nodeOwner, &tupleProject, &tupleOwner, &parties, &targets); err != nil {
+		t.Fatal(err)
+	}
+	if mode != "force_custom_plan" || nodeOwner != "person:carol" || tupleProject != nil ||
+		tupleOwner != "person:carol" || !slices.Equal(parties, []string{"person:carol"}) ||
+		!slices.Equal(targets, []string{"GPLANONE"}) {
+		t.Fatalf("after source replacement and forged protection: mode=%s node owner=%s tuple project=%v owner=%s parties=%v targets=%v",
+			mode, nodeOwner, tupleProject, tupleOwner, parties, targets)
 	}
 }
 

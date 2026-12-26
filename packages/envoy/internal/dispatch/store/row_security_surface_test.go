@@ -113,18 +113,9 @@ func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 
 func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowSecurityKeyCase)) {
 	t.Helper()
-	allocated := map[string][]string{"content": nil}
-	active := map[string]bool{"content": true}
-	for surface := range rowSecurityKeyCaseProviders {
-		active[surface] = true
-	}
-	for _, entry := range RowSecurityClasses {
-		if entry.Surface != "" && RowSecuritySurfaceActive(entry.Surface) {
-			active[entry.Surface] = true
-		}
-	}
+	allocated := map[string][]string{}
 	for name, entry := range RowSecurityClasses {
-		if !active[entry.Surface] || !entry.Keyed() || entry.View {
+		if entry.View || !entry.Keyed() || entry.Surface != "" && !entry.Activated {
 			continue
 		}
 		if entry.Unkeyed {
@@ -136,6 +127,7 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 		t.Fatal("no surface owns a keyed relation")
 	}
 	catalog := openTestStore(t)
+	requireInstalledRowSecurity(t, catalog)
 	for _, surface := range slices.Sorted(maps.Keys(allocated)) {
 		provider := rowSecurityKeyCaseProviders[surface]
 		if provider == nil {

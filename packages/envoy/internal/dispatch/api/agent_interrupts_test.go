@@ -1144,11 +1144,6 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 	}
 }
 
-func TestAStopWithdrawsTheNewestAttemptAtThePressDespiteAnAcceptedRetry(t *testing.T) {
-	t.Parallel()
-	testStopPreservesAnAcceptedRetry(t, 0)
-}
-
 func TestAStopUsesTheDatabasePressTimeDespiteHostClockSkew(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

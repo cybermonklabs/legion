@@ -8,7 +8,7 @@ alter table "public"."ask_block_refs" add column if not exists "reader_person" t
 alter table "public"."ask_block_refs" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
 alter table "public"."ask_block_refs" add column if not exists copied_reader_people text[];
 create or replace function public.ask_block_refs_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.ask_block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_key is null; end if;
@@ -91,7 +91,7 @@ alter table "public"."block_refs" add column if not exists "reader_person" text;
 alter table "public"."block_refs" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
 alter table "public"."block_refs" add column if not exists copied_reader_people text[];
 create or replace function public.block_refs_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_key is null; end if;
@@ -162,7 +162,7 @@ alter table "public"."comment_block_refs" add column if not exists "reader_perso
 alter table "public"."comment_block_refs" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
 alter table "public"."comment_block_refs" add column if not exists copied_reader_people text[];
 create or replace function public.comment_block_refs_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.comment_block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_key is null; end if;
@@ -234,7 +234,7 @@ alter table "public"."graph_nodes" add column if not exists "reader_person" text
 alter table "public"."graph_nodes" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
 alter table "public"."graph_nodes" add column if not exists copied_reader_people text[];
 create or replace function public.graph_nodes_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.graph_nodes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.subject_project is null and old.owner is null) or old.target_project_keys is null; end if;
@@ -321,7 +321,7 @@ alter table "public"."graph_tuples" add column if not exists "reader_person" tex
 alter table "public"."graph_tuples" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
 alter table "public"."graph_tuples" add column if not exists copied_reader_people text[];
 create or replace function public.graph_tuples_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.graph_tuples; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := (new.from_kind is distinct from old.from_kind or new.from_id is distinct from old.from_id or new.to_kind is distinct from old.to_kind or new.to_id is distinct from old.to_id or new.who is distinct from old.who); copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
@@ -386,7 +386,7 @@ create policy dispatch_row_security on "public"."graph_tuples" to dispatch_app u
 create policy dispatch_other_roles on "public"."graph_tuples" using (not (select public.dispatch_request_role()));
 alter table "public"."issue_resolved" add column if not exists "project_key" text;
 create or replace function public.issue_resolved_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.issue_resolved; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null; end if;
@@ -420,7 +420,7 @@ alter table "public"."message_block_refs" add column if not exists "reader_perso
 alter table "public"."message_block_refs" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
 alter table "public"."message_block_refs" add column if not exists copied_reader_people text[];
 create or replace function public.message_block_refs_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.message_block_refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_key is null; end if;
@@ -483,7 +483,7 @@ create policy dispatch_row_security on "public"."message_block_refs" to dispatch
 create policy dispatch_other_roles on "public"."message_block_refs" using (not (select public.dispatch_request_role()));
 alter table "public"."priority_members" add column if not exists "project_key" text;
 create or replace function public.priority_members_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.priority_members; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null; end if;
@@ -511,7 +511,7 @@ alter table "public"."priority_nodes" add column if not exists "project_key" tex
 alter table "public"."priority_nodes" add column if not exists "owner" text;
 alter table "public"."priority_nodes" add column if not exists "parties" text[];
 create or replace function public.priority_nodes_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.priority_nodes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
@@ -544,7 +544,7 @@ alter table "public"."priority_tuples" add column if not exists "target_owner_re
 alter table "public"."priority_tuples" add column if not exists "target_parties" text[];
 alter table "public"."priority_tuples" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
 create or replace function public.priority_tuples_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.priority_tuples; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
@@ -598,7 +598,7 @@ alter table "public"."refs" add column if not exists "reader_person" text;
 alter table "public"."refs" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
 alter table "public"."refs" add column if not exists copied_reader_people text[];
 create or replace function public.refs_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.refs; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
@@ -678,7 +678,7 @@ alter table "public"."workflow_nodes" add column if not exists "owner" text;
 alter table "public"."workflow_nodes" add column if not exists "parties" text[];
 alter table "public"."workflow_nodes" add column if not exists writer_project text, add column if not exists writer_person text, add column if not exists writer_recorded boolean, add column if not exists writer_decides boolean, add column if not exists writer_project_known boolean, add column if not exists writer_origin text, add column if not exists recipient_project text;
 create or replace function public.workflow_nodes_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.workflow_nodes; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
@@ -735,7 +735,7 @@ alter table "public"."workflow_tuples" add column if not exists "reader_person" 
 alter table "public"."workflow_tuples" add column if not exists copied_project_keys text[], add column if not exists copied_owner_required boolean, add column if not exists copied_parties text[];
 alter table "public"."workflow_tuples" add column if not exists copied_reader_people text[];
 create or replace function public.workflow_tuples_row_security_stamp() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare t public.workflow_tuples; k record; recorded_writer record; replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true;
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project_key is null and old.owner is null) or old.target_project_keys is null; end if;
@@ -1132,6 +1132,23 @@ end
 $$;
 revoke all on function public.events_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert or update on public.events for each row execute function public.events_row_security_propagate();
+create or replace function public.going_plan_rows_row_security_propagate() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+if tg_op = 'INSERT' then
+
+else
+  if not (old.project_key is distinct from new.project_key or old.owner is distinct from new.owner or old.parties is distinct from new.parties or old.target_project_keys is distinct from new.target_project_keys or old.target_owner_required is distinct from new.target_owner_required or old.target_parties is distinct from new.target_parties) then return null; end if;
+  perform 1 from public.going_plan_rows held where held.ctid = new.ctid for update;
+update public.going_plan_landings t set "project_key" = t."project_key" from (select (new).*) p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row;
+update public.going_plan_landings t set "project_key" = t."project_key" from (select (new).*) p where p.run_id = t.run_id and p.plan = t.plan and p.row = t.row;
+end if;
+
+return null;
+end
+$$;
+revoke all on function public.going_plan_rows_row_security_propagate() from public;
+create or replace trigger zz_row_security_propagate after insert or update on public.going_plan_rows for each row execute function public.going_plan_rows_row_security_propagate();
 create or replace function public.going_plans_row_security_propagate() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
@@ -1176,6 +1193,8 @@ else
 update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
 update public.going_events t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
 update public.going_request_posts t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
+update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
+update public.going_request_sources t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.request_id;
 end if;
 
 return null;
@@ -1205,7 +1224,7 @@ $$;
 revoke all on function public.going_runs_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert or update on public.going_runs for each row execute function public.going_runs_row_security_propagate();
 create or replace function public.graph_nodes_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 begin
 if tg_op = 'INSERT' then
 
@@ -1316,7 +1335,6 @@ update public.search_coverage_issues t set "project_key" = t."project_key" from 
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'issue' and p.key = t.id;
 update public.search_items t set "subject_project" = t."subject_project" from (select (new).*) p where t.kind = 'issue' and p.key = t.id;
 update public.search_term_queue t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
-update public.search_text_versions_spec t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.id;
 update public.user_issue_state t set "project_key" = t."project_key" from (select (new).*) p where p.key = t.issue_key;
 update public.workflow_nodes t set "project_key" = t."project_key" from (select (new).*) p where p.key = (select newest.to_id from public.workflow_tuples newest where newest.from_kind = t.kind and newest.from_id = t.id and newest.kind = 'part_of' and newest.to_kind = 'issue' order by newest.seq desc limit 1);
 update public.workflow_tuples t set "project_key" = t."project_key" from (select (new).*) p where t.to_kind = 'issue' and p.key = t.to_id;
@@ -1390,7 +1408,7 @@ $$;
 revoke all on function public.messages_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert or update on public.messages for each row execute function public.messages_row_security_propagate();
 create or replace function public.priority_nodes_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 begin
 if tg_op = 'INSERT' then
 
@@ -1458,8 +1476,24 @@ end
 $$;
 revoke all on function public.request_key_steps_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert or update on public.request_key_steps for each row execute function public.request_key_steps_row_security_propagate();
-create or replace function public.workflow_nodes_row_security_propagate() returns trigger
+create or replace function public.search_text_versions_row_security_propagate() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+if tg_op = 'INSERT' then
+
+else
+  if not (old.project_key is distinct from new.project_key) then return null; end if;
+  perform 1 from public.search_text_versions held where held.ctid = new.ctid for update;
+update public.search_text_versions_spec t set "project_key" = t."project_key" from (select (new).*) p where p.kind = 'issue' and p.id = t.id and p.event_seq = t.event_seq;
+end if;
+
+return null;
+end
+$$;
+revoke all on function public.search_text_versions_row_security_propagate() from public;
+create or replace trigger zz_row_security_propagate after insert or update on public.search_text_versions for each row execute function public.search_text_versions_row_security_propagate();
+create or replace function public.workflow_nodes_row_security_propagate() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 begin
 if tg_op = 'INSERT' then
 
@@ -1476,7 +1510,7 @@ $$;
 revoke all on function public.workflow_nodes_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert or update on public.workflow_nodes for each row execute function public.workflow_nodes_row_security_propagate();
 create or replace function public.workflow_tuples_row_security_propagate() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 begin
 if tg_op = 'INSERT' then
 
@@ -1491,3 +1525,22 @@ end
 $$;
 revoke all on function public.workflow_tuples_row_security_propagate() from public;
 create or replace trigger zz_row_security_propagate after insert or update on public.workflow_tuples for each row execute function public.workflow_tuples_row_security_propagate();
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select ("project_key", "owner", "parties", "target_project_key", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."ask_block_refs" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_key", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."block_refs" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_key", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."comment_block_refs" to dispatch_reader;
+    grant select ("subject_project", "owner", "subject_parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."graph_nodes" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."graph_tuples" to dispatch_reader;
+    grant select ("project_key") on "public"."issue_resolved" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_key", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."message_block_refs" to dispatch_reader;
+    grant select ("project_key") on "public"."priority_members" to dispatch_reader;
+    grant select ("project_key", "owner", "parties") on "public"."priority_nodes" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", copied_project_keys, copied_owner_required, copied_parties) on "public"."priority_tuples" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."refs" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", writer_project, writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin, recipient_project) on "public"."workflow_nodes" to dispatch_reader;
+    grant select ("project_key", "owner", "parties", "target_project_keys", "target_owner_required", "target_parties", "reader_person", copied_project_keys, copied_owner_required, copied_parties, copied_reader_people) on "public"."workflow_tuples" to dispatch_reader;
+  end if;
+end
+$$;

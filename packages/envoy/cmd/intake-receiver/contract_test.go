@@ -287,9 +287,9 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 				conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", request.URL.Host)
 				require.NoError(t, err)
 				defer conn.Close()
-				deadline, ok := testwait.Context(t).Deadline()
-				require.True(t, ok)
-				require.NoError(t, conn.SetDeadline(deadline))
+				if deadline, bounded := testwait.GiveUpAt(t); bounded {
+					require.NoError(t, conn.SetDeadline(deadline))
+				}
 				require.NoError(t, request.Write(conn))
 				testwait.Receive(t, "slow delivery acknowledgement held", held.Held())
 				reader := bufio.NewReader(conn)

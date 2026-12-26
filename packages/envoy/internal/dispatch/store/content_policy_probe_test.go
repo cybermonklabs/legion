@@ -216,6 +216,10 @@ func contentPolicySeedWhere(name string, side int) string {
 		return "t.filter_project_keys = array[" + QuoteLiteral(project) + "]::text[] and t.maker_key = " + QuoteLiteral("person:"+person)
 	case "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state":
 		return "t.project_key is null and t.owner = " + QuoteLiteral("person:"+person)
+	case "search_term_queue":
+		issue := QuoteLiteral([]string{"KEYCASE-1", "KEYCASE-2"}[side])
+		return "t.kind = 'message' and t.issue_key = " + issue + " and t.project_key = " + QuoteLiteral(project) +
+			" and t.item_id in (select m.id from public.messages m where m.issue_key = " + issue + ")"
 	}
 	if entry.Keyed() && !entry.Unkeyed && entry.Class != RowSecurityServer {
 		return "t." + pgx.Identifier{entry.KeyColumn()}.Sanitize() + " = " + QuoteLiteral(project)
@@ -231,6 +235,16 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		t.Fatalf("read %s policy fixture: %v", table.name, err)
 	}
 	if held {
+		return
+	}
+	if table.name == "search_term_queue" {
+		issue := []string{"KEYCASE-1", "KEYCASE-2"}[side]
+		tag, err := conn.Exec(ctx, `select public.dispatch_search_term_enqueue('message', m.issue_key, null::uuid,
+			m.id, coalesce(m.search, ''::tsvector), to_jsonb(m), null::jsonb)
+			from public.messages m where m.id = (select id from public.messages where issue_key = $1 order by id limit 1)`, issue)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("seed search_term_queue policy marker %d from its actual message: rows=%d (%v)", side, tag.RowsAffected(), err)
+		}
 		return
 	}
 	rows, _ := seedEntryRows(table.name)
@@ -265,6 +279,10 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 	switch table.name {
 	case "issue_links":
 		row["target_key"] = QuoteLiteral([]string{"KEYCASE-3", "KEYCASE-4"}[side])
+	case "going_request_sources":
+		row["kind"], row["item_id"] = "'issue'", QuoteLiteral(issue)
+	case "going_plan_landings":
+		row["effect"] = QuoteLiteral(`{"kind":"patch","item":"` + issue + `","fields":["title"],"before":{"title":"before"},"after":{"title":"after"},"sequence":1}`)
 	case "artifact_versions":
 		row["markdown"] = QuoteLiteral([]string{"authorized version marker", "hidden version marker"}[side])
 		row["number"] = "1"
@@ -289,6 +307,8 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		row["kind"] = "'read'"
 	case "outbox_role_copy_expiries":
 		row["settled_at"] = "'2026-01-02'"
+	case "outbox_role_undelivered_notes":
+		row["event_id"] = "(select id from events where issue_key = " + QuoteLiteral(issue) + " order by id limit 1)"
 	case "document_edit_notices":
 		row["editors"], row["last_editor"], row["due_at"] = "'[]'", "null", "null"
 	case "embeddings", "meaning_vectors", "meaning_vectors_default":

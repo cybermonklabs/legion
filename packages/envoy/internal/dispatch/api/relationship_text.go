@@ -34,7 +34,7 @@ func projectRelationshipText(ctx context.Context, q store.Queryer, texts ...*str
 		return nil
 	}
 	for _, field := range texts {
-		if field == nil || *field == "" {
+		if field == nil || *field == "" || !containsHiddenIssueKey(*field, hidden) {
 			continue
 		}
 		*field = blankHiddenIssueReferences(*field, hidden)

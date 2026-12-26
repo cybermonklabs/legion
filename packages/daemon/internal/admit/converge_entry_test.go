@@ -32,7 +32,6 @@ type convergeRow struct {
 	unslotted         bool
 	claimed           bool
 	state             supervise.ClaimState
-	suspendedBy       supervise.SuspendSource
 	given             int64
 	holdsTask         bool
 	started           bool
@@ -52,12 +51,6 @@ func convergeRows() []convergeRow {
 			why:     "a role with no claim row was given nothing, so it is behind every entry its run stands on, and the start creates the claim (workflow.StartOrOwe)",
 		},
 		{
-			name: "a released claim behind its entry", root: "LEGION-904", key: "LEGION-905", stands: phase.Testing,
-			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased,
-			given: seededEntry - 1, started: true,
-			why: "no wake is armed for work the released claim was never given, so sending that entry's task is what brings its pod back",
-		},
-		{
 			name: "a claim level with its entry", root: "LEGION-910", key: "LEGION-911", stands: phase.Testing,
 			flipRoot: "LEGION-912", flipKey: "LEGION-913", flip: func(r *convergeRow) { r.given, r.started = seededEntry-1, true },
 			claimed: true, state: supervise.StateWorking, given: seededEntry,
@@ -70,26 +63,9 @@ func convergeRows() []convergeRow {
 			why: "the outbox held the start's task back because the claim already holds its phase's task and recorded the entry as given (supervise's EntryGiven), so the record says the work arrived and no second copy is sent",
 		},
 		{
-			name: "a retired claim", root: "LEGION-920", key: "LEGION-921", stands: phase.Testing,
-			flipRoot: "LEGION-922", flipKey: "LEGION-923",
-			flip: func(r *convergeRow) {
-				r.state, r.suspendedBy, r.started = supervise.StateSuspended, supervise.SuspendedByDaemon, true
-			},
-			claimed: true, state: supervise.StateRetired, given: seededEntry - 1,
-			why: "this row changes the claim's state alone, to the one a stop leaves: starting the phase again would hand the operator back the worker they stopped",
-		},
-		{
-			name: "a claim an operator suspended", root: "LEGION-924", key: "LEGION-925", stands: phase.Testing,
-			flipRoot: "LEGION-926", flipKey: "LEGION-927",
-			flip:    func(r *convergeRow) { r.suspendedBy, r.started = supervise.SuspendedByDaemon, true },
-			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByOperator, given: seededEntry - 1,
-			why: "this row changes suspended_by alone, from the daemon to the operator: a suspension that holds for the operator is woken by no start the daemon queues (supervise's RuleHolds), so only their own resume starts it",
-		},
-		{
-			name: "a released claim level with its entry", root: "LEGION-930", key: "LEGION-931", stands: phase.Testing,
-			flipRoot: "LEGION-932", flipKey: "LEGION-933", flip: func(r *convergeRow) { r.given, r.started = seededEntry-1, true },
-			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, given: seededEntry,
-			why: "this row changes the entry the claim was given alone, to its row's own: the released pod holds that entry's work and its wake is what brings it back",
+			name: "a queued claim behind its entry", root: "LEGION-920", key: "LEGION-921", stands: phase.Testing,
+			claimed: true, state: supervise.StateQueued, given: seededEntry - 1, started: true,
+			why: "a queued claim is a session the daemon ended, and its issue is still in the workflow: a person stops work by moving the issue to backlog or removing its label, so nothing holds this role back from its entry's work",
 		},
 		{
 			name: "a member of a tree that lingers", root: "LEGION-934", key: "LEGION-935", stands: phase.Testing,
@@ -175,7 +151,7 @@ func seedConvergeRow(t *testing.T, pool *pgxpool.Pool, row convergeRow) {
 		t.Fatalf("claim token of the %s of %s: %v", role, row.key, err)
 	}
 	if row.claimed {
-		if seeded := putWorkerClaim(t, pool, row.root, row.key, role, convergeGeneration, row.state, row.suspendedBy); seeded != token {
+		if seeded := putWorkerClaim(t, pool, row.root, row.key, role, convergeGeneration, row.state); seeded != token {
 			t.Fatalf("the claim of the %s of %s is %s, want the %s its phases row names", role, row.key, seeded, token)
 		}
 		if row.given != 0 {
@@ -320,7 +296,7 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 		{name: "stale-assignment", given: 1, send: true},
 		{name: "other-pending-task", given: 1, send: true},
 		{name: "live", given: 1},
-		{name: "retired", given: 1},
+		{name: "queued-claim", given: 1, send: true},
 		{name: "declared-wait", given: 1},
 		{name: "reported", given: 1},
 		{name: "ended", given: 1},
@@ -346,10 +322,10 @@ func TestEntrySweepResendsOpenTextlessStepObligation(t *testing.T) {
 			switch tc.name {
 			case "live":
 				state = supervise.StateIdle
-			case "retired":
-				state = supervise.StateRetired
+			case "queued-claim":
+				state = supervise.StateQueued
 			}
-			token := putWorkerClaim(t, pool, key, key, role, generation, state, "")
+			token := putWorkerClaim(t, pool, key, key, role, generation, state)
 			if _, err := pool.Exec(ctx, `update claims set given_entry = $2, served_entry = $2 where token = $1`, token, tc.given); err != nil {
 				t.Fatal(err)
 			}
@@ -577,8 +553,8 @@ func TestEntrySweepResendsOnlyTheOwedJoinedMember(t *testing.T) {
 			const testerSubject, testerEpisode = key + "/default/3/tester/3", 17
 			records := record.NewStore()
 			seedSlottedInPhase(t, pool, testProject, key, "U", phase.Testing, nil)
-			tester := putWorkerClaim(t, pool, key, key, claim.RoleTester, 1, supervise.StateIdle, "")
-			reviewer := putWorkerClaim(t, pool, key, key, claim.RoleReviewer, 1, supervise.StateFailed, "")
+			tester := putWorkerClaim(t, pool, key, key, claim.RoleTester, 1, supervise.StateIdle)
+			reviewer := putWorkerClaim(t, pool, key, key, claim.RoleReviewer, 1, supervise.StateFailed)
 			markGivenEntry(t, pool, reviewer, 4)
 			execSweepFixture(t, pool, `update plan_steps set together = true
 				where issue = $1 and generation = 1 and task = 'default' and position = 4`, key)

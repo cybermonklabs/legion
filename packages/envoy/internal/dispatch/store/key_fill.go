@@ -60,6 +60,9 @@ func rowSecurityKeyFills() []keyFill {
 			) select count(*) from changed`
 		}
 		fills = append(fills, fill)
+		if name == "comments" {
+			fills = append(fills, keyFill{table: "comment_list_mark_sources", over: "comments", progress: "comment_list_mark_sources", statement: RowSecurityRetainedCommentFillSQL()})
+		}
 	}
 	for _, name := range []string{"artifact_versions", "artifacts", "asks", "comments", "messages", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "message_deliveries", "events"} {
 		add(name)
