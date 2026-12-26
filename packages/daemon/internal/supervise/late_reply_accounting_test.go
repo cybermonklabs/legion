@@ -510,6 +510,11 @@ func TestALateRepliesPreserveTheNewerSend(t *testing.T) {
 		r.wantRunning()
 	})
 	t.Run("real stream first refusal and copied refusal", testLateReplyThroughStream)
+	for _, kind := range []string{"completed", "error", "busy"} {
+		t.Run("real stream deduped aliases/"+kind, func(t *testing.T) {
+			testLateReplyAliasesThroughStream(t, kind)
+		})
+	}
 }
 
 func replyEvent(r *lateReplyRig, kind string, sent fake.Prompt, sequence uint64) supervise.Event {
@@ -741,13 +746,19 @@ func (s *lateReplyShim) write(frame shimwire.Frame) {
 	}
 }
 
-func (s *lateReplyShim) ackPrompt() shimwire.Prompt {
+func (s *lateReplyShim) prompt() shimwire.Prompt {
 	s.r.t.Helper()
 	frame := testwait.ReceiveWithin(s.r.t, time.Second, "the real stream prompt", "the daemon sent no prompt", s.frames)
 	prompt, ok := frame.(shimwire.Prompt)
 	if !ok {
 		s.r.t.Fatalf("the daemon wrote %T, want Prompt", frame)
 	}
+	return prompt
+}
+
+func (s *lateReplyShim) ackPrompt() shimwire.Prompt {
+	s.r.t.Helper()
+	prompt := s.prompt()
 	s.write(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
 	s.r.wait()
 	return prompt
@@ -770,7 +781,8 @@ func (s *lateReplyShim) dispatchUntilBarrier() []stream.Event {
 		case stream.PromptResult:
 			s.r.handle(supervise.StreamPromptResult{Claim: e.Claim, DeliveryID: e.DeliveryID, SendID: e.SendID,
 				AgentInvoked: e.AgentInvoked, Status: e.Status, Error: e.Error, Outcome: e.Outcome, Generation: e.Generation,
-				TurnSequence: e.TurnSequence})
+				TurnSequence: e.TurnSequence, Retryable: e.Retryable, HTTPStatus: e.HTTPStatus,
+				Provider: e.Provider, Model: e.Model, Code: e.Code})
 		case stream.TurnStart:
 			s.r.handle(supervise.StreamTurnStart{Claim: e.Claim, DeliveryID: e.DeliveryID})
 		case stream.TurnEnd:
@@ -831,5 +843,119 @@ func testLateReplyThroughStream(t *testing.T) {
 	if p := r.row().Pending; p != nil {
 		t.Errorf("the real AgentInvoked result did not complete its normal delivery: %+v", p)
 	}
+	r.wantRunning()
+}
+
+func testLateReplyAliasesThroughStream(t *testing.T, kind string) {
+	r := newLateReplyRig(t)
+	s := newLateReplyShim(r)
+	var dedupe shimwire.Dedupe
+	r.begin(supervise.RequestDeliver{Claim: r.token, ID: "late-task", Task: "implement the task", Phase: phase.Implementing, Generation: 71})
+	original := s.prompt()
+	if forward, replies := dedupe.DaemonFrame(original); !forward || len(replies) != 0 {
+		t.Fatalf("first physical prompt = forward %t, replies %+v; want forwarded with no local answer", forward, replies)
+	}
+	ack := shimwire.Response{ID: original.ID, Command: shimwire.TypePrompt, Success: true}
+	if replies := dedupe.AgentFrame(ack); len(replies) != 0 {
+		t.Fatalf("first acknowledgement copied replies with no aliases: %+v", replies)
+	}
+	s.write(ack)
+	r.wait()
+	aliases := []shimwire.Prompt{original}
+	for failures := 1; failures <= 2; failures++ {
+		r.expire()
+		r.wantBudgets(supervise.Budgets{PromptFailures: failures})
+		r.begin(r.sweepEvent())
+		retry := s.prompt()
+		if retry.ID == original.ID || retry.DeliveryID != original.DeliveryID {
+			t.Fatalf("retry identity = %+v, want a distinct send of %s", retry, original.DeliveryID)
+		}
+		forward, replies := dedupe.DaemonFrame(retry)
+		if forward || len(replies) != 1 {
+			t.Fatalf("retry = forward %t, replies %+v; want one local acknowledgement and no physical prompt", forward, replies)
+		}
+		if got, ok := replies[0].(shimwire.Response); !ok || got.ID != retry.ID || !got.Success {
+			t.Fatalf("retry reply = %+v, want its own successful acknowledgement", replies[0])
+		}
+		s.write(replies[0])
+		r.wait()
+		aliases = append(aliases, retry)
+	}
+	mark := *r.row().Pending
+	due, _ := r.clock.deadline(supervise.TimerTurn)
+	r.clock.elapse(time.Second)
+	result := shimwire.PromptResult{ID: original.ID, Status: shimwire.PromptStatusCompleted}
+	if kind != "completed" {
+		result.Status = "error"
+		result.Error = &shimwire.PromptError{Message: lateReplyError, Provider: "provider", Model: "model",
+			HTTPStatus: 529, Retryable: true, Code: "provider_refused"}
+		if kind == "busy" {
+			result.Error.Code = shimwire.CodeSessionBusy
+		}
+	}
+	copies := dedupe.AgentFrame(result)
+	s.write(result)
+	s.dispatchUntilBarrier()
+	count := 1
+	if kind == "busy" {
+		count = 0
+	}
+	r.wantAccounting(count, 0)
+	r.wantBudgets(supervise.Budgets{})
+	r.wantMark(mark, due)
+	if len(copies) != 2 {
+		t.Fatalf("no-turn completion produced %d alias results, want both retained retries: %+v", len(copies), copies)
+	}
+	for i, frame := range copies {
+		copied, ok := frame.(shimwire.PromptResult)
+		if !ok || copied.ID != aliases[i+1].ID || copied.AgentInvoked {
+			t.Fatalf("alias result %d = %+v, want no-turn result for %s", i, frame, aliases[i+1].ID)
+		}
+		s.write(frame)
+		s.dispatchUntilBarrier()
+		if kind != "busy" {
+			count++
+		}
+		notices := 0
+		if count == 3 {
+			notices = 1
+		}
+		r.wantAccounting(count, notices)
+		r.wantBudgets(supervise.Budgets{})
+		if i == 0 {
+			r.wantMark(mark, due)
+		}
+	}
+	if _, armed := r.clock.deadline(supervise.TimerTurn); armed {
+		t.Fatal("the newest alias's own terminal result left its silent-turn deadline armed")
+	}
+	r.clock.advance(due)
+	r.wait()
+	r.wantBudgets(supervise.Budgets{})
+	for _, prompt := range aliases {
+		replay := result
+		replay.ID = prompt.ID
+		s.write(replay)
+	}
+	s.dispatchUntilBarrier()
+	notices := 1
+	if kind == "busy" {
+		notices = 0
+	}
+	r.wantAccounting(count, notices)
+	r.wantBudgets(supervise.Budgets{})
+	r.wantRunning()
+	if kind == "busy" {
+		return
+	}
+	r.begin(r.sweepEvent())
+	next := s.prompt()
+	if forward, replies := dedupe.DaemonFrame(next); !forward || len(replies) != 0 {
+		t.Fatalf("next physical prompt = forward %t, replies %+v; want forwarded after local completion", forward, replies)
+	}
+	s.write(shimwire.Response{ID: next.ID, Command: shimwire.TypePrompt, Success: true})
+	r.wait()
+	r.wantAccounting(3, 1)
+	r.wantBudgets(supervise.Budgets{})
 	r.wantRunning()
 }

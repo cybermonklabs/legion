@@ -1805,6 +1805,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   Every unresolved send of the current delivery and claim generation remains eligible after newer attempts and a daemon restart; only answered history is capped at 32, in answer-consumption order.
   The send's generation is the claim's launch generation, not the workflow generation stored on the delivery.
   A known older first refusal or no-turn result counts once without clearing a newer send's mark or changing its original turn-wait deadline.
+  The shim can acknowledge several retry IDs for one physical prompt.
+  When that prompt finishes without a turn, each retained alias receives its own terminal result and can count once.
+  Three non-busy alias results can therefore reach the notice threshold from one physical answer; they do not charge or retire the claim.
   A busy first answer consumes the identity without raising `failures`; a repeated answer changes nothing.
   Replies with no retained identity cannot raise the count.
   Correlate `claim`, `delivery` and `send` in the surrounding log lines, including `supervise: the answer repeats one this daemon read already for the same send; it changes nothing`.

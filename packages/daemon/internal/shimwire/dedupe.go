@@ -74,7 +74,7 @@ func (d *Dedupe) AgentFrame(frame Frame) []Frame {
 	case Response:
 		return d.observeResponse(f)
 	case PromptResult:
-		d.observeResult(f)
+		return d.observeResult(f)
 	case AgentStart:
 		if !d.turnInProgress && d.delivery != nil && d.delivery.turnWasIdle &&
 			(d.delivery.phase == phaseSent || d.delivery.phase == phaseAcked) {
@@ -99,7 +99,14 @@ func (d *Dedupe) observeResponse(response Response) []Frame {
 	} else if d.delivery.phase == phaseSent {
 		d.delivery.phase = phaseAcked
 	}
+	count := len(requestIDs) - 1
+	if local {
+		count += len(requestIDs)
+	}
 	var owed []Frame
+	if count > 0 {
+		owed = make([]Frame, 0, count)
+	}
 	for _, requestID := range requestIDs {
 		if requestID == response.ID {
 			continue
@@ -110,19 +117,37 @@ func (d *Dedupe) observeResponse(response Response) []Frame {
 	}
 	if local {
 		owed = append(owed, PromptResult{ID: response.ID, AgentInvoked: false})
+		for _, requestID := range requestIDs {
+			if requestID != response.ID {
+				owed = append(owed, PromptResult{ID: requestID, AgentInvoked: false})
+			}
+		}
 	}
 	return owed
 }
 
-func (d *Dedupe) observeResult(result PromptResult) {
+func (d *Dedupe) observeResult(result PromptResult) []Frame {
 	if d.delivery == nil || !slices.Contains(d.delivery.requestIDs, result.ID) {
-		return
+		return nil
+	}
+	var owed []Frame
+	if !result.AgentInvoked && len(d.delivery.requestIDs) > 1 {
+		owed = make([]Frame, 0, len(d.delivery.requestIDs)-1)
+		for _, requestID := range d.delivery.requestIDs {
+			if requestID == result.ID {
+				continue
+			}
+			duplicate := result
+			duplicate.ID = requestID
+			owed = append(owed, duplicate)
+		}
 	}
 	if !result.AgentInvoked || result.Reason() != "" {
 		d.delivery = nil
-		return
+		return owed
 	}
 	d.delivery.result = &result
+	return nil
 }
 
 func finishedLocally(response Response) bool {

@@ -50,6 +50,9 @@ A fact passes through one pipeline:
   A first reply's consumed identity, task failure count and silent-run reset share the existing claim-and-delivery transaction; the notice mark and its callback share a separate once-only transaction.
   A known older first reply may update accounting but cannot take a newer send's mark, outstanding result or turn-wait deadline.
   The stream adapter forwards a known send's first refusal even after another prompt or turn end, suppressing repeats only within that connection; supervision owns persisted duplicate recognition and delivery/generation eligibility.
+  The worker shim's duplicate-delivery record aliases retry request IDs to one physical prompt.
+  A no-turn terminal result, including a locally completed prompt, completes each retained alias under its own ID before the shim drops the record.
+  Supervision settles those IDs separately, so one physical answer can reach the task's answered-failure threshold without charging or retiring the claim.
   Ending a delivery or claim generation ends its identities' counting eligibility, but transport errors alone do not.
   Retries do not wait for unresolved replies, so an indefinitely unresolved delivery can grow its stored list and the cost of serializing each write.
   The stored JSON remains readable by earlier daemons, but rolling back restores their FIFO eviction and can discard unresolved eligibility.

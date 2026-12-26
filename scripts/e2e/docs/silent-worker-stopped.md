@@ -15,7 +15,7 @@ The prompt budget (`internal/supervise/budgets.go`, `chargePrompt`) charges one 
 At `prompt_failure_limit` silent failures in a row the process is retired and its session relaunched, and at `prompt_retire_limit` retirements the claim fails with `prompt_retires_exhausted`.
 Every answer goes through one function, `settleAnswer` (`internal/supervise/budgets.go`): it charges nothing, ends the run of silent failures and keeps the retirements (`answeredLive`), and it counts on the pending task the first answer, other than a busy answer, to each send the daemon issued.
 A refusal, or a result that ran no turn, of a prompt whose wait has not run out reaches it from `refused`, and from `lateRefused` and the no-turn result (`noTurnResulted`) through `promptAnswered`.
-An answer to a prompt whose wait has already run out reaches it through `waitedOutAnswer`, which charges nothing more (`noTurnResulted`, and `lateRefused` through `refusedElsewhere`).
+An older send's first reply updates accounting without changing a newer send's mark or wait; an answer that owns the expired wait reaches `waitedOutAnswer`, which charges nothing more.
 A turn that starts clears both counts, whoever's input began it (`beginTurn`), and so does the confirmation of a turn that takes the task (`confirmCarrying`).
 This proof holds the charges, the end of a silent run and both resets to what a real daemon does with a real launcher, a real shim and a real agent process; it reads no task's count of answered failures and sends no busy answer, which the tests of `internal/supervise` and `internal/daemon` prove.
 
@@ -70,7 +70,9 @@ Every other charge of a run comes from a send the shim answered, which the agent
 The daemon charges each of those as it charges the first: at the shim's acknowledgement it asks the agent whether it is streaming, the scripted agent says it is not, and the acknowledgement arms the wait for the turn again (`acked` in `internal/supervise/table.go`).
 
 The same record decides which answer a live worker can give.
-Once a prompt's wait has run out, the only prompt of the task the agent holds is the one it acknowledged, and the daemon still records that wait as run out, so every answer at a silent count above zero is to a prompt whose wait ran out, which reaches `settleAnswer` through `waitedOutAnswer`.
+Once a prompt's wait has run out, the only physical prompt of the task the agent holds is the one it acknowledged.
+The shim completes every retained retry alias when that physical prompt returns without a turn.
+Each result settles its own send ID; the latest alias settles its own wait through `waitedOutAnswer`, while older aliases cannot change that wait.
 A refusal of a send that reaches the agent comes only where the count is zero, after a relaunch or after an answer, and reaches `settleAnswer` from `refused` or through `promptAnswered`.
 `answer-between` answers with the result that ran no turn, and `own-turn-resets` refuses the first send to a relaunched process.
 

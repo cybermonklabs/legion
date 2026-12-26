@@ -124,6 +124,77 @@ func TestTheDeliveryDedupeReproducesTheShimsBehaviour(t *testing.T) {
 			},
 		},
 		{
+			name: "a no-turn completion reaches every acknowledged retry once",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{daemon: from("r2", "d1"), wantOut: []Frame{ack("r2")}},
+				{daemon: from("r2", "d1"), wantOut: []Frame{ack("r2")}},
+				{daemon: from("r3", "d1"), wantOut: []Frame{ack("r3")}},
+				{
+					agent: PromptResult{ID: "r1", Status: "completed", TurnSequence: 7},
+					wantOut: []Frame{
+						PromptResult{ID: "r2", Status: "completed", TurnSequence: 7},
+						PromptResult{ID: "r3", Status: "completed", TurnSequence: 7},
+					},
+				},
+				{agent: PromptResult{ID: "r1", Status: "completed", TurnSequence: 7}},
+				{daemon: from("r4", "d1"), wantForward: true},
+				{agent: ack("r4")},
+				{agent: PromptResult{ID: "r1", Status: "completed", TurnSequence: 7}},
+				{agent: PromptResult{ID: "unknown", Status: "completed"}},
+				{daemon: from("r5", "d1"), wantOut: []Frame{ack("r5")}},
+			},
+		},
+		{
+			name: "a no-turn error preserves the complete payload for its aliases",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{daemon: from("r2", "d1"), wantOut: []Frame{ack("r2")}},
+				{
+					agent: PromptResult{ID: "r1", Status: "error", TurnSequence: 11,
+						Error: &PromptError{Message: "provider refused", Provider: "provider", Model: "model", HTTPStatus: 529, Retryable: true, Code: "provider_refused"}},
+					wantOut: []Frame{PromptResult{ID: "r2", Status: "error", TurnSequence: 11,
+						Error: &PromptError{Message: "provider refused", Provider: "provider", Model: "model", HTTPStatus: 529, Retryable: true, Code: "provider_refused"}}},
+				},
+				{daemon: from("r3", "d1"), wantForward: true},
+			},
+		},
+		{
+			name: "a busy no-turn result preserves the complete payload for its aliases",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{daemon: from("r2", "d1"), wantOut: []Frame{ack("r2")}},
+				{
+					agent: PromptResult{ID: "r1", Status: "error", TurnSequence: 13,
+						Error: &PromptError{Message: "already streaming", Provider: "provider", Model: "model", HTTPStatus: 409, Retryable: true, Code: CodeSessionBusy}},
+					wantOut: []Frame{PromptResult{ID: "r2", Status: "error", TurnSequence: 13,
+						Error: &PromptError{Message: "already streaming", Provider: "provider", Model: "model", HTTPStatus: 409, Retryable: true, Code: CodeSessionBusy}}},
+				},
+				{daemon: from("r3", "d1"), wantForward: true},
+			},
+		},
+		{
+			name: "a replaced delivery's result cannot complete the new delivery's aliases",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{daemon: from("r2", "d1"), wantOut: []Frame{ack("r2")}},
+				{daemon: from("r3", "d2"), wantForward: true},
+				{agent: ack("r3")},
+				{daemon: from("r4", "d2"), wantOut: []Frame{ack("r4")}},
+				{agent: PromptResult{ID: "r1", Status: "completed"}},
+				{agent: PromptResult{ID: "unknown", Status: "completed"}},
+				{
+					agent:   PromptResult{ID: "r3", Status: "completed"},
+					wantOut: []Frame{PromptResult{ID: "r4", Status: "completed"}},
+				},
+				{daemon: from("r5", "d2"), wantForward: true},
+			},
+		},
+		{
 			name: "an acknowledgement that says no turn ran drops the delivery, writes its no-turn result, and the same id starts over",
 			steps: []step{
 				{daemon: from("r1", "d1"), wantForward: true},
@@ -135,7 +206,7 @@ func TestTheDeliveryDedupeReproducesTheShimsBehaviour(t *testing.T) {
 			},
 		},
 		{
-			name: "a local completion answers a waiting retry and writes one no-turn result",
+			name: "a local completion answers every waiting retry and completes every retained ID",
 			steps: []step{
 				{daemon: from("r1", "d1"), wantForward: true},
 				{daemon: from("r2", "d1"), wantForward: false},
@@ -144,6 +215,7 @@ func TestTheDeliveryDedupeReproducesTheShimsBehaviour(t *testing.T) {
 					wantOut: []Frame{
 						Response{ID: "r2", Command: TypePrompt, Success: true, Data: []byte(`{"agentInvoked":false}`)},
 						PromptResult{ID: "r1", AgentInvoked: false},
+						PromptResult{ID: "r2", AgentInvoked: false},
 					},
 				},
 				{daemon: from("r3", "d1"), wantForward: true},
@@ -161,6 +233,18 @@ func TestTheDeliveryDedupeReproducesTheShimsBehaviour(t *testing.T) {
 			},
 		},
 		{
+			name: "a real turn's error does not copy results to retained aliases",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{daemon: from("r2", "d1"), wantOut: []Frame{ack("r2")}},
+				{agent: AgentStart{}},
+				{agent: AgentEnd{}},
+				{agent: PromptResult{ID: "r1", AgentInvoked: true, Status: "error", Error: &PromptError{Message: "overloaded", HTTPStatus: 529, Retryable: true}}},
+				{daemon: from("r3", "d1"), wantForward: true},
+			},
+		},
+		{
 			name: "a result of a turn that ran keeps the delivery, and a retry replays the turn and its result",
 			steps: []step{
 				{daemon: from("r1", "d1"), wantForward: true},
@@ -173,6 +257,22 @@ func TestTheDeliveryDedupeReproducesTheShimsBehaviour(t *testing.T) {
 					wantForward: false,
 					wantOut: []Frame{ack("r2"), AgentStart{DeliveryID: "d1"}, AgentEnd{},
 						PromptResult{ID: "r2", AgentInvoked: true, Status: "completed"}},
+				},
+			},
+		},
+		{
+			name: "a real turn's completion keeps its existing alias replay behavior",
+			steps: []step{
+				{daemon: from("r1", "d1"), wantForward: true},
+				{agent: ack("r1")},
+				{daemon: from("r2", "d1"), wantOut: []Frame{ack("r2")}},
+				{agent: AgentStart{}},
+				{agent: AgentEnd{}},
+				{agent: PromptResult{ID: "r1", AgentInvoked: true, Status: "completed"}},
+				{
+					daemon: from("r3", "d1"),
+					wantOut: []Frame{ack("r3"), AgentStart{DeliveryID: "d1"}, AgentEnd{},
+						PromptResult{ID: "r3", AgentInvoked: true, Status: "completed"}},
 				},
 			},
 		},
