@@ -66,7 +66,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   Under a `HOME` of the test's own it refuses the real home's config as untrusted, or finds no version, and exits 1 before the program runs;
   behind a stand-in of the same name first on `PATH` it falls back to the stand-in, which runs the shim again, and mise stops with "shim fallback recursion detected".
   `hostTool` takes what `mise which` names for a shim, or the program the shim would fall back to, and skips the directory a stand-in lives in when it is given one.
-  So every gate and every PATH a test builds from it holds real programs (`hostToolsBin` links them into a directory of the test's own), and on a host without mise it runs no mise at all.
+  So every gate and every PATH a test builds from it holds real programs (`hostToolsBin` from `@legion/test-fixtures/host-tools-bin` links them into a directory of the test's own), and on a host without mise it runs no mise at all.
   `hostTool` sees through a link to mise alone: a `python3` first on `PATH` that is a wrapper script, not a link to mise, it returns unchanged (`programAt`), and a wrapper that finds its program through the caller's `HOME` fails under the child's.
   A test that runs a rig's children under a `HOME` of its own, where they start tools by name, gives them `callerMiseEnvironment(stateDir)` (`@legion/test-fixtures/mise-environment`), which makes their mise state directory and fills it with the caller's trust records, so a shim they reach finds the caller's installs, configuration and trust records, and applies none of that configuration's `[env]` over the variables the test gives them (`MISE_NO_ENV=1`).
 
@@ -110,11 +110,12 @@ The one Bun package that does not is the fixture package itself, whose tests imp
 - A suite that needs a program this host may not have skips with that program's name.
   Call `skipWithout("docker")` once, at the file's module scope, and hand the answer to every `describe.skipIf` and `test.skipIf` of the file:
   it prints one line naming the missing programs and the file whose tests did not run (`@legion/test-fixtures/host-tools`), and a call per test would print that line per test.
-  A suite that needs a service gates on the variable that names it with `hostGate`'s `reason`, and makes a database of its own rather than reading the one it finds (`LEGION_TEST_PG_DSN`):
+  A suite that needs a service makes its own database rather than reading the one it finds.
+  It uses `hostGate` from `@legion/test-fixtures/host-gate` and names the service's variable (such as `LEGION_TEST_PG_DSN`) in `reason`:
   outside CI its rows skip, and under `GITHUB_ACTIONS` they fail naming the variable, since the CI target that runs them starts the server (`services`, `bazel/go/services.bzl`) and a skip there would be a pass the remote cache keeps.
   One that needs a program too, such as psql, keeps `skipWithout` for the program and `hostGate` for the service.
 
-- A test under `scripts/e2e/lib` gates on a host program with `hostGate` from the same module instead, declaring its gated rows with the gate's own `test` and `describe`:
+- A test under `scripts/e2e/lib` gates on a host program with `hostGate` from `@legion/test-fixtures/host-gate`, declaring its gated rows with the gate's own `test` and `describe`:
   outside CI each gated row skips as with `skipWithout`, naming the program, and under `GITHUB_ACTIONS` each fails by its own name, naming the program, since the job that runs those tests carries every program they need, and a skip there would be a green job with the proof gone (`skipOutsideCI` in `packages/daemon/internal/launcher/rolenamespace_test.go` is the same rule).
   Its `reason` takes a sentence of the caller's own (a library such as libpq), and its `never` names programs whose absence fails the rows on any host.
   A single row that never skips for a program calls `requireHostTools` in its body instead: the rows that run python3 do one or the other.
