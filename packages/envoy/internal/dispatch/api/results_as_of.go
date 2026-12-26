@@ -77,7 +77,7 @@ func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, index in
 		result := resultAt(number)
 		leaveOut(ctx, result+"/commit_stands", result+"/currency", result+"/check_words_moved")
 		recorded := &check.Results[number]
-		if ciResultRoleRefused(recorded) {
+		if ciResultRoleRefused(recorded) && !live {
 			continue
 		}
 		if live || recorded.CIAbsent {
