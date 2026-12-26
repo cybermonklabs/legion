@@ -45,6 +45,8 @@ body: |-
   its manifest and membership types, moves from `githubrate` to a public package of its own,
   `githubreceipts`, so the Go `legion`, which writes receipts through `githubrate`, links no log
   reader.
+  Two-build fill checks match the exact message and batch value, and shutdown waits match the
+  exact shutdown message, in all three forms, including the logs of older builds.
 
   The route-cost report shares text-value decoding without narrowing the text records it accepts:
   repeated whitespace and reordered fields keep their measurements, and malformed fields on an
@@ -89,6 +91,12 @@ body: |-
   A Priority field keeps its current draft synchronized before scheduling a render, so leaving
   the page between another writer's title arriving and that render cannot silently write kept
   text over the new title.
+
+  Reviewing the last Inbox item keeps the same list element mounted when the list becomes empty,
+  so its existing focus handoff survives the response and later renders.
+  Returning to a retained issue page gives its opening focus a new navigation lifetime without
+  remounting the tree, while reader movement and same-page row-loss handoffs retain ownership.
+  Settings screenshot baselines show the Sign-ins command in code typography.
 
   To go back, revert the merge of this change.
 time: 2026-12-18T18:01:38Z

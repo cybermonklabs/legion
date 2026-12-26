@@ -11,10 +11,12 @@ import {
 } from "./owner-cases-contracts";
 import { OWNER_CASES_ROW_FIXTURE, RUN_FEATURES_FIXTURE } from "./owner-cases-fixture";
 import {
+  ambiguousJsonMemberNames,
   CellLine,
   type ClausePass,
   ControllerP0Captured,
   ControllerP0Fixture,
+  ControllerP0Judgment,
   DispatchProxyLine,
   DispatchWriteLine,
   EnvoySentLine,
@@ -429,6 +431,28 @@ test("a judgment with a verdict other than pass or fail does not parse", () => {
       PASS: [Judgment, verdict("PASS")],
       unknown: [Judgment, verdict("unknown")],
       true: [Judgment, verdict("true")],
+    })
+  ).toEqual([]);
+});
+
+test("a controller judgment accepts optional browserEvidence without changing other judgment contracts", () => {
+  expect(
+    parsing({
+      "legacy judgment": [Judgment, JUDGMENT],
+      "legacy controller judgment": [ControllerP0Judgment, JUDGMENT],
+      "bound controller judgment": [ControllerP0Judgment, { ...JUDGMENT, browserEvidence: SHA256 }],
+    })
+  ).toEqual(["legacy judgment", "legacy controller judgment", "bound controller judgment"]);
+  expect(
+    parsing({
+      "another scenario": [Judgment, { ...JUDGMENT, browserEvidence: SHA256 }],
+      empty: [ControllerP0Judgment, { ...JUDGMENT, browserEvidence: "" }],
+      short: [ControllerP0Judgment, { ...JUDGMENT, browserEvidence: SHA256.slice(0, 63) }],
+      long: [ControllerP0Judgment, { ...JUDGMENT, browserEvidence: `${SHA256}0` }],
+      uppercase: [ControllerP0Judgment, { ...JUDGMENT, browserEvidence: SHA256.toUpperCase() }],
+      "non-hex": [ControllerP0Judgment, { ...JUDGMENT, browserEvidence: "g".repeat(64) }],
+      null: [ControllerP0Judgment, { ...JUDGMENT, browserEvidence: null }],
+      "unknown field": [ControllerP0Judgment, { ...JUDGMENT, evidenceSha256: SHA256 }],
     })
   ).toEqual([]);
 });
@@ -1391,6 +1415,49 @@ test("a writes.log line holds a write's body, answer code and credential, and re
       "no body field": [DispatchWriteLine, without(refused, "body")],
     })
   ).toEqual([]);
+});
+
+test("a writes.log line keeps parsed JSON beside a bounded ambiguity marker", () => {
+  const legacy = {
+    at: AT,
+    method: "POST",
+    path: "/api/v2/going-requests",
+    query: "",
+    status: 201,
+    credential: "own",
+    body: { words: null, new_field: "still visible to classification" },
+    code: null,
+    answerId: null,
+  } satisfies DispatchWriteLine;
+  expect(DispatchWriteLine.parse(legacy)).toEqual(legacy);
+  for (const bodyIncomplete of ["ambiguous-members", "member-inspection-limit"] as const) {
+    const marked = { ...legacy, bodyIncomplete } satisfies DispatchWriteLine;
+    expect(DispatchWriteLine.parse(marked)).toEqual(marked);
+  }
+  for (const bodyIncomplete of ["arbitrary key or value", "", true, { key: "words" }])
+    expect(DispatchWriteLine.safeParse({ ...legacy, bodyIncomplete }).success).toBe(false);
+});
+
+test("JSON member inspection budget: bounded Unicode comparisons never assert clean after the limit", () => {
+  const names = Array.from({ length: 92 }, (_, index) => `é${index.toString().padStart(2, "0")}`);
+  expect(ambiguousJsonMemberNames(names)).toBe("member-inspection-limit");
+  expect(ambiguousJsonMemberNames(names.slice(0, 91))).toBeUndefined();
+  expect(ambiguousJsonMemberNames([...names, "reason", "reaſon"])).toBe("member-inspection-limit");
+  expect(ambiguousJsonMemberNames(["x".repeat(16_384)])).toBeUndefined();
+  expect(ambiguousJsonMemberNames(["x".repeat(16_385)])).toBe("member-inspection-limit");
+  for (const pair of [
+    ["reason", "reaſon"],
+    ["kind", "Kind"],
+    ["θ", "ϑ"],
+    ["σ", "ς"],
+  ]) {
+    for (const ordered of [pair, [...pair].reverse()])
+      expect(ambiguousJsonMemberNames([...names.slice(0, 24), ...ordered])).toBe(
+        "ambiguous-members"
+      );
+    expect(ambiguousJsonMemberNames([...names, ...pair])).toBe("member-inspection-limit");
+  }
+  expect(ambiguousJsonMemberNames(["id", "ıd", "İd"])).toBeUndefined();
 });
 
 test("a writes.log line takes the narrow document edit reply, not its full advice or headers", () => {

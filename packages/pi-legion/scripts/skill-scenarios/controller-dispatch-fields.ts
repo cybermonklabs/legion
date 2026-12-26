@@ -392,6 +392,20 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["POST", "/api/v2/going-requests"]]),
+    fields: exclusions(
+      ["context.block context.path context.project", "unused context inputs on this route"],
+      [
+        "context.issue",
+        "current-page context hint, only presence affects answer validation, not stored or displayed prose",
+      ]
+    ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/going-requests/{id}/cancellation"]]),
+    fields: exclusions(["reason", "state or routing tags (empty, stopped or superseded)"]),
+  },
+  {
     match: routes([["POST", "/api/v2/going-runs"]]),
     fields: exclusions(
       [

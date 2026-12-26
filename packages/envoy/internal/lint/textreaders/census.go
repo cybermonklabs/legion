@@ -96,10 +96,6 @@ var TextReaders = map[string]map[string]Entry{
 	"cmd/dispatch/text_tree_partition_boot_test.go": {
 		`msg="dispatch: starting the display tree fill"`: mainAddedInMigrateStep,
 	},
-	"cmd/dispatch/twobuild_messages_test.go": {
-		`msg="dispatch: shutting down"`: {ChangesWithTheFormat, "main added it after a159b46f: git grep of the text at a159b46f prints nothing in the file, " +
-			"and git log -S of it over 43e7f10d..e4fb3175 names 9888bd0bef, seal and shorten command tests (#12837), which git merge-base --is-ancestor finds on origin/main", 1},
-	},
 	"cmd/dispatch/twobuild_migrate_step_test.go": {
 		`msg="dispatch: ask backfill committed a batch"`:                                      mainAddedInMigrateStep,
 		`msg="dispatch: ask backfill read a batch"`:                                           mainAddedInMigrateStep,

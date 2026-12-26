@@ -46,7 +46,11 @@
         "saved edits (c-text-404): a page of this tree's build (Dispatch B) keeps its saved edits of a document removed under the server of this tree's build (Dispatch A) and shows that server's sentence, where the same step under its own server deletes them": 0.052,
         "saved edits (hidden project): a page of this tree's build (Dispatch B) keeps its saved edits of a document whose project the server of this tree's build (Dispatch A) hides from its person, which answers its text read as it answers an id no document has": 0.302,
         "saved edits (login): bob is shown none of the edits alice saved on a page of this tree's build (Dispatch A), which stay stored, and is shown the edit a page of this tree's build (Dispatch B) saved, which names no login": 0.034,
-        "saved edits (rollback): with this tree's build (Dispatch B) serving alone, its page's 404 deletes the rows saved in its own key and none a page of this tree's build (Dispatch A) saved, which a page of this tree's build (Dispatch A) lists once A serves again": 0.026
+        "saved edits (rollback): with this tree's build (Dispatch B) serving alone, its page's 404 deletes the rows saved in its own key and none a page of this tree's build (Dispatch A) saved, which a page of this tree's build (Dispatch A) lists once A serves again": 0.026,
+        "safe delete: store across processes: held append: no socket on B receives E before doc_updates holds E": 8.982,
+        "safe delete: store across processes: receipt on B: a socket on B gets no receipt for its edit before doc_updates holds it, and none of 1 when B's append fails": 9.189,
+        "safe delete: flag and capability: other callers: a page of this tree's build (Dispatch A) and a request with no page build store what they write to a restored document at count 1, and are refused DOCUMENT_DELETED_SINCE_READ at count 0": 1.896,
+        "safe delete: unknown event type: a page of this tree's build draws an event of a type no build knows as a readable line naming the type in Pins, History and Activity, with no TypeError": 1.275
       },
       "document-delete-outlived-room.multiprocess.e2e.ts": {
         "keystrokes typed into a room whose process slept through its document's removal are stored nowhere, and the page keeps them": 8.136
@@ -70,7 +74,9 @@
         "the mounted editor's retype of a paragraph inside an ask into a callout is sent, applied and stored with no refusal, and the other page shows it": 2.297,
         "two concurrent body-row deletions remain applied on each room and fresh load after both processes restart": 9.462,
         "two concurrent body-row deletions, from pages on one process and then on two, are each applied with no refusal and no close, and each room, a fresh load and the API read hold their merge": 4.378,
-        "typing while a reconnect's SyncStep2 is held: the dependent edit goes out, parks, and is stored once the SyncStep2 is released": 1.754
+        "typing while a reconnect's SyncStep2 is held: the dependent edit goes out, parks, and is stored once the SyncStep2 is released": 1.754,
+        "reconnect after an unstored edit: a second page on A receives nothing of an edit A never stored, gets it once the author's reconnect to B stores it, and its own edit made on it is stored after it": 7.393,
+        "reconnect after an unstored paragraph added and then deleted: a second page on A receives nothing of it, B applies the author's reconnect SyncStep2 that carries it and its removal, and the second page then holds both and has its own edit stored": 6.466
       },
       "read-marker-disk-stall.multiprocess.e2e.ts": {
         "a read marker whose page closed while the database's disk did not answer holds nothing the next reset empties": 2.149
@@ -158,7 +164,7 @@
     }
   },
   "source": {
-    "command": "Bazel uncached Chromium dashboard timings from build-cluster run 20261223T185828Z-62e894ce19f0-622b",
+    "command": "Bazel uncached Chromium dashboard timings from build-cluster run 20261223T185828Z-62e894ce19f0-622b; six additional historical row values qualified from H29/S29 receipts in dispatch://INFRA-7396/artifact/dashboard-six-timing-tester-evidence-tar-gz (sha256 6abfd766b68455d183d27225a4345910f2b97ca5ba0afb18b0e4dc79d3795d43). Supplemental values are predictive placement inputs, not current-source measurements or a runtime budget proof.",
     "read": "2026-12-23T21:00:12Z",
     "runs": []
   }

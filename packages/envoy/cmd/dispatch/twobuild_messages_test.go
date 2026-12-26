@@ -581,7 +581,7 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 		over.floor, over.floorRead = info.AckFloor.Stream, true
 	}
 	over.stopBegan = holder.Terminate(t)
-	holder.WaitForOutput(t, `msg="dispatch: shutting down"`)
+	holder.awaitLog(t, logLine("dispatch: shutting down"))
 	release()
 	holder.WaitExit(t, "SIGTERM")
 	over.exited = time.Now()

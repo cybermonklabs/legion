@@ -50,6 +50,7 @@ export const DispatchWriteLine = z.strictObject({
   ),
   credential: z.enum(["own", "other", "none"]),
   body: z.json(),
+  bodyIncomplete: z.enum(["ambiguous-members", "member-inspection-limit"]).optional(),
   code: nonEmpty.nullable(),
   answerId: nonEmpty.nullable(),
   edit: z
@@ -69,6 +70,41 @@ export const DispatchWriteLine = z.strictObject({
     .optional(),
 });
 export type DispatchWriteLine = z.infer<typeof DispatchWriteLine>;
+
+export const JSON_MEMBER_NAME_BUDGET = 16_384;
+
+export function ambiguousJsonMemberNames(
+  names: Iterable<string>
+): DispatchWriteLine["bodyIncomplete"] {
+  const ascii = new Set<string>();
+  const unicode: RegExp[] = [];
+  let characters = JSON_MEMBER_NAME_BUDGET;
+  let comparisons = 4_096;
+  for (const name of names) {
+    characters -= Math.max(1, name.length);
+    if (characters < 0) return "member-inspection-limit";
+    for (const pattern of unicode) {
+      if (comparisons-- === 0) return "member-inspection-limit";
+      if (pattern.test(name)) return "ambiguous-members";
+    }
+    if (/^\p{ASCII}*$/u.test(name)) {
+      const folded = name.toLowerCase();
+      if (ascii.has(folded)) return "ambiguous-members";
+      ascii.add(folded);
+    } else {
+      const pattern = new RegExp(
+        `^(?:${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})(?![\\s\\S])`,
+        "iu"
+      );
+      for (const seen of ascii) {
+        if (comparisons-- === 0) return "member-inspection-limit";
+        if (pattern.test(seen)) return "ambiguous-members";
+      }
+      unicode.push(pattern);
+    }
+  }
+  return undefined;
+}
 
 export const EnvoySentLine = z.strictObject({
   at: instant,
@@ -749,6 +785,15 @@ export const Judgment = z.strictObject({
   at: instant,
 });
 export type Judgment = z.infer<typeof Judgment>;
+
+export const ControllerP0Judgment = z.strictObject({
+  ...Judgment.shape,
+  browserEvidence: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+});
+export type ControllerP0Judgment = z.infer<typeof ControllerP0Judgment>;
 
 export const CellLine = z
   .strictObject({

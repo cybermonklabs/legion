@@ -354,13 +354,16 @@ func startBehind(t *testing.T, builds *twoBuilds, olderID, table, path string, d
 	return process
 }
 
+func cursorFillFixtureBatchLine(fill string) lineWant {
+	return logLine("dispatch: the "+fill+" fill began", "batch", strconv.Itoa(cursorFillFixtureBatch))
+}
+
 func requireCursorFillFixtureBatch(t *testing.T, fill string, readers ...*dispatchProcess) {
 	t.Helper()
-	start := "dispatch: the " + fill + " fill began"
-	want := "batch=" + strconv.Itoa(cursorFillFixtureBatch)
-	testwait.Eventually(t, start+" with "+want, func() bool {
+	want := cursorFillFixtureBatchLine(fill)
+	testwait.Eventually(t, want.String(), func() bool {
 		for _, reader := range readers {
-			if slices.Contains(strings.Fields(reader.Output.Lines(start)), want) {
+			if reader.logged(want) {
 				return true
 			}
 		}
