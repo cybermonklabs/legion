@@ -82,7 +82,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"newest merged one. One that carries ci_repo is read at the heads of the issue's pull requests in " +
 			"that repository alone, compared without case: the head of each open one there, or with none open " +
 			"there the final head of the one that merged last there; those heads alone are what it is compared " +
-			"with and its subjects, and Dispatch reads no check run of another repository for it. ci is the read " +
+			"with and its subjects, and Dispatch reads no check run of another repository for it. " +
+			wholeCIJobAbsentText +
+			"An agent's record for a verified absent job counts only at the repository and commit Dispatch verified; " +
+			"it has no ci member at that head, and a later counted run takes precedence. ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
 			"the head it was read at. One selection decides each check at each head, as the check-state settler " +

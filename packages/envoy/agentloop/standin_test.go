@@ -31,6 +31,7 @@ type reply struct {
 	body    []byte
 	headers map[string]string
 	hold    chan<- struct{}
+	reset   bool
 }
 
 type memoryReply struct {
@@ -229,6 +230,11 @@ func (s *standIn) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	_, err := w.Write(next.body)
 	settle(err == nil && http.NewResponseController(w).Flush() == nil)
+	if next.reset {
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}
 }
 
 func (s *standIn) requests() []recorded {
