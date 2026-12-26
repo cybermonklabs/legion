@@ -25,6 +25,7 @@ import {
   OTHER_MAILBOX,
   OTHER_SID,
   OWN_MAILBOX,
+  REGISTRATION,
   REGISTRATION_STREAM,
   REQUEST_A,
   REQUEST_B,
@@ -515,6 +516,19 @@ describe("the mailbox stream's identity", () => {
       "drop before_activation",
       "merged_read",
     ]);
+  });
+
+  test("a start whose tail answer names the pair its record activated takes own live copies on from the record's mailbox_seq: one at or below it is a repeat, and the next is delivered with no gap read", () => {
+    const m = machine({
+      position: { mailboxStreamId: IDENTITY_I, seq: 10n, activated: REGISTRATION },
+    });
+    m.registered(REGISTRATION, IDENTITY_I, 10n);
+    m.connected();
+    m.tailSent(TAIL_0);
+    expect(said(m.tailAnswered(TAIL_0, tail(IDENTITY_I)))).toEqual([]);
+    expect(m.activated()).toBe(true);
+    expect(said(m.receive(live(own(10n, 9n))))).toEqual(["drop repeat"]);
+    expect(said(m.receive(live(own(11n, 10n))))).toEqual(["deliver republished 11"]);
   });
 
   test("case 5: a frame naming an identity not held starts one tail read; the answer confirming the held identity drops it, counted, and the valid frames go on with no second read", () => {

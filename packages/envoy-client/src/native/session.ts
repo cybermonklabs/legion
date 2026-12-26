@@ -467,6 +467,9 @@ type Work =
       readonly tailAt: string;
       readonly registration?: RegistrationPair;
     }
+  /** A read ended on its page's bound: the next goes once every frame before this item is
+   *  handled, from the cursor they moved. */
+  | { readonly kind: "page_end" }
   /** The withheld gap items one catch-up read's frames held, which the host is told of. */
   | { readonly kind: "withheld"; readonly count: number };
 
@@ -956,13 +959,20 @@ class Session implements NativeSession {
    * host nothing more, waits until the item its host holds is done and every position write is
    * durable, so its last receipt is, and then stops every background step but the receipt queues
    * of the role mailboxes it hands over to a change of scope's new context, which run on until
-   * each settles. Its hold is then `NATIVE_CONTEXT_ENDING`'s to take.
+   * each settles. The counts of withheld copies still queued are told first, since no later
+   * context counts those copies. Its hold is then `NATIVE_CONTEXT_ENDING`'s to take.
    */
   async [NATIVE_CONTEXT_HANDOVER](): Promise<void> {
     if (this.stopped) return;
     this.handing = false;
     await this.drainDone;
     await this.keeper?.whenDurable();
+    this.tellWithheld();
+    for (const work of this.queue) {
+      if (work.kind === "withheld") {
+        this.host.withheldCopies(this.session, this.context, work.count);
+      }
+    }
     this.handedOver = this.halt(new Set(this.roleHandovers.keys()));
   }
 
@@ -2073,13 +2083,26 @@ class Session implements NativeSession {
   /**
    * A write that started the merged view again was applied: the read in flight and the accounting
    * queued for it belong to the view before, so neither its frames nor its tail move the new
-   * view's position or watermark; and no read goes until that write is durable, since catch-up
-   * reads the durable record's watermark, and a copy that expired under that write's first
-   * watermark is told as a retention gap, never hidden behind the watermark before it.
+   * view's position or watermark. The queued frames of the session's mailboxes go with them: the
+   * new view's read brings each one it holds again, in stored order with the older copies the view
+   * before did not hold, and the host's record answers for one whose call is still out, which
+   * writes no receipt (`drainQueue`). A replay, a predecessor's frame and a frame of a stream since
+   * replaced stay, since that read brings none of them. And no read goes until that write is
+   * durable, since catch-up reads the durable record's watermark, and a copy that expired under
+   * that write's first watermark is told as a retention gap, never hidden behind the watermark
+   * before it.
    */
   private viewStarted(): void {
     this.attempt = undefined;
-    this.queue = this.queue.filter((work) => work.kind !== "accounted");
+    const { mailbox_stream_id } = (this.keeper as PositionKeeper).current();
+    this.queue = this.queue.filter((work) => {
+      if (work.kind === "accounted" || work.kind === "page_end") return false;
+      if (work.kind !== "frame" || work.accepted.replay) return true;
+      return (
+        work.accepted.frame.mailbox_stream_id !== mailbox_stream_id ||
+        this.predecessorOf(work.accepted) !== undefined
+      );
+    });
     const gate: Promise<void> = (this.keeper as PositionKeeper).whenDurable().then(() => {
       if (this.readGate !== gate) return;
       this.readGate = undefined;
@@ -2182,7 +2205,9 @@ class Session implements NativeSession {
   /** The answered attempt ended once the machine drained its chain: what it read is accounted
    *  for once the host has handled it, and the answer's gap is reported after its copies. A merged
    *  read that ended before the activation point moves `read_seq` to its tail then: every copy of
-   *  the view through it was handed over, and every other copy there the view excludes. */
+   *  the view through it was handed over, and every other copy there the view excludes. A read
+   *  that ended on its page's bound is read on from once its copies are handled, since the same
+   *  cursor would bring the same page for as long as the host answers `wait`. */
   private checkAttempt(): void {
     const attempt = this.attempt;
     if (attempt?.answer === undefined || this.acceptance?.pendingCatchup() === attempt.id) {
@@ -2209,7 +2234,7 @@ class Session implements NativeSession {
       });
     }
     if (answer.bound_ended) {
-      this.catchupAgain = true;
+      this.queue.push({ kind: "page_end" });
     } else {
       const { registration } = attempt;
       const merged = registration !== undefined && !this.acceptance?.activated();
@@ -2435,7 +2460,8 @@ class Session implements NativeSession {
    * HANDLE_CALLS_IN_FLIGHT calls are out when it makes one, and writes its receipt once every item
    * started before it wrote its own; any other item goes alone, once nothing started is out.
    * Nothing starts while the context is not registered, has handed its handler over or waits out
-   * a `wait`, nor after a started call was answered `wait` or threw. A started item answered
+   * a `wait`, nor after a started call was answered `wait` or threw. A started item that a new
+   * start of the merged view took off the queue (`viewStarted`) writes no receipt. One answered
    * `wait` stops the drain once the items before it wrote their receipts (`waitOut`); one whose
    * call threw fails the session there. It clears `draining` in the same turn it finds nothing to
    * do, so an item queued after that starts the next drain rather than waiting on this one.
@@ -2489,7 +2515,7 @@ class Session implements NativeSession {
           await this.recoverOut();
           return;
         }
-        await answered();
+        if (this.queue.includes(head.work)) await answered();
         this.started.shift();
         this.dequeue(head.work);
       }
@@ -2598,6 +2624,8 @@ class Session implements NativeSession {
     switch (work.kind) {
       case "accounted":
         return { call: false, start: async () => () => this.account(work) };
+      case "page_end":
+        return { call: false, start: async () => () => this.requestCatchup() };
       case "withheld":
         return {
           call: false,

@@ -1428,9 +1428,9 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
     }
   });
 
-  // The view's first read brings O1 alone again, which N drops as a repeat, and its answer waits,
-  // so the session stops past O1 and before X.
-  test("(q3) as q2, and the session restarts after N's registered write at the second marker of A, once N has read its own old copy again and before it reads X: the stored record names A with read_seq 0, no activated and the mailbox_seq of M1, and after the restart the agent is shown X once and N activates at that marker", async () => {
+  // The view's first read brings O1 alone again, which N's host answers already-applied, and its
+  // answer waits, so the session stops past O1 and before X.
+  test("(q3) as q2, and the session restarts after N's registered write at the second marker of A, once N has read its own old copy again and before it reads X: the stored record names A with read_seq below X, no activated and the mailbox_seq of M1, and after the restart the agent is shown X once and N activates at that marker", async () => {
     const n = await activatedAtA(Q3, WQ3);
     const watch = await watchPosition(harness, Q3.user);
     try {
@@ -1451,10 +1451,10 @@ describe.skipIf(!takesStandInRows)("activation after a restore or a restart", ()
       const stored = (await readPosition(harness, Q3.user))?.position;
       expect(stored).toMatchObject({
         ...n.a,
-        read_seq: 0,
         mailbox_seq: n.m1,
         accounted_seq: n.first.accounted_seq,
       });
+      expect(stored?.read_seq).toBeLessThan(x.seq);
       expect(stored).not.toHaveProperty("activated");
       const again = await startAgain(Q3, n.started);
       const [pair, first] = [n.a, n.first];

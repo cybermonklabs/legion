@@ -263,7 +263,10 @@ export const REGISTRATION_STREAM = registrationStream(REGISTRATION_STREAM_ID);
 const CONTEXT_RECORDS_STREAM_ID = "r4Cd9tLmXq2wNb7K";
 
 /** The registration the frames' context is registered under, which its marker names. */
-const REGISTRATION = { registration_seq: 1, registration_stream: REGISTRATION_STREAM } as const;
+export const REGISTRATION = {
+  registration_seq: 1,
+  registration_stream: REGISTRATION_STREAM,
+} as const;
 /** REGISTRATION's change id. */
 const REGISTRATION_CHANGE = "7".repeat(32);
 /** The catch-up request that reads the context's marker in `activate`. */

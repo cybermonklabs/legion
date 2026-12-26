@@ -144,6 +144,9 @@ const LONG_PREDECESSOR = scoped("sess-merged-long-predecessor", ALPHA);
 const RECOMPUTED = "sess-merged-recomputed";
 const O13 = scoped(RECOMPUTED, ALPHA);
 const N13 = scoped(RECOMPUTED, ALPHA, BRAVO);
+const COUNTED = "sess-merged-counted";
+const O15 = scoped(COUNTED, ALPHA);
+const N15 = scoped(COUNTED, ALPHA, BRAVO);
 const EXCLUDED_GAP = "sess-merged-excluded-gap";
 const X14 = scoped(EXCLUDED_GAP, BRAVO);
 const N14 = scoped(EXCLUDED_GAP, ALPHA, BRAVO);
@@ -461,6 +464,8 @@ describe.skipIf(!takesStandInRows)("a change of scope's merged view", () => {
       N13,
       X14,
       N14,
+      O15,
+      N15,
     ].map((each) => each.user),
   });
   let harness: NatsConnection;
@@ -580,8 +585,10 @@ describe.skipIf(!takesStandInRows)("a change of scope's merged view", () => {
   // A read whose page ends on its byte budget leaves accounted_seq below the eligible copy it
   // withheld: the page writes neither its tail as the watermark nor its tail as read_seq, and the
   // read after it, which accounts for every copy through its tail, writes its watermark by itself
-  // as accounted.
-  test("a page that ends on its budget leaves accounted_seq and read_seq below the copy it withheld, and the full read after it writes its watermark as accounted, keeping the source", async () => {
+  // as accounted. The context reads on only from a cursor the page's copies moved, so while the
+  // host holds one of them it sends no read, which would bring the same page. N5's marker is
+  // stored after that, since a live frame before the activation point asks for a read of its own.
+  test("a page that ends on its budget leaves accounted_seq and read_seq below the copy it withheld, no read follows it while the host holds its copy, and the full read after it writes its watermark as accounted, keeping the source", async () => {
     const o = run();
     const old = await begin(O5, o);
     await until("O's first read", () => catchup.requestsOf("catchup", O5.user).length > 0);
@@ -599,8 +606,15 @@ describe.skipIf(!takesStandInRows)("a change of scope's merged view", () => {
     const watch = await watchPosition(harness, N5.user);
     try {
       catchup.boundNextRead(1);
+      catchup.leaveUnmarked(BUDGET, N5.user.ctx);
+      o.host.holdCalls([b1?.digest ?? ""]);
       const n = run({ host: o.host });
       await move(old, N5, n);
+      await until("B1's call", () => o.host.heldCalls().length > 0);
+      await requestsAnswered(n.clock, periods);
+      expect(readForms(N5)).toEqual([true]);
+      o.host.answerHeld(b1?.digest ?? "");
+      await catchup.storeRegistrationMarker(BUDGET, N5.user.ctx);
       await until("every B copy handled", () =>
         unread.every((copy) => called(o.host, BUDGET).includes(copy?.digest ?? ""))
       );
@@ -1532,5 +1546,25 @@ describe.skipIf(!takesStandInRows)("a change of scope's merged view", () => {
     } finally {
       watch.stop();
     }
+  });
+
+  // No later context counts them: the next one's view leaves a copy its scope does not permit out
+  // with no item in its place.
+  test("the count of the withheld copies of a read is told when a change of scope ends the old context while a copy before them waits for the host", async () => {
+    const { sid, ctx } = O15.user;
+    const o = run();
+    const waiting = await storeCopy(cluster, harness, O15.user, direct(sid, ALPHA, "A1", 1n));
+    const withheld = await storeCopy(cluster, harness, O15.user, direct(sid, ALPHA, "A2", 2n));
+    catchup.withhold([withheld.seq]);
+    o.host.holdCalls(true);
+    const old = await begin(O15, o);
+    await until("A1's call", () => o.host.heldCalls().length > 0);
+    o.host.answerHeld(waiting.digest, "wait");
+    await requestsAnswered(o.clock, periods);
+    const counts = () => o.host.events().filter((event) => event.item === "withheld");
+    expect(counts()).toEqual([]);
+    o.host.holdCalls(false);
+    await move(old, N15, run({ host: o.host }));
+    expect(counts()).toMatchObject([{ key: ctx, count: 1 }]);
   });
 });

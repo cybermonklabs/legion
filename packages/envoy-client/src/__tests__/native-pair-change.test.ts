@@ -19,6 +19,7 @@ import {
   registrationStream,
   sessionMailboxSubject,
   sessionServiceSubject,
+  storedReadPageBudgetBytes,
   type TokenAnswer,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
@@ -71,11 +72,13 @@ import {
 import { takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
+  copyEnvelope,
   PROJECT,
   positionWhen,
   requestsAnswered,
   type SessionStart,
   START_MS,
+  type StoredCopy,
   sessionUser,
   startSession,
   storeCopy,
@@ -109,6 +112,15 @@ function contextOf(token: TokenAnswer, sid: string): NativeSessionUser {
 
 const CHANGED = contextOf(NAMED, "sess-pair-changed");
 const CHANGED_SIBLING = contextOf(SIBLING, CHANGED.sid);
+const PAGED = contextOf(NAMED, "sess-pair-paged");
+const PAGED_SIBLING = contextOf(SIBLING, PAGED.sid);
+/** The contexts whose host has not handled a copy when they register again: it answered the copy's
+ *  call `wait`, or has not answered it. */
+const UNHANDLED = (["wait", "open"] as const).map((call) => {
+  const user = contextOf(NAMED, `sess-pair-unhandled-${call}`);
+  return { call, user, sibling: contextOf(SIBLING, user.sid) };
+});
+const REPLACED = contextOf(NAMED, "sess-pair-unhandled-replaced");
 const REBUILT = contextOf(NAMED, "sess-pair-rebuilt");
 const REBUILT_SIBLING = contextOf(SIBLING, REBUILT.sid);
 const BACK = sessionUser("sess-pair-back");
@@ -237,6 +249,9 @@ function retryingClock(start: number): DrivenClock {
       catchup: service,
       sessions: [
         CHANGED,
+        PAGED,
+        ...UNHANDLED.map(({ user }) => user),
+        REPLACED,
         REBUILT,
         BACK,
         BACK_RESTART,
@@ -276,7 +291,8 @@ function retryingClock(start: number): DrivenClock {
       directory: string = hostDirectory(),
       token: TokenAnswer = TOKEN,
       follows: readonly string[] = [SEED],
-      connectSession?: SessionStart["connect"]
+      connectSession?: SessionStart["connect"],
+      runPeriods = periods
     ): Promise<{
       readonly clock: DrivenClock;
       readonly host: HostStandIn;
@@ -290,7 +306,7 @@ function retryingClock(start: number): DrivenClock {
         user,
         clock,
         host,
-        periods,
+        periods: runPeriods,
         token,
         ...(connectSession === undefined ? {} : { connect: connectSession }),
       });
@@ -534,7 +550,7 @@ function retryingClock(start: number): DrivenClock {
         });
         expect(activated.registration_seq).toBe(pair.registration_seq);
         expect(activated.registration_stream).toBe(pair.registration_stream);
-        expect(answered(host, sid, old.digest)).toEqual(["applied"]);
+        expect(answered(host, sid, old.digest)).toEqual(["applied", "already-applied"]);
         const later = await storeCopy(cluster, harness, CHANGED, { label: "under the new pair" });
         const after = await positionWhen(
           harness,
@@ -551,6 +567,118 @@ function retryingClock(start: number): DrivenClock {
       } finally {
         watch.stop();
       }
+    });
+
+    test("own mail the context handled, more than one merged page holds, does not hold up a new pair's view: the host answers each handled copy already-applied, and gets the sibling context's copy behind them before the new pair's marker activates the context", async () => {
+      const { sid } = PAGED;
+      const { host, position } = await active(PAGED, hostDirectory(), NAMED);
+      const maxPayload = harness.info?.max_payload ?? 0;
+      const payload = "p".repeat(Math.floor(maxPayload / 3));
+      const handled: StoredCopy[] = [];
+      while (handled.length * payload.length <= storedReadPageBudgetBytes(maxPayload)) {
+        const label = `handled ${handled.length}`;
+        const small = new TextDecoder().decode(copyEnvelope(agentSubject(PROJECT, sid), label));
+        const envelope = new TextEncoder().encode(
+          JSON.stringify({ ...JSON.parse(small), payload })
+        );
+        handled.push(await storeCopy(cluster, harness, PAGED, { label, envelope }));
+      }
+      await positionWhen(
+        harness,
+        PAGED,
+        "the old pair's copies handled",
+        (p) => p.mailbox_seq === handled.at(-1)?.seq
+      );
+      const moved = await movePair(PAGED, position.registration_seq);
+      const unread = await storeCopy(cluster, harness, PAGED_SIBLING, {
+        label: "unread behind the handled mail",
+        originSubject: agentSubject(PROJECT, sid),
+      });
+      const marker = await storePairMarker(PAGED, moved.identity, moved.seq);
+      await positionWhen(
+        harness,
+        PAGED,
+        "the new pair's marker activates",
+        (p) => p.activated === true && p.mailbox_seq === marker && p.read_seq === marker
+      );
+      expect(shown(host, sid)).toEqual([...handled, unread].map((copy) => copy.digest));
+      for (const copy of handled) {
+        expect(answered(host, sid, copy.digest)).toEqual(["applied", "already-applied"]);
+      }
+    });
+
+    /** `user`'s run on `directory` once it is activated, its host holding each copy's call and
+     *  asked again after `hostRetryMs`, past the heartbeat that `registersAgain` moves its clock by. */
+    async function activeHolding(user: NativeSessionUser, directory: string) {
+      const hostRetryMs = 2 * DAY_MS;
+      const run = await active(
+        user,
+        directory,
+        NAMED,
+        [SEED],
+        undefined,
+        nativePeriods({ ...periods, hostRetryMs })
+      );
+      run.host.holdCalls(true);
+      return { ...run, askAgain: () => run.clock.advance(hostRetryMs) };
+    }
+
+    /** `user`'s context, retired under it, registers again under another pair at its next
+     *  heartbeat, and its new view's first read ends. */
+    async function registersAgain(user: NativeSessionUser, clock: DrivenClock): Promise<void> {
+      await retireHead(harness, user);
+      await heartbeat(clock);
+      await until("the registration again", () => commits(user).length === 2);
+      const again = commits(user)[1]?.commit;
+      await positionWhen(
+        harness,
+        user,
+        "the new pair's write",
+        (p) => p.registration_seq === again?.registration_seq
+      );
+      await requestsAnswered(clock, periods);
+    }
+
+    for (const { call, user, sibling } of UNHANDLED) {
+      test(`a copy the host ${call === "wait" ? "answered wait" : "has not answered"} when the context registers again under another pair moves the new view past no older copy: a run killed once the host handled it, and before it handled the older copy of a sibling context that the new view holds, leaves that copy to the next run`, async () => {
+        const directory = hostDirectory();
+        const run = await activeHolding(user, directory);
+        const older = await storeCopy(cluster, harness, sibling, {
+          label: "the older copy of the sibling",
+          originSubject: agentSubject(PROJECT, user.sid),
+        });
+        const newer = await storeCopy(cluster, harness, user, { label: "the newer copy" });
+        await until("the newer copy's call", () => run.host.heldCalls().includes(newer.digest));
+        expect(run.host.heldCalls()).toEqual([newer.digest]);
+        if (call === "wait") run.host.answerHeld(newer.digest, "wait");
+        await registersAgain(user, run.clock);
+        if (call === "wait") run.askAgain();
+        await until("the older copy's call beside the newer's", () => {
+          const held = run.host.heldCalls();
+          return held.includes(older.digest) && held.includes(newer.digest);
+        });
+        run.host.answerHeld(newer.digest);
+        await until("the newer copy handled", () =>
+          answered(run.host, user.sid, newer.digest).includes("applied")
+        );
+        await requestsAnswered(run.clock, periods);
+        for (const session of sessions.splice(0)) await session.close();
+        expect(shown(run.host, user.sid)).toEqual([newer.digest]);
+        const { host } = await active(user, directory, NAMED);
+        expect(shown(host, user.sid)).toEqual([newer.digest, older.digest]);
+      });
+    }
+
+    test("a copy the host answered wait, whose stream was replaced before the context registers again under another pair, still reaches the host, since no read of the new stream brings it", async () => {
+      const run = await activeHolding(REPLACED, hostDirectory());
+      const lost = await storeCopy(cluster, harness, REPLACED, { label: "in the replaced stream" });
+      await until("the copy's call", () => run.host.heldCalls().includes(lost.digest));
+      run.host.answerHeld(lost.digest, "wait");
+      await cluster.replaceMailboxes();
+      await registersAgain(REPLACED, run.clock);
+      run.host.holdCalls(false);
+      run.askAgain();
+      await until("the copy shown", () => shown(run.host, REPLACED.sid).includes(lost.digest));
     });
 
     test("a later marker of the library's own pair tail-checks and durably resets its merged view before reading a sibling copy, then activates at that marker above its retained floor", async () => {
@@ -639,7 +767,7 @@ function retryingClock(start: number): DrivenClock {
           })
         ).toBe(true);
         expect(shown(host, REBUILT.sid)).toEqual([old.digest, sibling.digest]);
-        expect(answered(host, REBUILT.sid, old.digest)).toEqual(["applied"]);
+        expect(answered(host, REBUILT.sid, old.digest)).toEqual(["applied", "already-applied"]);
         const later = await storeCopy(cluster, harness, REBUILT, {
           label: "after the rebuilt marker",
         });
@@ -695,10 +823,13 @@ function retryingClock(start: number): DrivenClock {
           expect(activated.registration_stream).toBe(position.registration_stream);
           expect(registrationStream(moved.identity)).not.toBe(position.registration_stream);
           // The first marker of the old pair, at or below the mailbox_seq the registration kept,
-          // activated nothing: no write of the old pair rests on it.
+          // activated nothing: no write of the old pair before the new marker is activated.
           expect(
             watch.writes.filter(
-              (write) => write.registration_seq === old.seq && write.read_seq === firstMarker
+              (write) =>
+                write.registration_seq === old.seq &&
+                write.activated === true &&
+                write.read_seq < again
             )
           ).toEqual([]);
           expect(firstMarker).toBeLessThan(newMarker);

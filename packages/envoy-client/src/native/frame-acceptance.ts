@@ -73,9 +73,12 @@ import { checkSequence } from "./sequence";
  * adapter is told of the last such frame of the held identity in each mailbox (`role_discarded`)
  * and reads that mailbox on past it.
  *
- * A release position starts at the durable position the session hands in (the context's own
- * mailbox position) and moves as frames are released, so a frame is delivered after each earlier
- * one of its mailbox has been delivered, and the session hands them to the host in delivery order.
+ * A release position starts at 0 with each start of the context's merged view, so a copy of its
+ * own mailbox that the context handled before goes to the host again, whose record answers for it,
+ * and moves `read_seq`; a start the durable record activates takes its own mailbox's from that
+ * record's `mailbox_seq`. It moves as frames are released, so a frame is delivered after each
+ * earlier one of its mailbox has been delivered, and the session hands them to the host in
+ * delivery order.
  *
  * A context handles no live copy before its activation point (`./activation`), the marker of its
  * registration in force stored above `floor`, the `mailbox_seq` the write that started its read
@@ -91,9 +94,10 @@ import { checkSequence } from "./sequence";
  * record says it was activated, and the start's tail answer names the record's identity and the
  * pair of the registration in force.
  *
- * A registration marker of the context's own mailbox that names another pair than the
- * registration in force is delivered with `pairCheck`, since only catch-up names the registration
- * in force: until the session tells which pair catch-up holds, no later frame of that mailbox, of
+ * A registration marker of the context's own mailbox above `floor` that names another pair than
+ * the registration in force is delivered with `pairCheck`, since only catch-up names the
+ * registration in force; one at or below `floor`, which the context passed before, asks nothing
+ * again. Until the session tells which pair catch-up holds, no later frame of that mailbox, of
  * the catch-up chain that brought the marker, or of a gap read is released. A new registration in
  * force (`registered`) reads the merged view again, and the registration's own pair
  * (`pairChecked`) lets the frames go on. Another marker of the registration in force's own pair
@@ -276,8 +280,8 @@ export interface FrameAcceptanceInput {
   readonly session: string;
   readonly context: string;
   /** The context's durable position in its own mailbox and the identity it counts in, with the
-   *  pair under which the record says the context was activated (its `activated`); none for a
-   *  context that has handled nothing, which starts at 0. */
+   *  pair under which the record says the context was activated (its `activated`), without which
+   *  its merged view reads that mailbox from 0; none for a context that has handled nothing. */
   readonly position?: {
     readonly mailboxStreamId: string;
     readonly seq: bigint;
@@ -437,10 +441,11 @@ export class FrameAcceptance {
    *  again. No later frame of the context's own mailbox or of a catch-up chain is released until
    *  the session has decided. */
   private pairCheck: bigint | undefined;
-  /** The pair under which the durable record says the context was activated, until a start takes
-   *  it: a tail answer that names the record's identity, under a registration in force of that
-   *  pair, activates the context with no merged read. Another pair or identity drops it. */
-  private resumable: RegistrationPair | undefined;
+  /** The pair under which the durable record says the context was activated, and its `mailbox_seq`,
+   *  until a start takes them: a tail answer that names the record's identity, under a
+   *  registration in force of that pair, activates the context with no merged read. Another pair
+   *  or identity drops them. */
+  private resumable: { readonly registration: RegistrationPair; readonly seq: bigint } | undefined;
 
   constructor(input: FrameAcceptanceInput) {
     this.ownMailbox = sessionMailboxSubject(input.session, input.context);
@@ -448,16 +453,15 @@ export class FrameAcceptance {
     this.session = input.session;
     this.heldRole = input.heldRole;
     this.bound = liveBufferBound(input.bound);
-    if (input.position === undefined) {
-      this.released.set(this.ownMailbox, 0n);
-    } else {
-      if (!isStreamId(input.position.mailboxStreamId)) {
+    this.released.set(this.ownMailbox, 0n);
+    if (input.position !== undefined) {
+      const { mailboxStreamId, seq, activated } = input.position;
+      if (!isStreamId(mailboxStreamId)) {
         throw new TypeError("the position's mailbox stream id is no stream id");
       }
-      checkSequence(input.position.seq, "the position");
-      this.positionIdentity = input.position.mailboxStreamId;
-      this.released.set(this.ownMailbox, input.position.seq);
-      this.resumable = input.position.activated;
+      checkSequence(seq, "the position");
+      this.positionIdentity = mailboxStreamId;
+      if (activated !== undefined) this.resumable = { registration: activated, seq };
     }
     this.drops = zeroCounts(FRAME_DROP_REASONS);
   }
@@ -500,17 +504,14 @@ export class FrameAcceptance {
    * The context reads its merged view from `read_seq` 0 under `registration`, up to a marker of
    * that pair stored above `floor`, the `mailbox_seq` the write that started the read kept: the
    * read pending for the view before ends, so none of its frames is taken under this one, the
-   * copies of the session's other mailboxes are released again from their first, and a pair check
+   * copies of each of the session's mailboxes are released again from their first, and a pair check
    * out ends. A restore's boundary stays while the registration names the identity the stream was
    * replaced to, so a marker the restore kept activates no registration in force.
    */
   private readView(registration: RegistrationPair, mailboxStreamId: string, floor: bigint): void {
-    if (this.registration !== undefined) {
-      for (const mailbox of [...this.released.keys()]) {
-        if (mailbox !== this.ownMailbox) this.released.delete(mailbox);
-      }
-      this.gapAsked.clear();
-    }
+    this.released.clear();
+    this.released.set(this.ownMailbox, 0n);
+    this.gapAsked.clear();
     this.attempt = undefined;
     this.merged = true;
     if (this.restore?.mailboxStreamId !== mailboxStreamId) this.restore = undefined;
@@ -625,14 +626,15 @@ export class FrameAcceptance {
       if (
         this.merged &&
         resumable !== undefined &&
-        sameRegistration(resumable, this.registration) &&
-        sameRegistration(resumable, {
+        sameRegistration(resumable.registration, this.registration) &&
+        sameRegistration(resumable.registration, {
           registration_seq: result.registration.seq,
           registration_stream: result.registration.stream,
         })
       ) {
         this.merged = false;
         this.restore = undefined;
+        this.released.set(this.ownMailbox, resumable.seq);
       }
     }
     this.positionIdentity = identity;
@@ -871,15 +873,21 @@ export class FrameAcceptance {
   }
 
   /** The delivery of `buffered`: a pair check for a registration marker of the context's own
-   *  mailbox that names another pair than the registration in force, which holds back every
-   *  frame behind it until the session's tail check is answered. */
+   *  mailbox above `floor` that names another pair than the registration in force, which holds
+   *  back every frame behind it until the session's tail check is answered. */
   private deliver(buffered: Buffered): FrameDecision {
     const decision = {
       type: "deliver",
       frame: this.accepted(buffered),
       activated: !this.merged,
     } as const;
-    if (buffered.replay || this.markerPair(buffered.frame) !== "other") return decision;
+    if (
+      buffered.replay ||
+      buffered.frame.sequence <= this.floor ||
+      this.markerPair(buffered.frame) !== "other"
+    ) {
+      return decision;
+    }
     this.pairCheck = buffered.frame.sequence;
     return { ...decision, pairCheck: true };
   }

@@ -689,7 +689,10 @@ once, started in stored order, writes their positions in that order, and after a
 later copy until the retry period, when it calls again from the waiting copy. One inherited read
 can go out while the host waits, and no other until the host takes an item, so a same-principal
 predecessor's copy answered `wait` can come again in it and get a second `handle` call, which the
-record answers `already-applied`.
+record answers `already-applied`. A context that starts its merged view again, as under another
+registration pair, hands over again each copy its own mailbox still holds, handled or not: a
+handled one is answered `already-applied`, and one whose call is still out can get its second call
+beside it.
 `reportGap(gap)` does the same for a gap; its `reload` field does not make lost agent mail readable
 from Dispatch. A predecessor's retention gap item, which an inherited read sends in the place of
 that predecessor's copy that is not this session's, is reported once within a run as a

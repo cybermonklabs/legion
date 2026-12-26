@@ -158,7 +158,9 @@ export interface NativeNewerFormatCopy {
 
 /** The host's side of the native library. */
 export interface NativeHost {
-  /** Shows and records one copy, keyed by `copy.session` and `copy.publicationDigest`. */
+  /** Shows and records one copy, keyed by `copy.session` and `copy.publicationDigest`. A copy can
+   *  come again, answered `already-applied` once the record holds it, and while an earlier call
+   *  of it is still out. */
   handle(copy: NativeCopy): Promise<HandleOutcome>;
   /** Shows and records one gap, a role gap keyed by the session and its gap identity, a context's
    *  gap by the session, its `ctx` and its `recordKey`. A challenge's report is asked again after
