@@ -23,6 +23,8 @@ const (
 	ContextSyncSubject       = "notifications.envoy.context.sync"
 	RetirePrefix             = "notifications.envoy.retire."
 	CopyFencePrefix          = "notifications.envoy.fanout.owner."
+	MarkOwnerPrefix          = "notifications.envoy.mark.owner."
+	OwnerWakePrefix          = "notifications.envoy.ownerwake."
 	DeadLetterPrefix         = "notifications.envoy.deadletter."
 	RoleDeadLetterPrefix     = "notifications.envoy.deadletter.r."
 	CatchupPrefix            = "envoy.catchup.v1."

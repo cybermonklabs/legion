@@ -860,6 +860,8 @@ The sync and the statement-level triggers plan their statements with their value
 Vector synchronization and the fill require PostgreSQL `READ COMMITTED` isolation.
 At `REPEATABLE READ` or `SERIALIZABLE` the sync refuses every write that runs it, and the statement-level triggers refuse every statement that deletes or clears an embedded row of the five kinds, with 25001: a fixed snapshot could miss a copy committed by the fill while the writer waited for its owner key.
 A statement that removes no vector, such as a delete of rows without one or a text edit, passes at any isolation level.
+Every connection Dispatch opens sends `default_transaction_isolation = 'read committed'` in its startup message (`sessionSettings` in `store.go`), so a transaction that names no level runs at `READ COMMITTED` even on a database whose default is `REPEATABLE READ`.
+Only a transaction that asks for another level meets these refusals.
 
 To run the first fill:
 
