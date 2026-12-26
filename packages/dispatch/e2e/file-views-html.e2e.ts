@@ -348,21 +348,43 @@ test("diagnose a top-level attachment with an opaque sandbox @firefox @webkit", 
     ready: string | null;
   };
 
-  const probe = async (binary: boolean): Promise<Observation> => {
+  const probe = async (mode: "cold" | "original" | "binary"): Promise<Observation> => {
     const result = Promise.withResolvers<Observation>();
     await withAlice(browser, async (page) => {
+      if (mode !== "cold") {
+        await page.goto(filePage(issue.key, file.slug));
+        await expect(page.locator('iframe[title="dashboard.html"]')).toHaveAttribute(
+          "sandbox",
+          "allow-scripts"
+        );
+        await expect(page.frameLocator('iframe[title="dashboard.html"]').locator("#ready")).toHaveText(
+          "Dashboard ready"
+        );
+      }
       let checked = false;
-      await page.route(`**${address}`, async (route) => {
-        const answer = await route.fetch();
-        const headers = answer.headers();
-        expect(answer.status()).toBe(200);
-        expect(headers["content-disposition"]).toMatch(/^attachment;/);
-        expect(headers["content-type"]).toBe("text/html");
-        expect(headers["content-security-policy"]).toBe("sandbox allow-scripts; frame-ancestors 'self'");
-        if (binary) headers["content-type"] = "application/octet-stream";
-        checked = true;
-        await route.fulfill({ response: answer, headers });
-      });
+      if (mode === "cold") {
+        page.on("response", (answer) => {
+          if (new URL(answer.url()).pathname !== address) return;
+          const headers = answer.headers();
+          expect(answer.status()).toBe(200);
+          expect(headers["content-disposition"]).toMatch(/^attachment;/);
+          expect(headers["content-type"]).toBe("text/html");
+          expect(headers["content-security-policy"]).toBe("sandbox allow-scripts; frame-ancestors 'self'");
+          checked = true;
+        });
+      } else {
+        await page.route(`**${address}`, async (route) => {
+          const answer = await route.fetch();
+          const headers = answer.headers();
+          expect(answer.status()).toBe(200);
+          expect(headers["content-disposition"]).toMatch(/^attachment;/);
+          expect(headers["content-type"]).toBe("text/html");
+          expect(headers["content-security-policy"]).toBe("sandbox allow-scripts; frame-ancestors 'self'");
+          if (mode === "binary") headers["content-type"] = "application/octet-stream";
+          checked = true;
+          await route.fulfill({ response: answer, headers });
+        });
+      }
       const [saved, navigation] = await Promise.allSettled([
         page.waitForEvent("download", { timeout: 8_000 }),
         page.goto(new URL(address, baseUrl).href, { timeout: 8_000 }),
@@ -393,11 +415,18 @@ test("diagnose a top-level attachment with an opaque sandbox @firefox @webkit", 
     return result.promise;
   };
 
-  const original = await probe(false);
-  const binary = await probe(true);
-  console.log(`synthetic attachment MIME control: ${JSON.stringify({ original, binary })}`);
-  if (testInfo.project.name === "webkit" && original.downloaded) {
-    throw new Error("the unmodified-header control did not reproduce the WebKit failure");
+  const cold = testInfo.project.name === "webkit" ? await probe("cold") : null;
+  const original = await probe("original");
+  const binary = await probe("binary");
+  console.log(`synthetic attachment MIME control: ${JSON.stringify({ cold, original, binary })}`);
+  if (testInfo.project.name === "webkit") {
+    if (cold === null) throw new Error("the WebKit cold-context control did not run");
+    expect(cold.downloaded, "the cold-context control must reproduce the WebKit failure").toBe(false);
+    expect(cold.ready, "the cold-context control must render the synthetic page").toBe("Dashboard ready");
+    expect(cold.origin, "the cold-context page must stay opaque").toBe("null");
+    expect(original.downloaded, "the unmodified control must reproduce the WebKit failure").toBe(false);
+    expect(original.ready, "the unmodified control must render the synthetic page").toBe("Dashboard ready");
+    expect(original.origin, "the rendered page must stay opaque").toBe("null");
   }
   expect(binary.downloaded).toBe(true);
   expect(binary.bytesMatch).toBe(true);
