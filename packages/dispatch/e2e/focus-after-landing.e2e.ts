@@ -2,7 +2,6 @@
  * @stack real each row holds a real write's answer and the read it brings, and reads where the
  * focus lands once that read takes the row away
  */
-import { writeFile } from "node:fs/promises";
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import { setLiveSessions } from "./agents";
 import {
@@ -54,7 +53,7 @@ import { sql } from "./psql";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { sqlLiteral } from "./seed";
 import { settledState } from "./settled";
-import { expect, type Locator, type Page, type Route, type TestInfo, test } from "./test";
+import { expect, type Locator, type Page, type Route, test } from "./test";
 
 test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
 
@@ -420,144 +419,13 @@ for (const [write, title] of inboxWrites) {
   }
 }
 
-async function watchLastApprovalFocus(page: Page) {
-  return page.evaluateHandle(() => {
-    const listSelector = 'section[data-testid="inbox-list"]';
-    const ids = new WeakMap<Element, number>();
-    const seen: { element: Element; description: Record<string, unknown> }[] = [];
-    const lists: Element[] = [];
-    const listsFocused = new WeakSet<Element>();
-    const events: Record<string, unknown>[] = [];
-    const listening = new AbortController();
-    let dropped = 0;
-    let lastFocused = document.activeElement;
-    let previous = "";
-    const id = (node: EventTarget | null) => {
-      if (!(node instanceof Element)) return null;
-      const known = ids.get(node);
-      if (known !== undefined) return known;
-      if (seen.length === 64) return 0;
-      seen.push({
-        element: node,
-        description: {
-          tag: node.tagName,
-          role: node.getAttribute("role"),
-          label: node.getAttribute("aria-label")?.slice(0, 64) ?? null,
-          testId: node.getAttribute("data-testid"),
-        },
-      });
-      ids.set(node, seen.length);
-      return seen.length;
-    };
-    const state = () => {
-      const shown = [...document.querySelectorAll(listSelector)];
-      for (const list of shown) {
-        if (!lists.includes(list) && lists.length < 8) lists.push(list);
-      }
-      return {
-        active: id(document.activeElement),
-        hasFocus: document.hasFocus(),
-        lastFocused: id(lastFocused),
-        lastFocusedConnected: lastFocused?.isConnected ?? null,
-        shownLists: shown.length,
-        lists: lists.map((list) => ({
-          list: id(list),
-          connected: list.isConnected,
-          tabindexAttribute: list.getAttribute("tabindex"),
-          rows: list.querySelectorAll("[data-inbox-row]").length,
-          focusedOnce: listsFocused.has(list),
-        })),
-        dialogs: document.querySelectorAll('[role="dialog"]').length,
-        paneScroller: document.querySelector('[data-testid="inbox-pane-scroller"]') !== null,
-      };
-    };
-    const push = (entry: Record<string, unknown>) => {
-      if (events.length === 160) {
-        events.shift();
-        dropped += 1;
-      }
-      events.push({ at: Number(performance.now().toFixed(1)), ...entry });
-    };
-    const record = (kind: string, fields: Record<string, unknown> = {}, current = state()) => {
-      previous = JSON.stringify(current);
-      push({ kind, ...fields, ...current });
-    };
-    const onFocus = (event: FocusEvent) => {
-      const { relatedTarget, target, type } = event;
-      if (type === "focusin" && target instanceof Element) {
-        lastFocused = target;
-        if (target.matches(listSelector)) listsFocused.add(target);
-      }
-      record(type, { target: id(target), related: id(relatedTarget) });
-    };
-    const capture = { capture: true, passive: true, signal: listening.signal };
-    document.addEventListener("focusin", onFocus, capture);
-    document.addEventListener("focusout", onFocus, capture);
-    window.addEventListener("keydown", (event) => record("keydown", { key: event.key }), capture);
-    const own = { passive: true, signal: listening.signal };
-    window.addEventListener("blur", () => record("blur"), own);
-    window.addEventListener("focus", () => record("focus"), own);
-    const mutations = new MutationObserver(() => {
-      const current = state();
-      if (JSON.stringify(current) !== previous) record("mutation", {}, current);
-    });
-    mutations.observe(document.body, {
-      attributeFilter: ["aria-hidden", "hidden", "inert", "tabindex"],
-      attributes: true,
-      childList: true,
-      subtree: true,
-    });
-    const timings = (entries: PerformanceEntryList) => {
-      for (const entry of entries) {
-        if (!(entry instanceof PerformanceResourceTiming)) continue;
-        const path = new URL(entry.name).pathname;
-        const review = /^\/api\/v1\/artifacts\/[^/]+\/reviews$/.test(path);
-        if (path !== "/api/v1/inbox" && !review) continue;
-        push({
-          kind: "response",
-          endpoint: review ? "review" : "inbox",
-          startTime: Number(entry.startTime.toFixed(1)),
-          responseEnd: Number(entry.responseEnd.toFixed(1)),
-        });
-      }
-    };
-    const responses = new PerformanceObserver((list) => timings(list.getEntries()));
-    responses.observe({ type: "resource" });
-    record("installed");
-    return () => {
-      timings(responses.takeRecords());
-      record("read");
-      listening.abort();
-      mutations.disconnect();
-      responses.disconnect();
-      return {
-        dropped,
-        events,
-        nodes: seen.map(({ element, description }, index) => ({
-          node: index + 1,
-          ...description,
-          connected: element.isConnected,
-        })),
-        timeOrigin: performance.timeOrigin,
-      };
-    };
-  });
-}
-
-async function attachJson(testInfo: TestInfo, name: string, observation: Promise<unknown>) {
-  const observed = await observation.catch((error: unknown) => ({ unread: String(error) }));
-  const path = testInfo.outputPath(`${name}.json`);
-  await writeFile(path, `${JSON.stringify(observed, null, 2)}\n`);
-  await testInfo.attach(name, { contentType: "application/json", path });
-}
-
 for (const width of [READING_PANE_WIDTH, 1024]) {
   for (const another of [true, false]) {
     const items = another ? "with another ask left" : "as the last item";
     // SLOW(>=2s): seed an approval, open it in its pane and wait for the real review and redraw.
     test(`Request changes on an approval at ${width} px ${items} hands the focus on once its review lands`, async ({
       page,
-    }, testInfo) => {
+    }) => {
       await page.setViewportSize({ height: 900, width });
       await seedProject();
       const next = another ? await seedAsk("Replay mirror", "Which mirror?") : undefined;
@@ -575,8 +443,6 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
         width === 1024 && !another
           ? await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/)
           : undefined;
-      const observed =
-        width === READING_PANE_WIDTH && !another ? await watchLastApprovalFocus(page) : undefined;
       try {
         await pressAndRelease(submit, "POST", new RegExp(`/api/v1/artifacts/${artifact}/reviews$`));
         if (read === undefined) {
@@ -606,13 +472,6 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
         }
       } finally {
         await read?.release();
-        if (observed !== undefined) {
-          await attachJson(
-            testInfo,
-            "last-approval-focus",
-            observed.evaluate((stop) => stop())
-          );
-        }
       }
     });
   }

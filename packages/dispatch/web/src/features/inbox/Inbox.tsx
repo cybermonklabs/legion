@@ -4735,6 +4735,7 @@ function InboxBody({
     subject: InboxListRow | undefined,
     credentialElementTiming?: string
   ): ReactNode => {
+    const list = <IndependentReadTogether>{listColumn}</IndependentReadTogether>;
     const readingView = mode === "reading" && subject !== undefined;
     // Keep the divider between selections while a row is available to the pane.
     const showPaneDivider = subject !== undefined || presented.current.length !== 0;
@@ -4829,7 +4830,7 @@ function InboxBody({
                       gridTemplateRows: "minmax(0, 1fr)",
                     }}
                   >
-                    {listColumn}
+                    {list}
                     {showPaneDivider ? (
                       <PaneDivider
                         columns={columnsRef}
@@ -4846,7 +4847,7 @@ function InboxBody({
                   </div>
                 ) : (
                   <>
-                    <div hidden={readingView}>{listColumn}</div>
+                    <div hidden={readingView}>{list}</div>
                     {readingView ? (
                       phonePage ? (
                         <PhoneReadingView
@@ -5195,7 +5196,7 @@ function InboxBody({
   return (
     <>
       {headerLineOf(mode === "reading" && selectedRow !== undefined)}
-      {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
+      {page(list, selectedRow)}
     </>
   );
 }
