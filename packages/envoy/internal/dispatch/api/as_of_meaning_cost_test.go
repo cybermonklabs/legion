@@ -215,17 +215,31 @@ func dropAsOfSyntheticVectorIndexes(t *testing.T, database *store.Store) {
 func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, workers int) []string {
 	t.Helper()
 	ctx := t.Context()
+	phase := time.Now()
+	mark := func(name string) {
+		t.Logf("PROBE finish phase %s %v", name, time.Since(phase).Round(time.Millisecond))
+		phase = time.Now()
+	}
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("take a connection for the builds of the vector indexes: %v", err)
 	}
-	defer conn.Release()
+	defer func() {
+		at := time.Now()
+		conn.Release()
+		t.Logf("PROBE finish phase release %v", time.Since(at).Round(time.Millisecond))
+	}()
+	mark("acquire")
 	if _, err := conn.Exec(ctx, `select set_config('maintenance_work_mem', $1, false), set_config('max_parallel_maintenance_workers', $2, false)`,
 		memory, strconv.Itoa(workers)); err != nil {
 		t.Fatalf("set the memory and the workers of the builds of the vector indexes: %v", err)
 	}
+	mark("set_config")
 	before := storetest.StatementTimeoutIn(t, conn, "before the synthetic vector index builds")
+	mark("StatementTimeoutIn")
 	defer func() {
+		at := time.Now()
+		defer func() { t.Logf("PROBE finish phase restore %v", time.Since(at).Round(time.Millisecond)) }()
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if _, err := conn.Exec(cleanup, `select set_config('statement_timeout', $1, false)`,
@@ -237,16 +251,19 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 	if _, err := conn.Exec(ctx, `set statement_timeout = 0`); err != nil {
 		t.Fatalf("turn off statement_timeout for the synthetic vector index builds: %v", err)
 	}
+	mark("statement_timeout_off")
 	var steps []string
 	for _, index := range asOfSyntheticVectorIndexes {
 		var present bool
 		if err := conn.QueryRow(ctx, `select to_regclass('public.' || $1) is not null`, index).Scan(&present); err != nil {
 			t.Fatalf("read whether %s exists: %v", index, err)
 		}
+		mark("to_regclass " + index)
 		if present {
 			continue
 		}
 		statement := asOfMigrationIndex(t, index)
+		mark("asOfMigrationIndex " + index)
 		started := time.Now()
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatalf("build %s: %v", index, err)
@@ -257,6 +274,7 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 	if _, err := conn.Exec(ctx, `reset maintenance_work_mem; reset max_parallel_maintenance_workers`); err != nil {
 		t.Fatalf("reset the settings of the builds of the vector indexes: %v", err)
 	}
+	mark("reset")
 	started := time.Now()
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum analyze public.embeddings`); err != nil {
 		t.Fatalf("vacuum embeddings: %v", err)
