@@ -62,7 +62,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		held[at] = hold.held()
 	}
 	facts := record.CloseFacts{
-		Repo: issue.Repo, Merge: issue.Merge, Renames: e.cfg.RepositoryRenames,
+		Repo: issue.Repo, Merge: issue.Merge,
 		Entered: stored.Entered, EnteredGeneration: stored.EnteredGeneration, Beneath: record.OpenBeneath(issue, members), PullRequests: held,
 		Read: read, Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "",
 		Defects: defects, OpenChange: record.OnNextChange(issue),
@@ -72,7 +72,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if read != nil && read.Failure == "" {
 		if answer, ok := record.DecodeCheckAnswer(read.Answer); ok {
 			view.answer = &answer
-			scoped, err := record.CloseCheckFacts(ctx, e.store, tx, issue, e.cfg.RepositoryRenames, answer.Results.Checks, answer.ApprovedCheckBlocks())
+			scoped, err := record.CloseCheckFacts(ctx, e.store, tx, issue, answer.Results.Checks, answer.ApprovedCheckBlocks())
 			if err != nil {
 				return closeView{}, err
 			}

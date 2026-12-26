@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 func TestRepositoryScopedBranchChecksKeepTheirOwnSubjects(t *testing.T) {
@@ -31,15 +30,15 @@ func TestRepositoryScopedBranchChecksKeepTheirOwnSubjects(t *testing.T) {
 			merged: true, answer: dispatch.PassStandsYes, want: CloseWait{Unread: true}},
 		{name: "a foreign subject at another SHA", repo: cwRepo, head: cwPartHead,
 			merged: true, answer: dispatch.PassStandsYes, want: CloseWait{Unread: true}},
-		{name: "a final matching subject under its old repository name", repo: "acme/old-infra", head: cwPartHead,
-			merged: true, answer: dispatch.PassStandsYes},
+		{name: "a same-SHA subject under an unproven repository name", repo: "acme/old-infra", head: cwPartHead,
+			merged: true, answer: dispatch.PassStandsYes, want: CloseWait{Unread: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			subject := cwSubject(tc.head, 8, tc.merged, tc.answer, tc.reason, "part-result")
 			subject.Basis.Repo = tc.repo
 			check := cwPart("source-part", subject)
-			check.CIRepo = " Acme/Old-Infra.git "
+			check.CIRepo = " Acme/Infra.git "
 			encoded, err := json.Marshal(CheckReadAnswer{
 				Results: cwResults(check), AtMergeHead: cwAtHead("source-part", cwPass),
 			})
@@ -47,8 +46,7 @@ func TestRepositoryScopedBranchChecksKeepTheirOwnSubjects(t *testing.T) {
 				t.Fatal(err)
 			}
 			facts := CloseFacts{Repo: cwRepo, Merge: cwMerge(), PullRequestSet: []PullRequest{source}, Entered: cwEntered,
-				Renames: ghrepo.MustRenames(ghrepo.MustRename("acme/old-infra", cwLinkedRepo)),
-				Read:    &CheckRead{ReadAt: cwEntered.Add(time.Minute), Answer: encoded}}
+				Read: &CheckRead{ReadAt: cwEntered.Add(time.Minute), Answer: encoded}}
 			if got := CloseWaitOf(facts); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("CloseWaitOf = %+v, want %+v", got, tc.want)
 			}

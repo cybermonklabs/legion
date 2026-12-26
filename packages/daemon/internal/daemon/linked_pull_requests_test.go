@@ -1188,6 +1188,117 @@ func (r *linkedRig) webhookReads(t *testing.T) []record.OutboxRow {
 	return reads
 }
 
+func TestBootLinkCannotSpendAnotherRepositorysOverdueReceipt(t *testing.T) {
+	t.Parallel()
+	const issue, oldRepo, newRepo = "CAPTURE-1", "acme/widgets", "acme/gizmos"
+	const source = "post-merge-check-overdue:CAPTURE"
+	const number = 46
+	sha := strings.Repeat("6", 40)
+	for _, tc := range []struct {
+		name string
+		pair bool
+		read bool
+	}{
+		{name: "pair retained with unread pull request", pair: true},
+		{name: "pair retained with completed pull request read", pair: true, read: true},
+		{name: "pair removed with completed pull request read", read: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			github := newLinkedGitHub(t, linkedPull{
+				repo: oldRepo, number: number, branch: "fix/deploy", base: "trunk", head: strings.Repeat("8", 40), state: "open",
+			})
+			github.failPulls = !tc.read
+			var renames ghrepo.Renames
+			if tc.pair {
+				renames = ghrepo.MustRenames(ghrepo.MustRename(oldRepo, newRepo))
+			}
+			r := newLinkedRig(t, isolatedOutboxPool(t), github, func(cfg *workflow.Config) {
+				cfg.RepositoryRenames = renames
+			})
+			r.w.repositories.renames = renames
+			answerInstalled(r.w.repositories, oldRepo, true)
+			answerInstalled(r.w.repositories, newRepo, true)
+			ctx := t.Context()
+			merged := r.clock.Now().Add(-25 * time.Hour)
+			wait, err := json.Marshal(record.StoredWait{Entered: merged.Add(time.Minute), EnteredGeneration: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			putOutboxIssue(t, r.pool, r.w.records, record.Issue{
+				Key: issue, Tree: issue, Project: "CAPTURE", Title: issue, Rank: "U", Generation: 1,
+				Repo: newRepo, GitHubRepo: newRepo, DefaultBranch: "main", Phase: phase.Verifying,
+				Status: "testing", DispatchStatus: "testing", CloseWait: wait,
+			})
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				merge := record.Merge{Repo: newRepo, Base: "main", Number: 43, SHA: sha, Head: strings.Repeat("7", 40), MergedAt: merged}
+				written, err := r.w.records.PutMergeSnapshot(ctx, tx, issue, merge)
+				if err != nil || !written {
+					return fmt.Errorf("seed the issue's primary merge: written=%t, err=%v", written, err)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r.dispatch.links[issue] = []string{"https://github.com/acme/widgets/pull/46"}
+			boot := r.applyWebhookBoot(t)
+			wantHold := record.PullRequestHoldUnread
+			if tc.read {
+				if len(boot.Reads) != 1 || boot.Reads[0].Repo != oldRepo || boot.Reads[0].BaseRepo != oldRepo || boot.Reads[0].State != record.PullRequestOpen {
+					t.Fatalf("GitHub did not return the real open old-name pull request: %+v", boot.Reads)
+				}
+				wantHold = record.PullRequestHoldOpen
+			} else if len(boot.Reads) != 0 {
+				t.Fatalf("the boot had a completed read for the unread link: %+v", boot.Reads)
+			}
+			oldRow := linkedRow(t, r.pool, oldRepo, number)
+			newRow := linkedRow(t, r.pool, newRepo, number)
+			t.Logf("after boot: old-name detail present=%t, new-name detail present=%t", oldRow != nil, newRow != nil)
+			if (oldRow != nil) != (tc.read && !tc.pair) || (newRow != nil) != (tc.read && tc.pair) {
+				t.Fatalf("unexpected stored detail of the linked pull request: old=%+v new=%+v", oldRow, newRow)
+			}
+			var stored record.StoredWait
+			if err := json.Unmarshal(linkedIssue(t, r.pool, issue).CloseWait, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if len(stored.PullRequests) != 1 || stored.PullRequests[0].Number != number || stored.PullRequests[0].Hold != wantHold {
+				t.Fatalf("the boot's stored wait = %+v, want the linked pull request held as %s", stored.PullRequests, wantHold)
+			}
+			t.Logf("boot stored held pull requests: %+v", stored.PullRequests)
+
+			read := func(id, repo, branch, commit string, want int) {
+				t.Helper()
+				r.clock.advance(time.Second)
+				block := dispatch.DocumentBlock{Type: "check", ID: id, Text: "The repository responds."}
+				answer := record.CheckReadAnswer{
+					Results: dispatch.IssueResults{Issue: issue, VerificationArtifactID: "verification", Checks: []dispatch.CheckBlock{{
+						BlockID: id, ArtifactID: "verification", When: dispatch.CheckDefaultBranch, CIRepo: repo, ApprovedVerificationVersion: 1,
+						ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Repo: repo, Branch: branch, MergeCommit: commit}},
+						PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult},
+					}}},
+					Approval: &record.CheckApproval{Version: 1, Approved: []dispatch.DocumentBlock{block}, Current: []dispatch.DocumentBlock{block}},
+				}
+				applyFact(t, r.pool, "outbox", id, intake.CloseChecksRead{Issue: issue, Generation: 1, ReadAt: r.clock.Now(), Answer: &answer}, r.w.handlers...)
+				var receipts []string
+				var notices []string
+				if err := r.pool.QueryRow(ctx, `select
+					(select coalesce(array_agg(event_id order by event_id), '{}') from processed_events where source = $1),
+					(select coalesce(array_agg(payload->>'reason' order by id), '{}')
+						from outbox where issue = $2 and kind = 'notice' and payload->>'kind' = 'post-merge-check-overdue')`,
+					source, issue).Scan(&receipts, &notices); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("%s: %d receipts, %d queued overdue notices: %v, %v", id, len(receipts), len(notices), receipts, notices)
+				if len(receipts) != want || len(notices) != want ||
+					want == 1 && (receipts[0] != issue+":acme/gizmos#43:"+sha || !strings.Contains(notices[0], "- own-main:")) {
+					t.Errorf("%s: expected %d primary receipts and notices, with only the genuine check", id, want)
+				}
+			}
+			read("old-trunk", oldRepo, "trunk", "", 0)
+			read("own-main", newRepo, "main", sha, 1)
+		})
+	}
+}
+
 func (r *linkedRig) applyWebhookBoot(t *testing.T) *intake.BootLinks {
 	t.Helper()
 	links := r.w.readLinksAtBoot(t.Context())

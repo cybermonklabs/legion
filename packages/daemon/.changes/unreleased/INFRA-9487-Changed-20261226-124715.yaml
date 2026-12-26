@@ -3,7 +3,7 @@ body: >-
   For each merge, the issue's architect gets one notice listing the agreed checks
   that still have no pass when the daemon reads them at least 24 hours later. The controller gets no copy.
   Merges in separate repositories get separate notices even when they have the same pull request number and commit.
-  An open pull request in another repository cannot use up the notice for this merge, even if the repository names are a configured rename pair.
+  A check scoped to a repository counts only against a merge recorded in that repository, even when a configured rename pair remains.
 time: 2026-12-26T12:47:15Z
 custom:
   Issue: INFRA-9487

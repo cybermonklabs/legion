@@ -370,9 +370,6 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 	}
 	answer := record.CheckReadAnswer{Results: results}
 	facts := record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge}
-	if r.repositories != nil {
-		facts.Renames = r.repositories.renames
-	}
 	if needsReadAtHead(results, facts) {
 		atHead, err := r.dispatch.IssueResultsAt(ctx, issue.Key, issue.Merge.Head)
 		if err != nil {
@@ -505,17 +502,13 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 }
 
 func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, checks []dispatch.CheckBlock) ([]record.MergeAncestry, error) {
-	var renames ghrepo.Renames
-	if r.repositories != nil {
-		renames = r.repositories.renames
-	}
-	facts := record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge, Renames: renames}
+	facts := record.CloseFacts{Repo: issue.Repo, Merge: issue.Merge}
 	if slices.ContainsFunc(checks, func(check dispatch.CheckBlock) bool {
 		return check.When == dispatch.CheckAfterMerge && strings.TrimSpace(check.CIRepo) != ""
 	}) {
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			facts, err = record.CloseCheckFacts(ctx, r.records, tx, issue, renames, checks)
+			facts, err = record.CloseCheckFacts(ctx, r.records, tx, issue, checks)
 			return err
 		}); err != nil {
 			return nil, err

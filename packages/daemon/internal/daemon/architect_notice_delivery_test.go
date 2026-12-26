@@ -526,33 +526,51 @@ func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
 			if left, err := pass.candidates(ctx, repo, nil); err != nil || len(left) != 0 {
 				t.Fatalf("the rename pair is not ready to remove: %+v, %v", left, err)
 			}
-			now = now.Add(time.Second)
-			sweep("LEGION", "renamed-with-pair", overdue, recent)
-			runNotices()
-			wantOnlyOverdue("rename pair configured", "acme/widgets#42", "acme/widgets#43", "acme/tools#43")
-			rename = [2]string{}
-			now = now.Add(time.Second)
-			sweep("LEGION", "renamed-without-pair", overdue, recent)
-			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-				read, err := runner.records.NewestCheckRead(ctx, tx, overdue)
-				if err != nil || read == nil || !read.ReadAt.Equal(now) || read.Failure != "" {
-					return fmt.Errorf("the read after pair removal did not commit: %+v, %v", read, err)
+			renamedAnswer := answers[overdue]
+			renamedAnswer.Results.Checks = slices.Clone(renamedAnswer.Results.Checks)
+			renamedAnswer.Results.Checks[0].CIRepo = renamedRepo
+			renamedAnswer.Results.Checks[0].ComparedWith = []dispatch.CheckBasis{{
+				Kind: dispatch.CheckBasisBranch, Repo: renamedRepo, Branch: beforeRename.Base, MergeCommit: beforeRename.SHA,
+			}}
+			answers[overdue] = renamedAnswer
+			for i, state := range []string{"retained", "removed"} {
+				if i == 1 {
+					rename = [2]string{}
 				}
-				return nil
-			}); err != nil {
-				t.Fatal(err)
+				now = now.Add(time.Second)
+				sweep("LEGION", "renamed-pair-"+state, overdue, recent)
+				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+					read, err := runner.records.NewestCheckRead(ctx, tx, overdue)
+					if err != nil || read == nil || !read.ReadAt.Equal(now) || read.Failure != "" {
+						return fmt.Errorf("the qualifying read with the pair %s did not commit: %+v, %v", state, read, err)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(readIssue(t, runner.pool, overdue).CloseWait, &wait); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.ContainsFunc(wait.Checks, func(check record.WaitCheck) bool {
+					return check.ID == block.ID && check.Answer == dispatch.PassStandsNo && check.Reason == dispatch.PassStandsReasonNoResult
+				}) {
+					t.Fatalf("the read with the pair %s did not count the renamed repository's check: %+v", state, wait.Checks)
+				}
+				var moved, old bool
+				event := fmt.Sprintf("#%d:%s", beforeRename.Number, beforeRename.SHA)
+				if err := runner.pool.QueryRow(ctx, `select
+					exists(select 1 from processed_events where source = $1 and event_id = $2),
+					exists(select 1 from processed_events where source = $1 and event_id = $3)`,
+					noticeKind+":LEGION", overdue+":"+renamedRepo+event, overdue+":"+repo+event).Scan(&moved, &old); err != nil {
+					t.Fatal(err)
+				}
+				if !moved || old {
+					t.Errorf("completed rename with pair %s: new receipt=%t old receipt=%t, want only the new receipt", state, moved, old)
+				}
+				runNotices()
+				wantOnlyOverdue("completed rename pair "+state, "acme/widgets#42", "acme/widgets#43", "acme/tools#43")
+				t.Logf("pair %s: qualifying scoped read for %s#%d, moved receipt %t, old receipt %t", state, renamedRepo, beforeRename.Number, moved, old)
 			}
-			if err := json.Unmarshal(readIssue(t, runner.pool, overdue).CloseWait, &wait); err != nil {
-				t.Fatal(err)
-			}
-			if !slices.ContainsFunc(wait.Checks, func(check record.WaitCheck) bool {
-				return check.ID == block.ID && check.Answer == dispatch.PassStandsNo && check.Reason == dispatch.PassStandsReasonNoResult
-			}) {
-				t.Fatalf("the read after pair removal did not count the renamed repository's check: %+v", wait.Checks)
-			}
-			t.Logf("pair removed: qualifying read committed for %s#%d", renamedRepo, beforeRename.Number)
-			runNotices()
-			wantOnlyOverdue("completed rename pair removed", "acme/widgets#42", "acme/widgets#43", "acme/tools#43")
 			acceptedFor := func(issue string) []listenerPublish {
 				var notices []listenerPublish
 				for _, notice := range listener.acceptedOn(architectTopic(t, issue)) {

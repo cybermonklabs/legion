@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 const (
@@ -913,14 +912,22 @@ func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
 	t.Parallel()
 	source := PullRequest{Number: 9, Repo: cwLinkedRepo, HeadSHA: cwOtherHead, MergeSHA: cwEarlierSHA, Base: "source-release",
 		MergedAt: cwEntered.Add(-time.Hour), State: PullRequestMerged, Linked: true}
-	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge(), PullRequestSet: []PullRequest{source},
-		Renames: ghrepo.MustRenames(ghrepo.MustRename("acme/old-infra", cwLinkedRepo))}
+	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge(), PullRequestSet: []PullRequest{source}}
 	check := cwCheck("source", dispatch.CheckAfterMerge, cwPass,
 		cwBranch("main", cwMergeSHA), cwLinkedBranch(cwLinkedRepo, "source-release", cwEarlierSHA))
 	check.CIRepo = " Acme/Old-Infra.git "
+	if basis, counts := facts.AfterMergeBasis(check, nil); counts {
+		t.Errorf("an unproven repository spelling selected a different repository's merge: %+v", basis)
+	}
+	check.CIRepo = " Acme/Infra.git "
 	if basis, counts := facts.AfterMergeBasis(check, nil); !counts || basis.Repo != cwLinkedRepo || basis.MergeCommit != cwEarlierSHA {
 		t.Fatalf("the earlier source merge did not select its own branch under its canonical name: %+v, %t", basis, counts)
 	}
+	check.ComparedWith[1].Repo = "acme/old-infra"
+	if basis, counts := facts.AfterMergeBasis(check, nil); counts {
+		t.Errorf("an unproven repository spelling supplied a different repository's branch: %+v", basis)
+	}
+	check.ComparedWith[1].Repo = cwLinkedRepo
 	check.ComparedWith[1].MergeCommit = cwLaterSHA
 	wrong := []MergeAncestry{{Repo: cwRepo, Base: "main", RecordedMerge: cwMergeSHA, BasisMerge: cwLaterSHA}}
 	if _, counts := facts.AfterMergeBasis(check, wrong); counts {
@@ -929,6 +936,11 @@ func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
 	right := []MergeAncestry{{Repo: cwLinkedRepo, Base: source.Base, RecordedMerge: source.MergeSHA, BasisMerge: cwLaterSHA}}
 	if _, counts := facts.AfterMergeBasis(check, right); !counts {
 		t.Fatal("the source's own bound ancestry did not count")
+	}
+	wrong[0] = right[0]
+	wrong[0].Repo = "acme/old-infra"
+	if _, counts := facts.AfterMergeBasis(check, wrong); counts {
+		t.Error("an unproven repository spelling authorized a different repository's ancestry")
 	}
 	check.When = dispatch.CheckDefaultBranch
 	if _, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); fresh {
@@ -971,8 +983,7 @@ func TestTheMergeOfEachPairedRepositoryUsesItsOwnEvidence(t *testing.T) {
 		State: PullRequestMerged, Linked: true}
 	moved := old.MergeSnapshot()
 	moved.Repo, moved.MergedAt = to, cwEntered
-	facts := CloseFacts{Repo: to, Merge: moved, PullRequestSet: []PullRequest{old},
-		Renames: ghrepo.MustRenames(ghrepo.MustRename(from, to))}
+	facts := CloseFacts{Repo: to, Merge: moved, PullRequestSet: []PullRequest{old}}
 	for _, pair := range [][2]string{{from, to}, {to, from}} {
 		t.Run(pair[0], func(t *testing.T) {
 			check := cwCheck("paired", dispatch.CheckAfterMerge, cwPass,
