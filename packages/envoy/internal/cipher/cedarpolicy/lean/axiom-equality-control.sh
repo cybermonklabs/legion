@@ -78,7 +78,8 @@ theorem plantedUser : True := plantedControl
 #print axioms plantedUser
 LEAN
 (cd "$work/patched" && lake build Readout.Axioms) >"$work/planted.log" 2>&1
-grep -qF "'plantedUser' depends on axioms: [plantedControl]" "$work/planted.log" ||
+# The module system renames a theorem that is not public, so match the readout's tail.
+grep -qF "plantedUser' depends on axioms: [plantedControl]" "$work/planted.log" ||
   unknown "the readout did not show a planted axiom"
 
 diff "$work/unpatched.txt" "$work/patched.txt" >"$work/compare.diff"
