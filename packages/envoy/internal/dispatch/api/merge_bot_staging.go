@@ -34,7 +34,7 @@ type mergeBotStagingV2 struct {
 	Retried   []string                  `json:"retried" nullable:"false"`
 	Left      []mergeBotStagingLeftV2   `json:"left" nullable:"false"`
 	Tester    string                    `json:"tester" enum:"github,build"`
-	MainRuns  []mergeBotMainRunV2      `json:"main_runs,omitzero" nullable:"false"`
+	MainRuns  []mergeBotMainRunV2       `json:"main_runs,omitzero" nullable:"false"`
 }
 
 type mergeBotStagingPushV2 struct {

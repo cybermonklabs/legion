@@ -35,6 +35,12 @@
       },
       "type": "array"
     },
+    "main_runs": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotMainRunV2"
+      },
+      "type": "array"
+    },
     "members": {
       "items": {
         "$ref": "#/components/schemas/MergeBotMemberV2"

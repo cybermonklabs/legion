@@ -24,8 +24,7 @@ query)
 	case " $* " in
 	*' --output=label_kind '*) echo 'sh_test rule //:gazelle_test'; exit 0 ;;
 	*' --output=streamed_jsonproto '*)
-		[[ " $* " == *' --proto:output_rule_attrs=tags,local '* ]]
-		echo '{"rule":{"name":"//:gazelle_test","ruleClass":"sh_test","attribute":[{"name":"tags","stringListValue":["no-sandbox"]}]}}'
+		echo '{"type":"RULE","rule":{"name":"//:gazelle_test","ruleClass":"sh_test","attribute":[{"name":"tags","stringListValue":["no-sandbox"]}]}}'
 		exit 0 ;;
 	esac
 	expr=${*: -1}
@@ -40,7 +39,11 @@ query)
 	*) echo "unexpected query: $expr" >&2; exit 2 ;;
 	esac ;;
 cquery) echo '@@//:gazelle_test' ;;
-info) [[ ${*: -1} == bazel-testlogs ]]; printf '%s\n' "$SPECIMEN_LOGS" ;;
+info)
+	case ${*: -1} in
+	bazel-testlogs|output_base) printf '%s\n' "$SPECIMEN_LOGS" ;;
+	*) exit 2 ;;
+	esac ;;
 test)
 	[[ ${*: -1} == //:gazelle_test ]]
 	for arg; do [[ $arg != --build_event_json_file=* ]] || bep=${arg#*=}; done

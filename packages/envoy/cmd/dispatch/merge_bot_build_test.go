@@ -102,8 +102,8 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 	run := mergebot.BuildRunRef{Staging: uuid.Must(uuid.NewV7()), Push: 2}
 	ctx := t.Context()
 	if _, err := db.Pool.Exec(ctx, `insert into merge_bot_stagings
-		(repo,id,group_id,base_sha,members,sha,tree,started_mode,ended_mode,ended_at,verdict,tester)
-		values ($1,$2,$3,$4,'[{"number":1,"head":"head"}]','staged-sha','test-tree','land','land',now(),'passed','build')`,
+		(repo,id,group_id,base_sha,members,sha,tree,commits,started_mode,ended_mode,ended_at,verdict,tester)
+		values ($1,$2,$3,$4,'[{"number":1,"head":"head"}]','staged-sha','test-tree','["staged-sha"]','land','land',now(),'passed','build')`,
 		repo, run.Staging, uuid.New(), parent); err != nil {
 		t.Fatal(err)
 	}

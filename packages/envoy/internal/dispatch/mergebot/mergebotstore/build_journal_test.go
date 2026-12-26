@@ -405,7 +405,7 @@ func TestPredecessorBuildRunAtRequiresRecordedAhead(t *testing.T) {
 		Targets: []mergebot.FailedTarget{{Label: "//pkg:red_test", Status: "FAILED"}}, BazelOptions: []string{"--test_output=errors"}}
 	for _, id := range []mergebot.BuildRunRef{{Staging: linked, Push: 2}, {Staging: wrong, Push: 2}} {
 		if _, err := p.Exec(ctx, `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason,sent_at)
-			select $1,$2::uuid,n,$2::uuid::text || '/' || n,'first',case when n < 3 then now() end from generate_series(1,3) n`, repo, id.Staging); err != nil {
+			select $1,$2::uuid,n,$2::uuid::text || '/' || n,'first',now() from generate_series(1,2) n`, repo, id.Staging); err != nil {
 			t.Fatal(err)
 		}
 		e := mergebot.BuildEvent{Repo: repo, Staging: id.Staging, Push: id.Push, Kind: mergebot.BuildResult, Result: "failed",
@@ -423,6 +423,11 @@ func TestPredecessorBuildRunAtRequiresRecordedAhead(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(follower, mergebot.BuildRunRef{Staging: linked, Push: 2})
+	if _, err := p.Exec(ctx, `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason)
+		values ($1,$2::uuid,3,$2::uuid::text || '/3','first')`, repo, linked); err != nil {
+		t.Fatal(err)
+	}
+	check(follower, mergebot.BuildRunRef{})
 	stale := follower
 	stale.BaseSHA = "other-base"
 	check(stale, mergebot.BuildRunRef{})
