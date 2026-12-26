@@ -49,6 +49,7 @@ import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
+import { inboxSignInAddress } from "./features/inbox/entry-state";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { LazyInboxDrawer, preloadInboxDrawer } from "./features/inbox/inbox-drawer-loader";
 import {
@@ -326,9 +327,9 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
 
 function SignInPage(): ReactNode {
   const queryClient = useQueryClient();
-  const { pathname, search } = useLocation();
+  const { pathname, search, state } = useLocation();
   const query = copyAddress();
-  query.set("next", pathname + search);
+  query.set("next", inboxSignInAddress(pathname, search, state));
   return (
     <ShellMessagePage title="Make the next decision clear.">
       <p className={`mt-3 ${textSecondaryOnSurface}`}>

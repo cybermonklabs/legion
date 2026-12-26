@@ -7,6 +7,7 @@ export type UserPreference =
   | "inbox.folded-groups"
   | "inbox.pane-width"
   | "inbox.thread-order"
+  | "inbox.view"
   | "issue.details"
   | "issue.margin-sections"
   | "issue.page"

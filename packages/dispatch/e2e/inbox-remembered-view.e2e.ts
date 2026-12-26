@@ -1,0 +1,425 @@
+/** @stack real the browser reloads the server-backed Inbox and follows links across routes and tabs. */
+import type { Page } from "@playwright/test";
+
+import { openAgents, setLiveSessions } from "./agents";
+import { createAsk, createIssue, createProject, devSignInPath, patchIssue, resolveAsk } from "./api";
+import { barAction, openFilterPanel, shutDisplayMenu } from "./filters";
+import { clearAssigneeFilter, closeAssigneeFilter } from "./inbox-filter";
+import { inboxRow } from "./inbox-pane";
+import { asSession, THREAD_SESSION } from "./inbox-threads";
+import { chooseView, drawnIds } from "./inbox-view";
+import { pressOnceTheShellListens } from "./keyboard";
+import { expect, test } from "./test";
+import { asUser } from "./users";
+
+function viewOf(page: Page) {
+  const params = new URL(page.url()).searchParams;
+  return {
+    assignee: params.get("assignee"),
+    group: params.get("group"),
+    sort: params.get("sort"),
+    urgency: params.get("urgency"),
+  };
+}
+
+// SLOW(>=2s): set a real view, leave by two routes, reload and check it in a second tab.
+test("the Inbox restores its chosen view on reload and navigation until Clear filters", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const issue = await createIssue({ project: "KEEP", title: "Check the replay" });
+  await patchIssue(issue.key, { assignee: "alice", priority: 0 });
+  const high = await createAsk(
+    issue.key,
+    { question: "Replay the mirror?", urgency: "high" },
+    asSession()
+  );
+  const low = await createAsk(
+    issue.key,
+    { question: "Rotate the records?", urgency: "low" },
+    asSession()
+  );
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await clearAssigneeFilter(page);
+    await closeAssigneeFilter(page);
+    const filter = await openFilterPanel(page);
+    await filter.getByRole("button", { name: /^Filter by urgency/ }).click();
+    const urgencies = page.getByRole("listbox", { name: "Urgency options" });
+    await urgencies.getByRole("option", { name: /^High(?:,|$)/ }).click();
+    await page.keyboard.press("Escape");
+    await expect(urgencies).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(filter).toHaveCount(0);
+    await chooseView(page, "Sort by", "urgency");
+    await chooseView(page, "Group by", "project");
+    await shutDisplayMenu(page);
+    const remembered = { assignee: "everyone", group: "project", sort: "urgency", urgency: "high" };
+    await expect.poll(() => viewOf(page)).toEqual(remembered);
+    await expect(inboxRow(page, high.id)).toBeVisible();
+    await expect(inboxRow(page, high.id)).toHaveAttribute("data-inbox-group", "KEEP");
+    await expect(inboxRow(page, low.id)).toHaveCount(0);
+
+    await openAgents(page);
+    const sidebar = page.getByRole("navigation", { name: "Navigation" });
+    await sidebar.getByRole("link", { name: /^Inbox/ }).click();
+    await expect.poll(() => viewOf(page)).toEqual(remembered);
+
+    await page.evaluate(() => history.replaceState(history.state, "", "/"));
+    await page.reload();
+    await expect.poll(() => viewOf(page)).toEqual(remembered);
+    const other = await context.newPage();
+    await other.goto("/");
+    await expect.poll(() => viewOf(other)).toEqual(remembered);
+    await expect(inboxRow(other, high.id)).toHaveAttribute("data-inbox-group", "KEEP");
+    await other.goto("/?urgency=low&assignee=everyone");
+    await expect.poll(() => viewOf(other)).toEqual({
+      assignee: "everyone",
+      group: null,
+      sort: null,
+      urgency: "low",
+    });
+    await expect(inboxRow(other, low.id)).toBeVisible();
+    await expect(inboxRow(other, high.id)).toHaveCount(0);
+    await other.goto("/");
+    await expect.poll(() => viewOf(other)).toEqual(remembered);
+    await other.close();
+
+    await openAgents(page);
+    const agentsAddress = page.url();
+    await pressOnceTheShellListens(page, "i");
+    const drawer = page.getByRole("dialog", { exact: true, name: "Inbox" });
+    await expect(drawer.locator(`[data-inbox-row="${high.id}"]`)).toHaveAttribute(
+      "data-inbox-group",
+      "KEEP"
+    );
+    await expect(drawer.locator(`[data-inbox-row="${low.id}"]`)).toHaveCount(0);
+    await expect(page).toHaveURL(agentsAddress);
+    await drawer.getByRole("button", { exact: true, name: "Close" }).click();
+    await expect(drawer).toHaveCount(0);
+    await pressOnceTheShellListens(page, "g");
+    await page.keyboard.press("i");
+    await expect.poll(() => viewOf(page)).toEqual(remembered);
+    await page.getByRole("button", { name: /^Blocked on you/ }).click();
+    await expect.poll(() => new URL(page.url()).searchParams.get("section")).toBe("needs-you");
+    await chooseView(page, "Group by", "none");
+    await shutDisplayMenu(page);
+    await page.getByRole("button", { exact: true, name: "All" }).click();
+    await expect.poll(() => viewOf(page)).toEqual({ ...remembered, group: "none" });
+    await chooseView(page, "Group by", "project");
+    await shutDisplayMenu(page);
+
+    await page.goto("/?urgency=low");
+    await (await barAction(page, "Clear filters")).click();
+    await page.goto("/");
+    await expect.poll(() => viewOf(page)).toEqual({
+      assignee: null,
+      group: "project",
+      sort: "urgency",
+      urgency: null,
+    });
+    await page.goto("/?urgency=low&group=project&sort=urgency");
+    await (await barAction(page, "Clear filters")).click();
+    const cleared = { assignee: null, group: "project", sort: "urgency", urgency: null };
+    await expect.poll(() => viewOf(page)).toEqual(cleared);
+    await page.goto("/");
+    await expect.poll(() => viewOf(page)).toEqual(cleared);
+    await expect(page.getByRole("button", { name: /^Remove .* filter$/ })).toHaveCount(0);
+    await expect.poll(() => drawnIds(page)).toEqual([high.id, low.id]);
+    await openAgents(page);
+    await pressOnceTheShellListens(page, "i");
+    await expect(drawer.locator(`[data-inbox-row="${low.id}"]`)).toHaveAttribute(
+      "data-inbox-group",
+      "KEEP"
+    );
+    await chooseView(page, "Group by", "priority");
+    await shutDisplayMenu(page, drawer);
+    await drawer.getByRole("button", { exact: true, name: "Close" }).click();
+    await pressOnceTheShellListens(page, "g");
+    await page.keyboard.press("i");
+    await expect.poll(() => viewOf(page)).toEqual({ ...cleared, group: null });
+    await expect(inboxRow(page, high.id)).toHaveAttribute("data-inbox-group", "P0");
+    await expect.poll(() => drawnIds(page)).toEqual([high.id, low.id]);
+    await openAgents(page);
+    await pressOnceTheShellListens(page, "i");
+    await expect(drawer.locator(`[data-inbox-row="${low.id}"]`)).toHaveAttribute(
+      "data-inbox-group",
+      "P0"
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+async function switchLogin(page: Page, login: string, next: string): Promise<void> {
+  const signIn = page.getByRole("link", { name: "Sign in with Google" });
+  await page.getByRole("button", { exact: true, name: "Sign out" }).click();
+  await expect(signIn).toBeVisible();
+  const destination = await signIn.getAttribute("href");
+  expect(new URL(destination ?? "", page.url()).searchParams.get("next")).toBe(next);
+  await page.route("**/auth/start?*", async (route) => {
+    const start = new URL(route.request().url());
+    const dev = new URL(devSignInPath(login), start);
+    dev.searchParams.set("next", start.searchParams.get("next") ?? "/");
+    await route.fulfill({ headers: { location: dev.href }, status: 302 });
+  }, { times: 1 });
+  await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === "/auth/_dev/signin"),
+    signIn.click(),
+  ]);
+  const whoAmI = new URL("/auth/whoami", page.url()).href;
+  await expect.poll(async () => {
+    const response = await page.request.get(whoAmI);
+    if (!response.ok()) throw new Error(`Authentication read failed: ${response.status()}`);
+    return (await response.json()).login;
+  }).toBe(login);
+}
+
+// SLOW(>=2s): switch real accounts in one browser, then open the same account in a fresh browser.
+test("the remembered Inbox view stays with its login in the same browser", async ({
+  browser,
+}) => {
+  const viewport = { width: 1440, height: 900 };
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const issue = await createIssue({ project: "KEEP", title: "Alice's only issue" });
+  await patchIssue(issue.key, { assignee: "alice" });
+  const ask = await createAsk(issue.key, { question: "Is the mirror ready?" }, asSession());
+  const browserWithView = await asUser(browser, "alice", { viewport });
+  const freshBrowser = await browser.newContext({ viewport });
+  try {
+    const page = await browserWithView.newPage();
+    await page.goto("/");
+    await chooseView(page, "Group by", "project");
+    await shutDisplayMenu(page);
+    await expect.poll(() => viewOf(page).group).toBe("project");
+    await page.goto("/");
+    await expect.poll(() => viewOf(page).group).toBe("project");
+    const sibling = await browserWithView.newPage();
+    await sibling.goto("/");
+    await expect.poll(() => viewOf(sibling).group).toBe("project");
+    await expect.poll(() => new URL(sibling.url()).searchParams.get("item")).toBe(ask.id);
+    await switchLogin(page, "bob", "/");
+    await expect(page.getByRole("searchbox", { name: "Search asks" })).toBeVisible();
+    expect(viewOf(page).group).toBeNull();
+    await expect(sibling.getByRole("link", { exact: true, name: "bob" })).toBeVisible();
+    await expect.poll(() => viewOf(sibling).group).toBeNull();
+    await expect.poll(() => new URL(sibling.url()).searchParams.get("item")).toBeNull();
+    await chooseView(page, "Group by", "none");
+    await shutDisplayMenu(page);
+    await expect.poll(() => viewOf(page).group).toBe("none");
+    await switchLogin(page, "alice", "/");
+    await expect.poll(() => viewOf(page).group).toBe("project");
+    await expect(sibling.getByRole("link", { exact: true, name: "alice" })).toBeVisible();
+    await expect.poll(() => viewOf(sibling).group).toBe("project");
+    await sibling.close();
+
+    const shared = "/?urgency=low";
+    await page.goto(shared);
+    await expect.poll(() => viewOf(page).urgency).toBe("low");
+    await switchLogin(page, "bob", shared);
+    await expect(page).toHaveURL(shared);
+    await page.goto("/");
+    await expect.poll(() => viewOf(page).group).toBe("none");
+
+    const freshPage = await freshBrowser.newPage();
+    await freshPage.goto(devSignInPath("bob"));
+    await expect(freshPage.getByRole("searchbox", { name: "Search asks" })).toBeVisible();
+    expect(viewOf(freshPage).group).toBeNull();
+  } finally {
+    await browserWithView.close();
+    await freshBrowser.close();
+  }
+});
+
+// SLOW(>=2s): enter a temporary view by address, choose All, then sign out through the sidebar.
+test("leaving a shared Blocked on you view keeps restored filters private to the reader", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await clearAssigneeFilter(page);
+    await closeAssigneeFilter(page);
+    await expect.poll(() => viewOf(page).assignee).toBe("everyone");
+    await page.goto("/?section=needs-you&group=project");
+    await page.getByRole("button", { exact: true, name: "All" }).click();
+    await expect.poll(() => viewOf(page).assignee).toBe("everyone");
+    await switchLogin(page, "bob", "/?group=project");
+    await expect(page.getByRole("searchbox", { name: "Search asks" })).toBeVisible();
+    expect(viewOf(page).assignee).toBeNull();
+    expect(viewOf(page).group).toBe("project");
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): leave Alice's automatically opened item in one tab while signing in as Bob in another.
+test("a bare Inbox with an automatic item restores the other login's saved view", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const issue = await createIssue({ project: "KEEP", title: "Alice's only issue" });
+  await patchIssue(issue.key, { assignee: "alice" });
+  const ask = await createAsk(issue.key, { question: "Is the mirror ready?" }, asSession());
+  const context = await asUser(browser, "bob", { viewport: { height: 900, width: 1440 } });
+  try {
+    const signInTab = await context.newPage();
+    await signInTab.goto("/");
+    await chooseView(signInTab, "Group by", "none");
+    await shutDisplayMenu(signInTab);
+    await expect.poll(() => viewOf(signInTab).group).toBe("none");
+    await switchLogin(signInTab, "alice", "/");
+
+    const inbox = await context.newPage();
+    await inbox.goto("/");
+    await expect.poll(() => new URL(inbox.url()).searchParams.get("item")).toBe(ask.id);
+    expect(viewOf(inbox).group).toBeNull();
+
+    await switchLogin(signInTab, "bob", "/");
+    await expect(inbox.getByRole("link", { exact: true, name: "bob" })).toBeVisible();
+    await expect.poll(() => viewOf(inbox).group).toBe("none");
+    await expect.poll(() => new URL(inbox.url()).searchParams.get("item")).toBeNull();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): exercise automatic selection and the sign-in destination with a real saved view.
+test("an explicit default Inbox link survives automatic selection and the next login", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const issue = await createIssue({ project: "KEEP", title: "Alice's open issue" });
+  await patchIssue(issue.key, { assignee: "alice" });
+  const ask = await createAsk(issue.key, { question: "Is the mirror ready?" }, asSession());
+  const browserWithView = await asUser(browser, "bob", {
+    viewport: { width: 1440, height: 900 },
+  });
+  try {
+    const page = await browserWithView.newPage();
+    await page.goto("/");
+    await chooseView(page, "Group by", "project");
+    await chooseView(page, "Sort by", "urgency");
+    await shutDisplayMenu(page);
+    await expect.poll(() => viewOf(page)).toMatchObject({ group: "project", sort: "urgency" });
+    await switchLogin(page, "alice", "/");
+
+    const shared = "/?sort=newest&group=priority";
+    await page.goto(shared);
+    await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(ask.id);
+    await switchLogin(page, "bob", shared);
+    await expect.poll(() => viewOf(page)).toMatchObject({ group: "priority", sort: "newest" });
+    expect(new URL(page.url()).searchParams.get("item")).toBeNull();
+    await page.goto("/");
+    await expect.poll(() => viewOf(page)).toMatchObject({ group: "project", sort: "urgency" });
+  } finally {
+    await browserWithView.close();
+  }
+});
+
+// SLOW(>=2s): give newest and urgency sort opposite row orders, then clear a shared filter.
+test("Clear filters preserves the group and sort displayed by a shared Inbox link", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const issue = await createIssue({ project: "KEEP", title: "Replay order" });
+  await patchIssue(issue.key, { assignee: "alice", priority: 0 });
+  const high = await createAsk(issue.key, { question: "Check the mirror?", urgency: "high" }, asSession());
+  const low = await createAsk(issue.key, { question: "Check the records?", urgency: "low" }, asSession());
+  const context = await asUser(browser, "alice", { viewport: { width: 1024, height: 900 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await chooseView(page, "Group by", "project");
+    await chooseView(page, "Sort by", "urgency");
+    await shutDisplayMenu(page);
+    await expect.poll(() => viewOf(page)).toMatchObject({ group: "project", sort: "urgency" });
+    await expect.poll(() => drawnIds(page)).toEqual([high.id, low.id]);
+
+    await page.goto("/?urgency=low");
+    await expect(inboxRow(page, low.id)).toHaveAttribute("data-inbox-group", "P0");
+    await expect(inboxRow(page, high.id)).toHaveCount(0);
+    await (await barAction(page, "Clear filters")).click();
+    await expect(inboxRow(page, high.id)).toHaveAttribute("data-inbox-group", "P0");
+    await expect.poll(() => drawnIds(page)).toEqual([low.id, high.id]);
+    await expect(page.getByRole("button", { name: /^Remove .* filter$/ })).toHaveCount(0);
+    await page.goto("/");
+    await expect(inboxRow(page, low.id)).toHaveAttribute("data-inbox-group", "KEEP");
+    await expect.poll(() => drawnIds(page)).toEqual([high.id, low.id]);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): remove an explicitly opened question from another client before changing logins.
+test("a passive Inbox neighbor does not become the next login's explicit item", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const issue = await createIssue({ project: "KEEP", title: "Alice's work" });
+  await patchIssue(issue.key, { assignee: "alice" });
+  const first = await createAsk(issue.key, { question: "Is the first mirror ready?" }, asSession());
+  const second = await createAsk(issue.key, { question: "Is the second mirror ready?" }, asSession());
+  const context = await asUser(browser, "bob", { viewport: { width: 1440, height: 900 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await chooseView(page, "Group by", "project");
+    await shutDisplayMenu(page);
+    await expect.poll(() => viewOf(page).group).toBe("project");
+    await switchLogin(page, "alice", "/");
+    await page.goto(`/?item=${encodeURIComponent(first.id)}`);
+    await expect(inboxRow(page, first.id)).toHaveAttribute("aria-current", "true");
+    await resolveAsk(
+      first.id,
+      { kind: "retracted", reason: "Replaced by the second question." },
+      asSession()
+    );
+    await expect(inboxRow(page, first.id)).toHaveCount(0);
+    await expect(inboxRow(page, second.id)).toHaveAttribute("aria-current", "true");
+    await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(second.id);
+    await switchLogin(page, "bob", "/");
+    await expect.poll(() => viewOf(page).group).toBe("project");
+    expect(new URL(page.url()).searchParams.get("item")).toBeNull();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): select a real row from an explicit Inbox address and follow the sign-in destination.
+test("an explicit show=inbox survives automatic selection and the next login", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "KEEP", name: "Remembered view" });
+  const issue = await createIssue({ project: "KEEP", title: "Alice's work" });
+  await patchIssue(issue.key, { assignee: "alice" });
+  const ask = await createAsk(issue.key, { question: "Is the mirror ready?" }, asSession());
+  const context = await asUser(browser, "bob", { viewport: { width: 1440, height: 900 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await chooseView(page, "Group by", "project");
+    await shutDisplayMenu(page);
+    await expect.poll(() => viewOf(page).group).toBe("project");
+    await switchLogin(page, "alice", "/");
+    await page.goto("/?show=inbox");
+    await expect.poll(() => new URL(page.url()).searchParams.get("item")).toBe(ask.id);
+    await switchLogin(page, "bob", "/?show=inbox");
+    await expect(page.getByRole("searchbox", { name: "Search asks" })).toBeVisible();
+    expect(viewOf(page).group).toBeNull();
+    await page.goto("/");
+    await expect.poll(() => viewOf(page).group).toBe("project");
+  } finally {
+    await context.close();
+  }
+});

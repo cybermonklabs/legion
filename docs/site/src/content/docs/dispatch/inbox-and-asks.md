@@ -169,7 +169,9 @@ Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all f
 It leaves the search text, sort, grouping, view and switch as they are.
 Below 640 px, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** is not shown.
 At any width, open **Filter** to see every chip and remove one at a time with its ×.
-The filters are in the address as well, so you can link to the narrowed list.
+Dispatch saves your field filters, sort, and grouping for your sign-in in this browser.
+Opening the plain Inbox address restores that view, and the drawer uses the same choices.
+A shared Inbox address opens the view in the link and keeps your saved choices for your next visit.
 
 A credential request is an agent asking you to let it use a secret, or a machine asking to start
 agent sessions as you. Pending ones are listed under **Credential requests**, above the list.
@@ -198,8 +200,7 @@ somebody. The **Assignee** field inside
 the list it opens offers **Unassigned** and everyone who has signed in to Dispatch. Pick as many
 people as you like; the button then names the one you picked, or how many.
 
-- The Inbox opens on your own asks every visit: the asks waiting on you. Dispatch
-  remembers nothing between visits.
+- If you have no saved view, the Inbox opens on your own asks.
 - **Unassigned** holds the asks Dispatch names no person for, and there are none of those while
   every project names a default assignee, so it shows an empty list.
 - Clear the filter to see every open ask.

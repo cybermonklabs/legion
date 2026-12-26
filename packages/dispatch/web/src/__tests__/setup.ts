@@ -62,6 +62,11 @@ configure({
 
 afterEach(resetRouteAnswers);
 afterEach(forgetTestAnswers);
+afterEach(() => {
+  for (const key of Object.keys(window.localStorage)) {
+    if (key.startsWith("dispatch.inbox.view:")) window.localStorage.removeItem(key);
+  }
+});
 
 class WebSocketStub {
   binaryType = "arraybuffer";
