@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/reuse"
@@ -144,7 +145,9 @@ type Walker struct {
 	refused     map[reuse.UnitKind][]reuse.Record
 	refusedByID map[reuse.RecordID]reuse.Record
 	holding     map[reuse.UnitKind]reuse.Record
-	fault       error
+
+	faults sync.Mutex
+	fault  error
 }
 
 // New builds the records of the bound, holds each of them to what the bound asked for it and to
@@ -174,9 +177,17 @@ func New() (*Walker, error) {
 }
 
 func (w *Walker) failed(err error) {
+	w.faults.Lock()
+	defer w.faults.Unlock()
 	if w.fault == nil {
 		w.fault = err
 	}
+}
+
+func (w *Walker) failure() error {
+	w.faults.Lock()
+	defer w.faults.Unlock()
+	return w.fault
 }
 
 func checkFreshnesses() error {
@@ -340,7 +351,7 @@ func (w *Walker) Walk(visit func(reuse.Request) bool) (int, error) {
 	if !stopped && visited != Product {
 		return visited, fmt.Errorf("the walk visited %d requests, the bound declares %d", visited, Product)
 	}
-	return visited, w.fault
+	return visited, w.failure()
 }
 
 func (w *Walker) walkRefused(send func(reuse.Request) bool) bool {
