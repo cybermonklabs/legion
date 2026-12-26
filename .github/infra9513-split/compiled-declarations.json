@@ -1,0 +1,606 @@
+{
+  "catchup_natslive_head_cycles_test": {
+    "declared": [
+      "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt"
+    ],
+    "selected": [
+      "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt"
+    ]
+  },
+  "catchup_natslive_collection_cycles_test": {
+    "declared": [
+      "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations"
+    ],
+    "selected": [
+      "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_211": {
+    "declared": [
+      "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations",
+      "TestAFirstCopyInsideAFullRecordsRangeGoesOut"
+    ],
+    "selected": [
+      "TestAFirstCopyInsideAFullRecordsRangeGoesOut"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_384": {
+    "declared": [
+      "TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt",
+      "TestEveryReaderAnswersTheResolutionCase25iLostHeadWithAFailedHistoryRead"
+    ],
+    "selected": [
+      "TestEveryReaderAnswersTheResolutionCase25iLostHeadWithAFailedHistoryRead"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_12": {
+    "declared": [
+      "TestARetryWhoseIndexLastAndRangeReadsMissUsesTheFilteredIndex",
+      "TestAHoldOfAKilledReplicaGoesItsTTLAfterItsRenewal",
+      "TestTextsServesOneRequestOfAContextAtATime"
+    ],
+    "selected": [
+      "TestARetryWhoseIndexLastAndRangeReadsMissUsesTheFilteredIndex",
+      "TestAHoldOfAKilledReplicaGoesItsTTLAfterItsRenewal",
+      "TestTextsServesOneRequestOfAContextAtATime"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_13": {
+    "declared": [
+      "TestARegistrationRetryWhoseRecordAnswersNoMessageAnswersRegistrationMoved",
+      "TestASetAsideContextWhoseConnectionEndedIsLeftToTheNextPass",
+      "TestTextsHoldsItsContextUntilItsAnswerIsPublished"
+    ],
+    "selected": [
+      "TestARegistrationRetryWhoseRecordAnswersNoMessageAnswersRegistrationMoved",
+      "TestASetAsideContextWhoseConnectionEndedIsLeftToTheNextPass",
+      "TestTextsHoldsItsContextUntilItsAnswerIsPublished"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_14": {
+    "declared": [
+      "TestARetryOfARegistrationWhoseOwnRecordLeftBeforeItsConfirmationIsMoved",
+      "TestAHeldAttemptEndedByItsContextsBoundDeletesItsHold",
+      "TestTextsAdmitsFourPagesAndRefillsOneEveryTenSeconds"
+    ],
+    "selected": [
+      "TestARetryOfARegistrationWhoseOwnRecordLeftBeforeItsConfirmationIsMoved",
+      "TestAHeldAttemptEndedByItsContextsBoundDeletesItsHold",
+      "TestTextsAdmitsFourPagesAndRefillsOneEveryTenSeconds"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_15": {
+    "declared": [
+      "TestAChangeRetryWhoseRecordAnswersNoMessageIsUnavailable",
+      "TestARenewalDueAfterTaSendsNothing",
+      "TestTextsRefusesAnUnavailableClassificationAndALostOrAbsentHead"
+    ],
+    "selected": [
+      "TestAChangeRetryWhoseRecordAnswersNoMessageIsUnavailable",
+      "TestTextsRefusesAnUnavailableClassificationAndALostOrAbsentHead"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_16": {
+    "declared": [
+      "TestAFencedStoreWhoseHeadReadMissesOnceReadsItAgainAndStores",
+      "TestAHoldHistogramExcludesTheGuardAndKeepsTheFirstPutAcrossRenewalRetries",
+      "TestTextsRefusesAnUnresolvedRegistrationThatARecentCommitNames"
+    ],
+    "selected": [
+      "TestAFencedStoreWhoseHeadReadMissesOnceReadsItAgainAndStores",
+      "TestTextsRefusesAnUnresolvedRegistrationThatARecentCommitNames"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_17": {
+    "declared": [
+      "TestAFencedStoreWhoseHeadReadAnswersNoMessageStoresNothing",
+      "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4",
+      "TestTextsReadListsAStoredTextOfAnotherTopicInMissing"
+    ],
+    "selected": [
+      "TestAFencedStoreWhoseHeadReadAnswersNoMessageStoresNothing",
+      "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart1Of4",
+      "TestTextsReadListsAStoredTextOfAnotherTopicInMissing"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_18": {
+    "declared": [
+      "TestAnOwnerRetirementWhoseHeadReadsNoMessageOrALowerRevisionIsRetried",
+      "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart2Of4",
+      "TestTextsLookupKeepsRecentRecordsAcrossTheBucketClockSkew"
+    ],
+    "selected": [
+      "TestAnOwnerRetirementWhoseHeadReadsNoMessageOrALowerRevisionIsRetried",
+      "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart2Of4",
+      "TestTextsLookupKeepsRecentRecordsAcrossTheBucketClockSkew"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_19": {
+    "declared": [
+      "TestAnUnconfirmedRegistrationWhoseLandingReadsNoRecordIsConfirmedAtTheResolversPair",
+      "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart3Of4",
+      "TestCollectionKeepsTheTextOfAChangeWhoseOwnRecordARestoreDropped"
+    ],
+    "selected": [
+      "TestAnUnconfirmedRegistrationWhoseLandingReadsNoRecordIsConfirmedAtTheResolversPair",
+      "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart3Of4",
+      "TestCollectionKeepsTheTextOfAChangeWhoseOwnRecordARestoreDropped"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_20": {
+    "declared": [
+      "TestAFirstWatermarkWhoseEarlierContextAnswersNoMessageIsUnavailable",
+      "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart4Of4",
+      "TestACommitAgainUnderTheSameChangeIDKeepsTheTextItTouched"
+    ],
+    "selected": [
+      "TestAFirstWatermarkWhoseEarlierContextAnswersNoMessageIsUnavailable",
+      "TestCatchupServesExactlyWhereTheSharedHubCheckPassesPart4Of4",
+      "TestACommitAgainUnderTheSameChangeIDKeepsTheTextItTouched"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_21": {
+    "declared": [
+      "TestALandingWhoseRecoveryChainChangesAcrossItsRecordReadIsUnavailable",
+      "TestAnUnreadServerOnAnyConnectionStopsServing",
+      "TestTwoContextsOfAMovedSessionActivateAnOpenTransferOnce"
+    ],
+    "selected": [
+      "TestALandingWhoseRecoveryChainChangesAcrossItsRecordReadIsUnavailable",
+      "TestAnUnreadServerOnAnyConnectionStopsServing",
+      "TestTwoContextsOfAMovedSessionActivateAnOpenTransferOnce"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_22": {
+    "declared": [
+      "TestARetirementWhoseRecordAnswersNoMessageIsDatedByTheNextRecordOfItsSource",
+      "TestTheHubCheckLogsTheSocketItJudgedBeforeEndpointRegistration",
+      "TestAnActivationReadsNoOtherHeadBeforeItsBatch"
+    ],
+    "selected": [
+      "TestARetirementWhoseRecordAnswersNoMessageIsDatedByTheNextRecordOfItsSource",
+      "TestTheHubCheckLogsTheSocketItJudgedBeforeEndpointRegistration",
+      "TestAnActivationReadsNoOtherHeadBeforeItsBatch"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_23": {
+    "declared": [
+      "TestAYoungRetirementWhoseRecordReadAnswersNoMessageKeepsItsHead",
+      "TestAReplicaServesAgainAfterItsPinnedConnectionIsDialledToAPassingServer",
+      "TestAStaleOpenReadAtOrBelowTheLatchBindsNothing"
+    ],
+    "selected": [
+      "TestAYoungRetirementWhoseRecordReadAnswersNoMessageKeepsItsHead",
+      "TestAReplicaServesAgainAfterItsPinnedConnectionIsDialledToAPassingServer",
+      "TestAStaleOpenReadAtOrBelowTheLatchBindsNothing"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_24": {
+    "declared": [
+      "TestATouchedReadThatStopsBelowTheLastRecordKeepsTheText",
+      "TestNoCollectionPassRunsWhileTheCheckRefuses",
+      "TestAStaleOpenReadAfterTheSessionsLastHeadIsCollectedStaysOrdinary"
+    ],
+    "selected": [
+      "TestATouchedReadThatStopsBelowTheLastRecordKeepsTheText",
+      "TestNoCollectionPassRunsWhileTheCheckRefuses",
+      "TestAStaleOpenReadAfterTheSessionsLastHeadIsCollectedStaysOrdinary"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_25": {
+    "declared": [
+      "TestAHeadDeleteWhoseKeyReadAnswersNoMessageKeepsTheHead",
+      "TestAHealthyPinDoesNotWaitPastItsDeadlineOnAnotherConnectionsLock",
+      "TestAnActivationReadsTransferKeysAtOneLastSequence"
+    ],
+    "selected": [
+      "TestAHeadDeleteWhoseKeyReadAnswersNoMessageKeepsTheHead",
+      "TestAHealthyPinDoesNotWaitPastItsDeadlineOnAnotherConnectionsLock",
+      "TestAnActivationReadsTransferKeysAtOneLastSequence"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_26": {
+    "declared": [
+      "TestAReaderWhosePendingIsZeroBelowItsCapturedTailKeepsReading",
+      "TestARefusedServerOnOneConnectionAloneStopsServing",
+      "TestARegisteredContextThatLosesAnActivationStoresTheTopicItAsked"
+    ],
+    "selected": [
+      "TestAReaderWhosePendingIsZeroBelowItsCapturedTailKeepsReading",
+      "TestARefusedServerOnOneConnectionAloneStopsServing",
+      "TestARegisteredContextThatLosesAnActivationStoresTheTopicItAsked"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_27": {
+    "declared": [
+      "TestAReaderWhosePendingStaysZeroAnswersBoundEnded",
+      "TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId",
+      "TestAnActivationWhoseTopicKeyReadAnswersNoMessageIsUnavailable"
+    ],
+    "selected": [
+      "TestAReaderWhosePendingStaysZeroAnswersBoundEnded",
+      "TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId",
+      "TestAnActivationWhoseTopicKeyReadAnswersNoMessageIsUnavailable"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_28": {
+    "declared": [
+      "TestAnEmptyMailboxPullAsksTheServerNoPendingCount",
+      "TestADroppedDeadLetterAcknowledgementIsResolvedByReadingTheSubject",
+      "TestARegistrationWhoseSessionHeadsReadAnswersNoMessageIsUnavailable"
+    ],
+    "selected": [
+      "TestAnEmptyMailboxPullAsksTheServerNoPendingCount",
+      "TestADroppedDeadLetterAcknowledgementIsResolvedByReadingTheSubject",
+      "TestARegistrationWhoseSessionHeadsReadAnswersNoMessageIsUnavailable"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_29": {
+    "declared": [
+      "TestAReaderWithNoMatchingCopyEndsAtAnUnrelatedTailWithoutAFrame",
+      "TestARetirementWhoseAcknowledgementIsDroppedIsReadBack",
+      "TestAnActivationAnswersTheChainsPlaceOfItsTransfer"
+    ],
+    "selected": [
+      "TestAReaderWithNoMatchingCopyEndsAtAnUnrelatedTailWithoutAFrame",
+      "TestARetirementWhoseAcknowledgementIsDroppedIsReadBack",
+      "TestAnActivationAnswersTheChainsPlaceOfItsTransfer"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_30": {
+    "declared": [
+      "TestAReaderWhoseNewestItemAnswersNoMessageIsUnavailable",
+      "TestCollectionStoresANeededTextAgainWithNoIndexKey",
+      "TestAnActivationAnswersItsDescriptorAcceptedSet"
+    ],
+    "selected": [
+      "TestAReaderWhoseNewestItemAnswersNoMessageIsUnavailable",
+      "TestCollectionStoresANeededTextAgainWithNoIndexKey",
+      "TestAnActivationAnswersItsDescriptorAcceptedSet"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_31": {
+    "declared": [
+      "TestAReaderRequiresAnAnchoredCompleteIndexAfterItsTailDisappears",
+      "TestCollectionStoresAMissingIndexKeyOnlyAfterTwoReadsFindItUnlisted",
+      "TestTransferAnswersSortDescriptorDigestsWithoutChangingTheHead"
+    ],
+    "selected": [
+      "TestAReaderRequiresAnAnchoredCompleteIndexAfterItsTailDisappears",
+      "TestCollectionStoresAMissingIndexKeyOnlyAfterTwoReadsFindItUnlisted",
+      "TestTransferAnswersSortDescriptorDigestsWithoutChangingTheHead"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_32": {
+    "declared": [
+      "TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded",
+      "TestCollectionDeletesTheIndexKeyOfALeftTopicAfter72Hours",
+      "TestATailCheckReturnsTheRegistrationSetOnlyWhenRequested"
+    ],
+    "selected": [
+      "TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded",
+      "TestCollectionDeletesTheIndexKeyOfALeftTopicAfter72Hours",
+      "TestATailCheckReturnsTheRegistrationSetOnlyWhenRequested"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_33": {
+    "declared": [
+      "TestAStoredReadsSinceWhoseReadAnswersNoMessageIsUnavailable",
+      "TestCollectionDeletesIndexKeysBeforeTheHeadAndTheHeadDeleteSeesThem",
+      "TestTextsReadReturnsOnlyTheContextsCoveredTextsInRequestOrder"
+    ],
+    "selected": [
+      "TestAStoredReadsSinceWhoseReadAnswersNoMessageIsUnavailable",
+      "TestCollectionDeletesIndexKeysBeforeTheHeadAndTheHeadDeleteSeesThem",
+      "TestTextsReadReturnsOnlyTheContextsCoveredTextsInRequestOrder"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_34": {
+    "declared": [
+      "TestARetirementWhoseEvidenceScanAnswersNoMessageIsUnavailable",
+      "TestCollectionStoresAgainAnIndexKeyWhoseValueDoesNotMatch",
+      "TestTextsReadRefusesAStandingHoldBeforeReadingAnyText"
+    ],
+    "selected": [
+      "TestARetirementWhoseEvidenceScanAnswersNoMessageIsUnavailable",
+      "TestCollectionStoresAgainAnIndexKeyWhoseValueDoesNotMatch",
+      "TestTextsReadRefusesAStandingHoldBeforeReadingAnyText"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_35": {
+    "declared": [
+      "TestARegistrationWhoseCarryingRecordScanAnswersNoMessageIsNotConfirmed",
+      "TestAFirstPassUnderARestoredIdentityMeetsEveryHeadAndRestoresItsIndexKeys",
+      "TestTextsReadAnswersUnavailableWhenATextReadFails"
+    ],
+    "selected": [
+      "TestARegistrationWhoseCarryingRecordScanAnswersNoMessageIsNotConfirmed",
+      "TestAFirstPassUnderARestoredIdentityMeetsEveryHeadAndRestoresItsIndexKeys",
+      "TestTextsReadAnswersUnavailableWhenATextReadFails"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_36": {
+    "declared": [
+      "TestARetryWhoseIndexScanStopsBeforeItsOwnRecordIsUnavailable",
+      "TestCollectionDeletesAnOrphanIndexKeyOnlyAfterTheGuardsReads",
+      "TestTextsReadRefusesTextsOutsideIts72HourCoverage"
+    ],
+    "selected": [
+      "TestARetryWhoseIndexScanStopsBeforeItsOwnRecordIsUnavailable",
+      "TestCollectionDeletesAnOrphanIndexKeyOnlyAfterTheGuardsReads",
+      "TestTextsReadRefusesTextsOutsideIts72HourCoverage"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_37": {
+    "declared": [
+      "TestEverySourcedLandingDecisionRejectsARecoveryChangeAcrossItsRead",
+      "TestAPassListsAContextsPatternIndexKeysOnceAndReadsNoTextAgainForItsIndexKeys",
+      "TestTextsReadServesARetiredHeadsEndedRegistrationAndKeptFollows"
+    ],
+    "selected": [
+      "TestEverySourcedLandingDecisionRejectsARecoveryChangeAcrossItsRead",
+      "TestAPassListsAContextsPatternIndexKeysOnceAndReadsNoTextAgainForItsIndexKeys",
+      "TestTextsReadServesARetiredHeadsEndedRegistrationAndKeptFollows"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_38": {
+    "declared": [
+      "TestAnAcknowledgementWhoseAtIsAfterStep2sReadReplacesNothing",
+      "TestAScanReadsTheBucketsStateOnceOnItsClientWhateverTheContextsItMeets",
+      "TestTextsReadServesARetiredHeadAfterItsRetirementRecordAgedOut"
+    ],
+    "selected": [
+      "TestAnAcknowledgementWhoseAtIsAfterStep2sReadReplacesNothing",
+      "TestAScanReadsTheBucketsStateOnceOnItsClientWhateverTheContextsItMeets",
+      "TestTextsReadServesARetiredHeadAfterItsRetirementRecordAgedOut"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_39": {
+    "declared": [
+      "TestAnOpenTransferActivatesBesideAnEarlierTransfersAgedHead",
+      "TestATopicTextAndItsIndexKeysLandInOneBatchUnderTheHeadFence",
+      "TestTextsReadCountsARetirementNamingARegistrationWithin72Hours"
+    ],
+    "selected": [
+      "TestAnOpenTransferActivatesBesideAnEarlierTransfersAgedHead",
+      "TestATopicTextAndItsIndexKeysLandInOneBatchUnderTheHeadFence",
+      "TestTextsReadCountsARetirementNamingARegistrationWithin72Hours"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_40": {
+    "declared": [
+      "TestApplyPassTakesEachRecordInOrderAndKeepsTheHighestRevision",
+      "TestAFollowOfAStoredTextStoresItsMissingIndexKeys",
+      "TestATransferKeyAtAnotherPlaceThanTheChainsActivatesNothing"
+    ],
+    "selected": [
+      "TestAFollowOfAStoredTextStoresItsMissingIndexKeys",
+      "TestATransferKeyAtAnotherPlaceThanTheChainsActivatesNothing"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_41": {
+    "declared": [
+      "TestACopyDecidesOnlyUnderBothIdentitiesAndByItsCoveredTime",
+      "TestAPartOfAStoredTextStoresItsMissingIndexKeys",
+      "TestARegistrationAfterARestoreWritesBackTheActivationLatch"
+    ],
+    "selected": [
+      "TestAPartOfAStoredTextStoresItsMissingIndexKeys",
+      "TestARegistrationAfterARestoreWritesBackTheActivationLatch"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_42": {
+    "declared": [
+      "TestACopyDecidesOnlyAsTheNewestReadOfTheCopiesFoundIt",
+      "TestAFollowWhoseTextBatchAFullBucketRefusesAnswersUnavailable",
+      "TestLatchWriteBackThirdRunAnEndedConnectionCountsOnce"
+    ],
+    "selected": [
+      "TestAFollowWhoseTextBatchAFullBucketRefusesAnswersUnavailable",
+      "TestLatchWriteBackThirdRunAnEndedConnectionCountsOnce"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_43": {
+    "declared": [
+      "TestAHeadScanThatPassesOverAHeadRecordReadsAgain",
+      "TestAChangeIndexCannotEndBelowTheHeadRecordItsClassificationRead",
+      "TestALatchWriteBackWhoseCommitAnswerIsLostIsCounted"
+    ],
+    "selected": [
+      "TestAHeadScanThatPassesOverAHeadRecordReadsAgain",
+      "TestAChangeIndexCannotEndBelowTheHeadRecordItsClassificationRead",
+      "TestALatchWriteBackWhoseCommitAnswerIsLostIsCounted"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_44": {
+    "declared": [
+      "TestAHeadWithNoBackPointerFailsClosed",
+      "TestAStaleAcceptedPredecessorProgressCreatesNoFirstLetter",
+      "TestALatchWriteBackRefusedBusyIsNotCountedWhenItsReadAgainFails"
+    ],
+    "selected": [
+      "TestAHeadWithNoBackPointerFailsClosed",
+      "TestAStaleAcceptedPredecessorProgressCreatesNoFirstLetter",
+      "TestALatchWriteBackRefusedBusyIsNotCountedWhenItsReadAgainFails"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_45": {
+    "declared": [
+      "TestACreationRecordCarriesNoBackPointer",
+      "TestPredecessorIntakeLinearizesAtItsProgressValidation",
+      "TestALatchWriteBackNoStreamAnswersIsNotCounted"
+    ],
+    "selected": [
+      "TestACreationRecordCarriesNoBackPointer",
+      "TestPredecessorIntakeLinearizesAtItsProgressValidation",
+      "TestALatchWriteBackNoStreamAnswersIsNotCounted"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_46": {
+    "declared": [
+      "TestAChargeWhoseAnswerIsDroppedIsChargedOnce",
+      "TestPredecessorIntakeNeedsAFreshNonduplicateProgressAck",
+      "TestLatchWriteBackSecondRunAKeyAtAnotherPlaceRefusesTheRestoredContextsRegistrations"
+    ],
+    "selected": [
+      "TestAChargeWhoseAnswerIsDroppedIsChargedOnce",
+      "TestPredecessorIntakeNeedsAFreshNonduplicateProgressAck",
+      "TestLatchWriteBackSecondRunAKeyAtAnotherPlaceRefusesTheRestoredContextsRegistrations"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_47": {
+    "declared": [
+      "TestAChargeWithNoAnswerIsCountedAsUnansweredAndStoresOnce",
+      "TestAPassedPredecessorRetryUsesTheFirstPositiveLetterLookup",
+      "TestLatchWriteBackFourthRunARegisteredContextBesideTheLatchIsOrdinaryUnderAKeyAtAnotherPlace"
+    ],
+    "selected": [
+      "TestAChargeWithNoAnswerIsCountedAsUnansweredAndStoresOnce",
+      "TestAPassedPredecessorRetryUsesTheFirstPositiveLetterLookup",
+      "TestLatchWriteBackFourthRunARegisteredContextBesideTheLatchIsOrdinaryUnderAKeyAtAnotherPlace"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_48": {
+    "declared": [
+      "TestARefundGivesTheUnstoredChargeBackOnce",
+      "TestAPassedPredecessorNoticeCollisionReplacesTheStoredLetterOnly",
+      "TestLatchWriteBackFifthRunAKeyAboveTheChainsPlaceCountsAndAnUnregisteredContextsChallengeNamesTheLatch"
+    ],
+    "selected": [
+      "TestARefundGivesTheUnstoredChargeBackOnce",
+      "TestAPassedPredecessorNoticeCollisionReplacesTheStoredLetterOnly",
+      "TestLatchWriteBackFifthRunAKeyAboveTheChainsPlaceCountsAndAnUnregisteredContextsChallengeNamesTheLatch"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_49": {
+    "declared": [
+      "TestARefundLandsOnTheNextConnection",
+      "TestPredecessorIntakeDoesNotMoveValidationToANewPin",
+      "TestALatchWriteBackAfterEnvoyTransfersRestoredPastTheCollectedSlotRecordIsCounted"
+    ],
+    "selected": [
+      "TestARefundLandsOnTheNextConnection",
+      "TestPredecessorIntakeDoesNotMoveValidationToANewPin",
+      "TestALatchWriteBackAfterEnvoyTransfersRestoredPastTheCollectedSlotRecordIsCounted"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_50": {
+    "declared": [
+      "TestARefundWaitsWhileTheHubCheckRefuses",
+      "TestTheKeySightingTimesDefaultTo25SecondsAnd10Minutes",
+      "TestTheTransferGateAnswersEachState"
+    ],
+    "selected": [
+      "TestARefundWaitsWhileTheHubCheckRefuses",
+      "TestTheTransferGateAnswersEachState"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_51": {
+    "declared": [
+      "TestAStoreWhoseAnswerIsDroppedIsRefundedAndPaysNothingOnRetry",
+      "TestLandingWaitKeepsBothChangesUntilTheSourceResumes",
+      "TestEveryTransferStateHasAnAdmissionRow"
+    ],
+    "selected": [
+      "TestAStoreWhoseAnswerIsDroppedIsRefundedAndPaysNothingOnRetry",
+      "TestLandingWaitKeepsBothChangesUntilTheSourceResumes",
+      "TestEveryTransferStateHasAnAdmissionRow"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_52": {
+    "declared": [
+      "TestALostRefundIsCountedAndLogged",
+      "TestEachLandingWaitCountsUnderThePathThatWaits",
+      "TestAChargeReadsTheSessionsCohortRecordAsAdmissionDoes"
+    ],
+    "selected": [
+      "TestALostRefundIsCountedAndLogged",
+      "TestEachLandingWaitCountsUnderThePathThatWaits",
+      "TestAChargeReadsTheSessionsCohortRecordAsAdmissionDoes"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_53": {
+    "declared": [
+      "TestAContextStoresAtMostBPlusCTimesItsWindow",
+      "TestAnAcknowledgedRegistrationCountsItsLandingWaitsUnderStep2",
+      "TestAStaleOrUnlistedKeyReadDoesNotCount"
+    ],
+    "selected": [
+      "TestAContextStoresAtMostBPlusCTimesItsWindow",
+      "TestAnAcknowledgedRegistrationCountsItsLandingWaitsUnderStep2",
+      "TestAStaleOrUnlistedKeyReadDoesNotCount"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_54": {
+    "declared": [
+      "TestTheBudgetsFaultsBF1",
+      "TestAnExpiredUnconfirmedRegistrationUsesTheProvedFirstSequence",
+      "TestAStaleLeadersKeyDoesNotCount"
+    ],
+    "selected": [
+      "TestTheBudgetsFaultsBF1",
+      "TestAnExpiredUnconfirmedRegistrationUsesTheProvedFirstSequence",
+      "TestAStaleLeadersKeyDoesNotCount"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_55": {
+    "declared": [
+      "TestTheBudgetsFaultsBF2",
+      "TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation",
+      "TestAMismatchThatClearsBeforeItsWindowDoesNotCount"
+    ],
+    "selected": [
+      "TestTheBudgetsFaultsBF2",
+      "TestAnOwnerConfirmationWinsAConcurrentCatchupConfirmation",
+      "TestAMismatchThatClearsBeforeItsWindowDoesNotCount"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_56": {
+    "declared": [
+      "TestTheBudgetsFaultsBF3",
+      "TestLandingIgnoresUnheaderedMessagesAndTheServerRefusesForgedSources",
+      "TestANewestMoveThatChangesBeforeTheConfirmingReadDoesNotCount"
+    ],
+    "selected": [
+      "TestTheBudgetsFaultsBF3",
+      "TestLandingIgnoresUnheaderedMessagesAndTheServerRefusesForgedSources",
+      "TestANewestMoveThatChangesBeforeTheConfirmingReadDoesNotCount"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_57": {
+    "declared": [
+      "TestTheBudgetsFaultsBF4",
+      "TestAnUnheaderedMessageThatNamesAChangeIsNoRecordOfIt",
+      "TestACountedSightingEndsAndItsReplacementKeepsItsPlaceInTheGauge"
+    ],
+    "selected": [
+      "TestTheBudgetsFaultsBF4",
+      "TestAnUnheaderedMessageThatNamesAChangeIsNoRecordOfIt",
+      "TestACountedSightingEndsAndItsReplacementKeepsItsPlaceInTheGauge"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_58": {
+    "declared": [
+      "TestTheBudgetsFaultsBF8",
+      "TestLandingDoesNotTakeDeleteOrPurgeMarkersForRecords",
+      "TestACountedSightingsReplacementIsNeverDropped"
+    ],
+    "selected": [
+      "TestTheBudgetsFaultsBF8",
+      "TestLandingDoesNotTakeDeleteOrPurgeMarkersForRecords",
+      "TestACountedSightingsReplacementIsNeverDropped"
+    ]
+  },
+  "catchup_natslive_sharded_test_shard_59": {
+    "declared": [
+      "TestTheBudgetsFaultsBF9",
+      "TestAHeadLandsThroughTheEpochANotificationsRestoreStarts",
+      "TestUnderAHoldingLatchAKeyAtAnotherPlacePagesOnce"
+    ],
+    "selected": [
+      "TestTheBudgetsFaultsBF9",
+      "TestAHeadLandsThroughTheEpochANotificationsRestoreStarts",
+      "TestUnderAHoldingLatchAKeyAtAnotherPlacePagesOnce"
+    ]
+  }
+}
