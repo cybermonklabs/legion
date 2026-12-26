@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -21,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -37,11 +40,29 @@ const eventStoreQuietAfter = 10 * time.Second
 
 const eventStoreFirstPendingVersion = "20261224013000"
 
+func openEventStorePostgres(t *testing.T) *store.Store {
+	t.Helper()
+	// PostgreSQL supplies the fixture; the boot migration proof is for ClickHouse.
+	if os.Getenv(storetest.DatabaseURLEnv) != "" {
+		return storetest.Open(t)
+	}
+	database, err := store.Open(t.Context(), telemetrytest.DispatchDatabaseURL(t))
+	if err != nil {
+		t.Fatalf("open Dispatch's database: %v", err)
+	}
+	storetest.WithTestDeadline(t, database)
+	t.Cleanup(database.Pool.Close)
+	if err := database.Migrate(t.Context()); err != nil {
+		t.Fatalf("apply Dispatch's migrations: %v", err)
+	}
+	return database
+}
+
 func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.WithoutCI = true
 	store := telemetrytest.Start(t, options)
-	databaseURL := telemetrytest.DispatchDatabaseURL(t)
+	databaseURL := openEventStorePostgres(t).Pool.Config().ConnString()
 	settings := map[string]string{
 		"DISPATCH_CLICKHOUSE_URL":             store.URL,
 		"DISPATCH_CLICKHOUSE_SCHEMA_USER":     telemetrytest.Schema.User,
