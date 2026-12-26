@@ -342,7 +342,7 @@ func TestDecoderStateDoesNotReadButDecoderReadsRunTheModuleReader(t *testing.T) 
 const (
 	settleAPI          = "github.com/sjawhar/envoy/internal/dispatch/api"
 	builtTableCode     = "e89ab1d6bb22c21b"
-	builtKindCode      = "9713867dd9d21c35"
+	builtKindCode      = "50ed338363c5267f"
 	builtRewrittenCode = "af43c6cfffa21860"
 )
 
